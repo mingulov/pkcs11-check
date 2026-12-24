@@ -474,15 +474,28 @@ uv run pkcs11-check compare-results base.json curr.json --output json # machine-
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
-previously-exercised target, an increase in the failure or crash/timeout count, or an
-unrecognized unit status). For release sign-off, require complete inputs in addition
-to a clean comparison. In JSON, check that `verdict` is `no-regressions` and that
-`incomplete` is `false`: an incomplete input can still yield exit 0. The text output has an
+previously-exercised target, an increase in the failure or crash/timeout count, an
+unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
+no `results.json` ends with exit 2.
+
+A test that has no result now, in a file that both runs have, is listed under a heading of its
+own, and so is a failing or crashed file that is gone. Test sets change between versions, so
+this alone keeps exit 0, but the last line then says how many results are missing instead of
+`NO REGRESSIONS`. A test that gets better is no regression.
+
+`results.json` has no names for tests that passed. They come from the `report.jsonl` in the
+same directory, so keep both files together. Without a log that fits, the output has a `NOTE`,
+missing tests are given as a number, and a test that another one replaced is not noticed.
+
+For release sign-off, require complete inputs in addition
+to a clean comparison. In JSON, check that `verdict` is `no-regressions`, that
+`incomplete` is `false`, and that there is no `missing_tests`: an incomplete input can still
+yield exit 0. The text output has an
 `INCOMPLETE` line for such an input, with the number of tests without a final result. Check the original
 test or merge exit statuses as well. Use strict merge's vector reference to compare
-individual positive vectors; the result comparator compares targets, not vector IDs.
-Only for a test file that moved between the two versions does it also compare the test
-cases, from the `report.jsonl` next to each `results.json`. A lost case is a regression.
+individual positive vectors; the result comparator does not check which vectors ran.
+For a test file that moved between the two versions it compares every phase of the test
+cases, also from the `report.jsonl` next to each `results.json`. There a lost case is a regression.
 Keep each `report.jsonl` in the directory of its own `results.json`: when one is missing,
 damaged, or does not name as many cases as the results count, the cases are `unknown`, the
 moved file stays lost and the exit code is 1.

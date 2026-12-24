@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.core.quality_audit import compare_mechanism_coverage_states
 
@@ -77,6 +78,7 @@ def compare_results_command(
         follow_moved_files,
         project_results,
         project_side_info,
+        read_results,
         render_json,
         render_text,
     )
@@ -90,12 +92,21 @@ def compare_results_command(
         if not path.exists():
             if output == "json":
                 _die_json(2, f"{path} not found")
-            console.print(f"[red]Error:[/red] {path} not found")
+            console.print(f"[red]Error:[/red] {escape(str(path))} not found", soft_wrap=True)
             raise typer.Exit(code=2)
+
+    def refuse(exc: ValueError) -> NoReturn:
+        if output == "json":
+            _die_json(2, exc)
+        console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from exc
+
     try:
         # One read for each file: an input can be a pipe.
-        base_data = json.loads(baseline.read_text(encoding="utf-8"))
-        curr_data = json.loads(current.read_text(encoding="utf-8"))
+        base_data, curr_data = read_results(baseline), read_results(current)
+    except ValueError as exc:
+        refuse(exc)
+    try:
         base_map, base_summary = project_results(base_data)
         curr_map, curr_summary = project_results(curr_data)
         comparison, base_map, curr_map = follow_moved_files(
@@ -124,21 +135,12 @@ def compare_results_command(
                     curr_side=project_side_info(curr_data),
                 ),
                 markup=False,
+                soft_wrap=True,
             )
-    except json.JSONDecodeError as exc:
-        if output == "json":
-            _die_json(2, f"invalid results JSON: {exc}")
-        console.print(f"[red]Error:[/red] invalid results JSON: {exc}")
-        raise typer.Exit(code=2) from exc
     except MovedTestsError as exc:
-        if output == "json":
-            _die_json(2, exc)
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(code=2) from exc
+        refuse(exc)
     except Exception as exc:
-        # Structurally-invalid-but-parseable payloads: text mode re-raises the
-        # original fault so bytes + channel + code stay identical to before;
-        # JSON mode carries the adopted envelope with the preserved exit 1.
+        # A fault of this command, not of its input.
         if output == "json":
             _die_json(1, str(exc))
         raise

@@ -455,7 +455,7 @@ intact; a later successful merge without this option removes the old XML.
   **not** necessarily the retained JSON outcome count.
 
 Gate on the merge exit, JSON and applicable coverage requirement. Neither
-a green XML display nor the unit-target verdict of `compare-results`
+a green XML display nor the verdict of `compare-results`
 proves that the same vector IDs were checked. A file can still pass after
 its selection shrinks or all its cases report explicit non-support.
 
