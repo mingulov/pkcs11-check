@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases._import_negotiation import _ImportRefusals
 from pkcs11_check.testcases._operability import (
     Operability,
     not_operational_reason,
@@ -89,11 +90,13 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # A setup refusal describes one public key and one session, not every
 # present or future row with that byte width. Keep it local to this row.
-_PSS_IMPORT_REJECTIONS = (
-    *IMPORT_STORAGE_SHAPE_REJECTS,
-    CKR_KEY_SIZE_RANGE,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_OPERATION_NOT_VALIDATED,
+_PSS_IMPORT_REJECTIONS = _ImportRefusals(
+    (
+        *IMPORT_STORAGE_SHAPE_REJECTS,
+        CKR_KEY_SIZE_RANGE,
+        CKR_FUNCTION_NOT_SUPPORTED,
+        CKR_OPERATION_NOT_VALIDATED,
+    )
 )
 
 _RSA_PSS_RUNTIME_REJECT_CKRS = (

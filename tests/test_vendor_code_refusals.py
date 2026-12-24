@@ -19,10 +19,13 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
+from pkcs11_check.testcases import _key_pairs as key_pairs
 from pkcs11_check.testcases import _signature_policy as signatures
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases import test_always_authenticate as always_auth
 from pkcs11_check.testcases import test_eddsa as eddsa_tests
+from pkcs11_check.testcases import test_mech_message as mech_message
+from pkcs11_check.testcases import test_mech_negative as mech_negative
 from pkcs11_check.testcases import test_mech_probe as mech_probe
 from pkcs11_check.testcases import test_session_state_machine as state_machine
 from pkcs11_check.testcases._probes import _ffi_length_base as ffi_length
@@ -36,6 +39,7 @@ from pkcs11_check.testcases.security import test_api_security as api_security
 from pkcs11_check.testcases.security import test_handle_reuse as handle_reuse
 from pkcs11_check.testcases.security import test_tookan as tookan
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
+from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as wycheproof_pss
 
 VENDOR = 0x80000010
 TEXT = "vendor code 0x80000010, meaning unknown to this framework"
@@ -534,3 +538,28 @@ def test_a_vendor_code_is_expected_wherever_a_general_refusal_is() -> None:
 )
 def test_the_search_sees_an_exact_check(body: str, lines: list[int]) -> None:
     assert [line for line, _ in _exact_checks(f"def test():\n    {body}\n")] == lines
+
+
+@pytest.mark.parametrize(
+    "refusals",
+    [
+        mech_negative._WRONG_KEY_SETUP_REJECTS,
+        mech_message._WRONG_MESSAGE_KEY_SETUP_REJECTS,
+        wycheproof_pss._PSS_IMPORT_REJECTIONS,
+    ],
+)
+def test_a_list_made_from_the_refusals_of_an_import_keeps_the_vendor_codes(refusals: Any) -> None:
+    assert ck.CKR_TEMPLATE_INCONSISTENT in refusals
+    assert VENDOR in refusals
+    assert 0x1234 not in refusals
+    assert ck.CKR_DEVICE_ERROR not in refusals
+
+
+@pytest.mark.parametrize(("rv", "narrower"), [(VENDOR, True), (0x1234, False), (_FAILED, False)])
+def test_a_key_pair_with_fewer_uses_is_tried_after_a_vendor_code(rv: int, narrower: bool) -> None:
+    refusal = _error(rv, "C_GenerateKeyPair")
+    if narrower:
+        key_pairs._judge_refusal(refusal, int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN))
+    else:
+        with pytest.raises(CkrAssertionError):
+            key_pairs._judge_refusal(refusal, int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN))
