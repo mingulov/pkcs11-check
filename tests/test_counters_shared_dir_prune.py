@@ -78,3 +78,37 @@ def test_an_own_tmp_that_keeps_changing_names_is_a_race(
     with pytest.warns(UserWarning, match="changed during the final check"):
         _, _, hold = durability._prune_sidecar_tmps(sidecar, root=tmp_path)
     assert hold
+
+
+@pytest.mark.parametrize("primary", ["sidecar", "marker", "slot"])
+def test_a_tmp_renamed_onto_a_primary_during_the_check_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, primary: str
+) -> None:
+    """Such a rewrite leaves no tmp name behind, only a different file."""
+    if primary == "sidecar":
+        path = target = _plant(tmp_path)
+    else:
+        path = tmp_path / "probe-consumed-aaaaaaaa-0-feedface.json"
+        path.write_text("{}", encoding="utf-8")
+        slot = durability._marker_slot_name(path.name)
+        assert slot is not None
+        target = path if primary == "marker" else tmp_path / slot
+        target.write_text("{}", encoding="utf-8")
+    real = durability._list_tmp_paths
+    calls = [0]
+    # The listings before the final check, then its first sample.
+    skip = (2 if primary != "sidecar" else 1) + 1
+
+    def _listing(directory: Path, prefix: Any) -> Any:
+        calls[0] += 1
+        if calls[0] == skip + 1:
+            rewrite = target.with_name(target.name + ".tmp-new")
+            rewrite.write_text('{"rewritten": true}', encoding="utf-8")
+            os.replace(rewrite, target)
+        return real(directory, prefix)
+
+    patch_durability(monkeypatch, "_list_tmp_paths", _listing)
+    with pytest.warns(UserWarning, match="changed during the final check"):
+        _, _, hold = durability._prune_sidecar_tmps(path, {}, root=tmp_path)
+    assert calls[0] > skip, "the rewrite landed (premise)"
+    assert hold
