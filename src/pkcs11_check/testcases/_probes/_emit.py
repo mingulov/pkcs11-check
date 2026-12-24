@@ -57,6 +57,10 @@ def _coverage_path() -> str | None:
     )
 
 
+# Child -> parent line for a call with valid inputs that the module answered with an error, so
+# the call under test did not run: ``SETUP_REFUSED:<function>:0x<code>``. The parent judges it.
+SETUP_REFUSED_PREFIX = "SETUP_REFUSED:"
+
 # Child -> parent sentinel for a failure in the HARNESS, not in the module (GH #9/#11).
 # Only harness-side cleanup emits it. Everything else keeps its previous attribution, so
 # a real module fault -- notably a Windows SEH fault, which surfaces as a catchable
@@ -133,6 +137,29 @@ def _validate_provider_finding(payload: object) -> tuple[dict[str, Any] | None, 
     if len(detail_bytes) > 2048 or any(not char.isprintable() for char in detail):
         return None, "invalid provider-finding detail"
     return dict(payload), None
+
+
+def emit_setup_refused(function: str, rv: int) -> None:
+    """Report that ``function`` answered a valid request with the error ``rv``."""
+    print(f"{SETUP_REFUSED_PREFIX}{function}:0x{int(rv):08x}", flush=True)
+
+
+@contextmanager
+def refusals_go_to_the_parent() -> Iterator[None]:
+    """For the calls that a probe needs first: the parent judges an error of one of them.
+
+    A clean refusal leaves the probe uncaught, as everywhere, for the common rule. Any other
+    code is reported with its function, and the probe goes on after the block.
+    """
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if is_clean_refusal(exc) or exc.operation is None:
+            raise
+        emit_setup_refused(exc.operation, exc.rv)
 
 
 def emit_provider_finding(
