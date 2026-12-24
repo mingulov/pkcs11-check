@@ -60,6 +60,7 @@ def stand_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     paths = [str(tmp_path), os.environ.get("PYTHONPATH", "")]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, paths)))
     monkeypatch.setattr(runner, "_test_timeout", None)
+    monkeypatch.setattr(runner, "_test_started", None)
     classification.clear()
 
 
@@ -188,3 +189,66 @@ def test_a_setup_that_the_short_limit_stops_is_run_again_with_the_full_one(
     result = _probe()
 
     assert (result.returncode, "rv=0" in result.stdout) == (0, True), result.stderr
+
+
+class _Clock:
+    """Stands in for the clock and for the launches: each one runs until its limit."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, phase: str = "setup") -> None:
+        self.now = 1000.0
+        self.limits: list[int] = []
+        self.phase = phase
+        monkeypatch.setattr(runner, "_clock", lambda: self.now)
+        monkeypatch.setattr(runner, "_launch_probe", self.launch)
+        for name in ("_test_timeout", "_test_started", "_test_file"):
+            monkeypatch.setattr(runner, name, None)
+        monkeypatch.setattr(runner, "_hung_files", {"test_a.py"})
+
+    def launch(self, *args: object, timeout: int, limit_note: str = "", **kw: object):
+        self.limits.append(timeout)
+        self.now += timeout
+        return runner.ProbeResult(
+            returncode=124,
+            stdout="",
+            stderr=f"_P11CHECK_PROBE_PHASE:{self.phase}\n_P11CHECK_PROBE_LIMIT:{limit_note}\n",
+            observation=None,
+            cleanup_state=None,
+            cleanup_detail=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("test_limit", "launches"),
+    [(20, [16]), (30, [24]), (60, [15, 33]), (120, [15, 60]), (None, [15, 60])],
+)
+def test_the_short_launch_and_its_repeat_share_the_time_of_the_test(
+    monkeypatch: pytest.MonkeyPatch, test_limit: float | None, launches: list[int]
+) -> None:
+    clock = _Clock(monkeypatch)
+    runner.set_test_timeout(test_limit, "test_a.py")
+
+    _probe()
+
+    assert clock.limits == launches
+    assert test_limit is None or sum(clock.limits) <= test_limit * 0.8
+
+
+@pytest.mark.parametrize(
+    ("test_limit", "used", "limit"),
+    [(60, 0, 48), (60, 20, 28), (60, 40, 15), (180, 10, 60), (180, 120, 24), (10, 9, 8)],
+)
+def test_a_later_probe_of_a_test_gets_what_is_left_of_its_time(
+    monkeypatch: pytest.MonkeyPatch, test_limit: float, used: int, limit: int
+) -> None:
+    clock = _Clock(monkeypatch, phase="call")
+    monkeypatch.setattr(runner, "_hung_files", set())
+    runner.set_test_timeout(test_limit, "test_b.py")
+    clock.now += used
+
+    result = _probe()
+
+    assert clock.limits == [limit]
+    usual = min(60, int(test_limit * 0.8))
+    assert (f"instead of {usual} s, because the test has one time limit" in result.stderr) is (
+        limit < usual
+    )

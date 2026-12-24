@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -915,22 +917,57 @@ HUNG_PROBE_TIMEOUT_SECONDS = 15
 #: The time limit and the file of the running test; see set_test_timeout.
 _test_timeout: float | None = None
 _test_file: str | None = None
+_test_started: float | None = None
+_clock = time.monotonic
 #: The test files of this process in which a probe did not return from a call.
 _hung_files: set[str] = set()
 
 
 def set_test_timeout(seconds: float | None, test_file: str | None = None) -> None:
     """Tell the probes the time limit and the file of the test that launches them."""
-    global _test_timeout, _test_file
+    global _test_timeout, _test_file, _test_started
     _test_timeout = seconds
     _test_file = test_file
+    _test_started = _clock()
 
 
-def default_probe_timeout() -> int:
-    """The limit of a probe that asks for none: it ends before the limit of its test."""
+def _time_for_probes() -> float | None:
+    """What is left of the running test's time for its probes, or ``None`` without a limit."""
+    if not _test_timeout:
+        return None
+    used = 0.0 if _test_started is None else _clock() - _test_started
+    return max(1, int(_test_timeout * 0.8)) - used
+
+
+def _usual_probe_timeout() -> int:
     if not _test_timeout:
         return PROBE_TIMEOUT_SECONDS
     return min(PROBE_TIMEOUT_SECONDS, max(1, int(_test_timeout * 0.8)))
+
+
+def default_probe_timeout() -> int:
+    """The limit of a probe that asks for none.
+
+    All probes of a test share 80% of its limit, so that they end before it does. A probe
+    never gets less than ``HUNG_PROBE_TIMEOUT_SECONDS`` (or the usual limit, if that is
+    shorter): a shorter one would call a slow machine a hang.
+    """
+    left = _time_for_probes()
+    usual = _usual_probe_timeout()
+    if left is None:
+        return usual
+    return min(usual, max(HUNG_PROBE_TIMEOUT_SECONDS, math.ceil(left)))
+
+
+def _budget_note(limit: int) -> str:
+    """Why ``limit`` is less than the usual one, if it is."""
+    usual = _usual_probe_timeout()
+    if limit >= usual:
+        return ""
+    return (
+        f"the limit was {limit} s instead of {usual} s, because the test has one time limit "
+        f"of {_test_timeout:g} s and earlier work used part of it"
+    )
 
 
 def _read_phase(path: str) -> str:
@@ -963,8 +1000,11 @@ def run_probe(
         return launch(timeout=timeout)
     full = default_probe_timeout()
     short = HUNG_PROBE_TIMEOUT_SECONDS
-    if _test_file not in _hung_files or short >= full:
-        return launch(timeout=full)
+    left = _time_for_probes()
+    # A short launch may have to be repeated. If the test has no time for a repeat that is at
+    # least as long, one launch with the full limit is the better use of it.
+    if _test_file not in _hung_files or short >= full or (left is not None and left < 2 * short):
+        return launch(timeout=full, limit_note=_budget_note(full))
     why = (
         f"the limit was {short} s instead of {full} s, because an earlier probe of this test "
         f"file did not return from a call"
@@ -976,7 +1016,8 @@ def run_probe(
         return result
     # Stopped outside the call, for example still in its setup: the short limit proves
     # nothing there, so it gets the full one.
-    return launch(timeout=full)
+    again = default_probe_timeout()
+    return launch(timeout=again, limit_note=_budget_note(again))
 
 
 def _launch_probe(
