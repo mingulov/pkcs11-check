@@ -67,6 +67,18 @@ def calls_data_invalid(exc: BaseException, *, holds_valid_key: bool = False) -> 
     return function is None and exc.rv in _BAD_CIPHERTEXT
 
 
+def may_be_refused(exc: BaseException) -> None:
+    """Note that the module may refuse the request of ``exc``, or has to.
+
+    Another request, a valid one, may have worked before with the same mechanism, kind of key
+    and size. That shows nothing about this one, so no refusal of it is a contradiction. The
+    verdict on a poor code then does not depend on the order of the tests. Call it before the
+    record is made, and never for a request that has to work.
+    """
+    if isinstance(exc, CkrAssertionError):
+        exc.wanted_ok = False
+
+
 def verdict_text(exc: CkrAssertionError) -> str:
     function = exc.called or exc.operation or "the module"
     return f"{function} called valid data invalid with {ckr_name(exc.rv)}"

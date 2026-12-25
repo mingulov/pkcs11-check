@@ -758,7 +758,7 @@ class TestWrapKeyErrors:
                 CKR_KEY_FUNCTION_NOT_PERMITTED,
             )
             label = "C_WrapKey:wrapping-key-type-inconsistent"
-            assert_no_module_fault(rv, label)
+            assert_no_module_fault(rv, label, of_bad_request=True)
             classify_negative_rv(
                 rv, accepted, label=label, operation="C_WrapKey", mechanism="CKM_AES_KEY_WRAP"
             )

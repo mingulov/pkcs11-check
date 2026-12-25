@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_GCM,
     CKR_OK,
 )
+from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
 from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
@@ -101,6 +102,9 @@ def _encrypt_gcm_generated_iv(
     Wraps ``encrypt_single`` so the generated-IV convention probes share their
     two-call buffer logic (including the CKR_BUFFER_TOO_SMALL retry) with every
     other AEAD path instead of reimplementing it.
+
+    The "strict" convention is not in the standard, so a refusal is right. A code that does
+    not name the parameter is an expected failure for the code alone.
     """
     try:
         return encrypt_single(
@@ -113,11 +117,17 @@ def _encrypt_gcm_generated_iv(
             output_overhead=16,
             retry_on_buffer_too_small=True,
         )
-    except AssertionError as exc:
-        skip_if_mech_param_unsupported(
-            exc,
-            f"CKM_AES_GCM provider-generated IV convention {convention!r}",
-        )
+    except CkrAssertionError as exc:
+        context = f"CKM_AES_GCM provider-generated IV convention {convention!r}"
+        if convention == "strict":
+            reject_or_classify(
+                exc,
+                MECH_PARAM_UNSUPPORTED_ERRORS,
+                label=context,
+                operation=exc.called or exc.operation,
+                mechanism="CKM_AES_GCM",
+            )
+        skip_if_mech_param_unsupported(exc, context)
         return b""  # unreachable — helper either skips or re-raises
 
 

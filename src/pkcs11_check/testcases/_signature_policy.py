@@ -29,7 +29,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, may_be_refused
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 # CK_RVs that mean the module CANNOT run C_Verify for this (mechanism, key) at
@@ -171,7 +171,9 @@ def judge_refused_genuine(
     raise exc
 
 
-def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
+def signature_rejected_or_xfail(
+    exc: AssertionError, label: str, *, key_is_good: bool = True
+) -> bool:
     """Classify an exception from the verification of a signature that is wrong, or may be.
 
     A genuine one is for `judge_refused_genuine`.
@@ -183,9 +185,16 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
     When the module cannot attempt C_Verify at all (MODULE_VERIFY_UNUSABLE_RVS),
     the verify capability is absent -- classified as ``not_operational``
     (lifecycle) before the reject-vs-xfail handling below.
+
+    With ``key_is_good`` the start of the verification is a valid request: the module has not
+    seen the signature yet. So an error of a start that worked before is a contradiction. It is
+    False for a key that the module may refuse, such as a point of low order: some modules look
+    at the point only at the start.
     """
     if isinstance(exc, CkrAssertionError):
         exc.had_wrong_data()
+        if not key_is_good:
+            may_be_refused(exc)
     if is_known_error(exc, MODULE_VERIFY_UNUSABLE_RVS):
         xfail_as(
             "not_operational",

@@ -1,0 +1,270 @@
+# ruff: noqa: N802 - the functions of a module
+"""CKR_GENERAL_ERROR for a request that has to be refused, or may be, is only a poor code.
+
+The rule "this worked before, and now the module gives an error without a reason" holds for a
+request that has to work. A valid request of the same size worked before a bad one or after it,
+as the order of the tests goes, and the verdict on the bad one must not depend on that. The
+module here answers every bad request with CKR_GENERAL_ERROR and does everything else right.
+Its faulty twin gives the same code for valid requests too, once it is ``tired``.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+from collections.abc import Callable, Iterator
+from contextlib import nullcontext
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.raw import known_state, operations, rv
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.recipes import import_ec_public_key, sign_single
+from pkcs11_check.testcases import _well_formed as well_formed
+from pkcs11_check.testcases import test_aead as aead
+from pkcs11_check.testcases import test_attribute_fuzz as attribute_fuzz
+from pkcs11_check.testcases import test_cctv_ed25519 as cctv
+from pkcs11_check.testcases import test_hash_pqc_generic_contract as contract
+from pkcs11_check.testcases import test_pin as pin
+from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object
+from tests._scripted_objects import ObjectStore, through_the_call_layer
+from tests.test_unnamed_refusals import UNDEFINED, VENDOR, outcome
+from tests.test_vendor_code_sites import gives, refusing, replace
+
+NO_SKIP_OR_XFAIL = True
+ERROR = int(ck.CKR_GENERAL_ERROR)
+
+#: It looks like any other point.
+LOW_ORDER = bytes.fromhex("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")
+POINT = hashlib.sha256(b"a good key").digest()
+
+
+class Module(ObjectStore):
+    """It checks the point of a public key only when a verification starts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tired = self.tired_of_starts = False
+
+    def _judge(self, good: bool) -> int:
+        return 0 if good and not self.tired else ERROR
+
+    def add(self, attributes: dict[int, bytes], out: Any, operation: str) -> int:
+        value = attributes.get(int(ck.CKA_VALUE), bytes(16))
+        kind = attributes.get(int(ck.CKA_CLASS))
+        known = kind is not None and int.from_bytes(kind, "little") < 9
+        is_key = kind is not None and int.from_bytes(kind, "little") == ck.CKO_SECRET_KEY
+        code = self._judge(known and (not is_key or len(value) in (16, 24, 32)))
+        return code or super().add(attributes, out, operation)
+
+    def C_VerifyInit(self, _session: int, _mechanism: Any, key: int) -> int:
+        good = self.objects[key].get(int(ck.CKA_EC_POINT)) != LOW_ORDER
+        return self._judge(good and not self.tired_of_starts)
+
+    def C_Verify(self, _s: int, _data: Any, _size: int, signature: Any, length: int) -> int:
+        return self._judge(ctypes.string_at(signature, length) == bytes(64))
+
+    def C_SignInit(self, *_args: Any) -> int:
+        return 0
+
+    def C_Sign(self, _s: int, _data: Any, size: int, out: Any, length: Any) -> int:
+        if code := self._judge(size == 32):
+            return code
+        length._obj.value = 8
+        if out:
+            ctypes.memset(out, 1, 8)
+        return 0
+
+
+@pytest.fixture(name="module", autouse=True)
+def _module() -> Iterator[Module]:
+    def forget() -> None:
+        C.clear()
+        rv.ever_accepted.clear()
+        known_state.forget_everything()
+        operations.forget_operations()
+        well_formed.reset_well_formed_cache()
+        rv.most_data.clear()
+        rv.last_call.seen = rv.last_call.work = None
+
+    forget()
+    yield Module()
+    forget()
+
+
+def _session(module: Module) -> Any:
+    raw = through_the_call_layer(module)
+    return SimpleNamespace(raw=raw, sh=1, slot_id=0, has_mechanism=gives(True))
+
+
+def _all_orders(good: Callable[[], str], bad: Callable[[], str]) -> None:
+    """The bad request first, between two good ones, and last."""
+    for order in ((bad, good, good), (good, bad, good), (good, good, bad)):
+        assert [each() for each in order] == ["pass" if each is good else "xfail" for each in order]
+
+
+# --- Vectors --------------------------------------------------------------------------------
+
+
+@pytest.fixture(name="vector")
+def _vector_of(module: Module, monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
+    rs = _session(module)
+    monkeypatch.setattr(cctv, "_point", lambda _rs, key: key)
+    monkeypatch.setattr(
+        cctv,
+        "provision_public_key",
+        lambda rs, _config, *, ec_params, ec_point, key_type, attrs, label: import_ec_public_key(
+            rs.raw,
+            rs.sh,
+            ec_params=ec_params,
+            ec_point=ec_point,
+            key_type=int(key_type),
+            attrs=attrs,
+        ),
+    )
+
+    def judge(key: bytes, signature: bytes, *flags: str) -> str:
+        row = {"key": key.hex(), "sig": signature.hex(), "msg": "text", "flags": flags, "number": 1}
+        return outcome(lambda: cctv.test_ed25519_cctv(row, rs, None))
+
+    return judge
+
+
+@pytest.mark.parametrize("flag", ["low_order_A", "non_canonical_A"])
+def test_a_key_that_may_be_refused(vector: Callable[..., str], flag: str) -> None:
+    _all_orders(lambda: vector(POINT, bytes(64)), lambda: vector(LOW_ORDER, bytes(64), flag, "x"))
+
+
+def test_a_signature_that_may_be_refused(vector: Callable[..., str]) -> None:
+    _all_orders(lambda: vector(POINT, bytes(64)), lambda: vector(POINT, b"s" * 64, "low_order_R"))
+
+
+def test_a_start_with_a_good_key_has_to_work(module: Module, vector: Callable[..., str]) -> None:
+    """The module has not seen the signature yet, so the edge case is no excuse."""
+    edge = (POINT, bytes(64), "low_order_R")
+    assert vector(*edge) == "pass"
+    module.tired_of_starts = True
+    assert vector(*edge) == "fail"
+    assert "the module accepted the same request earlier" in str(C.get_records()[-1].summary)
+
+
+def test_a_valid_vector_that_stops_working(module: Module, vector: Callable[..., str]) -> None:
+    assert vector(POINT, bytes(64)) == "pass"
+    module.tired = True
+    assert vector(POINT, bytes(64)) == "fail"
+
+
+# --- Negative tests -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("size", "worked", "wanted"), [(31, False, "xfail"), (31, True, "xfail"), (32, True, "fail")]
+)
+def test_a_digest_of_a_wrong_length(module: Module, size: int, worked: bool, wanted: str) -> None:
+    """`_record_expected_reject` judges the bad request, `_record_clean_refusal` the good one."""
+    rs = _session(module)
+    known_state.key_facts[5] = ("ML-DSA", 65)
+    if worked:
+        assert sign_single(rs.raw, 1, 5, ck.CKM_ECDSA, bytes(32))
+    module.tired = True
+    C.clear()
+    family = contract._FAMILIES[0]
+    try:
+        sign_single(rs.raw, 1, 5, ck.CKM_ECDSA, bytes(size))
+    except rv.CkrAssertionError as exc:
+        more: dict[str, Any] = {"label": "x", "family": family, "detail": {}, "operation": "C_Sign"}
+        if size == 32:
+            contract._record_clean_refusal(exc, **more)
+        else:
+            contract._record_expected_reject(
+                exc, expected=(int(ck.CKR_DATA_LEN_RANGE),), phase="C_Sign", **more
+            )
+    (record,) = C.get_records()
+    assert record.outcome == wanted
+
+
+_BAD_TEMPLATES: list[Callable[[Any], None]] = [
+    attribute_fuzz.TestMalformedAttributes().test_empty_value_on_aes_key,
+    attribute_fuzz.TestMalformedAttributes().test_wrong_size_aes_value,
+    attribute_fuzz.TestMalformedAttributes().test_missing_class_attribute,
+    attribute_fuzz.TestMalformedAttributes().test_invalid_class_value,
+    ckr_object.TestCreateObjectErrors().test_missing_class,
+    ckr_object.TestCreateObjectErrors().test_invalid_class_value,
+]
+
+
+@pytest.mark.parametrize("test", _BAD_TEMPLATES)
+def test_a_bad_template(module: Module, test: Callable[[Any], None]) -> None:
+    rs = _session(module)
+
+    def good() -> str:
+        return outcome(
+            lambda: well_formed.require_import(
+                rs, int(ck.CKR_TEMPLATE_INCONSISTENT), well_formed.AES_KEY, "AES key"
+            )
+        )
+
+    _all_orders(good, lambda: outcome(lambda: test(rs)))
+
+
+@pytest.mark.parametrize("test", _BAD_TEMPLATES)
+def test_a_bad_template_that_is_refused_with_an_undefined_code(
+    module: Module, test: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "C_CreateObject", gives(UNDEFINED))
+    assert outcome(lambda: test(_session(module))) == "fail"
+
+
+@pytest.mark.parametrize(
+    ("convention", "code", "wanted"),
+    [
+        ("strict", int(ck.CKR_MECHANISM_PARAM_INVALID), "skip"),
+        ("strict", ERROR, "xfail"),
+        ("strict", VENDOR, "xfail"),
+        ("strict", UNDEFINED, "fail"),
+        ("zeroed", int(ck.CKR_MECHANISM_PARAM_INVALID), "skip"),
+        # The standard knows this one: twelve bytes that are zero are an IV like any other.
+        ("zeroed", ERROR, "fail"),
+    ],
+)
+def test_a_convention_that_is_not_in_the_standard(
+    monkeypatch: pytest.MonkeyPatch, convention: str, code: int, wanted: str
+) -> None:
+    monkeypatch.setattr(aead, "encrypt_single", refusing(code, "C_EncryptInit"))
+    rs = SimpleNamespace(raw=object(), sh=1)
+
+    def encrypt() -> None:
+        aead._encrypt_gcm_generated_iv(rs, 5, None, b"text", convention=convention)
+
+    assert outcome(encrypt) == wanted
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (int(ck.CKR_PIN_INCORRECT), "pass"),
+        (ERROR, "xfail"),
+        (int(ck.CKR_DEVICE_ERROR), "fail"),
+        (int(ck.CKR_SESSION_HANDLE_INVALID), "fail"),
+    ],
+)
+@pytest.mark.parametrize("name", ["test_wrong_pin_does_not_reveal_objects", "test_very_long_pin"])
+def test_a_wrong_pin(monkeypatch: pytest.MonkeyPatch, name: str, code: int, wanted: str) -> None:
+    replace(
+        monkeypatch,
+        pin,
+        _session_for_call=lambda _rs: nullcontext(1),
+        logged_out=lambda *_args: nullcontext(),
+        get_pin_bytes=gives(b"1234"),
+        pin_from_config=gives("1234"),
+        _try_login=gives(code),
+        find_objects=gives([]),
+        login_required=gives(True),
+        _judge_locked_claim=gives(None),
+    )
+    rs = SimpleNamespace(raw=object(), sh=1, slot_id=0)
+    (owner,) = {each for each in vars(pin).values() if hasattr(each, name)}
+    assert outcome(lambda: getattr(owner(), name)(rs, None)) == wanted
