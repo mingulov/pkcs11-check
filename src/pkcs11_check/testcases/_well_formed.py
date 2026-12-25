@@ -267,6 +267,15 @@ _INIT_FLAGS = {
 }
 
 
+def is_device_or_general_error(rv: int) -> bool:
+    """For `remembered_request` around the import of an object that is always the same.
+
+    Any other answer may be about an equal object that is still there: a module may store it
+    only once, and say so with a vendor code or CKR_FUNCTION_FAILED.
+    """
+    return rv in (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR)
+
+
 @contextmanager
 def remembered_request(
     session: Any,

@@ -55,7 +55,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._local_verify import ecdsa_der_local, ecdsa_local
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
-from pkcs11_check.testcases._well_formed import remembered_request
+from pkcs11_check.testcases._well_formed import is_device_or_general_error, remembered_request
 from pkcs11_check.testcases.conftest import (
     import_ec_public_key_negotiated,
     is_known_error,
@@ -180,7 +180,9 @@ def test_rfc6979_ecdsa_verify(p11_raw_session: Any) -> None:
     pub_key = 0
     try:
         try:
-            with remembered_request(rs.sh, "import", _EC_POINT_DER.hex()):
+            with remembered_request(
+                rs.sh, "import", _EC_POINT_DER.hex(), is_error=is_device_or_general_error
+            ):
                 pub_key = import_ec_public_key_negotiated(
                     rs,
                     ec_params=_EC_PARAMS,
@@ -271,7 +273,9 @@ def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any)
     try:
         try:
             # Routes through provision_ec_private_key (create or unwrap depending on module).
-            with remembered_request(rs.sh, "import", "private", _EC_POINT_DER.hex()):
+            with remembered_request(
+                rs.sh, "import", "private", _EC_POINT_DER.hex(), is_error=is_device_or_general_error
+            ):
                 priv_key = provision_ec_private_key(
                     rs,
                     p11_config,
