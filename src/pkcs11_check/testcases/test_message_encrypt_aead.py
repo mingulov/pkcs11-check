@@ -7,7 +7,8 @@ of a message, a changed message between good ones, an output buffer that is too 
 operation that was ended.
 
 The host computes the right answers. If the module does not show the value of its key, it makes
-the messages itself, each alone in an operation of its own.
+the messages itself, each alone in an operation of its own. If it takes no IV of the client for
+an encryption, it makes the IV, and the answer is judged with that one.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import ctypes
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import byref
+from dataclasses import dataclass, field
+from functools import partial
 from typing import NamedTuple
 
 import pytest
@@ -32,7 +35,6 @@ from pkcs11_check.classification import (
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import PackedMechanism
-from pkcs11_check.raw.pack_mechanisms import mech_ccm_message, mech_gcm_message
 from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
@@ -41,6 +43,8 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
     CKF_MULTI_MESSAGE,
+    CKG,
+    CKG_NO_GENERATE,
     CKM_AES_GCM,
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -50,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
+from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases.conftest import (
@@ -121,14 +126,23 @@ SECOND = Text(
 )
 
 
+class Message(NamedTuple):
+    """A text, and its right ciphertext with the tag."""
+
+    text: Text
+    sealed: bytes
+
+
 class Answer(NamedTuple):
     """The last function that was called, its CK_RV, and the output with the tag."""
 
     function: str
     rv: int
-    output: bytes
+    output: bytes = b""
     #: The whole output buffer, also what the module left there without saying so.
-    buffer: bytes
+    buffer: bytes = b""
+    #: The IV of the message, which the module makes if it takes none of the client.
+    iv: bytes = b""
 
 
 _CASES = pytest.mark.parametrize(
@@ -145,85 +159,120 @@ _WAYS = pytest.mark.parametrize(
 )
 
 
-def _packed(case: generated_iv.AeadCase, text: Text, tag: bytes | None) -> PackedMechanism:
-    """The message parameters. ``tag`` is the one to check; without it the buffer is for output."""
-    if case.mechanism == CKM_AES_GCM:
-        packed = mech_gcm_message(case.mechanism, text.iv, tag_bits=TAG_LEN * 8)
-    else:
-        packed = mech_ccm_message(
-            case.mechanism, text.iv, data_len=len(text.plaintext), mac_len=TAG_LEN
-        )
-    if tag is not None:
-        storage, _length = packed.buffer_storage(case.tag_buffer)
-        ctypes.memmove(storage, tag, TAG_LEN)
-    return packed
+def _host(case: generated_iv.AeadCase, value: bytes, text: Text) -> bytes:
+    """The right ciphertext and tag of ``text``, from another implementation."""
+    cipher = AESGCM(value) if case.mechanism == CKM_AES_GCM else AESCCM(value, TAG_LEN)
+    return bytes(cipher.encrypt(text.iv, text.plaintext, text.aad))
 
 
-class Operation(NamedTuple):
-    """A message operation with one key."""
+@dataclass
+class Operation:
+    """A message operation with one key, whose value may be unknown."""
 
     rs: RawSession
     case: generated_iv.AeadCase
     way: Way
     key: int
+    value: bytes | None
+    #: Set while `started` ends the operation: only then may it be started again.
+    _running: bool = False
+    _generator: CKG = CKG_NO_GENERATE
+    #: Encryptions with an IV of the module that only the module itself can judge.
+    _unjudged: list[tuple[Answer, Text, str]] = field(default_factory=list)
 
     @contextmanager
     def started(self) -> Iterator[None]:
         """Start the operation, and end it. A test that ends it itself does not use this."""
         self.start()
+        self._running = True
         try:
             yield
         except BaseException:
             end_message(self.rs.raw, self.rs.sh, self.way.final)
             raise
+        finally:
+            self._running = False
         final = end_message(self.rs.raw, self.rs.sh, self.way.final)
         expect_rv(final, CKR_OK, operation=self.way.final)
+        for answer, text, label in self._unjudged:
+            self._judge_by_decryption(answer, text, label)
 
     def start(self) -> None:
-        packed = _packed(self.case, FIRST, None)
-        rv = start_message(self.rs.raw, self.rs.sh, self.way.init, packed, self.key)
+        if self.way.decrypts:
+            rv = self._init(CKG_NO_GENERATE)
+        else:
+            rv = with_any_iv(self.way.message, self.case.mechanism, self._init, int, proves=False)
         expect_rv(rv, CKR_OK, operation=self.way.init)
 
-    def _input(self, text: Text, sealed: bytes) -> tuple[PackedMechanism, bytes]:
-        if not self.way.decrypts:
-            return _packed(self.case, text, None), text.plaintext
-        return _packed(self.case, text, sealed[-TAG_LEN:]), sealed[:-TAG_LEN]
+    def _init(self, generator: CKG) -> int:
+        self._generator = generator
+        packed = self._packed(FIRST, generator=generator)
+        return start_message(self.rs.raw, self.rs.sh, self.way.init, packed, self.key)
+
+    def _packed(
+        self, text: Text, *, tag: bytes = b"", generator: CKG = CKG_NO_GENERATE
+    ) -> PackedMechanism:
+        """The message parameters. ``tag`` is the one to check; without it, it is an output."""
+        return message_params(
+            self.case, text.iv, data_len=len(text.plaintext), tag=tag, generator=generator
+        )
+
+    def _send(self, message: Message, send: Callable[[PackedMechanism, bytes], Answer]) -> Answer:
+        """``send(parameters, input)`` for ``message``, with an IV that the module takes."""
+        if self.way.decrypts:
+            return send(
+                self._packed(message.text, tag=message.sealed[-TAG_LEN:]),
+                message.sealed[:-TAG_LEN],
+            )
+
+        def encrypt(generator: CKG) -> Answer:
+            if self._running and generator != self._generator:
+                end_message(self.rs.raw, self.rs.sh, self.way.final)
+                expect_rv(self._init(generator), CKR_OK, operation=self.way.init)
+            packed = self._packed(message.text, generator=generator)
+            answer = send(packed, message.text.plaintext)
+            return answer._replace(iv=packed.buffer_bytes(self.case.iv_buffer))
+
+        return with_any_iv(self.way.message, self.case.mechanism, encrypt, lambda answer: answer.rv)
 
     def _output(self, packed: PackedMechanism, out: bytes) -> bytes:
         return out if self.way.decrypts else out + packed.buffer_bytes(self.case.tag_buffer)
 
-    def one(self, text: Text, sealed: bytes, *, room: int | None = None) -> Answer:
+    def one(self, message: Message, *, room: int | None = None) -> Answer:
         """One message in one call. ``room`` is the stated size of the output buffer."""
-        packed, data = self._input(text, sealed)
-        out = (ctypes.c_ubyte * (len(data) + TAG_LEN))(*[_GUARD] * (len(data) + TAG_LEN))
-        length = CK_ULONG(len(out) if room is None else room)
-        rv = int(
-            getattr(self.rs.raw, self.way.message)(
-                self.rs.sh,
-                byref(packed.params),
-                ctypes.sizeof(packed.params),
-                to_ubyte_buf(text.aad),
-                len(text.aad),
-                to_ubyte_buf(data),
-                len(data),
-                out,
-                byref(length),
-            )
-        )
-        output = self._output(packed, bytes(out[: length.value])) if rv == CKR_OK else b""
-        return Answer(self.way.message, rv, output, bytes(out))
+        aad = message.text.aad
 
-    def in_parts(self, text: Text, sealed: bytes) -> Answer:
-        """One message in two parts."""
-        packed, data = self._input(text, sealed)
-        parameters = byref(packed.params), ctypes.sizeof(packed.params)
-        rv = int(
-            getattr(self.rs.raw, self.way.begin)(
-                self.rs.sh, *parameters, to_ubyte_buf(text.aad), len(text.aad)
+        def send(packed: PackedMechanism, data: bytes) -> Answer:
+            out = (ctypes.c_ubyte * (len(data) + TAG_LEN))(*[_GUARD] * (len(data) + TAG_LEN))
+            length = CK_ULONG(len(out) if room is None else room)
+            rv = int(
+                getattr(self.rs.raw, self.way.message)(
+                    self.rs.sh,
+                    byref(packed.params),
+                    ctypes.sizeof(packed.params),
+                    to_ubyte_buf(aad),
+                    len(aad),
+                    to_ubyte_buf(data),
+                    len(data),
+                    out,
+                    byref(length),
+                )
             )
-        )
+            output = self._output(packed, bytes(out[: length.value])) if rv == CKR_OK else b""
+            return Answer(self.way.message, rv, output, bytes(out))
+
+        return self._send(message, send)
+
+    def in_parts(self, message: Message) -> Answer:
+        """One message in two parts."""
+        return self._send(message, partial(self._in_parts, message.text.aad))
+
+    def _in_parts(self, aad: bytes, packed: PackedMechanism, data: bytes) -> Answer:
+        parameters = byref(packed.params), ctypes.sizeof(packed.params)
+        begin = getattr(self.rs.raw, self.way.begin)
+        rv = int(begin(self.rs.sh, *parameters, to_ubyte_buf(aad), len(aad)))
         if rv != CKR_OK:
-            return Answer(self.way.begin, rv, b"", b"")
+            return Answer(self.way.begin, rv)
         collected = b""
         for part, flags in (
             (data[:FIRST_PART], 0),
@@ -244,11 +293,11 @@ class Operation(NamedTuple):
                 )
             )
             if rv != CKR_OK:
-                return Answer(self.way.next, rv, b"", bytes(out))
+                return Answer(self.way.next, rv, buffer=bytes(out))
             collected += bytes(out[: length.value])
-        return Answer(self.way.next, rv, self._output(packed, collected), b"")
+        return Answer(self.way.next, rv, self._output(packed, collected))
 
-    def must_be_right(self, answer: Answer, text: Text, sealed: bytes, what: str) -> None:
+    def must_be_right(self, answer: Answer, message: Message, what: str) -> None:
         """Judge the answer to a valid message; ``what`` says which one it was."""
         label = f"{self.case.name}: {what}"
         if answer.rv != CKR_OK:
@@ -267,22 +316,46 @@ class Operation(NamedTuple):
                 actual=answer.rv,
                 summary=f"{label}: a valid message is refused with {refusal_name(answer.rv)}",
             )
+        text, expected = message.text, message.sealed
+        if self.way.decrypts:
+            expected = text.plaintext
+        elif answer.iv != text.iv:
+            text = text._replace(iv=answer.iv)
+            if self.value is None:
+                self._unjudged.append((answer, text, label))
+                return
+            expected = _host(self.case, self.value, text)
+        self._judge(answer.output, expected, label, answer.function)
+
+    def _judge(self, output: bytes, expected: bytes, label: str, function: str) -> None:
         assert_correct(
-            actual=answer.output,
-            expected=text.plaintext if self.way.decrypts else sealed,
+            actual=output,
+            expected=expected,
             label=label,
-            operation=answer.function,
+            operation=function,
             mechanism=self.case.name,
         )
+
+    def _judge_by_decryption(self, answer: Answer, text: Text, label: str) -> None:
+        """The module has to understand its own message, if nobody else knows the key."""
+        if not self.rs.has_mechanism_flag(self.case.name, DECRYPT.flag):
+            pytest.skip(
+                f"{label}: not judged. The module makes the IV itself, does not show the value of "
+                "its key and does not decrypt messages"
+            )
+        _require_message_functions(self.rs, DECRYPT.init, DECRYPT.message, DECRYPT.final)
+        back = Operation(self.rs, self.case, DECRYPT, self.key, None)
+        message = Message(text, answer.output)
+        with back.started():
+            back.must_be_right(back.one(message), message, f"{label}, decrypted again")
 
 
 def _seal(
     rs: RawSession, case: generated_iv.AeadCase, key: int, value: bytes | None, *texts: Text
-) -> list[bytes]:
-    """The right ciphertext and tag of each text."""
+) -> list[Message]:
+    """Each text with its right ciphertext, and with the IV of the module if it makes that."""
     if value is not None:
-        cipher = AESGCM(value) if case.mechanism == CKM_AES_GCM else AESCCM(value, TAG_LEN)
-        return [bytes(cipher.encrypt(text.iv, text.plaintext, text.aad)) for text in texts]
+        return [Message(text, _host(case, value, text)) for text in texts]
     if not rs.has_mechanism_flag(case.name, ENCRYPT.flag):
         pytest.skip(
             f"{case.name}: the module does not show the value of its key and does not encrypt "
@@ -291,25 +364,25 @@ def _seal(
     _require_message_functions(rs, ENCRYPT.init, ENCRYPT.message, ENCRYPT.final)
     made = []
     for text in texts:
-        alone = Operation(rs, case, ENCRYPT, key)
+        alone = Operation(rs, case, ENCRYPT, key, None)
         with alone.started():
-            answer = alone.one(text, b"")
+            answer = alone.one(Message(text, b""))
         expect_rv(answer.rv, CKR_OK, operation=answer.function)
-        made.append(answer.output)
+        made.append(Message(text._replace(iv=answer.iv), answer.output))
     return made
 
 
 @contextmanager
 def _ready(
     rs: RawSession, case: generated_iv.AeadCase, way: Way, *texts: Text
-) -> Iterator[tuple[Operation, list[bytes]]]:
-    """An operation that can start, and the right messages; or skip."""
+) -> Iterator[tuple[Operation, list[Message]]]:
+    """An operation that can start, and the messages of ``texts``; or skip."""
     if not rs.has_mechanism_flag(case.name, way.flag):
         pytest.skip(f"{case.name} does not advertise CKF_MESSAGE_{way.name.upper()}")
     _require_message_functions(rs, way.init, way.message, way.final)
     key, value = generated_iv.make_key(rs, case)
     try:
-        yield Operation(rs, case, way, key), _seal(rs, case, key, value, *texts)
+        yield Operation(rs, case, way, key, value), _seal(rs, case, key, value, *texts)
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
 
@@ -337,14 +410,12 @@ def test_second_message_of_an_operation(
     p11_module_session: RawSession, case: generated_iv.AeadCase, way: Way
 ) -> None:
     """Two messages after one Init: both are right, with their own IV, data and length."""
-    with _ready(p11_module_session, case, way, FIRST, SECOND) as (operation, sealed):
+    with _ready(p11_module_session, case, way, FIRST, SECOND) as (operation, (first, second)):
         with operation.started():
-            answer = operation.one(FIRST, sealed[0])
-            operation.must_be_right(answer, FIRST, sealed[0], f"first {way.name}ed message")
-            answer = operation.one(SECOND, sealed[1])
-            operation.must_be_right(
-                answer, SECOND, sealed[1], f"second {way.name}ed message of one operation"
-            )
+            answer = operation.one(first)
+            operation.must_be_right(answer, first, f"first {way.name}ed message")
+            answer = operation.one(second)
+            operation.must_be_right(answer, second, f"second {way.name}ed message of one operation")
 
 
 @_CASES
@@ -354,15 +425,15 @@ def test_message_in_parts(
 ) -> None:
     """A message in two parts is right, and CKF_END_OF_MESSAGE ends it but not the operation."""
     rs = p11_module_session
-    with _ready(rs, case, way, SECOND, FIRST) as (operation, sealed):
+    with _ready(rs, case, way, SECOND, FIRST) as (operation, (second, first)):
         if not _has_parts(rs, way):
             _parts_missing(rs, case, way)
         with operation.started():
-            answer = operation.in_parts(SECOND, sealed[0])
+            answer = operation.in_parts(second)
             if answer[:2] == (way.begin, CKR_FUNCTION_NOT_SUPPORTED):
                 _parts_missing(rs, case, way)
-            operation.must_be_right(answer, SECOND, sealed[0], f"{way.name}ed message in parts")
-            answer = operation.one(FIRST, sealed[1])
+            operation.must_be_right(answer, second, f"{way.name}ed message in parts")
+            answer = operation.one(first)
             what = f"{way.name}ed message after one in parts"
             if answer.rv == CKR_OPERATION_ACTIVE:
                 fail_as(
@@ -375,7 +446,7 @@ def test_message_in_parts(
                     summary=f"{way.next} with CKF_END_OF_MESSAGE returned CKR_OK, but the message "
                     f"did not end: {way.message} returned CKR_OPERATION_ACTIVE",
                 )
-            operation.must_be_right(answer, FIRST, sealed[1], what)
+            operation.must_be_right(answer, first, what)
 
 
 def _judge_changed(
@@ -427,23 +498,23 @@ def test_changed_message_between_good_ones(
     """
     rs = p11_module_session
     records: list[Classification | None] = []
-    with _ready(rs, case, DECRYPT, FIRST, SECOND) as (operation, sealed):
+    with _ready(rs, case, DECRYPT, FIRST, SECOND) as (operation, (first, second)):
         with operation.started():
-            answer = operation.one(FIRST, sealed[0])
-            operation.must_be_right(answer, FIRST, sealed[0], "good message before a changed one")
+            answer = operation.one(first)
+            operation.must_be_right(answer, first, "good message before a changed one")
 
-            answer = operation.one(SECOND, _last_byte_changed(sealed[1]))
+            answer = operation.one(second._replace(sealed=_last_byte_changed(second.sealed)))
             records.append(_judge_changed(case, answer, SECOND, "tag"))
             if _has_parts(rs, DECRYPT):
-                other = SECOND._replace(aad=_last_byte_changed(SECOND.aad))
-                answer = operation.in_parts(other, sealed[1])
+                other = second.text._replace(aad=_last_byte_changed(second.text.aad))
+                answer = operation.in_parts(second._replace(text=other))
                 if answer[:2] != (DECRYPT.begin, CKR_FUNCTION_NOT_SUPPORTED):
                     records.append(_judge_changed(case, answer, SECOND, "AAD (in parts)"))
             # An accepted forgery comes before anything that the next message shows.
             raise_strongest([r for r in records if r is not None and r.outcome == "fail"])
 
-            answer = operation.one(FIRST, sealed[0])
-            operation.must_be_right(answer, FIRST, sealed[0], "good message after a refused one")
+            answer = operation.one(first)
+            operation.must_be_right(answer, first, "good message after a refused one")
     raise_strongest([r for r in records if r is not None])
 
 
@@ -453,11 +524,11 @@ def test_message_output_buffer_too_small(
     p11_module_session: RawSession, case: generated_iv.AeadCase, way: Way
 ) -> None:
     """A buffer that lacks one byte: CKR_BUFFER_TOO_SMALL, nothing beyond it, and a next try."""
-    with _ready(p11_module_session, case, way, FIRST) as (operation, sealed):
+    with _ready(p11_module_session, case, way, FIRST) as (operation, (first,)):
         room = len(FIRST.plaintext) - 1
         label = f"{case.name}: {way.message} with an output buffer that lacks one byte"
         with operation.started():
-            answer = operation.one(FIRST, sealed[0], room=room)
+            answer = operation.one(first, room=room)
             if answer.buffer[room:] != bytes([_GUARD]) * (len(answer.buffer) - room):
                 fail_as(
                     "wrong_result",
@@ -489,9 +560,9 @@ def test_message_output_buffer_too_small(
                 operation=way.message,
                 mechanism=case.name,
             )
-            answer = operation.one(FIRST, sealed[0])
+            answer = operation.one(first)
             operation.must_be_right(
-                answer, FIRST, sealed[0], f"{way.name}ed message after CKR_BUFFER_TOO_SMALL"
+                answer, first, f"{way.name}ed message after CKR_BUFFER_TOO_SMALL"
             )
 
 
@@ -538,7 +609,7 @@ def test_ended_operation_takes_no_message(
         pytest.skip(f"no AES-GCM or AES-CCM with CKF_MESSAGE_{way.name.upper()}")
     if end is _end_by_cancel and not hasattr(rs.raw, "C_SessionCancel"):
         pytest.skip("C_SessionCancel is not in the function list of the module")
-    with _ready(rs, case, way, FIRST) as (operation, sealed):
+    with _ready(rs, case, way, FIRST) as (operation, (first,)):
         operation.start()
         called, rv = end(operation)
         function = called.removesuffix("(NULL)")
@@ -550,7 +621,7 @@ def test_ended_operation_takes_no_message(
             allowed = () if end is _end_by_final else (CKR_OPERATION_CANCEL_FAILED,)
             classify_negative_rv(rv, allowed, label=label, operation=function)
             pytest.skip(f"{called} could not end the operation ({ckr_name(rv)})")
-        answer = operation.one(FIRST, sealed[0])
+        answer = operation.one(first)
         if answer.rv == CKR_OK:
             end_message(rs.raw, rs.sh, way.final)
             classify(

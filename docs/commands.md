@@ -181,10 +181,10 @@ that counts them). With `--isolation test` the empty user name goes out three ti
 once, so up to 69. A good login follows each try, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
-With a configured SO PIN, up to 4 wrong SO tries: the wrong SO PIN test (1, followed by a
-good SO login) and three crash probes with NULL arguments (3, only on a module that counts
-them; a good SO login follows each one). One of them, `C_InitToken` with a NULL label, sends
-the fixed SO PIN `1234`. Without a configured SO PIN: none.
+With a configured SO PIN, up to 3 wrong SO tries: the wrong SO PIN test (1, followed by a
+good SO login) and two crash probes with a NULL PIN, one for the login and one for
+`C_InitToken` (2, only on a module that counts them; a good SO login follows each one).
+Without a configured SO PIN: none.
 
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
@@ -240,9 +240,11 @@ prints a PIN that you gave. A planned shard gets the receipt state `incomplete` 
 in the folder `pkcs11-check-pins-*` in the directory for temporary files; only your user can read it.
 
 Five tests call `C_InitPIN`, `C_SetPIN` or `C_InitToken` with a NULL argument on your token. A
-correct module refuses them. A module that accepts one can change a PIN or erase the token. A
-login with the configured PINs follows each call, and the run stops in the same way if the token
-refuses them; nobody knows the new PIN then.
+correct module refuses them. A module that accepts one can change a PIN or erase the token. The
+probes of `C_InitPIN` and `C_InitToken` send the configured SO PIN, so that such a module really
+gets to the NULL argument. If it accepts that, the security officer sets the configured user PIN
+again; objects that were erased are lost. A login with the configured PINs follows each call, and
+the run stops in the same way if the token refuses them; nobody knows the new PIN then.
 
 Tests that initialize a token or lock a PIN on purpose need a throwaway token of their own, with
 all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CMD` and

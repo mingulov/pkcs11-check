@@ -1058,68 +1058,52 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
 
     Passes a CK_ATTRIBUTE whose ulValueLen claims ULONG_MAX bytes over an
     honestly mapped region when the magnitude is mappable, else over an
-    explicitly unbacked (honest=0) small buffer.
+    explicitly unbacked (honest=0) small buffer. C_GetAttributeValue and
+    C_SetAttributeValue get a real object: with handle 0 a module that looks
+    at the object first would never come to the length.
 
-    Prints ``rv={int}`` unconditionally.
+    Prints ``rv={int}``, or SETUP_XFAIL if the token does not make the object.
     """
     raw = ctx.raw
     assert ctx.sh is not None
     sh: int = ctx.sh
     op: str = extra["op"]
-
-    try:
-        region, _keepalive = _demand_readable_or_hostile(_CK_ULONG_MAX)
-    except HoneypotUnavailable as exc:
-        print(f"SETUP_XFAIL:{exc}", flush=True)
-        return
-    buf = region.ptr
-
-    if op == "C_GetAttributeValue":
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_CLASS
-        attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
-        attr.ulValueLen = _CK_ULONG_MAX
-        if not region.honest:
-            print(
-                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
-                flush=True,
-            )
-        # Object handle 0 -- module may reject handle before reading attr
-        note_large_request("C_GetAttributeValue")
-        rv = raw.C_GetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
-        print(f"rv={int(rv)}")
-
-    elif op == "C_SetAttributeValue":
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_TOKEN
-        attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
-        attr.ulValueLen = _CK_ULONG_MAX
-        if not region.honest:
-            print(
-                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
-                flush=True,
-            )
-        note_large_request("C_SetAttributeValue")
-        rv = raw.C_SetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
-        print(f"rv={int(rv)}")
-
-    elif op == "C_CreateObject":
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_CLASS
-        attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
-        attr.ulValueLen = _CK_ULONG_MAX
-        if not region.honest:
-            print(
-                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
-                flush=True,
-            )
-        handle = CK_OBJECT_HANDLE(0)
-        note_large_request("C_CreateObject")
-        rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
-        print(f"rv={int(rv)}")
-
-    else:
+    if op not in ("C_GetAttributeValue", "C_SetAttributeValue", "C_CreateObject"):
         raise ValueError(f"arithmetic_overflow attribute_value_len_overflow: unknown op {op!r}")
+
+    base_object = None
+    if op != "C_CreateObject" and (base_object := _create_data_object(ctx)) is None:
+        return
+    try:
+        try:
+            region, _keepalive = _demand_readable_or_hostile(_CK_ULONG_MAX)
+        except HoneypotUnavailable as exc:
+            print(f"SETUP_XFAIL:{exc}", flush=True)
+            return
+        attr = CK_ATTRIBUTE()
+        # A label can be changed. Another attribute may be read-only, which is a second fault.
+        attr.type = CKA_LABEL if op == "C_SetAttributeValue" else CKA_CLASS
+        attr.pValue = ctypes.cast(region.ptr, ctypes.c_void_p)
+        attr.ulValueLen = _CK_ULONG_MAX
+        if not region.honest:
+            print(
+                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
+                flush=True,
+            )
+        if op == "C_GetAttributeValue":
+            note_large_request("C_GetAttributeValue")
+            rv = raw.C_GetAttributeValue(sh, base_object, ctypes.pointer(attr), 1)
+        elif op == "C_SetAttributeValue":
+            note_large_request("C_SetAttributeValue")
+            rv = raw.C_SetAttributeValue(sh, base_object, ctypes.pointer(attr), 1)
+        else:
+            handle = CK_OBJECT_HANDLE(0)
+            note_large_request("C_CreateObject")
+            rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
+        print(f"rv={int(rv)}")
+    finally:
+        if base_object is not None:
+            destroy_quietly(raw, sh, base_object)
 
 
 def _run_generate_key_pair_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:

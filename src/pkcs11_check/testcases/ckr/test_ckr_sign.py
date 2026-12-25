@@ -17,8 +17,8 @@ from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKF_SIGN,
-    CKM_AES_ECB,
     CKM_RSA_PKCS,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_RSA_PKCS,
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
@@ -40,20 +40,23 @@ class TestSignInitErrors:
     """Per-parameter error conditions for C_SignInit (Sec.5.10.1)."""
 
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """Using encrypt mechanism for sign -> CKR_MECHANISM_INVALID."""
+        """Using the mechanism that made the key for sign -> CKR_MECHANISM_INVALID.
+
+        It fits the key, so a module that looks at the key type first has nothing to refuse.
+        """
         rs = p11_raw_session
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
                     kind="policy",
-                    label="C_SignInit:AES-mechanism",
+                    label="C_SignInit:key-generation-mechanism",
                     operation="C_SignInit",
                     actual=rv,
-                    summary="Should have rejected AES_ECB as signing mechanism",
+                    summary="Should have rejected RSA_PKCS_KEY_PAIR_GEN as signing mechanism",
                 )
             assert_ckr(CKR_SIGN["init_mechanism_invalid"], rv, ckr_strict)
         finally:

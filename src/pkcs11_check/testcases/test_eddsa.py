@@ -46,7 +46,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._ec_export import RawECPointFamily, read_raw_ec_point_or_xfail
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -98,6 +100,13 @@ def _verify_eddsa_params(rs: Any, pub: int, data: bytes, sig: bytes, mech_param:
 def _sign_eddsa(rs: Any, priv: int, data: bytes) -> bytes:
     """Sign RFC8410 pure data with CKM_EDDSA and explicit NULL params."""
     return _sign_eddsa_params(rs, priv, data, mech_simple(CKM_EDDSA))
+
+
+def _sign_of_length(rs: Any, priv: int, size: int) -> bytes:
+    """Sign ``size`` bytes. A module may have a limit on that."""
+    return large_request(
+        lambda length: _sign_eddsa(rs, priv, b"a" * length), size, "C_Sign", mechanism=CKM_EDDSA
+    )
 
 
 def _verify_eddsa(rs: Any, pub: int, data: bytes, sig: bytes) -> bool:
@@ -260,7 +269,7 @@ class TestEdDSASignVerify:
         assert len(signature) == 64  # Ed25519 = 64 bytes
 
         result = _verify_eddsa(rs, pub, data, signature)
-        assert result is True
+        require_verified(result, mechanism=CKM_EDDSA)
 
     def test_wrong_data_fails(self, p11_raw_session: Any, ed25519_keypair: tuple[int, int]) -> None:
         """Verification with wrong data must fail."""
@@ -280,9 +289,8 @@ class TestEdDSASignVerify:
         """Ed25519 signatures are always exactly 64 bytes."""
         rs = p11_raw_session
         _, priv = ed25519_keypair
-        for data in [b"", b"x", b"a" * 1000]:
-            sig = _sign_eddsa(rs, priv, data)
-            assert len(sig) == 64
+        for size in (0, 1, 1000):
+            assert len(_sign_of_length(rs, priv, size)) == 64
 
     def test_different_data_different_signatures(
         self, p11_raw_session: Any, ed25519_keypair: tuple[int, int]
@@ -445,7 +453,7 @@ class TestEd448:
         signature = _sign_eddsa(rs, priv, data)
         assert len(signature) == 114, f"Ed448 signature must be 114 bytes, got {len(signature)}"
         result = _verify_eddsa(rs, pub, data, signature)
-        assert result is True
+        require_verified(result, mechanism=CKM_EDDSA)
 
     def test_wrong_data_fails(self, p11_raw_session: Any, ed448_keypair: tuple[int, int]) -> None:
         """Verification with wrong data must fail."""
@@ -463,9 +471,8 @@ class TestEd448:
         """Ed448 signatures are always exactly 114 bytes."""
         rs = p11_raw_session
         _, priv = ed448_keypair
-        for data in [b"", b"x", b"a" * 1000]:
-            sig = _sign_eddsa(rs, priv, data)
-            assert len(sig) == 114
+        for size in (0, 1, 1000):
+            assert len(_sign_of_length(rs, priv, size)) == 114
 
 
 # ---------------------------------------------------------------------------
@@ -553,7 +560,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa(rs, priv, data)
         assert len(signature) == 64
 
-        assert _verify_eddsa(rs, pub, data, signature) is True
+        require_verified(_verify_eddsa(rs, pub, data, signature), mechanism=CKM_EDDSA)
 
     def test_edwards25519_ctx_roundtrip(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]
@@ -567,7 +574,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 64
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
     def test_edwards25519_ph_roundtrip(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]
@@ -581,7 +588,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 64
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
     def test_edwards448_ctx_roundtrip(
         self, p11_raw_session: Any, edwards448_curve_name_keypair: tuple[int, int]
@@ -595,7 +602,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 114
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
     def test_edwards448_ph_roundtrip(
         self, p11_raw_session: Any, edwards448_curve_name_keypair: tuple[int, int]
@@ -609,7 +616,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 114
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
     def test_eddsa_context_mismatch_does_not_verify(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]
@@ -669,7 +676,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 64
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
         pure_sig = _sign_verified(rs, pub, priv, data)
         if _verify_eddsa_params(rs, pub, data, pure_sig, mech):
@@ -702,7 +709,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 64
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
         pure_sig = _sign_verified(rs, pub, priv, data)
         if _verify_eddsa_params(rs, pub, data, pure_sig, mech):
@@ -731,7 +738,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 64
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
     def test_edwards25519_ctx_max_length_roundtrip(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]
@@ -745,7 +752,7 @@ class TestEdDSAParametrizedModes:
         signature = _sign_eddsa_params(rs, priv, data, mech)
         assert len(signature) == 64
 
-        assert _verify_eddsa_params(rs, pub, data, signature, mech) is True
+        require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
 
     def test_eddsa_ph_mode_does_not_cross_verify(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]

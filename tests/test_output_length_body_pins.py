@@ -254,5 +254,5 @@ def test_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
 @pytest.mark.parametrize("case", CASES, ids=IDS)
 def test_underfill_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """CKR_OK with silent underfill fails wrong_result through the real oracle."""
-    with pytest.raises(pytest.fail.Exception, match="under-filled"):
+    with pytest.raises(pytest.fail.Exception, match="did not give the whole output"):
         _drive(monkeypatch, case, _UNDERFILL, mock_oracle=False)

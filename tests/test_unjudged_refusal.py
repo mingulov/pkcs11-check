@@ -30,6 +30,7 @@ from pkcs11_check.raw.rv import (
     share_requests,
     worked_in,
 )
+from pkcs11_check.testcases._probes import ckr_raw_state, session
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
@@ -39,6 +40,7 @@ from pkcs11_check.testcases._unjudged_refusal import (
     refused_call_from,
     refused_call_line,
 )
+from pkcs11_check.testcases.ckr import test_ckr_raw_state
 
 ECB = int(ck.CKM_AES_ECB)
 
@@ -282,6 +284,50 @@ def _raw() -> RawPKCS11:
     raw = RawPKCS11(funclist_ptr=ctypes.addressof(table := ctypes.create_string_buffer(8192)))
     raw._table = table  # type: ignore[attr-defined]
     return raw
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_token_without_a_mechanism_to_sign_twice_is_no_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], listed: bool
+) -> None:
+    """The probe signs with AES-CMAC or HMAC. The parent names the one that was missing last."""
+    raw, asked = _raw(), []
+
+    def make_key(*args: Any) -> int:
+        args[-1]._obj.value = 5
+        return int(ck.CKR_OK)
+
+    def sign(_sh: int, mechanism: Any, _key: int) -> int:
+        asked.append(int(mechanism._obj.mechanism))
+        return int(ck.CKR_MECHANISM_INVALID)
+
+    def list_mechanisms(_slot: int, out: Any, count: Any) -> int:
+        offered = [ck.CKM_AES_KEY_GEN, *([ck.CKM_SHA256_HMAC] if listed else [])]
+        count._obj.value = len(offered)
+        if out is not None:
+            out[: len(offered)] = offered
+        return int(ck.CKR_OK)
+
+    raw._funcs.update(C_GenerateKey=make_key, C_SignInit=sign, C_GetMechanismList=list_mechanisms)
+
+    def run_probe(_name: str, params: dict[str, Any], **_given: Any) -> SimpleNamespace:
+        ctx = session.ProbeContext(raw, 1, 0, lambda: None, "m")
+        with pytest.raises(CkrAssertionError) as refused:
+            ckr_raw_state._run(ctx, params)
+        session._emit_refused_call(raw, 0, refused.value)
+        return SimpleNamespace(returncode=1, stdout=capsys.readouterr().out, stderr="Traceback")
+
+    monkeypatch.setattr(test_ckr_raw_state, "run_probe", run_probe)
+    monkeypatch.setattr(test_ckr_raw_state, "pin_from_config", lambda _config: None)
+    with pytest.raises(CkrAssertionError) as ended:
+        test_ckr_raw_state.TestOperationActive().test_double_sign_init(SimpleNamespace(module="m"))
+    assert asked == [ck.CKM_AES_CMAC, ck.CKM_SHA256_HMAC]
+    report = _judge(ended.value)
+    assert report.outcome == "skipped"
+    if listed:
+        assert "C_SignInit(CKM_SHA256_HMAC) refused" in report.wasxfail
+    else:
+        assert "C_SignInit: the token does not offer CKM_SHA256_HMAC" in report.longrepr[2]
 
 
 @pytest.mark.parametrize("code", sorted(REFUSAL_RVS))

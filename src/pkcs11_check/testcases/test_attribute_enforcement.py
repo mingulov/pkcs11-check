@@ -8,6 +8,7 @@ and CKA_START_DATE / CKA_END_DATE date attributes.
 
 from __future__ import annotations
 
+import ctypes
 from typing import Any, NoReturn
 
 import pytest
@@ -15,12 +16,15 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
 from pkcs11_check.classification import fail_as
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
+    _cancel_operation,
     destroy_quietly,
     gen_rsa_keypair,
     read_attributes,
     set_attributes,
     sign_single,
+    to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -30,6 +34,7 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKA_ALWAYS_AUTHENTICATE,
     CKA_CHECK_VALUE,
     CKA_COPYABLE,
@@ -42,10 +47,14 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_START_DATE,
     CKA_TOKEN,
+    CKF_SIGN,
     CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_RSA_PKCS,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKM_SHA256_RSA_PKCS,
+    CKM_SHA384_RSA_PKCS,
+    CKM_SHA512_RSA_PKCS,
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -1517,6 +1526,87 @@ class TestCheckValue:
             destroy_quietly(rs.raw, rs.sh, key2)
 
 
+#: Mechanisms without parameters for a signature with an RSA key.
+_RSA_SIGNATURES = {
+    "SHA256_RSA_PKCS": CKM_SHA256_RSA_PKCS,
+    "SHA384_RSA_PKCS": CKM_SHA384_RSA_PKCS,
+    "SHA512_RSA_PKCS": CKM_SHA512_RSA_PKCS,
+    "RSA_PKCS": CKM_RSA_PKCS,
+}
+
+
+def _why_login_is_not_checked(rs: Any, key: int) -> str | None:
+    """Sign once with an RSA key that says it wants a login for each use, and do not log in.
+
+    None if the token refuses that with CKR_USER_NOT_LOGGED_IN, a failure if it signs. Any other
+    answer says nothing about the login, and is returned as a text. These are plain calls,
+    because the recipes log in for such a key.
+    """
+    reason = f"the token lists no {', '.join(_RSA_SIGNATURES)} for signatures"
+    for name, number in _RSA_SIGNATURES.items():
+        if not rs.has_mechanism_flag(name, CKF_SIGN):
+            continue
+        called, mechanism = "C_SignInit", mech_simple(number)
+        rv = rs.raw.C_SignInit(rs.sh, mechanism.byref(), key)
+        if rv == CKR_OK:
+            called, data = "C_Sign", b"test data for signing"
+            signature, length = (ctypes.c_ubyte * 512)(), CK_ULONG(512)
+            rv = None
+            try:
+                rv = rs.raw.C_Sign(
+                    rs.sh, to_ubyte_buf(data), len(data), signature, ctypes.byref(length)
+                )
+            finally:
+                if rv != CKR_OK:
+                    _cancel_operation(rs.raw, rs.sh, int(CKF_SIGN))
+            if rv == CKR_OK:
+                _fail_signed_without_login(
+                    int(length.value),
+                    mechanism=f"CKM_{name}",
+                    summary="the key reports CKA_ALWAYS_AUTHENTICATE TRUE but signs without the "
+                    "login with CKU_CONTEXT_SPECIFIC",
+                )
+        if rv == CKR_USER_NOT_LOGGED_IN:
+            return None
+        reason = f"{called} (CKM_{name}) answered {ckr_name(rv)}"
+        if called == "C_Sign":
+            break
+    return reason
+
+
+def _fail_signed_without_login(length: int, *, mechanism: str, summary: str) -> NoReturn:
+    """The verdict on CKR_OK from C_Sign for a key of 2048 bits that wants a login first."""
+    detail = {
+        "attribute": CKA_ALWAYS_AUTHENTICATE,
+        "producer_operation": "C_GenerateKeyPair",
+        "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
+    }
+    if length != 256:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label="CKA_ALWAYS_AUTHENTICATE:first-sign-without-reauth",
+            operation="C_Sign",
+            mechanism=mechanism,
+            detail={**detail, "expected_length": 256, "actual_length": length},
+            summary=(
+                "C_Sign without context-specific login returned CKR_OK "
+                "but produced an empty or malformed RSA-2048 signature"
+            ),
+        )
+    fail_as(
+        "self_contradiction",
+        kind="policy",
+        label="CKA_ALWAYS_AUTHENTICATE:first-sign-without-reauth",
+        operation="C_Sign",
+        mechanism=mechanism,
+        expected=CKR_USER_NOT_LOGGED_IN,
+        actual=CKR_OK,
+        detail={**detail, "signature_length": length},
+        summary=summary,
+    )
+
+
 class TestAlwaysAuthenticate:
     """CKA_ALWAYS_AUTHENTICATE - re-authentication per-operation.
 
@@ -1555,15 +1645,25 @@ class TestAlwaysAuthenticate:
                 producer_operation="C_GenerateKeyPair",
                 producer_mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             )
-            _assert_attribute(
-                val,
-                False,
-                attr=CKA_ALWAYS_AUTHENTICATE,
-                label="CKA_ALWAYS_AUTHENTICATE default after C_GenerateKeyPair",
-                producer_operation="C_GenerateKeyPair",
-                producer_mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
-                reason="self_contradiction",
+            if not val:
+                return
+            # A stricter rule than the default. The key tells it, so a client that reads the
+            # attribute can use the key (`raw.key_login`), but only if the token means it.
+            reason = _why_login_is_not_checked(rs, priv)
+            unchecked = f"; the enforcement was not checked: {reason}" if reason else ""
+            label = "CKA_ALWAYS_AUTHENTICATE default after C_GenerateKeyPair"
+            classification.classify(
+                "honest_deviation",
                 kind="policy",
+                label=label,
+                operation="C_GetAttributeValue",
+                mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+                detail={
+                    "attribute": CKA_ALWAYS_AUTHENTICATE,
+                    "producer_operation": "C_GenerateKeyPair",
+                    "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
+                },
+                summary=f"{label}: got True, expected False{unchecked}",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1809,39 +1909,9 @@ class TestAlwaysAuthenticate:
                         "a non-canonical clean CKR"
                     ),
                 )
-            if len(sig) != 256:
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
-                    label="CKA_ALWAYS_AUTHENTICATE:first-sign-without-reauth",
-                    operation="C_Sign",
-                    mechanism="CKM_RSA_PKCS",
-                    detail={
-                        "attribute": CKA_ALWAYS_AUTHENTICATE,
-                        "expected_length": 256,
-                        "actual_length": len(sig),
-                        "producer_operation": "C_GenerateKeyPair",
-                        "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
-                    },
-                    summary=(
-                        "C_Sign without context-specific login returned CKR_OK "
-                        "but produced an empty or malformed RSA-2048 signature"
-                    ),
-                )
-            fail_as(
-                "self_contradiction",
-                kind="policy",
-                label="CKA_ALWAYS_AUTHENTICATE:first-sign-without-reauth",
-                operation="C_Sign",
+            _fail_signed_without_login(
+                len(sig),
                 mechanism="CKM_RSA_PKCS",
-                expected=CKR_USER_NOT_LOGGED_IN,
-                actual=CKR_OK,
-                detail={
-                    "attribute": CKA_ALWAYS_AUTHENTICATE,
-                    "signature_length": len(sig),
-                    "producer_operation": "C_GenerateKeyPair",
-                    "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
-                },
                 summary=(
                     "C_Sign succeeded on a proven CKA_ALWAYS_AUTHENTICATE=True key "
                     "without a prior CKU_CONTEXT_SPECIFIC login"

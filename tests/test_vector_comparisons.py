@@ -109,9 +109,6 @@ def test_declaration_records_the_terminal_comparison(
     elif outcome == "interrupted":
         with pytest.raises(RuntimeError, match="no answer"):
             invoke()
-    elif name == "keygen":
-        with pytest.raises(AssertionError, match="roundtrip failed"):
-            invoke()
     else:
         with pytest.raises(pytest.fail.Exception):
             invoke()

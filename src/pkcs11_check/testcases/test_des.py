@@ -67,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -583,7 +584,9 @@ class TestDESMAC:
                 xfail_if_known_ckr(exc, (CKR_MECHANISM_INVALID,), refused)
                 raise
             assert len(mac) > 0
-            assert verify_single(rs.raw, rs.sh, key, CKM_DES_MAC, data, mac)
+            require_verified(
+                verify_single(rs.raw, rs.sh, key, CKM_DES_MAC, data, mac), mechanism=CKM_DES_MAC
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -617,14 +620,17 @@ class TestDESMAC:
                 xfail_if_known_ckr(exc, (CKR_MECHANISM_INVALID,), refused)
                 raise
             assert len(mac) == mac_len
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_DES_MAC_GENERAL,
-                data,
-                mac,
-                mech_param=mech_ulong(CKM_DES_MAC_GENERAL, mac_len),
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_DES_MAC_GENERAL,
+                    data,
+                    mac,
+                    mech_param=mech_ulong(CKM_DES_MAC_GENERAL, mac_len),
+                ),
+                mechanism=CKM_DES_MAC_GENERAL,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1005,7 +1011,9 @@ class TestDES3MAC:
         try:
             mac = sign_single(rs.raw, rs.sh, key, CKM_DES3_MAC, data)
             assert len(mac) > 0
-            assert verify_single(rs.raw, rs.sh, key, CKM_DES3_MAC, data, mac)
+            require_verified(
+                verify_single(rs.raw, rs.sh, key, CKM_DES3_MAC, data, mac), mechanism=CKM_DES3_MAC
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1034,14 +1042,17 @@ class TestDES3MAC:
                 mech_param=mech_ulong(CKM_DES3_MAC_GENERAL, mac_len),
             )
             assert len(mac) == mac_len
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_DES3_MAC_GENERAL,
-                data,
-                mac,
-                mech_param=mech_ulong(CKM_DES3_MAC_GENERAL, mac_len),
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_DES3_MAC_GENERAL,
+                    data,
+                    mac,
+                    mech_param=mech_ulong(CKM_DES3_MAC_GENERAL, mac_len),
+                ),
+                mechanism=CKM_DES3_MAC_GENERAL,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1063,7 +1074,9 @@ class TestDES3MAC:
         try:
             mac = sign_single(rs.raw, rs.sh, key, CKM_DES3_CMAC, data)
             assert len(mac) > 0
-            assert verify_single(rs.raw, rs.sh, key, CKM_DES3_CMAC, data, mac)
+            require_verified(
+                verify_single(rs.raw, rs.sh, key, CKM_DES3_CMAC, data, mac), mechanism=CKM_DES3_CMAC
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1119,14 +1132,17 @@ class TestDES3MAC:
                 mech_param=mech_ulong(CKM_DES3_CMAC_GENERAL, mac_len),
             )
             assert len(mac) == mac_len
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_DES3_CMAC_GENERAL,
-                data,
-                mac,
-                mech_param=mech_ulong(CKM_DES3_CMAC_GENERAL, mac_len),
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_DES3_CMAC_GENERAL,
+                    data,
+                    mac,
+                    mech_param=mech_ulong(CKM_DES3_CMAC_GENERAL, mac_len),
+                ),
+                mechanism=CKM_DES3_CMAC_GENERAL,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

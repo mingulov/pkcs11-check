@@ -116,10 +116,10 @@ def test_encrypt_final_requires_needed_when_retry_expected(
     assert get_records()[-1].reason == "probe_incomplete"
 
 
-def test_encrypt_final_short_retry_fails_against_needed(
+def test_encrypt_final_short_retry_with_a_wrong_output_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A retry shorter than the reported capacity cites the provider length."""
+    """A retry may be shorter than the named capacity, but not with a wrong output."""
     monkeypatch.setattr(
         raw_buffer,
         "_run_probe",
@@ -138,12 +138,9 @@ def test_encrypt_final_short_retry_fails_against_needed(
             "OK\n"
         ),
     )
-    with pytest.raises(pytest.fail.Exception, match="expected 32"):
+    with pytest.raises(pytest.fail.Exception, match="RETRY_OUTPUT_CORRECT"):
         _ENCRYPT_FINAL(_config())
-    assert [record.reason for record in get_records()] == [
-        "self_contradiction",
-        "wrong_result",
-    ]
+    assert [record.reason for record in get_records()] == ["wrong_result"]
 
 
 def test_encrypt_final_probe_reports_provider_needed() -> None:

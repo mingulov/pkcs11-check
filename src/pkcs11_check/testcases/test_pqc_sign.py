@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_256F,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     read_value_if_given,
@@ -384,7 +385,7 @@ class TestMLDSAHedgeVariants:
                 sig,
                 mech_param=mech_param,
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -407,7 +408,7 @@ class TestMLDSAHedgeVariants:
                 sig,
                 mech_param=mech_param,
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -448,7 +449,7 @@ class TestMLDSAHedgeVariants:
                 sig1,
                 mech_param=mech_param,
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -591,7 +592,7 @@ class TestSLHDSASignVerify:
         try:
             assert isinstance(sig, bytes) and len(sig) > 0
             result = verify_single(rs.raw, rs.sh, pub, CKM_SLH_DSA, _PLAINTEXT, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

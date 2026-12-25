@@ -29,6 +29,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -99,11 +100,14 @@ from pkcs11_check.testcases._async_operation import (
     token_offers_it,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._generated_iv import key_with_value
+from pkcs11_check.testcases._kept_keys import KeptKeys
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
-from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme, Signer
+from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.ckr._subprocess import refused_start
@@ -134,8 +138,8 @@ _SIGNATURE_FAMILIES = ("HMAC", "ECDSA", "EDDSA", "RSA_PKCS", "ML_DSA")
 
 
 def _data(number: int) -> bytes:
-    """Whole blocks, different for each ``number``."""
-    return hashlib.shake_128(f"asynchronous {number}".encode()).digest(1024)
+    """Whole blocks, different for each ``number``. Not many: a token may refuse more in a call."""
+    return hashlib.shake_128(f"asynchronous {number}".encode()).digest(256)
 
 
 def _same_bytes(
@@ -167,7 +171,7 @@ class Work(Protocol):
     def function(self) -> str: ...
     def begin(self, rs: Any, session: Session) -> None: ...
     def start(self, session: Session) -> Call: ...
-    def deliver(self, rs: Any, session: Session, call: Call) -> None: ...
+    def deliver(self, rs: Any, session: Session, call: Call) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -189,20 +193,37 @@ class Operation:
         key = () if self.key is None else (self.key,)
         call = session.run(self.begins, packed.byref(), *key, keep=packed)
         require_ok(rs, call, self.mechanism, self.what)
+        for each in key:
+            key_login.log_in(
+                rs.raw, session.sh, each, lambda *args: session.run("C_Login", *args).rv
+            )
 
     def start(self, session: Session, room: int | None = None) -> Call:
-        output = Output(self.size if room is None else room)
-        return session.start(self.function, to_ubyte_buf(self.data), len(self.data), output=output)
+        """Start the last call, with a buffer of ``room`` bytes instead of a large enough one."""
+        call = self._call(session, self.size if room is None else room)
+        if room is None and self.function == "C_Decrypt" and call.rv == CKR_BUFFER_TOO_SMALL:
+            # A token may know the length of a plaintext only at the end (section 5.2).
+            if self.size < call.size <= self.size + MAX_QUERY_EXCESS:
+                call = self._call(session, call.size)
+        return call
 
-    def deliver(self, rs: Any, session: Session, call: Call) -> None:
-        """Wait for ``call`` and judge its result."""
+    def _call(self, session: Session, room: int) -> Call:
+        data = to_ubyte_buf(self.data)
+        return session.start(self.function, data, len(self.data), output=Output(room))
+
+    def deliver(self, rs: Any, session: Session, call: Call) -> Call:
+        """Wait for ``call`` and judge its result. Returns the call that gave it."""
         session.finish(call)
+        if self.key is not None and key_login.wanted(rs.raw, session.sh, self.key, call.rv):
+            self.begin(rs, session)
+            call = session.finish(self.start(session))
         require_ok(rs, call, self.mechanism, self.what)
         if call.size != self.size:
             size = "ulValue" if call.result is not None else "the length"
             why = f"{size} is {call.size}, but the result has {self.size} bytes"
             _wrong(self.mechanism, self.function, self.what, why)
         self.check(call.value())
+        return call
 
 
 _USES: dict[int, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
@@ -298,7 +319,7 @@ class KeyGeneration:
         _wrong(self.mechanism, self.function, "the handle of the new key", why)
 
 
-class Kit(Signer):
+class Kit(KeptKeys):
     """What the tests of this file need: made when a test needs it, and then kept."""
 
     _offered: bool | None = None
@@ -452,6 +473,39 @@ def _must_refuse(rv: int, expected: tuple[int, ...], *, label: str, operation: s
     classify_refusal(rv, expected, label=label, kind="lifecycle", operation=operation)
 
 
+def _ask_again(session: Session, call: Call, first: CK_ASYNC_DATA) -> None:
+    """C_AsyncComplete for a ``call`` whose result ``first`` the client already has.
+
+    Nothing is left to complete, but the standard does not say how long a module keeps a
+    result. It may give the same one again, and nothing else.
+    """
+    output = b"" if call.output is None else call.output.contents()
+    again = CK_ASYNC_DATA()
+    rv = ask(session.raw, session.sh, call.function, again)
+    label = f"the result of {call.function} a second time"
+    if rv != CKR_OK:
+        _must_refuse(
+            rv, (int(CKR_OPERATION_NOT_INITIALIZED),), label=label, operation="C_AsyncComplete"
+        )
+    elif bytes(again) != bytes(first) or (call.output and call.output.contents() != output):
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=label,
+            operation="C_AsyncComplete",
+            inherit_mechanism=False,
+            actual=rv,
+            summary=f"{label}: C_AsyncComplete answered CKR_OK with another result than before",
+        )
+    else:
+        note(
+            f"C_AsyncComplete gave the same result a second time for {call.function}, and not "
+            "CKR_OPERATION_NOT_INITIALIZED",
+            ComplianceLevel.EXTENDED,
+            reference="PKCS#11 v3.2 C_AsyncComplete",
+        )
+
+
 def _require_untouched(call: Call, contents: bytes, since: str) -> None:
     """The module must not write into the buffer of ``call`` any more."""
     if call.output is not None and call.output.contents() != contents:
@@ -601,16 +655,9 @@ class TestResults:
     @staticmethod
     def _require_one_result(kit: Kit, session: Session, operation: Operation) -> None:
         operation.begin(kit.rs, session)
-        call = operation.start(session)
-        operation.deliver(kit.rs, session, call)
+        call = operation.deliver(kit.rs, session, operation.start(session))
         if call.result is not None:
-            # The call ended the operation, so there is nothing left to complete.
-            _must_refuse(
-                ask(session.raw, session.sh, call.function, CK_ASYNC_DATA()),
-                (int(CKR_OPERATION_NOT_INITIALIZED),),
-                label=f"the result of {call.function} a second time",
-                operation="C_AsyncComplete",
-            )
+            _ask_again(session, call, call.result)
 
     def test_digest(self, kit: Kit) -> None:
         with asynchronous_session(kit.rs) as session:
@@ -675,7 +722,10 @@ class TestResults:
         """CK_ASYNC_DATA has the handles, hAdditionalObject for the second key of a pair."""
         with asynchronous_session(kit.rs) as session:
             work = kit.key_generation(kind)
-            work.deliver(kit.rs, session, work.start(session))
+            call = session.finish(work.start(session))
+            if call.rv in NO_ROOM_RVS and kit.give_back():
+                call = work.start(session)
+            work.deliver(kit.rs, session, call)
 
 
 class TestErrors:

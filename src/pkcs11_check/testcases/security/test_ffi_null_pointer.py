@@ -72,16 +72,17 @@ from pkcs11_check.testcases.security.conftest import (
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
 _SIGNATURE_RVS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
-#: The PIN calls run without a login and with a wrong PIN, so other refusals fit too.
+#: C_Login and C_SetPIN run without a login and with a wrong PIN, so other refusals fit too.
 _PIN_RVS = (
     CKR_PIN_INCORRECT,
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
-    CKR_SESSION_EXISTS,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
 )
+#: C_InitPIN has no old PIN that could be wrong.
+_NEW_PIN_RVS = (CKR_PIN_INVALID, CKR_PIN_LEN_RANGE)
 _WRAPPED_RVS = (CKR_WRAPPED_KEY_INVALID, CKR_WRAPPED_KEY_LEN_RANGE)
 #: For a call without a key, because the token makes no ML-KEM key.
 _NO_KEM_RVS = (
@@ -364,8 +365,8 @@ def _need_so_pin(p11_config: Any) -> None:
 class TestNullPinBuffer:
     """NULL PIN pointer with non-zero length in PIN management ops.
 
-    These tests don't auto-login so we can test the raw PIN functions
-    without interference from the session login state.
+    No login comes before the raw PIN functions, except for C_InitPIN: it
+    is for the security officer, who logs in first.
 
     Destructive: a module can count each call as a wrong try, or accept it and change a PIN.
     A login with the right PIN follows each call. If the token refuses it, the run stops.
@@ -391,7 +392,7 @@ class TestNullPinBuffer:
                 actual=login,
                 summary="C_Login(CKU_SO) without a PIN was accepted, but the token has an SO PIN",
             )
-        judge_null_pin(result.stdout, "C_InitPIN", _PIN_RVS, context=context)
+        judge_null_pin(result.stdout, "C_InitPIN", _NEW_PIN_RVS, context=context)
 
     def test_set_pin_null_old_pin(self, p11_config: Any) -> None:
         result = run_null_pin_probe("set_pin_null_old_pin", p11_config, so=False)
@@ -750,9 +751,9 @@ class TestNullInitToken:
     PIN), so it must run only under ``--p11-destructive`` against a
     throwaway/reprovisioned token, never the shared session token.
 
-    Since our preamble opens a session, C_InitToken will likely fail
-    with CKR_SESSION_EXISTS or similar -- but the module must check
-    that BEFORE dereferencing NULL pointers.
+    The probe closes its session first and gives the right SO PIN with the
+    NULL label, so the NULL is the only thing to refuse. If the module
+    accepts it, the security officer sets the configured user PIN again.
     """
 
     def test_init_token_null_pin(self, p11_config: Any) -> None:
@@ -760,11 +761,13 @@ class TestNullInitToken:
         result = run_null_pin_probe("init_token_null_pin", p11_config, so=True)
         context = "C_InitToken(pin=NULL, pin_len=8, label=valid)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_null_pin(result.stdout, "C_InitToken", _PIN_RVS, context=context)
+        # Another program may have a session with the token.
+        fit = (CKR_PIN_INCORRECT, CKR_PIN_LOCKED, *_NEW_PIN_RVS, CKR_SESSION_EXISTS)
+        judge_null_pin(result.stdout, "C_InitToken", fit, context=context)
 
     def test_init_token_null_label(self, p11_config: Any) -> None:
         _need_so_pin(p11_config)
         result = run_null_pin_probe("init_token_null_label", p11_config, so=True)
-        context = "C_InitToken(pin=valid, pin_len=4, label=NULL)"
+        context = "C_InitToken(pin=valid, label=NULL)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, "C_InitToken", _PIN_RVS, context=context)
+        judge_bad_argument(result.stdout, "C_InitToken", (CKR_SESSION_EXISTS,), context=context)

@@ -10,13 +10,21 @@ can never advertise a readable/writable range larger than the backing it holds:
 ``demand_zero_region(minimum_length)`` never returns a cached or fallback mapping
 smaller than the requested minimum. Explicitly unbacked hostile inputs are marked
 ``honest=0`` instead; they must never support a provider finding.
+
+A demand-zero mapping costs nothing to read, but each page that a module writes takes real
+memory. `output_region` is for an output of gigabytes: a few MiB stand behind all of it.
 """
 
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import mmap
+import os
+import sys
+import tempfile
 from dataclasses import dataclass
+from typing import Any
 
 from pkcs11_check.testcases._probes._emit import note_large_region
 
@@ -138,3 +146,141 @@ def demand_zero_buffer(
     minimum return the exact same pointer (same process-lifetime mapping).
     """
     return demand_zero_region(min_size).ptr
+
+
+#: So much memory stands behind an output region, again and again.
+_REPEATED_BYTES = 8 << 20
+#: At least so many bytes at the end of the region have memory of their own.
+_OWN_BYTES = 1 << 20
+#: The same number on Linux, macOS and the BSDs. The mmap module does not have it.
+_MAP_FIXED = 0x10
+
+#: What stands in an output region where a module has written nothing.
+UNWRITTEN = hashlib.sha256(b"nothing was written here").digest()
+#: Pieces of this size are compared. By chance an output has such a piece once in 2**64.
+_PIECE = 8
+
+
+@dataclass
+class OutputRegion:
+    """Memory for an output of gigabytes that the module may fill completely.
+
+    ``view`` is an array for the module. The same few MiB may stand behind all of it but the
+    last MiB. So a byte before ``own_from`` tells only whether the module wrote to any of the
+    places that share it, and never what it wrote to this place last: a module may well write
+    in any order. Each byte from ``own_from`` on is what the module wrote there.
+    """
+
+    mapping: mmap.mmap
+    view: Any
+    length: int
+    own_from: int
+
+    def mark_unwritten(self, start: int, size: int) -> None:
+        """Before the call: put the pattern there by which `first_unwritten` knows the place."""
+        self.mapping[start : start + size] = (UNWRITTEN * (size // len(UNWRITTEN) + 1))[:size]
+
+    def first_unwritten(self, start: int, size: int, *, zeros_are_data: bool = False) -> int | None:
+        """Where the pattern still stands in a marked place, or None if it is gone.
+
+        Zeros count as not written too: random data and ciphertext have no eight of them. A
+        caller whose output may be zeros says so.
+        """
+        marked = (UNWRITTEN * (size // len(UNWRITTEN) + 1))[:size]
+        now = self.mapping[start : start + size]
+        for at in range(0, size, _PIECE):
+            piece = now[at : at + _PIECE]
+            if piece == marked[at : at + _PIECE] or not (zeros_are_data or any(piece)):
+                return start + at
+        return None
+
+    def close(self) -> None:
+        """Give the memory back. Nobody may use ``view`` after that."""
+        self.view = None
+        self.mapping.close()
+
+
+def _shared_memory(size: int) -> int:
+    """A file descriptor of memory that can be mapped more than once."""
+    if hasattr(os, "memfd_create"):
+        memory = os.memfd_create("pkcs11-check-output")
+        try:
+            os.ftruncate(memory, size)
+        except OSError:
+            os.close(memory)
+            raise
+        return memory
+    with tempfile.TemporaryFile() as file:
+        # Really written: a hole in the file would be a fault of the module if the disk is full.
+        file.write(bytes(size))
+        file.flush()
+        return os.dup(file.fileno())
+
+
+def _repeat_memory(address: int, count: int) -> None:
+    """Put the same memory ``count`` times over a mapping of ours that begins at ``address``."""
+    if sys.platform not in ("linux", "darwin"):
+        raise OSError(f"mapping memory again at a fixed address is not known for {sys.platform}")
+    place = ctypes.CDLL(None, use_errno=True).mmap
+    place.restype = ctypes.c_void_p
+    place.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_long,
+    ]
+    memory = _shared_memory(_REPEATED_BYTES)
+    try:
+        for number in range(count):
+            wanted = address + number * _REPEATED_BYTES
+            got = place(
+                wanted,
+                _REPEATED_BYTES,
+                mmap.PROT_READ | mmap.PROT_WRITE,
+                mmap.MAP_SHARED | _MAP_FIXED,
+                memory,
+                0,
+            )
+            if got != wanted:
+                raise OSError(ctypes.get_errno(), "mmap with MAP_FIXED failed")
+    finally:
+        os.close(memory)
+
+
+def _reserve(length: int) -> tuple[mmap.mmap, Any]:
+    """A demand-zero mapping of ours and an array over all of it."""
+    flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | getattr(mmap, "MAP_NORESERVE", 0)
+    try:
+        mapping = mmap.mmap(-1, length, flags=flags)
+    except (OSError, ValueError, OverflowError) as exc:
+        raise HoneypotUnavailable(f"demand-zero mapping of {length} bytes failed: {exc}") from exc
+    return mapping, (ctypes.c_ubyte * length).from_buffer(mapping)
+
+
+def output_region(length: int) -> OutputRegion:
+    """Memory for an output of ``length`` bytes. Raises HoneypotUnavailable if there is none.
+
+    Where the system does not map the same memory many times, each page has its own memory,
+    and a module that fills the region takes all of it.
+    """
+    if not hasattr(mmap, "MAP_ANONYMOUS"):
+        raise HoneypotUnavailable(
+            "demand-zero honeypot needs POSIX mmap (unavailable on this platform)"
+        )
+    mapping, view = _reserve(length)
+    count = max(0, length - _OWN_BYTES) // _REPEATED_BYTES
+    if count > 1:
+        try:
+            _repeat_memory(ctypes.addressof(view), count)
+        except (OSError, AttributeError):
+            # A mapping that failed may leave a hole: go on with a new region, without holes.
+            view = None
+            mapping.close()
+            mapping, view = _reserve(length)
+            count = 0
+    else:
+        count = 0
+    note_large_region()
+    return OutputRegion(mapping, view, length, own_from=count * _REPEATED_BYTES)

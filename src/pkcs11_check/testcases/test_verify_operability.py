@@ -17,7 +17,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.der import encode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import destroy_quietly, verify_single
@@ -31,7 +31,10 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
 )
 from pkcs11_check.testcases._provisioning import provision_public_key
-from pkcs11_check.testcases._signature_policy import MODULE_VERIFY_UNUSABLE_RVS
+from pkcs11_check.testcases._signature_policy import (
+    MODULE_VERIFY_UNUSABLE_RVS,
+    judge_refused_genuine,
+)
 from pkcs11_check.testcases.conftest import skip_unless_mechanism_flag
 
 pytestmark = [pytest.mark.sign, pytest.mark.keymgmt]
@@ -71,14 +74,8 @@ def classify_module_verify(
     try:
         ok = verify_single(rs.raw, rs.sh, pub_handle, mechanism, data, sig)
     except CkrAssertionError as exc:
-        if getattr(exc, "rv", None) in MODULE_VERIFY_UNUSABLE_RVS:
-            xfail_as(
-                "not_operational",
-                kind="lifecycle",
-                label=label,
-                summary=(f"{label}: advertises CKF_VERIFY but C_Verify not operational: {exc}"),
-            )
-        raise  # unexpected CKR -> real finding (don't swallow)
+        # An unexpected code stays a real finding.
+        judge_refused_genuine(exc, label, refusals=MODULE_VERIFY_UNUSABLE_RVS)
     if not ok:
         fail_as(
             "self_contradiction",
