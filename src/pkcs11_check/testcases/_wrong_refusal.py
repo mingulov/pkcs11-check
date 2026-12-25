@@ -18,8 +18,9 @@ from typing import Any
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import template_from_dict
-from pkcs11_check.raw.recipes import destroy_quietly, find_objects, output_left_by
+from pkcs11_check.raw.recipes import destroy_labeled, find_objects, output_left_by
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKR_FIPS_SELF_TEST_FAILED,
@@ -141,23 +142,23 @@ def told_as(rs: Any, handle: int, attribute: int, forbidden: bool) -> str | None
 def left_with_label(rs: Any, label: str, known: int, attribute: int) -> str | None:
     """`Look` for an object that a refused call made with the ``label`` of the object ``known``.
 
-    The search must find ``known``: only then it shows that there is no other one. What it finds
-    besides is destroyed.
+    ``label`` has to be new for each test. A search that ignores its template gives the objects
+    of the user too, so only an object that shows ``label`` is one of ours: it is destroyed. The
+    search proves that there is none only if it finds ``known`` and nothing with another label.
     """
     try:
         found = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: label}), known=(known,))
     except (CkrAssertionError, AttributeError):  # refused, or there is no search
         return None
-    if known not in found:
-        return None
-    others = [handle for handle in found if handle != known]
-    if not others:
-        return ""
-    told = told_before_a_failure(rs, others[0], attribute)
-    for handle in others:
-        destroy_quietly(rs.raw, rs.sh, handle)
-    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
-    return f"the object exists, and its {name} is {'not readable' if told is None else told}"
+    shown = {handle: read_or_none(rs.raw, rs.sh, handle, CKA_LABEL) for handle in found}
+    ours = [handle for handle, told in shown.items() if told == label.encode()]
+    others = [handle for handle in ours if handle != known]
+    if others:
+        told = told_before_a_failure(rs, others[0], attribute)
+        destroy_labeled(rs.raw, rs.sh, others, label)
+        name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+        return f"the object exists, and its {name} is {'not readable' if told is None else told}"
+    return "" if known in ours and len(ours) == len(shown) else None
 
 
 def key_in_output(exc: BaseException) -> str:

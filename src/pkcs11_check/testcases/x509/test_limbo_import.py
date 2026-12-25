@@ -10,6 +10,7 @@ the others also get the subject, issuer and serial number, copied from it byte b
 
 from __future__ import annotations
 
+import uuid
 from functools import partial
 from typing import Any
 
@@ -186,6 +187,7 @@ class TestLimboCertImport:
                 continue
 
             label = portable_label(f"{tc['id']}-ca-{i}")
+            own = f"limbo-{uuid.uuid4().hex[:16]}"  # to find what this test made
             h = None
             try:
                 try:
@@ -193,7 +195,7 @@ class TestLimboCertImport:
                         rs,
                         der,
                         extra_attrs={
-                            CKA_LABEL: label,
+                            CKA_LABEL: own,
                             CKA_TOKEN: False,
                             CKA_TRUSTED: True,
                         },
@@ -206,7 +208,7 @@ class TestLimboCertImport:
                             rs,
                             der,
                             extra_attrs={
-                                CKA_LABEL: label,
+                                CKA_LABEL: own,
                                 CKA_TOKEN: False,
                             },
                         )
@@ -216,7 +218,7 @@ class TestLimboCertImport:
                                 e.rv,
                                 function="C_CreateObject",
                                 label=what,
-                                happened=partial(left_with_label, rs, label, h, CKA_TRUSTED),
+                                happened=partial(left_with_label, rs, own, h, CKA_TRUSTED),
                             )
                         # The same certificate works without the flag, so it was about that.
                         negative_rv_record(

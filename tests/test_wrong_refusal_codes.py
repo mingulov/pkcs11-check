@@ -220,6 +220,44 @@ def test_a_refused_copy_that_exists(monkeypatch: pytest.MonkeyPatch, check: Any,
         assert module.objects == {}, "the copy is destroyed as well"
 
 
+@pytest.mark.parametrize("copies", [False, True])
+@pytest.mark.parametrize("label", [b"of the user", None], ids=["other label", "no label"])
+@pytest.mark.parametrize("check", _COPIES, ids=lambda check: check.__name__)
+def test_a_search_that_ignores_its_template(
+    monkeypatch: pytest.MonkeyPatch, check: Any, label: bytes | None, copies: bool
+) -> None:
+    """It gives the key of the user too, which is no copy and has to survive the test."""
+
+    class Everything(_Copies):
+        def matches(self, wanted: dict[int, bytes]) -> list[int]:
+            return list(self.objects)
+
+    module = Everything(_WRONG[2])
+    module.copies = copies
+    made = SimpleNamespace(_obj=SimpleNamespace(value=0))
+    users = {int(ck.CKA_SENSITIVE): b"\x00"} | ({int(ck.CKA_LABEL): label} if label else {})
+    module.add(users, made, "C_CreateObject")
+    assert _outcome(lambda: check(_session(module, monkeypatch))) == "fail"
+    assert list(module.objects) == [made._obj.value], "only the copy is destroyed"
+    (record,) = C.get_records()
+    assert record.reason == ("self_contradiction" if copies else "probe_incomplete")
+    assert ("the object exists" in record.summary) == copies
+
+
+def test_labels_are_new_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    for check in _COPIES:
+        labels = set()
+
+        class Notes(_Copies):
+            def matches(self, wanted: dict[int, bytes], seen: set[bytes] = labels) -> list[int]:
+                seen.add(wanted[int(ck.CKA_LABEL)])
+                return super().matches(wanted)
+
+        for _ in range(2):
+            _outcome(lambda check=check, new=Notes: check(_session(new(_WRONG[0]), monkeypatch)))
+        assert len(labels) == 2
+
+
 @pytest.mark.parametrize("writes", [False, True])
 @pytest.mark.parametrize("code", [*_WRONG, _VENDOR, int(ck.CKR_KEY_UNEXTRACTABLE)], ids=ckr_name)
 def test_a_refused_wrap(monkeypatch: pytest.MonkeyPatch, code: int, writes: bool) -> None:
