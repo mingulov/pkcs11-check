@@ -112,9 +112,8 @@ with `CKR_TOKEN_WRITE_PROTECTED`, the run uses read-only sessions and skips the
 tests that need to write to the token. See
 [A write-protected token](interpreting-results.md#a-write-protected-token).
 
-The broader `--marker smoke` selection includes local inventory expectations
-for AES, RSA and the number of mechanisms. A small module can fail these
-checks even when its digest is correct. See [Interpreting results](interpreting-results.md).
+The broader `--marker smoke` selection covers more operations. On a small module,
+tests for missing mechanisms are skipped. See [Interpreting results](interpreting-results.md).
 
 Use a fresh directory for each build. Preview with the actual module and
 check that the list contains the intended case. Stop if collection fails

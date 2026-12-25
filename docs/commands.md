@@ -301,7 +301,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 
 | Option | Meaning |
 |---|---|
-| `--ckr-strict` | A return code that differs from the specification is a failure, not a note |
+| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
 | `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 
