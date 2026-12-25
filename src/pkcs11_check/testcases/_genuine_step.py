@@ -14,13 +14,20 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 
+#: A module that takes data only as a whole may give up the operation here and say that there is
+#: none. That is a refusal like others, as for C_SignUpdate.
+_MAY_NOT_TAKE_PARTS = frozenset(
+    {"C_VerifySignatureUpdate", "C_SignMessageBegin", "C_VerifyMessageBegin"}
+)
+
 
 def step_accepted(rs: Any, rv: int, function: str, mechanism: int, what: str) -> bool:
     """Whether ``function`` answered CKR_OK. Every other answer is judged here.
 
     The refusal of a start goes to the common rule, see `_unjudged_refusal`. After a start the
-    module has an active operation, so it contradicts itself if it knows of none. False is the
-    refusal that the standard allows for a validation policy: the test has to return.
+    module has an active operation, so it contradicts itself if it knows of none. A genuine
+    signature that is called invalid is a wrong result. False is the refusal that the standard
+    allows for a validation policy: the test has to return.
     """
     if rv == CKR_OK:
         return True
@@ -38,7 +45,7 @@ def step_accepted(rs: Any, rv: int, function: str, mechanism: int, what: str) ->
             actual=rv,
             summary=f"{label}: {function} called it invalid",
         )
-    if rv == CKR_OPERATION_NOT_INITIALIZED and not function.endswith("Init"):
+    if rv == CKR_OPERATION_NOT_INITIALIZED and function not in _MAY_NOT_TAKE_PARTS:
         fail_as(
             "self_contradiction",
             kind="lifecycle",

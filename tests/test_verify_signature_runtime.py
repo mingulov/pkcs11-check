@@ -241,6 +241,8 @@ def test_a_later_step_names_its_function(
         int(CKR_OPERATION_NOT_INITIALIZED): ("self_contradiction", "fail"),
         0x1234: ("self_contradiction", "fail"),
     }
+    if function == _UPDATE:  # so a module may say that it takes data only as a whole
+        expected[int(CKR_OPERATION_NOT_INITIALIZED)] = ("not_operational", "xfail")
     seen = {}
     for rv in expected:
         classification.clear()
