@@ -12,6 +12,11 @@ to say it. So a refusal counts only if the data are known to be good (`_is_good`
 made them itself with the same mechanism, parameter and key, or it took the very same before in
 this test. A test vector says it with `classification.set_mechanism`.
 
+C_EncapsulateKey, C_DecapsulateKey, C_UnwrapKey and C_DeriveKey do all in one call, which names the
+mechanism and the key. They are compared in the same way. Of the template of the new key only its
+class, type and length count: an error without a reason does not say that a label or a flag was
+the cause. The parameter of a derivation has to be the same, because it may be wrong too.
+
 This makes no call to the module, and keeps one entry for each kind.
 """
 
@@ -24,9 +29,17 @@ from typing import Any, NamedTuple
 from . import key_login, known_state
 from .known_state import asks_for_login, is_known_key
 from .rv import NO_REASON_RVS, Asked, Work, last_call, this_test
-from .types_std import CKR_BUFFER_TOO_SMALL, CKR_OK
+from .types_std import (
+    CK_ULONG,
+    CKA_CLASS,
+    CKA_KEY_TYPE,
+    CKA_VALUE_LEN,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_OK,
+)
 
 _OK, _TOO_SMALL = int(CKR_OK), int(CKR_BUFFER_TOO_SMALL)
+_KIND_OF_KEY = frozenset({int(CKA_CLASS), int(CKA_KEY_TYPE), int(CKA_VALUE_LEN)})
 
 
 class _Does(NamedTuple):
@@ -82,8 +95,23 @@ def _message() -> dict[str, _Does]:
     return found
 
 
+#: The calls that carry out a whole operation with a key: they have no start.
+WHOLE_CALLS = {
+    "C_EncapsulateKey": _Does((), output=5),
+    "C_DecapsulateKey": _Does((), (6,)),
+    "C_UnwrapKey": _Does((), (4,)),
+    "C_DeriveKey": _Does(()),
+}
+#: Where they have the template of the new key.
+_NEW_KEY = {"C_EncapsulateKey": 3, "C_DecapsulateKey": 3, "C_UnwrapKey": 5, "C_DeriveKey": 3}
+#: Those that make a sealed key, and those that open one, with the place of its buffer. The two
+#: that belong together have the same name here.
+_MAKES_A_SEALED_KEY = {"C_WrapKey": ("wrap", 4), "C_EncapsulateKey": ("encapsulate", 5)}
+_OPENS_A_SEALED_KEY = {"C_UnwrapKey": ("wrap", 3), "C_DecapsulateKey": ("encapsulate", 5)}
+
 #: The calls that carry out an operation.
 DOES = {
+    **WHOLE_CALLS,
     **_classic(),
     **_message(),
     "C_VerifySignature": _Does(("C_VerifySignatureInit",), (2,), ends=True),
@@ -103,7 +131,7 @@ CHANGES = (
     STARTS
     | _ENDS_ALL
     | DOES.keys()
-    | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair"}
+    | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair", "C_WrapKey"}
     | _CHANGE_A_PIN
 )
 
@@ -356,8 +384,11 @@ def _note_good(name: str, args: tuple[Any, ...], operation: _Operation) -> None:
     """Remember what the module made, or that it took data and with which key."""
     if (what := _what(name, args, operation)) is None or operation.key is None:
         return
-    key = operation.key
-    if _USES[name].makes:
+    _remember_good(what, operation.key, made=_USES[name].makes)
+
+
+def _remember_good(what: tuple[object, ...], key: int, *, made: bool) -> None:
+    if made:
         _good.setdefault(what, set()).add(key)
         if len(_good) > _MOST_GOOD:
             _good.pop(next(iter(_good)), None)
@@ -371,8 +402,12 @@ def _is_good(name: str, args: tuple[Any, ...], operation: _Operation) -> bool:
     """Whether the data of a call that opens or checks them are right, as far as is known."""
     if (what := _what(name, args, operation)) is None or operation.key is None:
         return False
+    return _is_known_good(what, operation.key)
+
+
+def _is_known_good(what: tuple[object, ...], key: int) -> bool:
     _this_test_only()
-    key, makers = operation.key, _good.get(what, set())
+    makers = _good.get(what, set())
     return (
         (what, key) in _taken
         or key in makers
@@ -399,11 +434,73 @@ def _note_data(name: str, args: tuple[Any, ...], operation: _Operation, rv: int)
         _add_part(name, args, DOES[name], operation)
 
 
+def _sealed_key(name: str, args: tuple[Any, ...]) -> tuple[tuple[object, ...], int] | None:
+    """The wrapped key or KEM ciphertext of a call with what has to fit it, and its key."""
+    about, place = {**_MAKES_A_SEALED_KEY, **_OPENS_A_SEALED_KEY}[name]
+    if len(args) <= place + 1 or not args[place]:
+        return None
+    sealed, parameter, key = _bytes_at(args, place), _data_of(args[1]), _of_key(_number(args[2]))
+    if not sealed or parameter is None or key is None:
+        return None
+    return (about, parameter, hashlib.blake2b(sealed, digest_size=16).digest()), key
+
+
+def _new_key(template: Any, count: Any) -> dict[int, int] | None:
+    """Class, type and length that a template asks for, or None if it is not known."""
+    if template is None and _number(count) == 0:
+        return {}
+    parts = getattr(template, "_parts", None)
+    if parts is None or len(parts) != _number(count):
+        return None
+    return {
+        int(part.attribute.type): int(part.storage.value)
+        for part in parts
+        if int(part.attribute.type) in _KIND_OF_KEY and isinstance(part.storage, CK_ULONG)
+    }
+
+
+def _work_of_whole(name: str, args: tuple[Any, ...]) -> Work | None:
+    """`work_of` for one of `WHOLE_CALLS`."""
+    does, place = WHOLE_CALLS[name], _NEW_KEY[name]
+    if len(args) <= max(place + 1, does.output or 0, *does.lengths):
+        return None
+    given, key = getattr(args[1], "_obj", None), _number(args[2])
+    mechanism, facts = getattr(given, "mechanism", None), known_state.key_for(name, key)
+    if not isinstance(mechanism, int) or not is_known_key(facts):
+        return None
+    if asks_for_login(key) or known_state.forbids(key, mechanism):
+        return None  # it has to be refused
+    new, data = _new_key(args[place], args[place + 1]), _data_of(args[1])
+    if new is None or data is None:
+        return None
+    if name in _OPENS_A_SEALED_KEY:
+        data = ()  # `_note_whole` compares it, together with the sealed key
+    size = new.pop(int(CKA_VALUE_LEN), None)
+    asks = does.output is not None and not args[does.output]  # it proves nothing about the call
+    kind = (name, asks, mechanism, facts, data, *sorted(new.items()), size is None)
+    return Work(kind, (size or 0) + sum(_number(args[each]) for each in does.lengths))
+
+
+def _note_whole(name: str, args: tuple[Any, ...], rv: int) -> None:
+    """`_note_data` for a call that has no start."""
+    last_call.may_be_wrong = False
+    if name not in _MAKES_A_SEALED_KEY and name not in _OPENS_A_SEALED_KEY:
+        return
+    sealed = _sealed_key(name, args) if rv == _OK or name in _OPENS_A_SEALED_KEY else None
+    if rv != _OK:
+        opens = name in _OPENS_A_SEALED_KEY
+        last_call.may_be_wrong = opens and (sealed is None or not _is_known_good(*sealed))
+    elif sealed is not None:
+        _remember_good(*sealed, made=name in _MAKES_A_SEALED_KEY)
+
+
 def work_of(name: str, args: tuple[Any, ...]) -> Work | None:
     """What this call is about to do, or None if its operation is not known."""
     does = DOES.get(name)
     if does is None or not args:
         return None
+    if name in WHOLE_CALLS:
+        return _work_of_whole(name, args)
     session = _number(args[0])
     running = [_running.get((session, start)) for start in does.starts]
     places = (*does.lengths, does.output or 0, does.parameter or 0)
@@ -429,7 +526,9 @@ def work_of(name: str, args: tuple[Any, ...]) -> Work | None:
 
 def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv: int) -> None:
     """Keep up with the operations of the session after the call returned ``rv``."""
-    if name in STARTS:
+    if name in _MAKES_A_SEALED_KEY or name in WHOLE_CALLS:
+        _note_whole(name, args, rv)
+    elif name in STARTS:
         if rv != _OK or not args:
             return
         _last_start[_number(args[0])] = name
