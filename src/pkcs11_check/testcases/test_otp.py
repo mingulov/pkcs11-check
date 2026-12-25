@@ -24,6 +24,8 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, mech_simple
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -41,7 +43,9 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_KIP_PARAMS,
     CK_OTP_COUNTER,
+    CK_OTP_PARAM,
     CK_OTP_PARAM_MANDATORY,
+    CK_OTP_SIGNATURE_INFO,
     CK_OTP_TIME,
     CK_VOID_PTR,
     CKA_CLASS,
@@ -195,6 +199,29 @@ def _sign_otp(rs: Any, key: int, mechanism: int, counter: int = 0) -> bytes:
     return sign_single(rs.raw, rs.sh, key, mechanism, b"", mech_param=mech)
 
 
+def _judge_otp_structure(output: bytes, mechanism: int) -> None:
+    """Fail if the output of C_Sign cannot be a CK_OTP_SIGNATURE_INFO with one CK_OTP_PARAM.
+
+    The caller reads a pointer and a count from the output (v3.2 section 6.53.7.1), so a module
+    that writes only the digits makes it follow a wrong pointer.
+    """
+    smallest = ctypes.sizeof(CK_OTP_SIGNATURE_INFO) + ctypes.sizeof(CK_OTP_PARAM)
+    if len(output) >= smallest:
+        return
+    name = ckm_name(mechanism)
+    fail_as(
+        "wrong_result",
+        kind="metadata",
+        label=f"{name}: output of C_Sign",
+        operation="C_Sign",
+        mechanism=name,
+        spec_ref="PKCS#11 v3.2 section 6.53.7.1",
+        summary=f"{name}: C_Sign returned {len(output)} bytes. The standard wants a "
+        f"CK_OTP_SIGNATURE_INFO with the one-time password in it, which takes at least "
+        f"{smallest} bytes",
+    )
+
+
 def _bytes_pointer(data: bytes | None, keepalive: list[Any]) -> tuple[Any, int]:
     if data is None:
         return None, 0
@@ -316,8 +343,7 @@ class TestHOTP:
         key = 0
         try:
             key = gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
-            otp = _sign_otp(rs, key, CKM_HOTP)
-            assert len(otp) > 0
+            _judge_otp_structure(_sign_otp(rs, key, CKM_HOTP), CKM_HOTP)
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_HOTP advertised but sign is not operational")
         finally:
@@ -371,8 +397,7 @@ class TestSecurID:
         key = 0
         try:
             key = gen_otp_key(rs, CKK_SECURID, CKM_SECURID_KEY_GEN)
-            otp = _sign_otp(rs, key, CKM_SECURID)
-            assert len(otp) > 0
+            _judge_otp_structure(_sign_otp(rs, key, CKM_SECURID), CKM_SECURID)
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_SECURID advertised but sign is not operational")
         finally:
@@ -406,8 +431,7 @@ class TestACTI:
         key = 0
         try:
             key = gen_otp_key(rs, CKK_ACTI, CKM_ACTI_KEY_GEN)
-            otp = _sign_otp(rs, key, CKM_ACTI)
-            assert len(otp) > 0
+            _judge_otp_structure(_sign_otp(rs, key, CKM_ACTI), CKM_ACTI)
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_ACTI advertised but sign is not operational")
         finally:

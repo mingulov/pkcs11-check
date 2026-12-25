@@ -233,3 +233,9 @@ def test_an_otp_request_gives_what_the_key_asks_for(
     assert list(given) == [int(kind) for kind in kinds]
     assert given.get(int(CK_OTP_COUNTER), bytes(7) + b"\7") == bytes(7) + b"\7"
     assert len(given.get(int(CK_OTP_TIME), b"YYYYMMDDhhmmss")) == 14
+
+
+def test_bare_digits_are_not_the_structure_that_c_sign_returns() -> None:
+    test_otp._judge_otp_structure(bytes(100), int(CKM_HOTP))
+    with pytest.raises(pytest.fail.Exception, match="CKM_HOTP: C_Sign returned 6 bytes"):
+        test_otp._judge_otp_structure(b"755224", int(CKM_HOTP))
