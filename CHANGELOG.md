@@ -376,7 +376,8 @@ New checks. A module that passed before can fail or xfail them:
 - `compliance-report` said "0 functions tested" for a run without `--rv-trace`.
   It now counts the functions that the run called. What it cannot know is
   `null` or `UNKNOWN`: read `calls` and `functions_called` where you read
-  `tests` and `functions_tested` before.
+  `tests` and `functions_tested` before. New is `other_mechanisms`: what the
+  token has beyond the mechanisms that the report lists.
 - Mechanisms of a crashed or hung process were called "never invoked". They
   are now `unknown`, and `coverage.json` names the lost processes.
 - The text of `compare-results` counted a crash under "Failed" too, and named

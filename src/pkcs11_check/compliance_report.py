@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.compliance import ComplianceNote, get_notes
+from pkcs11_check.core.loader import MechValue
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
     logical_test_vote,
@@ -583,12 +584,15 @@ class _MechanismProbe:
     mechanisms: dict[str, str]
     error: str | None = None
     slot_missing: bool = False
+    #: Mechanisms of the token that the standard list lacks, or None if not known.
+    others: tuple[str, ...] | None = None
 
     def as_probe(self) -> dict[str, Any]:
         return {
             "mechanisms": self.mechanisms,
             "mechanisms_error": self.error,
             "slot_missing": self.slot_missing,
+            "other_mechanisms": None if self.others is None else list(self.others),
         }
 
 
@@ -641,7 +645,12 @@ def _collect_mechanisms(module: Any, slot_index: int = 0) -> _MechanismProbe:
         else:
             result[mech_name] = "NOT_SUPPORTED"
 
-    return _MechanismProbe(result)
+    listed: set[int | None] = {catalog_ids.get(name) for name in STANDARD_MECHANISMS}
+    others = {MechValue(number).name for number in supported_ids - listed}
+    # An adapter without numbers gives only names.
+    others |= {str(getattr(m, "name", m)) for m in supported if not isinstance(m, int)}
+    others -= set(STANDARD_MECHANISMS)
+    return _MechanismProbe(result, others=tuple(sorted(others)))
 
 
 def _file_base(label: str) -> str:
@@ -2506,6 +2515,7 @@ def generate_report(
         interface_version = str(module_probe.get("interface_version", "2.40"))
         mechanisms = dict(module_probe.get("mechanisms", {}))
         mechanisms_error = module_probe.get("mechanisms_error")
+        other_mechanisms = module_probe.get("other_mechanisms")
     else:
         if module is None:
             raise TypeError("generate_report() requires module or module_probe")
@@ -2514,6 +2524,7 @@ def generate_report(
         # Mechanism support
         probed = _collect_mechanisms(module, slot_index=slot_index)
         mechanisms, mechanisms_error = probed.mechanisms, probed.error
+        other_mechanisms = None if probed.others is None else list(probed.others)
 
     # Function coverage from test results. The summary-to-sidecar
     # association is resolved once, before both count and note extraction,
@@ -2655,6 +2666,7 @@ def generate_report(
         "timestamp": datetime.now(UTC).isoformat(),
         "mechanisms": mechanisms,
         "mechanisms_error": mechanisms_error,
+        "other_mechanisms": other_mechanisms,
         "functions": functions,
         "coverage_gap": gap or None,
         "run_summary": run_summary,

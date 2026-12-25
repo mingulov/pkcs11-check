@@ -554,7 +554,7 @@ For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff
 uv run pkcs11-check compliance-report --module /path/to/module.so --results results.json
 ```
 
-The report lists the standard mechanisms and functions, and says which of them the module supports and the run called. JSON is the default, `--output summary` prints tables.
+The report lists the standard mechanisms and functions, and says which of them the module supports and the run called. Its list of mechanisms is a selection: `other_mechanisms` names the mechanisms of the token that are not in it. JSON is the default, `--output summary` prints tables.
 
 `calls` is the number of calls that the run made to a function. A normal run does not record which test made a call. Such a function has the status `CALLED`, and the numbers of its tests and `aggregate.functions_tested` are `null` (`?` in the table). Run the tests with `--rv-trace` to see how many tests of each function passed or failed:
 

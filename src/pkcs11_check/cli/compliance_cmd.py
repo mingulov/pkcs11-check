@@ -151,6 +151,11 @@ def _print_summary(report: dict[str, object]) -> None:
         mech_table.add_row(name, f"[{style}]{status}[/{style}]")
     if not error:
         console.print(mech_table)
+    if isinstance(others := report.get("other_mechanisms"), list) and others:
+        console.print(
+            f"  The token has {len(others)} more that are not in this table: "
+            + escape(", ".join(map(str, others)))
+        )
 
     # Function summary
     functions: dict[str, dict[str, object]] = report.get("functions", {})  # type: ignore[assignment]
