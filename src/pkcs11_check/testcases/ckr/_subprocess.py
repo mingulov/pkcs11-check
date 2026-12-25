@@ -15,8 +15,14 @@ from pkcs11_check.classification import (
     record,
     xfail_as,
 )
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import _CK_ULONG_MAX, CKR, CKR_OK
+from pkcs11_check.testcases._genuine_data import calls_data_invalid
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -109,9 +115,16 @@ def setup_refused_record(context: str, setup_op: str, setup_rv: int) -> Classifi
     standard nor vendor-defined breaks the return-value contract itself:
     it records as a self_contradiction/metadata FAIL with the exact
     operation/RV and target_reached preserved (P4), never an xfail.
+    A code that calls the valid data of the setup invalid is a wrong result.
     Malformed marker syntax stays harness_error in the callers.
     """
-    if is_standard_ckr(setup_rv) or is_vendor_defined_ckr(setup_rv):
+    if calls_data_invalid(CkrAssertionError("setup", setup_rv, setup_op)):
+        reason, kind = "wrong_result", "crypto"
+        summary = (
+            f"{context}: setup {setup_op} called valid data invalid with {ckr_name(setup_rv)} "
+            "(target untested)"
+        )
+    elif is_standard_ckr(setup_rv) or is_vendor_defined_ckr(setup_rv):
         reason, kind = "not_operational", None
         summary = f"{context}: setup {setup_op} refused with {ckr_name(setup_rv)} (target untested)"
     else:

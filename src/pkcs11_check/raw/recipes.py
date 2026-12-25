@@ -23,6 +23,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.rv import (
     ObjectCall,
     ever_accepted,
+    last_object_call,
     note_object_call,
     same_was_accepted,
 )
@@ -801,9 +802,22 @@ def _expect_offered(rv: int, call: ObjectCall) -> None:
     try:
         expect_rv(rv, CKR_OK)
     except CkrAssertionError as exc:
-        _set_missing(exc, call)
+        _compare_with_the_same(exc, call)
         raise
     note_object_call(call)
+
+
+def _compare_with_the_same(exc: CkrAssertionError, call: ObjectCall) -> None:
+    """Only the same ``call`` accepted earlier contradicts its refusal.
+
+    A policy may allow the copy or change of one kind of object, or of one attribute, and
+    forbid another. If the object is not known, any accepted call of the function counts.
+    """
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        _set_missing(exc, call)
+    elif call.session is not None:
+        exc.accepted_before = call in ever_accepted
+        exc.unless_before = () if exc.seen_accepted else (call,)
 
 
 def _set_missing(exc: CkrAssertionError, call: ObjectCall) -> None:
@@ -3627,7 +3641,12 @@ def set_attributes(
     packed = pack_attrs(attrs)
     tmpl = template(*packed)
     rv = raw.C_SetAttributeValue(session, handle, tmpl.ptr, tmpl.count)
-    expect_rv(rv, CKR_OK)
+    call = last_object_call("C_SetAttributeValue", rv)
+    try:
+        expect_rv(rv, CKR_OK)
+    except CkrAssertionError as exc:
+        _compare_with_the_same(exc, call)
+        raise
 
 
 # --- Multipart operation helpers ---

@@ -119,6 +119,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -814,6 +815,12 @@ class TestTemplateConstraintAttributes:
                 byref(violating_unwrapped),
             )
             if rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    rv,
+                    "C_UnwrapKey",
+                    label="CKM_AES_KEY_WRAP:C_UnwrapKey (matching template)",
+                    holds_valid_key=True,
+                )
                 classify_negative_rv(
                     rv,
                     (),

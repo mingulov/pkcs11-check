@@ -19,7 +19,12 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
@@ -86,10 +91,10 @@ from pkcs11_check.testcases.wycheproof._origin import identified_rows
 pytestmark = pytest.mark.wycheproof
 
 # Cache of (mechanism, key_size_bytes) pairs for which the module rejected all
-# key import attempts (both typed and GENERIC_SECRET fallback). Populated on
-# first total failure; subsequent tests with the same pair skip immediately
-# without attempting C_CreateObject probes.
-_UNSUPPORTED_HMAC_KEYS: set[tuple[int, int]] = set()
+# key import attempts (both typed and GENERIC_SECRET fallback), with the codes it
+# gave. Populated on first total failure; subsequent tests with the same pair skip
+# immediately without attempting C_CreateObject probes.
+_UNSUPPORTED_HMAC_KEYS: dict[tuple[int, int], str] = {}
 
 _HMAC_KEY_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -263,8 +268,7 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
     is a crypto-correctness break (-> fail). The previous
     produce-direction (C_Sign + compare) could never reject an invalid vector
     because a fresh correct tag never matched the modified expected tag. A
-    valid MAC the module declines to verify (e.g. an unsupported truncated tag
-    length) is an honest, provider-dependent deviation -> xfail.
+    module that calls a genuine tag invalid gives a wrong result, too.
     """
     rs = p11_module_session
     key_bytes = bytes.fromhex(vec["key"])
@@ -304,13 +308,17 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
 
     cache_key = (fixed_mechanism, len(key_bytes))
     if cache_key in _UNSUPPORTED_HMAC_KEYS:
-        pytest.skip(f"{mech_display} {len(key_bytes)}-byte key not supported (cached)")
+        pytest.skip(
+            f"{mech_display}: the module refused an earlier key of {len(key_bytes)} bytes "
+            f"with {_UNSUPPORTED_HMAC_KEYS[cache_key]}"
+        )
 
     # Try typed key, fall back to GENERIC_SECRET
     key = None
     saw_permanent_rejection = False
     last_exc_msg = ""
     last_exc: CkrAssertionError | None = None
+    refused_with: list[str] = []
     faults: list[Classification] = []
     for kt in (vec["_key_type"], vec["_fallback_type"]):
         try:
@@ -334,6 +342,8 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
                 raise
             last_exc = exc
             last_exc_msg = str(exc)
+            if (code := ckr_name(exc.rv)) not in refused_with:
+                refused_with.append(code)
             fault = typed_key_fault(exc, kt)
             if fault is not None:
                 faults.append(fault)
@@ -346,7 +356,7 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
     if key is None:
         # Only cache permanent key rejections, not transient errors.
         if saw_permanent_rejection:
-            _UNSUPPORTED_HMAC_KEYS.add(cache_key)
+            _UNSUPPORTED_HMAC_KEYS[cache_key] = " and ".join(refused_with)
         xfail_as(
             "not_operational",
             label="HMAC:key-import",
@@ -386,11 +396,11 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
         destroy_quietly(rs.raw, rs.sh, key)
 
     if result == "valid" and not verified:
-        # The module declined to verify a valid MAC -- e.g. an unsupported
-        # truncated tag length. Honest, provider-dependent deviation -> xfail.
+        # The length is no excuse: a truncated tag goes through HMAC_GENERAL with its length.
         classify(
-            "honest_deviation",
-            summary=f"{vec_id}: module did not verify a valid HMAC tag",
+            "wrong_result",
+            kind="crypto",
+            summary=f"HMAC {vec_id}: called a genuine HMAC tag invalid",
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
         )

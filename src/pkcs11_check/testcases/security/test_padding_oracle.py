@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import delivery_unproved
+from pkcs11_check.testcases._genuine_data import calls_data_invalid, fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_rejection import (
     V15Assessment,
@@ -1196,7 +1197,11 @@ class TestRSAPaddingOracle:
                 elif valid.status == "rejected":
                     retained.append(
                         record_as(
-                            "not_operational",
+                            "wrong_result"
+                            if calls_data_invalid(
+                                CkrAssertionError("valid control", v_attempt.rv, "C_Decrypt")
+                            )
+                            else "not_operational",
                             kind="crypto",
                             label="RSA PKCS#1 v1.5 valid-control decryption",
                             operation="C_Decrypt",
@@ -1801,8 +1806,27 @@ class TestTimingBasic:
             def decrypt_time(ciphertext: bytes) -> float:
                 return _timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, ciphertext)[0]
 
+            def valid_time() -> float:
+                elapsed, rv = _timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, valid_ct)
+                if rv != CKR_OK:
+                    label = "RSA-PKCS valid decrypt"
+                    fail_if_code_calls_invalid(
+                        rv, "C_Decrypt", label=label, mechanism="CKM_RSA_PKCS"
+                    )
+                    classify(
+                        "not_operational",
+                        kind="crypto",
+                        label=label,
+                        operation="C_Decrypt",
+                        mechanism="CKM_RSA_PKCS",
+                        actual=rv,
+                        summary=f"{label} was refused with {ckr_name(rv)}, so there is no time "
+                        "to compare",
+                    )
+                return elapsed
+
             valid_times, invalid_times = _time_in_turns(
-                lambda: decrypt_time(valid_ct), lambda: decrypt_time(bad_cts.pop())
+                valid_time, lambda: decrypt_time(bad_cts.pop())
             )
 
             ratio = _timing_ratio(valid_times, invalid_times)
@@ -1888,6 +1912,12 @@ class TestTimingBasic:
                     mech_param=mech_bytes(CKM_AES_CBC_PAD, iv),
                 )
                 if rv != CKR_OK:
+                    fail_if_code_calls_invalid(
+                        rv,
+                        "C_Decrypt",
+                        label="AES-CBC-PAD valid decrypt",
+                        mechanism="CKM_AES_CBC_PAD",
+                    )
                     classify(
                         "not_operational",
                         kind="crypto",

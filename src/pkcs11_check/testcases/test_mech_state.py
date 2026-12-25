@@ -82,6 +82,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -828,6 +829,7 @@ class TestAeadWithoutData:
         label = f"CKM_{name} multi-part {direction} of {label}"
         operation, rv, output = self._run(rs, direction, key, _AEADS[name].pack(nonce), *parts)
         if rv != CKR_OK:
+            fail_if_code_calls_invalid(rv, operation, label=label, mechanism=f"CKM_{name}")
             _classify_positive_rejection(
                 rv, label=label, operation=operation, mechanism=f"CKM_{name}"
             )

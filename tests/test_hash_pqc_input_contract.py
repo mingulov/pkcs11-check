@@ -63,6 +63,13 @@ _ORIGINAL_WRONG_LENGTH_ROWS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_host_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The signatures here are made up. tests/test_ml_kem_with_the_host.py has the host check."""
+    monkeypatch.setattr(ml, "read_value_if_given", lambda *_a, **_k: None)
+    monkeypatch.setattr(ml, "require_ml_dsa_signature", lambda *_a, **_k: False)
+
+
 def _recording_session(*mechanisms: str) -> SimpleNamespace:
     return SimpleNamespace(
         raw=object(),

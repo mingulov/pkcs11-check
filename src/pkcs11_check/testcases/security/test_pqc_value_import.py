@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._pqc_import_policy import (
     fail_if_output_is_wrong,
     skip_if_import_refused,
@@ -167,6 +168,14 @@ def _judge(
             value_only = "private_rv" not in facts and family != "SLH-DSA"
             skip_if_import_refused(
                 failed_rv, parameter_set=param_set, only="CKA_VALUE" if value_only else None
+            )
+        if "control_rv" in facts:
+            fail_if_code_calls_invalid(
+                failed_rv,
+                "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify",
+                label=f"{label}: use of the right key pair",
+                holds_valid_key=True,
+                mechanism=mechanism,
             )
         step = "used" if "control_rv" in facts else "imported"
         classify(

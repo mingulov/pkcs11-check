@@ -165,14 +165,19 @@ def test_wrong_output_never_masks_vector_failures() -> None:
 
 def test_inconclusive_keeps_legacy_param_shape_rules() -> None:
     """Setup failure (e.g. broken import path, H6) is not mechanism evidence:
-    param-shape rejects stay xfail, other CKRs stay findings."""
+    param-shape rejects stay xfail, other CKRs stay findings. A verdict that valid
+    data is invalid needs no other evidence."""
     with pytest.raises(pytest.xfail.Exception):
         classify_kat_clean_error(
             _ckr(CKR_MECHANISM_PARAM_INVALID), result=INCONCLUSIVE, label="AES_CCM encrypt"
         )
     with pytest.raises(CkrAssertionError):
         classify_kat_clean_error(
-            _ckr(CKR_ENCRYPTED_DATA_INVALID), result=INCONCLUSIVE, label="AES_CCM encrypt"
+            _ckr(CKR_GENERAL_ERROR), result=INCONCLUSIVE, label="AES_CCM encrypt"
+        )
+    with pytest.raises(pytest.fail.Exception, match="called valid data invalid"):
+        classify_kat_clean_error(
+            _ckr(CKR_ENCRYPTED_DATA_INVALID), result=INCONCLUSIVE, label="AES_CCM decrypt"
         )
 
 

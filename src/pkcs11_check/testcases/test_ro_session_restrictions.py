@@ -82,6 +82,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
@@ -944,6 +945,9 @@ class TestROWrapUnwrapRestrictions:
                 except AssertionError as exc:
                     from pkcs11_check.compliance import ComplianceLevel, note
 
+                    fail_if_called_invalid(
+                        exc, label="RO-session:unwrap-session-object", holds_valid_key=True
+                    )
                     note(
                         "Module rejects C_UnwrapKey with TOKEN=False in RO session "
                         f"({exc}); PKCS#11 spec permits session-object "

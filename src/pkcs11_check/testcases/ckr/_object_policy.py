@@ -233,6 +233,7 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._ec_export import split_raw_ecdsa
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._local_verify import (
     MalformedSignature,
     ecdsa_der_local,
@@ -565,6 +566,7 @@ def void_qc4_setup_exc(
 ) -> NoReturn:
     """Void a leg on a recipe-raised setup refusal (validity first, RV preserved)."""
     _judge_code_or_none(exc.rv, label=label, operation=operation, kind=kind)
+    fail_if_called_invalid(exc, label=label, holds_valid_key=True)
     xfail_qc3_setup_refusal(
         exc, expected_rvs, label=label, operation=operation, kind=kind, mechanism=mechanism
     )
@@ -2379,6 +2381,7 @@ def _check_wrap_blob_and_reunwrap(
         )
     except CkrAssertionError as exc:
         _judge_code_or_none(exc.rv, label=label, operation="C_UnwrapKey", kind="policy")
+        fail_if_called_invalid(exc, label=label, holds_valid_key=True)
         _xfail_unproved_use(label, "C_WrapKey", spec_ref, exc.rv)
     try:
         check_ecb_use(
@@ -2563,6 +2566,7 @@ def _run_unwrap_policy_leg(rs: Any, leg: str, use: str) -> None:
             )
         except CkrAssertionError as exc:
             if not excluded:
+                fail_if_called_invalid(exc, label=label, holds_valid_key=True)
                 classify_included_refusal_rv(
                     exc.rv,
                     label=label,
@@ -2855,6 +2859,7 @@ def _run_encapsulate_policy_leg(rs: Any, leg: str) -> None:
                 _judge_code_or_none(
                     exc.rv, label=label, operation="C_DecapsulateKey", kind="policy"
                 )
+                fail_if_called_invalid(exc, label=label, holds_valid_key=True)
                 _xfail_unproved_use(label, "C_EncapsulateKey", row.citation, exc.rv)
             try:
                 first = read_secret_or_unproved(
@@ -3074,6 +3079,7 @@ def _run_decapsulate_policy_leg(rs: Any, leg: str) -> None:
                 )
             except CkrAssertionError as exc:
                 if not excluded:
+                    fail_if_called_invalid(exc, label=label, holds_valid_key=True)
                     classify_included_refusal_rv(
                         exc.rv,
                         label=label,

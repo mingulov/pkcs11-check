@@ -80,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._import_negotiation import (
     _IMPORT_SHAPE_WINNERS,
     _TAKEN_TYPES,
@@ -163,6 +164,7 @@ def judge_valid_request(rv: int, what: str, function: str) -> None:
         return
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip(f"{function} is not supported by the module, so its refusal shows nothing")
+    fail_if_code_calls_invalid(rv, function, label=what, inherit_mechanism=False)
     if not _is_refusal(rv) or rv == CKR_GENERAL_ERROR:
         raise CkrAssertionError(f"{what}: unexpected CK_RV {ckr_name(rv)}", rv, function)
     xfail_as(

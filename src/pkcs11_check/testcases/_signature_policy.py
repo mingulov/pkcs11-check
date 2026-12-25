@@ -105,6 +105,7 @@ def xfail_if_op_not_operational(exc: AssertionError, label: str) -> NoReturn:
         exc,
         OP_NOT_OPERATIONAL_RVS,
         f"{label}: advertised mechanism not operational (refused at runtime)",
+        holds_valid_key=True,
     )
     raise exc
 

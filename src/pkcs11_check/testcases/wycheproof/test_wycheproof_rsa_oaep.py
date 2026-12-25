@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -489,6 +490,12 @@ def test_rsa_oaep(
         )
     except AssertionError as exc:
         if result == "valid":
+            fail_if_called_invalid(
+                exc,
+                label=f"RSA-OAEP {vec_id}",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
             combo = probe_operability(
                 f"RSA_OAEP:{sha}:{mgf_sha}:decrypt",
                 lambda: _oaep_combo_probe(
