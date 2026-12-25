@@ -1520,7 +1520,7 @@ class _MultipartEncryptFake:
             "_encrypt_update_after_final",
             "C_GenerateKey",
             "C_GenerateKey",
-            ["C_GenerateKey"],
+            ["C_GenerateKey"] * 3,  # the code does not say why, so each AES size is tried
         ),
         (
             "_encrypt_update_after_final",

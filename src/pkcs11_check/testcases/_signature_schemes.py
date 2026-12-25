@@ -28,6 +28,7 @@ from pkcs11_check.raw.pack import PackedMechanism, attr_ulong, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_pss
 from pkcs11_check.raw.recipes import (
     RSAUsage,
+    destroy_quietly,
     gen_keypair,
     sign_single,
     told_attribute,
@@ -51,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
+    CKM_ECDSA_SHA512,
     CKM_EDDSA,
     CKM_ML_DSA,
     CKM_ML_DSA_KEY_PAIR_GEN,
@@ -72,11 +74,9 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_128F,
     CKP_SLH_DSA_SHA2_128S,
     CKP_SLH_DSA_SHAKE_128F,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
-    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._ec_export import NistCurve, nist_curve
 from pkcs11_check.testcases._generated_key import generated_instead, secret_key_for_mechanism
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._local_verify import (
@@ -87,10 +87,17 @@ from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
     rsa_pss_local_recover_mgf,
 )
+from pkcs11_check.testcases._usable_sizes import (
+    ML_DSA,
+    SIZES,
+    SLH_DSA,
+    rsa_len,
+    with_usable_size,
+)
 from pkcs11_check.testcases._well_formed import remembered_request
 from pkcs11_check.testcases.conftest import (
-    gen_ec_keypair_or_xfail,
     gen_edwards_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
 )
 
@@ -138,6 +145,7 @@ FAMILIES: dict[str, tuple[Scheme, ...]] = {
     "ECDSA": (
         Scheme(int(CKM_ECDSA_SHA256)),
         Scheme(int(CKM_ECDSA_SHA384)),
+        Scheme(int(CKM_ECDSA_SHA512)),
         Scheme(int(CKM_ECDSA), sign_parts=False, verify_parts=False),
     ),
     "EDDSA": (Scheme(int(CKM_EDDSA)),),
@@ -230,21 +238,23 @@ def _point(rs: Any, handle: int, size: int) -> bytes | None:
     return point if len(point) == size else None
 
 
-def _ecdsa_check(rs: Any, handle: int) -> HostCheck:
-    point = _point(rs, handle, 65)
+def _ecdsa_check(rs: Any, handle: int, curve: NistCurve) -> HostCheck:
+    point = _point(rs, handle, 2 * curve.size + 1)
     if point is None:
         return _host_cannot_tell
     try:
-        public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+        public = ec.EllipticCurvePublicKey.from_encoded_point(curve.host, point)
     except ValueError:
         return _host_cannot_tell
 
     def check(scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
         if scheme.mechanism == CKM_ECDSA:
-            return ecdsa_local_prehashed(public, data, signature, hashes.SHA256(), 32)
-        sha384 = scheme.mechanism == CKM_ECDSA_SHA384
-        digest: hashes.HashAlgorithm = hashes.SHA384() if sha384 else hashes.SHA256()
-        return ecdsa_local(public, data, signature, digest, 32)
+            return ecdsa_local_prehashed(public, data, signature, hashes.SHA256(), curve.size)
+        digest: hashes.HashAlgorithm = {
+            int(CKM_ECDSA_SHA384): hashes.SHA384,
+            int(CKM_ECDSA_SHA512): hashes.SHA512,
+        }.get(scheme.mechanism, hashes.SHA256)()
+        return ecdsa_local(public, data, signature, digest, curve.size)
 
     return check
 
@@ -292,46 +302,41 @@ _FOR_SIGNING = {CKA_SIGN: True, CKA_TOKEN: False}
 
 #: Signature sizes of FIPS 204, table 2, and FIPS 205, table 2.
 _ML_DSA_SETS = {int(CKP_ML_DSA_65): 3309, int(CKP_ML_DSA_44): 2420, int(CKP_ML_DSA_87): 4627}
-_SLH_DSA_SETS = {  # the fast ones first: the small ones need much more time to sign
+_SLH_DSA_SETS = {
     int(CKP_SLH_DSA_SHA2_128F): 17088,
     int(CKP_SLH_DSA_SHAKE_128F): 17088,
     int(CKP_SLH_DSA_SHA2_128S): 7856,
 }
-_SET_REFUSED = (
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_TEMPLATE_INCONSISTENT,
-)
 
 
-def _pair_of_a_set(rs: Any, generator: int, sets: dict[int, int]) -> tuple[int, int, int]:
+def _pair_of_a_set(rs: Any, generator: int, kind: str) -> tuple[int, int, int]:
     """A key pair of the first parameter set that the module takes: the set and both keys."""
     name = ckm_name(generator)
     if not rs.has_mechanism(name.removeprefix("CKM_")):
         pytest.skip(f"no key for this test: {name} not supported by module")
-    refused: CkrAssertionError | None = None
-    for parameter_set in sets:
-        try:
-            with remembered_request(
-                rs.sh, generator, parameter_set, templates=(_FOR_VERIFYING, _FOR_SIGNING)
-            ):
-                public, private = gen_keypair(
-                    rs.raw,
-                    rs.sh,
-                    generator,
-                    pub_base=[attr_ulong(CKA_PARAMETER_SET, parameter_set)],
-                    priv_base=[],
-                    public_attrs=_FOR_VERIFYING,
-                    private_attrs=_FOR_SIGNING,
-                )
-        except CkrAssertionError as exc:
-            if exc.rv not in _SET_REFUSED or exc.accepted_before:
-                raise
-            refused = refused or exc
-        else:
-            return parameter_set, public, private
-    assert refused is not None
-    raise refused
+
+    def generate(parameter_set: int) -> tuple[int, int]:
+        with remembered_request(
+            rs.sh, generator, parameter_set, templates=(_FOR_VERIFYING, _FOR_SIGNING)
+        ):
+            return gen_keypair(
+                rs.raw,
+                rs.sh,
+                generator,
+                pub_base=[attr_ulong(CKA_PARAMETER_SET, parameter_set)],
+                priv_base=[],
+                public_attrs=_FOR_VERIFYING,
+                private_attrs=_FOR_SIGNING,
+            )
+
+    def discard(pair: tuple[int, int]) -> None:
+        for key in pair:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    parameter_set, pair = with_usable_size(
+        kind, SIZES[kind][0], generate, asked="signing", discard=discard
+    )
+    return int(parameter_set), *pair
 
 
 def _hmac_key(rs: Any, scheme: Scheme) -> SigningKey:
@@ -355,32 +360,33 @@ def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
         return _hmac_key(rs, scheme)
     if family in ("RSA_PKCS", "RSA_PSS"):
         public, private = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN, usage=RSAUsage.SIGN)
-        return SigningKey(private, public, 256, _rsa_check(rs, public))
+        size = rsa_len()
+        return SigningKey(private, public, size, _rsa_check(rs, public))
     if family == "ECDSA":
-        curve = encode_named_curve_parameters("secp256r1")
-        public, private = gen_ec_keypair_or_xfail(rs, curve, _FOR_VERIFYING, _FOR_SIGNING)
-        return SigningKey(private, public, 64, _ecdsa_check(rs, public))
+        public, private = gen_nist_keypair_or_xfail(rs, _FOR_VERIFYING, _FOR_SIGNING)
+        curve = nist_curve()
+        return SigningKey(private, public, 2 * curve.size, _ecdsa_check(rs, public, curve))
     if family == "EDDSA":
-        curve = encode_named_curve_parameters("ed25519")
-        public, private = gen_edwards_keypair_or_xfail(rs, curve, _FOR_VERIFYING, _FOR_SIGNING)
+        oid = encode_named_curve_parameters("ed25519")
+        public, private = gen_edwards_keypair_or_xfail(rs, oid, _FOR_VERIFYING, _FOR_SIGNING)
         return SigningKey(private, public, 64, _eddsa_check(rs, public))
     if family == "ML_DSA":
-        used, public, private = _pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), _ML_DSA_SETS)
+        used, public, private = _pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), ML_DSA)
         check = _ml_dsa_check(rs, public, used)
         return SigningKey(private, public, _ML_DSA_SETS[used], check)
-    used, public, private = _pair_of_a_set(rs, int(CKM_SLH_DSA_KEY_PAIR_GEN), _SLH_DSA_SETS)
+    used, public, private = _pair_of_a_set(rs, int(CKM_SLH_DSA_KEY_PAIR_GEN), SLH_DSA)
     return SigningKey(private, public, _SLH_DSA_SETS[used], _host_cannot_tell)
 
 
-def _pair_that_must_not_sign(rs: Any, family: str) -> tuple[int, int]:
-    """A private and a public key without CKA_SIGN and CKA_VERIFY, made for another use."""
+def _pair_that_must_not_sign(rs: Any, family: str) -> SigningKey:
+    """A key pair without CKA_SIGN and CKA_VERIFY, made for another use."""
     if family == "ECDSA":
-        public, private = gen_ec_keypair_or_xfail(
+        public, private = gen_nist_keypair_or_xfail(
             rs,
-            encode_named_curve_parameters("secp256r1"),
             {CKA_VERIFY: False, CKA_TOKEN: False},
             {CKA_SIGN: False, CKA_DERIVE: True, CKA_TOKEN: False},
         )
+        size = 2 * nist_curve().size
     else:
         public, private = gen_rsa_keypair_or_xfail(
             rs,
@@ -389,7 +395,8 @@ def _pair_that_must_not_sign(rs: Any, family: str) -> tuple[int, int]:
             public_attrs={CKA_VERIFY: False},
             private_attrs={CKA_SIGN: False},
         )
-    return private, public
+        size = rsa_len()
+    return SigningKey(private, public, size, _host_cannot_tell)
 
 
 _FAMILY_OF = {scheme.mechanism: name for name, schemes in FAMILIES.items() for scheme in schemes}
@@ -415,12 +422,19 @@ class Signer:
         return self
 
     def listed(self, family: str, *flags: int) -> list[Scheme]:
-        """The mechanisms of a family that the token lists with all these flags."""
-        return [
+        """The mechanisms of a family that the token lists with all these flags.
+
+        On another curve than P-256 the one with a hash of its strength comes first.
+        """
+        found = [
             scheme
             for scheme in FAMILIES[family]
             if all(self.rs.has_mechanism_flag(scheme.mechanism, int(flag)) for flag in flags)
         ]
+        if family == "ECDSA":
+            fits = nist_curve().fits
+            found.sort(key=lambda scheme: scheme.mechanism != fits)
+        return found
 
     def _once(self, kind: object, make: Callable[[], Any]) -> Any:
         """What ``make`` gives, asked for once in a session, also if the module refuses."""
@@ -441,10 +455,10 @@ class Signer:
         key: SigningKey = self._once(kind, lambda: _make_key(self.rs, family, scheme))
         return key
 
-    def pair_that_must_not_sign(self, family: str) -> tuple[int, int]:
-        """A private and a public key of ``family`` without CKA_SIGN and CKA_VERIFY."""
+    def pair_that_must_not_sign(self, family: str) -> SigningKey:
+        """A key pair of ``family`` without CKA_SIGN and CKA_VERIFY."""
         kind = f"{family} without CKA_SIGN and CKA_VERIFY"
-        pair: tuple[int, int] = self._once(kind, lambda: _pair_that_must_not_sign(self.rs, family))
+        pair: SigningKey = self._once(kind, lambda: _pair_that_must_not_sign(self.rs, family))
         return pair
 
     def signature(self, scheme: Scheme, data: bytes) -> bytes:

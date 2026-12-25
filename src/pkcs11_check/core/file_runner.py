@@ -233,6 +233,9 @@ from pkcs11_check.core._report_writers import (
     _junit_case_identity as _junit_case_identity,
 )
 from pkcs11_check.core._report_writers import (
+    append_junit_error_case as append_junit_error_case,
+)
+from pkcs11_check.core._report_writers import (
     append_junit_incomplete_case as append_junit_incomplete_case,
 )
 from pkcs11_check.core._report_writers import (
@@ -473,6 +476,7 @@ from pkcs11_check.core._unit_tests import (
     death_words,
     how_it_died,
     kill_note,
+    name_dead_test,
     name_in_file,
     remember_dead_tests,
     restore_deaths,
@@ -3000,7 +3004,7 @@ def _exit_code_for_no_pending_units(
     parent_provenance_record: dict[str, Any],
     on_summary_saved: Callable[[], None] | None = None,
     without_result: WithoutResult = WithoutResult(),  # noqa: B008  # frozen
-    isolation_hint: bool = False,
+    hint: str = "",
 ) -> int:
     """Report and exit when no units are pending (fresh empty run or full resume).
 
@@ -3214,7 +3218,7 @@ def _exit_code_for_no_pending_units(
     announce_run_limits(merged_details.values(), coverage_data)
     if not without_result.total:
         _say_never_called(coverage_data, state_file, state)
-    gaps = _tests_without_result(without_result, isolation_hint=isolation_hint)
+    gaps = _tests_without_result(without_result, hint=hint)
     _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
     if results_payload["summary"]["incomplete"] or without_result.total > 0:
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
@@ -3546,7 +3550,7 @@ def _units_without_result(units: int, tests: Sequence[int | None], *, stopped: b
     return [f"{units} test unit(s){count}: no final result, {why}"]
 
 
-def _tests_without_result(without_result: WithoutResult, *, isolation_hint: bool) -> list[str]:
+def _tests_without_result(without_result: WithoutResult, *, hint: str = "") -> list[str]:
     """Say in one line that the end of a test process left tests without a final result."""
     if without_result.uncollected:
         left = f"tests in {without_result.uncollected} target(s) that could not be collected" + (
@@ -3556,7 +3560,6 @@ def _tests_without_result(without_result: WithoutResult, *, isolation_hint: bool
         left = f"{len(without_result.tests)} test(s)"
     else:
         return []
-    hint = "; use --isolation auto" if isolation_hint else ""
     return [f"{left}: no final result, test process ended early{hint}"]
 
 
@@ -3970,6 +3973,13 @@ def _run_isolated_pytest_units_impl(
         path = unit.partition("::")[0]
         return [f"{path}::{test}" for test in tests_of(unit) or () if test not in done]
 
+    if shard_binding is not None:  # its plan says ``file``, and nothing else is accepted
+        how_to_run_them = "; run them without the plan, with --isolation auto"
+    elif granularity == "file" and not stop_on_failure:
+        how_to_run_them = "; use --isolation auto"
+    else:
+        how_to_run_them = "; --resume does not run them, a new run does"
+
     def without_result() -> WithoutResult:
         open_units = units_without_final_result(units, state)
         targets = {result.target for result in state.results}
@@ -4017,7 +4027,7 @@ def _run_isolated_pytest_units_impl(
             parent_provenance_record=parent_provenance_record,
             on_summary_saved=on_summary_saved,
             without_result=without_result(),
-            isolation_hint=granularity == "file",
+            hint=how_to_run_them,
         )
 
     exit_code = max(
@@ -4439,6 +4449,9 @@ def _run_isolated_pytest_units_impl(
                         # Saved before the retry, so it also survives a killed runner.
                         cut_off=retrying is not None,
                     )
+                    if retrying is None:
+                        output = captured_stderr.strip() or captured_stdout.strip()
+                        name_dead_test(state, unit, unit_jsonl_path, status, returncode, output)
                     _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
                     save_run_state(state_file, state)
@@ -4902,7 +4915,8 @@ def _run_isolated_pytest_units_impl(
                                             f"[red]RETRY {final_died.upper()}[/red] "
                                             f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
-                                            f"{len(to_deselect)} deselected)"
+                                            f"{len(to_deselect)} deselected; "
+                                            "result of the whole file)"
                                         )
                                     else:
                                         console.print(
@@ -5075,6 +5089,9 @@ def _run_isolated_pytest_units_impl(
                     # Saved before the retry, so it also survives a killed runner.
                     cut_off=retrying is not None,
                 )
+                if status in {"crashed", "timeout"} and retrying is None:
+                    output = captured_stderr.strip() or captured_stdout.strip()
+                    name_dead_test(state, unit, crash_jsonl_path, status, returncode, output)
                 _record_result(state, result)
                 save_run_state(state_file, state)
                 if detail is not None:
@@ -5552,7 +5569,8 @@ def _run_isolated_pytest_units_impl(
                                             f"[red]RETRY {final_died.upper()}[/red] "
                                             f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
-                                            f"{len(deselect_set)} deselected)"
+                                            f"{len(deselect_set)} deselected; "
+                                            "result of the whole file)"
                                         )
                                     if final_status in {"failed", "crashed", "timeout"}:
                                         exit_code = 1
@@ -5703,9 +5721,7 @@ def _run_isolated_pytest_units_impl(
             left.units,
             [None if (tests := tests_of(unit)) is None else len(tests) for unit in waiting],
             stopped=stopped is not None,
-        ) + _tests_without_result(
-            left, isolation_hint=granularity == "file" and not stop_on_failure
-        )
+        ) + _tests_without_result(left, hint=how_to_run_them)
         if (folder := _LOG_FOLDER_CTX.get()) is not None:
             names = [worker.id for worker in workers] or [""]
             print_losses(

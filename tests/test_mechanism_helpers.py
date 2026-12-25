@@ -279,7 +279,7 @@ def test_gen_symmetric_key_xfails_when_advertised_keygen_rejects_template(
     with pytest.raises(pytest.xfail.Exception, match=f"AES_KEY_GEN keygen rejected.*{rv_name}"):
         helpers.gen_symmetric_key(rs, entry, config)
 
-    assert len(fake_raw.calls) == 1
+    assert len(fake_raw.calls) == 1  # the mechanism has one size
 
 
 def test_gen_symmetric_key_exercises_pbkdf2_with_runtime_params() -> None:
@@ -490,7 +490,7 @@ def test_gen_keypair_for_mech_xfails_when_advertised_keypair_rejects_runtime() -
     with pytest.raises(pytest.xfail.Exception, match="RSA_PKCS_KEY_PAIR_GEN keypair rejected"):
         helpers.gen_keypair_for_mech(rs, entry, config)
 
-    assert len(fake_raw.keypair_calls) == 1
+    assert len(fake_raw.keypair_calls) == 3  # each size once
 
 
 def test_keypair_helper_does_not_classify_plain_assertion_with_ckr_name() -> None:

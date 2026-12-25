@@ -271,16 +271,16 @@ def test_usage_policy_kem_helper_omits_sensitive(
     """fw#117: usage-policy KEM helper omits SENSITIVE; keeps the rest."""
     from pkcs11_check.testcases import test_key_usage_policy as kup_mod
 
-    seen: dict[str, Any] = {}
+    seen: list[Any] = []
 
-    def _capture(*args: Any, **kwargs: Any) -> tuple[int, int]:
-        seen.update(kwargs)
+    def _capture(*args: Any) -> tuple[int, int]:
+        seen.extend(args)
         return (111, 112)
 
-    monkeypatch.setattr(kup_mod, "gen_keypair", _capture)
+    monkeypatch.setattr(kup_mod, "gen_pqc_keypair", _capture)
     rs = SimpleNamespace(raw=object(), sh=1)
     assert kup_mod._gen_ml_kem_keypair(rs) == (111, 112)
-    priv_attrs = seen["private_attrs"]
+    priv_attrs = seen[-1]
     assert CKA_SENSITIVE not in priv_attrs
     assert priv_attrs[CKA_EXTRACTABLE] is False
     assert priv_attrs[CKA_DECAPSULATE] is True

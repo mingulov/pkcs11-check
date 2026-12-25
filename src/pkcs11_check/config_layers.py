@@ -59,6 +59,9 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
     ConfigKeyTruth("slot", "--slot", ("cli",), 0, "only --slot applies"),
     ConfigKeyTruth("pin", "--pin", ("cli", "env", "toml"), None, secret=True),
     ConfigKeyTruth("so_pin", "--so-pin", ("cli", "env", "toml"), None, secret=True),
+    ConfigKeyTruth("other_slot", "--other-slot", ("cli", "env", "toml"), None),
+    ConfigKeyTruth("other_pin", None, ("env", "toml"), None, secret=True),
+    ConfigKeyTruth("other_so_pin", None, ("env", "toml"), None, secret=True),
     ConfigKeyTruth("interface", "--interface", ("cli",), "auto", "only --interface applies"),
     ConfigKeyTruth(
         "timeout_operation",
@@ -69,6 +72,8 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
     ),
     ConfigKeyTruth("timeout_test", None, (), None, "there is no reader (live knob: --timeout)"),
     ConfigKeyTruth("destructive", "--destructive", ("cli", "env", "toml"), False),
+    ConfigKeyTruth("stress_seconds", None, ("env", "toml"), 0),
+    ConfigKeyTruth("idle_seconds", None, ("env", "toml"), 0),
     ConfigKeyTruth("max_sessions", None, (), None, "there is no reader"),
     ConfigKeyTruth("skip_unsupported", None, (), None, "it is locked on and cannot be disabled"),
     ConfigKeyTruth(
@@ -265,9 +270,13 @@ def _display(value: Any) -> str:
     return str(value)
 
 
+#: Secrets for which an empty value is one.
+_KEPT_WHEN_EMPTY = ("so_pin", "wrap_key_value")
+
+
 def _secret(truth: ConfigKeyTruth, value: Any) -> str:
     """An empty PIN counts as none. An empty SO PIN is one: it is used as it is."""
-    return "set" if value or truth.key != "pin" else "unset"
+    return "set" if value or truth.key in _KEPT_WHEN_EMPTY else "unset"
 
 
 def _by_setting_name(env: Mapping[str, str]) -> dict[str, str]:

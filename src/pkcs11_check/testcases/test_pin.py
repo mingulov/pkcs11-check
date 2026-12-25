@@ -29,11 +29,7 @@ from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
 from pkcs11_check.raw.pack import template_from_dict
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    find_objects,
-    gen_aes_key,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, find_objects
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_UTF8CHAR,
@@ -63,6 +59,7 @@ from pkcs11_check.testcases._login_state import (
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import assert_no_module_fault, get_pin_bytes
 
 

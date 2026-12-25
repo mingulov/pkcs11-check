@@ -142,6 +142,7 @@ from pkcs11_check.testcases._so_login import (
     so_session,
 )
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import token_has_no_generator
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -1789,7 +1790,7 @@ class TestROvsRWSessionState:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
                 attr_bool(CKA_TOKEN, True),
             )
             from pkcs11_check.raw.pack import mech_simple

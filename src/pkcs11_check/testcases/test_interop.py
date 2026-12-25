@@ -45,12 +45,13 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512_RSA_PKCS,
     CKM_SHA_1_HMAC,
 )
-from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
+from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     assert_correct,
 )
@@ -103,7 +104,7 @@ class TestRSAInterop:
             assert b"BEGIN PUBLIC KEY" in pem
 
             pub_parsed = serialization.load_pem_public_key(pem)
-            assert pub_parsed.key_size == 2048  # type: ignore[union-attr]
+            assert pub_parsed.key_size == 8 * rsa_len()  # type: ignore[union-attr]
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_h)
             destroy_quietly(rs.raw, rs.sh, priv_h)
@@ -208,8 +209,8 @@ class TestECDSAInterop:
         """Full ECDSA round-trip: sign in P11, verify in crypto."""
         rs = p11_raw_session
         _require_mechanisms(rs, "EC_KEY_PAIR_GEN", "ECDSA")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub_h, priv_h = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+        pub_h, priv_h = gen_nist_keypair(rs.raw, rs.sh)
+        curve = nist_curve()
 
         data = b"ECDSA interop round-trip"
         digest = hashlib.sha256(data).digest()
@@ -217,11 +218,11 @@ class TestECDSAInterop:
             sig_raw = sign_single(rs.raw, rs.sh, priv_h, CKM_ECDSA, digest)
 
             # Export point and verify in cryptography
-            point_bytes = self._extract_ec_point_bytes(rs, pub_h, ec.SECP256R1())
-            pub_crypto = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point_bytes)
+            point_bytes = self._extract_ec_point_bytes(rs, pub_h, curve.host)
+            pub_crypto = ec.EllipticCurvePublicKey.from_encoded_point(curve.host, point_bytes)
 
-            r = int.from_bytes(sig_raw[:32], "big")
-            s = int.from_bytes(sig_raw[32:], "big")
+            r = int.from_bytes(sig_raw[: curve.size], "big")
+            s = int.from_bytes(sig_raw[curve.size :], "big")
             der_sig = utils.encode_dss_signature(r, s)
             pub_crypto.verify(der_sig, data, ec.ECDSA(hashes.SHA256()))
         finally:

@@ -50,10 +50,12 @@ def test_no_test_packs_an_attribute_with_the_wrong_size() -> None:
     assert not wrong, wrong
 
 
-def test_a_bit_flip_needs_a_byte_to_flip() -> None:
-    assert probe._apply_bit_flip(bytes(40), 32) != bytes(40)
-    with pytest.raises(IndexError):
-        probe._apply_bit_flip(bytes(24), 24)
+def test_a_bit_flip_always_changes_one_byte() -> None:
+    """A token with another key size gives a shorter blob, and it must be changed as well."""
+    for size, offset, changed in ((40, 32, 32), (24, 16, 16), (24, 24, 0), (24, 32, 8)):
+        flipped = probe._apply_bit_flip(bytes(size), offset)
+        assert [at for at, byte in enumerate(flipped) if byte] == [changed]
+        assert len(flipped) == size
 
 
 class _Module:

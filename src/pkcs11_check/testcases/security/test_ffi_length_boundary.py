@@ -78,8 +78,8 @@ from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
-    gen_ec_keypair_or_xfail,
     gen_edwards_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
@@ -1346,10 +1346,8 @@ class TestMechanismNullInnerParams:
             pytest.skip("CKM_EC_KEY_PAIR_GEN not supported")
         if not rs.has_mechanism("ECDH1_DERIVE"):
             pytest.skip("CKM_ECDH1_DERIVE not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(
+        pub, priv = gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
         )
         destroy_returned_handles(rs, pub, priv)

@@ -24,7 +24,7 @@ import ctypes
 from collections.abc import Callable
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_AES_GCM_PARAMS,
     CK_CCM_PARAMS,
@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_GCM,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 
 def build_ccm_null_nonce_params() -> CK_CCM_PARAMS:

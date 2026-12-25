@@ -1,10 +1,12 @@
-"""``--stop-on-failure`` without isolation: pytest stops, and we name the tests that are left."""
+"""Without isolation: name the tests that are left after ``--stop-on-failure`` or a crash."""
 
 from __future__ import annotations
 
 from collections.abc import Collection
 
 import pytest
+
+from pkcs11_check.cli import _supervise
 
 
 class StopAtFirstFailure:
@@ -21,6 +23,13 @@ class StopAtFirstFailure:
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         self.left.pop(nodeid, None)
+
+
+class NoteTests:
+    """A pytest plugin that tells the waiting process which tests this run has."""
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        _supervise.hand_off_tests([item.nodeid for item in session.items])
 
 
 def stopped_text(left: Collection[str]) -> str:

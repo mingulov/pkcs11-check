@@ -11,12 +11,11 @@ from typing import Any, NamedTuple, NoReturn
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_ecdh, template_from_dict
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -115,6 +114,7 @@ from pkcs11_check.testcases._copy_mutability import (
 )
 from pkcs11_check.testcases._ec_export import (
     ConventionalECPoint,
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     read_ec_public_key_or_xfail,
     select_ecdh_point_form,
@@ -124,10 +124,11 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_with_known_value,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     import_rsa_private_key_negotiated,
     import_secret_key_negotiated,
@@ -407,7 +408,7 @@ class TestKeyExport:
                 strict_delivery=True,
             )
             if modulus is not MISSING_ATTRIBUTE and (
-                modulus.__class__ is not bytes or modulus.__len__() != 256
+                modulus.__class__ is not bytes or modulus.__len__() != rsa_len()
             ):
                 first_mismatch = _record_wrong_attribute(
                     label="CKA_MODULUS:RSA-public",
@@ -443,14 +444,13 @@ class TestKeyExport:
         rs = p11_raw_session
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             read_ec_public_key_or_xfail(
                 rs,
                 pub,
-                ec.SECP256R1(),
-                label="CKA_EC_POINT:P-256-public",
+                nist_curve().host,
+                label="CKA_EC_POINT:EC-public",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -614,19 +614,18 @@ class TestKeyDerive:
         if not rs.has_mechanism("ECDH1_DERIVE"):
             pytest.skip("CKM_ECDH1_DERIVE not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
         _pub_a = priv_a = pub_b = _priv_b = 0
         derived = 0
         try:
-            _pub_a, priv_a = gen_ec_keypair_or_xfail(
-                rs, curve_oid, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
+            _pub_a, priv_a = gen_nist_keypair_or_xfail(
+                rs, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
             )
-            pub_b, _priv_b = gen_ec_keypair_or_xfail(rs, curve_oid)
+            pub_b, _priv_b = gen_nist_keypair_or_xfail(rs)
             peer_point = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_b,
-                ec.SECP256R1(),
-                label="CKA_EC_POINT:ECDH-peer-P-256",
+                nist_curve().host,
+                label="CKA_EC_POINT:ECDH-peer",
             )
             point_b = _select_ecdh_point_for_target(rs, peer_point)
             ecdh_param = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point_b)

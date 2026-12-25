@@ -18,7 +18,6 @@ from pkcs11_check.raw.recipes import (
     destroy_object,
     destroy_quietly,
     find_objects,
-    gen_aes_key,
     sign_single,
     verify_single,
 )
@@ -39,6 +38,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,

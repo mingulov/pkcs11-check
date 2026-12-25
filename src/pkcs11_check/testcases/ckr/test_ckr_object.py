@@ -33,7 +33,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects,
     gen_ec_keypair,
-    gen_rsa_keypair,
     import_secret_key,
     read_attributes,
 )
@@ -86,6 +85,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._find_pages import read_find_pages
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._malformed_attrs import (

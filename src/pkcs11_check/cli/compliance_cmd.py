@@ -17,10 +17,13 @@ from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError, _run_
 from pkcs11_check.compliance_report import (
     collect_compliance_module_probe,
     generate_report,
+    unknown_module_probe,
     validate_results_input,
 )
 
 console = Console()
+#: Not in the output: a script can read that.
+errors = Console(stderr=True)
 
 
 def compliance_report_command(
@@ -36,10 +39,10 @@ def compliance_report_command(
 ) -> None:
     """Generate machine-readable PKCS#11 compliance report."""
     if output not in ("json", "summary"):
-        console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
+        errors.print(f"[red]Error:[/red] Unknown output format: {output!r}")
         raise typer.Exit(code=2)
     if not module.exists():
-        console.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
+        errors.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
 
     # An explicitly requested results file is read and shape-checked once,
@@ -53,17 +56,17 @@ def compliance_report_command(
         try:
             results_present = results.exists()
         except OSError as exc:
-            console.print(
+            errors.print(
                 "[red]Error:[/red] cannot read results file " + escape(f"{results}: {exc}")
             )
             raise typer.Exit(code=2) from exc
         if not results_present:
-            console.print(f"[red]Error:[/red] Results file not found: {escape(str(results))}")
+            errors.print(f"[red]Error:[/red] Results file not found: {escape(str(results))}")
             raise typer.Exit(code=2)
         try:
             validated_results = validate_results_input(results)
         except ValueError as exc:
-            console.print(f"[red]Error:[/red] {escape(str(exc))}")
+            errors.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from exc
 
     # H-11: probe via info's spawn helper, like every sibling command. The
@@ -72,11 +75,9 @@ def compliance_report_command(
     try:
         probe = _run_isolated(collect_compliance_module_probe, str(module), interface, slot)
     except InfoQueryCrashError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
-        raise typer.Exit(code=3) from exc
+        probe = unknown_module_probe(str(exc))
     except InfoQueryError as exc:
-        console.print(f"[red]Error loading module:[/red] {escape(str(exc))}")
-        raise typer.Exit(code=3) from exc
+        probe = unknown_module_probe(f"the module could not be loaded: {exc}")
 
     try:
         report = generate_report(
@@ -87,7 +88,7 @@ def compliance_report_command(
             test_results_payload=validated_results,
         )
     except ValueError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        errors.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
 
     if output == "json":
@@ -167,6 +168,8 @@ def _print_summary(report: dict[str, object]) -> None:
         console.print(f"\n[bold]Functions:[/bold] {called}/{funcs_total} called{more}")
     elif tested is not None:
         console.print(f"\n[bold]Functions:[/bold] {tested}/{funcs_total} tested{more}")
+    elif gap:
+        console.print(f"\n[bold]Functions:[/bold] unknown: {escape(str(gap))}", soft_wrap=True)
     else:
         console.print("\n[bold]Functions:[/bold] unknown without --results")
     if called and any(info.get("status") == "CALLED" for info in functions.values()):

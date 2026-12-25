@@ -26,7 +26,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.pack import mech_bytes, mech_gcm, mech_oaep, mech_pss
+from pkcs11_check.raw.pack import mech_bytes, mech_gcm, mech_pss
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     decrypt_single,
@@ -52,7 +52,6 @@ from pkcs11_check.raw.types_std import (
     CKM,
     CKM_AES_CBC,
     CKM_AES_GCM,
-    CKM_RSA_PKCS_OAEP,
     CKM_SHA1_RSA_PKCS_PSS,
     CKM_SHA224,
     CKM_SHA224_RSA_PKCS_PSS,
@@ -72,6 +71,7 @@ from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local_any_salt, rsa_pss_local_recover_mgf
+from pkcs11_check.testcases._oaep import oaep_encrypt
 from pkcs11_check.testcases._rsa_export import (
     read_rsa_private_key_or_xfail,
     read_rsa_public_key_or_xfail,
@@ -537,33 +537,13 @@ class TestRSAOAEPCrossVerify:
         pub, priv = _gen_readable_rsa_or_xfail(rs, 2048, label="RSA-OAEP cross-verify keygen")
         try:
             plaintext = b"OAEP cross-verify"
-            oaep = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
-            ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                pub,
-                CKM_RSA_PKCS_OAEP,
-                plaintext,
-                mech_param=oaep,
-            )
+            oaep, ct = oaep_encrypt(rs, pub, plaintext)
 
             # Export private key components for cryptography
             crypto_priv = read_rsa_private_key_or_xfail(rs, priv)
 
-            # Decrypt with cryptography (OAEP SHA-1, default for PKCS#11)
-            pt = crypto_priv.decrypt(
-                ct,
-                rsa_padding.OAEP(
-                    # Intentional PKCS#11 OAEP SHA-1 default compatibility coverage.
-                    mgf=rsa_padding.MGF1(algorithm=hashes.SHA1()),  # nosec B303
-                    algorithm=hashes.SHA1(),  # nosec B303
-                    label=None,
-                ),
-            )
+            # Decrypt with cryptography
+            pt = crypto_priv.decrypt(ct, oaep.padding)
             assert_correct(
                 actual=pt,
                 expected=plaintext,
