@@ -498,6 +498,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
+from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_device_gone
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
@@ -2153,6 +2154,11 @@ def _timeout_output(exc: subprocess.TimeoutExpired) -> tuple[str, str]:
     return stdout, stderr
 
 
+def _device_gone_file(folder: str, worker: str) -> Path:
+    """The file with which the test processes of one target share the loss of its device."""
+    return Path(folder, f"device-gone-{worker}")
+
+
 def _run_outer_tee(
     cmd: list[str],
     *,
@@ -2202,6 +2208,8 @@ def _run_outer_tee(
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
         env.pop(PROGRESS_ENV, None)
+    if (folder := _LOG_FOLDER_CTX.get()) is not None:
+        env[DEVICE_GONE_ENV] = str(_device_gone_file(folder, lane.worker.id if lane else ""))
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -5615,6 +5623,10 @@ def _run_isolated_pytest_units_impl(
         _print_tests_without_result(
             console, left, isolation_hint=granularity == "file" and not stop_on_failure
         )
+        if (folder := _LOG_FOLDER_CTX.get()) is not None:
+            names = [worker.id for worker in workers] or [""]
+            files = [(name, _device_gone_file(folder, name)) for name in names]
+            print_device_gone(console, files)
         if not _compare_files(state_file, state, console):
             exit_code = max(exit_code, 1)
         merged_details, reports_incomplete = _write_final_reports(

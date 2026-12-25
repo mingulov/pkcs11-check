@@ -31,6 +31,11 @@ def set_active_item(nodeid: str | None) -> None:
     _ACTIVE_ITEM.set(nodeid)
 
 
+def active_item() -> str | None:
+    """The test that is running in this process."""
+    return _ACTIVE_ITEM.get()
+
+
 # IN7: record-time monotonic sequence (process-wide, chronological across
 # phases/items). The plugin drain stamps phase + per-item sequence on top.
 _OBS_SEQ = itertools.count(1)

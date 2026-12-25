@@ -138,6 +138,7 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
     is_external_kill,
 )
+from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_device_gone
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
     disabled_content_digest,
@@ -7746,6 +7747,9 @@ def test_command(
             old_junit = Path(output_file or "pkcs11-check-results.xml")
             if old_junit.is_file():  # pytest writes the new one into the same file
                 old_junit.write_text("", encoding="utf-8")
+        device_fd, device_raw = tempfile.mkstemp(prefix="pkcs11-check-device-gone-")
+        os.close(device_fd)
+        device_gone_path = Path(device_raw)
         none_facts: dict[str, Any] = {
             "report_log": str(jsonl_path),
             "provenance": run_provenance,
@@ -7767,6 +7771,7 @@ def test_command(
                     preflight_evidence_path,
                     owned_counters_dir,
                     log_folder,
+                    device_gone_path,
                 )
                 if path is not None
             ],
@@ -7775,9 +7780,13 @@ def test_command(
         if _supervise.is_run():
             os.environ[PROGRESS_ENV] = str(progress_file_for(jsonl_path))
             in_supervised_pytest = True
+        os.environ[DEVICE_GONE_ENV] = str(device_gone_path)
         exit_code = pytest.main(args)
         in_supervised_pytest = False
         os.environ.pop(PROGRESS_ENV, None)
+        os.environ.pop(DEVICE_GONE_ENV, None)
+        print_device_gone(console, [("", device_gone_path)])
+        device_gone_path.unlink(missing_ok=True)
         earlier_reports.put_back()
         if disabled_nodeids:
             _print_none_baseline_actual(baseline_fingerprint, disabled_nodeids)
