@@ -65,7 +65,7 @@ def with_any_iv[T](
     other = send(CKG_GENERATE)
     if code(other) in _OTHER_PARAMETERS:
         return answer
-    if code(other) in _WORKED:
+    if code(other) in _WORKED:  # audit-ok: a valid request, which has to work
         note_kind_accepted(makes_it)
         note(
             f"{function} ({ckm_name(int(mechanism))}) refuses an IV of the client, so the tests "

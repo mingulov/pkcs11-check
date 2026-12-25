@@ -424,6 +424,13 @@ def _read_secret(rs: Any, handle: int, what: str, *, compared: bool = True) -> A
     )
 
 
+def _can_be_compared(secret: Any) -> bool:
+    """Whether ``secret`` is hidden, or a value of the right length."""
+    if isinstance(secret, HiddenSecret):
+        return True
+    return isinstance(secret, bytes) and len(secret) == _ML_KEM_SHARED_SECRET_BYTES
+
+
 def _with_host(found: bytes | HiddenSecret, secret: bytes) -> tuple[bytes, bytes]:
     """What the token showed of a secret, and what it shows if that is ``secret``."""
     if isinstance(found, HiddenSecret):
@@ -971,12 +978,13 @@ class TestMLKEMEncapsulateDecapsulate:
                 )
                 if mismatch is not None:
                     hard_results.append(mismatch)
-                comparable = all(
-                    isinstance(value, HiddenSecret)
-                    or (isinstance(value, bytes) and len(value) == _ML_KEM_SHARED_SECRET_BYTES)
-                    for value in (encap_val, wrong_val)
-                )
-                if comparable and encap_val == wrong_val:
+                if (
+                    encap_val is not MISSING_ATTRIBUTE
+                    and wrong_val is not MISSING_ATTRIBUTE
+                    and _can_be_compared(encap_val)
+                    and _can_be_compared(wrong_val)
+                    and encap_val == wrong_val
+                ):
                     hard_results.append(
                         _record_attribute_mismatch(
                             label="CKM_ML_KEM:wrong-key decapsulation must differ",
