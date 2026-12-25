@@ -338,11 +338,13 @@ def _with_template(function: str, args: tuple[Any, ...], session: int) -> object
     templates = [describe_template(*args[at : at + 2]) for at in _TEMPLATE_ARGS[function]]
     if last_call.seen is None or None in templates:
         return None
-    asked, about = last_call.seen[0], None
+    asked = last_call.seen[0]
+    about: tuple[object, ...] | None = None
     if function == "C_SetAttributeValue":  # what is known now is what it made of the object
-        about = asked.about and (asked.about.object_class, asked.about.token, asked.about.private)
+        its = asked.about
+        about = its and (its.object_class, its.object_type, its.token, its.private)
     elif function == "C_CopyObject":
-        about = known_state.object_facts.get(_number(args[1]))
+        about = known_state.facts_of(session, _number(args[1]))
     if about is None and function in ("C_SetAttributeValue", "C_CopyObject"):
         return None
     writable = known_state.sessions[session][1]
