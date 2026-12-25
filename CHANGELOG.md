@@ -187,6 +187,9 @@ Now a failure:
 - A bad argument that ends the process behind a module, such as a daemon. It
   counted as a refusal. Each probe with bad arguments makes two more calls for
   this.
+- A module that reads past the end of a short signature, MAC, tag, ciphertext or
+  wrapped key. The genuine value now lies behind the short length, so this is
+  found in every run and not only by chance.
 
 Now an expected failure (xfail):
 
@@ -398,6 +401,8 @@ Which tests run:
   with the name of that hash.
 - When two long values differ, the report shows where. A skip for a missing
   mechanism flag names the flag, for example `CKF_DERIVE`.
+- The wrap tests do not call five mechanisms whose parameter they cannot build,
+  such as `CKM_KIP_WRAP`, and say so. Before, they called them without it.
 - A refused signature or MAC of the module itself has the function and the
   reason in the report. Before, it was an unclassified failure.
 - When a device stops answering, the run waits for it once and not for every
