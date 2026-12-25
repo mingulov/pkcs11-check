@@ -1,11 +1,14 @@
 """Frozen, local read-only callbacks exercising discovery through the info collector."""
 
+import ctypes
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from typer.testing import CliRunner
 
 from pkcs11_check.cli import info_cmd
+from pkcs11_check.cli.app import app
 from pkcs11_check.core.loader import P11Module, RawSlot
 from pkcs11_check.raw import types_std as ck
 
@@ -83,3 +86,79 @@ def test_interface_list_empty_states_are_not_synonyms(mode, expected):
     assert report.status == expected
     assert report.entries == ()
     assert module.get_interface_list() == []
+
+
+_NAMES = {key: ctypes.create_string_buffer(b"PKCS 11") for key in ("std",)}
+_TABLES = {
+    key: ck.CK_VERSION(3, minor) for key, minor in (("A", 0), ("B", 1), ("C", 1), ("D", 2))
+}
+
+
+def _interfaces(*fills):
+    """A module whose two fills return the given rows: (table key, flags or None for unwritten)."""
+    calls = iter(fills)
+
+    def query(out, count):
+        if out is None:
+            count._obj.value = len(fills[0])
+            return ck.CKR_OK
+        rows = next(calls)
+        for index, (table, flags) in enumerate(rows):
+            out[index].pInterfaceName = ctypes.addressof(_NAMES["std"])
+            out[index].pFunctionList = ctypes.addressof(_TABLES[table])
+            if flags is not None:
+                out[index].flags = flags
+        count._obj.value = len(rows)
+        return ck.CKR_OK
+
+    raw = SimpleNamespace(
+        interface_version="3.1",
+        available_function_names=lambda: ["C_GetInterfaceList"],
+        C_GetInterfaceList=query,
+    )
+    return P11Module(Path("module"), raw)
+
+
+_A, _B, _C, _D = ("A", 0), ("B", 0), ("C", 0), ("D", 0)
+
+
+@pytest.mark.parametrize(
+    "first,second,status,entries,flags",
+    [
+        ((_A, _B), (_A, _B), "returned", ["3.0", "3.1"], [0, 0]),
+        ((_A, _B), (_B, _A), "returned", ["3.0", "3.1"], [0, 0]),
+        ((_A, _B, _D), (_D, _A, _B), "returned", ["3.0", "3.1", "3.2"], [0, 0, 0]),
+        ((_A, _A), (_A, _A), "returned", ["3.0", "3.0"], [0, 0]),
+        # One table listed twice with different flags keeps each pairing.
+        ((("A", 0), ("A", 1)), (("A", 1), ("A", 0)), "returned", ["3.0", "3.0"], [0, 1]),
+        # Same version, two tables, different flags.
+        ((("B", 0), ("C", 1)), (("C", 1), ("B", 0)), "returned", ["3.1", "3.1"], [0, 1]),
+        ((_A, _B), (_A, _C), "partial", ["3.0"], [0]),
+        ((_A, _B), (_A, _A), "partial", ["3.0"], [0]),
+        ((_A, _A, _B), (_A, _B, _B), "partial", ["3.0", "3.1"], [0, 0]),
+        # A changed flag is unconfirmed, whether or not the row moved.
+        ((("A", 1), _B), (("A", 0), _B), "returned", ["3.0", "3.1"], [None, 0]),
+        ((("A", 1), _B), (_B, ("A", 0)), "returned", ["3.0", "3.1"], [None, 0]),
+    ],
+)
+def test_interface_list_order_is_not_a_change(first, second, status, entries, flags):
+    report = _interfaces(first, second).inspect_interfaces()
+    assert report.status == status
+    assert [f"{major}.{minor}" for _, major, minor in report.entries] == entries
+    assert list(report.flags) == flags
+
+
+def test_moved_row_does_not_confirm_an_unwritten_flags_word():
+    # The second fill never writes the flags: each row keeps what the caller put there.
+    report = _interfaces((("A", 0), ("B", 0)), (("B", None), ("A", None))).inspect_interfaces()
+    assert list(report.flags) == [None, None]
+
+
+@pytest.mark.parametrize("second,exit_code", [((_B, _A), None), ((_A, _C), 3)])
+def test_info_exit_status_for_a_reordered_interface_list(monkeypatch, second, exit_code):
+    module = _interfaces((_A, _B), second)
+    monkeypatch.setattr(info_cmd, "load_module", lambda *a, **k: module)
+    monkeypatch.setattr(info_cmd, "positioned_slots", lambda *a, **k: [])
+    monkeypatch.setattr(info_cmd, "_run_isolated", lambda fn, *args, **kwargs: fn(*args))
+    result = CliRunner().invoke(app, ["info", "--module", __file__])
+    assert result.exit_code == (exit_code or 0), result.output
