@@ -1182,7 +1182,7 @@ def test_fork_nonproducer_ckr_shape_is_harness(
     assert [item.reason for item in get_records()] == ["harness_error"]
 
 
-def test_session_undefined_high_width_ckr_is_provider_failure(
+def test_session_undefined_ckr_is_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1190,7 +1190,7 @@ def test_session_undefined_high_width_ckr_is_provider_failure(
         "run_probe",
         lambda *_args, **_kwargs: ProbeResult(
             returncode=0,
-            stdout="PARENT_LABEL:parent\nCHILD_FATAL:Init:0x100000000\nCHILD_EXIT:2\n",
+            stdout="PARENT_LABEL:parent\nCHILD_FATAL:Init:0x00001234\nCHILD_EXIT:2\n",
             stderr="",
         ),
     )
@@ -1201,7 +1201,7 @@ def test_session_undefined_high_width_ckr_is_provider_failure(
     records = get_records()
     assert [item.reason for item in records] == ["self_contradiction"]
     assert records[0].kind == "metadata"
-    assert records[0].actual_ckr == "0x100000000"
+    assert records[0].actual_ckr == "0x00001234"
     assert records[0].expected_ckr == ["CKR_OK"]
 
 

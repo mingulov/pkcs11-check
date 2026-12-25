@@ -15,8 +15,8 @@ seen before a crash still reaches the parent.
 
 Both also print ``wrong_output``: ``[function, length]`` of a signature or ciphertext whose
 length is not the one of the parameter set. What the module says to it later is no answer
-about the key. ``too_small`` is the function that found a buffer too small which had the length
-that it had asked for.
+about the key. ``too_small`` is the function that answered CKR_BUFFER_TOO_SMALL. No buffer here is
+shorter than the length that the module reported for it.
 
 ``"value_import"`` (ML-KEM, ML-DSA and SLH-DSA public or private key with a ``CKA_VALUE``
 of another length than the parameter set of the template):
@@ -135,8 +135,8 @@ def _check_output(
 def _refused_use(extra: dict[str, Any], exc: CkrAssertionError) -> int:
     """The code with which the use of a key was refused.
 
-    The recipes ask for the length of the output first, so CKR_BUFFER_TOO_SMALL is no refusal:
-    the module contradicts its own answer.
+    CKR_BUFFER_TOO_SMALL is no refusal. The recipes ask for the length of an output first, so the
+    module contradicts its own answer; and C_Verify and C_DecapsulateKey have no such buffer.
     """
     if exc.rv == CKR_BUFFER_TOO_SMALL:
         _fact(too_small=exc.called or exc.operation or _OUTPUT_FUNCTIONS[extra["family"]])
@@ -190,10 +190,12 @@ def _import_private(ctx: ProbeContext, extra: dict[str, Any], parts: dict[str, A
     return create_object(ctx.raw, ctx.sh, template)
 
 
-def _challenges(ctx: ProbeContext, extra: dict[str, Any]) -> list[tuple[str, int, bytes, bytes]]:
+def _challenges(
+    ctx: ProbeContext, extra: dict[str, Any], owned: list[int]
+) -> list[tuple[str, int, bytes, bytes]]:
     """Import the public key of A and B; for ML-KEM also encapsulate to each of them.
 
-    Returns ``(name, public handle, ciphertext, shared secret)`` rows.
+    Returns ``(name, public handle, ciphertext, shared secret)`` rows. The keys go to ``owned``.
     """
     family = extra["family"]
     rows = []
@@ -207,6 +209,7 @@ def _challenges(ctx: ProbeContext, extra: dict[str, Any]) -> list[tuple[str, int
             parameter_set=extra["parameter_set"],
             attrs={CKA_ENCAPSULATE if family == "ML-KEM" else CKA_VERIFY: True},
         )
+        owned.append(public)
         ciphertext = secret = b""
         if family == "ML-KEM":
             key, ciphertext = encapsulate_key(ctx.raw, ctx.sh, public, CKM_ML_KEM, attrs=_SECRET)
@@ -271,8 +274,7 @@ def _run_seed_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         owned.append(control)
         _fact(control_rv=int(CKR_OK))
         try:
-            challenges = _challenges(ctx, extra)
-            owned.extend(public for _, public, _, _ in challenges)
+            challenges = _challenges(ctx, extra, owned)
             _fact(control_use=_behaves_as(ctx, extra, control, challenges))
         except CkrAssertionError as exc:
             _fact(control_use_rv=_refused_use(extra, exc))

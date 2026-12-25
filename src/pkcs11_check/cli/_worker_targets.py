@@ -23,6 +23,7 @@ import typer
 
 from pkcs11_check.cli._selection import _opt_arg
 from pkcs11_check.cli._target_options import _slot_is_explicit
+from pkcs11_check.config import NOT_PIN_TEXT, is_pin_text
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, capability_identity_v1
 from pkcs11_check.core.provider_workers import RunWorker
@@ -155,6 +156,8 @@ class WorkerSet:
                 value = os.environ.get(name) if name else common
                 if name and not value:
                     raise WorkerConfigError(f"worker {target.id}: {name} is not set")
+                if name and not is_pin_text(value or ""):
+                    raise WorkerConfigError(f"worker {target.id}: {name}: {NOT_PIN_TEXT}")
                 own.append(value)
             self._pins[target.id] = (own[0], own[1])
         for which, what in enumerate(("a PIN", "an SO PIN")):

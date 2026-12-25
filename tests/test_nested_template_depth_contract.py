@@ -17,6 +17,8 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.raw import rv
+from pkcs11_check.raw.rv import ObjectCall
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CKA_WRAP_TEMPLATE,
@@ -78,6 +80,8 @@ class _Module:
         return int(CKR_OK) if self.refusal is None else self.refusal
 
     def C_FindObjectsInit(self, _sh: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        if "no_search" in self.bugs:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
         if self.broken:
             return int(CKR_DEVICE_ERROR)
         if self.searching:
@@ -216,3 +220,26 @@ def test_a_search_that_cannot_be_ended_fails(monkeypatch: pytest.MonkeyPatch) ->
 def test_a_crash_is_reported_as_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _run(monkeypatch, _Module("crash", limit=5), 8) == "fail"
     assert C.get_records()[-1].reason == "crash"
+
+
+@pytest.mark.parametrize(
+    ("worked", "verdict"),
+    [
+        (None, "pass"),  # it never had a search, so it is no worse than before
+        (ObjectCall("C_FindObjectsInit"), "pass"),
+        (ObjectCall("C_FindObjectsInit", session=(-1, True, None)), "fail"),
+        (ObjectCall("C_FindObjectsInit", object_class=0, session=(-1, True, None)), "fail"),
+        (ObjectCall("C_FindObjectsInit", object_class=0, session=(-1, False, None)), "pass"),
+    ],
+)
+def test_a_search_that_worked_in_an_earlier_test_is_lost(
+    monkeypatch: pytest.MonkeyPatch, worked: ObjectCall | None, verdict: str
+) -> None:
+    """The probe is another process: what the module accepted before is known in the parent."""
+    notes: list[dict[str, str]] = []
+    monkeypatch.setattr(rv, "ever_accepted", {worked} - {None})
+    monkeypatch.setattr(rv, "_request_log", None)
+    rv.share_requests(notes.append)
+    assert _run(monkeypatch, _Module("no_search"), 8) == verdict
+    # Nobody here knows of an earlier file: the end of the run compares it.
+    assert verdict == "fail" or sum(rv.ASSUMED_NEW in note for note in notes) == 2

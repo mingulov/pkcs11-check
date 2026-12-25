@@ -131,7 +131,9 @@ def _generate(code: int, bits: int = 256, **more: Any) -> Any:
     return None
 
 
-@pytest.mark.parametrize("code", sorted(rv.REFUSAL_RVS))
+@pytest.mark.parametrize(
+    "code", [*sorted(rv.REFUSAL_RVS), *sorted(rv.NO_REASON_RVS), 0x80000010], ids=hex
+)
 def test_a_module_that_breaks_between_two_files_is_found(tmp_path: Path, code: int) -> None:
     _another_process(tmp_path)
     assert _init(ck.CKR_OK, mech_simple(ck.CKM_AES_ECB)) is None
@@ -1020,7 +1022,8 @@ def test_another_session_state_contradicts_nothing(tmp_path: Path, change: str) 
         assert _contradicts(tmp_path, _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB))
 
 
-def test_the_call_layer_follows_sessions_and_logins() -> None:
+def test_the_call_layer_follows_sessions_and_logins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(known_state, "tested_slot", None)  # another test may have chosen one
     _another_process(None)
     known_state.forget_everything()
     handle = ck.CK_SESSION_HANDLE(4)

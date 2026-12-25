@@ -261,33 +261,67 @@ make a test quiet, and do not rely on it for the subject of a test.
 
 A module may lack a function as a whole, or only for some objects or sessions. A call that
 creates, copies, changes, destroys or searches objects is therefore known as an `ObjectCall`
-(`raw/rv.py`): the function, the class and type of the object, its `CKA_TOKEN` and
-`CKA_PRIVATE` as the test asked for them, and the state of the session. If the module answers
-`CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one before, in this file or in an
-earlier one, the test fails with `self_contradiction`. If the two calls differ in any of these,
-or something about a call is not known, the test is a skip that names the call. No request is
-sent to find out more.
+(`raw/rv.py`):
+
+- the function, and the state of the session;
+- the class of the object, its key or certificate type, and its `CKA_TOKEN` and
+  `CKA_PRIVATE`. Without `CKA_TOKEN` in the template it is a session object, as PKCS#11 says.
+  Without `CKA_PRIVATE` the choice of the module is not known, and that is a case of its own.
+  A copy has what it does not ask for from its source, and the source is part of the call. For a
+  search it is the class in the template;
+- the types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`
+  (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
+
+If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one before,
+in this file or in an earlier one, the test fails with `self_contradiction`. If the two calls
+differ in any of these, or something about a call is not known, the test is a skip that names
+the call. No request is sent to a working module to find out more. A call in a probe process is
+known only if the probe or its test says what it was, and a success there is not noted.
+
+A refusal that a test remembers for later ones (`missing_call`) is compared once, with what the
+module accepted before the refusal. The end of the run does the same for the earlier files, and
+changes the test in which the refusal came. `function_is_missing` is for a step that a test can
+leave out. It needs the call too, and says in its note if nobody can compare it.
 
 `skip_unless_create_object_supported` makes a trial import with an empty template. It is only
 for a test that sends something doubtful, such as an invalid template: that test cannot tell a
 missing function from an answer to its request. A test with a valid import does not use it.
+A skip by the trial is not compared with earlier files, because an empty template is no request
+that any of them had accepted.
 
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 They say that the module does not support it only if the run counted the calls and none
-succeeded. A run without a JSON report does not have these counts, and says only how often the
-module answered `CKR_FUNCTION_NOT_SUPPORTED`.
+succeeded. A run with isolation and without a JSON report does not have these counts, and says
+only how often the module answered `CKR_FUNCTION_NOT_SUPPORTED`.
 
-A vendor-defined code is a refusal whose meaning the framework does not know. Every path
-treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same
-other route, such as a generated key after a refused import, or ends as an expected failure
-that names the code. It is never a skip, and the appendix of the report counts these codes
-for each function. Where the standard asks for one certain code, a vendor-defined one is an
-expected failure as well: it neither excuses a wrong result nor proves one. Call
+Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_ERROR`,
+`CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). After the
+module accepted the same request in this run, also in another file, each of the four is a
+failure. The data in a mechanism parameter, such as an IV, are not compared, so a vendor-defined
+code for such a request stays an expected failure: it may mean an IV that was used before.
+Before the module accepted the request, a standard code of these is a failure too if no test
+judges it, because it may be a fault of the module. A vendor-defined code is an expected failure
+then, which names the code (`is_refusal`). A test with its own list of codes decides by itself.
+`skip_refused` never skips for one of the four.
+
+A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
+the same other route as after a standard refusal, such as a generated key after a refused
+import, or ends as an expected failure that names the code. It is no reason for a skip, and the
+appendix of the report counts these codes for each function. Where the standard asks for one
+certain code, a vendor-defined one is an expected failure as well: it neither excuses a wrong
+result nor proves one. Call
 `classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
 wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
-This does not hold for `CKR_BUFFER_TOO_SMALL` and `CKR_NO_EVENT`: they are no refusals but
-answers of a protocol, and a client needs exactly that code to go on.
+This does not hold for `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` and `CKR_USER_ALREADY_LOGGED_IN`:
+they are no refusals but answers of a protocol, and a client needs exactly that code to go on.
+
+`classify_refusal` (`testcases/conftest.py`) records a vendor-defined code as an expected failure
+and lets the test go on, because the code does not show that the module saw the wrong key, the
+missing permission or the bad padding. Only where every refusal is right, such as for a weak key,
+pass `any_reason=True`: the test passes with a note that names the code. Read a value that must
+stay closed with `read_closed` (`testcases/_closed_value.py`): a vendor-defined code is an expected
+failure there, and a value that comes back stays the finding of the test.
 
 A test that compares the refusal of a valid request with a list of codes, also in the middle of
 an operation, treats a vendor-defined code like `CKR_FUNCTION_FAILED`: it is an expected

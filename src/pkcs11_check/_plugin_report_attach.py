@@ -672,6 +672,7 @@ def _skip_without_a_pin(item: pytest.Item, report: Any, call: pytest.CallInfo[An
     A test about the login state itself keeps its verdict. So does a measurement for a
     profile: that a public session gets no answer is what it found out.
     """
+    from pkcs11_check import classification
     from pkcs11_check.raw import without_login
 
     if not without_login.is_watching():
@@ -685,6 +686,9 @@ def _skip_without_a_pin(item: pytest.Item, report: Any, call: pytest.CallInfo[An
     ):
         exc = getattr(getattr(call, "excinfo", None), "value", None)
         if (text := without_login.excuse(exc)) is not None:
+            classification.drop_records(
+                [each for each in classification.get_records() if without_login.is_excused(each)]
+            )
             _skip_instead(report, exc, text)
 
 

@@ -7,9 +7,12 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_DECRYPT,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKR_DATA_LEN_RANGE,
@@ -25,6 +28,8 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases import (
+    test_access_control,
+    test_authenticated_wrap,
     test_crossverify,
     test_mech_negative,
     test_mech_state,
@@ -45,6 +50,7 @@ from pkcs11_check.testcases.conftest import classify_refusal
 
 FAILS, XFAILS, SKIPS = pytest.fail.Exception, pytest.xfail.Exception, pytest.skip.Exception
 UNDEFINED = 0x1234
+VENDOR = 0x80000001
 
 
 class _Raw:
@@ -78,11 +84,13 @@ def _token(function: str, code: int, *, offers: bool = True) -> Any:
 
 
 def _outcome(call: Any) -> Any:
+    """What the test raised, or an expected failure that it only recorded."""
+    C.clear()
     try:
         call()
     except (FAILS, XFAILS, SKIPS) as exc:
         return type(exc)
-    return None
+    return XFAILS if any(record.outcome == "xfail" for record in C.get_records()) else None
 
 
 @pytest.mark.parametrize(
@@ -93,13 +101,101 @@ def _outcome(call: Any) -> Any:
         (CKR_DEVICE_ERROR, XFAILS),
         (CKR_KEY_TYPE_INCONSISTENT, None),
         (CKR_KEY_SIZE_RANGE, None),
-        (0x80000001, None),
+        (VENDOR, XFAILS),
     ],
 )
 def test_classify_refusal(rv: int, outcome: Any) -> None:
     assert _outcome(lambda: classify_refusal(rv, (CKR_KEY_TYPE_INCONSISTENT,), label="x")) is (
         outcome
     )
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [
+        (CKR_OK, FAILS),
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (CKR_KEY_SIZE_RANGE, None),
+        (VENDOR, None),
+    ],
+)
+def test_where_any_refusal_is_right(rv: int, outcome: Any) -> None:
+    """A vendor code passes then, and a note names it."""
+    clear_notes()
+    assert _outcome(lambda: classify_refusal(rv, label="weak key", any_reason=True)) is outcome
+    notes = [f"{each.test_id}: {each.description}" for each in get_notes()]
+    clear_notes()
+    assert len(notes) == (rv == VENDOR)
+    assert all("weak key" in text and "vendor code 0x80000001" in text for text in notes)
+
+
+def test_a_vendor_code_does_not_hide_a_later_failure() -> None:
+    def codes() -> None:
+        for rv in (VENDOR, UNDEFINED):
+            classify_refusal(rv, label="x")
+
+    assert _outcome(codes) is FAILS
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (VENDOR, XFAILS),
+        (CKR_SIGNATURE_INVALID, None),
+    ],
+)
+def test_changed_data(rv: int, outcome: Any) -> None:
+    """A vendor code may mean "busy", so it does not prove that the change was detected."""
+    refusal = CkrAssertionError("refused", int(rv), "C_UnwrapKey")
+    results: list[C.Classification] = []
+    test_authenticated_wrap._record_discrimination(
+        valid_accepted=True,
+        valid_value=b"key",
+        invalid_outcome=refusal,
+        label="x",
+        operation="C_UnwrapKey",
+        mechanism="CKM_AES_KEY_WRAP",
+        hard_results=results,
+    )
+    wanted = {FAILS: ["fail"], XFAILS: ["xfail"], None: []}[outcome]
+    assert [record.outcome for record in results] == wanted
+
+
+@pytest.mark.parametrize("report", [True, False])
+@pytest.mark.parametrize(("rv", "named"), [(VENDOR, True), (CKR_KEY_FUNCTION_NOT_PERMITTED, False)])
+def test_a_restricted_key_and_its_copies(
+    monkeypatch: pytest.MonkeyPatch, rv: int, named: bool, report: bool
+) -> None:
+    """The copy refuses what the source refuses, but the code does not say why."""
+    source, unrestricted, copy = 1, 2, 3
+    flags = {CKA_DECRYPT: False}
+
+    def forbidden(key: int) -> bytes:
+        if key == unrestricted:
+            return b"output"
+        raise CkrAssertionError("refused", int(rv), "C_DecryptInit")
+
+    monkeypatch.setattr(test_access_control, "read_attributes", lambda *_a: flags)
+    monkeypatch.setattr(test_access_control, "copy_object", lambda *_a: copy)
+    monkeypatch.setattr(test_access_control, "destroy_quietly", lambda *_a: None)
+    outcome = _outcome(
+        lambda: test_access_control._check_copies_keep_restriction(
+            _token("", 0),
+            source,
+            unrestricted,
+            attributes=(int(CKA_DECRYPT),),
+            permitted=lambda _key: b"output",
+            forbidden=forbidden,
+            refusals=(CKR_KEY_FUNCTION_NOT_PERMITTED,),
+            operation="C_DecryptInit",
+            mechanism="CKM_AES_ECB",
+            report_source_code=report,
+        )
+    )
+    assert outcome is (XFAILS if named else None)
 
 
 @pytest.mark.parametrize(
@@ -173,6 +269,7 @@ _NO_FLAG = test_mech_negative.TestMissingPermission()
     [
         (UNDEFINED, FAILS),
         (CKR_DEVICE_ERROR, XFAILS),
+        (VENDOR, XFAILS),
         (CKR_DATA_LEN_RANGE, None),
         (CKR_OK, FAILS),
     ],
@@ -198,7 +295,12 @@ def test_an_invalid_request(test: Any, function: str, code: int, outcome: Any) -
 )
 @pytest.mark.parametrize(
     ("code", "outcome"),
-    [(UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (CKR_MECHANISM_INVALID, XFAILS)],
+    [
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (VENDOR, XFAILS),
+        (CKR_MECHANISM_INVALID, XFAILS),
+    ],
 )
 def test_a_valid_request(
     test: Any, function: str, extra: tuple[Any, ...], code: int, outcome: Any
@@ -233,7 +335,8 @@ def test_a_valid_request(
 def test_a_limit_is_no_error(
     monkeypatch: pytest.MonkeyPatch, test: Any, recipe: str, clean: int
 ) -> None:
-    for code, outcome in ((UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (clean, None)):
+    unnamed = ((CKR_DEVICE_ERROR, XFAILS), (VENDOR, XFAILS))
+    for code, outcome in ((UNDEFINED, FAILS), *unnamed, (clean, None)):
 
         def refuse(*_a: Any, _rv: int = int(code), **_k: Any) -> Any:
             raise CkrAssertionError("refused", _rv)
@@ -272,7 +375,12 @@ _FUZZ_PARAMETERS = test_mechanism_fuzz.TestAESParameterFuzz()
 )
 @pytest.mark.parametrize(
     ("code", "outcome"),
-    [(UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (CKR_MECHANISM_PARAM_INVALID, None)],
+    [
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (VENDOR, XFAILS),
+        (CKR_MECHANISM_PARAM_INVALID, None),
+    ],
 )
 def test_a_bad_parameter(
     monkeypatch: pytest.MonkeyPatch, test: Any, function: str, code: int, outcome: Any
@@ -284,7 +392,12 @@ def test_a_bad_parameter(
 
 @pytest.mark.parametrize(
     ("code", "outcome"),
-    [(UNDEFINED, FAILS), (CKR_DEVICE_ERROR, XFAILS), (CKR_SIGNATURE_INVALID, None)],
+    [
+        (UNDEFINED, FAILS),
+        (CKR_DEVICE_ERROR, XFAILS),
+        (VENDOR, XFAILS),
+        (CKR_SIGNATURE_INVALID, None),
+    ],
 )
 def test_an_ended_operation(code: int, outcome: Any) -> None:
     """The operation ended as it must, but the code that ended it counts too."""

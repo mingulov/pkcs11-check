@@ -106,6 +106,7 @@ from pkcs11_check.testcases._asked_attributes import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._copy_mutability import (
     AUTH_SHAPED_REFUSE_RV,
     COPY_FORBIDDEN_REFUSE_RVS,
@@ -417,11 +418,19 @@ class TestWrapDecryptOracle:
                     # Claim-check: did the target actually hold its protection?
                     try:
                         tgt = read_attributes(rs.raw, rs.sh, target_h, [CKA_EXTRACTABLE])
-                    except CkrAssertionError:
+                    except CkrAssertionError as exc:
                         # The key is out already. A refusal of this read is not a refusal
                         # of the attack, so it must not reach the handler below.
                         if not raw_key:
                             raise
+                        record_as(
+                            "not_operational",
+                            kind="policy",
+                            label="wrap-decrypt oracle target CKA_EXTRACTABLE readback",
+                            operation="C_GetAttributeValue",
+                            inherit_mechanism=False,
+                            actual=exc.rv,
+                        )
                         tgt_extractable_raw: Any = MISSING_ATTRIBUTE
                     else:
                         tgt_extractable_raw = attr_or_record(
@@ -492,7 +501,7 @@ class TestSensitiveExtraction:
             attrs={CKA_SENSITIVE: True, CKA_EXTRACTABLE: False},
         )
         try:
-            attrs = read_attributes(rs.raw, rs.sh, key_h, [CKA_VALUE])
+            attrs = read_closed(rs, key_h, CKA_VALUE, label="CKA_VALUE of a sensitive key")
             # Membership is resolved into a plain bool *before* branching: the
             # `in` test itself is safe (it never returns provider-backed data),
             # so pre-computing it leaves no absence branch that could silently
@@ -561,7 +570,7 @@ class TestSensitiveExtraction:
             policy_readback_malformed = (
                 sensitive_raw is not MISSING_ATTRIBUTE and type(sensitive_value) is not bool
             ) or (extractable_raw is not MISSING_ATTRIBUTE and type(extractable_value) is not bool)
-            exponent_attrs = read_attributes(rs.raw, rs.sh, priv_h, [CKA_PRIVATE_EXPONENT])
+            exponent_attrs = read_closed(rs, priv_h, CKA_PRIVATE_EXPONENT)
             # CKA_PRIVATE_EXPONENT is the protected secret this test probes for exposure.
             # It legitimately CAN be sensitive (it is the private-key component this whole
             # test is about), so a clean CKR_ATTRIBUTE_SENSITIVE refusal here is conformant,
@@ -857,7 +866,9 @@ class TestKeyUsageRestrictions:
             attrs={CKA_EXTRACTABLE: False, CKA_SENSITIVE: True},
         )
         try:
-            attrs = read_attributes(rs.raw, rs.sh, key_h, [CKA_VALUE])
+            attrs = read_closed(
+                rs, key_h, CKA_VALUE, label="CKA_VALUE of a key that is not extractable"
+            )
             # Membership is resolved into a plain bool *before* branching (the `in`
             # test itself is safe): CKA_VALUE correctly absent needs no record, and
             # there is no absence branch left to fabricate a value.

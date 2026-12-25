@@ -407,6 +407,7 @@ class TestDHDomainParameterValidation:
                     label="C_GenerateKeyPair with a 1024-bit DH prime",
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_DH_PKCS_KEY_PAIR_GEN",
+                    any_reason=True,
                 )
                 note(
                     "Module rejected a 1024-bit DH prime (RFC 2409 Group 2 / Oakley Group 2);"

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from io import StringIO
 from pathlib import Path
@@ -368,6 +370,7 @@ def test_a_file_that_cannot_be_deleted_is_not_read_again(
     child_progress.note_test("a.py::one")
     _process_ends()
     with monkeypatch.context() as patch:
+        patch.setattr(child_progress, "_WINDOWS", True)
         patch.setattr(Path, "unlink", in_use)
         child_progress.settle(progress)
         assert child_progress.running_test(_read(progress)) == "a.py::one"
@@ -434,3 +437,102 @@ def test_a_file_that_cannot_be_deleted_does_not_say_cut_off(
 
     assert report.read_text(encoding="utf-8") == "{}\n"
     assert not progress.exists()
+
+
+@pytest.mark.parametrize("end", ["pass", "os._exit(3)"])
+def test_the_logs_of_the_processes_are_in_a_private_folder_that_goes_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    """Some files have a name that derives from the one of a log, so nobody may be there."""
+    common, seen = tmp_path / "common", tmp_path / "seen"
+    common.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(common))
+    target = tmp_path / "test_a.py"
+    target.write_text(
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "def test_one(request):\n"
+        "    folder = Path(request.config.option.report_log).parent\n"
+        f"    with open({str(seen)!r}, 'a', encoding='utf-8') as file:\n"
+        "        file.write(f'{oct(folder.stat().st_mode & 0o777)} {folder}\\n')\n"
+        f"    {end}\n"
+        "def test_two(): pass\n",
+        encoding="utf-8",
+    )
+    run_isolated_pytest_units(
+        [str(target)],
+        ["-p", "no:cacheprovider"],
+        timeout=100,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        stop_on_failure=False,
+        resume=False,
+        granularity="mixed",
+        console=Console(file=StringIO()),
+        report_config=None,
+    )
+    logs = {line.partition(" ")[::2] for line in seen.read_text(encoding="utf-8").splitlines()}
+    assert logs and all(Path(folder).parent == common for _, folder in logs)
+    assert os.name == "nt" or {mode for mode, _ in logs} == {"0o700"}
+    assert not [path.name for path in common.iterdir() if "log" in path.name or "json" in path.name]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_file_that_somebody_prepared_is_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    if linked and os.name == "nt":
+        pytest.skip("making a link needs a special right")
+    other, name = tmp_path / "other", tmp_path / "report.jsonl.progress"
+    other.write_text("not ours", encoding="utf-8")
+    if linked:
+        name.symlink_to(other)
+    else:
+        os.link(other, name)
+    monkeypatch.setattr(child_progress, "_progress", child_progress._Progress())
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(name))
+    child_progress.begin()
+    child_progress.note_test("test_a.py::test_one")
+    assert json.loads(name.read_text(encoding="utf-8"))["nodeid"] == "test_a.py::test_one"
+    child_progress.end()
+    assert other.read_text(encoding="utf-8") == "not ours" and not name.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not say who the owner is")
+def test_the_file_of_another_user_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = tmp_path / "report.jsonl"
+    report.write_text("{}\n", encoding="utf-8")
+    said = {"nodeid": "t", "module_loaded": True, "exit_at": 0, "after_tests": True}
+    progress = child_progress.progress_file_for(report)
+    progress.write_text(json.dumps(said) + "\n", encoding="utf-8")
+    assert child_progress.after_tests(progress) and child_progress.timeout_exit_was_due(report)
+    real = os.fstat
+
+    def of_another(fd: int) -> os.stat_result:
+        seen = list(real(fd))
+        seen[stat.ST_UID] += 1
+        return os.stat_result(seen)
+
+    monkeypatch.setattr(os, "fstat", of_another)
+    assert not child_progress.after_tests(progress)
+    assert not child_progress.timeout_exit_was_due(report)
+    child_progress.settle(report)
+    assert report.read_text(encoding="utf-8") == "{}\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a special right")
+def test_a_link_that_cannot_be_removed_is_not_emptied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report, other = tmp_path / "report.jsonl", tmp_path / "other"
+    other.write_text("not ours", encoding="utf-8")
+    child_progress.progress_file_for(report).symlink_to(other)
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "the folder has the sticky bit")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    child_progress.settle(report)
+    assert other.read_text(encoding="utf-8") == "not ours"

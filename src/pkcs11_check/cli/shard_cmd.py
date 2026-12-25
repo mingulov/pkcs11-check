@@ -989,9 +989,8 @@ def _plan_shards_inner(
 
     # The collection can take minutes, so what is known before comes first.
     _check_plan_folder(out)
-    disabled_tests_file = (
-        None if ignore_disabled_tests else load_selection_config().disabled_tests_file
-    )
+    config = load_selection_config()
+    disabled_tests_file = None if ignore_disabled_tests else config.disabled_tests_file
     if whole_files:
         files_found = len(targets) if profile_targets else len(list(root.rglob("test_*.py")))
         if shards > files_found:

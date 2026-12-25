@@ -76,8 +76,11 @@ def _harness_error_line(stdout: str, stderr: str) -> str | None:
 
 
 def _is_dispatcher_capability_error(stderr: str) -> bool:
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-    return bool(lines and _MISSING_FUNCTION_ERROR.fullmatch(lines[-1]))
+    """Whether Python ended because the module lacks a function. The module may write after it."""
+    _, traceback, rest = stderr.rpartition("Traceback (most recent call last):")
+    lines = [line for line in rest.splitlines() if line.strip() and not line[0].isspace()]
+    raised = lines[0 if traceback else -1] if lines else ""
+    return _MISSING_FUNCTION_ERROR.fullmatch(raised.strip()) is not None
 
 
 _OBSERVED_TERMINATION_KINDS = frozenset(
@@ -189,7 +192,7 @@ def _probe_phase(stderr: str) -> str | None:
 
 
 def probe_progress(stderr: str) -> str:
-    """What a call with a very large input was doing when its probe was ended, or ``""``."""
+    """What a call with a very large request was doing when its probe was ended, or ``""``."""
     return _last_note(stderr, PROBE_PROGRESS_MARKER) or ""
 
 
@@ -409,7 +412,7 @@ def assert_subprocess_completed(
         and crash_phase is None
         and _probe_phase(stderr) == PROBE_PHASE_LARGE
     ):
-        # The input is really there, so the module may work on it, for as long as it needs.
+        # The memory is really there, so the module may work on it, for as long as it needs.
         doing = probe_progress(stderr)
         fail_as(
             "probe_incomplete",
@@ -417,7 +420,7 @@ def assert_subprocess_completed(
             summary=(
                 f"{context}: the call did not return within the time limit, and how it would "
                 f"have ended is unknown{_probe_limit_note(stderr)}. {doing}. PKCS#11 sets no "
-                "time limit for a call with such a large input, so this alone is no proof of a "
+                "time limit for such a large request, so this alone is no proof of a "
                 "hang\n"
                 f"stdout: {_format_subprocess_stream(stdout)}\n"
                 f"stderr: {_format_subprocess_stream(stderr)}"

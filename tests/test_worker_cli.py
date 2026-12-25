@@ -42,6 +42,7 @@ class _Demo:
         self.runs: list[dict[str, Any]] = []
         self.failing: dict[str, dict[str, Any]] = {}
         self.login_status: dict[str, str] = {}
+        self.officers: list[bytes | None] = []
 
     def preflight(self, module: Path, **options: Any) -> CapabilityManifest:
         conf = os.environ.get("DEMO_CONF", "none")
@@ -62,6 +63,7 @@ class _Demo:
     def login(self, _module: Path, **options: Any) -> LoginProbe:
         conf = os.environ["DEMO_CONF"]
         self.logins.append((conf, options["pin"]))
+        self.officers.append(options.get("so_pin"))
         return LoginProbe(status=self.login_status.get(conf, "ok"), detail="demo")
 
     def run(self, _units: Any, pytest_args: list[str], **options: Any) -> int:
@@ -159,6 +161,57 @@ def test_a_refused_login_on_a_second_target_stops_the_run(
     assert result.exit_code == code, result.output
     assert [conf for conf, _ in demo.logins] == ["one", "two"] and not demo.runs
     assert "worker b" in result.output
+
+
+_OFFICERS = """
+[[worker]]
+id = "a"
+slot = 0
+env = { DEMO_CONF = "one" }
+[[worker]]
+id = "b"
+slot = 0
+env = { DEMO_CONF = "two" }
+so_pin_env = "DEMO_SO_B"
+"""
+
+
+@pytest.mark.parametrize("user_pin", [True, False])
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [
+        ("ok", None),
+        ("so_pin_incorrect", "SO PIN incorrect for slot 0"),
+        ("so_pin_locked", "SO PIN locked for slot 0"),
+        ("so_pin_unusable", "SO PIN for slot 0"),
+    ],
+)
+def test_the_so_pin_of_every_token_is_tried_once(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch, user_pin: bool, status: str, says: str | None
+) -> None:
+    Path("workers.toml").write_text(_OFFICERS, encoding="utf-8")
+    monkeypatch.setenv("P11TEST_SO_PIN", "officer-a")
+    monkeypatch.setenv("DEMO_SO_B", "officer-b")
+    if not user_pin:
+        monkeypatch.delenv("P11TEST_PIN")
+    demo.login_status["two"] = status
+    if says is not None:
+        demo.login_status["one"] = "ok"
+    result = _test("--destructive")
+    assert demo.officers == [b"officer-a", b"officer-b"]
+    assert demo.logins == [(name, b"1111" if user_pin else b"") for name in ("one", "two")]
+    assert (result.exit_code, len(demo.runs)) == ((0, 1) if says is None else (2, 0)), result.output
+    said = " ".join(result.output.split())
+    assert "officer" not in said and (says is None or says in said)
+
+
+def test_an_ordinary_run_checks_the_so_pin_of_no_token(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Path("workers.toml").write_text(_OFFICERS, encoding="utf-8")
+    monkeypatch.setenv("P11TEST_SO_PIN", "officer-a")
+    monkeypatch.setenv("DEMO_SO_B", "officer-b")
+    assert _test().exit_code == 0 and demo.officers == [None, None]
 
 
 def test_a_target_that_answers_the_login_differently_stops_the_run(demo: _Demo) -> None:

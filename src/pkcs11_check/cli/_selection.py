@@ -62,9 +62,9 @@ def effective_keyword(*, match: str | None, category: str | None) -> str | None:
 
 
 def may_use_so_pin(targets: Iterable[str]) -> bool:
-    """Whether a test file among ``targets`` names the SO PIN; no targets means every file."""
+    """Whether a test file among ``targets`` names the SO PIN."""
     named = re.compile("so_pin|so_session", re.IGNORECASE)
-    for target in list(targets) or [_TESTCASES_DIR]:
+    for target in targets:
         path = Path(target.partition("::")[0])
         for file in [path] if path.is_file() else path.rglob("test_*.py"):
             if named.search(file.read_text(encoding="utf-8", errors="replace")):

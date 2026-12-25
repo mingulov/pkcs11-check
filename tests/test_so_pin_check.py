@@ -6,6 +6,7 @@ A locked SO PIN is often final, and every test file runs in a process of its own
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from dataclasses import asdict
@@ -17,7 +18,9 @@ import pytest
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli._selection import may_use_so_pin
 from pkcs11_check.cli.app import app
+from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core import doctor_probe
+from pkcs11_check.core._run_state import FileRunResult, FileRunState, save_run_state
 from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import types_std as ck
@@ -210,10 +213,36 @@ def test_a_wrong_so_pin_ends_the_run_with_one_message(
         monkeypatch.setenv("P11TEST_SO_PIN", SO_PIN)
     if source == "file":
         (tmp_path / "pkcs11_check.toml").write_text(f'so_pin = "{SO_PIN}"\n', encoding="utf-8")
-    run, result = _test(monkeypatch, tmp_path, answer, *arguments)
+    run, result = _test(monkeypatch, tmp_path, answer, "--destructive", *arguments)
     assert result.exit_code == 2 and run.runs == 0
     assert run.logins == [(b"", SO_PIN.encode())]
     assert result.output.count(says) == 1 and SO_PIN not in result.output
+    assert "--so-pin or P11TEST_SO_PIN" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("answer", ["so_pin_incorrect", "so_pin_locked"])
+def test_an_ordinary_run_does_not_check_the_so_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str
+) -> None:
+    """Only destructive tests log in with it, so a wrong or locked one stops nothing."""
+    run, result = _test(monkeypatch, tmp_path, answer, "--so-pin", SO_PIN)
+    assert result.exit_code == 0 and run.runs == 1, result.output
+    assert run.logins == []
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_a_resumed_run_checks_the_so_pin_only_for_the_files_that_are_left(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left: bool
+) -> None:
+    done, open_ = str(SUITE / "test_so_pin.py"), str(SUITE / "test_digest.py")
+    if left:
+        done, open_ = open_, done
+    result = FileRunResult(target=done, status="passed", returncode=0, duration_s=0.0)
+    state = tmp_path / "state.json"
+    save_run_state(state, FileRunState(units=[done, open_], fingerprint="x", results=[result]))
+    options = ["--destructive", "--resume", "--state-file", str(state), "--so-pin", SO_PIN]
+    run, _ = _test(monkeypatch, tmp_path, "ok", *options, done, open_)
+    assert run.logins == ([(b"", SO_PIN.encode())] if left else [])
 
 
 @pytest.mark.parametrize(
@@ -223,15 +252,22 @@ def test_a_wrong_so_pin_ends_the_run_with_one_message(
 def test_the_so_pin_is_checked_only_if_a_selected_test_can_use_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, tried: bool
 ) -> None:
-    arguments = ["--so-pin", SO_PIN, "--pin", "1234", str(SUITE / target)]
+    arguments = ["--destructive", "--so-pin", SO_PIN, "--pin", "1234", str(SUITE / target)]
     run, result = _test(monkeypatch, tmp_path, "ok", *arguments)
     assert result.exit_code == 0, result.output
     assert run.logins == [(b"1234", SO_PIN.encode() if tried else None)] and run.runs == 1
 
 
 def test_a_folder_counts_with_all_its_test_files() -> None:
-    assert may_use_so_pin([]) and may_use_so_pin([str(SUITE)])
+    assert may_use_so_pin([str(SUITE)]) and not may_use_so_pin([])
     assert may_use_so_pin([str(SUITE / "x509")]) and not may_use_so_pin([str(SUITE / "interop")])
+
+
+def test_a_run_of_everything_checks_the_so_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run, _ = _test(monkeypatch, tmp_path, "ok", "--destructive", "--so-pin", SO_PIN)
+    assert run.logins == [(b"", SO_PIN.encode())]
 
 
 @pytest.mark.parametrize("detail", ["never set on this token", "expired"])
@@ -252,6 +288,31 @@ def test_the_name_of_the_code_is_said(monkeypatch: pytest.MonkeyPatch, name: str
     assert probe.status == "pin_unusable" and f"({name})" in probe.detail
 
 
+@pytest.mark.parametrize("name", ["pin", "so_pin"])
+@pytest.mark.parametrize("source", ["option", "variable"])
+def test_a_pin_that_is_no_text_is_refused_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, source: str
+) -> None:
+    pin = "12\udcff34"  # how Python gives the byte FF of an argument or a variable
+    option, variable = f"--{name.replace('_', '-')}", f"P11TEST_{name.upper()}"
+    arguments = [option, pin] if source == "option" else []
+    if source == "variable":
+        monkeypatch.setitem(os.environ, variable, "x")  # restored afterwards
+        monkeypatch.setattr(os, "environ", {**os.environ, variable: pin})
+    run, result = _test(monkeypatch, tmp_path, "ok", *arguments)
+    assert result.exit_code == 2 and not run.logins and run.runs == 0
+    said = " ".join(result.output.split())
+    assert f"{option if source == 'option' else variable}: the PIN is not UTF-8 text" in said
+    assert "34" not in result.output
+
+
+def test_a_pin_from_the_c_locale_is_put_together() -> None:
+    split = "Pässwörd".encode().decode("ascii", "surrogateescape")
+    config = P11TestConfig(module=Path("m.so"), pin=split, so_pin=split)  # type: ignore[arg-type]
+    for pin in (config.pin, config.so_pin):
+        assert pin is not None and pin.get_secret_value() == "Pässwörd"
+
+
 # -- no PIN in what the probe says ---------------------------------------------------------
 
 
@@ -266,8 +327,12 @@ def test_the_name_of_the_code_is_said(monkeypatch: pytest.MonkeyPatch, name: str
         (" ", "12345678"),
         ("red", "12345678"),
         ("act", "redacted"),
+        ("a.*b[", "1|2"),
     ],
-    ids=["prefix", "suffix", "middle", "equal", "empty", "blank", "in the mark", "both in it"],
+    ids=[
+        *("prefix", "suffix", "middle", "equal", "empty", "blank", "in the mark", "both in it"),
+        "signs of a pattern",
+    ],
 )
 @pytest.mark.parametrize("turned", [False, True])
 def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> None:

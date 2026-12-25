@@ -152,6 +152,7 @@ def _stable(value: Any) -> Any:
         )
         # After a timeout; the line is filled up with ~, so its ends depend on the number.
         value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
+        value = re.sub(r"pkcs11-check-logs-\w{8}", "logs", value)
         return re.sub(r"pkcs11-check-[\w-]+?-\w{8}\.(jsonl|txt)", r"tmp.\1", value)
     return value
 

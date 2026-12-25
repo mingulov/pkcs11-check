@@ -58,6 +58,7 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -129,7 +130,7 @@ from pkcs11_check.testcases._login_state import (
     login_after_logout,
     logout_after_login,
     require_state,
-    skip_if_a_login_is_wanted,
+    skip_if_random_wants_a_login,
 )
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -1185,11 +1186,18 @@ def _judge_cross_token_trace(trace: Any) -> None:
     if xfails:
         raise_for_record(xfails[0])
     if refused:
-        # Only defined refusals (standard or vendor) void into the skip;
-        # undefined RVs failed above.
+        # A code that can be about the search voids into the skip. The other codes are
+        # expected failures, and undefined RVs failed above.
         unobservable = "; ".join(f"{leg} ({ckr_name(by_name[leg])})" for leg in refused)
-        pytest.skip(
-            f"{label}: post-logout finds unobservable ({unobservable}); find-count leg untestable"
+        worst = max(
+            (by_name[leg] for leg in refused),
+            key=lambda rv: gives_no_reason(rv) or is_refusal_without_a_reason(rv),
+        )
+        skip_refused(
+            worst,
+            f"{label}: post-logout finds unobservable ({unobservable}); find-count leg untestable",
+            label=f"{label}: post-logout find",
+            operation="C_FindObjects",
         )
 
 
@@ -1529,17 +1537,20 @@ class TestLogoutEffects:
         skip_unless_generate_random_supported(rs, length=4)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        refused = None
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             _logout(rs.raw, test_sh)
-            try:
-                rand = generate_random(rs.raw, test_sh, 4)
-            except CkrAssertionError as exc:
-                skip_if_a_login_is_wanted(rs, exc)
-                raise
+            rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes
+        except CkrAssertionError as exc:
+            refused = exc
         finally:
             close_session_quietly(rs.raw, test_sh)
+        if refused is not None:
+            if refused.called == "C_GenerateRandom":
+                skip_if_random_wants_a_login(rs, refused.rv, p11_config)
+            raise refused
 
     @pytest.mark.destructive
     def test_logout_cross_token_control_usable(self, p11_config: Any) -> None:

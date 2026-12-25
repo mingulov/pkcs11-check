@@ -30,7 +30,7 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
     wrap_key_authenticated,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -232,7 +232,9 @@ def _record_discrimination(
                 summary=f"{label}: accepted the tampered/forged input (security break)",
             )
         )
-    elif is_refusal_without_a_reason(invalid_outcome.rv):
+    elif is_refusal_without_a_reason(invalid_outcome.rv) or is_vendor_defined_ckr(
+        invalid_outcome.rv
+    ):
         record = negative_rv_record(
             invalid_outcome.rv,
             (),

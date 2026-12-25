@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,25 @@ def _json(folder: Path, body: str, *args: str) -> tuple[int, dict[str, Any]]:
     path = folder / "out" / "results.json"
     assert path.exists(), done.stderr
     return done.returncode, json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("output", ["rich", "junit", "json"])
+def test_the_notice_of_a_missing_function_is_in_every_output(tmp_path: Path, output: str) -> None:
+    reason = "no data objects [C_CreateObject for CKO_DATA: CKR_FUNCTION_NOT_SUPPORTED]"
+    body = f"def test_no():\n    import pytest\n    pytest.skip({reason!r})\n"
+    file = tmp_path / f"out.{output}"
+    more = [] if output == "rich" else ["--output-file", str(file)]
+    if output == "json":
+        more += ["--junit-file", str(tmp_path / "out.junit")]
+    done = _run(tmp_path, body, "-o", output, *more)
+    said = "C_CreateObject"
+    assert done.returncode == 0, done.stderr
+    told = [line for line in done.stderr.splitlines() if line.startswith("Note:")]
+    assert len(told) == 1 and said in told[0]
+    if output != "rich":
+        suites = ET.parse(tmp_path / "out.junit").getroot().iter("testsuite")
+        texts = [each.text or "" for suite in suites for each in suite.findall("system-out")]
+        assert len(texts) == 1 and said in texts[0]
 
 
 def _leftovers(folder: Path) -> list[str]:
@@ -372,3 +392,46 @@ def test_ctrl_c_is_an_interruption_and_no_crash(tmp_path: Path, answer: str) -> 
     summary = payload["summary"]
     assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
     assert summary["incomplete"] is True
+
+
+_ENDS = {
+    "clean": "pass",
+    "exit": "os._exit(0)",
+    "crash": "os.kill(os.getpid(), signal.SIGSEGV)",
+    "hang": "time.sleep(200)",
+    "interrupt": "time.sleep(200)",
+}
+
+
+@pytest.mark.parametrize("end", _ENDS)
+def test_the_log_of_a_run_is_in_a_private_folder_that_goes_away(tmp_path: Path, end: str) -> None:
+    """Some files have a name that derives from the one of the log, so nobody may be there."""
+    if sys.platform == "win32" and end in ("crash", "interrupt"):
+        pytest.skip("POSIX signals")
+    common, seen = tmp_path / "common", tmp_path / "seen"
+    common.mkdir()
+    body = (
+        "def test_second(request):\n"
+        "    folder = Path(request.config.option.report_log).parent\n"
+        "    said = f'{oct(folder.stat().st_mode & 0o777)} {folder}'\n"
+        f"    Path({str(seen)!r}).write_text(said, encoding='utf-8')\n"
+        f"    {_ENDS[end]}\n"
+    )
+    limit = "5" if end == "hang" else "150"
+    command, env = _command(tmp_path, body, "--timeout", limit)
+    env |= dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(common))
+    process = subprocess.Popen(command, cwd=tmp_path, env=env, start_new_session=True)
+    try:
+        if end == "interrupt":
+            deadline = time.monotonic() + 100
+            while not seen.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.killpg(process.pid, signal.SIGINT)
+        code = process.wait(timeout=200)
+    finally:
+        process.kill()
+    mode, folder = seen.read_text(encoding="utf-8").split(" ", 1)
+    assert Path(folder).parent == common and (sys.platform == "win32" or mode == "0o700")
+    assert (code == 0) is (end == "clean")
+    left = [path.name for path in common.iterdir()]
+    assert not [name for name in left if name.startswith("pkcs11-check-")], left

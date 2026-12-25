@@ -52,8 +52,8 @@ _DEFAULT_SETUP_SUCCESS_RVS = frozenset({int(CKR_OK)})
 
 
 def _is_defined_ckr(rv: int) -> bool:
-    """Return whether *rv* is a standard or 32-bit vendor-defined CK_RV."""
-    return is_standard_ckr(rv) or (is_vendor_defined_ckr(rv) and rv <= 0xFFFFFFFF)
+    """Return whether *rv* is a standard or vendor-defined CK_RV, which may be a wide one."""
+    return is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
 
 
 def _is_impossible_setup_result(operation: str, rv: int | None) -> bool:

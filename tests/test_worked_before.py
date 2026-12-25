@@ -6,6 +6,7 @@ it. The module here keeps real objects, so the answers take the way of a real ru
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext, suppress
 from types import SimpleNamespace
@@ -15,7 +16,9 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check._plugin_report_attach import _name_missing_function
-from pkcs11_check.raw import known_state, recipes, rv
+from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.core.missing_functions import tag
+from pkcs11_check.raw import api, known_state, pack, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import (
     _eddsa_public_key,
@@ -35,16 +38,26 @@ from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache,
 )
 from pkcs11_check.testcases._unjudged_refusal import (
+    MissingCall,
     missing_call,
+    missing_function,
     refused_call_from,
     refused_call_line,
+    skip_missing,
 )
 from pkcs11_check.testcases.ckr import test_ckr_verify, test_ckr_wrap
 from pkcs11_check.testcases.conftest import skip_unless_create_object_supported
 from pkcs11_check.testcases.security import test_curve_oid_confusion
 from pkcs11_check.testcases.wycheproof import test_wycheproof, test_wycheproof_hmac
 from pkcs11_check.testcases.x509 import conftest as x509_conftest
-from tests._scripted_objects import Attributes, ObjectStore, session, through_the_call_layer, ulong
+from tests._scripted_objects import (
+    Attributes,
+    ObjectStore,
+    parse,
+    session,
+    through_the_call_layer,
+    ulong,
+)
 
 NO = int(ck.CKR_FUNCTION_NOT_SUPPORTED)
 
@@ -79,6 +92,11 @@ class _Module(ObjectStore):
 
     def C_CreateObject(self, *args: Any) -> int:  # noqa: N802
         return NO if self._is_out("C_CreateObject") else super().C_CreateObject(*args)
+
+    def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
+        _session, _mechanism, public, public_count, private, private_count, *out = args
+        self.add(parse(public, public_count), out[0], "C_GenerateKeyPair")
+        return self.add(parse(private, private_count), out[1], "C_GenerateKeyPair")
 
     def C_DestroyObject(self, session: int, handle: int) -> int:  # noqa: N802
         self.destroyed.append(handle)
@@ -181,9 +199,9 @@ def _copy(make: dict[Any, Any], attrs: dict[Any, Any]) -> _Step:
     return lambda raw: recipes.copy_object(raw, 1, recipes.create_object(raw, 1, make), attrs)
 
 
-def _set(make: dict[Any, Any]) -> _Step:
+def _set(make: dict[Any, Any], attr: int = ck.CKA_LABEL) -> _Step:
     return lambda raw: recipes.set_attributes(
-        raw, 1, recipes.create_object(raw, 1, make), {ck.CKA_LABEL: "new"}
+        raw, 1, recipes.create_object(raw, 1, make), {attr: b"new"}
     )
 
 
@@ -191,8 +209,31 @@ def _destroy(make: dict[Any, Any]) -> _Step:
     return lambda raw: recipes.destroy_object(raw, 1, recipes.create_object(raw, 1, make))
 
 
-def _search(session: int = 1) -> _Step:
-    return lambda raw: recipes.find_objects(raw, session)
+def _search(session: int = 1, **wanted: Any) -> _Step:
+    attrs = {getattr(ck, name): value for name, value in wanted.items()}
+    return lambda raw: recipes.find_objects(raw, session, pack.template_from_dict(attrs))
+
+
+def _of_a_pair(step: Callable[[dict[Any, Any]], _Step], private: bool) -> _Step:
+    """``step`` with one key of a generated pair instead of an import."""
+
+    def run(raw: Any) -> object:
+        pair = recipes.gen_ec_keypair(raw, 1, b"curve")
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(recipes, "create_object", lambda *_a: pair[private])
+            return step({})(raw)
+
+    return run
+
+
+def _generated(step: Callable[[dict[Any, Any]], _Step]) -> _Step:
+    def run(raw: Any) -> object:
+        key = recipes.gen_aes_key(raw, 1, mechanism=ck.CKM_AES_KEY_GEN)
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(recipes, "create_object", lambda *_a: key)
+            return step({})(raw)
+
+    return run
 
 
 def _after_logout(step: _Step) -> _Step:
@@ -204,6 +245,10 @@ def _after_logout(step: _Step) -> _Step:
 
 
 _TOKEN, _PRIVATE = {ck.CKA_TOKEN: True}, {ck.CKA_PRIVATE: True}
+#: PKCS#11 has CK_FALSE as the default of CKA_TOKEN: to send it asks for the same.
+_NO_TOKEN = {ck.CKA_TOKEN: False}
+_DES3 = {ck.CKA_KEY_TYPE: ck.CKK_DES3, ck.CKA_VALUE: b"k" * 24}
+_LISTED = {ck.CKA_ALLOWED_MECHANISMS: [ck.CKM_AES_CBC]}
 _READ_ONLY = 2
 
 
@@ -211,6 +256,13 @@ _READ_ONLY = 2
     ("function", "first", "second", "same"),
     [
         ("C_CreateObject", _import(), _import(CKA_VALUE=b"w", CKA_LABEL="other"), True),
+        ("C_CreateObject", _import(), _import(CKA_TOKEN=False), True),
+        ("C_CreateObject", _import(CKA_TOKEN=False), _import(), True),
+        ("C_CreateObject", _import(), _import(CKA_ID=b"1", CKA_MODIFIABLE=False), True),
+        ("C_CreateObject", _import(), _import(CKA_TRUSTED=True), False),
+        ("C_CreateObject", _import(CKA_TRUSTED=True), _import(), False),
+        ("C_CreateObject", _import(CKA_COPYABLE=True), _import(CKA_DESTROYABLE=True), True),
+        ("C_CreateObject", _import(CKA_TRUSTED=True), _import(CKA_TRUSTED=False), True),
         ("C_CreateObject", _import(), _import(CKA_TOKEN=True), False),
         ("C_CreateObject", _import(), _import(CKA_PRIVATE=True), False),
         ("C_CreateObject", _import(), _import(_READ_ONLY), False),
@@ -225,14 +277,42 @@ _READ_ONLY = 2
         ("C_CopyObject", _copy(_aes(), {}), _copy(_data(), {}), False),
         ("C_CopyObject", _copy(_aes(), {}), _copy(_aes() | _TOKEN, {}), False),
         ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(), _TOKEN), False),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes() | _TOKEN, _NO_TOKEN), False),
         ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(), _PRIVATE), False),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes() | _NO_TOKEN, {}), True),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(), _NO_TOKEN), True),
+        ("C_CopyObject", _copy(_aes() | _PRIVATE, {}), _copy(_aes() | _PRIVATE, _PRIVATE), True),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes() | _DES3, {}), False),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(), _LISTED), False),
         ("C_SetAttributeValue", _set(_data()), _set(_data("other")), True),
+        ("C_SetAttributeValue", _set(_data()), _set(_data() | _NO_TOKEN), True),
         ("C_SetAttributeValue", _set(_data()), _set(_aes()), False),
+        ("C_SetAttributeValue", _set(_aes()), _set(_aes() | _DES3), False),
+        ("C_SetAttributeValue", _set(_aes()), _generated(_set), True),
+        ("C_SetAttributeValue", _set(_aes()), _set(_aes(), ck.CKA_ID), False),
+        ("C_SetAttributeValue", _of_a_pair(_set, True), _of_a_pair(_set, True), True),
+        ("C_SetAttributeValue", _of_a_pair(_set, True), _of_a_pair(_set, False), False),
         ("C_DestroyObject", _destroy(_data()), _destroy(_data("other")), True),
         ("C_DestroyObject", _destroy(_data()), _destroy(_aes()), False),
+        ("C_DestroyObject", _destroy(_aes()), _destroy(_aes() | _DES3), False),
         ("C_DestroyObject", _destroy(_data()), _destroy(_data() | _TOKEN), False),
         ("C_FindObjectsInit", _search(), _search(), True),
         ("C_FindObjectsInit", _search(), _search(_READ_ONLY), False),
+        ("C_FindObjectsInit", _search(), _search(CKA_LABEL="x"), True),
+        ("C_FindObjectsInit", _search(), _search(CKA_CLASS=ck.CKO_DATA), False),
+        (
+            "C_FindObjectsInit",
+            _search(CKA_CLASS=ck.CKO_DATA),
+            _search(CKA_CLASS=ck.CKO_DATA, CKA_LABEL="x"),
+            True,
+        ),
+        (
+            "C_FindObjectsInit",
+            _search(CKA_CLASS=ck.CKO_DATA),
+            _search(CKA_CLASS=ck.CKO_SECRET_KEY),
+            False,
+        ),
+        ("C_FindObjectsInit", _search(), _search(CKA_TRUSTED=True), False),
         ("C_FindObjectsInit", _search(), _after_logout(_search()), False),
     ],
 )
@@ -295,7 +375,159 @@ def test_a_copy_is_known_like_its_source() -> None:
     raw = through_the_call_layer(_Module())
     source = recipes.create_object(raw, 1, _data() | _PRIVATE)
     copy = recipes.copy_object(raw, 1, source, _TOKEN)
-    assert known_state.object_facts[copy] == (ck.CKO_DATA, 1, 1)
+    assert known_state.object_facts[copy] == (ck.CKO_DATA, None, 1, 1)
+
+
+def test_the_type_of_a_generated_key_is_that_of_its_mechanism() -> None:
+    made = {
+        ck.CKM_AES_KEY_GEN: ck.CKK_AES,
+        ck.CKM_GENERIC_SECRET_KEY_GEN: ck.CKK_GENERIC_SECRET,
+        ck.CKM_SHA256_KEY_GEN: ck.CKK_SHA256_HMAC,
+        ck.CKM_RSA_PKCS_KEY_PAIR_GEN: ck.CKK_RSA,
+        ck.CKM_RSA_X9_31_KEY_PAIR_GEN: ck.CKK_RSA,
+        ck.CKM_EC_KEY_PAIR_GEN: ck.CKK_EC,
+        ck.CKM_EC_EDWARDS_KEY_PAIR_GEN: ck.CKK_EC_EDWARDS,
+        ck.CKM_DH_PKCS_KEY_PAIR_GEN: ck.CKK_DH,
+        ck.CKM_X9_42_DH_KEY_PAIR_GEN: ck.CKK_X9_42_DH,
+        ck.CKM_ML_DSA_KEY_PAIR_GEN: ck.CKK_ML_DSA,
+        ck.CKM_TLS_PRE_MASTER_KEY_GEN: None,
+        None: None,
+    }
+    assert {each: recipes._type_made_by(each) for each in made} == made
+
+
+def test_the_keys_of_a_pair_are_known_like_imported_ones() -> None:
+    raw = through_the_call_layer(_Module())
+    made = recipes.gen_ec_keypair(raw, 1, b"curve", private_attrs=_PRIVATE | _TOKEN)
+    assert [known_state.object_facts[key] for key in made] == [
+        (ck.CKO_PUBLIC_KEY, ck.CKK_EC, 0, None),
+        (ck.CKO_PRIVATE_KEY, ck.CKK_EC, 1, 1),
+    ]
+
+
+def test_the_generated_key_instead_of_an_import_is_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = through_the_call_layer(_Module())
+    monkeypatch.setattr(_generated_key, "told_attribute", lambda *_a: 16)
+    key = _generated_key._generate(raw, 1, int(ck.CKK_AES), 16, _aes())
+    assert key is not None
+    assert known_state.object_facts[key] == (ck.CKO_SECRET_KEY, ck.CKK_AES, 0, None)
+
+
+def test_a_template_that_python_does_not_own_is_not_read() -> None:
+    raw = through_the_call_layer(_Module())
+    made = recipes.create_object(raw, 1, _data())
+    label = pack.template(pack.attr_bytes(ck.CKA_LABEL, b"x"))
+    pointer = ctypes.cast(label.array, ctypes.POINTER(ck.CK_ATTRIBUTE))
+    its_class = (ck.CK_ATTRIBUTE * 1)(ck.CK_ATTRIBUTE(ck.CKA_CLASS, None, 8))
+    calls = [
+        ("C_SetAttributeValue", (1, made, pointer, 1)),
+        ("C_SetAttributeValue", (1, made, label.array, 2)),
+        ("C_FindObjectsInit", (1, pointer, 1)),
+        ("C_FindObjectsInit", (1, None, 5)),
+        ("C_FindObjectsInit", (1, its_class, 1)),
+    ]
+    assert [api._about(name, args) for name, args in calls] == [None] * len(calls)
+
+
+# --- Numbers of objects that are used again ----------------------------------------------
+
+
+def test_the_number_of_an_object_in_another_slot_tells_nothing() -> None:
+    through_the_call_layer(_Module())
+    known_state.session_opened(5, 9, True)
+    known_state.new_handle(5, 7)
+    known_state.object_facts[7] = known_state.ObjectFacts(ck.CKO_DATA, None, 1, None)
+    assert api._about("C_DestroyObject", (5, 7)) is not None
+    assert api._about("C_DestroyObject", (1, 7)) is None
+
+
+@pytest.mark.parametrize(
+    ("attrs", "stays"),
+    [
+        (_PRIVATE, False),
+        ({}, False),  # the module may have made it private
+        ({ck.CKA_PRIVATE: False}, True),
+        (_PRIVATE | _TOKEN, True),
+    ],
+)
+def test_a_logout_ends_the_private_session_objects(attrs: dict[Any, Any], stays: bool) -> None:
+    raw = through_the_call_layer(_Module())
+    handle = recipes.create_object(raw, 1, _data() | attrs)
+    known_state.session_opened(5, 9, True)
+    known_state.logged_in(5, None)  # of another slot
+    assert handle in known_state.object_facts
+    known_state.logged_in(1, None)
+    assert (handle in known_state.object_facts) is stays
+
+
+def test_an_object_that_a_search_found_is_not_the_one_made_before() -> None:
+    known_state.object_facts[7] = known_state.ObjectFacts(ck.CKO_DATA, None, 0, None)
+    known_state.objects_found(1, [7])
+    assert not known_state.object_facts
+
+
+@pytest.mark.parametrize("slot", [None, 0])
+def test_nothing_is_known_after_all_sessions_are_closed(slot: int | None) -> None:
+    known_state.object_facts[7] = known_state.ObjectFacts(ck.CKO_DATA, None, 0, None)
+    known_state.all_sessions_closed(slot)
+    assert not known_state.object_facts
+
+
+# --- A call that is not known, and a refusal of something else -----------------------------
+
+
+def test_an_unknown_call_equals_no_other_one() -> None:
+    notes: list[dict[str, str]] = []
+    rv.share_requests(notes.append)
+    unknown = rv.ObjectCall("C_FindObjectsInit")
+    rv.ever_accepted.add(unknown)
+    assert not rv.same_was_accepted(unknown) and not notes
+
+
+@pytest.mark.parametrize("worked", [True, False])
+def test_a_step_that_can_be_left_out_is_compared(worked: bool) -> None:
+    notes: list[dict[str, str]] = []
+    call = rv.ObjectCall("C_FindObjectsInit", session=(-1, True, None))
+    if worked:
+        rv.note_object_call(call)
+    rv.share_requests(notes.append)
+    clear_notes()
+    assert recipes.function_is_missing(NO, call) is not worked
+    assert [rv.ASSUMED_NEW in note for note in notes] == ([] if worked else [True])
+    assert len(get_notes()) == (not worked)
+
+
+def test_the_note_says_that_an_unknown_call_was_not_compared() -> None:
+    clear_notes()
+    assert recipes.function_is_missing(NO, rv.ObjectCall("C_DestroyObject"))
+    (told,) = get_notes()
+    assert "not compared with earlier calls" in told.description
+
+
+def test_a_device_error_after_a_refused_import_is_no_missing_function() -> None:
+    """The last error counts: the test went on after the import, and then something broke."""
+    rs = session(_Module(C_CreateObject=0))
+
+    def run() -> None:
+        try:
+            recipes.create_object(rs.raw, 1, _data())
+        except rv.CkrAssertionError:
+            rv.expect_rv(int(ck.CKR_DEVICE_ERROR), ck.CKR_OK, operation="C_SignInit")
+
+    with pytest.raises(rv.CkrAssertionError) as broken:
+        run()
+    assert isinstance(broken.value.__context__, rv.CkrAssertionError)
+    assert broken.value.__context__.missing is not None
+    assert missing_function(broken.value) is None
+
+
+def test_the_skip_names_the_call_that_worked() -> None:
+    calls = [rv.ObjectCall("C_CreateObject", None, each) for each in (0, 1, 2)]
+    first, *others = (MissingCall(call, call.object_class == 1) for call in calls)
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        skip_missing("no object", first, *others)
+    assert str(skipped.value) == f"no object {tag(calls[1])}"
+    assert len(classification.get_records()) == 1
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -399,9 +631,10 @@ def test_a_remembered_refusal_is_judged_once(
         assert "CKR_FUNCTION_NOT_SUPPORTED]" in str(skipped.value)
         records = [each.reason for each in classification.get_records()]
         assert records == (["self_contradiction"] if worked == "before" else [])
-        # Each test relies on the refusal, so an earlier file may contradict each of them.
-        if turn == 1:
-            assert any(rv.ASSUMED_NEW in note for note in notes) is (worked != "before")
+        # An earlier file may contradict the refusal where it came, and only there: a file may
+        # have had it accepted after that, and before the next test that remembers it.
+        told = any(rv.ASSUMED_NEW in note for note in notes)
+        assert told is (turn == 0 and worked != "before")
         if worked == "after" and turn == 0:
             for call in accepted:
                 rv.note_object_call(call)

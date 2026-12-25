@@ -36,7 +36,7 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr
+from pkcs11_check.raw.rv import ckr_name, gives_no_reason, is_standard_ckr
 from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
 
 if TYPE_CHECKING:
@@ -149,10 +149,7 @@ def _unclear_login(rv: int) -> LoginProbe:
 
     Some modules answer a wrong PIN with an error that gives no reason, or one of their own.
     """
-    from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR
-
-    no_reason = (CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR)
-    names_a_reason = is_standard_ckr(rv) and rv not in no_reason
+    names_a_reason = is_standard_ckr(rv) and not gives_no_reason(rv)
     return LoginProbe("error", _said(rv) + ("" if names_a_reason else "; the PIN may be wrong"))
 
 
@@ -186,7 +183,7 @@ def _check_so_pin(raw: RawPKCS11, session: int, slot_id: int, so_pin: bytes) -> 
 
     ``session`` is a read/write one, the only one of this process, and nobody is logged in:
     a token may refuse the login otherwise. Nothing is sent where a PIN reader would ask
-    somebody, or where the token has one try left, as the tests do not log in then either.
+    somebody, or where the token has one try left: the tests do not log in then either.
     Any answer that is not about the PIN is left to the tests.
     """
     from pkcs11_check.raw.types_std import (

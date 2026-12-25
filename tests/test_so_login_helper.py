@@ -15,6 +15,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_SESSION_HANDLE_PTR,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
     CKF_RW_SESSION,
     CKF_SO_PIN_COUNT_LOW,
     CKF_SO_PIN_FINAL_TRY,
@@ -111,6 +112,11 @@ class TestGuardSoLockout:
         assert_skips(
             _so_login.guard_so_lockout, raw, 0, explicit=explicit, match="CKF_SO_PIN_FINAL_TRY"
         )
+
+    @pytest.mark.parametrize("explicit", [True, False])
+    def test_a_pin_reader_always_skips(self, explicit: bool) -> None:
+        raw = _FakeRaw(token_flags=int(CKF_PROTECTED_AUTHENTICATION_PATH))
+        assert_skips(_so_login.guard_so_lockout, raw, 0, explicit=explicit, match="its own reader")
 
     def test_count_low_skips_the_guess(self) -> None:
         raw = _FakeRaw(token_flags=int(CKF_SO_PIN_COUNT_LOW))

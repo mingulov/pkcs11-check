@@ -21,7 +21,7 @@ from tests.test_shard_worker import (  # noqa: F401  # fixtures
 )
 
 _FILES = {
-    "test_a.py": "def test_ok(): pass\n",
+    "test_a.py": "def test_ok(): pass  # as if it used the so_pin\n",
     "test_b.py": "def test_first(): pass\ndef test_wrong(): assert 0, 'finding'\n",
     "test_c.py": f"def test_ok(): pass\ndef test_crash(): {CRASH}\n",
     "test_d.py": "def test_ok(p11_module): assert p11_module\n",
@@ -38,6 +38,7 @@ def plan(request: Any, tmp_path: Path, qe3_so: Path) -> Iterator[Any]:  # noqa: 
     root.mkdir()
     groups = []
     left_out = getattr(request, "param", None)
+    destructive = left_out == "destructive"
     for name, body in _FILES.items():
         if name == left_out:
             continue
@@ -50,6 +51,7 @@ def plan(request: Any, tmp_path: Path, qe3_so: Path) -> Iterator[Any]:  # noqa: 
         root,
         nodes=tuple(node for _, nodes in groups for node in nodes),
         affinity_groups=tuple(groups),
+        destructive=destructive,
     )
 
     def run(*extra: str) -> tuple[Any, Path]:
@@ -128,9 +130,10 @@ def test_targets_that_are_not_separate_end_the_shard_before_a_test_runs(
 @pytest.mark.parametrize(
     ("answers", "message", "tried"),
     [
-        (["ok", "pin_incorrect"], "worker b: login pin_incorrect", 2),
-        (["pin_incorrect"], "worker a: login pin_incorrect", 1),
-        (["ok", "pin_locked"], "worker b: login pin_locked", 2),
+        (["ok", "pin_incorrect"], "worker b: PIN incorrect for slot 0", 2),
+        (["pin_incorrect"], "worker a: PIN incorrect for slot 0", 1),
+        (["ok", "pin_locked"], "worker b: PIN locked for slot 0", 2),
+        (["ok", "crashed"], "worker b: login probe crashed for slot 0", 2),
         (["ok", "write_protected"], "answer a login differently", 2),
         (["ok", "ok"], None, 2),
     ],
@@ -160,6 +163,34 @@ def test_a_shard_tries_every_pin_once_before_a_test_runs(
         return
     assert result.exit_code == 2 and message in " ".join(result.output.split())
     assert _receipt(attempt).state == "incomplete" and not (attempt / "outcomes.jsonl").exists()
+
+
+@pytest.mark.parametrize("plan", ["destructive"], indirect=True)
+@pytest.mark.parametrize("user_pin", [True, False])
+def test_a_shard_tries_the_so_pin_of_every_token_once(
+    tmp_path: Path, plan: Any, monkeypatch: pytest.MonkeyPatch, user_pin: bool
+) -> None:
+    pins: list[tuple[bytes, bytes]] = []
+
+    def login(_module: Path, **options: Any) -> LoginProbe:
+        pins.append((options["pin"], options["so_pin"]))
+        return LoginProbe("ok" if len(pins) == 1 else "so_pin_incorrect")
+
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", login)
+    if user_pin:
+        monkeypatch.setenv("P11TEST_PIN", "1111")
+    else:
+        monkeypatch.delenv("P11TEST_PIN", raising=False)
+    more = 'independent = true\nso_pin_env = "DEMO_SO_'
+    for name in "ab":
+        monkeypatch.setenv(f"DEMO_SO_{name}", f"officer-{name}")
+    workers = [_worker(name, f'{more}{name}"') for name in "ab"]
+    result, attempt = plan(*_list(tmp_path / "w.toml", *workers), "--destructive")
+    user = b"1111" if user_pin else b""
+    assert pins == [(user, b"officer-a"), (user, b"officer-b")]
+    assert result.exit_code == 2 and not (attempt / "outcomes.jsonl").exists()
+    said = " ".join(result.output.split())
+    assert "worker b: SO PIN incorrect for slot 0" in said and "officer" not in said
 
 
 @pytest.mark.parametrize(

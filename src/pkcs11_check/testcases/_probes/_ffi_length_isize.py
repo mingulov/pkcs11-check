@@ -24,7 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
-from pkcs11_check.testcases._probes._emit import emit_setup_xfail
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
     _demand_readable_or_hostile,
@@ -72,6 +72,7 @@ def _run_encrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_Encrypt(ulDataLen={data_len:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_Encrypt")
             rv2 = raw.C_Encrypt(sh, buf, data_len, out_buf, ctypes.byref(out_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
@@ -110,6 +111,7 @@ def _run_decrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_Decrypt(ulEncryptedDataLen={data_len:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_Decrypt")
             rv2 = raw.C_Decrypt(sh, buf, data_len, out_buf, ctypes.byref(out_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
@@ -147,6 +149,7 @@ def _run_sign_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_Sign(ulDataLen={data_len:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_Sign")
             rv2 = raw.C_Sign(sh, buf, data_len, sig_buf, ctypes.byref(sig_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
@@ -183,6 +186,7 @@ def _run_verify_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_Verify(ulDataLen={data_len:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_Verify")
             rv2 = raw.C_Verify(sh, buf, data_len, sig_buf, 32)
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
@@ -218,6 +222,7 @@ def _run_digest_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_Digest(ulDataLen={data_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_Digest")
         rv2 = raw.C_Digest(sh, buf, data_len, digest_buf, ctypes.byref(digest_len))
         print(f"TARGET_RV:0x{rv2:08x}")
     else:
@@ -260,6 +265,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                         f"{HOSTILE_CALLER_PREFIX}{op}(ulPartLen={data_len:#x}) unbacked",
                         flush=True,
                     )
+                note_large_request(op)
                 rv2 = getattr(raw, op)(sh, buf, data_len, out_buf, ctypes.byref(out_len))
                 print(f"TARGET_RV:0x{rv2:08x}")
             else:
@@ -282,6 +288,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                         f"{HOSTILE_CALLER_PREFIX}C_SignUpdate(ulPartLen={data_len:#x}) unbacked",
                         flush=True,
                     )
+                note_large_request("C_SignUpdate")
                 rv2 = raw.C_SignUpdate(sh, buf, data_len)
                 print(f"TARGET_RV:0x{rv2:08x}")
             else:
@@ -304,6 +311,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                         f"{HOSTILE_CALLER_PREFIX}C_VerifyUpdate(ulPartLen={data_len:#x}) unbacked",
                         flush=True,
                     )
+                note_large_request("C_VerifyUpdate")
                 rv2 = raw.C_VerifyUpdate(sh, buf, data_len)
                 print(f"TARGET_RV:0x{rv2:08x}")
             else:
@@ -324,6 +332,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_DigestUpdate(ulPartLen={data_len:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_DigestUpdate")
             rv2 = raw.C_DigestUpdate(sh, buf, data_len)
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
@@ -353,6 +362,7 @@ def _run_seed_random_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             f"{HOSTILE_CALLER_PREFIX}C_SeedRandom(ulSeedLen={data_len:#x}) unbacked",
             flush=True,
         )
+    note_large_request("C_SeedRandom")
     rv = raw.C_SeedRandom(sh, buf, data_len)
     print(f"TARGET_RV:0x{rv:08x}")
     print(f"rv_name={ckr_name(rv)}")
@@ -399,6 +409,7 @@ def _run_sign_isize_output(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_Sign(sig_len={out_len_val:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_Sign")
             rv2 = raw.C_Sign(sh, data, 16, sig_buf, ctypes.byref(sig_len))
             print(f"TARGET_RV:0x{rv2:08x}")
         else:
@@ -441,6 +452,7 @@ def _run_digest_isize_output(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_Digest(digest_len={out_len_val:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_Digest")
         rv2 = raw.C_Digest(sh, data, 16, digest_buf, ctypes.byref(digest_len))
         print(f"TARGET_RV:0x{rv2:08x}")
     else:
@@ -475,6 +487,7 @@ def _run_verify_isize_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}C_Verify(ulSignatureLen={sig_len_val:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_Verify")
             rv2 = raw.C_Verify(sh, data, 16, sig_buf, sig_len_val)
             print(f"TARGET_RV:0x{rv2:08x}")
         else:

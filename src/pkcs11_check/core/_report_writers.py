@@ -1583,12 +1583,8 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
 
     Returns ``False``, leaving the file alone, when it cannot be read as JUnit.
     """
-    try:
-        tree = ET.parse(path)  # nosec B314 - written by pytest in this run
-    except (OSError, ET.ParseError):
-        return False
-    suite = next(tree.getroot().iter("testsuite"), None)
-    if suite is None:
+    tree, suite = _read_junit(path)
+    if tree is None or suite is None:
         return False
     try:
         totals = {name: int(suite.get(name) or 0) + 1 for name in ("tests", "errors")}
@@ -1604,14 +1600,33 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
     return True
 
 
+def append_junit_run_limits(
+    path: Path, units: Iterable[object], coverage: Mapping[str, Any] | None
+) -> None:
+    """Add what the token could not do to a JUnit file that pytest wrote."""
+    tree, suite = _read_junit(path)
+    if tree is not None and suite is not None and _append_run_limits(suite, units, coverage):
+        _write_whole_xml(path, tree)
+
+
+def _read_junit(path: Path) -> tuple[ET.ElementTree[ET.Element] | None, ET.Element | None]:
+    """The first test suite in a JUnit file that pytest wrote in this run, if it is one."""
+    try:
+        tree = ET.parse(path)  # nosec B314
+    except (OSError, ET.ParseError):
+        return None, None
+    return tree, next(tree.getroot().iter("testsuite"), None)
+
+
 def _append_run_limits(
     suite: ET.Element, units: Iterable[object], coverage: Mapping[str, Any] | None
-) -> None:
-    """Add what the token could not do, as the console says it."""
+) -> bool:
+    """Add what the token could not do, as the console says it. Return whether there is any."""
     known = [unit for unit in units if isinstance(unit, Mapping)]
     texts = (describe_skips(known), describe_missing_functions(known, coverage))
     if limits := [text for text in texts if text]:
         ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text("\n".join(limits))
+    return bool(limits)
 
 
 def _junit_detail_text(record: Mapping[str, Any]) -> str:

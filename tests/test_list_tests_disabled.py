@@ -204,9 +204,9 @@ def test_list_tests_matches_planner_for_same_selection(tmp_path: Path, monkeypat
     assert plan.matched_items == 2
 
 
-def test_selection_config_reads_the_toml_key(tmp_path: Path, monkeypatch) -> None:
+def test_the_settings_of_a_selection_read_the_toml_key(tmp_path: Path, monkeypatch) -> None:
     """The TOML key must work, not only the env var (four-layer config, GH #3/#6)."""
-    from pkcs11_check.config import SelectionConfig
+    from pkcs11_check.config_layers import load_selection_config
 
     (tmp_path / "pkcs11_check.toml").write_text(
         'disabled_tests_file = "from-toml.txt"\n', encoding="utf-8"
@@ -214,7 +214,7 @@ def test_selection_config_reads_the_toml_key(tmp_path: Path, monkeypatch) -> Non
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("P11TEST_DISABLED_TESTS_FILE", raising=False)
 
-    assert SelectionConfig().disabled_tests_file == Path("from-toml.txt")
+    assert load_selection_config().disabled_tests_file == Path("from-toml.txt")
 
 
 def test_list_tests_empty_baseline_lists_everything_live(
