@@ -42,17 +42,9 @@ import sys
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from cryptography.hazmat.primitives.asymmetric import ec
-
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
-from pkcs11_check.raw.recipes import (
-    RSAUsage,
-    gen_aes_key,
-    gen_ec_keypair,
-    gen_rsa_keypair,
-)
+from pkcs11_check.raw.recipes import RSAUsage
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
@@ -91,12 +83,15 @@ from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._ec_export import (
     InvalidProviderECPointError,
     ProviderECPointEncodingError,
+    nist_curve,
     parse_provider_ec_point,
 )
 from pkcs11_check.testcases._further_session import open_in_probe
 from pkcs11_check.testcases._generated_key import probe_generated_instead
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -528,13 +523,11 @@ def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     cleanup = ctx.cleanup
 
     # --- generate two EC keypairs on P-256 ---
-    curve_oid = encode_named_curve_parameters("secp256r1")
 
     try:
-        pub_a_h, priv_a_h = gen_ec_keypair(
+        pub_a_h, priv_a_h = gen_nist_keypair(
             raw,
             sh,
-            curve_oid,
             public_attrs={CKA_DERIVE: False, CKA_TOKEN: False},
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
         )
@@ -544,10 +537,9 @@ def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         raise SystemExit(0) from None
 
     try:
-        pub_b_h, priv_b_h = gen_ec_keypair(
+        pub_b_h, priv_b_h = gen_nist_keypair(
             raw,
             sh,
-            curve_oid,
             public_attrs={CKA_DERIVE: False, CKA_TOKEN: False},
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
         )
@@ -584,7 +576,7 @@ def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     try:
         normalized_point = parse_provider_ec_point(
             point_value,
-            ec.SECP256R1(),
+            nist_curve().host,
             label="derive peer CKA_EC_POINT",
         )
     except ProviderECPointEncodingError as exc:
@@ -816,12 +808,10 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     cleanup = ctx.cleanup
 
     # --- generate a session P-256 EC keypair (CKA_SIGN on private) ---
-    curve_oid = encode_named_curve_parameters("secp256r1")
     try:
-        pub_h, priv_h = gen_ec_keypair(
+        pub_h, priv_h = gen_nist_keypair(
             raw,
             sh,
-            curve_oid,
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
@@ -901,16 +891,16 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
 
     # --- C_Decrypt on possibly-freed key reference (two-pass, modulus-sized zero input) ---
-    # 256 zero bytes is an invalid RSA-PKCS#1 v1.5 ciphertext; a clean decrypt error
+    # Zero bytes are an invalid RSA-PKCS#1 v1.5 ciphertext; a clean decrypt error
     # (e.g. CKR_FUNCTION_FAILED, CKR_ENCRYPTED_DATA_INVALID) is acceptable.  No crash is the
     # only hard requirement.
-    ciphertext = (ctypes.c_ubyte * 256)(0)
+    ciphertext = (ctypes.c_ubyte * rsa_len())(0)
     dec_len = CK_ULONG(0)
-    dec_rv = raw.C_Decrypt(sh, ciphertext, 256, None, ctypes.byref(dec_len))
+    dec_rv = raw.C_Decrypt(sh, ciphertext, len(ciphertext), None, ctypes.byref(dec_len))
     print(f"DECRYPT_RV:0x{dec_rv:08x}")
     if dec_rv == CKR_OK and dec_len.value > 0:
         dec_buf = (ctypes.c_ubyte * dec_len.value)()
-        dec_rv2 = raw.C_Decrypt(sh, ciphertext, 256, dec_buf, ctypes.byref(dec_len))
+        dec_rv2 = raw.C_Decrypt(sh, ciphertext, len(ciphertext), dec_buf, ctypes.byref(dec_len))
         print(f"DECRYPT_RV2:0x{dec_rv2:08x}")
 
     cleanup()

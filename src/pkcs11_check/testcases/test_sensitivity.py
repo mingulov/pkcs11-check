@@ -29,7 +29,6 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_aes_key,
     gen_keypair,
     import_secret_key,
     pack_attrs,
@@ -125,6 +124,8 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     EC_CURVE_UNSUPPORTED_RVS,
@@ -550,7 +551,7 @@ class TestSensitiveKeyValue:
             record = _record_bytes_readback(
                 value,
                 attr=CKA_VALUE,
-                expected_length=32,
+                expected_length=aes_len(256),
                 label="CKA_VALUE on a CKA_SENSITIVE=True AES key",
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
@@ -836,7 +837,7 @@ class TestSensitiveKeyValue:
             record = _record_bytes_readback(
                 value,
                 attr=CKA_VALUE,
-                expected_length=32,
+                expected_length=aes_len(256),
                 label="CKA_VALUE on a CKA_SENSITIVE=False AES key",
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
@@ -1071,7 +1072,7 @@ class TestExtractableEnforcement:
             record = _record_bytes_readback(
                 value,
                 attr=CKA_VALUE,
-                expected_length=32,
+                expected_length=aes_len(256),
                 label="CKA_VALUE on extractable AES key",
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
@@ -1780,9 +1781,17 @@ def _matrix_keypair_or_xfail(
     private_attrs: Mapping[Any, Any],
     pub_skip: set[Any] | frozenset[Any] | None,
     purpose: str,
+    parameter_set: int | None = None,
 ) -> tuple[int, int]:
-    """Generate a keypair, routing setup rejects to skip or xfail."""
+    """Generate a keypair, routing setup rejects to skip or xfail.
+
+    With ``parameter_set`` it is of this set, or of another one that the token has.
+    """
     try:
+        if parameter_set is not None:
+            return gen_pqc_keypair(
+                rs.raw, rs.sh, mechanism, parameter_set, public_attrs, private_attrs
+            )
         return gen_keypair(
             rs.raw,
             rs.sh,
@@ -2038,12 +2047,13 @@ def _matrix_gen_mldsa(
     pub, priv = _matrix_keypair_or_xfail(
         rs,
         int(CKM_ML_DSA_KEY_PAIR_GEN),
-        [attr_ulong(CKA_PARAMETER_SET, int(CKP_ML_DSA_44))],
+        [],
         [],
         {CKA_VERIFY: True, CKA_TOKEN: False},
         {CKA_SIGN: True, CKA_TOKEN: False, **_matrix_seal_attrs(sensitive, extractable, label)},
-        {CKA_PARAMETER_SET},
+        None,
         purpose,
+        parameter_set=int(CKP_ML_DSA_44),
     )
     return _MatrixKey(
         handle=priv,
@@ -2061,7 +2071,7 @@ def _matrix_gen_mlkem(
     pub, priv = _matrix_keypair_or_xfail(
         rs,
         int(CKM_ML_KEM_KEY_PAIR_GEN),
-        [attr_ulong(CKA_PARAMETER_SET, int(CKP_ML_KEM_512))],
+        [],
         [],
         {CKA_ENCAPSULATE: True, CKA_TOKEN: False},
         {
@@ -2069,8 +2079,9 @@ def _matrix_gen_mlkem(
             CKA_TOKEN: False,
             **_matrix_seal_attrs(sensitive, extractable, label),
         },
-        {CKA_PARAMETER_SET},
+        None,
         purpose,
+        parameter_set=int(CKP_ML_KEM_512),
     )
     return _MatrixKey(
         handle=priv,
@@ -2088,12 +2099,13 @@ def _matrix_gen_slhdsa(
     pub, priv = _matrix_keypair_or_xfail(
         rs,
         int(CKM_SLH_DSA_KEY_PAIR_GEN),
-        [attr_ulong(CKA_PARAMETER_SET, int(CKP_SLH_DSA_SHA2_128S))],
+        [],
         [],
         {CKA_VERIFY: True, CKA_TOKEN: False},
         {CKA_SIGN: True, CKA_TOKEN: False, **_matrix_seal_attrs(sensitive, extractable, label)},
-        {CKA_PARAMETER_SET},
+        None,
         purpose,
+        parameter_set=int(CKP_SLH_DSA_SHA2_128S),
     )
     return _MatrixKey(
         handle=priv,

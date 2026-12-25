@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import judge_valid_start, remembered_request
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_ENCRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
@@ -318,11 +319,12 @@ class TestEncryptDataErrors:
                     mechanism="CKM_RSA_PKCS",
                     input_desc="an RSA public key",
                 )
-            # Max data for RSA-2048 PKCS#1 v1.5 = 245 bytes (256 - 11)
-            data = (ctypes.c_ubyte * 246)(*([0x42] * 246))
-            out_len = CK_ULONG(256)
-            out_buf = (ctypes.c_ubyte * 256)()
-            rv = rs.raw.C_Encrypt(rs.sh, data, 246, out_buf, byref(out_len))
+            # PKCS#1 v1.5 needs 11 bytes, so this is one byte too many.
+            too_long = rsa_len() - 10
+            data = (ctypes.c_ubyte * too_long)(*([0x42] * too_long))
+            out_len = CK_ULONG(rsa_len())
+            out_buf = (ctypes.c_ubyte * rsa_len())()
+            rv = rs.raw.C_Encrypt(rs.sh, data, too_long, out_buf, byref(out_len))
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
@@ -331,7 +333,7 @@ class TestEncryptDataErrors:
                     operation="C_Encrypt",
                     mechanism="CKM_RSA_PKCS",
                     actual=rv,
-                    summary="Should have rejected 246 bytes for RSA-2048 PKCS",
+                    summary=f"Should have rejected {too_long} bytes for RSA PKCS #1 v1.5",
                 )
             assert_ckr(CKR_ENCRYPT["data_too_long_rsa"], rv, ckr_strict)
         finally:

@@ -21,13 +21,10 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
-    CKM_AES_KEY_GEN,
-    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -55,16 +52,14 @@ from pkcs11_check.testcases._changed_pin import run_null_pin_probe
 from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._usable_sizes import AES, RSA, normal_size
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     gen_aes_key_or_xfail,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._normal_keys import (
-    AES_SIZES,
-    RSA_SIZES,
-    normal_size,
     require_aes_generation,
     require_rsa_generation,
 )
@@ -272,12 +267,10 @@ class TestMechanismParamNullWithLength:
         p11_config: Any,
         func_name: str,
     ) -> None:
-        wanted, kind = ("AES_KEY_GEN", "AES_CBC"), "aes"
-        keygen: int = CKM_AES_KEY_GEN
-        sizes: tuple[int, ...] = AES_SIZES
+        wanted, kind, sizes = ("AES_KEY_GEN", "AES_CBC"), "aes", AES
         if func_name in ("C_SignInit", "C_VerifyInit"):
             wanted, kind = ("RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS_PSS"), "rsa"
-            keygen, sizes = CKM_RSA_PKCS_KEY_PAIR_GEN, RSA_SIZES
+            sizes = RSA
         # Without these mechanisms only a crash and an accepted request can be seen.
         key = kind if all(map(p11_raw_session.has_mechanism, wanted)) else "none"
         result = run_probe(
@@ -288,7 +281,7 @@ class TestMechanismParamNullWithLength:
                 "which": "mechanism_param_null",
                 "func_name": func_name,
                 "key": key,
-                "bits": 0 if key == "none" else normal_size(p11_raw_session, keygen, sizes),
+                "bits": 0 if key == "none" else normal_size(p11_raw_session, sizes),
             },
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
@@ -424,10 +417,8 @@ class TestZeroLengthData:
                 interface=getattr(p11_config, "interface", "auto"),
             )
         elif operation == "sign" and "ECDSA" in mech_name:
-            curve_oid = encode_named_curve_parameters("secp256r1")
-            pub, priv = gen_ec_keypair_or_xfail(
+            pub, priv = gen_nist_keypair_or_xfail(
                 rs,
-                curve_oid,
                 private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
             )
             destroy_returned_handles(rs, pub, priv)

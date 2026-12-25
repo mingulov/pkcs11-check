@@ -15,13 +15,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
 from pkcs11_check.classification import fail_as
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_rsa_keypair,
-    read_attributes,
-    set_attributes,
-    sign_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, set_attributes, sign_single
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -60,7 +54,8 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
-from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -1809,7 +1804,7 @@ class TestAlwaysAuthenticate:
                         "a non-canonical clean CKR"
                     ),
                 )
-            if len(sig) != 256:
+            if len(sig) != rsa_len():
                 fail_as(
                     "wrong_result",
                     kind="crypto",
@@ -1825,7 +1820,7 @@ class TestAlwaysAuthenticate:
                     },
                     summary=(
                         "C_Sign without context-specific login returned CKR_OK "
-                        "but produced an empty or malformed RSA-2048 signature"
+                        "but produced an empty or malformed RSA signature"
                     ),
                 )
             fail_as(

@@ -78,6 +78,7 @@ from pkcs11_check.testcases._rsa_rejection import (
     observe_v15_sample,
     sample_evidence,
 )
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -878,7 +879,7 @@ class TestRSAPaddingOracle:
             for _ in range(10):
                 # Random garbage ciphertext
                 bad_ct, _ = input_random_bytes(
-                    rs.raw, rs.sh, 256, context=rs
+                    rs.raw, rs.sh, rsa_len(), context=rs
                 )  # 256 bytes = 2048 bits
                 _, error = _decrypt_result_or_error(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)
                 if error is not None:
@@ -931,7 +932,7 @@ class TestRSAPaddingOracle:
             )
             error_types: set[str] = set()
             for _ in range(10):
-                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, 256, context=rs)
+                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(), context=rs)
                 _, error = _decrypt_result_or_error(
                     rs.raw,
                     rs.sh,
@@ -1798,8 +1799,8 @@ class TestTimingBasic:
             # session recovery and manufacture an oracle finding.
             bad_cts = []
             for _ in range(50):
-                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, 256, context=rs)
-                # Below any modulus of 2048 bits: a module may refuse a larger number at
+                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(), context=rs)
+                # Below any modulus of that length: a module may refuse a larger number at
                 # once, and that quick answer says nothing about the padding.
                 bad_cts.append(bytes([bad_ct[0] & 0x7F]) + bad_ct[1:])
 

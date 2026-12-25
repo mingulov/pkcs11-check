@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -189,7 +190,7 @@ class TestMultiPartSign:
 
         def sign_and_verify(size: int) -> None:
             sig = _sign_or_xfail(rs, priv, b"Y" * size)
-            assert len(sig) == 256
+            assert len(sig) == rsa_len()
             assert _verify_or_xfail(rs, pub, b"Y" * size, sig) is True
 
         try:

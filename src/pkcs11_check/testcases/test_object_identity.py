@@ -27,7 +27,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_string_data, template
+from pkcs11_check.raw.pack import attr_bytes, mech_string_data, template
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
@@ -36,7 +36,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encapsulate_key,
     find_objects_exhaustive,
-    gen_keypair,
     import_secret_key,
     pack_attrs,
     partition_proved_new,
@@ -57,7 +56,6 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
-    CKA_PARAMETER_SET,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -92,7 +90,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._adoption import OwnershipUnprovedError, adopt_correlated_output
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import calls_data_invalid, verdict_text
-from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_pqc_keypair
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -1057,12 +1056,11 @@ class TestUniqueIdGeneration:
             pytest.skip("ML_KEM not supported by module")
         kem_before = _baseline_or_void(rs, label="CKA_UNIQUE_ID KEM staging")
         try:
-            pub, priv = gen_keypair(
+            pub, priv = gen_pqc_keypair(
                 rs.raw,
                 rs.sh,
                 int(CKM_ML_KEM_KEY_PAIR_GEN),
-                pub_base=[attr_ulong(CKA_PARAMETER_SET, int(CKP_ML_KEM_512))],
-                priv_base=[],
+                int(CKP_ML_KEM_512),
                 public_attrs={
                     CKA_TOKEN: False,
                     CKA_ENCAPSULATE: True,
@@ -1073,7 +1071,6 @@ class TestUniqueIdGeneration:
                     CKA_DECAPSULATE: True,
                     CKA_LABEL: "qc7c-kem-priv",
                 },
-                pub_skip={CKA_PARAMETER_SET},
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -1488,7 +1485,7 @@ class TestUniqueIdOverride:
         try:
             gen_attrs: dict[Any, Any] = {
                 CKA_KEY_TYPE: CKK_AES,
-                CKA_VALUE_LEN: 16,
+                CKA_VALUE_LEN: normal_size(rs, AES, 128) // 8,
                 CKA_TOKEN: False,
                 CKA_LABEL: "qc7c-override-generate",
                 CKA_UNIQUE_ID: _CALLER_UNIQUE_ID,

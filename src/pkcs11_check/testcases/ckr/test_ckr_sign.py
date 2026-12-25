@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_SIGN, assert_ckr
 from pkcs11_check.testcases.conftest import (
@@ -134,10 +135,11 @@ class TestSignDataErrors:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
             judge_valid_start(rs, rv, "C_SignInit", CKM_RSA_PKCS)
-            data = (ctypes.c_ubyte * 246)(*([0x42] * 246))
-            sig_len = CK_ULONG(256)
-            sig_buf = (ctypes.c_ubyte * 256)()
-            rv = rs.raw.C_Sign(rs.sh, data, 246, sig_buf, byref(sig_len))
+            too_long = rsa_len() - 10
+            data = (ctypes.c_ubyte * too_long)(*([0x42] * too_long))
+            sig_len = CK_ULONG(rsa_len())
+            sig_buf = (ctypes.c_ubyte * rsa_len())()
+            rv = rs.raw.C_Sign(rs.sh, data, too_long, sig_buf, byref(sig_len))
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
@@ -146,7 +148,7 @@ class TestSignDataErrors:
                     operation="C_Sign",
                     mechanism="CKM_RSA_PKCS",
                     actual=rv,
-                    summary="Should have rejected 246-byte data for raw RSA-PKCS sign",
+                    summary=f"Should have rejected {too_long}-byte data for raw RSA-PKCS sign",
                 )
             assert_ckr(CKR_SIGN["data_len_range"], rv, ckr_strict)
         finally:

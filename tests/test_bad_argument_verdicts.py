@@ -21,7 +21,7 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.core import changed_pins
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, note_works
-from pkcs11_check.testcases import _changed_pin, _well_formed
+from pkcs11_check.testcases import _changed_pin, _usable_sizes, _well_formed
 from pkcs11_check.testcases._probes import api_boundary as boundary_probe
 from pkcs11_check.testcases.security import _normal_keys as normal_keys
 from pkcs11_check.testcases.security import conftest as security_conftest
@@ -96,7 +96,11 @@ def outcome(monkeypatch: pytest.MonkeyPatch) -> Any:
             "pin_from_config",
         ):
             monkeypatch.setattr(module, step, lambda *_a, **_k: None, raising=False)
-        for step in ("gen_aes_key_or_xfail", "gen_rsa_keypair_or_xfail", "gen_ec_keypair_or_xfail"):
+        for step in (
+            "gen_aes_key_or_xfail",
+            "gen_rsa_keypair_or_xfail",
+            "gen_nist_keypair_or_xfail",
+        ):
             monkeypatch.setattr(module, step, lambda *_a, **_k: (1, 2), raising=False)
         fixtures = {
             "p11_config": SimpleNamespace(
@@ -231,7 +235,7 @@ def test_the_probes_print_codes_as_numbers(probe: str) -> None:
 def _key_sizes(monkeypatch: pytest.MonkeyPatch, low: int, high: int) -> None:
     """Let C_GetMechanismInfo give this range for every mechanism."""
     info = {"min_key_size": low, "max_key_size": high}
-    monkeypatch.setattr(normal_keys, "get_mechanism_info", lambda *_a: info)
+    monkeypatch.setattr(_usable_sizes.recipes, "get_mechanism_info", lambda *_a: info)
 
 
 def _null_parameter(
@@ -416,7 +420,7 @@ def test_an_unreadable_range_keeps_the_usual_size(monkeypatch: pytest.MonkeyPatc
     def refuse(*_args: Any) -> Any:
         raise CkrAssertionError("refused", int(ck.CKR_DEVICE_ERROR), "C_GetMechanismInfo")
 
-    monkeypatch.setattr(normal_keys, "get_mechanism_info", refuse)
+    monkeypatch.setattr(_usable_sizes.recipes, "get_mechanism_info", refuse)
     asked = _null_parameter(monkeypatch, "C_SignInit", ck.CKR_MECHANISM_PARAM_INVALID, _OFFERS_ALL)
     assert asked["bits"] == 2048
 

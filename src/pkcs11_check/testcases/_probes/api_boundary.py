@@ -52,9 +52,6 @@ from typing import Any
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_aes_key,
-    gen_ec_keypair,
-    gen_rsa_keypair,
 )
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -80,9 +77,11 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probe_key import probe_aes_key
 from pkcs11_check.testcases._probes._emit import refusals_go_to_the_parent
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 # CK_ULONG max for the host ABI (2^64-1 on LP64, 2^32-1 on Win64 LLP64).
 _CK_ULONG_MAX: int = ctypes.c_ulong(-1).value
@@ -226,7 +225,12 @@ def _run_mechanism_param_null(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             keys = (gen_aes_key(raw, sh, bits, attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True}),)
         elif kind == "rsa":
             keys = gen_rsa_keypair(
-                raw, sh, bits, public_attrs={CKA_VERIFY: True}, private_attrs={CKA_SIGN: True}
+                raw,
+                sh,
+                bits,
+                public_attrs={CKA_VERIFY: True},
+                private_attrs={CKA_SIGN: True},
+                exact=True,
             )
     if kind != "none" and not keys:
         return
@@ -243,7 +247,7 @@ def _run_mechanism_param_null(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             # A module may check the parameter only when the data comes.
             print("init_rv=0")
             data = (ctypes.c_ubyte * 16)()
-            out = (ctypes.c_ubyte * 256)()
+            out = (ctypes.c_ubyte * (bits // 8 if kind == "rsa" else 256))()
             out_len = CK_ULONG(len(out))
             function = getattr(raw, func_name.removesuffix("Init"))
             last = len(out) if func_name == "C_VerifyInit" else ctypes.byref(out_len)
@@ -357,7 +361,7 @@ def _run_zero_length_aes(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 def _run_zero_length_rsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_Sign(CKM_SHA256_RSA_PKCS) with zero-length data.
 
-    Generates an RSA-2048 session keypair inside the child, calls C_SignInit
+    Generates an RSA session keypair inside the child, calls C_SignInit
     then C_Sign with zero-length input, destroys both keys.
 
     Prints ``init_rv:<int>`` then ``rv:<int>``.
@@ -404,10 +408,9 @@ def _run_zero_length_ecdsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh: int = ctx.sh
 
-    pub, priv = gen_ec_keypair(
+    pub, priv = gen_nist_keypair(
         raw,
         sh,
-        _SECP256R1_OID,
         private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
     )
     try:
