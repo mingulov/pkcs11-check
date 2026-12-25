@@ -63,7 +63,7 @@ def _run(folder: Path, body: str, granularity: Any) -> tuple[int, dict[str, Any]
 
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("granularity", ["mixed", "file", "test"])
-@pytest.mark.parametrize("code", [0, 1, 3, 7])
+@pytest.mark.parametrize("code", [0, 1, 3, 7, 124])
 def test_an_exit_in_a_call_is_a_crash(tmp_path: Path, granularity: str, code: int) -> None:
     status, payload, _shown = _run(tmp_path, IN_A_CALL.replace("CODE", str(code)), granularity)
     summary = payload["summary"]
@@ -78,7 +78,7 @@ def test_an_exit_in_a_call_is_a_crash(tmp_path: Path, granularity: str, code: in
 
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize("granularity", ["mixed", "file", "test"])
-@pytest.mark.parametrize("code", [1, 3, 5, 7])
+@pytest.mark.parametrize("code", [1, 3, 5, 7, 124])
 def test_an_exit_while_the_module_is_unloaded_is_a_crash(
     tmp_path: Path, granularity: str, code: int
 ) -> None:

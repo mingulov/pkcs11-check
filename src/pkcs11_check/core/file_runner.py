@@ -2272,14 +2272,14 @@ def _run_outer_tee(
         # Synthesized from the code alone: a bare 124 is NOT a timeout here --
         # the evidence upgrade below decides that (F-012).
         observation = build_process_observation(target, role, 0, returncode)
-    if returncode == _TIMEOUT_RETURN_CODE and not _observation_claims_timeout(observation):
+    if _observation_claims_timeout(observation):
+        pass
+    elif returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence():
         # F-012 upgrade: the child exited 124 on its own with no timeout
         # verdict yet. Only positive watchdog evidence (the TimeoutExpired
         # record in its stream) promotes this to a timeout; a provider that
         # merely exits 124 keeps its abrupt-exit evidence.
-        has_evidence = timeout_evidence is not None and timeout_evidence()
-        if has_evidence:
-            observation = build_process_observation(target, role, 0, returncode, timed_out=True)
+        observation = build_process_observation(target, role, 0, returncode, timed_out=True)
     elif report_path is not None and _module_ended_the_process(
         returncode, captured_stdout, captured_stderr, report_path
     ):
