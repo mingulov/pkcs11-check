@@ -13,15 +13,54 @@ from collections.abc import Iterable
 from typing import NamedTuple
 
 from .types_std import (
+    CKA_APPLICATION,
+    CKA_BASE,
+    CKA_CERTIFICATE_TYPE,
+    CKA_CLASS,
+    CKA_COEFFICIENT,
+    CKA_COPYABLE,
     CKA_DECAPSULATE,
     CKA_DECRYPT,
     CKA_DERIVE,
+    CKA_DESTROYABLE,
+    CKA_EC_PARAMS,
+    CKA_EC_POINT,
     CKA_ENCAPSULATE,
     CKA_ENCRYPT,
+    CKA_EXPONENT_1,
+    CKA_EXPONENT_2,
     CKA_EXTRACTABLE,
+    CKA_GOST28147_PARAMS,
+    CKA_GOSTR3410_PARAMS,
+    CKA_GOSTR3411_PARAMS,
+    CKA_ID,
+    CKA_ISSUER,
+    CKA_KEY_TYPE,
+    CKA_LABEL,
+    CKA_MODIFIABLE,
+    CKA_MODULUS,
+    CKA_MODULUS_BITS,
+    CKA_OBJECT_ID,
+    CKA_PARAMETER_SET,
+    CKA_PRIME,
+    CKA_PRIME_1,
+    CKA_PRIME_2,
+    CKA_PRIME_BITS,
+    CKA_PRIVATE,
+    CKA_PRIVATE_EXPONENT,
+    CKA_PUBLIC_EXPONENT,
+    CKA_SEED,
+    CKA_SENSITIVE,
+    CKA_SERIAL_NUMBER,
     CKA_SIGN,
     CKA_SIGN_RECOVER,
+    CKA_SUBJECT,
+    CKA_SUBPRIME,
+    CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE,
+    CKA_VALUE_BITS,
+    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_VERIFY_RECOVER,
     CKA_WRAP,
@@ -44,6 +83,86 @@ class KeyRules(NamedTuple):
 
 
 key_rules: dict[int, KeyRules] = {}
+
+
+#: What the template of any object may have: what the object is, its values, name and uses. A
+#: module that makes objects knows these. Any other attribute, such as CKA_ALLOWED_MECHANISMS,
+#: CKA_TRUSTED, a date or a template for further keys, makes the request one of its own.
+ORDINARY_ATTRIBUTES = frozenset(
+    int(attr)
+    for attr in (
+        CKA_APPLICATION,
+        CKA_BASE,
+        CKA_CERTIFICATE_TYPE,
+        CKA_CLASS,
+        CKA_COEFFICIENT,
+        CKA_COPYABLE,
+        CKA_DECAPSULATE,
+        CKA_DECRYPT,
+        CKA_DERIVE,
+        CKA_DESTROYABLE,
+        CKA_EC_PARAMS,
+        CKA_EC_POINT,
+        CKA_ENCAPSULATE,
+        CKA_ENCRYPT,
+        CKA_EXPONENT_1,
+        CKA_EXPONENT_2,
+        CKA_EXTRACTABLE,
+        CKA_GOST28147_PARAMS,
+        CKA_GOSTR3410_PARAMS,
+        CKA_GOSTR3411_PARAMS,
+        CKA_ID,
+        CKA_ISSUER,
+        CKA_KEY_TYPE,
+        CKA_LABEL,
+        CKA_MODIFIABLE,
+        CKA_MODULUS,
+        CKA_MODULUS_BITS,
+        CKA_OBJECT_ID,
+        CKA_PARAMETER_SET,
+        CKA_PRIME,
+        CKA_PRIME_1,
+        CKA_PRIME_2,
+        CKA_PRIME_BITS,
+        CKA_PRIVATE,
+        CKA_PRIVATE_EXPONENT,
+        CKA_PUBLIC_EXPONENT,
+        CKA_SEED,
+        CKA_SENSITIVE,
+        CKA_SERIAL_NUMBER,
+        CKA_SIGN,
+        CKA_SIGN_RECOVER,
+        CKA_SUBJECT,
+        CKA_SUBPRIME,
+        CKA_TOKEN,
+        CKA_UNWRAP,
+        CKA_VALUE,
+        CKA_VALUE_BITS,
+        CKA_VALUE_LEN,
+        CKA_VERIFY,
+        CKA_VERIFY_RECOVER,
+        CKA_WRAP,
+    )
+)
+
+
+def unusual(attributes: Iterable[int]) -> tuple[int, ...]:
+    """Those of the attribute types that not every object has."""
+    return tuple(sorted(int(attr) for attr in attributes if int(attr) not in ORDINARY_ATTRIBUTES))
+
+
+class ObjectFacts(NamedTuple):
+    """What an object was asked for with, None for the choice of the module."""
+
+    object_class: object
+    #: Its key or certificate type.
+    object_type: object
+    token: object
+    private: object
+
+
+#: The objects that recipes made, by handle. One of an unknown class is not here.
+object_facts: dict[int, ObjectFacts] = {}
 
 #: The session in which each object was made: closing it may free the handle.
 _key_sessions: dict[int, int] = {}
@@ -136,13 +255,31 @@ def made_here(handle: int) -> bool:
 
 def objects_found(session: int, handles: Iterable[int]) -> None:
     """A search returned ``handles``: what was not made here was there before."""
-    slot = sessions.get(session, (None, False))[0]
-    _found_objects.update({each: slot for each in handles if not made_here(each)})
+    slot = _slot(session)
+    for handle in handles:
+        if not made_here(handle):
+            object_facts.pop(handle, None)
+            _found_objects[handle] = slot
 
 
 def was_there_before(handle: int) -> bool:
     """Whether ``handle`` is the one of an object that a search found and nobody here made."""
     return handle in _found_objects
+
+
+def facts_of(session: int, handle: int) -> ObjectFacts | None:
+    """What a recipe asked for when it made the object that ``session`` knows as ``handle``.
+
+    Two slots may use the same number. Only the newest object of a number is known here.
+    """
+    home = _key_sessions.get(handle)
+    if home is not None and _slot(home) != _slot(session):
+        return None
+    return object_facts.get(handle)
+
+
+def _slot(session: int | None) -> int | None:
+    return sessions[session][0] if session in sessions else None
 
 
 def forget_key(handle: int) -> None:
@@ -160,6 +297,7 @@ def new_handle(session: int, handle: int) -> None:
 def handle_gone(handle: int) -> None:
     """The object of ``handle`` was destroyed: the next one may get its number."""
     forget_key(handle)
+    object_facts.pop(handle, None)
     _key_sessions.pop(handle, None)
     _found_objects.pop(handle, None)
 
@@ -189,7 +327,7 @@ def all_sessions_closed(slot: int | None) -> None:
     """Every session of ``slot`` was closed, or of all slots with None."""
     for session in [s for s, (its, _) in list(sessions.items()) if slot in (None, its)]:
         session_closed(session)
-    for facts in (key_facts, key_rules, _key_sessions):
+    for facts in (key_facts, key_rules, object_facts, _key_sessions):
         facts.clear()
     if slot is None:
         logins.clear()
@@ -203,6 +341,10 @@ def logged_in(session: int, user: int | None) -> None:
     slot = sessions[session][0]
     if user is None:
         logins.pop(slot, None)
+        # The private session objects are gone, and another object may get their numbers.
+        for handle, facts in list(object_facts.items()):
+            if not facts.token and facts.private != 0 and _slot(_key_sessions.get(handle)) == slot:
+                object_facts.pop(handle, None)
     else:
         logins[slot] = user
 

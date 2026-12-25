@@ -76,7 +76,6 @@ from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     require_operational_aes_keygen,
-    skip_unless_create_object_supported,
 )
 
 pytestmark = pytest.mark.security
@@ -725,7 +724,6 @@ class TestDerivedAttributeInvariants:
     ) -> None:
         """An imported AES key must not report a generation mechanism."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         key = import_secret_key(
             rs.raw,
             rs.sh,

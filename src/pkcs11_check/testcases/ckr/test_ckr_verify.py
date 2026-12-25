@@ -122,7 +122,6 @@ from pkcs11_check.testcases.conftest import (
     import_ec_private_key_negotiated,
     import_ec_public_key_negotiated,
     is_known_error,
-    skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
     xfail_if_offered_size_refused,
@@ -342,6 +341,8 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
             fault = typed_key_fault(exc, key_type)
             if fault is not None:
                 raise_for_record(fault)
+            if exc.accepted_before:
+                raise  # it took this very key before
             refusal = exc
     assert refusal is not None
     for key_type in mac.key_types:
@@ -620,7 +621,6 @@ class TestVerifyErrors:
         """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_ECDSA, int(CKF_VERIFY))
-        skip_unless_create_object_supported(rs)
         ec_params = encode_named_curve_parameters("secp256r1")
         point = b"\x04" + _QC5A_QX.to_bytes(32, "big") + _QC5A_QY.to_bytes(32, "big")
         try:
@@ -705,7 +705,6 @@ class TestVerifyErrors:
         """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_ECDSA, int(CKF_SIGN))
-        skip_unless_create_object_supported(rs)
         ec_params = encode_named_curve_parameters("secp256r1")
         try:
             with remembered_request(rs.sh, "import", "private", _QC5A_D.hex()):
@@ -793,6 +792,8 @@ class TestVerifyErrors:
                 )
                 break
             except AssertionError as exc:
+                if isinstance(exc, CkrAssertionError) and exc.accepted_before:
+                    raise  # it took this very key before
                 if is_known_error(
                     exc,
                     {

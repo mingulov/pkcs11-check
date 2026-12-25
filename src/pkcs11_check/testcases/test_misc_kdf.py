@@ -2861,8 +2861,8 @@ class TestByteKdfLengthRequired:
         label = f"{mech_name}: CKK_GENERIC_SECRET without CKA_VALUE_LEN"
         handles: list[int] = []
         try:
-            for _ in range(2 if mech_name == _BASE_AND_KEY_NAME else 1):
-                handles.append(_import_generic_secret(rs, bytes(range(32))))
+            for first in range(2 if mech_name == _BASE_AND_KEY_NAME else 1):
+                handles.append(_import_generic_secret(rs, bytes(range(first, first + 32))))
             rv, derived = _derive_byte_child(rs, mech_name, handles, dict(_NO_LENGTH_ATTRS))
             if rv == CKR_OK:
                 if derived:

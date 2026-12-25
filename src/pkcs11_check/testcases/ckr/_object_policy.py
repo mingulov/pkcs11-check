@@ -96,6 +96,7 @@ from pkcs11_check.raw.rv import (
     expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    last_object_call,
 )
 from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
@@ -1249,7 +1250,9 @@ def _destroy_all(rs: Any, handles: Iterable[int | None]) -> list[BaseException]:
             harness_failure.add_note(f"C_DestroyObject cleanup failed for owned handle {handle}")
             errors.append(harness_failure)
             continue
-        if drv != int(CKR_OK) and not function_is_missing(drv, "C_DestroyObject"):
+        if drv != int(CKR_OK) and not function_is_missing(
+            drv, last_object_call("C_DestroyObject", drv)
+        ):
             failure = CkrAssertionError(
                 f"C_DestroyObject cleanup refused for owned handle {handle} ({ckr_name(drv)})",
                 drv,

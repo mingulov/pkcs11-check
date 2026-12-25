@@ -22,12 +22,14 @@ from pkcs11_check.classification import (
     record_as,
 )
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import ObjectCall, ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKF_SIGN,
+    CKK_GENERIC_SECRET,
     CKM,
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
+    CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -40,6 +42,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._unjudged_refusal import missing_call, probe_session, skip_missing
 from pkcs11_check.testcases.ckr._subprocess import (
     names_undefined_code,
     parse_setup_refused_payload,
@@ -1504,7 +1507,18 @@ class TestBufferTooSmall:
             p11_config, f"{family}_{step}_buffer_too_small", slot_id=p11_config.slot
         )
         if rc == 0 and f"SETUP_REFUSED:C_CreateObject:0x{CKR_FUNCTION_NOT_SUPPORTED:08x}" in out:
-            pytest.skip("C_CreateObject is not supported by the module, nor another route to a key")
+            skip_missing(
+                "C_CreateObject is not supported by the module, nor another route to a key",
+                missing_call(
+                    ObjectCall(
+                        "C_CreateObject",
+                        object_class=int(CKO_SECRET_KEY),
+                        object_type=int(CKK_GENERIC_SECRET),
+                        token=0,
+                        session=probe_session(pin_from_config(p11_config)),
+                    )
+                ),
+            )
         _check_buffer_probe(
             rc,
             out,

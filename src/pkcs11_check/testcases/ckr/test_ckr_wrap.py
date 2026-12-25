@@ -691,6 +691,8 @@ class TestWrapKeyErrors:
                 attrs={CKA_WRAP: True, CKA_EXTRACTABLE: True},
             )
         except CkrAssertionError as exc:
+            if exc.accepted_before:
+                raise  # it took this very key before
             if exc.rv in (
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,

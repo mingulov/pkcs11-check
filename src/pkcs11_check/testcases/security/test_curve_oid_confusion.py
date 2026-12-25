@@ -311,7 +311,6 @@ class TestMalformedECPoint:
         the outer DER length wrong, verifying the genuine signature shows the key is right.
         """
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
         curve, order = _POINT_CURVES[curve_name]
@@ -340,6 +339,8 @@ class TestMalformedECPoint:
                 control = import_point(_encode_point(point, der))
                 break
             except CkrAssertionError as exc:
+                if exc.accepted_before:
+                    raise  # it took this very key before
                 refusal = refusal or exc
         else:
             assert refusal is not None

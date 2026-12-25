@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import get_records
-from pkcs11_check.raw import types_std
+from pkcs11_check.raw import rv, types_std
 from pkcs11_check.raw.types_std import (
     CK_ULONG_PTR,
     CKA_KEY_TYPE,
@@ -221,11 +221,15 @@ def test_a_generic_key_is_the_second_choice() -> None:
 
 
 def test_a_refused_key_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    missing = lambda *_args: int(CKR_FUNCTION_NOT_SUPPORTED)  # noqa: E731
+    monkeypatch.setattr(_Module, "C_GenerateKey", missing, raising=False)
+    monkeypatch.setattr(rv, "ever_accepted", set())
     monkeypatch.setattr(
         _Module, "C_CreateObject", lambda *_args: int(CKR_KEY_FUNCTION_NOT_PERMITTED)
     )
     with pytest.raises(pytest.xfail.Exception, match="the key was refused"):
         _run()
-    monkeypatch.setattr(_Module, "C_CreateObject", lambda *_args: int(CKR_FUNCTION_NOT_SUPPORTED))
-    with pytest.raises(pytest.skip.Exception):
+    monkeypatch.setattr(_Module, "C_CreateObject", missing)
+    with pytest.raises(rv.CkrAssertionError) as refused:  # the plugin makes a skip of it
         _run()
+    assert refused.value.missing is not None and not refused.value.accepted_before

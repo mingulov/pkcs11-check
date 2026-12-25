@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.compliance import get_notes
+from pkcs11_check.raw import known_state
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
@@ -298,3 +299,17 @@ def test_an_unexpected_skip_in_this_file_is_a_failure(request: pytest.FixtureReq
     item.module.NO_SKIP_OR_XFAIL = False
     with pytest.raises(pytest.skip.Exception):
         calls(pyfuncitem=item)
+
+
+@pytest.mark.parametrize("worked", [False, True])
+def test_a_module_that_took_a_key_before_does_not_lack_the_function(worked: bool) -> None:
+    """The accepted key of one test counts for the next, which differs only in the length."""
+    module = _Module(CKR_OK, CKR_FUNCTION_NOT_SUPPORTED, CKR_OK)
+    rs: Any = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda _name: True)
+    known_state.session_opened(1, 0, True)
+    if worked:
+        tests.test_create_without_value_len(rs, "aes")
+    with pytest.raises(pytest.skip.Exception, match="C_CreateObject for CKO_SECRET_KEY CKK_AES"):
+        tests.test_create_with_the_true_value_len(rs, "aes")
+    reasons = [record.reason for record in get_records()]
+    assert reasons == (["self_contradiction"] if worked else [])

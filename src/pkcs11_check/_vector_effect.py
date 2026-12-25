@@ -61,7 +61,7 @@ class VectorCase:
         reason = {"kind": "function-returned-not-supported", "name": name, "rv": rv}
         if not function_absence(reason):
             pytest.fail(f"unexpected prerequisite result for {name}: {rv}")
-        self._advance("idle", "unsupported")
+        self._advance("preparing" if self.stage == "preparing" else "idle", "unsupported")
         self.reason = reason
         pytest.skip(f"Module does not implement {name}")
 

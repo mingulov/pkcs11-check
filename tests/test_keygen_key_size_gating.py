@@ -16,9 +16,13 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import CKR_KEY_SIZE_RANGE
 from pkcs11_check.testcases.conftest import (
     keygen_key_size_supported,
     require_keygen_key_size,
+    xfail_if_offered_size_refused,
 )
 from tests._skip_assert import assert_skips
 
@@ -116,3 +120,42 @@ def test_ec_p521_out_of_range_when_max_384(monkeypatch: pytest.MonkeyPatch) -> N
     assert keygen_key_size_supported(rs, "EC_KEY_PAIR_GEN", 256) is True
     assert keygen_key_size_supported(rs, "EC_KEY_PAIR_GEN", 384) is True
     assert_skips(require_keygen_key_size, rs, "EC_KEY_PAIR_GEN", 521, label="p521-out")
+
+
+# --- MAC keys: a range in bytes or in bits --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mac", "generator", "offered", "noted"),
+    [
+        ((16, 64), None, True, False),  # bytes: 32 is inside
+        ((64, 512), (128, 4096), False, True),  # bytes, or bits: nothing shows which
+        ((128, 4096), (128, 4096), True, False),  # bits, as for the generator
+        ((512, 4096), (512, 4096), False, False),  # outside in both units
+    ],
+)
+def test_a_refused_mac_key_size_counts_in_the_unit_of_the_module(
+    monkeypatch: pytest.MonkeyPatch,
+    mac: tuple[int, int],
+    generator: tuple[int, int] | None,
+    offered: bool,
+    noted: bool,
+) -> None:
+    ranges = {1: mac, 2: generator or (0, 0)}
+
+    def info(_raw: Any, _slot: int, mechanism: int) -> dict[str, int]:
+        low, high = ranges[mechanism]
+        return {"min_key_size": low, "max_key_size": high, "flags": 0}
+
+    monkeypatch.setattr("pkcs11_check.raw.recipes.get_mechanism_info", info)
+    ids = {"SHA256_HMAC": 1, "GENERIC_SECRET_KEY_GEN": 2 if generator else None}
+    rs = SimpleNamespace(raw=object(), slot_id=0, advertised_mechanism_id=ids.get)
+    refusal = CkrAssertionError("refused", int(CKR_KEY_SIZE_RANGE), "C_CreateObject")
+    clear_notes()
+    if offered:
+        with pytest.raises(pytest.xfail.Exception):
+            xfail_if_offered_size_refused(rs, refusal, "SHA256_HMAC", 32)
+    else:
+        xfail_if_offered_size_refused(rs, refusal, "SHA256_HMAC", 32)
+    assert bool(get_notes()) is noted
+    clear_notes()

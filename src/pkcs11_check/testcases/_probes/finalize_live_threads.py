@@ -46,7 +46,7 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair,
     generate_random,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, last_asked, was_accepted
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
@@ -196,9 +196,28 @@ class Pace:
                 self._changed.notify_all()
 
 
-def _is_missing(exc: CkrAssertionError) -> bool:
-    """Whether the module has no such function, so that this step is left out."""
-    return exc.rv == CKR_FUNCTION_NOT_SUPPORTED and not exc.accepted_before
+class LeftOut:
+    """The steps that a thread left out because the module says that it has no such function.
+
+    A module that has it for one thread only fails. The refusal may come before the first
+    success of another thread, so the steps are compared again when all threads are done.
+    """
+
+    def __init__(self) -> None:
+        self._steps: list[tuple[str, Asked]] = []  # list.append is safe between threads
+
+    def is_missing(self, step: str, rv: int, function: str, mechanism: int | None = None) -> bool:
+        """Whether ``step`` may be left out after ``function`` returned ``rv``."""
+        asked = last_asked(function, mechanism, rv)
+        if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(asked, rv):
+            return False
+        self._steps.append((step, asked))
+        return True
+
+    def worked_elsewhere(self) -> list[str]:
+        """The steps left out by one thread that the module accepted from another."""
+        code = int(CKR_FUNCTION_NOT_SUPPORTED)
+        return [step for step, asked in self._steps if was_accepted(asked, code)]
 
 
 def _worker(
@@ -213,6 +232,7 @@ def _worker(
     errors: list[str],
     errors_lock: threading.Lock,
     pace: Pace,
+    left_out: LeftOut,
 ) -> None:
     op = "open_session"
     try:
@@ -229,7 +249,9 @@ def _worker(
             try:
                 handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
             except CkrAssertionError as exc:
-                if exc.rv != CKR_DEVICE_MEMORY and not _is_missing(exc):
+                if exc.rv != CKR_DEVICE_MEMORY and not left_out.is_missing(
+                    f"{idx}:{op}", exc.rv, "C_GenerateKey", int(CKM_AES_KEY_GEN)
+                ):
                     raise
                 _say(f"STIMULUS_SKIPPED:aes:0x{exc.rv:08x}")
         if stimulus["rsa"] and _in_time(pace.start_pair(), "rsa"):
@@ -244,7 +266,9 @@ def _worker(
                 )
             except CkrAssertionError as exc:
                 refused = exc.rv in _RSA_CAPABILITY_RVS or exc.rv == CKR_DEVICE_MEMORY
-                if refused or _is_missing(exc):
+                if refused or left_out.is_missing(
+                    f"{idx}:{op}", exc.rv, "C_GenerateKeyPair", int(CKM_RSA_PKCS_KEY_PAIR_GEN)
+                ):
                     _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
                 else:
                     raise
@@ -274,7 +298,7 @@ def _worker(
                 crypto_barrier.abort()
                 idle_barrier.abort()
                 return
-            if drv == CKR_FUNCTION_NOT_SUPPORTED and handle == handles[0]:
+            if left_out.is_missing(f"{idx}:{op}", drv, "C_DestroyObject"):
                 # The session keys end with their session.
                 _say(f"STIMULUS_SKIPPED:destroy:0x{drv:08x}")
                 break
@@ -525,6 +549,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     errors: list[str] = []
     errors_lock = threading.Lock()
     pace = Pace()
+    left_out = LeftOut()
     threads = [
         threading.Thread(
             target=_worker,
@@ -540,6 +565,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 errors,
                 errors_lock,
                 pace,
+                left_out,
             ),
             daemon=False,
             name=f"flive-w{i}",
@@ -576,6 +602,17 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             raise SystemExit(1)
         first = snapshot[0] if snapshot else "unknown"
         _say(f"BARRIER_BROKEN:{first}")
+        return
+
+    if worked := left_out.worked_elsewhere():
+        release.set()
+        stuck = _join_workers(threads)
+        if stuck:
+            _exit_still_alive(ctx, stuck)
+        code = f"0x{int(CKR_FUNCTION_NOT_SUPPORTED):08x}"
+        for step in worked:
+            _say(f"WORKER_FAILED:{step}:{code}")
+        _say(f"BARRIER_BROKEN:worker{worked[0]}:{code}")
         return
 
     if join_first:

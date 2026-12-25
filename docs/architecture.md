@@ -238,6 +238,7 @@ Helpers for a means:
 | Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
 | A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
+| A skip for `CKR_FUNCTION_NOT_SUPPORTED` that came as a plain code or is remembered | `missing_call` when it comes, then `skip_missing` (`testcases/_unjudged_refusal.py`) |
 | A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it
@@ -258,8 +259,41 @@ excuses a device error, an undefined code, a wrong result, or a refusal of somet
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
+A module may lack a function as a whole, or only for some objects or sessions. A call that
+creates, copies, changes, destroys or searches objects is therefore known as an `ObjectCall`
+(`raw/rv.py`):
+
+- the function, and the state of the session;
+- the class of the object, its key or certificate type, and its `CKA_TOKEN` and
+  `CKA_PRIVATE`. Without `CKA_TOKEN` in the template it is a session object, as PKCS#11 says.
+  Without `CKA_PRIVATE` the choice of the module is not known, and that is a case of its own.
+  A copy has what it does not ask for from its source, and the source is part of the call. For a
+  search it is the class in the template;
+- the types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`
+  (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
+
+If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one before,
+in this file or in an earlier one, the test fails with `self_contradiction`. If the two calls
+differ in any of these, or something about a call is not known, the test is a skip that names
+the call. No request is sent to a working module to find out more. A call in a probe process is
+known only if the probe or its test says what it was, and a success there is not noted.
+
+A refusal that a test remembers for later ones (`missing_call`) is compared once, with what the
+module accepted before the refusal. The end of the run does the same for the earlier files, and
+changes the test in which the refusal came. `function_is_missing` is for a step that a test can
+leave out. It needs the call too, and says in its note if nobody can compare it.
+
+`skip_unless_create_object_supported` makes a trial import with an empty template. It is only
+for a test that sends something doubtful, such as an invalid template: that test cannot tell a
+missing function from an answer to its request. A test with a valid import does not use it.
+A skip by the trial is not compared with earlier files, because an empty template is no request
+that any of them had accepted.
+
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
+They say that the module does not support it only if the run counted the calls and none
+succeeded. A run with isolation and without a JSON report does not have these counts, and says
+only how often the module answered `CKR_FUNCTION_NOT_SUPPORTED`.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. Every path
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same

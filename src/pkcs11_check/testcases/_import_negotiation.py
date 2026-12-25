@@ -213,7 +213,11 @@ def _refusal_key(rs: Any, base: Mapping[Any, Any], preserve: bool) -> tuple[Any,
     return (preserve, tuple(rest))
 
 
-def _import_unavailable(on_unsupported: Callable[[str, str], None] | None) -> NoReturn:
+def _import_unavailable(
+    refusal: CkrAssertionError, on_unsupported: Callable[[str, str], None] | None
+) -> NoReturn:
+    if refusal.accepted_before:
+        raise refusal
     if on_unsupported is not None:
         on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
     pytest.skip("Module does not implement C_CreateObject")
@@ -533,7 +537,7 @@ def create_object_negotiated(
             handle = attempt(forms[cached])
         except CkrAssertionError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                _import_unavailable(on_unsupported)
+                _import_unavailable(exc, on_unsupported)
             if exc.rv not in refusal_codes(*IMPORT_STORAGE_SHAPE_REJECTS, *_NO_TOKEN_OBJECTS_HERE):
                 raise
             # The learned winner stopped working: re-learn from canonical.
@@ -555,7 +559,7 @@ def create_object_negotiated(
         # every import setup site routes here, so skip uniformly rather
         # than hard-failing each. Capability absent -> skip (genuine), not xfail.
         if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-            _import_unavailable(on_unsupported)
+            _import_unavailable(exc, on_unsupported)
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
             raise
         seen_accepted = any(each.seen_accepted for each in refusals)

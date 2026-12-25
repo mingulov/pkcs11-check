@@ -527,7 +527,6 @@ def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None
 
 def _create_access_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
     """Create a setup data object for access-level visibility tests."""
-    skip_unless_create_object_supported(rs)
     try:
         return create_object(rs.raw, sh, attrs)
     except CkrAssertionError as exc:
@@ -2520,14 +2519,14 @@ class TestAccessLevelMatrix:
             cleanup.callback(close_session_quietly, rs.raw, s1)
             cleanup.callback(_logout_safe, rs.raw, s1)
             _login_user_raw(rs.raw, s1, pin_bytes)
-            for is_token, is_private, label in combos:
+            for index, (is_token, is_private, label) in enumerate(combos):
                 handle = _create_access_data_object(
                     rs,
                     s1,
                     {
                         CKA_CLASS: CKO_DATA,
                         CKA_LABEL: label,
-                        CKA_VALUE: b"matrix-data",
+                        CKA_VALUE: b"matrix-data-%d" % index,  # equal data may be refused
                         CKA_TOKEN: is_token,
                         CKA_PRIVATE: is_private,
                     },
@@ -2738,7 +2737,6 @@ class TestPublicSessionRestrictions:
     ) -> None:
         """Public session may create CKA_PRIVATE=False data objects."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         label = new_object_label()

@@ -27,7 +27,7 @@ from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker
-from pkcs11_check.raw import recipes, rv
+from pkcs11_check.raw import known_state, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from tests._child_crash import CRASH
 
@@ -383,9 +383,21 @@ def _kinds_of_object(attrs: dict[Any, Any]) -> set[str]:
     raw: Any = SimpleNamespace(C_CreateObject=lambda *_args: int(ck.CKR_OK))
     notes: list[dict[str, str]] = []
     rv.ever_accepted.clear()
+    known_state.session_opened(1, 0, True)
     rv.share_requests(notes.append)
     recipes.create_object(raw, 1, attrs)
-    return {note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note}
+    accepted = {note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note}
+    its_class = _noted(rv.note_object_call, recipes.import_call(1, attrs))
+    assert its_class < accepted
+    return accepted - its_class
+
+
+def _noted(note: Any, *args: Any) -> set[str]:
+    notes: list[dict[str, str]] = []
+    rv.ever_accepted.clear()
+    rv.share_requests(notes.append)
+    note(*args)
+    return {found[rv.ACCEPTED] for found in notes if rv.ACCEPTED in found}
 
 
 def test_one_object_has_one_hash_however_it_is_written() -> None:

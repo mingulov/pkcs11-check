@@ -19,11 +19,16 @@ if TYPE_CHECKING:
     from pkcs11_check.testcases._key_pairs import KeyUse
 
 from pkcs11_check import classification as _classification
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
+    ANY_OBJECT,
     CkrAssertionError,
+    ObjectCall,
     ckr_name,
+    ever_accepted,
     expect_rv,
     is_standard_ckr,
     is_undefined_ckr,
@@ -291,31 +296,24 @@ CKO_DATA_NOT_SUPPORTED_RVS: tuple[int, ...] = (
 )
 
 
-def skip_unless_create_object_supported(
-    rs: Any, *, on_unsupported: Callable[[str, str], None] | None = None
-) -> None:
-    """Skip unless the module implements ``C_CreateObject``.
+def skip_unless_create_object_supported(rs: Any) -> None:
+    """Skip a test that sends C_CreateObject something doubtful, unless there is such a function.
 
-    Cloud-KMS-class modules and other read-only modules do not implement
-    object creation at all — every ``C_CreateObject`` returns
-    ``CKR_FUNCTION_NOT_SUPPORTED``. Probing this once at the top of an
-    object-creation/import test lets the suite skip cleanly (genuine capability
-    absence) instead of cascading FNS into every dependent assertion.
+    A module may lack it as a whole and answer CKR_FUNCTION_NOT_SUPPORTED to everything. The
+    test cannot tell that from an answer to its own request, so a trial import with an empty
+    template asks first. A test with an ordinary, valid import needs no trial: a refusal of
+    its import is compared with what the module accepted before, and is a skip if that is
+    nothing of the kind.
     """
     from ctypes import byref
 
     from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
+    if ANY_OBJECT in ever_accepted:
+        return  # there is such a function: what it takes is for the test to find out
     handle = CK_OBJECT_HANDLE(0)
-    # Minimal probe template: an empty attribute list. Modules that implement
-    # C_CreateObject will reject this with a template error (CKR_TEMPLATE_INCOMPLETE,
-    # CKR_ATTRIBUTE_TYPE_INVALID, CKR_ARGUMENTS_BAD); modules that do not implement
-    # the function at all return CKR_FUNCTION_NOT_SUPPORTED. Only the FNS case skips.
-    rv = rs.raw.C_CreateObject(rs.sh, None, 0, byref(handle))
-    if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-        if on_unsupported is not None:
-            on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
-        pytest.skip("Module does not implement C_CreateObject")
+    if rs.raw.C_CreateObject(rs.sh, None, 0, byref(handle)) == int(CKR_FUNCTION_NOT_SUPPORTED):
+        pytest.skip(f"Module does not implement C_CreateObject {tag(ObjectCall('C_CreateObject'))}")
 
 
 def xfail_unproved_rng_capability(rv: int) -> NoReturn:
@@ -567,17 +565,41 @@ def require_keygen_key_size(rs: Any, keygen_mech: str | int, bits: int, *, label
     pytest.skip(f"{label}: key size {bits} outside advertised range for {keygen_mech}")
 
 
+def _states_bits(rs: Any, mechanism: str) -> bool:
+    """Whether the key sizes of ``mechanism`` have the range of the generator that uses bits."""
+    from pkcs11_check.raw.recipes import get_mechanism_info
+
+    ids = [rs.advertised_mechanism_id(name) for name in (mechanism, "GENERIC_SECRET_KEY_GEN")]
+    if None in ids:
+        return False
+    ranges = [get_mechanism_info(rs.raw, rs.slot_id, int(number)) for number in ids]
+    return all(ranges[0][key] == ranges[1][key] for key in ("min_key_size", "max_key_size"))
+
+
 def xfail_if_offered_size_refused(
     rs: Any, refusal: BaseException | None, mechanism: str, size: int
 ) -> None:
     """Expected failure if ``refusal`` is CKR_KEY_SIZE_RANGE for a key size that is offered.
 
-    ``size`` is in bytes. C_GetMechanismInfo gives the sizes of some mechanisms in bits, so
-    either unit counts. The refusal of any other size only says what the token does not do.
+    ``size`` is in bytes, and C_GetMechanismInfo may give the sizes of a MAC in bytes or in
+    bits. Without the size in bytes, the range counts as bits only if the module gives the same
+    one for CKM_GENERIC_SECRET_KEY_GEN, which PKCS#11 states in bits. If that is not so, a note
+    says what cannot be decided. The refusal of any other size only says what the token does
+    not do.
     """
     if getattr(refusal, "rv", None) != CKR_KEY_SIZE_RANGE:
         return
-    if any(keygen_key_size_supported(rs, mechanism, value) for value in (size, size * 8)):
+    offered = keygen_key_size_supported(rs, mechanism, size)
+    if not offered and keygen_key_size_supported(rs, mechanism, size * 8):
+        offered = _states_bits(rs, mechanism)
+        if not offered:
+            note(
+                f"a {size}-byte key for CKM_{mechanism} was refused with CKR_KEY_SIZE_RANGE; the "
+                "token offers that size only if its C_GetMechanismInfo counts in bits",
+                ComplianceLevel.STANDARD,
+                reference="PKCS#11 C_GetMechanismInfo",
+            )
+    if offered:
         label = f"import of a {size}-byte key for CKM_{mechanism}"
         _classification.xfail_as(
             "not_operational",

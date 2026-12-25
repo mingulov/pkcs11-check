@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from ctypes import c_ulong, memmove, string_at
 from types import SimpleNamespace
 from typing import Any
 
+from pkcs11_check.raw import known_state
+from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_SENSITIVE,
@@ -17,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
+    CKU_USER,
 )
 
 type Attributes = dict[int, bytes]
@@ -117,7 +121,20 @@ class ObjectStore:
         return int(CKR_OK)
 
 
-def session(module: ObjectStore) -> Any:
+def through_the_call_layer(module: object, slot: int = 0) -> RawPKCS11:
+    """The functions of ``module`` as the tests call them, with user session 1 open."""
+    raw = object.__new__(RawPKCS11)
+    raw._funcs = {name: getattr(module, name) for name in dir(module) if name.startswith("C_")}
+    raw._call_log, raw._call_log_ok = defaultdict(int), defaultdict(int)
+    raw._used_mechanisms, raw._mechanism_counts = set(), Counter()
+    raw._mechanism_rv_counts = defaultdict(Counter)
+    raw._rv_trace, raw._rv_trace_total = None, 0
+    known_state.session_opened(1, slot, True)
+    known_state.logged_in(1, int(CKU_USER))
+    return raw
+
+
+def session(module: object) -> Any:
     """Return what the session fixtures give to a test, with every mechanism advertised."""
     return SimpleNamespace(
         raw=module,

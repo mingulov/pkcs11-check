@@ -134,7 +134,6 @@ def test_imported_key_local_flag_readback_ignores_active_mechanism(
     _stub_module(
         monkeypatch,
         _invariants,
-        skip_unless_create_object_supported=lambda *a, **k: None,
         import_secret_key=lambda *a, **k: 7,
         read_attributes=lambda *a, **k: {int(CKA_LOCAL): 1},
         _read_ulong_attr_state=lambda *a, **k: ("unavailable", None),

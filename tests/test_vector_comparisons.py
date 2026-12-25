@@ -68,7 +68,6 @@ def test_declaration_records_the_terminal_comparison(
         return result()
 
     hmac_operations = {
-        "skip_unless_create_object_supported": Mock(),
         "_sign_hmac_with_key_fallback": sign,
     }
     slh_operations = {

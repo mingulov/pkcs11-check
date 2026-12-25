@@ -58,7 +58,6 @@ from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
     skip_if_token_write_protected,
-    skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
 
@@ -115,10 +114,11 @@ def _find_data_by_label(raw: Any, sh: int, label: str) -> list[int]:
     return find_objects(raw, sh, tmpl)
 
 
-def _remove_data(raw: Any, sh: int, label: str) -> None:
-    """Destroy the CKO_DATA objects with a label, if the module has a search."""
+def _remove_data(raw: Any, sh: int, label: str, handle: int) -> None:
+    """Destroy the CKO_DATA objects with a label, or only ``handle`` without a search."""
     wanted = template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
-    destroy_labeled(raw, sh, find_objects_if_offered(raw, sh, wanted) or (), label)
+    found = find_objects_if_offered(raw, sh, wanted)
+    destroy_labeled(raw, sh, (handle,) if found is None else found, label)
 
 
 def _find_by_label(raw: Any, sh: int, label: str) -> list[int]:
@@ -138,9 +138,7 @@ def _create_data_obj(
     modifiable: bool | None = None,
 ) -> int:
     """Create a CKO_DATA object."""
-    from types import SimpleNamespace
 
-    skip_unless_create_object_supported(SimpleNamespace(raw=raw, sh=sh))
     attrs: dict[int, Any] = {
         CKA_CLASS: CKO_DATA,
         CKA_LABEL: label,
@@ -259,7 +257,7 @@ class TestTokenObjectPersistence:
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(rs.raw, sh1, label, b"persistent-value", token=True)
+            h = _create_data_obj(rs.raw, sh1, label, b"persistent-value", token=True)
         finally:
             close_session_quietly(rs.raw, sh1)
 
@@ -285,7 +283,7 @@ class TestTokenObjectPersistence:
                     kind="metadata",
                 )
         finally:
-            _remove_data(rs.raw, sh2, label)
+            _remove_data(rs.raw, sh2, label, h)
             close_session_quietly(rs.raw, sh2)
 
     def test_token_object_value_preserved(self, p11_raw_session: Any, p11_config: Any) -> None:
@@ -298,7 +296,7 @@ class TestTokenObjectPersistence:
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(rs.raw, sh1, label, payload, token=True, private=False)
+            h = _create_data_obj(rs.raw, sh1, label, payload, token=True, private=False)
         finally:
             close_session_quietly(rs.raw, sh1)
 
@@ -341,7 +339,7 @@ class TestTokenObjectPersistence:
                     kind="metadata",
                 )
         finally:
-            _remove_data(rs.raw, sh2, label)
+            _remove_data(rs.raw, sh2, label, h)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -360,7 +358,7 @@ class TestPrivateVisibility:
         # Create a private token object while logged in
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(rs.raw, sh1, label, b"secret", token=True, private=True)
+            h = _create_data_obj(rs.raw, sh1, label, b"secret", token=True, private=True)
         finally:
             close_session_quietly(rs.raw, sh1)
 
@@ -381,7 +379,7 @@ class TestPrivateVisibility:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
             sh_cleanup = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
-            _remove_data(rs.raw, sh_cleanup, label)
+            _remove_data(rs.raw, sh_cleanup, label, h)
             close_session_quietly(rs.raw, sh_cleanup)
 
     @pytest.mark.login_state
@@ -396,7 +394,7 @@ class TestPrivateVisibility:
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(rs.raw, sh1, label, b"public-data", token=True, private=False)
+            h = _create_data_obj(rs.raw, sh1, label, b"public-data", token=True, private=False)
         finally:
             close_session_quietly(rs.raw, sh1)
 
@@ -434,7 +432,7 @@ class TestPrivateVisibility:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
             sh_cleanup = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
-            _remove_data(rs.raw, sh_cleanup, label)
+            _remove_data(rs.raw, sh_cleanup, label, h)
             close_session_quietly(rs.raw, sh_cleanup)
 
     def test_private_object_visible_after_login(
@@ -448,7 +446,7 @@ class TestPrivateVisibility:
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(rs.raw, sh1, label, b"secret-stuff", token=True, private=True)
+            h = _create_data_obj(rs.raw, sh1, label, b"secret-stuff", token=True, private=True)
         finally:
             close_session_quietly(rs.raw, sh1)
 
@@ -474,7 +472,7 @@ class TestPrivateVisibility:
                     kind="metadata",
                 )
         finally:
-            _remove_data(rs.raw, sh2, label)
+            _remove_data(rs.raw, sh2, label, h)
             close_session_quietly(rs.raw, sh2)
 
 
@@ -512,8 +510,8 @@ class TestCrossSessionModification:
                     close_session_quietly(rs.raw, sh_b)
             finally:
                 # Clean up by new label (may have changed)
-                _remove_data(rs.raw, sh_a, new_label)
-                _remove_data(rs.raw, sh_a, label)
+                _remove_data(rs.raw, sh_a, new_label, h)
+                _remove_data(rs.raw, sh_a, label, h)
         finally:
             close_session_quietly(rs.raw, sh_a)
 
@@ -595,7 +593,7 @@ class TestCrossSessionModification:
                 finally:
                     close_session_quietly(rs.raw, sh_b)
             finally:
-                _remove_data(rs.raw, sh_a, label)
+                _remove_data(rs.raw, sh_a, label, h)
         finally:
             close_session_quietly(rs.raw, sh_a)
 
@@ -706,7 +704,7 @@ class TestTokenPrivateInteraction:
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(
+            h = _create_data_obj(
                 rs.raw,
                 sh1,
                 label,
@@ -722,7 +720,7 @@ class TestTokenPrivateInteraction:
             found = _find_data_by_label(rs.raw, sh2, label)
             assert len(found) >= 1, "Public token object not found in new session"
         finally:
-            _remove_data(rs.raw, sh2, label)
+            _remove_data(rs.raw, sh2, label, h)
             close_session_quietly(rs.raw, sh2)
 
     def test_private_token_obj_persists_with_login(
@@ -736,7 +734,7 @@ class TestTokenPrivateInteraction:
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
-            _create_data_obj(
+            h = _create_data_obj(
                 rs.raw,
                 sh1,
                 label,
@@ -769,7 +767,7 @@ class TestTokenPrivateInteraction:
                     kind="metadata",
                 )
         finally:
-            _remove_data(rs.raw, sh2, label)
+            _remove_data(rs.raw, sh2, label, h)
             close_session_quietly(rs.raw, sh2)
 
 

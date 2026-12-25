@@ -245,6 +245,8 @@ class TemplateArg:
         self._storages = [attribute.storage for attribute in attributes]
         attr_type = CK_ATTRIBUTE * len(attributes)
         self.array = attr_type(*(attribute.attribute for attribute in attributes))
+        # For the call layer, which gets the array only and must not follow its pointers.
+        setattr(self.array, "_packed", attributes)
         self.count = len(attributes)
         self.actual_count = len(attributes)
         self.ptr = self.array

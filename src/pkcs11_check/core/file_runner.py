@@ -235,6 +235,9 @@ from pkcs11_check.core._report_writers import (
     append_junit_incomplete_case as append_junit_incomplete_case,
 )
 from pkcs11_check.core._report_writers import (
+    append_junit_run_limits as append_junit_run_limits,
+)
+from pkcs11_check.core._report_writers import (
     write_isolated_json_report as write_isolated_json_report,
 )
 from pkcs11_check.core._report_writers import (
@@ -2912,8 +2915,8 @@ def _exit_code_for_no_pending_units(
     # Nothing is pending, yet a unit can be without a result: the counter barrier of a
     # resumed run refuses to rerun a unit whose earlier process may still be alive.
     reports_incomplete = False
+    coverage_data: dict[str, Any] | None = None
     if report_config is not None:
-        coverage_data: dict[str, Any] | None = None
         call_counters_data: dict[str, Any] | None = None
         quality_records: list[dict[str, Any]] = []
         quality_report_evidence: QualityReportEvidence | None = None
@@ -3102,7 +3105,7 @@ def _exit_code_for_no_pending_units(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    announce_run_limits(merged_details.values())
+    announce_run_limits(merged_details.values(), coverage_data)
     _print_tests_without_result(console, without_result, isolation_hint=isolation_hint)
     reports_incomplete = reports_incomplete or without_result.total > 0
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
@@ -3412,7 +3415,7 @@ def _write_final_reports(
         reports_incomplete = _payload_incomplete_for_details(
             state, merged_details, owner_aliases, console=console
         )
-    announce_run_limits(merged_details.values())
+    announce_run_limits(merged_details.values(), coverage_data)
     return merged_details, reports_incomplete or without_result.total > 0
 
 
