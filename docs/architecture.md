@@ -394,6 +394,14 @@ A refused import is remembered for the shared session of a vector file, because 
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.
 
+The `provision_*` functions (`testcases/_provisioning.py`) try no other key first: the import
+that the test needs shows what the module takes. A refusal counts for the class and type of the
+key and for its curve or size, never for another type, and so do the reason of a skip and the way
+around `C_CreateObject` (unwrap, or an external command). Only if the code may be a policy of the
+token does the first such test also send usual keys, of at most two types. If the module refuses
+them too, tests that have no other way to their key are skipped, and `test_provisioning_capability`
+reports it once.
+
 ### Write-protected tokens
 
 Open sessions with `open_session` (`raw/bootstrap.py`), in tests and in probe processes. If the
