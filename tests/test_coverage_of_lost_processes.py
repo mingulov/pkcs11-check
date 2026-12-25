@@ -72,7 +72,7 @@ def test_a_lost_process_makes_the_coverage_incomplete(
     assert finding["status"] == "unknown"
     assert "not_invoked" not in finding["telemetry_states"]
     text = render_provider("module", [], coverage=coverage, quality=quality)
-    assert "never invoked" not in text
+    assert "no test of this run called it" not in text
     assert "advertised, not known whether invoked: 1 test process(es) ended" in text
     assert "lower bounds: 1 test process(es)" in (coverage_funnel(coverage) or "")
 
@@ -98,7 +98,7 @@ def test_nothing_is_lost_when_every_call_is_saved(
     finding = {f["mechanism"]: f for f in quality["mechanism_findings"]}["CKM_ECDSA"]
     assert finding["status"] == "not_invoked"
     text = render_provider("module", [], coverage=coverage, quality=quality)
-    assert "advertised but never invoked this run" in text
+    assert "advertised, but no test of this run called it" in text
 
 
 def test_a_shard_boundary_ends_a_lost_session(tmp_path: Path) -> None:
