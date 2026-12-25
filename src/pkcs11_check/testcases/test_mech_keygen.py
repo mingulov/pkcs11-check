@@ -274,6 +274,7 @@ def _read_value(rs: RawSession, key: int, name: str) -> tuple[bytes, str]:
         CKA_VALUE,
         label=label,
         mechanism=name,
+        inherit_mechanism=False,
         sensitive_is_conformant=True,
         optional_if_absent=True,
     )

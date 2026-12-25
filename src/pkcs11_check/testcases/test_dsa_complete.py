@@ -758,7 +758,11 @@ def _check_dsa_on_the_host(rs: Any, pub: int, name: str, data: bytes, sig: bytes
     read = read_attributes(rs.raw, rs.sh, pub, list(parts))
     values = [
         attr_or_record(
-            read, part, label=f"{name} public key", mechanism=f"CKM_{name}", optional_if_absent=True
+            read,
+            part,
+            label=f"{name} public key",
+            inherit_mechanism=False,
+            optional_if_absent=True,
         )
         for part in parts
     ]
