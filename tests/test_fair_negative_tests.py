@@ -8,6 +8,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._probes import ckr_raw_args_bad as probe
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.ckr import test_ckr_raw_args_bad as parent
@@ -132,9 +133,7 @@ def test_another_code_is_judged_and_named(
     assert record.operation == "C_WrapKey"
 
 
-@pytest.mark.parametrize(
-    "code", [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, ck.CKR_HOST_MEMORY, ck.CKR_DEVICE_MEMORY]
-)
+@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, *NO_ROOM_RVS])
 def test_a_fault_of_the_module_is_no_answer(code: int, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(AssertionError, match="fault of its own"):
         _judge(int(code), capsys)

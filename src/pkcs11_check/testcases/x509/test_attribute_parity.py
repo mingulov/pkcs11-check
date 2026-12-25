@@ -10,7 +10,8 @@ from pkcs11_check.classification import classify
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN, CKR_DEVICE_MEMORY, CKR_HOST_MEMORY
+from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases.x509.conftest import (
     CertImportAttempt,
     import_cert_object,
@@ -73,7 +74,7 @@ def test_limbo_attribute_parity(
         except CkrAssertionError as exc:
             row["status"] = "import-refused"
             valid = tc["expected_result"] == "SUCCESS"
-            not_stored = is_not_stored(exc.rv) or exc.rv in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
+            not_stored = is_not_stored(exc.rv) or exc.rv in NO_ROOM_RVS
             # Neither a missing certificate nor an observed mismatch is a reason to drop what
             # the others show. Everything else ends the test at once.
             if (is_not_stored(exc.rv) and not valid) or not (not_stored or mismatches):

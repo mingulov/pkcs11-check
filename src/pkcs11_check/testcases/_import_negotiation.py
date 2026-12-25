@@ -50,9 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_HOST_MEMORY,
     CKR_SESSION_READ_ONLY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -60,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 
 
 class RefusalCodes(tuple[int, ...]):
@@ -97,8 +96,7 @@ IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = refusal_codes(
 _NO_TOKEN_OBJECTS_HERE: tuple[int, ...] = (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED)
 
 _ABOUT_THE_SESSION: tuple[int, ...] = (
-    CKR_DEVICE_MEMORY,
-    CKR_HOST_MEMORY,
+    *NO_ROOM_RVS,
     *_NO_TOKEN_OBJECTS_HERE,
     CKR_USER_NOT_LOGGED_IN,
 )

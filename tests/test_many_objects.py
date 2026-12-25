@@ -14,6 +14,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_HOST_MEMORY,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
 )
 from pkcs11_check.testcases import _many_objects, test_resource, test_search
 
@@ -65,7 +66,7 @@ _TESTS = pytest.mark.parametrize(
 
 
 @_TESTS
-@pytest.mark.parametrize("code", [CKR_DEVICE_MEMORY, CKR_HOST_MEMORY])
+@pytest.mark.parametrize("code", [CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_TOKEN_RESOURCE_EXCEEDED])
 @pytest.mark.parametrize(("room", "notes"), [(1000, 0), (20, 1), (2, 1)])
 def test_the_objects_that_fit_are_enough(
     monkeypatch: pytest.MonkeyPatch, test: Any, room: int, notes: int, code: int

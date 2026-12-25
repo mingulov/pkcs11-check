@@ -79,6 +79,7 @@ def _report(
         for test, record in records
     ]
     rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
+    tmp_path.mkdir(exist_ok=True)
     log = tmp_path / "report.jsonl"
     log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     out = tmp_path / "out"
@@ -118,7 +119,7 @@ def test_the_cases_of_a_vector_file_are_one_entry(tmp_path: Path) -> None:
     files = _report(tmp_path, records)
     text = files["demo.fail.md"]
     assert text.count("a_test.json") == 1
-    assert "[502] test_x.py - a_test.json:tc0: accepted 0 bytes" in text
+    assert "[502] test_x.py - a_test.json:tc0: accepted 0 bytes (and other numbers)\n" in text
     # Each function once, with a case to repeat and the number of its cases.
     assert "- tests/test_x.py::test_vectors[tc0] (500 cases)" in text
     assert "- tests/test_x.py::test_other[1] (2 cases)" in text
@@ -128,12 +129,44 @@ def test_the_cases_of_a_vector_file_are_one_entry(tmp_path: Path) -> None:
         {
             "text": "a_test.json:tc0: accepted 0 bytes",
             "count": 502,
+            "other_numbers": True,
             "tests": [
                 {"nodeid": "tests/test_x.py::test_vectors[tc0]", "cases": 500},
                 {"nodeid": "tests/test_x.py::test_other[1]", "cases": 2},
             ],
         }
     ]
+
+
+@pytest.mark.parametrize("reason", ["accepted_invalid", "unclassified", "crash", "harness_error"])
+def test_an_entry_says_that_its_texts_had_other_numbers(tmp_path: Path, reason: str) -> None:
+    """Which attribute or size it was may be the point, and only the first one is shown."""
+    sizes = [("test_a[1]", "RSA key of 1024 bits"), ("test_a[2]", "RSA key of 512 bits")]
+    others = [("test_b", "attribute 0x108"), ("test_c[1]", "tag 16"), ("test_c[2]", "tag 16")]
+    records = [(test, _record(text, reason=reason)) for test, text in (*sizes, *others)]
+    files = _report(tmp_path, records)
+    for name in ("demo.md", "demo.fail.md"):
+        text = files[name]
+        assert "- 2 x RSA key of 1024 bits (and other numbers) - tests/test_x.py::test_a[1]" in text
+        assert "- 1 x attribute 0x108 - tests/test_x.py::test_b" in text
+        assert "- 2 x tag 16 - tests/test_x.py::test_c[1]" in text
+        assert "512" not in text
+    files = _report(tmp_path / "alone", records[:2])
+    for name in ("demo.md", "demo.fail.md"):
+        (alone,) = (line for line in files[name].splitlines() if line.startswith("[2] "))
+        assert "RSA key of 1024 bits (and other numbers)" in alone
+
+
+def test_an_expected_failure_says_that_its_texts_had_other_numbers(tmp_path: Path) -> None:
+    refused = {"outcome": "xfail", "reason": "not_operational"}
+    records = [("test_a[1]", _record("no room for 30 keys", **refused))]
+    records += [("test_a[2]", _record("no room for 20 keys", **refused))]
+    records += [("test_b", _record("no room for keys", **refused))]
+    records += [("test_c", _record("9 keys", operation="C_X", actual_ckr="CKR_Y", **refused))]
+    text = _report(tmp_path, records)["demo.md"]
+    assert "2 x no room for 30 keys (and other numbers) - tests/test_x.py::test_a[1]" in text
+    assert "no room for keys - tests/test_x.py::test_b" in text
+    assert text.count("and other numbers") == 1
 
 
 def test_a_crash_text_names_the_call_in_which_the_process_died(tmp_path: Path) -> None:

@@ -18,7 +18,7 @@ from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import destroy_quietly, find_objects, told_attribute
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.types_std import CKR_DEVICE_MEMORY, CKR_HOST_MEMORY
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 
 
 @contextmanager
@@ -33,7 +33,7 @@ def wanted_and_other(rs: Any, make: Callable[[int], int]) -> Iterator[tuple[int,
         try:
             handles.append(make(1))
         except CkrAssertionError as exc:
-            if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+            if exc.rv not in NO_ROOM_RVS:
                 raise
             note(
                 f"the token has room for 1 of 2 objects ({ckr_name(exc.rv)}): "

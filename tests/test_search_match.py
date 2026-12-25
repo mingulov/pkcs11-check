@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_OK,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
 )
 from pkcs11_check.testcases import test_data_objects as data
 from pkcs11_check.testcases import test_object_search_patterns as patterns
@@ -182,8 +183,9 @@ def test_a_value_that_the_module_changed_is_blamed_on_the_value() -> None:
 
 
 @pytest.mark.parametrize("test", ["id", "id and class", "application", "certificate"])
-def test_a_token_with_room_for_one_object_is_not_blamed(test: str) -> None:
-    assert _run(test, room=1) == []
+@pytest.mark.parametrize("code", [CKR_DEVICE_MEMORY, CKR_TOKEN_RESOURCE_EXCEEDED])
+def test_a_token_with_room_for_one_object_is_not_blamed(test: str, code: int) -> None:
+    assert _run(test, room=1, room_code=code) == []
     (only,) = compliance.get_notes()
     assert "room for 1 of 2 objects" in only.description
 

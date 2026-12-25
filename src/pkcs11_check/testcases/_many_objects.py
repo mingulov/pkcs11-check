@@ -10,7 +10,7 @@ from pkcs11_check.classification import xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.types_std import CKR_DEVICE_MEMORY, CKR_HOST_MEMORY
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 
 #: With fewer objects a test about many objects says nothing.
 _FEWEST = 2
@@ -33,7 +33,7 @@ def many_objects[Made: (int, tuple[int, int])](
             try:
                 handles.append(make(index))
             except CkrAssertionError as exc:
-                if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+                if exc.rv not in NO_ROOM_RVS:
                     raise
                 held = f"the token has room for {len(handles)} of {wanted} {what}"
                 if len(handles) < _FEWEST:

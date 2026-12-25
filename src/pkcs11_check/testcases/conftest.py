@@ -69,7 +69,6 @@ from pkcs11_check.raw.types_std import (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_ENCRYPTED_DATA_INVALID,
@@ -77,7 +76,6 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -100,7 +98,11 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record as _attr_or_record
 from pkcs11_check.testcases._capability import Capability, capability_for
-from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS, lists_refusal
+from pkcs11_check.testcases._error_tuples import (
+    MECH_PARAM_UNSUPPORTED_ERRORS,
+    NO_ROOM_RVS,
+    lists_refusal,
+)
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
@@ -1760,13 +1762,12 @@ MAX_QUERY_EXCESS = 1024
 _MODULE_FAULT_RVS = (
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
     CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
     CKR_TOKEN_NOT_PRESENT,
+    *NO_ROOM_RVS,
 )
 
 # The refusals that a changed AEAD message gets.
