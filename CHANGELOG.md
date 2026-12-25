@@ -277,6 +277,8 @@ No longer a failure:
   and an imported ML-DSA key without a seed that shows an empty `CKA_SEED`.
 - A module that requires t for `CKM_SHA512_T_KEY_DERIVATION`. The generic
   derive tests leave it to the tests of SHA-512/t.
+- An RSA key pair that is refused with several threads, and also for one thread
+  alone.
 
 Now skipped, or no longer skipped:
 
@@ -345,7 +347,7 @@ Which tests run:
   showed none of it. In a log, names are no longer cut at 80 columns.
 - Ten tests of the `ENCRYPT_DATA` derivations that could not fail are gone.
   The new comparisons replace them.
-- 70 tests that only looked whether the module lists a mechanism are removed.
+- 72 tests that only looked whether the module lists a mechanism are removed.
   They could only pass or skip. Another test calls each of these mechanisms,
   except `CKM_RSA_PKCS_NULL`, `CKM_PKCS12_PBE_EXPORT` and
   `CKM_PKCS12_PBE_IMPORT`.
@@ -496,8 +498,9 @@ New checks. A module that passed before can fail or xfail them:
 - Empty AES-GCM and ChaCha20-Poly1305 messages.
 - Threads with their own sessions, and application mutex callbacks.
 - Threads that destroy objects and close sessions while other threads work.
-- Ten processes that use one token at the same time, with logins, token
-  objects and a killed process.
+- Up to ten processes that use one token at the same time, with logins, token
+  objects and a killed process. A slow module gets fewer of them, or a skip that
+  names the `--timeout` it needs.
 - Secret keys created with no or a false `CKA_VALUE_LEN`.
 - RSA padding errors that `C_UnwrapKey` reveals.
 - ML-KEM seeds and vectors; bad post-quantum key imports.
@@ -583,7 +586,8 @@ New checks. A module that passed before can fail or xfail them:
 - Tests that lock a PIN on purpose could use the first token of the module when
   `PKCS11_CHECK_TOKEN_CONF_ENV` was not set. They now skip.
 - Tests could delete or change objects of the user if the module's search
-  ignored the template.
+  ignored the template, or if a key of the user got the handle of a destroyed
+  one.
 - A module that reports mechanism flags unreliably silently lost tests.
 - A wrong key size in the mechanism information switched off cipher tests.
 - ChaCha20 and Salsa20 AEAD tests gave the nonce length in bytes. PKCS#11
