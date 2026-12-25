@@ -73,7 +73,7 @@ def test_p256_consumer_uses_explicit_curve_and_x962_normalization(
 
     monkeypatch.setattr(tee, "read_conventional_ec_point_or_xfail", _read)
 
-    result = tee._p256_point(_rs(), 7, mechanism=CKM_ECDH1_DERIVE)
+    result = tee._nist_point(_rs(), 7, mechanism=CKM_ECDH1_DERIVE)
 
     assert result == _p256_point(key)
     assert calls[0][0] == 7
@@ -93,7 +93,7 @@ def test_p256_consumer_normalizes_raw_and_wrapped_provider_points(
         lambda *_args, **_kwargs: {CKA_EC_POINT: provider_value},
     )
 
-    result = tee._p256_point(_rs(), 7, mechanism=CKM_ECDH1_DERIVE)
+    result = tee._nist_point(_rs(), 7, mechanism=CKM_ECDH1_DERIVE)
 
     assert result == point
     assert C.get_records() == []
