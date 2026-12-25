@@ -1617,12 +1617,10 @@ class TestAESPaddingOracle:
         # that uniformly rejects (real mitigation).
         all_errors: dict[tuple[int, int], str] = {}
 
-        keys: list[int] = []
-        try:
-            trials = 20
-            for trial in range(trials):
-                key = gen_aes_key_or_xfail(rs, purpose="AES-CBC-PAD oracle sweep setup")
-                keys.append(key)
+        trials = 20
+        for trial in range(trials):
+            key = gen_aes_key_or_xfail(rs, purpose="AES-CBC-PAD oracle sweep setup")
+            try:
                 iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
                 ct = encrypt_single(
                     rs.raw,
@@ -1654,99 +1652,99 @@ class TestAESPaddingOracle:
                         all_errors[(trial, pos)] = (
                             "CKR_OK_MATCH" if result == plaintext else "CKR_OK_DIFFERENT"
                         )
+            finally:
+                # A small token has no room for the keys of all rounds.
+                destroy_quietly(rs.raw, rs.sh, key)
 
-            from collections import Counter
+        from collections import Counter
 
-            tally = Counter(all_errors.values())
-            verdict = cbc_pad_verdict(all_errors.values())
+        tally = Counter(all_errors.values())
+        verdict = cbc_pad_verdict(all_errors.values())
 
-            if verdict == "accepted_corruption_match":
-                from pkcs11_check.compliance import ComplianceLevel, note
+        if verdict == "accepted_corruption_match":
+            from pkcs11_check.compliance import ComplianceLevel, note
 
-                note(
-                    "AES-CBC-PAD returned CKR_OK with the original plaintext for at "
-                    f"least one corrupted ciphertext over {trials * 16} probes: "
-                    f"{dict(tally)}. This is a provider defect, not the inherent "
-                    "Vaudenay channel.",
-                    ComplianceLevel.CRITICAL,
-                    reference="PKCS#11 v3.2: padding validation expected on padded mechanisms",
-                )
-                classify(
-                    "accepted_invalid",
-                    kind="crypto",
-                    label="AES-CBC-PAD accepted corrupted ciphertext",
-                    operation="C_Decrypt",
-                    mechanism="CKM_AES_CBC_PAD",
-                    summary="SECURITY: AES-CBC-PAD returned CKR_OK with the original "
-                    "plaintext for a corrupted ciphertext (CKR_OK_MATCH). This "
-                    "self-contradictory result indicates broken corruption/padding "
-                    "handling.",
-                    detail={"outcome": "CKR_OK_MATCH", "probes": trials * 16},
-                )
+            note(
+                "AES-CBC-PAD returned CKR_OK with the original plaintext for at "
+                f"least one corrupted ciphertext over {trials * 16} probes: "
+                f"{dict(tally)}. This is a provider defect, not the inherent "
+                "Vaudenay channel.",
+                ComplianceLevel.CRITICAL,
+                reference="PKCS#11 v3.2: padding validation expected on padded mechanisms",
+            )
+            classify(
+                "accepted_invalid",
+                kind="crypto",
+                label="AES-CBC-PAD accepted corrupted ciphertext",
+                operation="C_Decrypt",
+                mechanism="CKM_AES_CBC_PAD",
+                summary="SECURITY: AES-CBC-PAD returned CKR_OK with the original "
+                "plaintext for a corrupted ciphertext (CKR_OK_MATCH). This "
+                "self-contradictory result indicates broken corruption/padding "
+                "handling.",
+                detail={"outcome": "CKR_OK_MATCH", "probes": trials * 16},
+            )
 
-            if verdict == "inherent_channel":
-                # Reported, NOT a finding -- see cbc_pad_verdict for why. Every conforming
-                # CBC-PAD module lands here whenever a probe happens to produce valid
-                # padding, which is a ~1/256-per-probe coin flip, so failing on it both
-                # accused conforming providers and made the verdict irreproducible.
-                from pkcs11_check.compliance import ComplianceLevel, note
+        if verdict == "inherent_channel":
+            # Reported, NOT a finding -- see cbc_pad_verdict for why. Every conforming
+            # CBC-PAD module lands here whenever a probe happens to produce valid
+            # padding, which is a ~1/256-per-probe coin flip, so failing on it both
+            # accused conforming providers and made the verdict irreproducible.
+            from pkcs11_check.compliance import ComplianceLevel, note
 
-                note(
-                    f"AES-CBC-PAD returns distinguishable outcomes across "
-                    f"corruption positions over {trials} trials: "
-                    f"{dict(tally)}. This is the Vaudenay 2002 / POODLE "
-                    f"leak channel — a module that returns "
-                    f"CKR_OK_DIFFERENT (accidentally valid padding) "
-                    f"distinguishably from CKR_ENCRYPTED_DATA_INVALID "
-                    f"leaks the padding-validity bit per chosen-CT query. "
-                    f"Inherent to CBC-PAD without integrity; mitigate at the "
-                    f"application layer (AES-GCM / encrypt-then-MAC).",
-                    ComplianceLevel.CRITICAL,
-                    reference="Vaudenay 'Security Flaws Induced by CBC "
-                    "Padding' (EUROCRYPT 2002); POODLE (CVE-2014-3566); "
-                    "RFC 7366 (encrypt-then-MAC mitigation)",
-                )
+            note(
+                f"AES-CBC-PAD returns distinguishable outcomes across "
+                f"corruption positions over {trials} trials: "
+                f"{dict(tally)}. This is the Vaudenay 2002 / POODLE "
+                f"leak channel — a module that returns "
+                f"CKR_OK_DIFFERENT (accidentally valid padding) "
+                f"distinguishably from CKR_ENCRYPTED_DATA_INVALID "
+                f"leaks the padding-validity bit per chosen-CT query. "
+                f"Inherent to CBC-PAD without integrity; mitigate at the "
+                f"application layer (AES-GCM / encrypt-then-MAC).",
+                ComplianceLevel.CRITICAL,
+                reference="Vaudenay 'Security Flaws Induced by CBC "
+                "Padding' (EUROCRYPT 2002); POODLE (CVE-2014-3566); "
+                "RFC 7366 (encrypt-then-MAC mitigation)",
+            )
 
-            if verdict == "reject_code_variance":
-                from pkcs11_check.compliance import ComplianceLevel, note
+        if verdict == "reject_code_variance":
+            from pkcs11_check.compliance import ComplianceLevel, note
 
-                note(
-                    f"AES-CBC-PAD returned multiple reject codes across malformed "
-                    f"ciphertexts: {dict(tally)}. This is characterization only; "
-                    "the sweep did not establish a valid-vs-invalid padding oracle.",
-                    ComplianceLevel.EXTENDED,
-                    reference="Vaudenay, Security Flaws Induced by CBC Padding (2002)",
-                )
+            note(
+                f"AES-CBC-PAD returned multiple reject codes across malformed "
+                f"ciphertexts: {dict(tally)}. This is characterization only; "
+                "the sweep did not establish a valid-vs-invalid padding oracle.",
+                ComplianceLevel.EXTENDED,
+                reference="Vaudenay, Security Flaws Induced by CBC Padding (2002)",
+            )
 
-            if verdict == "unchecked_malleability":
-                from pkcs11_check.compliance import ComplianceLevel, note
+        if verdict == "unchecked_malleability":
+            from pkcs11_check.compliance import ComplianceLevel, note
 
-                note(
-                    f"AES-CBC-PAD accepts ALL bit-flipped ciphertexts and "
-                    f"returns CKR_OK with corrupted plaintext over "
-                    f"{trials * 16} probes — ciphertext malleability is "
-                    f"unchecked. This is strictly worse than the Vaudenay "
-                    f"channel (the channel needs distinguishability; "
-                    f"unchecked malleability allows direct plaintext "
-                    f"manipulation).",
-                    ComplianceLevel.CRITICAL,
-                    reference="PKCS#11 v3.2: padding validation expected on padded mechanisms",
-                )
-                classify(
-                    "accepted_invalid",
-                    kind="crypto",
-                    label="AES-CBC-PAD unchecked malleability",
-                    operation="C_Decrypt",
-                    mechanism="CKM_AES_CBC_PAD",
-                    summary="SECURITY: AES-CBC-PAD silently accepts every bit-"
-                    "flipped ciphertext (CKR_OK with mismatched "
-                    "plaintext) — no padding validation at all. CT "
-                    "malleability is unchecked.",
-                    detail={"outcome": "CKR_OK_DIFFERENT", "probes": trials * 16},
-                )
-        finally:
-            for k in keys:
-                destroy_quietly(rs.raw, rs.sh, k)
+            note(
+                f"AES-CBC-PAD accepts ALL bit-flipped ciphertexts and "
+                f"returns CKR_OK with corrupted plaintext over "
+                f"{trials * 16} probes — ciphertext malleability is "
+                f"unchecked. This is strictly worse than the Vaudenay "
+                f"channel (the channel needs distinguishability; "
+                f"unchecked malleability allows direct plaintext "
+                f"manipulation).",
+                ComplianceLevel.CRITICAL,
+                reference="PKCS#11 v3.2: padding validation expected on padded mechanisms",
+            )
+            classify(
+                "accepted_invalid",
+                kind="crypto",
+                label="AES-CBC-PAD unchecked malleability",
+                operation="C_Decrypt",
+                mechanism="CKM_AES_CBC_PAD",
+                summary="SECURITY: AES-CBC-PAD silently accepts every bit-"
+                "flipped ciphertext (CKR_OK with mismatched "
+                "plaintext) — no padding validation at all. CT "
+                "malleability is unchecked.",
+                detail={"outcome": "CKR_OK_DIFFERENT", "probes": trials * 16},
+            )
 
 
 class TestTimingBasic:

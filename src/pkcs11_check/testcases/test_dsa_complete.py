@@ -129,6 +129,7 @@ from pkcs11_check.testcases._signature_policy import (
     vendor_code_xfails,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -739,6 +740,44 @@ def _dsa_invalid_verify_rejected_or_xfail(
         return signature_rejected_or_xfail(exc, label)
 
 
+def _is_dsa_signature(p: int, q: int, g: int, y: int, digest: bytes, sig: bytes) -> bool:
+    """Verify r || s as in FIPS 186-4, section 4.7."""
+    half = len(sig) // 2
+    r, s = int.from_bytes(sig[:half], "big"), int.from_bytes(sig[half:], "big")
+    if not (0 < r < q and 0 < s < q):
+        return False
+    extra_bits = max(0, 8 * len(digest) - q.bit_length())
+    z = int.from_bytes(digest, "big") >> extra_bits
+    try:
+        w = pow(s, -1, q)
+        return pow(g, z * w % q, p) * pow(y, r * w % q, p) % p % q == r
+    except ValueError:  # p is zero, or q is no prime
+        return False
+
+
+def _check_dsa_on_the_host(rs: Any, pub: int, name: str, data: bytes, sig: bytes) -> None:
+    """Let the host verify a signature that the module verified itself."""
+    parts = (CKA_PRIME, CKA_SUBPRIME, CKA_BASE, CKA_VALUE)
+    read = read_attributes(rs.raw, rs.sh, pub, list(parts))
+    numbers: list[int] = []
+    for part in parts:
+        value = attr_or_record(read, part, label=f"{name} public key", inherit_mechanism=False)
+        if value is MISSING_ATTRIBUTE:
+            return
+        numbers.append(int.from_bytes(value, "big"))
+    p, q, g, y = numbers
+    digest = hashlib.new(name.removeprefix("DSA_").lower(), data).digest()
+    if not _is_dsa_signature(p, q, g, y, digest, sig):
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"CKM_{name}:cross-verify",
+            operation="C_Sign",
+            mechanism=f"CKM_{name}",
+            summary=f"the host does not accept the signature that CKM_{name} made",
+        )
+
+
 @pytest.mark.slow
 class TestDSARaw:
     """Tests for raw CKM_DSA with pre-hashed data."""
@@ -1172,6 +1211,7 @@ class TestDSAPrehash:
 
             result = _dsa_verify_or_xfail(rs, pub, mechanism, data, sig, f"CKM_{mech_name_str}")
             assert result is True
+            _check_dsa_on_the_host(rs, pub, mech_name_str, data, sig)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1313,13 +1353,17 @@ class TestDSAPrehash:
         if keypair is None:
             return
         dp, pub, priv = keypair
-        try:
-            data = b"A" * 10240
+
+        def sign_and_verify(size: int) -> None:
+            data = b"A" * size
             sig = _dsa_sign_or_xfail(rs, priv, mechanism, data, f"CKM_{mech_name_str}")
             assert len(sig) > 0
 
             result = _dsa_verify_or_xfail(rs, pub, mechanism, data, sig, f"CKM_{mech_name_str}")
             assert result is True
+
+        try:
+            large_request(sign_and_verify, 10240, "C_Sign", "C_Verify", mechanism=mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

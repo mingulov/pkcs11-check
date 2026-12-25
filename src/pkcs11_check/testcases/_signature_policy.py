@@ -133,6 +133,8 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
     the verify capability is absent -- classified as ``not_operational``
     (lifecycle) before the reject-vs-xfail handling below.
     """
+    if isinstance(exc, CkrAssertionError):
+        exc.had_wrong_data()
     if is_known_error(exc, MODULE_VERIFY_UNUSABLE_RVS):
         xfail_as(
             "not_operational",

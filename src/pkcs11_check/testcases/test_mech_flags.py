@@ -27,11 +27,14 @@ from _pytest.outcomes import Skipped, XFailed
 from pkcs11_check.classification import classify, fail_as, raise_strongest, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.pack import mech_simple, template
+from pkcs11_check.raw.recipes import destroy_quietly, pack_attrs
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
+    CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKA_UNWRAP,
+    CKA_WRAP,
     CKF_DECAPSULATE,
     CKF_DECRYPT,
     CKF_DIGEST,
@@ -43,22 +46,31 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_VERIFY,
     CKF_SIGN,
     CKF_SIGN_RECOVER,
+    CKF_UNWRAP,
     CKF_VERIFY,
     CKF_VERIFY_RECOVER,
+    CKF_WRAP,
+    CKK_RSA,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._message_operation import end_message
+from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import classify_refusal
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
+    gen_symmetric_key,
     generate_key_for_encrypt,
     generate_key_for_sign,
     make_mech_param_or_skip,
 )
-from pkcs11_check.testcases.test_mech_message import (
-    _end_message_operation,
-    _message_init_mech_or_skip,
+from pkcs11_check.testcases.test_mech_message import _message_init_mech_or_skip
+from pkcs11_check.testcases.test_mech_wrap import (
+    _build_rsa_wrap_pair,
+    _build_target_aes_key,
+    _make_wrap_mech_param,
+    _target_unwrap_attrs,
 )
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.flag_validation]
@@ -75,7 +87,7 @@ _LIE_RVCS: frozenset[int] = frozenset(
     }
 )
 
-_KeyRole = Literal["encrypt", "decrypt", "sign", "verify"]
+_KeyRole = Literal["encrypt", "decrypt", "sign", "verify", "wrap"]
 
 # Mechanism-flag names for readable failure messages.
 # These are the standard CKF_* flags returned by C_GetMechanismInfo.
@@ -240,7 +252,7 @@ class TestMechFlags:
 def _abort_op(rs: RawSession, final_func_name: str) -> None:
     """Best-effort cleanup of a pending operation via the matching *Final."""
     if final_func_name.startswith("C_Message"):
-        _end_message_operation(rs, final_func_name)
+        end_message(rs.raw, rs.sh, final_func_name)
         return
     final_fn: Any = getattr(rs.raw, final_func_name, None)
     if final_fn is None:
@@ -268,6 +280,82 @@ def _probe_init_with_key(
     mech = mech_simple(mech_id)
     rv: Any = init_fn(rs.sh, mech.byref(), 0)
     return int(rv)
+
+
+def _wrap_probe(
+    rs: RawSession,
+    function: str,
+    mechanism: Any,
+    wrapping_key: int,
+    target_key: int,
+    attrs: dict[int, Any],
+    blob: bytes,
+) -> int | None:
+    """Send one C_WrapKey or C_UnwrapKey, or return None if the function list has no such function.
+
+    C_UnwrapKey gets the bytes of ``blob``, so only a refusal of the mechanism says anything.
+    """
+    if not callable(getattr(rs.raw, function, None)):
+        return None
+    if function == "C_WrapKey":
+        return wrap_key_rv(rs.raw, rs.sh, mechanism, wrapping_key, target_key)
+    made = CK_OBJECT_HANDLE(0)
+    data = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+    tmpl = template(*pack_attrs(attrs))
+    rv = int(
+        rs.raw.C_UnwrapKey(
+            rs.sh,
+            mechanism.byref(),
+            wrapping_key,
+            data,
+            len(blob),
+            tmpl.ptr,
+            tmpl.count,
+            byref(made),
+        )
+    )
+    if rv == CKR_OK:
+        destroy_quietly(rs.raw, rs.sh, made.value)
+    return rv
+
+
+def _retry_wrap_with_valid_key(rs: RawSession, entry: MechEntry, function: str) -> int | None:
+    """Send the C_WrapKey or C_UnwrapKey again with keys and parameters that fit the mechanism.
+
+    Returns None when there is no such key: the refusal without a key is all that is known then.
+    """
+    config = entry.config
+    if config is None or config.key_type is None:
+        return None
+    keys: list[int] = []
+    try:
+        try:
+            params = _make_wrap_mech_param(entry)
+            if int(config.key_type) == int(CKK_RSA):
+                keys.extend(_build_rsa_wrap_pair(rs, entry))
+            else:
+                usage: dict[int, Any] = {CKA_WRAP: True, CKA_UNWRAP: True}
+                keys.append(gen_symmetric_key(rs, entry, config, extra_attrs=usage))
+            wrapping_key = keys[0] if function == "C_WrapKey" else keys[-1]
+            target = 0
+            if function == "C_WrapKey":
+                target = _build_target_aes_key(rs, entry)
+                keys.append(target)
+        except (Skipped, XFailed, CkrAssertionError):
+            # audit-ok: without a key the caller reports the refusal of the first call.
+            return None
+        return _wrap_probe(
+            rs,
+            function,
+            params if params is not None else mech_simple(entry.mech_id),
+            wrapping_key,
+            target,
+            _target_unwrap_attrs(entry),
+            bytes(256 if int(config.key_type) == int(CKK_RSA) else 32),
+        )
+    finally:
+        for key in keys:
+            destroy_quietly(rs.raw, rs.sh, key)
 
 
 def _probe_digest_init(rs: RawSession, mech_id: int) -> int | None:
@@ -305,6 +393,8 @@ def _retry_init_with_valid_key(
     diagnostic deviation, never a fail. ``key_role`` selects the
     operation-correct handle (None for the keyless digest probe).
     """
+    if key_role == "wrap":
+        return _retry_wrap_with_valid_key(rs, entry, init_name)
     config = entry.config
     if config is None:
         return None
@@ -376,7 +466,8 @@ def _assert_not_lie(
         classify_refusal(
             rv,
             label=f"{entry.mech_name}: {init_name} without a key",
-            allow_ok=True,
+            # An Init function may leave the check for later. These two do all of their work.
+            allow_ok=init_name not in ("C_WrapKey", "C_UnwrapKey"),
             operation=init_name,
             mechanism=entry.mech_name,
         )
@@ -621,6 +712,27 @@ class TestMechFlagBehavioralConformance:
         finally:
             if rv == CKR_OK:
                 _abort_op(p11_module_session, final_name)
+
+    def test_lone_wrap_flag_callable(
+        self, p11_module_session: RawSession, mech_any_entry: MechEntry
+    ) -> None:
+        """Try a mechanism that offers only one of CKF_WRAP and CKF_UNWRAP.
+
+        A mechanism with both flags has its round trip in ``test_mech_wrap.py``. This one gets
+        no other call, so nobody would see that the flag is wrong.
+        """
+        entry = mech_any_entry
+        offered = entry.flags & (int(CKF_WRAP) | int(CKF_UNWRAP))
+        if not offered:
+            _require_flag(entry, CKF_WRAP, "CKF_WRAP")
+        if offered == int(CKF_WRAP) | int(CKF_UNWRAP):
+            pytest.skip(f"{entry.mech_name}: wraps and unwraps, see test_mech_wrap.py")
+        function = "C_WrapKey" if offered == int(CKF_WRAP) else "C_UnwrapKey"
+        rs = p11_module_session
+        rv = _wrap_probe(
+            rs, function, mech_simple(entry.mech_id), 0, 0, _target_unwrap_attrs(entry), bytes(32)
+        )
+        _assert_not_lie(rs, entry, _MECH_FLAG_NAMES[offered], function, rv, key_role="wrap")
 
     def test_functions_of_the_flags_exist(self, p11_module_session: RawSession) -> None:
         """A flag promises functions, so the function table must have them."""

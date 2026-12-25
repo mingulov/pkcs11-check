@@ -31,7 +31,7 @@ def test_render_section_mentions_contradictions() -> None:
     md = render_capability_section(capability_audit([_group("not_operational", 4, "IN_RANGE")]))
     assert "capability audit" in md.lower()
     assert "**4**" in md
-    assert "claimed" in md.lower()
+    assert "although the module lists the mechanism" in md
 
 
 def test_empty_groups_render_cleanly() -> None:

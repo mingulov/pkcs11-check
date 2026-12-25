@@ -10,6 +10,7 @@ over a journal dir. See docs/rv-trace-design.md (Phase 4).
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,23 @@ from pkcs11_check.raw.api import read_crash_journal
 def unit_journal_slug(unit: str) -> str:
     """Filesystem-safe slug for a pytest unit (a file path or a nodeid)."""
     return re.sub(r"[^A-Za-z0-9._-]", "_", unit) or "unit"
+
+
+def journal_files(folder: Path) -> list[Path]:
+    """The crash journals in a folder, without other JSONL files such as ``report.jsonl``.
+
+    A file that is empty, damaged or cannot be read stays in the list.
+    """
+    return [path for path in sorted(folder.glob("*.jsonl")) if not _has_other_records(path)]
+
+
+def _has_other_records(path: Path) -> bool:
+    try:
+        with path.open(encoding="utf-8") as lines:
+            first = json.loads(next((line for line in lines if line.strip()), "null"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(first, dict) and "ev" not in first
 
 
 def summarize_crash_journals(
@@ -36,7 +54,7 @@ def summarize_crash_journals(
     out: list[dict[str, Any]] = []
     if not journal_dir.is_dir():
         return out
-    for path in sorted(journal_dir.glob("*.jsonl")):
+    for path in journal_files(journal_dir):
         try:
             _completed, last_incomplete = read_crash_journal(path)
         except (OSError, ValueError, AttributeError, RecursionError) as exc:

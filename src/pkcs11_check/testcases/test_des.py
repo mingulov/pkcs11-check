@@ -70,7 +70,6 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
-    is_known_error,
     xfail_if_known_ckr,
 )
 
@@ -92,8 +91,7 @@ def _encrypt_or_xfail(
 ) -> bytes:
     """Try encrypt_single; xfail if the advertised mechanism is not operational.
 
-    Needed for single-DES on OpenSSL 3 where the mechanism is advertised but
-    the legacy cipher provider is absent.
+    Some modules list single DES although their crypto library no longer offers it.
     """
     try:
         return encrypt_single(raw, sh, key, mechanism, data, mech_param=mech_param)
@@ -155,12 +153,9 @@ class TestDESKeyGen:
 class TestDESEncryption:
     """DES encryption/decryption: ECB, CBC, CBC_PAD, OFB64, CFB8, CFB64.
 
-    Note: Some modules (e.g. on OpenSSL 3) advertise CKM_DES_ECB and
-    CKM_DES_CBC in C_GetMechanismList but return CKR_MECHANISM_INVALID at
-    C_EncryptInit because OpenSSL 3 does not load the legacy cipher provider by
-    default.  Single-DES encrypt tests skip on MechanismInvalid so that the test
-    suite remains clean on those platforms.  True bugs (e.g. a module that never
-    advertised the mechanism) are caught by the has_mechanism guard.
+    Some modules list CKM_DES_ECB and CKM_DES_CBC although their crypto library no longer
+    offers single DES, and C_EncryptInit answers CKR_MECHANISM_INVALID. That is an expected
+    failure that names the code. A mechanism that is not listed is skipped.
     """
 
     def test_des_ecb_roundtrip(self, p11_module_session: Any) -> None:
@@ -176,7 +171,7 @@ class TestDESEncryption:
             CKM_DES_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        des_skip = "CKM_DES advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_ECB is in the mechanism list, but refused"
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -184,7 +179,7 @@ class TestDESEncryption:
                 key,
                 CKM_DES_ECB,
                 _TWO_BLOCKS,
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             if ct == _TWO_BLOCKS:
                 classify(
@@ -214,7 +209,7 @@ class TestDESEncryption:
             pytest.skip("CKM_DES_KEY_GEN not supported")
         if not rs.has_mechanism("DES_ECB"):
             pytest.skip("CKM_DES_ECB not supported")
-        des_skip = "CKM_DES advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_ECB is in the mechanism list, but refused"
         tmpl = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False}
         key1 = _gen_des_key(rs.raw, rs.sh, CKM_DES_KEY_GEN, tmpl)
         key2 = _gen_des_key(rs.raw, rs.sh, CKM_DES_KEY_GEN, tmpl)
@@ -225,7 +220,7 @@ class TestDESEncryption:
                 key1,
                 CKM_DES_ECB,
                 _TWO_BLOCKS,
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             ct2 = encrypt_single(rs.raw, rs.sh, key2, CKM_DES_ECB, _TWO_BLOCKS)
             if ct1 == ct2:
@@ -255,7 +250,7 @@ class TestDESEncryption:
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
         iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
-        des_skip = "CKM_DES_CBC advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_CBC is in the mechanism list, but refused"
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -264,7 +259,7 @@ class TestDESEncryption:
                 CKM_DES_CBC,
                 _TWO_BLOCKS,
                 mech_param=mech_bytes(CKM_DES_CBC, iv),
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             if ct == _TWO_BLOCKS:
                 classify(
@@ -300,7 +295,7 @@ class TestDESEncryption:
             pytest.skip("CKM_DES_KEY_GEN not supported")
         if not rs.has_mechanism("DES_CBC"):
             pytest.skip("CKM_DES_CBC not supported")
-        des_skip = "CKM_DES_CBC advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_CBC is in the mechanism list, but refused"
         key = _gen_des_key(
             rs.raw,
             rs.sh,
@@ -319,7 +314,7 @@ class TestDESEncryption:
                 CKM_DES_CBC,
                 _TWO_BLOCKS,
                 mech_param=mech_bytes(CKM_DES_CBC, iv1),
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             ct2 = encrypt_single(
                 rs.raw,
@@ -358,7 +353,7 @@ class TestDESEncryption:
         iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         # Non-block-aligned data - PKCS#5 padding handles it
         plaintext = b"DES CBC PAD test data!"  # 22 bytes, not a multiple of 8
-        des_skip = "CKM_DES_CBC_PAD advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_CBC_PAD is in the mechanism list, but refused"
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -367,7 +362,7 @@ class TestDESEncryption:
                 CKM_DES_CBC_PAD,
                 plaintext,
                 mech_param=mech_bytes(CKM_DES_CBC_PAD, iv),
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             if ct == plaintext:
                 classify(
@@ -413,7 +408,7 @@ class TestDESEncryption:
         )
         iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"OFB test data!!"  # 15 bytes - stream mode, no alignment needed
-        des_skip = "CKM_DES_OFB64 advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_OFB64 is in the mechanism list, but refused"
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -422,7 +417,7 @@ class TestDESEncryption:
                 CKM_DES_OFB64,
                 plaintext,
                 mech_param=mech_bytes(CKM_DES_OFB64, iv),
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             if ct == plaintext:
                 classify(
@@ -467,7 +462,7 @@ class TestDESEncryption:
         )
         iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"CFB8 test data!!"  # 16 bytes
-        des_skip = "CKM_DES_CFB8 advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_CFB8 is in the mechanism list, but refused"
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -476,7 +471,7 @@ class TestDESEncryption:
                 CKM_DES_CFB8,
                 plaintext,
                 mech_param=mech_bytes(CKM_DES_CFB8, iv),
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             if ct == plaintext:
                 classify(
@@ -520,7 +515,7 @@ class TestDESEncryption:
         )
         iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"CFB64 test data!"  # 16 bytes
-        des_skip = "CKM_DES_CFB64 advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_CFB64 is in the mechanism list, but refused"
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -529,7 +524,7 @@ class TestDESEncryption:
                 CKM_DES_CFB64,
                 plaintext,
                 mech_param=mech_bytes(CKM_DES_CFB64, iv),
-                xfail_msg=des_skip,
+                xfail_msg=refused,
             )
             if ct == plaintext:
                 classify(
@@ -562,9 +557,8 @@ class TestDESEncryption:
 class TestDESMAC:
     """DES_MAC and DES_MAC_GENERAL - MAC sign/verify tests.
 
-    Like single-DES encrypt, these may return MechanismInvalid on OpenSSL 3
-    platforms where the legacy DES cipher is not available.  Tests skip
-    gracefully in that case.
+    A listed mechanism that is refused with CKR_MECHANISM_INVALID is an expected failure, as
+    for single-DES encryption.
     """
 
     def test_des_mac_sign_verify(self, p11_module_session: Any) -> None:
@@ -581,13 +575,12 @@ class TestDESMAC:
             {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False},
         )
         data = b"DES MAC test data for signing"
-        des_skip = "CKM_DES_MAC advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_MAC is in the mechanism list, but refused"
         try:
             try:
                 mac = sign_single(rs.raw, rs.sh, key, CKM_DES_MAC, data)
             except AssertionError as exc:
-                if is_known_error(exc, {CKR_MECHANISM_INVALID}):
-                    pytest.skip(des_skip)
+                xfail_if_known_ckr(exc, (CKR_MECHANISM_INVALID,), refused)
                 raise
             assert len(mac) > 0
             assert verify_single(rs.raw, rs.sh, key, CKM_DES_MAC, data, mac)
@@ -609,7 +602,7 @@ class TestDESMAC:
         )
         data = b"DES MAC GENERAL test data"
         mac_len = 4  # request 4-byte MAC (half block)
-        des_skip = "CKM_DES_MAC_GENERAL advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_MAC_GENERAL is in the mechanism list, but refused"
         try:
             try:
                 mac = sign_single(
@@ -621,8 +614,7 @@ class TestDESMAC:
                     mech_param=mech_ulong(CKM_DES_MAC_GENERAL, mac_len),
                 )
             except AssertionError as exc:
-                if is_known_error(exc, {CKR_MECHANISM_INVALID}):
-                    pytest.skip(des_skip)
+                xfail_if_known_ckr(exc, (CKR_MECHANISM_INVALID,), refused)
                 raise
             assert len(mac) == mac_len
             assert verify_single(
@@ -644,7 +636,7 @@ class TestDESMAC:
             pytest.skip("CKM_DES_KEY_GEN not supported")
         if not rs.has_mechanism("DES_MAC"):
             pytest.skip("CKM_DES_MAC not supported")
-        des_skip = "CKM_DES_MAC advertised but rejected (OpenSSL 3 legacy provider absent)"
+        refused = "CKM_DES_MAC is in the mechanism list, but refused"
         tmpl = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
         key1 = _gen_des_key(rs.raw, rs.sh, CKM_DES_KEY_GEN, tmpl)
         key2 = _gen_des_key(rs.raw, rs.sh, CKM_DES_KEY_GEN, tmpl)
@@ -653,8 +645,7 @@ class TestDESMAC:
             try:
                 mac1 = sign_single(rs.raw, rs.sh, key1, CKM_DES_MAC, data)
             except AssertionError as exc:
-                if is_known_error(exc, {CKR_MECHANISM_INVALID}):
-                    pytest.skip(des_skip)
+                xfail_if_known_ckr(exc, (CKR_MECHANISM_INVALID,), refused)
                 raise
             mac2 = sign_single(rs.raw, rs.sh, key2, CKM_DES_MAC, data)
             if mac1 == mac2:

@@ -14,12 +14,14 @@ from typing import Any
 
 import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
+from pydantic import SecretStr
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.core import changed_pins
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, note_works
-from pkcs11_check.testcases import _well_formed
+from pkcs11_check.testcases import _changed_pin, _well_formed
 from pkcs11_check.testcases._probes import api_boundary as boundary_probe
 from pkcs11_check.testcases.security import _normal_keys as normal_keys
 from pkcs11_check.testcases.security import conftest as security_conftest
@@ -80,6 +82,8 @@ def outcome(monkeypatch: pytest.MonkeyPatch) -> Any:
     def run(module: ModuleType, cls: Any, name: str, given: dict[str, Any], stdout: str) -> str:
         done = SimpleNamespace(returncode=0, stdout=stdout, stderr="", observation=None)
         monkeypatch.setattr(module, "run_probe", lambda *_a, **_k: done)
+        monkeypatch.setattr(_changed_pin, "run_probe", lambda *_a, **_k: done)
+        monkeypatch.setattr(changed_pins, "_stopped", None)
         for step in (
             "_preflight_aes_key",
             "_need_so_pin",
@@ -95,7 +99,9 @@ def outcome(monkeypatch: pytest.MonkeyPatch) -> Any:
         for step in ("gen_aes_key_or_xfail", "gen_rsa_keypair_or_xfail", "gen_ec_keypair_or_xfail"):
             monkeypatch.setattr(module, step, lambda *_a, **_k: (1, 2), raising=False)
         fixtures = {
-            "p11_config": SimpleNamespace(module="module", slot=0, interface="auto"),
+            "p11_config": SimpleNamespace(
+                module="module", slot=0, interface="auto", pin=SecretStr("1234"), so_pin=None
+            ),
             "p11_raw_session": SimpleNamespace(
                 raw=None, slot_id=0, has_mechanism=lambda _name: True
             ),

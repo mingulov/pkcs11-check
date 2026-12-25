@@ -48,7 +48,7 @@ def _render(quality: dict[str, object] | None) -> str:
 
 
 def _section(md: str) -> str:
-    marker = "## classification observability"
+    marker = "## records without a reason code"
     assert marker in md
     return md[md.index(marker) :]
 
@@ -60,7 +60,7 @@ def _section(md: str) -> str:
 
 def test_no_quality_payload_renders_no_observability_section() -> None:
     md = _render(None)
-    assert "## classification observability" not in md
+    assert "## records without a reason code" not in md
 
 
 def test_legacy_quality_without_the_block_renders_no_section() -> None:
@@ -68,7 +68,7 @@ def test_legacy_quality_without_the_block_renders_no_section() -> None:
     rendering fine -- the section is simply absent, not an error and not a fabricated `--`
     line with no context."""
     md = _render({"data_quality_warnings": []})
-    assert "## classification observability" not in md
+    assert "## records without a reason code" not in md
 
 
 # --------------------------------------------------------------------------- #
@@ -82,7 +82,7 @@ def test_unsupported_contract_version_renders_dashes_not_the_counts() -> None:
     assert "status: --" in section
     assert "unsupported or legacy" in section
     # Must not print any real-looking count line for data we do not trust the shape of.
-    assert "occurrences" not in section
+    assert "unclassified" not in section
 
 
 def test_unsupported_status_value_renders_dashes() -> None:
@@ -108,8 +108,8 @@ def test_unavailable_status_renders_dashes_never_zero() -> None:
     }
     section = _section(_render(quality))
     assert "status: unavailable" in section
-    assert "unclassified occurrences: --" in section
-    assert "unclassified occurrences: 0" not in section
+    assert "unclassified records: --" in section
+    assert "unclassified records: 0" not in section
 
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +120,7 @@ def test_unavailable_status_renders_dashes_never_zero() -> None:
 def test_complete_zero_renders_a_real_exact_zero() -> None:
     quality = {"classification_observability": _observability()}
     section = _section(_render(quality))
-    assert "unclassified occurrences: 0 across 0 logical testcase(s)" in section
+    assert "unclassified records: 0 in 0 test(s)" in section
 
 
 def test_partial_status_renders_lower_bound_counts_with_gte_prefix() -> None:
@@ -144,14 +144,14 @@ def test_partial_status_renders_lower_bound_counts_with_gte_prefix() -> None:
     }
     section = _section(_render(quality))
     assert "status: partial (malformed JSON/object record(s): 1)" in section
-    assert "unclassified occurrences: >=4 across >=3 logical testcase(s)" in section
+    assert "unclassified records: >=4 in >=3 test(s)" in section
     assert "by phase: call=>=3, teardown=>=1" in section
-    assert "exact duplicate occurrences: >=1" in section
-    assert "unattributed (no isolation marker) occurrences: >=1" in section
-    assert "top retry targets: tests/test_x.py (>=2), tests/test_y.py (>=2)" in section
-    assert "top files: tests/test_x.py (>=3), tests/test_y.py (>=1)" in section
+    assert "exact duplicates: >=1" in section
+    assert "records that name no test process: >=1" in section
+    assert "most of them in the runs of: tests/test_x.py (>=2), tests/test_y.py (>=2)" in section
+    assert "most of them in the files: tests/test_x.py (>=3), tests/test_y.py (>=1)" in section
     # Never a bare unqualified count once the status is partial.
-    assert "occurrences: 4 " not in section
+    assert "records: 4 " not in section
 
 
 # --------------------------------------------------------------------------- #
@@ -177,10 +177,10 @@ def test_malformed_numeric_counts_render_dashes_instead_of_crashing_or_zero() ->
         )
     }
     section = _section(_render(quality))  # must not raise
-    assert "unclassified occurrences: -- across -- logical testcase(s)" in section
-    assert "exact duplicate occurrences: --" in section
+    assert "unclassified records: -- in -- test(s)" in section
+    assert "exact duplicates: --" in section
     occurrences_line = next(
-        line for line in section.splitlines() if line.startswith("- unclassified occurrences")
+        line for line in section.splitlines() if line.startswith("- unclassified records")
     )
     assert "0" not in occurrences_line  # no fabricated zero anywhere on that line
 
@@ -194,4 +194,4 @@ def test_render_provider_without_quality_argument_has_no_observability_section()
     """Mirrors tests/test_report_golden.py's call shape exactly: `quality` is never passed,
     so the golden markdown must stay byte-identical -- no observability section appears."""
     md = render_provider("prov", groups=[], summary={}, coverage=None, units=[])
-    assert "## classification observability" not in md
+    assert "## records without a reason code" not in md

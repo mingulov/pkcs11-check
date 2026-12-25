@@ -5,8 +5,8 @@ dispatchable probe functions.  Output protocol lines are byte-identical to the
 originals so the parent classifiers require no changes.
 
 All probes run at Level.LOGIN.  Parent passes ``pin=None`` for no-login probes
-(init_pin_null, set_pin_*, init_token_*) so no auto-login occurs before the
-explicit C_Login / token-management call.
+(login_null_pin, init_pin_null, set_pin_*, init_token_*) so no auto-login occurs before the
+explicit C_Login / token-management call. The logins of ``_good_logins`` follow that call.
 
 Dispatch on ``params.extra["which"]``:
 
@@ -28,9 +28,10 @@ NULL buffer in random operations:
   ``"generate_random"``  -- C_GenerateRandom(buf=NULL, len=32)
 
 NULL PIN / state / wrapped-key:
+  ``"login_null_pin"``           -- C_Login(CKU_USER, pin=NULL, len=8); parent passes pin=None
   ``"init_pin_null"``            -- C_InitPIN(pin=NULL, len=8); parent passes pin=None
-  ``"set_pin_null_old_pin"``     -- C_SetPIN(old=NULL, old_len=8, new=valid, new_len=4)
-  ``"set_pin_null_new_pin"``     -- C_SetPIN(old=valid, old_len=4, new=NULL, new_len=8)
+  ``"set_pin_null_old_pin"``     -- C_SetPIN(old=NULL, old_len=8, new=configured PIN)
+  ``"set_pin_null_new_pin"``     -- C_SetPIN(old=configured PIN, new=NULL, new_len=8)
   ``"set_operation_state_null"`` -- C_SetOperationState(state=NULL, len=32)
   ``"unwrap_key_null_data"``     -- C_UnwrapKey(wrapped=NULL, wrapped_len=32)
 
@@ -90,9 +91,11 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
     CKU_SO,
+    CKU_USER,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
+from pkcs11_check.testcases._probes._good_logins import configured_pin, good_logins
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 
@@ -400,6 +403,15 @@ def _run_generate_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _run_login_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """C_Login(sh, CKU_USER, NULL, 8) -- NULL pin pointer with non-zero length."""
+    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    rv = ctx.raw.C_Login(ctx.sh, CKU_USER, None, 8)
+    print(f"rv={int(rv)}", flush=True)
+    tell_pin_path(ctx, rv)
+    good_logins(ctx)
+
+
 def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_Login(SO, NULL, 0) then C_InitPIN(pin=NULL, len=8).
 
@@ -412,48 +424,57 @@ def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     print(f"so_login_rv={int(rv_login)}")
     tell_pin_path(ctx, rv_login)
     rv = raw.C_InitPIN(sh, None, 8)
-    print(f"rv={int(rv)}")
+    print(f"rv={int(rv)}", flush=True)
     tell_pin_path(ctx, rv)
+    good_logins(ctx, user=rv == CKR_OK)
 
 
 def _run_set_pin_null_old_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_SetPIN(old=NULL, old_len=8, new=valid, new_len=4).
+    """C_SetPIN(old=NULL, old_len=8, new=valid).
 
-    Parent passes ``pin=None`` so no auto-login occurs before this call.
+    Parent passes ``pin=None`` so no auto-login occurs before this call. The new PIN is the
+    one that the token has: a module that accepts the call then changes nothing.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    pin_buf = (ctypes.c_ubyte * 4)(0x31, 0x32, 0x33, 0x34)
+    pin = configured_pin() or b"1234"
+    pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
     rv = raw.C_SetPIN(
         sh,
         None,
         8,
         ctypes.cast(ctypes.pointer(pin_buf), CK_UTF8CHAR_PTR),
-        4,
+        len(pin),
     )
-    print(f"rv={int(rv)}")
+    print(f"rv={int(rv)}", flush=True)
     tell_pin_path(ctx, rv)
+    good_logins(ctx)
 
 
 def _run_set_pin_null_new_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_SetPIN(old=valid, old_len=4, new=NULL, new_len=8).
+    """C_SetPIN(old=valid, new=NULL, new_len=8).
 
-    Parent passes ``pin=None`` so no auto-login occurs before this call.
+    Parent passes ``pin=None`` so no auto-login occurs before this call. The old PIN is the
+    configured one: with another one this would be a wrong try, and the module need not look
+    at the new PIN.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
-    pin_buf = (ctypes.c_ubyte * 4)(0x31, 0x32, 0x33, 0x34)
+    pin = configured_pin()
+    assert pin is not None, "the parent needs a configured PIN"
+    pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
     rv = raw.C_SetPIN(
         sh,
         ctypes.cast(ctypes.pointer(pin_buf), CK_UTF8CHAR_PTR),
-        4,
+        len(pin),
         None,
         8,
     )
-    print(f"rv={int(rv)}")
+    print(f"rv={int(rv)}", flush=True)
     tell_pin_path(ctx, rv)
+    good_logins(ctx)
 
 
 def _run_set_operation_state_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -832,8 +853,9 @@ def _run_init_token_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         8,
         ctypes.cast(ctypes.pointer(label_buf), CK_UTF8CHAR_PTR),
     )
-    print(f"rv={int(rv)}")
+    print(f"rv={int(rv)}", flush=True)
     tell_pin_path(ctx, rv)
+    good_logins(ctx, user=rv == CKR_OK)
 
 
 def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -853,7 +875,13 @@ def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
         4,
         None,
     )
-    print(f"rv={int(rv)}")
+    print(f"rv={int(rv)}", flush=True)
+    good_logins(ctx, user=rv == CKR_OK)
+
+
+def _run_good_logins(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """Only the logins, after a probe that did not get to them."""
+    good_logins(ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -862,6 +890,8 @@ def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
 
 
 _DISPATCH: dict[str, Callable[[ProbeContext, dict[str, Any]], None]] = {
+    "good_logins": _run_good_logins,
+    "login_null_pin": _run_login_null_pin,
     "update_encrypt": _run_update_encrypt,
     "update_decrypt": _run_update_decrypt,
     "update_sign": _run_update_sign,

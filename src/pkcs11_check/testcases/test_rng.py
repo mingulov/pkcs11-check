@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.recipes import generate_random
+from pkcs11_check.testcases._size_limit import large_request, random_data
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 
 pytestmark = pytest.mark.security
@@ -34,7 +36,7 @@ class TestRNGBasic:
 
     def test_nonzero_output(self, p11_session: Any) -> None:
         """1KB of random data should not be all zeros."""
-        data = p11_session.generate_random(8192)  # 1024 bytes
+        data = random_data(p11_session, 1024)
         assert data != bytes(1024)
 
     def test_nonzero_small(self, p11_session: Any) -> None:
@@ -53,7 +55,11 @@ class TestRNGBasic:
     def test_different_lengths(self, p11_session: Any) -> None:
         """Generate random at various sizes - all must succeed."""
         for bits in [8, 64, 128, 256, 512, 1024, 8192]:
-            data = p11_session.generate_random(bits)
+            data = large_request(
+                lambda size: generate_random(p11_session.raw, p11_session.sh, size),
+                bits // 8,
+                "C_GenerateRandom",
+            )
             assert len(data) == bits // 8
 
 
@@ -66,7 +72,7 @@ class TestRNGStatistical:
         For 10KB of data, the count of set bits should be within
         [39000, 41000] out of 81920 (50% +/- ~1.2%).
         """
-        data = p11_session.generate_random(81920)  # 10240 bytes
+        data = random_data(p11_session, 10240)
         bit_count = sum(bin(byte).count("1") for byte in data)
         total_bits = len(data) * 8
 
@@ -82,7 +88,7 @@ class TestRNGStatistical:
         For 10KB of data, each byte value should appear ~40 times (10240/256).
         Flag if any value appears more than 3x expected.
         """
-        data = p11_session.generate_random(81920)  # 10240 bytes
+        data = random_data(p11_session, 10240)
         counts = [0] * 256
         for byte in data:
             counts[byte] += 1
@@ -107,7 +113,7 @@ class TestRNGStatistical:
         For truly random data, Shannon entropy = log2(256) = 8.0.
         We allow down to 7.9 bits/byte (very conservative threshold).
         """
-        data = p11_session.generate_random(81920)  # 10240 bytes
+        data = random_data(p11_session, 10240)
         counts = [0] * 256
         for byte in data:
             counts[byte] += 1
@@ -129,7 +135,7 @@ class TestRNGStatistical:
         For random data, the number of runs should be roughly half
         the total bits. A very low or high run count suggests patterns.
         """
-        data = p11_session.generate_random(8192)  # 1024 bytes
+        data = random_data(p11_session, 1024)
         total_bits = len(data) * 8
 
         # Count runs (transitions between 0 and 1)

@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._search_match import check_selects, wanted_and_other
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
@@ -160,32 +161,33 @@ class TestDataObjectCreate:
     def test_create_data_object_large_value(self, p11_raw_session: Any) -> None:
         """CKO_DATA with 64KB value - tests large blob storage."""
         rs = p11_raw_session
-        label = _unique_label()
         big_data = bytes(range(256)) * 256  # 64KB
-        h = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_LABEL: label,
-                CKA_VALUE: big_data,
-                CKA_TOKEN: False,
-            },
-        )
-        try:
-            attrs = read_attributes(rs.raw, rs.sh, h, [CKA_VALUE])
-            value = attr_or_record(
-                attrs,
-                CKA_VALUE,
-                inherit_mechanism=False,
-                label="CKA_VALUE:large-data-object",
-                reason="not_operational",
+
+        def roundtrip(size: int) -> None:
+            h = create_object(
+                rs.raw,
+                rs.sh,
+                {
+                    CKA_CLASS: CKO_DATA,
+                    CKA_LABEL: _unique_label(),
+                    CKA_VALUE: big_data[:size],
+                    CKA_TOKEN: False,
+                },
             )
-            if value is MISSING_ATTRIBUTE:
-                return
-            assert value == big_data
-        finally:
-            destroy_quietly(rs.raw, rs.sh, h)
+            try:
+                attrs = read_attributes(rs.raw, rs.sh, h, [CKA_VALUE])
+                value = attr_or_record(
+                    attrs,
+                    CKA_VALUE,
+                    inherit_mechanism=False,
+                    label="CKA_VALUE:large-data-object",
+                    reason="not_operational",
+                )
+                assert value is MISSING_ATTRIBUTE or value == big_data[:size]
+            finally:
+                destroy_quietly(rs.raw, rs.sh, h)
+
+        large_request(roundtrip, len(big_data), "C_CreateObject")
 
 
 class TestDataObjectSearch:

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core._unit_discovery import load_isolation_policy
 from tests._plain_cli_runner import PIPED
 
 _DAMAGED = {
@@ -76,6 +77,8 @@ def test_prior_results_with_other_content(tmp_path: Path, units: object) -> None
 def test_a_journal_folder_that_is_missing_or_empty(tmp_path: Path) -> None:
     assert "not a folder" in _one_line_error(["crash-calls", str(tmp_path / "no")])
     assert "no journals" in _one_line_error(["crash-calls", str(tmp_path)])
+    (tmp_path / "report.jsonl").write_text('{"$report_type": "SessionStart"}\n', encoding="utf-8")
+    assert "report.jsonl is no journal" in _one_line_error(["crash-calls", str(tmp_path)])
 
 
 def test_journals_without_and_with_a_call_that_did_not_return(tmp_path: Path) -> None:
@@ -109,3 +112,11 @@ def test_an_unknown_category() -> None:
     result = PIPED.invoke(app, ["list", "-c", "sign"])
     assert result.exit_code == 0
     assert "Sign / Verify" in result.stdout
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "\\"])
+def test_a_damaged_policy_file_is_named(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "policy.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="policy.json"):
+        load_isolation_policy(path)

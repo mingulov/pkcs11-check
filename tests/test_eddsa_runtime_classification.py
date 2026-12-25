@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_EC_POINT, CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED
+from pkcs11_check.raw.types_std import (
+    CKA_EC_POINT,
+    CKR_ARGUMENTS_BAD,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+)
 from pkcs11_check.testcases import test_eddsa
 from pkcs11_check.testcases._ec_export import RawECPointFamily
 
@@ -170,3 +175,20 @@ def test_acvp_eddsa_sigver_import_runtime_failure_is_xfail(
 
     with pytest.raises(pytest.xfail.Exception, match="public-key import rejected"):
         test_acvp_eddsa.test_acvp_eddsa_sigver(rs, "EDDSA-SigVer-ED-25519-tc1", vec)
+
+
+def test_only_a_signature_may_be_refused_with_arguments_bad(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signing gets the verdict of test_mech_sign.py; a verification stays a failure."""
+
+    def refuse(*_args: object, **_kwargs: object) -> Any:
+        raise CkrAssertionError("Unexpected CK_RV CKR_ARGUMENTS_BAD", int(CKR_ARGUMENTS_BAD))
+
+    monkeypatch.setattr(test_eddsa, "sign_single", refuse)
+    monkeypatch.setattr(test_eddsa, "verify_single", refuse)
+    session = SimpleNamespace(raw=None, sh=1)
+    with pytest.raises(pytest.xfail.Exception, match="sign rejected: CKR_ARGUMENTS_BAD"):
+        test_eddsa._sign_eddsa(session, 1, b"message")
+    with pytest.raises(CkrAssertionError):
+        test_eddsa._verify_eddsa(session, 1, b"message", b"signature")

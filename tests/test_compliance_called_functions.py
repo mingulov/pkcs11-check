@@ -1,0 +1,111 @@
+"""The compliance report counts the functions that a run called, and says what is unknown."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.cli import compliance_cmd
+from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import PIPED
+
+_NODE = "testcases/test_probe.py::test_digest"
+
+
+def _coverage(**more: Any) -> dict[str, Any]:
+    return {
+        "function_coverage": {
+            "called_names": ["C_Digest", "C_GetFunctionList", "C_Initialize"],
+            "called_counts": {"C_Digest": 38, "C_Initialize": 2},
+            "bootstrap_counts": {"C_GetFunctionList": 1, "C_Initialize": 1},
+        },
+        **more,
+    }
+
+
+@pytest.fixture()
+def report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    (tmp_path / "module.so").touch()
+    probe = {"interface_version": "2.40", "mechanisms": {}}
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", lambda *_a, **_k: probe)
+
+    def run(output: str, coverage: dict[str, Any] | None, *, trace: bool = False) -> str:
+        arguments = ["compliance-report", "-m", str(tmp_path / "module.so"), "--output", output]
+        if coverage is not None:
+            unit = {
+                "target": _NODE.partition("::")[0],
+                "status": "passed",
+                "counts": {"passed": 1},
+            }
+            payload = {"kind": "test-run", "units": [unit], "coverage": coverage}
+            (tmp_path / "results.json").write_text(json.dumps(payload), encoding="utf-8")
+            arguments += ["--results", str(tmp_path / "results.json")]
+        if trace:
+            calls = [["pkcs11_rv_trace", [{"fn": "C_Digest", "rv": 0, "i": 0}]]]
+            row = {"$report_type": "TestReport", "nodeid": _NODE, "when": "call"}
+            row |= {"outcome": "passed", "user_properties": calls}
+            (tmp_path / "report.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+        result = PIPED.invoke(app, arguments, env={"COLUMNS": "200"})
+        assert result.exit_code == 0, result.output
+        return result.stdout + result.stderr
+
+    return run
+
+
+def _row(text: str, name: str) -> list[str]:
+    line = next(line for line in text.splitlines() if name in re.sub("[│┃]", " ", line).split())
+    return re.sub("[│┃]", " ", line).split()
+
+
+def test_the_functions_of_a_run_without_a_trace_are_counted(report: Any) -> None:
+    data = json.loads(report("json", _coverage()))
+    assert data["aggregate"]["functions_called"] == 3
+    assert data["aggregate"]["functions_tested"] is None
+    calls = {name: row["calls"] for name, row in data["functions"].items() if row["calls"]}
+    assert calls == {"C_Digest": 38, "C_GetFunctionList": 1, "C_Initialize": 3}
+    row = data["functions"]["C_Digest"]
+    assert row["status"] == "CALLED" and row["tests"] is None and row["passed"] is None
+    assert data["functions"]["C_Sign"]["status"] == "NOT_TESTED"
+    assert data["functions"]["C_Sign"]["calls"] == 0
+
+
+def test_the_table_shows_calls_as_calls(report: Any) -> None:
+    text = report("summary", _coverage())
+    assert "Functions: 3/104 called\n" in text
+    assert "--rv-trace" in text
+    assert _row(text, "Function") == ["Function", "Status", "Calls", "Passed", "Failed", "XFailed"]
+    assert _row(text, "C_Digest") == ["C_Digest", "CALLED", "38", "?", "?", "?"]
+    assert _row(text, "C_Sign") == ["C_Sign", "NOT_TESTED", "0", "0", "0", "0"]
+
+
+def test_a_trace_adds_what_the_tests_found(report: Any) -> None:
+    data = json.loads(report("json", _coverage(), trace=True))
+    row = data["functions"]["C_Digest"]
+    assert (row["status"], row["calls"], row["tests"], row["passed"]) == ("PASS", 38, 1, 1)
+    assert data["aggregate"]["functions_called"] == 3
+    assert data["aggregate"]["functions_tested"] == 1
+
+
+def test_a_lost_process_leaves_the_other_functions_unknown(report: Any) -> None:
+    lost = {"lost_processes": [{"target": "test_x.py", "test": None, "processes": 1}]}
+    coverage = _coverage(incomplete=True, **lost)
+    row = json.loads(report("json", coverage))["functions"]["C_Sign"]
+    assert row["status"] == "UNKNOWN" and row["calls"] is None and row["tests"] is None
+    text = report("summary", coverage)
+    assert "Functions: 3/104 called or more: 1 test process(es) ended" in text
+    assert _row(text, "C_Sign") == ["C_Sign", "UNKNOWN", "?", "?", "?", "?"]
+
+
+def test_a_run_that_called_nothing_has_a_real_zero(report: Any) -> None:
+    empty = {"function_coverage": {"called_names": [], "called_counts": {}}}
+    assert "Functions: 0/104 called\n" in report("summary", empty)
+
+
+def test_without_results_the_functions_are_unknown(report: Any) -> None:
+    text = report("summary", None)
+    assert "Functions: unknown without --results" in text
+    assert "0/104" not in text

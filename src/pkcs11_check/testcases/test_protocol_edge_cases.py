@@ -31,7 +31,6 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKO_DATA,
-    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
@@ -42,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, judge_repeated_call
 from pkcs11_check.testcases.conftest import classify_refusal, reject_or_classify
 
@@ -115,29 +115,15 @@ class TestResourceExhaustion:
 
     @pytest.mark.slow
     def test_generate_random_large(self, p11_raw_session: Any) -> None:
-        """Generate large random (1MB). Must not crash or hang.
-
-        Some modules return CKR_ARGUMENTS_BAD for large C_GenerateRandom
-        requests -- they have an internal size limit on single random
-        generation calls.
-        """
+        """Generate large random (1MB). Must not crash or hang."""
         rs = p11_raw_session
         from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 
         skip_unless_generate_random_supported(rs)
-        try:
-            data = generate_random(rs.raw, rs.sh, 1024 * 1024)
-            assert len(data) == 1024 * 1024
-        except AssertionError as exc:
-            from pkcs11_check.testcases.conftest import xfail_if_known_ckr
-
-            xfail_if_known_ckr(
-                exc,
-                {CKR_ARGUMENTS_BAD},
-                "some modules reject C_GenerateRandom(1MB) with CKR_ARGUMENTS_BAD "
-                "- internal size limit on single random generation calls",
-            )
-            raise
+        data = large_request(
+            lambda size: generate_random(rs.raw, rs.sh, size), 1024 * 1024, "C_GenerateRandom"
+        )
+        assert len(data) == 1024 * 1024
 
 
 class TestSpecAmbiguousCalls:

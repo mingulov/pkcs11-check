@@ -286,13 +286,35 @@ def _runtime_skip_reason(
     return None
 
 
+# Parameters that hold a mechanism, besides those that ``sub_param_name`` knows.
+_MECHANISM_PARAMS = frozenset(
+    {"DigestMechanism", "aeadMechanism", "digest", "signing", "underlying"}
+)
+
+
+def _sub_param_text(name: str, value: int) -> str:
+    """Return the text of a mechanism parameter, looked up in the table that it belongs to."""
+    from pkcs11_check.raw import types_std
+    from pkcs11_check.raw.api import ckm_name, constant_name, sub_param_name
+
+    if name == "prf":
+        # CK_PKCS5_PBKD2_PARAMS2.prf. Other CKP_* families have the same numbers.
+        for constant, number in vars(types_std).items():
+            if constant.startswith("CKP_PKCS5_PBKD2_") and int(number) == value:
+                return constant
+        return f"0x{value:08x}"
+    if name == "kdfMechanism":
+        return constant_name(value, "CKD_")
+    return ckm_name(value) if name in _MECHANISM_PARAMS else sub_param_name(name, value)
+
+
 def _build_one_stacked_string(mech_id: int, subs: dict[str, int]) -> str:
     """Build one stacked string like CKM_RSA_PKCS_OAEP[hashAlg=CKM_SHA256]."""
-    from pkcs11_check.raw.api import ckm_name, sub_param_name
+    from pkcs11_check.raw.api import ckm_name
 
     base = ckm_name(mech_id)
     if subs:
-        parts = ",".join(f"{k}={sub_param_name(k, v)}" for k, v in sorted(subs.items()))
+        parts = ",".join(f"{k}={_sub_param_text(k, v)}" for k, v in sorted(subs.items()))
         return f"{base}[{parts}]"
     return base
 

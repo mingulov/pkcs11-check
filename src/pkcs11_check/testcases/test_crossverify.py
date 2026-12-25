@@ -62,6 +62,7 @@ from pkcs11_check.testcases._generated_key import (
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     is_known_error,
@@ -370,8 +371,12 @@ class TestDigestCrossVerify:
     def test_sha256_large(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         _require_mechanisms(rs, "SHA256")
-        data = b"X" * 100_000
-        _assert_digest_matches(rs, CKM_SHA256, data, hashlib.sha256(data).digest())
+
+        def check(size: int) -> None:
+            data = b"X" * size
+            _assert_digest_matches(rs, CKM_SHA256, data, hashlib.sha256(data).digest())
+
+        large_request(check, 100_000, "C_Digest", mechanism=CKM_SHA256)
 
     def test_sha224(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session

@@ -374,7 +374,8 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
             label="CKF_RNG",
             operation="C_GenerateRandom",
             actual=rv,
-            summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)}",
+            summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)} "
+            f"for {length} bytes",
         )
 
     if rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):
@@ -453,8 +454,7 @@ def skip_unless_mechanism_flag(
     A missing operation flag is the module declaring it does not expose that
     operation for that mechanism -- a genuine capability absence, the one
     sanctioned skip category. The metadata deviation itself is recorded once by
-    test_mech_flags.py::test_expected_flags_present (see the resilience spec,
-    workspace docs/superpowers/specs/2026-06-15-pkcs11-check-resilience-design.md).
+    test_mech_flags.py::test_expected_flags_present.
     """
     if rs.has_mechanism_flag(mechanism, flag):
         return

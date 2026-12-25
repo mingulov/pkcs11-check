@@ -7,7 +7,7 @@ classic PKCS#11 Update/Final calls or reveal the provider's internal path.
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES,
+    CKM,
     CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_SHA256,
@@ -63,6 +64,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_for_mechanism,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -108,12 +110,13 @@ def _require_mechanism(rs: Any, name: str) -> None:
         pytest.skip(f"{name} not supported")
 
 
-def _xfail_streaming_reject(exc: AssertionError, mechanism: str, operation: str) -> None:
+def _xfail_streaming_reject(exc: AssertionError, mechanism: str, operation: str) -> NoReturn:
     xfail_if_known_ckr(
         exc,
         _STREAMING_RUNTIME_REJECT_RVS,
         f"{mechanism} advertised but {operation} is not operational",
     )
+    raise exc
 
 
 def _gen_aes_key_or_xfail(rs: Any, *, purpose: str) -> int:
@@ -214,15 +217,21 @@ class TestMultipartEncrypt:
         rs = p11_raw_session
         _require_mechanism(rs, "AES_ECB")
         key = _gen_aes_key_or_xfail(rs, purpose="AES-ECB one-shot control")
-        data = bytes(range(256)) * (num_blocks * 16 // 256 or 1)
-        data = data[: num_blocks * 16]
-        try:
+        pattern = bytes(range(256)) * (num_blocks * 16 // 256 or 1)
+
+        def roundtrip(size: int) -> None:
+            data = pattern[:size]
             try:
                 ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, data)
                 pt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "AES_ECB", "encrypt/decrypt")
             assert pt == data
+
+        try:
+            large_request(
+                roundtrip, num_blocks * 16, "C_Encrypt", "C_Decrypt", mechanism=CKM_AES_ECB
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -235,11 +244,15 @@ class TestMultipartEncrypt:
         data = b"\xab" * size
 
         p11_key, key_bytes = _import_aes_key(rs, key_bytes)
-        try:
+
+        def encrypt(length: int) -> bytes:
             try:
-                ct_p11 = encrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, data)
+                return encrypt_single(rs.raw, rs.sh, p11_key, CKM_AES_ECB, data[:length])
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "AES_ECB", "encrypt")
+
+        try:
+            ct_p11 = large_request(encrypt, size, "C_Encrypt", mechanism=CKM_AES_ECB)
 
             # Intentional CKM_AES_ECB reference vector for PKCS#11 interoperability.
             cipher = Cipher(algorithms.AES(key_bytes), modes.ECB())  # nosec B305
@@ -256,8 +269,9 @@ class TestMultipartEncrypt:
         _require_mechanism(rs, "AES_CBC")
         key = _gen_aes_key_or_xfail(rs, purpose="AES-CBC one-shot control")
         iv = b"\x00" * 16
-        data = b"\x42" * 4096
-        try:
+
+        def roundtrip(size: int) -> None:
+            data = b"\x42" * size
             try:
                 ct = encrypt_single(
                     rs.raw,
@@ -278,8 +292,23 @@ class TestMultipartEncrypt:
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "AES_CBC", "encrypt/decrypt")
             assert pt == data
+
+        try:
+            large_request(roundtrip, 4096, "C_Encrypt", "C_Decrypt", mechanism=CKM_AES_CBC)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+def _digest(rs: Any, mechanism: CKM, name: str, data: bytes) -> bytes:
+    """The digest of ``data``, which may be more than the module takes in one call."""
+
+    def digest(size: int) -> bytes:
+        try:
+            return digest_single(rs.raw, rs.sh, mechanism, data[:size])
+        except AssertionError as exc:
+            _xfail_streaming_reject(exc, name, "digest")
+
+    return large_request(digest, len(data), "C_Digest", mechanism=mechanism)
 
 
 class TestMultipartDigest:
@@ -291,10 +320,7 @@ class TestMultipartDigest:
         rs = p11_raw_session
         _require_mechanism(rs, "SHA256")
         data = b"\xcd" * size
-        try:
-            p11_digest = digest_single(rs.raw, rs.sh, CKM_SHA256, data)
-        except AssertionError as exc:
-            _xfail_streaming_reject(exc, "SHA256", "digest")
+        p11_digest = _digest(rs, CKM_SHA256, "SHA256", data)
         expected = hashlib.sha256(data).digest()
         assert p11_digest == expected
 
@@ -303,10 +329,7 @@ class TestMultipartDigest:
         rs = p11_raw_session
         _require_mechanism(rs, "SHA512")
         data = b"\xef" * (1024 * 1024)
-        try:
-            p11_digest = digest_single(rs.raw, rs.sh, CKM_SHA512, data)
-        except AssertionError as exc:
-            _xfail_streaming_reject(exc, "SHA512", "digest")
+        p11_digest = _digest(rs, CKM_SHA512, "SHA512", data)
         expected = hashlib.sha512(data).digest()
         assert p11_digest == expected
 
@@ -319,8 +342,9 @@ class TestMultipartSign:
         rs = p11_raw_session
         _require_mechanism(rs, "SHA256_RSA_PKCS")
         pub, priv = _gen_rsa_keypair_or_xfail(rs)
-        data = b"\x99" * 10240
-        try:
+
+        def sign_and_verify(size: int) -> None:
+            data = b"\x99" * size
             try:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             except AssertionError as exc:
@@ -331,6 +355,11 @@ class TestMultipartSign:
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "SHA256_RSA_PKCS", "verify")
             assert verified
+
+        try:
+            large_request(
+                sign_and_verify, 10240, "C_Sign", "C_Verify", mechanism=CKM_SHA256_RSA_PKCS
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -344,11 +373,15 @@ class TestMultipartSign:
         data = b"\x77" * 65536
 
         p11_key, key_bytes = _import_hmac_key(rs, key_bytes)
-        try:
+
+        def sign(size: int) -> bytes:
             try:
-                p11_mac = sign_single(rs.raw, rs.sh, p11_key, CKM_SHA256_HMAC, data)
+                return sign_single(rs.raw, rs.sh, p11_key, CKM_SHA256_HMAC, data[:size])
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "SHA256_HMAC", "sign")
+
+        try:
+            p11_mac = large_request(sign, len(data), "C_Sign", mechanism=CKM_SHA256_HMAC)
             expected = hmac_mod.new(key_bytes, data, hashlib.sha256).digest()
             assert p11_mac == expected
         finally:
