@@ -578,7 +578,9 @@ class _Every(Token):
     def call(self, sh: int, function: str, *args: Any) -> None:
         # Known anew each time, because a call may change the object.
         known_state.key_facts[KEY] = (int(ck.CKK_AES), 16, None, None)
-        known_state.object_facts[OBJECT] = known_state.ObjectFacts(int(ck.CKO_DATA), False, False)
+        known_state.object_facts[OBJECT] = known_state.ObjectFacts(
+            int(ck.CKO_DATA), None, False, False
+        )
         expect_rv(getattr(self.raw, function)(sh, *args), ck.CKR_OK)
 
 
