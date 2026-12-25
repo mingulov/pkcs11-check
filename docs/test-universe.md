@@ -16,7 +16,7 @@ failures, crashes, timeouts, or marker filters.
 
 > **Status (2026-05-28):** suite size is ~stable at **~109k** collected product-test nodes
 > (the classification fixes reframe vectors but barely change the count). Large counts (>1000)
-> are rounded to ~Xk to avoid churn; a minor refresh accompanies the FP-8 rerun.
+> are rounded to ~Xk to avoid churn.
 
 ## Headline Counts
 

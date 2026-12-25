@@ -14,6 +14,7 @@ from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.run_metrics import coverage_gap, run_is_incomplete
+from pkcs11_check.raw import types_std
 
 _FAIL_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _SEP = " · "  # middle dot, matching the existing report separator
@@ -90,7 +91,10 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
         else:
             invoked = int(mech.get("invoked", 0))
             extra = 0
-        line = f"mechanisms advertised {advertised} -> invoked {invoked}"
+        # The names of one number are aliases: the token lists that mechanism once.
+        numbers = len({getattr(types_std, str(name), name) for name in adv})
+        names = "" if numbers == advertised else f" names for {numbers} mechanisms"
+        line = f"mechanisms advertised {advertised}{names} -> invoked {invoked}"
         # Verdict buckets are additive fields: absent in legacy records,
         # where printing zeros would invent measurements that never
         # happened. Present-but-empty stays a measured zero. Each side
@@ -115,20 +119,48 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
     return _SEP.join(parts) if parts else None
 
 
+# The other numbers of tests in results.json, how they are called, and if a zero is shown.
+_TEST_COUNTS = (
+    ("failed", "failed", True),
+    ("crashed", "crashed", True),
+    ("timeout", "timeout", False),
+    ("error", "error", False),
+    ("xfailed", "xfailed", True),
+    ("xpassed", "xpassed", False),
+    ("skipped", "skipped", True),
+    ("crash_limited", "not run after crashes", False),
+    ("child_crash", "crashed child processes of tests", False),
+    ("child_timeout", "child processes of tests that hung", False),
+)
+
+
+def _tests_line(summary: dict[str, Any]) -> str:
+    """The numbers of tests; a number that the results do not have is not shown as zero."""
+    passed, total = int(summary.get("passed", 0)), int(summary["total"])
+    pct = f"{100 * passed / total:.0f}%" if total else "0%"
+    parts = [f"passed {passed}/{total} ({pct})"]
+    for key, text, zero in _TEST_COUNTS:
+        if key in summary and (zero or summary[key]):
+            parts.append(f"{text} {int(summary[key])}")
+    return _SEP.join(parts)
+
+
+def records(count: int) -> str:
+    """A number of records, which is not a number of tests."""
+    return f"{count} record" + ("" if count == 1 else "s")
+
+
 def health_lines(
     summary: dict[str, Any], coverage: dict[str, Any] | None, groups: list[dict[str, Any]]
 ) -> list[str]:
-    """Build the header health line(s): a counts/severity line plus a coverage funnel."""
-    passed = int(summary.get("passed", 0))
-    total = int(summary.get("total", 0))
-    pct = f"{100 * passed / total:.0f}%" if total else "0%"
+    """Build the header: the tests as results.json counts them, the records, the coverage."""
     counts = outcome_counts(groups)
     sev = fail_severity_counts(groups)
-
+    # Only results.json has the totals, and the crashes that ended a test process.
+    measured = "total" in summary
     parts = [
-        f"passed {passed}/{total} ({pct})",
         f"fail {counts['fail']} (CRITICAL {sev['CRITICAL']}{_SEP}HIGH {sev['HIGH']})",
-        f"crash {counts['crash']}",
+        f"crash {counts['crash']}" + ("" if measured else " or more"),
         f"xfail {counts['xfail']}",
     ]
     if counts["unclassified"]:
@@ -137,11 +169,11 @@ def health_lines(
         # F-035: the computed subtotal is header-visible, explicitly outside
         # the provider fail total (see outcome_counts partition).
         parts.append(f"harness-error {counts['harness_error']} (not provider failures)")
-    error = int(summary.get("error", 0))
-    if error:
-        parts.append(f"error {error}")
 
-    lines = [_SEP.join(parts)]
+    lines = [
+        _tests_line(summary) if measured else "passed unknown (give --results-json)",
+        f"records, also in brackets below (a test can have several): {_SEP.join(parts)}",
+    ]
     funnel = coverage_funnel(coverage)
     if funnel:
         lines.append(funnel)

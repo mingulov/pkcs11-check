@@ -45,7 +45,7 @@ key_inject = "unwrap"
 | `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. A run with destructive tests that can use it checks it once before the first test, see [commands.md](commands.md#wrong-pins-that-a-run-sends). |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
-PINs are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only.
+PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).
 
 ## Selecting what runs
 
@@ -133,7 +133,7 @@ The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a ca
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
-| `output` | `P11TEST_OUTPUT` | `rich` | CLI only | `rich`, `json`, or `junit`. Only `--output` applies. |
+| `output` | `P11TEST_OUTPUT` | `rich` | CLI only | `rich`, `json`, or `junit`. Only `--output` applies. `--output-file` needs `json` or `junit`. |
 | `log_level` | `P11TEST_LOG_LEVEL` | `INFO` | CLI only | Standard Python level name. Only the global `--log-level` flag applies. |
 | `rv_trace` | `P11TEST_RV_TRACE` | `false` | CLI > env > TOML | Record every `CK_RV` per test. See [rv-trace-design.md](rv-trace-design.md). The `PKCS11_CHECK_RV_TRACE` switch (below) also enables it. |
 | `rv_trace_compact` | `P11TEST_RV_TRACE_COMPACT` | none | CLI > env > TOML | Keep only the last N trace entries instead of all; at least 1. |
@@ -219,13 +219,14 @@ itself): `PKCS11_CHECK_BUILD_PROVENANCE`,
 `PKCS11_CHECK_FRAMEWORK_VERSION`, `PKCS11_CHECK_ISOLATION`,
 `PKCS11_CHECK_KEEP_PROBE_PARAMS`, `PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES`,
 `PKCS11_CHECK_MODULE_ISSUES`, `PKCS11_CHECK_NO_COLLECTION_CACHE`,
+`PKCS11_CHECK_PIN_FOLDER`,
 `PKCS11_CHECK_PREFLIGHT_EVIDENCE`, `PKCS11_CHECK_RUN_ID`,
 `PKCS11_CHECK_RV_TRACE`, `PKCS11_CHECK_RV_TRACE_COMPACT`,
 `PKCS11_CHECK_RV_TRACE_JOURNAL`, `PKCS11_CHECK_RV_TRACE_JOURNAL_DIR`,
 `PKCS11_CHECK_SELECTION_MANIFEST`, `PKCS11_CHECK_STATE_INLINE_RECORDS`,
 `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_CONF_ENV`,
-`PKCS11_CHECK_TOKEN_MINT_CMD`, `PKCS11_CHECK_UNIT_CHILD`. This list rots;
-the authoritative inventory is always
+`PKCS11_CHECK_TOKEN_MINT_CMD`, `PKCS11_CHECK_UNIT_CHILD`. The list can be
+incomplete; this command gives the current one:
 `grep -rho 'PKCS11_CHECK_[A-Z0-9_]*' src/ --include='*.py' | sort -u`.
 
 ## When a setting seems to be ignored

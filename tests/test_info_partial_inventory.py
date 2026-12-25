@@ -4,15 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 
 from pkcs11_check.cli import info_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.loader import RawSlot
 from pkcs11_check.raw.rv import expect_rv
-from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED, CKR_FUNCTION_FAILED, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKF_TOKEN_INITIALIZED,
+    CKM_AES_GCM,
+    CKR_FUNCTION_FAILED,
+    CKR_OK,
+)
 from tests._plain_cli_runner import PlainCliRunner
 
 SLOTS = {
@@ -54,6 +60,62 @@ def module_info(refusal: str) -> SimpleNamespace:
         get_slots=lambda *, token_present: slots,
         raw=SimpleNamespace(available_function_names=lambda: ["C_GetMechanismInfo"]),
     )
+
+
+class _Lib:
+    """One initialized token whose module leaves out some mechanism fields."""
+
+    def __init__(self, unset: str):
+        self.unset = unset.split("+")
+
+    def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
+        info._obj.flags = CKF_TOKEN_INITIALIZED
+        return int(CKR_OK)
+
+    def C_GetMechanismList(self, slot: int, out: Any, count: Any) -> int:  # noqa: N802
+        if out is not None:
+            out[0] = CKM_AES_GCM
+        count._obj.value = 1
+        return int(CKR_OK)
+
+    def C_GetMechanismInfo(self, slot: int, mechanism: int, info: Any) -> int:  # noqa: N802
+        for name, value in (("ulMinKeySize", 16), ("ulMaxKeySize", 32), ("flags", 1)):
+            if name not in self.unset:
+                setattr(info._obj, name, value)
+        return int(CKR_OK)
+
+
+def _read(unset: str) -> info_cmd.ModuleInfo:
+    slot = RawSlot(0, cast(Any, _Lib(unset)))
+    module = SimpleNamespace(
+        path="demo.so",
+        interface_version="2.40",
+        get_interface_list=lambda: [],
+        get_slots=lambda *, token_present: [slot],
+    )
+    with patch.object(info_cmd, "load_module", return_value=module):
+        return info_cmd._collect_module_info("demo.so", "auto")
+
+
+@pytest.mark.parametrize(
+    ("unset", "exit_code"),
+    [("", 0), ("flags", 0), ("ulMaxKeySize", 3), ("ulMinKeySize+flags", 3)],
+)
+def test_unset_flags_are_a_warning_and_an_unset_key_size_is_missing_data(
+    tmp_path: Path, unset: str, exit_code: int
+) -> None:
+    path = tmp_path / "inert"
+    path.touch()
+    info = _read(unset)
+    with patch.object(info_cmd, "_run_isolated", return_value=info):
+        r = PlainCliRunner().invoke(app, ["info", "--module", str(path)])
+    text = " ".join(r.output.split())
+    assert r.exit_code == exit_code, r.output
+    assert ("Incomplete:" in text) == (exit_code == 3)
+    assert ("Partial mechanism inventory: AES_GCM" in text) == (exit_code == 3)
+    assert (
+        "Warning: AES_GCM: C_GetMechanismInfo returns CKR_OK but does not set flags" in text
+    ) == (unset == "flags")
 
 
 def child(module: str, interface: str, refusal: str) -> Any:

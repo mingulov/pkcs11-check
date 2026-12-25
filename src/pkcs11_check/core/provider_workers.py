@@ -92,6 +92,7 @@ class WorkerLane:
                 write_through=True,
             ),
             width=main.width,
+            soft_wrap=main.soft_wrap,
             force_terminal=main.is_terminal,
             no_color=main.no_color,
             legacy_windows=False,

@@ -56,6 +56,38 @@ def _run(root: Path, *args: str) -> int:
         return exc.code if isinstance(exc.code, int) else 1
 
 
+def test_output_folder_that_is_a_file_is_an_input_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "out").write_text("keep me", encoding="utf-8")
+    report = _report(tmp_path, "one")
+    assert _run(tmp_path, "--provider", "one", "--report-log", report) == 2
+    assert "pkcs11-check-report: error: cannot write to" in capsys.readouterr().err
+    assert (tmp_path / "out").read_text(encoding="utf-8") == "keep me"
+
+
+def test_report_that_cannot_be_written_is_an_input_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "out" / "one.md").mkdir(parents=True)
+    report = _report(tmp_path, "one")
+    assert _run(tmp_path, "--provider", "one", "--report-log", report) == 2
+    assert "pkcs11-check-report: error: cannot write to" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["../x", "sub/x", "sub\\x", "..", ""])
+def test_provider_name_is_a_file_name_and_no_path(
+    tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "out" / "sub").mkdir(parents=True)
+    report = _report(tmp_path, "one")
+    before = sorted(tmp_path.rglob("*"))
+    assert _run(tmp_path, "--provider", name, "--report-log", report) == 2
+    assert _run(tmp_path, "--report-log", f"{name}={report}") == 2
+    assert "the provider name must be a plain file name" in capsys.readouterr().err
+    assert sorted(tmp_path.rglob("*")) == before
+
+
 def _expect_rejection(root: Path, *args: str) -> None:
     code = _run(root, *args)
     assert code != 0

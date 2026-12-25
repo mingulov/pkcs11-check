@@ -86,6 +86,9 @@ class SlotInfo:
     # Per-mechanism metadata refusals: (mechanism name, CKR name). The slot
     # and its readable mechanisms stay visible; the inventory is partial.
     errors: tuple[tuple[str, str], ...] = ()
+    # Nothing that this command shows is missing, but the answer has a fault:
+    # (mechanism name, what is wrong). No reason to fail.
+    warnings: tuple[tuple[str, str], ...] = ()
     # --show-uri only, and only in the final response: never in progress or repr,
     # because a URI can carry a serial number.
     selector: CopyableURI | None = dataclasses.field(default=None, repr=False)
@@ -119,12 +122,16 @@ class _InfoStream:
     current: SlotInfo | None = None
     mechanisms: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)
     errors: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    warnings: list[tuple[str, str]] = dataclasses.field(default_factory=list)
 
     def slot(self) -> SlotInfo | None:
         if self.current is None:
             return None
         return dataclasses.replace(
-            self.current, mechanisms=tuple(self.mechanisms), errors=tuple(self.errors)
+            self.current,
+            mechanisms=tuple(self.mechanisms),
+            errors=tuple(self.errors),
+            warnings=tuple(self.warnings),
         )
 
     def observe(self, kind: str, payload: Any) -> None:
@@ -138,6 +145,7 @@ class _InfoStream:
             self.current = payload
             self.mechanisms = list(payload.mechanisms)
             self.errors = list(payload.errors)
+            self.warnings = list(payload.warnings)
         if kind == "names" and self.current is not None:
             self.mechanisms = [(name, "unknown", "unknown") for name in payload]
         if kind == "mechanism" and self.current is not None:
@@ -145,6 +153,8 @@ class _InfoStream:
             self.mechanisms[position] = row
         if kind == "error" and self.current is not None:
             self.errors.append(payload)
+        if kind == "warning" and self.current is not None:
+            self.warnings.append(payload)
 
     def snapshot(self) -> ModuleInfo | None:
         if self.header is None:
@@ -207,6 +217,7 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
         _progress("slot", SlotInfo(i, "", None, None, None, ()))
         mechs: list[tuple[str, str, str]] = []
         errors: list[tuple[str, str]] = []
+        warnings: list[tuple[str, str]] = []
 
         def add_mechanism(row: tuple[str, str, str]) -> None:
             index = len(mechs)
@@ -216,6 +227,10 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
         def add_error(row: tuple[str, str]) -> None:
             errors.append(row)
             _progress("error", row)
+
+        def add_warning(row: tuple[str, str]) -> None:
+            warnings.append(row)
+            _progress("warning", row)
 
         initialized = None
         label = ""
@@ -270,7 +285,9 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
                                 if observed.ckrs[-1] == 0
                                 else ckr_name(observed.ckrs[-1])
                             )
-                            add_error((name, detail))
+                            # The table has the key sizes, not the flags.
+                            sizes_read = {"min_key_size", "max_key_size"} <= set(fields)
+                            (add_warning if sizes_read else add_error)((name, detail))
                         add_mechanism(
                             (
                                 name,
@@ -304,6 +321,7 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
                 model=model,
                 mechanisms=tuple(mechs),
                 errors=tuple(errors),
+                warnings=tuple(warnings),
             )
         )
     if show_uri:
@@ -454,6 +472,8 @@ def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
             console.print(
                 f"    [yellow]Partial mechanism inventory: {name} unavailable ({ckr})[/yellow]"
             )
+        for name, text in slot.warnings:
+            console.print(f"    [yellow]Warning:[/yellow] {name}: {text}")
 
 
 def _render_selector(selector: CopyableURI) -> None:

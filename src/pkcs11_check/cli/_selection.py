@@ -9,12 +9,12 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.config_layers import load_selection_config
+from pkcs11_check.config_layers import find_unknown_variables, load_selection_config
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import (
     format_unresolved_moves,
@@ -104,16 +104,46 @@ def _build_list_selection_args(
     return args + pytest_filter_args(marker=combined_marker, match=match, category=category)
 
 
+def _shipped_path(head: str) -> str | None:
+    """Where ``head`` would be in the shipped testcases, or None if it leads elsewhere."""
+    relative = PurePath(head)
+    if relative.parts[:1] == ("testcases",):
+        relative = relative.relative_to("testcases")
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        return None
+    return str(Path(_TESTCASES_DIR) / relative)
+
+
+def _with_its_folder(head: str) -> str | None:
+    """The path that a short name means: a test file of the suite, or an ID of a report.
+
+    The IDs in the reports have no slash at the start.
+    """
+    shipped = _shipped_path(head)
+    if shipped is not None and Path(shipped).exists():
+        return shipped
+    from_root = Path(os.path.abspath(os.sep)) / head
+    return str(from_root) if head.endswith(".py") and from_root.is_file() else None
+
+
 def follow_moved_targets(targets: list[str], *, console: Console) -> list[str]:
-    """Replace a path that is gone with the place its file moved to, and say so."""
+    """Complete a short name, and replace a path that is gone with the place its file moved to.
+
+    A path that exists always counts as it is given. A move is announced.
+    """
     current: list[str] = []
     for target in targets:
         head = target.partition("::")[0]
-        if not Path(head).exists():
+        if head and not Path(head).exists():
+            rest = target.removeprefix(head)
+            if (found := _with_its_folder(head)) is not None:
+                current.append(found + rest)
+                continue
             moved = shipped_moved_tests()
             # A path given from inside the tree names testcases/ only once it is absolute.
-            absolute = os.path.abspath(head) + target.removeprefix(head)
-            new = moved.new_nodeid(target) or moved.new_nodeid(absolute)
+            new = moved.new_nodeid(target) or moved.new_nodeid(os.path.abspath(head) + rest)
+            if new is None and (shipped := _shipped_path(head)) is not None:
+                new = moved.new_nodeid(shipped + rest)
             if new is not None and Path(new.partition("::")[0]).is_file():
                 console.print(
                     f"[yellow]Moved test file:[/yellow] {escape(target)} is now {escape(new)}",
@@ -122,6 +152,12 @@ def follow_moved_targets(targets: list[str], *, console: Console) -> list[str]:
                 target = new
         current.append(target)
     return current
+
+
+def warn_unknown_variables(console: Console) -> None:
+    """Name each ``P11TEST_`` variable that nothing reads, as ``test`` does."""
+    for text in find_unknown_variables(os.environ):
+        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
 
 
 def print_unresolved_moves(unresolved: Iterable[tuple[str, str]], *, console: Console) -> None:

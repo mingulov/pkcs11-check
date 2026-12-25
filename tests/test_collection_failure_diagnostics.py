@@ -227,3 +227,18 @@ def test_collection_fallback_survives_corrupt_byte_mid_stream(tmp_path: Path) ->
     )
     assert report.read_bytes() == before
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_the_reason_comes_first_and_the_list_of_tests_is_left_out() -> None:
+    listing = "".join(f"testcases/test_a.py::test_one[x::{i}]\n" for i in range(5000))
+    msg = collection_failure_message(
+        returncode=4,
+        stdout=listing + "\nERROR testcases/test_b.py::test_two - boom\n",
+        stderr="ERROR: Wrong expression passed to '-k': a and (\n",
+        targets=[],
+        pytest_args=["-k", "a and ("],
+    )
+    assert msg.splitlines()[1] == "Wrong expression passed to '-k': a and ("
+    assert "test_one" not in msg
+    assert "stdout (without the IDs of 5000 tests):" in msg
+    assert "ERROR testcases/test_b.py::test_two - boom" in msg

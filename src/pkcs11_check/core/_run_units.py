@@ -7,14 +7,15 @@ never from file_runner, so the re-export surface in file_runner stays cycle-free
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
+from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
 IsolationGranularity = Literal["file", "test"]
@@ -162,6 +163,14 @@ def _nodeid_spellings(file_unit: str, canonical: str) -> tuple[str, ...]:
     return (canonical,) if native == canonical else (canonical, native)
 
 
+def _counters_line(summary: Mapping[str, Any], *, partial: bool) -> str:
+    counters = ", ".join(f"{summary[key]} {key}" for key in RESULT_OUTCOME_KEYS if summary.get(key))
+    if partial and not counters:
+        return "Report counters: unavailable (incomplete detail)"
+    suffix = " (incomplete)" if partial else ""
+    return f"Report counters{suffix}: {counters or '0 recorded outcomes'}"
+
+
 def _report_counter_lines(
     state: FileRunState,
     details: Mapping[str, Mapping[str, Any]],
@@ -202,12 +211,7 @@ def _report_counter_lines(
             empty += 1
 
     partial |= unproved > 0
-    counters = ", ".join(f"{summary[key]} {key}" for key in RESULT_OUTCOME_KEYS if summary.get(key))
-    if partial and not counters:
-        lines = ["Report counters: unavailable (incomplete detail)"]
-    else:
-        suffix = " (incomplete)" if partial else ""
-        lines = [f"Report counters{suffix}: {counters or '0 recorded outcomes'}"]
+    lines = [_counters_line(summary, partial=partial)]
     pre = []
     if skipped:
         pre.append(f"{skipped} skipped case{'s' if skipped != 1 else ''}")
@@ -218,6 +222,83 @@ def _report_counter_lines(
     if pre:
         lines.append("Pre-execution: " + ", ".join(pre))
     return lines
+
+
+#: How many names the end of a run shows. A broken module fails thousands of tests.
+_SHOWN_FAILED_TESTS = 50
+
+
+def _failed_test_lines(payload: Mapping[str, Any], report: Path | None) -> list[str]:
+    """The complete names of the failed and crashed tests, for the end of a run."""
+
+    def word(test: Mapping[str, Any]) -> str:
+        killed = test["outcome"] == "crashed" and is_external_kill(test.get("returncode"))
+        return "KILLED" if killed else str(test["outcome"]).upper()
+
+    names = [
+        f"  {word(test)} {test['nodeid']}"
+        for unit in payload.get("units", ())
+        for test in unit.get("tests", ())
+        if test.get("outcome") in ("failed", "error", "crashed", "timeout")
+    ]
+    if not names:
+        return []
+    lines = [f"Failed and crashed tests ({len(names)}):", *names[:_SHOWN_FAILED_TESTS]]
+    if (more := len(names) - _SHOWN_FAILED_TESTS) > 0:
+        place = f"see {report}" if report else "a run with --output json writes them all to a file"
+        lines.append(f"  and {more} more, {place}")
+    return lines
+
+
+def _incomplete_lines(payload: Mapping[str, Any], gaps: Sequence[str]) -> list[str]:
+    """Why a run is incomplete; ``gaps`` are the reasons that only the runner knows."""
+    summary = payload.get("summary", {})
+    if not (summary.get("incomplete") or gaps):
+        return []
+
+    def files(units: Iterable[Mapping[str, Any]]) -> str:
+        names = dict.fromkeys(
+            PurePosixPath(str(unit.get("target")).split("::")[0].replace("\\", "/")).name
+            for unit in units
+        )
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        return ", ".join(list(names)[:5]) + more
+
+    units = [unit for unit in payload.get("units", ()) if isinstance(unit, Mapping)]
+    reasons = list(gaps)
+    if limited := [u for u in units if (u.get("counts") or {}).get("crash_limited")]:
+        number = summary.get("crash_limited", 0)
+        reasons.append(f"{number} test(s) not run after the last allowed crash of {files(limited)}")
+    timeouts = [
+        u for u in units if u.get("status") == "timeout" or (u.get("counts") or {}).get("timeout")
+    ]
+    if timeouts:
+        reasons.append(f"a test or its process timed out in {files(timeouts)}")
+    for target in payload.get("lost_targets", ()):
+        reasons.append(f"the token of worker {target.get('id')} was lost")
+    if limit := payload.get("execution_limit"):
+        reasons.append(f"{limit.get('unstarted_units')} test unit(s) were not started")
+    if not reasons:
+        unproved = [
+            u for u in units if u.get("incomplete") or u.get("completion_verified") is False
+        ]
+        where = f": {files(unproved)}" if unproved else ""
+        reasons.append(f"reported units are incomplete{where}")
+    return [f"INCOMPLETE {reason}" for reason in reasons]
+
+
+def _unit_totals_line(state: FileRunState) -> str:
+    counts: dict[str, int] = {}
+    for result in state.results:
+        counts[result.status] = counts.get(result.status, 0) + 1
+    parts = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
+    return f"Scheduler units | Totals: {parts} ({len(state.results)} total)"
+
+
+def _reports_line(*reports: Path | str | None) -> str:
+    """Where the reports of a run are."""
+    names = [str(report) for report in reports if report is not None]
+    return f"Reports: {', '.join(names) or 'none, --output json --output-file FILE writes them'}"
 
 
 def _state_summary(state: FileRunState) -> dict[str, int]:

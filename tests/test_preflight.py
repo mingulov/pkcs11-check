@@ -109,8 +109,7 @@ def test_probe_capabilities_negative_slot_is_error_not_wrap(tmp_path: Path) -> N
 
 
 def test_probe_capabilities_out_of_range_slot_is_error(tmp_path: Path) -> None:
-    # H-9 regression pin: the out-of-range message is preserved verbatim
-    # (doctor + preflight consumers match on it).
+    # `doctor` recognizes the start of the message.
     module_path = tmp_path / "module.so"
     module_path.touch()
     mock_slot = MagicMock()
@@ -121,7 +120,9 @@ def test_probe_capabilities_out_of_range_slot_is_error(tmp_path: Path) -> None:
         manifest = probe_capabilities(module_path, interface="auto", slot=9)
 
     assert manifest.status == "error"
-    assert manifest.error == "IndexError: slot 9 not found (token-present slots: 2)"
+    assert manifest.error is not None
+    assert manifest.error.startswith("IndexError: slot 9 not found: ")
+    assert "2 slot(s) with a token" in manifest.error
 
 
 def test_advertised_mechanism_info_failure_is_recorded_per_mechanism(

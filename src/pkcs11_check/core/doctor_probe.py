@@ -140,6 +140,14 @@ def _probe_profile_login(
     return result
 
 
+#: C_Login with a NULL PIN would make the token ask somebody for it, so it is never tried.
+PIN_AT_READER = (
+    "the token refuses the PIN of the call (CKR_ARGUMENTS_BAD) and wants it at its own reader "
+    "(CKF_PROTECTED_AUTHENTICATION_PATH), which a run cannot use; run without a PIN to test "
+    "what needs no login"
+)
+
+
 def _said(rv: int) -> str:
     return f"C_Login returned {ckr_name(rv)} (0x{rv:08x})"
 
@@ -235,9 +243,11 @@ def probe_login(
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
         CK_TOKEN_INFO,
+        CKF_PROTECTED_AUTHENTICATION_PATH,
         CKF_RW_SESSION,
         CKF_SERIAL_SESSION,
         CKF_WRITE_PROTECTED,
+        CKR_ARGUMENTS_BAD,
         CKR_OK,
         CKR_TOKEN_NOT_RECOGNIZED,
         CKR_TOKEN_WRITE_PROTECTED,
@@ -307,6 +317,12 @@ def probe_login(
             pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
             rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
         refusal = _pin_refusal(rv)
+        info = CK_TOKEN_INFO()
+        at_reader = (
+            rv == int(CKR_ARGUMENTS_BAD)
+            and raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
+            and bool(info.flags & CKF_PROTECTED_AUTHENTICATION_PATH)
+        )
         try:
             if pin and rv == int(CKR_OK):
                 raw.C_Logout(sess.value)
@@ -323,6 +339,8 @@ def probe_login(
             return protected
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe("token_not_recognized")
+        if at_reader:
+            return LoginProbe("pin_unusable", PIN_AT_READER)
         return _unclear_login(rv)
     finally:
         try:

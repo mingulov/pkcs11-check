@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from _pytest.outcomes import Skipped
 
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 from pkcs11_check.testcases import _throwaway_token
@@ -32,8 +36,25 @@ def test_the_destructive_config_scope_suspends_the_selection() -> None:
     assert os.environ[TARGET_BINDING_ENV] == "bound"
 
 
-def test_without_a_config_switch_the_selection_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The child still uses the configured token, so it is still confirmed."""
-    monkeypatch.delenv("PKCS11_CHECK_TOKEN_CONF_ENV")
-    with test_ckr_destructive._conf_env("conf"):
-        assert os.environ[TARGET_BINDING_ENV] == "bound"
+@pytest.mark.parametrize(
+    "missing", ["PKCS11_CHECK_THROWAWAY_MODULE", "PKCS11_CHECK_TOKEN_CONF_ENV"]
+)
+def test_no_throwaway_token_without_a_way_to_tell_the_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str
+) -> None:
+    """The module would otherwise use the token of the user."""
+    made = tmp_path / "made"
+    monkeypatch.setenv("PKCS11_CHECK_THROWAWAY_MODULE", "m.so")
+    monkeypatch.setenv("PKCS11_CHECK_TOKEN_CONF_ENV", "DEMO_CONF")
+    monkeypatch.setenv(
+        "PKCS11_CHECK_TOKEN_MINT_CMD",
+        f"\"{sys.executable}\" -c \"open(r'{made}', 'w')\"",
+    )
+    monkeypatch.delenv(missing)
+    monkeypatch.setattr(test_ckr_destructive, "run_probe", lambda *_a, **_k: pytest.fail("ran"))
+    config = SimpleNamespace(interface="auto")
+    with pytest.raises(Skipped):
+        test_ckr_destructive._run_destructive("init_token_wrong_so_pin", interface="auto")
+    with pytest.raises(Skipped):
+        test_ckr_destructive.TestInitPINErrors().test_init_pin_token_not_initialized(config)
+    assert not made.exists()

@@ -257,7 +257,7 @@ from pkcs11_check._vector_effect import p11_vector as p11_vector
 from pkcs11_check._vector_effect import (
     pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
-from pkcs11_check.core import child_progress
+from pkcs11_check.core import changed_pins, child_progress
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
@@ -1227,6 +1227,8 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     _attach_check_evidence_to_report(item, report)
     _attach_classification_to_report(item, report, call=call)
     if getattr(report, "when", None) == "teardown":
+        if (reason := changed_pins.why_stopped()) is not None:
+            item.session.shouldstop = reason  # no further test may log in
         item.stash[_CLASSIFICATION_CURSOR] = 0
         item.stash[_PENDING_CLASSIFICATIONS] = []
         from pkcs11_check.classification import clear as clear_classifications

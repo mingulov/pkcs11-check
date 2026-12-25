@@ -55,6 +55,11 @@ if TYPE_CHECKING:
     from .api import RawPKCS11
 
 REASON = "no user PIN is configured, and the token requires a login (CKF_LOGIN_REQUIRED)"
+AT_READER = (
+    "no user PIN is configured, and the token wants it at its own reader "
+    "(CKF_PROTECTED_AUTHENTICATION_PATH), which a run cannot use. If the module also takes the "
+    "PIN of the call, set P11TEST_PIN or give --pin."
+)
 CODE = "CKR_USER_NOT_LOGGED_IN"
 _WORKED = "worked without a login"
 

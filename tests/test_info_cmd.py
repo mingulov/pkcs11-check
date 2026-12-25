@@ -101,8 +101,8 @@ def _find_softhsm() -> Path | None:
 
 
 # Read the module without any product code, so that `info` cannot grade itself.
-# Each mechanism is asked twice, from an all-zero and an all-one structure: an
-# answer is complete only if both calls succeed and return the same three values.
+# Each mechanism is asked twice, from an all-zero and an all-one structure: a
+# value was set only if both calls succeed and return the same value.
 _INDEPENDENT_READ = """
 import ctypes, json, sys
 
@@ -133,7 +133,7 @@ for slot in slots[: count.value]:
     check(lib.C_GetMechanismList(U(slot), None, ctypes.byref(count)))
     mechanisms = (U * count.value)()
     check(lib.C_GetMechanismList(U(slot), mechanisms, ctypes.byref(count)))
-    incomplete = []
+    incomplete, no_flags = [], []
     for mechanism in mechanisms[: count.value]:
         answers = []
         for fill in (0x00, 0xFF):
@@ -141,9 +141,17 @@ for slot in slots[: count.value]:
             ctypes.memset(ctypes.byref(info), fill, ctypes.sizeof(info))
             rv = lib.C_GetMechanismInfo(U(slot), U(mechanism), ctypes.byref(info))
             answers.append((rv, info.min, info.max, info.flags))
-        if answers[0] != answers[1] or answers[0][0] != 0:
+        if answers[0][:3] != answers[1][:3] or answers[0][0] != 0:
             incomplete.append(mechanism)
-    report.append({"mechanisms": list(mechanisms[: count.value]), "incomplete": incomplete})
+        elif answers[0][3] != answers[1][3]:
+            no_flags.append(mechanism)
+    report.append(
+        {
+            "mechanisms": list(mechanisms[: count.value]),
+            "incomplete": incomplete,
+            "no_flags": no_flags,
+        }
+    )
 check(lib.C_Finalize(None))
 print(json.dumps(report))
 """
@@ -200,13 +208,15 @@ def test_info_success_against_softhsm(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     assert probe.returncode == 0, probe.stderr
     (token,) = json.loads(probe.stdout)
-    incomplete = sorted(
-        info_cmd._mech_sort_key(MechValue(mechanism)) for mechanism in token["incomplete"]
+    incomplete, no_flags = (
+        sorted(info_cmd._mech_sort_key(MechValue(mechanism)) for mechanism in token[key])
+        for key in ("incomplete", "no_flags")
     )
 
     result = runner.invoke(app, ["info", "--module", str(module)])
 
-    # A module that leaves output unwritten must fail `info`, naming each case.
+    # A key size that the module leaves unwritten must fail `info`, unset flags must not.
+    # Each case is named.
     assert result.exit_code == (3 if incomplete else 0), result.output
     assert "Module:" in result.output
     assert "Slots with tokens:" in result.output
@@ -215,6 +225,7 @@ def test_info_success_against_softhsm(tmp_path: Path, monkeypatch: pytest.Monkey
     assert sorted(re.findall(r"Partial mechanism inventory: (\S+) unavailable", text)) == (
         incomplete
     ), result.output
+    assert sorted(re.findall(r"Warning: (\S+): C_GetMechanismInfo", text)) == no_flags
 
 
 def _fake_module(slots: list[tuple[str, int]]) -> object:
