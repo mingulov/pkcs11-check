@@ -37,6 +37,16 @@ REQUESTS = [
         test_ckr_verify.TestVerifyInitErrors.test_mechanism_invalid,
         ck.CKR_MECHANISM_INVALID,
     ),
+    (
+        "C_EncapsulateKey",
+        test_ckr_kem.TestEncapsulateKeyErrors.test_mechanism_invalid,
+        ck.CKR_MECHANISM_INVALID,
+    ),
+    (
+        "C_DecapsulateKey",
+        test_ckr_kem.TestDecapsulateKeyErrors.test_mechanism_invalid,
+        ck.CKR_MECHANISM_INVALID,
+    ),
 ]
 
 
