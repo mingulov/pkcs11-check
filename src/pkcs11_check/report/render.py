@@ -26,6 +26,7 @@ from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
+from pkcs11_check.core.run_metrics import coverage_gap
 from pkcs11_check.provenance import data_commit
 from pkcs11_check.raw.rv import is_vendor_defined_ckr
 from pkcs11_check.raw.write_protection import describe_skips
@@ -645,7 +646,9 @@ def render_provider(
     mech_cov = (coverage or {}).get("mechanism_coverage")
     fsc = (quality or {}).get("framework_skip_candidates")
     mech_findings = (quality or {}).get("mechanism_findings")
-    capability = render_capability_gaps(mech_cov, fsc, mech_findings).rstrip()
+    capability = render_capability_gaps(
+        mech_cov, fsc, mech_findings, coverage_gap(coverage)
+    ).rstrip()
     contradiction = _in_range_contradiction_line(groups)
     if contradiction:
         capability = f"{capability}\n{contradiction}"

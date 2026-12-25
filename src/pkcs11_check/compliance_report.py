@@ -28,7 +28,11 @@ from pkcs11_check.core.report_log import (
     outcome_is_higher as _trace_outcome_is_higher,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS as _OUTCOME_KEYS
-from pkcs11_check.core.run_metrics import run_is_incomplete, unit_is_evidence_only
+from pkcs11_check.core.run_metrics import (
+    coverage_gap,
+    run_is_incomplete,
+    unit_is_evidence_only,
+)
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 
 # _OUTCOME_KEYS is the single canonical outcome vocabulary (core.run_metrics); importing it
@@ -559,33 +563,51 @@ def _catalog_mechanism_ids() -> dict[str, int]:
     return _CATALOG_MECHANISM_IDS
 
 
-def _collect_mechanisms(module: Any, slot_index: int = 0) -> dict[str, str]:
+@dataclasses.dataclass(frozen=True)
+class _MechanismProbe:
+    """Status of each standard mechanism, or why the module could not be asked."""
+
+    mechanisms: dict[str, str]
+    error: str | None = None
+    slot_missing: bool = False
+
+    def as_probe(self) -> dict[str, Any]:
+        return {
+            "mechanisms": self.mechanisms,
+            "mechanisms_error": self.error,
+            "slot_missing": self.slot_missing,
+        }
+
+
+def _collect_mechanisms(module: Any, slot_index: int = 0) -> _MechanismProbe:
     """Probe module for mechanism support against the standard list.
 
     ``slot_index`` is an ordinal into the token-present slot list,
     resolved through the shared slot resolver: an unavailable, negative,
     or out-of-range ordinal marks every mechanism ``ERROR`` instead of
-    wrapping (negative Python indexing) onto another token. Catalog
+    wrapping (negative Python indexing) onto another token. So does a
+    refused call. The error then says why. Catalog
     entries match by exact name for name-only adapters and by numeric ID
     for integer-carrying inventories, so one numeric ID advertised under
     an alias spelling still credits its catalog row -- and a different
     numeric ID never implies the base mechanism.
     """
     result: dict[str, str] = {}
+    unknown = {m: "ERROR" for m in STANDARD_MECHANISMS}
     try:
         slots = module.get_slots(token_present=True)
-    except Exception:
-        return {m: "ERROR" for m in STANDARD_MECHANISMS}
+    except Exception as exc:
+        return _MechanismProbe(unknown, f"the slot list cannot be read: {exc}")
 
     try:
         slot = resolve_slot_id(slots, slot_index)
-    except (ValueError, IndexError):
-        return {m: "ERROR" for m in STANDARD_MECHANISMS}
+    except (ValueError, IndexError) as exc:
+        return _MechanismProbe(unknown, str(exc), slot_missing=True)
 
     try:
         supported = slot.get_mechanisms()
-    except Exception:
-        return {m: "ERROR" for m in STANDARD_MECHANISMS}
+    except Exception as exc:
+        return _MechanismProbe(unknown, f"the mechanism list cannot be read: {exc}")
 
     supported_names: set[str] = set()
     supported_ids: set[int] = set()
@@ -606,7 +628,7 @@ def _collect_mechanisms(module: Any, slot_index: int = 0) -> dict[str, str]:
         else:
             result[mech_name] = "NOT_SUPPORTED"
 
-    return result
+    return _MechanismProbe(result)
 
 
 def _file_base(label: str) -> str:
@@ -2391,7 +2413,7 @@ def collect_compliance_module_probe(
     module = load_module(Path(module_path), interface=interface)
     return {
         "interface_version": getattr(module, "interface_version", "2.40"),
-        "mechanisms": _collect_mechanisms(module, slot_index=slot_index),
+        **_collect_mechanisms(module, slot_index=slot_index).as_probe(),
     }
 
 
@@ -2436,13 +2458,15 @@ def generate_report(
     if module_probe is not None:
         interface_version = str(module_probe.get("interface_version", "2.40"))
         mechanisms = dict(module_probe.get("mechanisms", {}))
+        mechanisms_error = module_probe.get("mechanisms_error")
     else:
         if module is None:
             raise TypeError("generate_report() requires module or module_probe")
         interface_version = getattr(module, "interface_version", "2.40")
 
         # Mechanism support
-        mechanisms = _collect_mechanisms(module, slot_index=slot_index)
+        probed = _collect_mechanisms(module, slot_index=slot_index)
+        mechanisms, mechanisms_error = probed.mechanisms, probed.error
 
     # Function coverage from test results. The summary-to-sidecar
     # association is resolved once, before both count and note extraction,
@@ -2545,7 +2569,9 @@ def generate_report(
     )
 
     # Aggregate scores
-    mechs_supported = sum(1 for v in mechanisms.values() if v == "SUPPORTED")
+    mechs_supported = (
+        None if mechanisms_error else sum(1 for v in mechanisms.values() if v == "SUPPORTED")
+    )
     funcs_tested = sum(1 for v in functions.values() if v["status"] not in {"NOT_TESTED", "SKIP"})
     ckr_total = ckr_coverage["total_specs"]
     ckr_tested = ckr_coverage["tested"]
@@ -2570,7 +2596,12 @@ def generate_report(
         "interface_version": interface_version,
         "timestamp": datetime.now(UTC).isoformat(),
         "mechanisms": mechanisms,
+        "mechanisms_error": mechanisms_error,
         "functions": functions,
+        "coverage_gap": coverage_gap(
+            _coverage_mapping_from_payload(selected_summary) if selected_summary else None
+        )
+        or None,
         "run_summary": run_summary,
         "ckr_coverage": ckr_coverage,
         "compliance_notes": compliance_notes,

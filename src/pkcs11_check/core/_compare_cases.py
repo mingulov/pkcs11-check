@@ -1,0 +1,290 @@
+"""Which tests stopped working between two results files, by name where one is known.
+
+A ``results.json`` names every test that did not pass, but gives only the number
+of the tests that passed. Their names are in the ``report.jsonl`` next to it. That
+log is used for a file only when it agrees with the results. Otherwise the numbers
+have to do, and the comparison says that the names are not known.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pkcs11_check.core.report_log import (
+    iter_report_log_records,
+    logical_test_vote,
+    map_report_record_outcome,
+    outcome_is_higher,
+)
+
+_FAILING = ("failed", "error", "crashed", "timeout")
+#: No failure, but the test did not do what a passed test does.
+_WORSE_THAN_PASSED = ("xfailed", "skipped")
+#: The runner gave these up; they have no result.
+_NOT_RUN = "crash_limited"
+#: ``after`` of tests that were only counted.
+NOT_PASSED = "xfailed or skipped"
+
+
+@dataclass(frozen=True)
+class CaseChange:
+    """One test, or ``number`` tests of one file whose names are not known."""
+
+    name: str
+    before: str
+    after: str
+    number: int = 1
+    """Of a file: how many tests at least, if ``after`` is :data:`NOT_PASSED`."""
+    perhaps_twice: int = 0
+    """How many of a ``number`` can be one test that the runner counted twice."""
+
+    @property
+    def named(self) -> bool:
+        return "::" in self.name
+
+
+@dataclass(frozen=True)
+class CaseChanges:
+    """What the tests say that the status of their files does not."""
+
+    no_longer_passing: tuple[CaseChange, ...] = ()
+    """Passed before, xfailed or skipped now. A test that fails now is not listed.
+
+    A test has a name here only if its earlier result is known.
+    """
+    missing: tuple[CaseChange, ...] = ()
+    """In the baseline, without a result now, in a file that both runs have."""
+    earlier_result_unknown: tuple[CaseChange, ...] = ()
+    """Xfailed or skipped now; the baseline does not tell what they were before."""
+    names_unknown: Mapping[str, str] = field(default_factory=dict)
+    """Side to the reason why its passed tests have no names."""
+
+
+@dataclass
+class _File:
+    counts: Counter[str] = field(default_factory=Counter)
+    counted: bool = True
+    named: dict[str, str] = field(default_factory=dict)
+    """Tests with a name and an outcome; the passed ones only if ``passed_named``."""
+    passed_named: bool = False
+
+    def number(self, *outcomes: str) -> int:
+        return sum(self.counts[outcome] for outcome in outcomes)
+
+    @property
+    def total(self) -> int:
+        return self.counts.total() - self.counts[_NOT_RUN]
+
+    def unnamed(self, *outcomes: str) -> int:
+        named = sum(outcome in outcomes for outcome in self.named.values())
+        return max(0, self.number(*outcomes) - named)
+
+    @property
+    def all_named(self) -> bool:
+        return self.passed_named and len(self.named) >= self.total
+
+
+class CaseSide:
+    """The tests of one results file, for each test file."""
+
+    def __init__(self, data: Mapping[str, Any], results: Path, normalize: Callable[[str], str]):
+        self.files: dict[str, _File] = {}
+        self.problem = ""
+        self._normalize = normalize
+        self.log = results.with_name("report.jsonl")
+        for unit in data.get("units", []):
+            name = normalize(str(unit.get("target", ""))).partition("::")[0]
+            file = self.files.setdefault(name, _File())
+            counts = unit.get("counts")
+            if isinstance(counts, Mapping):
+                file.counts.update({k: v for k, v in counts.items() if type(v) is int})
+            elif unit.get("status") != "empty":
+                file.counted = False
+            for test in unit.get("tests") or ():
+                self._name(file, test.get("nodeid"), str(test.get("outcome", "")))
+            skipped = unit.get("_logical_skip_reasons")
+            for nodeid in skipped if isinstance(skipped, Mapping) else ():
+                self._name(file, nodeid, "skipped")
+
+    def _name(self, file: _File, nodeid: object, outcome: str) -> None:
+        name = self._normalize(str(nodeid or ""))
+        if name and outcome_is_higher(outcome, file.named.get(name)):
+            file.named[name] = outcome
+
+    def read_names(self, files: Collection[str]) -> None:
+        """Name the passed tests of ``files`` from the report log, if it fits the results."""
+        found: dict[str, dict[str, str]] = {}
+        for name in files:
+            if self.files[name].counts["passed"]:
+                found[name] = {}
+            else:
+                self.files[name].passed_named = True
+        if not found:
+            return
+        problems: list[str] = []
+        try:
+            for record in iter_report_log_records(
+                self.log,
+                on_open_error=lambda exc: problems.append(
+                    "not found" if isinstance(exc, FileNotFoundError) else f"cannot be read: {exc}"
+                ),
+                on_invalid=lambda: problems.append("has damaged lines"),
+            ):
+                if record.get("$report_type") != "TestReport":
+                    continue
+                nodeid = self._normalize(str(record.get("nodeid", "")))
+                cases = found.get(nodeid.partition("::")[0])
+                vote = logical_test_vote(record.get("when"), map_report_record_outcome(record))
+                if cases is None or vote is None:
+                    continue
+                if outcome_is_higher(vote, cases.get(nodeid)):
+                    cases[nodeid] = vote
+        except OSError as exc:
+            problems.append(f"cannot be read: {exc}")
+        if problems:
+            self.problem = f"{self.log} {problems[0]}"
+            return
+        for name, cases in found.items():
+            file = self.files[name]
+            extra = {case: vote for case, vote in cases.items() if case not in file.named}
+            passed = sum(vote == "passed" for vote in extra.values())
+            # The runner itself adds crashes, hangs and errors to what the log has.
+            same = all(
+                cases.get(case) == outcome
+                for case, outcome in file.named.items()
+                if outcome in (*_WORSE_THAN_PASSED, "xpassed", "failed")
+            )
+            # A test that crashes in its teardown counts with its own result and as a crash.
+            twice = Counter(
+                vote
+                for case, vote in cases.items()
+                if file.named.get(case) in ("crashed", "timeout")
+            )
+            if (
+                same
+                and file.counts["passed"] in (passed, passed + twice["passed"])
+                and all(vote in ("passed", "skipped") for vote in extra.values())
+            ):
+                file.named.update(extra)
+                file.passed_named = True
+                once = Counter(file.named.values())
+                for vote, number in twice.items():
+                    more = max(0, file.counts[vote] - once[vote])
+                    file.counts[vote] -= min(number, more)
+            else:
+                self.problem = self.problem or (
+                    f"{self.log} does not agree with the results of {name}"
+                )
+
+
+def _compare_file(
+    name: str, base: _File, curr: _File
+) -> tuple[list[CaseChange], list[CaseChange], list[CaseChange]]:
+    """The tests that no longer pass, are missing, or have no known earlier result."""
+    gone = [case for case in base.named if case not in curr.named]
+    # A file that is skipped before it starts has only a number of tests.
+    skipped_unnamed = curr.unnamed("skipped")
+    worse: list[CaseChange] = []
+    unknown: list[CaseChange] = []
+    for case, outcome in curr.named.items():
+        if outcome not in _WORSE_THAN_PASSED:
+            continue
+        before = base.named.get(case, "" if base.passed_named else "unknown")
+        if before == "passed":
+            worse.append(CaseChange(case, "passed", outcome))
+        elif before == "unknown":
+            unknown.append(CaseChange(case, "unknown", outcome))
+    if base.passed_named and curr.all_named:
+        return worse, [CaseChange(case, base.named[case], "") for case in gone], unknown
+
+    if base.all_named and curr.passed_named and len(gone) <= skipped_unnamed:
+        worse += [
+            CaseChange(case, "passed", "skipped") for case in gone if base.named[case] == "passed"
+        ]
+        return worse, [], unknown
+
+    # Only numbers are left. A new test can be xfailed or skipped from the start, and
+    # so can one that had another result without a name.
+    fewer = max(0, base.total - curr.total)
+    twice = 0 if base.passed_named else min(fewer, base.number("crashed", "timeout"))
+    missing = [CaseChange(name, "", "", fewer, twice)] if fewer else []
+    if base.passed_named and not curr.unnamed(*_WORSE_THAN_PASSED, *_FAILING):
+        return worse, missing, unknown
+    excused = max(0, curr.total - base.total) + base.unnamed(*_WORSE_THAN_PASSED, *_FAILING)
+    lost = (
+        base.counts["passed"]
+        - curr.counts["passed"]
+        - fewer
+        - sum(
+            max(0, curr.number(*group) - base.number(*group)) for group in (_FAILING, ("xpassed",))
+        )
+    )
+    # At least so many of the unknown ones passed, but nobody can say which.
+    candidates = len(unknown) + curr.unnamed(*_WORSE_THAN_PASSED)
+    more = min(max(lost, len(unknown) - excused) - len(worse), candidates)
+    if more > 0:
+        worse.append(CaseChange(name, "passed", NOT_PASSED, more))
+    return worse, missing, unknown
+
+
+def _whole_run(data: Mapping[str, Any]) -> _File:
+    """The totals of a run as if they were one file."""
+    summary = data.get("summary", {})
+    keys = (*_FAILING, *_WORSE_THAN_PASSED, "xpassed", "passed", _NOT_RUN)
+    counts = Counter({key: int(summary.get(key, 0)) for key in keys})
+    counts["other"] = max(0, int(summary.get("total", 0)) - counts.total())
+    return _File(counts)
+
+
+def compare_cases(
+    base_data: Mapping[str, Any],
+    curr_data: Mapping[str, Any],
+    base: CaseSide,
+    curr: CaseSide,
+) -> CaseChanges:
+    """Compare the tests in the files that both sides have."""
+    common = sorted(base.files.keys() & curr.files.keys())
+    counted = [name for name in common if base.files[name].counted and curr.files[name].counted]
+    if base.log == curr.log and base.log.is_file() and base_data != curr_data:
+        base.problem = curr.problem = f"{base.log} cannot belong to both results"
+    else:
+        for side in (base, curr):
+            side.read_names(counted)
+    worse: list[CaseChange] = []
+    missing: list[CaseChange] = []
+    unknown: list[CaseChange] = []
+    for name in counted:
+        for found, more in zip(
+            (worse, missing, unknown),
+            _compare_file(name, base.files[name], curr.files[name]),
+            strict=True,
+        ):
+            found.extend(more)
+    if len(counted) < len(common):
+        for side in (base, curr):
+            side.problem = side.problem or "the results have files without test counts"
+        if not worse and base.files.keys() <= curr.files.keys():
+            # Only the totals of the run are left to compare.
+            more_worse, more_missing, _ = _compare_file(
+                "all files", _whole_run(base_data), _whole_run(curr_data)
+            )
+            worse += more_worse
+            missing = missing or more_missing
+    return CaseChanges(
+        tuple(worse),
+        tuple(missing),
+        tuple(unknown),
+        {
+            label: side.problem
+            for label, side in (("baseline", base), ("current", curr))
+            if side.problem
+        },
+    )
+
+
+def total(changes: Iterable[CaseChange]) -> int:
+    return sum(change.number for change in changes)

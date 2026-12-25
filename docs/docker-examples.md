@@ -121,8 +121,8 @@ pkcs11-check compare-results  cmp/v2.6/results.json  cmp/v2.7/results.json
 pkcs11-check compare-coverage cmp/v2.6/coverage.json cmp/v2.7/coverage.json
 ```
 
-`compare-results` reports new failures, lost target coverage, and failure/crash-count
-changes (`-v` for per-target detail; `--no-fail` to report without a non-zero exit).
+`compare-results` reports new failures, tests that no longer pass, lost target coverage, and
+failure/crash-count changes (`-v` for per-target detail; `--no-fail` to report without a non-zero exit).
 `compare-coverage` reports mechanism-coverage states lost from the baseline; as shown
 here it reports without failing. Add `--fail-on-loss` to gate on loss (exit 1).
 `pkcs11-check` runs on the host here (installed per
