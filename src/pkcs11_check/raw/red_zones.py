@@ -16,7 +16,9 @@ twice, first for the length and then for the output.
 page that nobody may touch (`forbidden_pages`). So a module that reads behind a buffer, or in front
 of one, is found too. The copy of a structure points to copies, see `pointer_fields`. And an output
 buffer has another pattern in it before each call, so output that is reported and was not written
-is known. The caller finds its own bytes wherever the module wrote nothing.
+is known. The caller finds its own bytes wherever the module wrote nothing. The copies are gone
+after the call, and their memory stays under watch for some calls more: a module that has kept a
+pointer and uses it later is found. `_USED_LATER` says where the standard lets it do that.
 
 A test may lie about a buffer on purpose, or pass an address that is not valid. So only memory
 that Python has allocated itself is touched here, and only as far as it reaches. `left_out`
@@ -648,8 +650,13 @@ def call(name: str, function: Any, args: tuple[Any, ...], mechanism: int | None)
     """Call ``function`` of the module, and note what it wrote where it must not."""
     plan = _PLANS.get(name)
     # Something else than a function of a library is a stand-in of a unit test.
-    if plan is None or not isinstance(function, _Function) or len(args) != plan.size:
+    if not isinstance(function, _Function):
         return int(function(*args))
+    if plan is None or len(args) != plan.size:
+        rv = int(function(*args))
+        if _state.watches_pages:
+            _note_late_use(name, rv)
+        return rv
     if name == "C_OpenSession":
         return _open_session(function, args, plan)
     if _state.asynchronous and _number(args[0]) in _state.asynchronous:
@@ -900,7 +907,8 @@ class _Call:
                     changed[at : at + POINTER] = copy.to_bytes(POINTER, byteorder)
                     pointers.append(at)
             data = bytes(changed)
-        region = self.pools.place(data, _Tag(what, size), self.side)
+        tag = _Tag(self.name, self.mechanism, _state.tests, what, size)
+        region = self.pools.place(data, tag, self.side)
         if region is None:
             self.leave_out("large" if size > forbidden_pages.LARGEST else "no free region")
             return 0
@@ -924,7 +932,8 @@ class _Call:
         content = copy.content()
         zone = _ZONES[self.turn % 2]
         ends = self.side == "end"
-        tag = _Tag(copy.what, copy.size, *((ZONE, 0) if ends else (0, ZONE)))
+        zones = (ZONE, 0) if ends else (0, ZONE)
+        tag = _Tag(self.name, self.mechanism, _state.tests, copy.what, copy.size, *zones)
         data = zone + content if ends else content + zone
         copy.region = self.pools.place(data, tag, self.side)
         if copy.region is None:
@@ -935,8 +944,12 @@ class _Call:
 
 
 class _Tag(NamedTuple):
-    """What a region is for."""
+    """What a region is for, or was for."""
 
+    function: str
+    mechanism: int | None
+    #: The number of the test.
+    test: int
     what: Any
     size: int
     #: The size of the zone between the buffer and the page there.
@@ -1031,7 +1044,8 @@ def _call(
         elif rv == _PENDING:
             _given_away.append(pools)
         else:
-            pools.end_of_call(this.regions)
+            if this.regions:  # an error in Python
+                pools.give_back(this.regions)
             forbidden_pages.put_back(pools)
     return rv
 
@@ -1086,7 +1100,7 @@ def _call_with_copies(this: _Call, function: Any, plan: _Plan) -> int:
     if attributes is not None:
         attributes.give_back(found)
     if this.pools is not None and rv != _PENDING:
-        _look_at_pages(this, found)
+        _look_at_pages(this, rv, found)
     if arena is None:
         pass
     elif rv == _PENDING:
@@ -1302,16 +1316,46 @@ def _judge_placed(this: _Call, placed: _Placed, found: list[_Found]) -> None:
             target[placed.offset + i] = byte
 
 
-def _look_at_pages(this: _Call, found: list[_Found]) -> None:
-    """Take what the pages next to the buffers of this call tell."""
+def _look_at_pages(this: _Call, rv: int, found: list[_Found]) -> None:
+    """Take what the pages next to the buffers of this call tell. The buffers are gone then."""
     assert this.pools is not None
-    for hit in this.pools.take_hits():
-        if hit.region not in this.regions or hit.where == "after the call":
+    regions, this.regions = this.regions, []
+    for hit in this.pools.give_back(regions):
+        if hit.where == "after the call":
+            _add_late_use(hit, this.name, rv)
             continue
         tag: Any = hit.region.tag
         zone = tag.behind if hit.where == "behind" else tag.in_front
         place = (hit.first or 0) + zone, (hit.last or 0) + zone
         found.append(_Found(hit.where, tag.what, tag.size, 0, *place, page=hit))
+
+
+def _note_late_use(name: str | None, rv: int) -> None:
+    for hit in forbidden_pages.take_late_hits():
+        _add_late_use(hit, name, rv)
+
+
+def _add_late_use(hit: Hit, name: str | None, rv: int) -> None:
+    """The memory of an earlier call was used, which the application may have freed since then.
+
+    ``name`` is the function that ran when it happened, or None if that is not known.
+    """
+    from .api import ckm_name
+
+    tag: Any = hit.region.tag
+    if tag is None:
+        return  # nobody has had this memory yet
+    where = _where(tag.function, tag.what)
+    used = None if tag.mechanism is None else ckm_name(tag.mechanism)
+    how: _How = "wrote later" if hit.access == "write" else "read later"
+    text = (
+        f"{tag.function}{f' ({used})' if used else ''} has returned, and later the module "
+        f"{'wrote to' if hit.access == 'write' else 'read'} {where}"
+        f"{f', during {name}' if name else ''}: the application may have freed it"
+    )
+    if tag.test != _state.tests:
+        text += ". The first call was in an earlier test"
+    _add_finding(Finding(tag.function, used, how, where, text, rv))
 
 
 #: As random as an output can be. Each call begins at another place in it.
@@ -1404,7 +1448,9 @@ def _give_back(copy: _Copy, now: bytes | memoryview) -> None:
 # -- findings -----------------------------------------------------------------------------
 
 
-_How = Literal["wrote", "changed", "read", "not written"]
+#: It wrote next to a buffer, it changed what it only had to read, it read next to a buffer, it did
+#: not write output that it reported, or it used a buffer after the call.
+_How = Literal["wrote", "changed", "read", "not written", "read later", "wrote later"]
 
 
 class Finding(NamedTuple):
@@ -1412,8 +1458,6 @@ class Finding(NamedTuple):
 
     function: str
     mechanism: str | None
-    #: It wrote next to a buffer, it changed what it only had to read, it read next to a buffer, or
-    #: it reported output that it did not write.
     how: _How
     #: The argument or attribute.
     where: str
@@ -1423,7 +1467,7 @@ class Finding(NamedTuple):
     @property
     def outside(self) -> bool:
         """It wrote to memory that is not a buffer for it."""
-        return self.how == "wrote"
+        return self.how in ("wrote", "wrote later")
 
 
 @dataclass
@@ -1443,6 +1487,8 @@ class _State:
     #: Outputs have a pattern in them before the call, and how many had one in this test.
     fills_outputs: bool = False
     fillings: int = 0
+    #: The tests that have ended.
+    tests: int = 0
 
 
 _state = _State()
@@ -1544,6 +1590,8 @@ def _add_finding(finding: Finding) -> None:
 
 def take_findings() -> list[Finding]:
     """The findings since the last call."""
+    if _state.watches_pages:
+        _note_late_use(None, _OK)
     taken, _state.findings = _state.findings, []
     return taken
 
@@ -1553,6 +1601,7 @@ def end_of_test() -> None:
     _state.seen.clear()
     _state.turn = None
     _state.fillings = 0
+    _state.tests += 1
 
 
 def watch_memory(wanted: bool = True) -> None:

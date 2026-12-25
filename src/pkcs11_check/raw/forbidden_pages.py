@@ -204,39 +204,32 @@ class Pools:
     def __init__(self) -> None:
         self._small = Pool()
         self._large: Pool | None = None
-        #: Of earlier calls. The content stays until there is no other region for a new call.
-        self._used: list[Region] = []
 
     def place(self, data: bytes, tag: object, side: Literal["end", "start"]) -> Region | None:
+        if len(data) <= PAGE:
+            return self._small.place(data, tag, side)
         if len(data) > LARGEST:
             return None
-        if len(data) > PAGE and self._large is None:
+        if self._large is None:
             self._large = Pool(slots=8, room=LARGEST)
-        pool = self._of(len(data))
-        region = pool.place(data, tag, side)
-        if region is None and self._used:
-            self._give_back(self._used)
-            self._used = []
-            region = pool.place(data, tag, side)
-        return region
-
-    def _of(self, size: int) -> Pool:
-        return self._small if self._large is None or size <= PAGE else self._large
+        return self._large.place(data, tag, side)
 
     def content(self, region: Region) -> bytes:
-        return self._of(region.size).content(region)
+        if self._large is None or region.size <= PAGE:
+            return self._small.content(region)
+        return self._large.content(region)
 
     def take_hits(self) -> list[Hit]:
         hits = self._small.take_hits()
         return hits if self._large is None else hits + self._large.take_hits()
 
-    def end_of_call(self, regions: list[Region]) -> None:
-        self._used += regions
-
-    def _give_back(self, regions: list[Region]) -> None:
-        self._small.give_back(region for region in regions if region.size <= PAGE)
-        if self._large is not None:
-            self._large.give_back(region for region in regions if region.size > PAGE)
+    def give_back(self, regions: list[Region]) -> list[Hit]:
+        """End of a call. From now on nobody may touch these regions, until they are used again."""
+        if self._large is None:
+            return self._small.give_back(regions)
+        small = [region for region in regions if region.size <= PAGE]
+        large = [region for region in regions if region.size > PAGE]
+        return self._small.give_back(small) + self._large.give_back(large)
 
 
 #: Not in use now. Their memory is never freed, so there are only as many as there were calls at
@@ -254,6 +247,11 @@ def take() -> Pools:
 
 def put_back(pools: Pools) -> None:
     _idle.append(pools)
+
+
+def take_late_hits() -> list[Hit]:
+    """What has been touched since the end of each call. Not in the memory of a call that runs."""
+    return [hit for pools in list(_idle) for hit in pools.take_hits()]
 
 
 def _runs(numbers: list[int]) -> list[tuple[int, int]]:

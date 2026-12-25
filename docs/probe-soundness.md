@@ -241,3 +241,34 @@ outputs of less than four bytes or more than 1 MiB, inner templates, and attribu
 module leaves out fewer than eight bytes at the end, the test gets the pattern there and there is no
 finding of this kind. Single numbers and structures have no pattern: what they must have is for the
 tests to say.
+
+## Memory that is used after the call
+
+An application may free a buffer, or use it for something else, as soon as the function returns. Of
+memory that is still in use the standard speaks only for one case: "After a successful call to
+C_CloseSession the caller should free any memory passed into functions that returned CKR_PENDING"
+(section 5.6.2). So the copies that a call got are gone when it returns, and what the module finds at
+an old address are zeros. The pages stay under watch until other calls need them, which is some
+twenty calls later. A read there fails the test as `self_contradiction`, a write is as severe as one
+beside a buffer. The finding names the call that got the buffer and the one that ran when it was
+used, or says that this was in no call, as a thread of the module can do it.
+
+The module gets the memory of the application itself, and nobody looks at it later, where the
+standard lets it use that memory or does not say. `_USED_LATER`, `LeftOut` and `_WRITTEN` in
+`raw/red_zones.py` have the list:
+
+- All calls in a session with `CKF_ASYNC_SESSION`, and everything a call got that returned
+  `CKR_PENDING` (section 5.6.2, above).
+- The buffer of `C_AsyncJoin`: "pData is a pointer to a buffer to contain the result once the
+  function has completed" (section 5.21.3).
+- `pInitArgs` of `C_Initialize`: "a CK_C_INITIALIZE_ARGS structure containing information on how the
+  library should deal with multi-threaded access" (section 5.4.1). For how long is not said, and
+  `pReserved` belongs to the vendor.
+- `pApplication` of `C_OpenSession`: "an application-defined pointer to be passed to the notification
+  callback" (section 5.6.1).
+- The parameter of a message in parts: "Set pTag to hold the tag data returned from C_EncryptMessage
+  or the final C_EncryptMessageNext", "Set the tag data pTag in the parameter block before
+  C_DecryptMessage or the final C_DecryptMessageNext" (section 6.13.2), and for signatures "pParameter
+  may be either an input or an output parameter" (section 5.14.3).
+- The fields of a mechanism parameter that receive something, for example the IV and the tag of a
+  message, key material, and the output of a PRF.

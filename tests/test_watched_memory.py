@@ -1031,3 +1031,184 @@ def test_without_the_setting_nothing_is_filled() -> None:
 
     assert _digest_into(_module(C_Digest=digest)) == b"\xee" * 32 == seen[0]
     assert not red_zones.take_findings()
+
+
+# -- after the call -----------------------------------------------------------------------
+
+
+def _keeps(*, copy: bool) -> tuple[Any, list[bytes]]:
+    """A module that needs the IV of C_EncryptInit in C_EncryptUpdate, and has it or its address."""
+    kept: list[Any] = []
+    used = []
+
+    def init(_session: int, mechanism: Any, _key: int) -> int:
+        address, size = mechanism[0].pParameter, mechanism[0].ulParameterLen
+        kept[:] = [ctypes.string_at(address, size) if copy else (address, size)]
+        return OK
+
+    def update(_session: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
+        used.append(kept[0] if copy else ctypes.string_at(*kept[0]))
+        ctypes.memset(out, 0xA5, 32)
+        out_len[0] = 32
+        return OK
+
+    return _module(C_EncryptInit=init, C_EncryptUpdate=update), used
+
+
+def _encrypt_in_parts(raw: Any) -> None:
+    mechanism = mech_bytes(ck.CKM_AES_CBC, _RANDOM[:16])
+    raw.C_EncryptInit(SESSION, mechanism.byref(), 1)
+    out, length = (ctypes.c_ubyte * 32)(), CK_ULONG(32)
+    raw.C_EncryptUpdate(SESSION, _bytes(b"abc"), 3, out, ctypes.byref(length))
+
+
+@watched
+def test_a_pointer_that_is_used_later_is_found() -> None:
+    raw, used = _keeps(copy=False)
+    _encrypt_in_parts(raw)
+    assert used == [bytes(16)], "what was there is gone, as if it had been freed"
+    (finding,) = red_zones.take_findings()
+    assert (finding.function, finding.how, finding.outside) == (
+        "C_EncryptInit",
+        "read later",
+        False,
+    )
+    assert finding.mechanism == "CKM_AES_CBC"
+    assert finding.text == (
+        "C_EncryptInit (CKM_AES_CBC) has returned, and later the module read data that argument 2 "
+        "(CK_MECHANISM_PTR) points to with pParameter, during C_EncryptUpdate: the application may "
+        "have freed it"
+    )
+
+
+def test_a_copy_that_is_used_later_is_right() -> None:
+    raw, used = _keeps(copy=True)
+    _encrypt_in_parts(raw)
+    assert used == [_RANDOM[:16]] and not red_zones.take_findings()
+
+
+def _later(name: str, give: Callable[[Any], object], find: Callable[..., int]) -> Any:
+    """A module that remembers one address of a call, and uses it in calls without pointers."""
+    kept: list[int] = []
+
+    def function(*args: Any) -> int:
+        if not kept:
+            kept.append(find(*args))
+        return OK
+
+    def destroy(_session: int, key: int) -> int:
+        if key == 1:
+            ctypes.string_at(kept[0], 1)
+        elif key == 2:
+            ctypes.memset(kept[0], 0x5A, 1)
+        return OK
+
+    raw = _module(**{name: function, "C_DestroyObject": destroy})
+    give(raw)
+    return raw
+
+
+def _give_template(raw: Any) -> None:
+    given = template(attr_bytes(ck.CKA_LABEL, b"a label"))
+    raw.C_CreateObject(SESSION, given.array, given.count, ctypes.byref(CK_ULONG()))
+
+
+_KEPT: dict[str, tuple[Any, str]] = {
+    "template": (
+        ("C_CreateObject", _give_template, lambda _s, rows, _n, _h: _address(rows)),
+        f"{_ATTRIBUTES}, during",
+    ),
+    "value": (
+        ("C_CreateObject", _give_template, lambda _s, rows, _n, _h: rows[0].pValue),
+        f"data that {_ATTRIBUTES} points to for CKA_LABEL, during",
+    ),
+    "PIN": (
+        (
+            "C_Login",
+            lambda raw: raw.C_Login(SESSION, 1, _bytes(b"1234"), 4),
+            lambda _s, _u, pin, _n: _address(pin),
+        ),
+        "argument 3 (CK_UTF8CHAR_PTR), during",
+    ),
+    "output": (
+        (
+            "C_GenerateRandom",
+            lambda raw: raw.C_GenerateRandom(SESSION, _bytes(b"123"), 3),
+            lambda _s, out, _n: _address(out),
+        ),
+        "argument 2 (CK_BYTE_PTR), during",
+    ),
+}
+
+
+@watched
+@pytest.mark.parametrize("calls", [0, 5, 20], ids=["at once", "5 calls later", "20 calls later"])
+@pytest.mark.parametrize("access", [1, 2], ids=["read", "write"])
+@pytest.mark.parametrize(("kept", "says"), _KEPT.values(), ids=_KEPT)
+def test_every_kind_of_buffer_is_watched_after_the_call(
+    kept: Any, says: str, access: int, calls: int
+) -> None:
+    raw = _later(*kept)
+    for _ in range(calls):
+        _digest(lambda _size: [])
+    raw.C_DestroyObject(SESSION, 0)
+    assert not red_zones.take_findings()
+    raw.C_DestroyObject(SESSION, access)
+    raw.C_DestroyObject(SESSION, 0)
+    (finding,) = red_zones.take_findings()
+    verb = "read" if access == 1 else "wrote to"
+    assert f"later the module {verb} {says} C_DestroyObject" in finding.text
+    assert finding.outside == (access == 2)
+
+
+@watched
+def test_a_use_between_two_calls_is_found_at_the_end_of_the_test() -> None:
+    addresses: list[int] = []
+
+    def random(_session: int, out: Any, _size: int) -> int:
+        addresses.append(_address(out))
+        return int(ck.CKR_FUNCTION_FAILED)
+
+    raw = _module(C_GenerateRandom=random)
+    raw.C_GenerateRandom(SESSION, _bytes(bytes(8)), 8)
+    ctypes.string_at(addresses[0], 1)  # a thread of the module
+    (finding,) = red_zones.take_findings()
+    assert finding.text.endswith("argument 2 (CK_BYTE_PTR): the application may have freed it")
+    red_zones.end_of_test()
+    ctypes.memset(addresses[0], 1, 1)
+    (finding,) = red_zones.take_findings()
+    assert finding.text.endswith("The first call was in an earlier test")
+    assert finding.how == "wrote later"
+
+
+@pytest.mark.parametrize(("name", "place"), red_zones._USED_LATER)
+def test_what_may_be_used_later_stays_where_it_is(name: str, place: int) -> None:
+    seen = []
+
+    def function(*args: Any) -> int:
+        seen.append(_address(args[place]))
+        return OK
+
+    thing = ck.CK_C_INITIALIZE_ARGS() if name == "C_Initialize" else ck.CK_GCM_MESSAGE_PARAMS()
+    arguments: list[Any] = []
+    for i, kind in enumerate(_FUNCTION_TYPES[name]._argtypes_):
+        if i == place:
+            arguments.append(ctypes.byref(thing))
+        elif i == place + 1 and name != "C_Initialize":
+            arguments.append(ctypes.sizeof(thing))
+        else:
+            arguments.append(None if hasattr(kind, "contents") or "void" in kind.__name__ else 0)
+    getattr(_module(**{name: function}), name)(*arguments)
+    assert seen == [ctypes.addressof(thing)]
+
+
+def test_the_verdict_about_a_later_use() -> None:
+    for how, severity in (("read later", "HIGH"), ("wrote later", "CRITICAL")):
+        finding = red_zones.Finding("C_Login", None, how, "argument 3", "text", OK)  # type: ignore[arg-type]
+        red_zones._add_finding(finding)
+        _record_red_zones(SimpleNamespace(when="call", outcome="passed"))
+        (record,) = C.get_records()
+        C.clear()
+        assert (record.outcome, record.severity) == ("fail", severity)
+        assert record.label == "C_Login: later use of argument 3" and record.actual_ckr is None
+        assert "Sec.5.6.2" in record.spec_ref

@@ -744,6 +744,47 @@ def _record_accepted_writes(report: Any) -> None:
         write_protection.end_of_test()
 
 
+_OUTPUT_ONLY = "only the output of the call is written"
+_NOT_LATER = "the memory of a call is not used after it"
+#: Reason, kind, label, what was expected, and the section, for each kind of finding.
+#: A write outside a buffer damages the application. A read can end it, or get data that is not for
+#: the module. Of its own data the standard only says which locations receive something, and that
+#: the same call may follow with the same data. Memory that is still in use after a call is named
+#: only where the answer was CKR_PENDING.
+_MEMORY_VERDICTS = {
+    "wrote": ("self_contradiction", "policy", "{function}: {where}", _OUTPUT_ONLY, "5.2"),
+    "wrote later": (
+        "self_contradiction",
+        "policy",
+        "{function}: later use of {where}",
+        _NOT_LATER,
+        "5.6.2",
+    ),
+    "read": (
+        "self_contradiction",
+        "metadata",
+        "{function}: read next to {where}",
+        "only the declared bytes are read",
+        "5.2",
+    ),
+    "read later": (
+        "self_contradiction",
+        "lifecycle",
+        "{function}: later use of {where}",
+        _NOT_LATER,
+        "5.6.2",
+    ),
+    "changed": ("wrong_result", "metadata", "{function}: {where}", _OUTPUT_ONLY, "5.2"),
+    "not written": (
+        "self_contradiction",
+        "metadata",
+        "{function}:output-not-written",
+        "all of the reported output is written",
+        "5.2",
+    ),
+}
+
+
 def _record_red_zones(report: Any) -> None:
     """A module used memory that was not for it. That is a finding, however the test ended.
 
@@ -754,36 +795,20 @@ def _record_red_zones(report: Any) -> None:
     from pkcs11_check.raw import red_zones
     from pkcs11_check.raw.rv import ckr_name
 
-    # A write outside a buffer damages the application. A read can end it, or get data that is not
-    # for the module. Of its own data the standard only says which locations receive something,
-    # and that the same call may follow with the same data.
-    verdicts = {
-        "wrote": ("self_contradiction", "policy"),
-        "read": ("self_contradiction", "metadata"),
-        "changed": ("wrong_result", "metadata"),
-        "not written": ("self_contradiction", "metadata"),
-    }
-    expected = {
-        "read": "only the declared bytes are read",
-        "not written": "all of the reported output is written",
-    }
     for finding in red_zones.take_findings():
-        reason, kind = verdicts[finding.how]
         if finding.how == "not written" and _has_said_it(finding):
             continue
-        reads = finding.how == "read"
+        reason, kind, label, expected, section = _MEMORY_VERDICTS[finding.how]
         classification.record_as(
             reason,
             kind=kind,
-            label=f"{finding.function}:output-not-written"
-            if finding.how == "not written"
-            else f"{finding.function}: {'read next to ' if reads else ''}{finding.where}",
+            label=label.format(function=finding.function, where=finding.where),
             operation=finding.function,
             mechanism=finding.mechanism,
             inherit_mechanism=False,
-            expected=expected.get(finding.how, "only the output of the call is written"),
-            actual=ckr_name(finding.rv),
-            spec_ref=None if reads else "PKCS#11 v3.2 Sec.5.2",
+            expected=expected,
+            actual=None if "later" in finding.how else ckr_name(finding.rv),
+            spec_ref=f"PKCS#11 v3.2 Sec.{section}",
             summary=finding.text,
         )
     if getattr(report, "when", None) == "teardown":
