@@ -148,8 +148,9 @@ Now an expected failure (xfail):
 No longer a failure:
 
 - A missing function about objects: a test that only needs it is skipped or
-  takes another way. It is a failure if the function worked earlier in the
-  run, for `C_CreateObject` with an object of the same class and type.
+  takes another way. It is a failure if the module carried out the same
+  request earlier in the run: same object class and type, token and private
+  setting, and session state.
 - A public session that sees a private key with `CKA_PRIVATE` false.
 - A token with few mechanisms or key sizes: no mechanism, count or size is
   required. Contradictions in the sizes still fail.
