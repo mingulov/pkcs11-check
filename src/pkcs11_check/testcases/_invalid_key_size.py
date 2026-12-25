@@ -12,15 +12,30 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
-from pkcs11_check.raw.types_std import CKM_AES_ECB, CKR_OK
+from pkcs11_check.raw.types_std import CKA_VALUE_LEN, CKM_AES_ECB, CKR_OK
+from pkcs11_check.testcases._asked_attributes import told_before_a_failure
 
 
 def judge_accepted_aes_size(rs: Any, handle: int, size: int) -> None:
-    """Fail if the key of ``size`` bytes encrypts: that is broken crypto.
+    """Fail if the key encrypts: with ``size`` bytes, that is broken crypto.
 
+    The module can have made a key of another size without saying so. That is a failure of
+    C_GenerateKey, and not of the encryption. If it does not tell the size, the report says so.
     A handle that the module itself cannot use is a deviation. Every way ends in a verdict.
     """
     name = f"{size}-byte AES key"
+    told = told_before_a_failure(rs, handle, CKA_VALUE_LEN)
+    if told is not None and told != size:
+        classify(
+            "accepted_invalid",
+            kind="metadata",
+            label=f"{name} asked for, another size made",
+            operation="C_GenerateKey",
+            mechanism="AES_KEY_GEN",
+            actual=CKR_OK,
+            summary=f"C_GenerateKey was asked for an AES key of {size} bytes, returned CKR_OK and "
+            f"made one with CKA_VALUE_LEN={told}",
+        )
     if not rs.has_mechanism("AES_ECB"):
         classify(
             "honest_deviation",
@@ -52,6 +67,17 @@ def judge_accepted_aes_size(rs: Any, handle: int, size: int) -> None:
             mechanism="AES_ECB",
             actual=exc.rv,
             summary=f"module accepted a {name} it cannot encrypt with: {ckr_name(exc.rv)}",
+        )
+    if told is None:
+        classify(
+            "accepted_invalid",
+            kind="metadata",
+            label=f"{name} accepted and usable",
+            operation="C_GenerateKey",
+            mechanism="AES_KEY_GEN",
+            actual=CKR_OK,
+            summary=f"C_GenerateKey was asked for an AES key of {size} bytes and returned CKR_OK; "
+            "the key encrypts, and the module does not tell its CKA_VALUE_LEN",
         )
     classify(
         "accepted_invalid",
