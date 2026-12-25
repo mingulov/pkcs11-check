@@ -187,8 +187,8 @@ them; no login follows). Without a configured SO PIN: none.
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
-**PIN reader.** The wrong-PIN tests and the tests that log in as the security officer skip on a
-token with `CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
+**PIN reader.** The wrong-PIN tests and the tests that send the configured SO PIN skip on a token
+with `CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
 
 **Crash or hang.** A crash or hang during one of these calls repeats it once, because the
 runner runs that test again alone to confirm it. The setup of that rerun logs the user in, but
