@@ -112,7 +112,10 @@ _WRONG = ("fail", "wrong_result")
         ("C_DecapsulateKey", _BAD_BLOB, True, True),
         ("C_UnwrapKey", int(ck.CKR_WRAPPED_KEY_LEN_RANGE), True, False),
         ("C_VerifyFinal", _BAD_SIGNATURE, False, True),
-        ("C_VerifyFinal", int(ck.CKR_SIGNATURE_LEN_RANGE), False, False),
+        ("C_VerifyFinal", int(ck.CKR_SIGNATURE_LEN_RANGE), False, True),
+        ("C_VerifySignatureInit", _BAD_SIGNATURE, False, True),
+        ("C_VerifySignatureUpdate", int(ck.CKR_SIGNATURE_LEN_RANGE), False, True),
+        ("C_VerifyFinal", int(ck.CKR_KEY_SIZE_RANGE), False, False),
         # Here the data is a plaintext, and a limit of the mechanism is possible.
         ("C_Verify", _BAD_PLAINTEXT, True, False),
         ("C_Sign", _BAD_PLAINTEXT, True, False),
