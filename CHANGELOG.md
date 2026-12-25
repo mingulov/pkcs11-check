@@ -327,8 +327,16 @@ Which tests run:
 
 ### Changed reports and exit codes
 
-- In every isolation mode, a crash or an early exit of the module is one crash,
-  and makes the run incomplete.
+- In every isolation mode, a crash or an early exit of the module is one crash.
+  The run is incomplete only if tests are left without a result.
+- A test that crashed or hung and was then repeated alone counts once in every
+  report.
+- If the reports cannot be written, a run with `--isolation none` keeps the
+  records of the tests and names the file.
+- `compliance-report` says `UNKNOWN` for the functions of a run that lost its
+  calls, and no longer guesses.
+- A PIN that the token accepted and later refuses is not sent again.
+- The wait for a lost device stays within `--timeout`.
 - With `--isolation none`, a crash or `exit` now gives exit code 1 and a new
   `results.json`. The command uses two processes; debuggers must follow them.
 - With `--isolation file` or `--stop-on-failure`, tests that did not run
