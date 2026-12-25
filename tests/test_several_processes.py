@@ -499,9 +499,10 @@ def test_a_view_that_never_changes_is_an_expected_failure_and_nothing_is_lost() 
 
 
 def test_a_running_process_that_sees_less_because_it_is_lost_is_a_failure() -> None:
-    """The view of the other one is right then."""
+    """The view of the other one is right then: the token keeps nothing for anybody else."""
     result = _run("changes-seen", _Token("each process has objects of its own"))
     assert _verdict("changes-seen", result) == "wrong_result"
+    assert "a new process finds none of the 2 keys" in _summary()
 
 
 def test_the_object_of_a_refused_call_may_be_there() -> None:

@@ -546,8 +546,8 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     assert "A default run sends one wrong user PIN" in text
     if document.endswith("commands.md"):
         for stated in (
-            "Up to 67 wrong user tries",
-            "so up to 69",
+            "Up to 68 wrong user tries",
+            "so up to 70",
             "up to 3 wrong SO tries",
             "two in the worst",
         ):

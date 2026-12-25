@@ -291,6 +291,11 @@ class Group:
         self.all(self.members[-1:], "remove", True)
 
     def _texts(self, broken: list[str], kept: int, gone: int) -> list[str]:
+        if kept and broken.count("lost") == kept:
+            return [
+                f"a new process finds none of the {kept} {self.kind}s that others made with "
+                "CKR_OK and CKA_TOKEN = CK_TRUE"
+            ]
         texts = []
         for state, number in Counter(broken).items():
             of = f"{number} of {gone if state == 'back' else kept} {self.kind}s"

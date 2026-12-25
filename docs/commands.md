@@ -235,12 +235,12 @@ A correct module counts nothing else. A module that also counts the following as
 can see one more, so two in the worst case: `C_LoginUser` with the right PIN and an empty user
 name. It is sent once, and not while a `CKF_USER_PIN_*` counter flag is set.
 
-**Destructive run** (`--destructive`). Up to 67 wrong user tries: the wrong-PIN test above (1),
-the same through `C_LoginUser` (1),
+**Destructive run** (`--destructive`). Up to 68 wrong user tries: the wrong-PIN test above (1),
+the same through `C_LoginUser` (1), the old PIN after a change by another process (1),
 the PIN timing test (50), seven PIN content tests (7), five unknown user names (5), and the
 empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
 that counts them). With `--isolation test` the empty user name goes out three times instead of
-once, so up to 69. A good login follows each try, so a token that resets its
+once, so up to 70. A good login follows each try, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
 With a configured SO PIN, up to 3 wrong SO tries: the wrong SO PIN test (1, followed by a
@@ -279,11 +279,16 @@ interrupted run that is started again can send it again.
 
 ### What `--destructive` changes on a token
 
-Two tests change the user PIN for a moment: `test_set_pin_changes_pin` (`C_SetPIN`) and, with a
-configured SO PIN, `test_so_can_init_pin` (`C_InitPIN`). The other PIN is random. It has the
+Three tests change the user PIN for a moment: `test_set_pin_changes_pin` and
+`test_a_new_pin_stays_when_another_process_writes` (`C_SetPIN`) and, with a configured SO PIN,
+`test_so_can_init_pin` (`C_InitPIN`). The other PIN is random. It has the
 length and the kinds of characters of the configured one, so digits stay digits, and it is
 neither a sequence nor a repetition. The length is adapted only if it is outside of
 `ulMinPinLen` and `ulMaxPinLen`. The test logs in with it only after the module accepted it.
+
+In the second test, other processes do all this. The old PIN is tried once in between, unless the
+token shows `CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED`. If a module undoes the change, the
+new PIN is the one wrong try.
 
 The test then sets the configured PIN back and checks it with a login. A token that keeps a PIN
 history can refuse its former PIN. With a configured SO PIN, the security officer then sets it
