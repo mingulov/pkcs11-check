@@ -232,9 +232,9 @@ def test_finalize_unlisted_standard_rv_is_self_contradiction() -> None:
     assert decision.reason == "self_contradiction"
 
 
-def test_finalize_out_of_domain_rv_is_self_contradiction() -> None:
-    """R12: RV outside the 32-bit domain -> fail self_contradiction."""
-    stdout = _CLEAN_PREFIX.replace("FINALIZE_RV=0x00000000", "FINALIZE_RV=0x100000000")
+def test_finalize_undefined_rv_is_self_contradiction() -> None:
+    """R12: RV that the standard does not define -> fail self_contradiction."""
+    stdout = _CLEAN_PREFIX.replace("FINALIZE_RV=0x00000000", "FINALIZE_RV=0x00001234")
     decision = _decide(stdout)
     assert decision.outcome == "fail"
     assert decision.reason == "self_contradiction"

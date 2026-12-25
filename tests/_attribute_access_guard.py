@@ -32,6 +32,11 @@ _PROFILE_ATTR_PROBES: Final = (
     "/src/pkcs11_check/testcases/characterization_disposable/probe_key_workflows.py",
     "/src/pkcs11_check/testcases/characterization_disposable/probe_keypair.py",
 )
+_CLOSED_VALUE_MODULE: Final = "pkcs11_check.testcases._closed_value"
+#: Both return what the module gave for an attribute.
+_READS: Final = frozenset(
+    {(_RECIPES_MODULE, "read_attributes"), (_CLOSED_VALUE_MODULE, "read_closed")}
+)
 _KNOWN_MODULES: Final = frozenset(
     {_RECIPES_MODULE, _ATTRIBUTE_HELPER_MODULE, _CLASSIFICATION_MODULE}
 )
@@ -447,7 +452,7 @@ class _Analyzer:
                     imported_module = f"{module}.{alias.name}"
                     if imported_module in _KNOWN_MODULES:
                         bindings[bound] = f"module:{imported_module}"
-                    elif module == _RECIPES_MODULE and alias.name == "read_attributes":
+                    elif (module, alias.name) in _READS:
                         bindings[bound] = "direct"
                     elif self._is_profile_attr_predicate(module, alias.name):
                         bindings[bound] = "refusal-rv"
@@ -653,9 +658,10 @@ class _Analyzer:
                     else return_node
                 )
                 self._check_optional(optional_node, exit.value, exit.state)
-                self._check_taint_escape(
-                    return_node, exit.value, "returning provider-backed mapping"
-                )
+                if not self._is_read(function.qualified_name):
+                    self._check_taint_escape(
+                        return_node, exit.value, "returning provider-backed mapping"
+                    )
         result = _value_union([exit.value for exit in return_exits if exit.value is not None])
         if (
             flow.state is None
@@ -668,6 +674,11 @@ class _Analyzer:
                 function.node, result, "reviewed optional helper returned provider mapping"
             )
         return result
+
+    def _is_read(self, function: str) -> bool:
+        """Whether this is the definition of a read, whose callers are the ones to check."""
+        module = Path(self.path).with_suffix("").as_posix().replace("/", ".")
+        return any(module.endswith(f".{home}") and function == name for home, name in _READS)
 
     @staticmethod
     def _closure_from_state(state: _State) -> _State:
@@ -1953,7 +1964,7 @@ class _Analyzer:
                 imported_module = f"{module}.{alias.name}"
                 if imported_module in _KNOWN_MODULES:
                     state.bindings[bound] = f"module:{imported_module}"
-                elif module == _RECIPES_MODULE and alias.name == "read_attributes":
+                elif (module, alias.name) in _READS:
                     state.bindings[bound] = "direct"
                 elif self._is_profile_attr_predicate(module, alias.name):
                     state.bindings[bound] = "refusal-rv"

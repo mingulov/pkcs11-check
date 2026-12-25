@@ -476,8 +476,6 @@ def _lookup_finalize_rv_kind(rv: int) -> str:
     """Classify a finalize RV: listed / standard / vendor / undefined."""
     if rv == int(CKR_OK) or rv in _FINALIZE_LISTED_RVS:
         return "listed"
-    if not 0 <= rv <= 0xFFFFFFFF:
-        return "undefined"
     if is_standard_ckr(rv):
         return "standard"
     if is_vendor_defined_ckr(rv):

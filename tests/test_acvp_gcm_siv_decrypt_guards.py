@@ -50,6 +50,7 @@ def _wrong_plaintext(*_args: Any, **_kwargs: Any) -> bytes:
     return b"\x00" * 16
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_decrypt_invalid_vector_success_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -80,6 +81,7 @@ def _encrypt_gives(
     gcm.test_acvp_aes_gcm_siv_encrypt(_GcmSivSession(), vec_id, vec)
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_encrypt_accepts_the_right_output(monkeypatch: pytest.MonkeyPatch) -> None:
     """The data has the ciphertext and the tag together in ``ct``, and no field for the tag."""
     assert len(gcm._GCM_SIV_ENCRYPT_VECTORS) == 60
@@ -89,6 +91,7 @@ def test_gcm_siv_encrypt_accepts_the_right_output(monkeypatch: pytest.MonkeyPatc
     assert not classification.get_records()
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_encrypt_data_is_what_the_host_computes() -> None:
     try:
         AESGCMSIV(bytes(16))
@@ -99,6 +102,7 @@ def test_gcm_siv_encrypt_data_is_what_the_host_computes() -> None:
         assert output == vec["ct_expected"]
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.parametrize("plaintext", ["empty", "not empty"])
 @pytest.mark.parametrize(
     ("fault", "part"),
@@ -128,6 +132,7 @@ def test_gcm_siv_encrypt_wrong_output_is_reported(
         assert part in str(record.label)
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.parametrize(
     "vectors", ["_GCM_ENCRYPT_VECTORS", "_XPN_ENCRYPT_VECTORS", "_GMAC_VECTORS"]
 )
@@ -141,6 +146,7 @@ def test_the_other_modes_have_a_tag_of_their_own(vectors: str) -> None:
             assert len(vec["ct_expected"]) == len(vec["pt"]), vec_id
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_decrypt_valid_wrong_plaintext_is_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -159,6 +165,7 @@ def test_gcm_siv_decrypt_valid_wrong_plaintext_is_reported(
         gcm.test_acvp_aes_gcm_siv_decrypt(_GcmSivSession(), vec_id, vec)
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.parametrize("exc", [OSError("exception: access violation"), AssertionError("bug")])
 def test_gcm_siv_setup_non_ckr_exception_propagates(
     monkeypatch: pytest.MonkeyPatch, exc: BaseException
@@ -173,6 +180,7 @@ def test_gcm_siv_setup_non_ckr_exception_propagates(
         gcm.test_acvp_aes_gcm_siv_decrypt(_GcmSivSession(), vec_id, vec)
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_invalid_generic_ckr_is_not_accepted_as_auth_reject(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -188,6 +196,7 @@ def test_gcm_siv_invalid_generic_ckr_is_not_accepted_as_auth_reject(
         gcm.test_acvp_aes_gcm_siv_decrypt(_GcmSivSession(), vec_id, vec)
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_invalid_reject_requires_valid_canonical_decrypt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -216,6 +225,7 @@ def test_gcm_siv_invalid_reject_requires_valid_canonical_decrypt(
     assert calls == 2
 
 
+@pytest.mark.mixed_module_vectors
 def test_gcm_siv_invalid_reject_is_not_operational_without_canonical_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -233,6 +243,7 @@ def test_gcm_siv_invalid_reject_is_not_operational_without_canonical_success(
     assert classification.get_records()[-1].reason == "not_operational"
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.parametrize("interface_version", ["2.40", "3.0", "3.1", "3.2"])
 def test_acvp_gmac_uses_sign_and_sign_capability(
     monkeypatch: pytest.MonkeyPatch, interface_version: str
@@ -278,6 +289,7 @@ def test_acvp_gmac_uses_sign_and_sign_capability(
         assert ctypes.string_at(params.pIv, params.ulIvLen) == vec["iv"]
 
 
+@pytest.mark.mixed_module_vectors
 def test_acvp_gmac_wrong_tag_is_a_hard_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     vec_id, vec = gcm._GMAC_VECTORS[0]
     wrong_tag = bytearray(vec["tag_expected"])
@@ -290,6 +302,7 @@ def test_acvp_gmac_wrong_tag_is_a_hard_failure(monkeypatch: pytest.MonkeyPatch) 
         gcm.test_acvp_aes_gmac(_GmacSession(), "2.40", vec_id, vec)
 
 
+@pytest.mark.mixed_module_vectors
 def test_acvp_gmac_typed_ckr_remains_visible(monkeypatch: pytest.MonkeyPatch) -> None:
     vec_id, vec = gcm._GMAC_VECTORS[0]
     refusal = CkrAssertionError("GMAC operation refused", int(CKR_GENERAL_ERROR))

@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
@@ -310,7 +311,7 @@ class TestCKRAttributeCompliance:
                 claimed = True
             else:
                 claimed = sensitive_readback is True
-            val_attrs = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
+            val_attrs = read_closed(rs, key, CKA_VALUE, label="CKA_VALUE of a sensitive key")
             violated = CKA_VALUE in val_attrs
             classify_policy_enforcement(
                 claimed=claimed,

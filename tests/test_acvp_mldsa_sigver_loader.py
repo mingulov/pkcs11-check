@@ -24,9 +24,9 @@ import pytest
 
 from pkcs11_check.testcases.acvp import acvp_loader
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_sigver_vectors
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
+from pkcs11_check.testcases.data import ACVP_DIR
 
-pytestmark = pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
+pytestmark = pytest.mark.skipif(not ACVP_DIR.exists(), reason="ACVP vectors not cloned")
 
 # tcIds that belong to signatureInterface=internal groups and were
 # emitting false-fails. Listed verbatim from artifacts/softhsm2-main/.

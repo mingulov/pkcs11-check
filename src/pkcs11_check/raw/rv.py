@@ -21,8 +21,11 @@ from .types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
+    CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
@@ -134,15 +137,18 @@ class CkrAssertionError(AssertionError):
     @property
     def contradicts(self) -> bool:
         """The module accepted exactly this request earlier in the run, as far as it matters
-        to a module, and now says that it does not offer it. To read it is to rely on it."""
+        to a module, and now refuses it, or gives no reason. To read it is to rely on it."""
         if not self._contradicts:
             note_request(ASSUMED_NEW, *self.unless_contradicts)
         return self._contradicts
 
     def set_contradicts(self, kind: Kind) -> None:
-        """Compare with the accepted requests that were the same as ``kind`` in every respect."""
-        self._contradicts = kind in ever_accepted
-        self.unless_contradicts = () if self._contradicts else (kind,)
+        """Compare with the accepted requests that were the same as ``kind`` in every respect.
+
+        A second ``kind`` is another name of the same request: one of them is enough.
+        """
+        self._contradicts = self._contradicts or kind in ever_accepted
+        self.unless_contradicts = () if self._contradicts else (*self.unless_contradicts, kind)
         self._accepted_before = self._accepted_before or self._contradicts
 
 
@@ -215,6 +221,10 @@ REFUSAL_RVS = frozenset(
         CKR_TEMPLATE_INCONSISTENT,
     )
 )
+
+#: Standard codes that say that a call failed, but not why. A real limit has codes of its own,
+#: such as CKR_DEVICE_MEMORY or CKR_SESSION_COUNT, and these are not here.
+NO_REASON_RVS = frozenset({int(CKR_DEVICE_ERROR), int(CKR_FUNCTION_FAILED), int(CKR_GENERAL_ERROR)})
 
 
 class _RequestLog:
@@ -351,7 +361,26 @@ def is_refusal(rv: int) -> bool:
     return int(rv) in REFUSAL_RVS or is_vendor_defined_ckr(rv)
 
 
+def gives_no_reason(rv: int) -> bool:
+    """Whether ``rv`` is a defined error that does not say why: `NO_REASON_RVS`, a vendor code.
+
+    This is another question than `is_refusal`. Such an error of a valid request is a failure
+    after the module accepted the same request. Before that, the common rule excuses only a
+    vendor code (`is_refusal`): a standard code of these may be a fault of the module.
+    """
+    return int(rv) in NO_REASON_RVS or is_vendor_defined_ckr(rv)
+
+
+def may_contradict(rv: int) -> bool:
+    """Whether ``rv`` contradicts an earlier CKR_OK for the same request."""
+    return is_refusal(rv) or gives_no_reason(rv)
+
+
 def _may_be_about_the_parameter(rv: int) -> bool:
+    """Whether the module may refuse the data of the parameter with ``rv``, such as a used IV.
+
+    A vendor code may mean just that. The standard errors without a reason do not.
+    """
     return int(rv) == int(CKR_MECHANISM_PARAM_INVALID) or is_vendor_defined_ckr(rv)
 
 
@@ -383,7 +412,7 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
         kind = None if asked.forbidden else asked.function_kind
     elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
         return True, ()
-    elif is_refusal(rv) and _is_operation(asked):
+    elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]
     if kind is None or kind in ever_accepted:
         return kind is not None, ()
@@ -462,7 +491,7 @@ def expect_rv(
     if seen is not None and seen[1] == int(rv):
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
-        if request is None and is_refusal(rv) and _is_operation(seen[0]):
+        if request is None and may_contradict(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.
             of_the_data = seen[0].has_data and _may_be_about_the_parameter(rv)
             if seen[0].whole and not of_the_data:
@@ -474,7 +503,7 @@ def expect_rv(
     if request is not None:
         if int(rv) not in _ABOUT_THE_MECHANISM:
             error.accepted_before, error.unless_before = False, ()
-        if is_refusal(rv):
+        if may_contradict(rv):
             if request in ever_accepted:
                 error.accepted_before = True
             error.unless_before = (*error.unless_before, request)
@@ -494,15 +523,18 @@ __all__ = [
     "note_object_call",
     "CkrAssertionError",
     "Asked",
+    "NO_REASON_RVS",
     "REFUSAL_RVS",
     "share_requests",
     "note_request",
     "ckr_name",
     "ever_accepted",
     "expect_rv",
+    "gives_no_reason",
     "is_refusal",
     "is_standard_ckr",
     "last_call",
+    "may_contradict",
     "note_accepted",
     "same_was_accepted",
     "is_undefined_ckr",

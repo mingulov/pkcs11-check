@@ -25,6 +25,7 @@ from pkcs11_check.raw.rv import (
     ObjectCall,
     ckr_name,
     is_refusal,
+    is_vendor_defined_ckr,
     note_accepted,
     refusal_name,
     same_was_accepted,
@@ -307,12 +308,13 @@ def _refused_import(exc: CkrAssertionError) -> Verdict:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 
         record_provisioning_event("import", "refused_import")
+    code = f" with {refusal_name(exc.rv)}" if is_vendor_defined_ckr(exc.rv) else ""
     return _expected(
         exc,
         "C_CreateObject",
         label="object import refused",
         mechanism=None,
-        text=f"object import refused; the test could not start its operation: {exc}",
+        text=f"object import refused{code}; the test could not start its operation: {exc}",
     )
 
 

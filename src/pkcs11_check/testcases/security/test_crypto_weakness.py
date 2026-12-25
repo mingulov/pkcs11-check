@@ -69,6 +69,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    classify_refusal,
     gen_rsa_keypair_or_xfail,
     is_known_refusal,
 )
@@ -362,6 +363,12 @@ class TestWeakKeySizeAcceptance:
             if keygen_name == "AES_KEY_GEN":
                 if not is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                     raise
+                classify_refusal(
+                    exc.rv,
+                    label=f"generation of {description}",
+                    operation="C_GenerateKey",
+                    any_reason=True,
+                )
                 return  # audit-ok: AES-64 rejection is a conformant invalid-size response
             if is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
                 label = f"{keygen_name} advertised but fixed-size key generation is not operational"

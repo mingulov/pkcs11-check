@@ -25,9 +25,9 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ObjectCall,
-    ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_CATEGORY,
@@ -145,12 +145,13 @@ def classify_positive_ckr(exc: CkrAssertionError, *, label: str, summary: str) -
             actual=exc.rv,
             summary=f"{summary}: undefined CK_RV {exc.rv:#x}",
         )
+    code = f" ({exc.rv:#x})" if is_standard_ckr(exc.rv) else ""  # a vendor code is named by it
     xfail_as(
         "not_operational",
         kind="metadata",
         label=label,
         actual=exc.rv,
-        summary=f"{summary}: the answer was {ckr_name(exc.rv)} ({exc.rv:#x})",
+        summary=f"{summary}: the answer was {refusal_name(exc.rv)}{code}",
     )
 
 
@@ -640,7 +641,7 @@ def judge_refused_certificate(
     if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:  # the common rule knows whether it worked before
         raise exc
     if is_not_stored(exc.rv) and not valid and not needed:
-        text = f"The module did not store {case_id} ({ckr_name(exc.rv)}), which is no fault"
+        text = f"The module did not store {case_id} ({refusal_name(exc.rv)}), which is no fault"
         note(f"[FAILURE cert] {text}", ComplianceLevel.VENDOR)
         return
     what = "a certificate that Limbo considers valid" if valid else "a certificate"
@@ -653,12 +654,19 @@ def judge_refused_certificate(
 
 @contextmanager
 def _remembered_certificate(sh: int, template: dict[int, Any]) -> Iterator[None]:
-    """`remembered_request` for a certificate, whatever its label: an error is not about that."""
+    """`remembered_request` for a certificate, whatever its label or ID.
+
+    A device or general error is not about those. Any other answer may be: a module may store
+    an equal certificate only once, and say so with a vendor code or CKR_FUNCTION_FAILED.
+    """
     from pkcs11_check.testcases._well_formed import remembered_request
 
     content = hashlib.sha256(template.get(CKA_VALUE, b"")).hexdigest()
     rest = {attr: value for attr, value in template.items() if attr not in (CKA_LABEL, CKA_ID)}
-    with remembered_request(sh, "import", content, templates=(rest,)):
+    errors = (int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR))
+    with remembered_request(
+        sh, "import", content, templates=(rest,), is_error=lambda rv: rv in errors
+    ):
         yield
 
 

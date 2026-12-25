@@ -177,7 +177,7 @@ def test_mutex_non_hex_rv_marker_is_harness_error(monkeypatch: pytest.MonkeyPatc
     assert [item.reason for item in get_records()] == ["harness_error"]
 
 
-def test_mutex_64bit_shaped_undefined_create_rv_is_provider_failure(
+def test_mutex_undefined_create_rv_is_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -185,7 +185,7 @@ def test_mutex_64bit_shaped_undefined_create_rv_is_provider_failure(
         "run_probe",
         lambda *_a, **_k: ProbeResult(
             returncode=0,
-            stdout="RV=0x1000000000000000\n",
+            stdout="RV=0x00001234\n",
             stderr="",
         ),
     )
@@ -196,7 +196,7 @@ def test_mutex_64bit_shaped_undefined_create_rv_is_provider_failure(
     assert [item.reason for item in get_records()] == ["self_contradiction"]
 
 
-def test_mutex_64bit_shaped_undefined_lock_rv_is_provider_failure(
+def test_mutex_undefined_lock_rv_is_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -204,7 +204,7 @@ def test_mutex_64bit_shaped_undefined_lock_rv_is_provider_failure(
         "run_probe",
         lambda *_a, **_k: ProbeResult(
             returncode=0,
-            stdout=("INIT_RV=0x00000000\nCALL_RV=0x1000000000000000\n"),
+            stdout=("INIT_RV=0x00000000\nCALL_RV=0x00001234\n"),
             stderr="",
         ),
     )

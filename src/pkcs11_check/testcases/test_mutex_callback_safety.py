@@ -108,8 +108,8 @@ def _protocol_error(context: str, protocol: str, summary: str) -> Classification
 
 
 def _is_defined_ckr(rv: int) -> bool:
-    """Recognize standard/vendor CKRs within the 32-bit PKCS#11 value domain."""
-    return 0 <= rv <= 0xFFFFFFFF and (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    """Recognize standard and vendor CKRs. A vendor code may use all bits of a CK_ULONG."""
+    return is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
 
 
 def _parse_marker(
