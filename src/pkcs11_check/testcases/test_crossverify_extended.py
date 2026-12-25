@@ -7,15 +7,23 @@ RSA-OAEP encrypt/decrypt, and RSA-PSS sign/verify.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import (
+    Classification,
+    fail_as,
+    raise_strongest,
+    record_as,
+    xfail_as,
+)
 from pkcs11_check.raw.pack import mech_bytes, mech_gcm, mech_oaep, mech_pss
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -32,14 +40,26 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_SENSITIVE,
     CKA_TOKEN,
+    CKG,
     CKG_MGF1_SHA1,
+    CKG_MGF1_SHA224,
     CKG_MGF1_SHA256,
+    CKG_MGF1_SHA384,
+    CKG_MGF1_SHA512,
     CKK_AES,
+    CKM,
     CKM_AES_CBC,
     CKM_AES_GCM,
     CKM_RSA_PKCS_OAEP,
+    CKM_SHA1_RSA_PKCS_PSS,
+    CKM_SHA224,
+    CKM_SHA224_RSA_PKCS_PSS,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS_PSS,
+    CKM_SHA384,
+    CKM_SHA384_RSA_PKCS_PSS,
+    CKM_SHA512,
+    CKM_SHA512_RSA_PKCS_PSS,
     CKM_SHA_1,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_TEMPLATE_INCONSISTENT,
@@ -49,6 +69,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._local_verify import rsa_pss_local_any_salt
 from pkcs11_check.testcases._rsa_export import (
     read_rsa_private_key_or_xfail,
     read_rsa_public_key_or_xfail,
@@ -56,6 +77,8 @@ from pkcs11_check.testcases._rsa_export import (
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
+    gen_rsa_keypair_or_xfail,
+    is_known_refusal,
     xfail_if_known_ckr,
 )
 
@@ -259,6 +282,95 @@ class TestRSAPSSCrossVerify:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+    def test_rsa_pss_other_digests_verify_crypto(self, p11_raw_session: Any) -> None:
+        """The host accepts an RSA-PSS signature with each other digest. One key pair is enough."""
+        rs = p11_raw_session
+        offered = [case for case in _PSS_CASES if rs.has_mechanism(case.name)]
+        if not offered:
+            pytest.skip("no RSA-PSS mechanism with SHA-1, SHA-224, SHA-384 or SHA-512")
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        try:
+            host_key = read_rsa_public_key_or_xfail(rs, pub)
+            found = [_sign_pss_and_check(rs, priv, host_key, case) for case in offered]
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+        raise_strongest([record for record in found if record is not None])
+
+
+@dataclass(frozen=True)
+class _PssCase:
+    name: str
+    mechanism: CKM
+    digest: CKM
+    mgf: CKG
+    host: hashes.HashAlgorithm
+
+
+#: The digests that the test above does not use.
+_PSS_CASES = (
+    _PssCase(
+        "SHA1_RSA_PKCS_PSS",
+        CKM_SHA1_RSA_PKCS_PSS,
+        CKM_SHA_1,
+        CKG_MGF1_SHA1,
+        hashes.SHA1(),  # nosec B303
+    ),
+    _PssCase(
+        "SHA224_RSA_PKCS_PSS",
+        CKM_SHA224_RSA_PKCS_PSS,
+        CKM_SHA224,
+        CKG_MGF1_SHA224,
+        hashes.SHA224(),
+    ),
+    _PssCase(
+        "SHA384_RSA_PKCS_PSS",
+        CKM_SHA384_RSA_PKCS_PSS,
+        CKM_SHA384,
+        CKG_MGF1_SHA384,
+        hashes.SHA384(),
+    ),
+    _PssCase(
+        "SHA512_RSA_PKCS_PSS",
+        CKM_SHA512_RSA_PKCS_PSS,
+        CKM_SHA512,
+        CKG_MGF1_SHA512,
+        hashes.SHA512(),
+    ),
+)
+
+
+def _sign_pss_and_check(
+    rs: Any, private_key: int, host_key: rsa.RSAPublicKey, case: _PssCase
+) -> Classification | None:
+    """Sign with one RSA-PSS mechanism and let the host verify the signature."""
+    data = b"RSA-PSS cross-verify test"
+    salt_len = case.host.digest_size
+    pss = mech_pss(case.mechanism, hash_mech=case.digest, mgf=case.mgf, salt_len=salt_len)
+    try:
+        sig = sign_single(rs.raw, rs.sh, private_key, case.mechanism, data, mech_param=pss)
+    except CkrAssertionError as exc:
+        if not is_known_refusal(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
+            raise
+        return record_as(
+            "not_operational",
+            kind="crypto",
+            label=f"CKM_{case.name}:sign",
+            operation=exc.operation or "C_Sign",
+            mechanism=f"CKM_{case.name}",
+            actual=exc.rv,
+        )
+    if rsa_pss_local_any_salt(host_key, data, sig, case.host, case.host):
+        return None  # test_pss_parameter_fidelity.py looks at the length of the salt
+    return record_as(
+        "wrong_result",
+        kind="crypto",
+        label=f"CKM_{case.name}:cross-verify",
+        operation="C_Sign",
+        mechanism=f"CKM_{case.name}",
+        summary=f"the host does not accept the signature that CKM_{case.name} made",
+    )
 
 
 def _flag_detail(value: Any) -> bool | str:

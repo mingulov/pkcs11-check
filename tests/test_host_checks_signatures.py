@@ -1,0 +1,163 @@
+"""The host verifies signatures that a module only compared with itself."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check import compliance
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKA_BASE,
+    CKA_PRIME,
+    CKA_SUBPRIME,
+    CKA_VALUE,
+    CKR_MECHANISM_PARAM_INVALID,
+)
+from pkcs11_check.testcases import test_crossverify_extended as extended
+from pkcs11_check.testcases import test_dsa_complete, test_message_crypto
+from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
+from pkcs11_check.testcases.security import test_crypto_weakness as weakness
+
+_DATA = b"some data"
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> Iterator[None]:
+    C.clear()
+    compliance.clear_notes()
+    yield
+    C.clear()
+    compliance.clear_notes()
+
+
+@pytest.fixture(scope="module")
+def rsa_key() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def _pss_run(
+    monkeypatch: pytest.MonkeyPatch,
+    key: rsa.RSAPrivateKey,
+    *,
+    wrong: str = "",
+    refused: str = "",
+    code: int = int(CKR_MECHANISM_PARAM_INVALID),
+) -> None:
+    cases = {int(case.mechanism): case for case in extended._PSS_CASES}
+
+    def sign(_raw: Any, _sh: int, _key: int, mechanism: int, data: bytes, **_more: Any) -> bytes:
+        case = cases[int(mechanism)]
+        if case.name == refused:
+            raise CkrAssertionError("refused", code)
+        text = b"?" + data[1:] if case.name == wrong else data
+        pss = padding.PSS(mgf=padding.MGF1(case.host), salt_length=case.host.digest_size)
+        return key.sign(text, pss, case.host)
+
+    monkeypatch.setattr(extended, "gen_rsa_keypair_or_xfail", lambda *_a: (1, 2))
+    monkeypatch.setattr(extended, "read_rsa_public_key_or_xfail", lambda *_a: key.public_key())
+    monkeypatch.setattr(extended, "sign_single", sign)
+    monkeypatch.setattr(extended, "destroy_quietly", lambda *_a: None)
+    extended.TestRSAPSSCrossVerify().test_rsa_pss_other_digests_verify_crypto(
+        SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    )
+
+
+def test_right_pss_signatures_pass(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    _pss_run(monkeypatch, rsa_key)
+    assert not C.get_records()
+
+
+def test_one_wrong_pss_signature_is_named_beside_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="CKM_SHA384_RSA_PKCS_PSS"):
+        _pss_run(monkeypatch, rsa_key, wrong="SHA384_RSA_PKCS_PSS", refused="SHA224_RSA_PKCS_PSS")
+    assert [(each.reason, each.mechanism) for each in C.get_records()] == [
+        ("not_operational", "CKM_SHA224_RSA_PKCS_PSS"),
+        ("wrong_result", "CKM_SHA384_RSA_PKCS_PSS"),
+    ]
+
+
+def test_an_undefined_code_of_a_pss_signature_stays_a_failure(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    with pytest.raises(CkrAssertionError):
+        _pss_run(monkeypatch, rsa_key, refused="SHA224_RSA_PKCS_PSS", code=0x1234)
+
+
+@pytest.mark.parametrize("signed", [_DATA, b"other data"])
+def test_a_weak_signature_must_be_right(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey, signed: bytes
+) -> None:
+    monkeypatch.setattr(weakness, "read_rsa_public_key_or_xfail", lambda *_a: rsa_key.public_key())
+    signature = rsa_key.sign(signed, padding.PKCS1v15(), hashes.SHA1())  # nosec B303
+    session = SimpleNamespace(raw=None, sh=1)
+    if signed == _DATA:
+        weakness._check_weak_signature(session, 1, "SHA1_RSA_PKCS", _DATA, signature)
+        return
+    with pytest.raises(pytest.fail.Exception, match="CKM_SHA1_RSA_PKCS"):
+        weakness._check_weak_signature(session, 1, "SHA1_RSA_PKCS", _DATA, signature)
+
+
+@pytest.mark.parametrize(
+    ("signed", "shown", "outcome"),
+    [(b"sample", True, "pass"), (b"other data", True, "fail"), (b"other data", False, "note")],
+)
+def test_a_dsa_signature_must_be_right(
+    monkeypatch: pytest.MonkeyPatch, signed: bytes, shown: bool, outcome: str
+) -> None:
+    """RFC 6979, A.2.2, has the signature of "sample"."""
+    module = test_dsa_complete
+    attributes = {CKA_PRIME: DSA_2048_P, CKA_SUBPRIME: DSA_2048_Q, CKA_BASE: DSA_2048_G}
+    if shown:
+        attributes[CKA_VALUE] = module._FIXED_DSA_Y
+    monkeypatch.setattr(module, "read_attributes", lambda *_a: attributes)
+    signature = module._FIXED_DSA_SAMPLE_R + module._FIXED_DSA_SAMPLE_S
+    session = SimpleNamespace(raw=None, sh=1)
+    if outcome == "fail":
+        with pytest.raises(pytest.fail.Exception, match="CKM_DSA_SHA256"):
+            module._check_dsa_on_the_host(session, 1, "DSA_SHA256", signed, signature)
+        return
+    module._check_dsa_on_the_host(session, 1, "DSA_SHA256", signed, signature)
+    assert len(compliance.get_notes()) == (outcome == "note")
+
+
+def test_every_dsa_digest_has_a_host_function() -> None:
+    for case in test_dsa_complete._DSA_HASH_MECHS:
+        name = str(case.values[0]).removeprefix("DSA_").lower()
+        assert hashlib.new(name, b"").digest_size
+
+
+@pytest.mark.parametrize(("r", "s"), [(0, 1), (1, 0), (23, 1), (1, 23)])
+def test_a_dsa_signature_out_of_range_is_refused(r: int, s: int) -> None:
+    assert not test_dsa_complete._is_dsa_signature(47, 23, 2, 4, b"\x01", bytes([r, s]))
+
+
+def test_a_changed_message_signature_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module that only refuses an empty signature must not pass."""
+    sent: list[bytes] = []
+
+    def verify(_rs: Any, _key: int, _mech: int, _data: bytes, sig: bytes, **_more: Any) -> bool:
+        sent.append(sig)
+        return any(sig)
+
+    module = test_message_crypto
+    for name in ("_require_message_flags", "_require_message_functions", "destroy_quietly"):
+        monkeypatch.setattr(module, name, lambda *_a: None)
+    monkeypatch.setattr(module, "gen_rsa_keypair", lambda *_a: (1, 2))
+    monkeypatch.setattr(module, "sign_single", lambda *_a: b"\x55" * 256)
+    monkeypatch.setattr(module, "_message_verify", verify)
+    session = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    with pytest.raises(pytest.fail.Exception, match="accepted a wrong signature"):
+        module.TestMessageSignVerify().test_message_verify_bad_signature(session)
+    assert sent == [bytes(256), b"\x55" * 255 + b"\x54"]
