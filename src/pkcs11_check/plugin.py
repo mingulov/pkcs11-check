@@ -725,7 +725,7 @@ def pytest_configure(config: pytest.Config) -> None:
             # the last call. The module did nothing wrong if the log cannot be written.
             if (log := getattr(config, "_report_log_plugin", None)) is not None:
                 if (place := config.stash.get(_PLACE_OF_TEST, None)) is not None:
-                    record = record | {"place": place}
+                    record = {"place": place} | record
                 with contextlib.suppress(OSError, ValueError):
                     log._write_json_data(record)
 
@@ -1481,6 +1481,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if config.getoption("p11_module", default=None) is None:
         return
 
+    from pkcs11_check.raw.rv import share_most_data
+
+    share_most_data()
     selection_telemetry = config.stash.get(_SELECTION_TELEMETRY_KEY, {})
     if selection_telemetry:
         selection_report = {

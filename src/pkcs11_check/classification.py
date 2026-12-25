@@ -29,7 +29,9 @@ from typing import Any, Literal, NoReturn, cast
 import pytest
 
 from pkcs11_check.raw.rv import (
+    DID_AS_MUCH,
     CkrAssertionError,
+    answer_contradicts,
     ckr_name,
     is_undefined_ckr,
     is_vendor_defined_ckr,
@@ -478,6 +480,13 @@ def classify(
 
 def _contradicts(refused: BaseException | None, actual: object, operation: str | None) -> bool:
     """Whether the refusal being judged is one of a request that the module accepted before."""
+    # A vector that has to be refused, or may be: its data are no good data.
+    wrong_data = _active_operation is not None and not _active_expect_success
+    if not isinstance(refused, CkrAssertionError) and isinstance(actual, int):
+        if wrong_data:
+            return False
+        by_name = operation is not None and operation.startswith("C_")
+        return answer_contradicts(int(actual), operation if by_name else None)
     if not getattr(refused, "wanted_ok", False):
         return False
     if isinstance(actual, int):
@@ -489,6 +498,8 @@ def _contradicts(refused: BaseException | None, actual: object, operation: str |
         getattr(refused, "called", None),
     ):
         return False
+    if wrong_data and isinstance(refused, CkrAssertionError):
+        refused.had_wrong_data()
     # Last, because the verdict relies on the answer from here on.
     return bool(getattr(refused, "contradicts", False))
 
@@ -541,7 +552,8 @@ def record_as(
     if reason == "not_operational" and _contradicts(refused, actual, operation):
         # "Advertised but not operational" is not what happened, whichever helper says it.
         reason, kind = "self_contradiction", "lifecycle"
-        summary = f"{summary or label}; the module accepted the same request earlier in this run"
+        before = refused.did_before if isinstance(refused, CkrAssertionError) else DID_AS_MUCH
+        summary = f"{summary or label}; {before}"
     outcome, severity = derive_verdict(reason, kind)
     code, function = (outcome == "xfail" and _code_of(refused, actual)) or (None, None)
     from_vendor = code is not None and is_vendor_defined_ckr(code)

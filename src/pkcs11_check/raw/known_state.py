@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from typing import NamedTuple
 
 from .types_std import (
+    CKA_ALWAYS_AUTHENTICATE,
     CKA_APPLICATION,
     CKA_BASE,
     CKA_CERTIFICATE_TYPE,
@@ -226,6 +227,12 @@ def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | 
     if facts is None or rules is None or place >= len(needed):
         return facts
     return (*facts, needed[place] in rules.uses)
+
+
+def asks_for_login(handle: int) -> bool:
+    """Whether each use of the key needs a login of its own (CKA_ALWAYS_AUTHENTICATE)."""
+    rules = key_rules.get(handle)
+    return rules is not None and int(CKA_ALWAYS_AUTHENTICATE) in rules.uses
 
 
 def forbids(handle: int, mechanism: int | None) -> bool:
