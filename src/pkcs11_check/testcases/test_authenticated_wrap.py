@@ -45,6 +45,8 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_WRAP,
     CKD_SHA256_KDF,
+    CKF_UNWRAP,
+    CKF_WRAP,
     CKG_GENERATE,
     CKK_AES,
     CKM_AES_GCM,
@@ -77,11 +79,21 @@ from pkcs11_check.testcases.conftest import (
     is_refusal_without_a_reason,
     negative_rv_record,
     require_operational_aes_keygen,
+    skip_if_use_not_offered,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
 )
 
 pytestmark = pytest.mark.keymgmt
+
+# The wrapped bytes say neither the class nor the type of the key: the caller names both, as
+# the example of PKCS#11 v3.2 section 5.18.7 does.
+_UNWRAPPED_KEY: dict[int, Any] = {
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_KEY_TYPE: CKK_AES,
+    CKA_EXTRACTABLE: True,
+    CKA_SENSITIVE: False,
+}
 
 # Clean codes that mean a wrap/unwrap PRECONDITION could not be established: the operation
 # is advertised-but-not-operational, OR (after negotiation exhausts every spec-equivalent
@@ -252,7 +264,9 @@ def _xfail_if_wrap_runtime_reject(exc: AssertionError, msg: str) -> NoReturn:
     raise
 
 
-def _skip_if_authenticated_wrap_not_implemented(exc: AssertionError, operation: str) -> None:
+def _skip_if_authenticated_wrap_not_implemented(
+    rs: Any, exc: AssertionError, operation: str
+) -> None:
     """Skip when CKR_FUNCTION_NOT_SUPPORTED means C_(Un)WrapKeyAuthenticated itself is
     absent (capability absence -- both are optional PKCS#11 v3.2 functions), not a
     mechanism-level refusal. A module may expose a non-null function-table pointer yet
@@ -263,6 +277,8 @@ def _skip_if_authenticated_wrap_not_implemented(exc: AssertionError, operation: 
     """
     if isinstance(exc, CkrAssertionError) and exc.rv == int(CKR_FUNCTION_NOT_SUPPORTED):
         pytest.skip(f"{operation} not implemented: CKR_FUNCTION_NOT_SUPPORTED")
+    flag = CKF_WRAP if operation == "C_WrapKeyAuthenticated" else CKF_UNWRAP
+    skip_if_use_not_offered(rs, exc, CKM_AES_GCM, flag)
 
 
 class _EcdhAesKwCase(NamedTuple):
@@ -403,7 +419,7 @@ class TestAuthenticatedWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original_value = _read_attr_or_record(
                 rs.raw,
@@ -441,7 +457,7 @@ class TestAuthenticatedWrap:
                     mech_param=wrap_mech,
                 )
             except AssertionError as exc:
-                _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
+                _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_WrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(exc, "AES-GCM authenticated wrap rejected")
 
             if original_bytes is not None and wrapped == original_bytes:
@@ -475,10 +491,7 @@ class TestAuthenticatedWrap:
                     wrap_h,
                     wrapped,
                     CKM_AES_GCM,
-                    attrs={
-                        CKA_EXTRACTABLE: True,
-                        CKA_SENSITIVE: False,
-                    },
+                    attrs=_UNWRAPPED_KEY,
                     mech_param=unwrap_mech,
                 )
                 try:
@@ -548,7 +561,7 @@ class TestAuthenticatedWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -584,7 +597,7 @@ class TestAuthenticatedWrap:
             try:
                 first = wrap()
             except AssertionError as exc:
-                _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
+                _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_WrapKeyAuthenticated")
                 if is_known_error(
                     exc,
                     {
@@ -633,7 +646,7 @@ class TestAuthenticatedWrap:
                         wrap_h,
                         made.output[: -generated_iv.TAG_LEN],
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         aad=aad,
                         mech_param=mech_gcm_message_inherit_tag(
                             CKM_AES_GCM, made.iv, source=made.params
@@ -730,7 +743,7 @@ class TestAuthenticatedWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -765,7 +778,7 @@ class TestAuthenticatedWrap:
                     mech_param=wrap_mech,
                 )
             except AssertionError as exc:
-                _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
+                _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_WrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(exc, "AES-GCM authenticated wrap rejected")
 
             tag = wrap_mech.buffer_bytes("tag")
@@ -790,11 +803,11 @@ class TestAuthenticatedWrap:
                         wrap_h,
                         wrapped,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=good_mech,
                     )
                 except AssertionError as exc:
-                    _skip_if_authenticated_wrap_not_implemented(exc, "C_UnwrapKeyAuthenticated")
+                    _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_UnwrapKeyAuthenticated")
                     _xfail_if_wrap_runtime_reject(
                         exc, "AES-GCM authenticated unwrap (valid leg) not operational"
                     )
@@ -842,7 +855,7 @@ class TestAuthenticatedWrap:
                         wrap_h,
                         wrapped,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=bad_mech,
                     )
                     invalid_outcome = h
@@ -965,7 +978,7 @@ class TestAuthenticatedWrapAAD:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1040,12 +1053,12 @@ class TestAuthenticatedWrapAAD:
                     wrap_h,
                     wrapped,
                     CKM_AES_GCM,
-                    attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                    attrs=_UNWRAPPED_KEY,
                     aad=aad_x,
                     mech_param=good_mech,
                 )
             except AssertionError as exc:
-                _skip_if_authenticated_wrap_not_implemented(exc, "C_UnwrapKeyAuthenticated")
+                _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_UnwrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(
                     exc, "AES-GCM authenticated unwrap (valid AAD leg) not operational"
                 )
@@ -1092,7 +1105,7 @@ class TestAuthenticatedWrapAAD:
                     wrap_h,
                     wrapped,
                     CKM_AES_GCM,
-                    attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                    attrs=_UNWRAPPED_KEY,
                     aad=aad_y,
                     mech_param=bad_mech,
                 )
@@ -1160,7 +1173,7 @@ class TestWrapIntegrity:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1343,7 +1356,7 @@ class TestWrapIntegrity:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1378,7 +1391,7 @@ class TestWrapIntegrity:
                     mech_param=wrap_mech,
                 )
             except AssertionError as exc:
-                _skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
+                _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_WrapKeyAuthenticated")
                 _xfail_if_wrap_runtime_reject(exc, "AES-GCM authenticated wrap rejected")
 
             wrapped_usable = isinstance(wrapped, bytes) and bool(wrapped)
@@ -1403,11 +1416,11 @@ class TestWrapIntegrity:
                         wrap_h,
                         wrapped,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=good_mech,
                     )
                 except AssertionError as exc:
-                    _skip_if_authenticated_wrap_not_implemented(exc, "C_UnwrapKeyAuthenticated")
+                    _skip_if_authenticated_wrap_not_implemented(rs, exc, "C_UnwrapKeyAuthenticated")
                     _xfail_if_wrap_runtime_reject(
                         exc, "AES-GCM authenticated unwrap (valid leg) not operational"
                     )
@@ -1457,7 +1470,7 @@ class TestWrapIntegrity:
                         wrap_h,
                         tampered_bytes,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=bad_mech,
                     )
                     invalid_outcome = h
@@ -1528,7 +1541,7 @@ class TestEcdhAesKeyWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1666,7 +1679,7 @@ class TestEcdhAesKeyWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,

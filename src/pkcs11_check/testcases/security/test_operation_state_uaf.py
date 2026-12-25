@@ -666,7 +666,7 @@ def _uaf_record_destroy_refusal(
         actual=destroy_rv,
         summary=(
             f"{context}: C_DestroyObject refused destruction of the {destroy_description} "
-            f"({destroy_rv:#010x})"
+            f"({ckr_name(destroy_rv)})"
         ),
         detail={
             "protocol": "UAF",
@@ -723,7 +723,7 @@ def _uaf_record_target_refusal(
         actual=target_rv,
         summary=(
             f"{context}: {target_operation} rejected the destroyed {target_description} "
-            f"with {target_rv:#010x}"
+            f"with {ckr_name(target_rv)}, expected {ckr_name(expected_rv)}"
         ),
         detail={
             "protocol": "UAF",

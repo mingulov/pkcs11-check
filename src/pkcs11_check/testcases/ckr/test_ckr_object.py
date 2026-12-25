@@ -144,6 +144,21 @@ class TestCreateObjectErrors:
         )
         require_import(rs, rv, DATA_OBJECT, "data object")
 
+    def test_missing_key_type(self, p11_raw_session: Any) -> None:
+        """A secret key without CKA_KEY_TYPE, which has no default -> CKR_TEMPLATE_INCOMPLETE."""
+        rs = p11_raw_session
+        attrs: dict[int, Any] = {k: v for k, v in AES_KEY.items() if k != CKA_KEY_TYPE}
+        label = "C_CreateObject: secret key without CKA_KEY_TYPE"
+        try:
+            handle = create_object(rs.raw, rs.sh, attrs)
+        except CkrAssertionError as exc:
+            rv = exc.rv
+        else:
+            destroy_quietly(rs.raw, rs.sh, handle)
+            rv = int(CKR_OK)
+        classify_negative_rv(rv, TEMPLATE_ERRORS, label=label, operation="C_CreateObject")
+        require_import(rs, rv, AES_KEY, "AES key")
+
     def test_invalid_class_value(self, p11_raw_session: Any) -> None:
         """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session

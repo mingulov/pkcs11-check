@@ -105,6 +105,8 @@ _ULONG_MAX = int(_CK_ULONG_MAX)
 _HKDF_SHA256_MAX_OUTPUT = 255 * 32
 
 # Clean rejections acceptable when setting up the AES-ECB unwrap probe.
+#: What the probe says if AES-ECB did not wrap the key that was to be unwrapped.
+WRAP_REFUSED = "AES-ECB key wrap setup rejected"
 _WRAP_SETUP_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -183,9 +185,9 @@ def _create_base_key(raw: Any, sh: int) -> int:
     cls_val = CK_ULONG(CKO_SECRET_KEY)
     key_type_val = CK_ULONG(CKK_GENERIC_SECRET)
     token_false = ctypes.c_ubyte(0)
-    normal_value_len = CK_ULONG(16)
 
-    base_tmpl = (CK_ATTRIBUTE * 5)()
+    # No CKA_VALUE_LEN: it must not be given with C_CreateObject.
+    base_tmpl = (CK_ATTRIBUTE * 4)()
     base_tmpl[0].type = CKA_CLASS
     base_tmpl[0].pValue = ctypes.cast(ctypes.pointer(cls_val), ctypes.c_void_p)
     base_tmpl[0].ulValueLen = ctypes.sizeof(cls_val)
@@ -198,15 +200,12 @@ def _create_base_key(raw: Any, sh: int) -> int:
     base_tmpl[3].type = CKA_VALUE
     base_tmpl[3].pValue = ctypes.cast(key_bytes, ctypes.c_void_p)
     base_tmpl[3].ulValueLen = 16
-    base_tmpl[4].type = CKA_VALUE_LEN
-    base_tmpl[4].pValue = ctypes.cast(ctypes.pointer(normal_value_len), ctypes.c_void_p)
-    base_tmpl[4].ulValueLen = ctypes.sizeof(normal_value_len)
 
     base_key = CK_OBJECT_HANDLE(0)
     rv = raw.C_CreateObject(
         sh,
         ctypes.cast(base_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        5,
+        4,
         ctypes.byref(base_key),
     )
     if rv != CKR_OK:
@@ -465,7 +464,7 @@ def _run_digest_key(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
-        emit_setup_xfail("C_CreateObject", rv, "secret-key import rejected")
+        print(f"IMPORT_RV:0x{rv:08x}")  # the parent judges the refusal of the bad length
         return
 
     try:
@@ -558,9 +557,7 @@ def _run_aes_ecb_unwrap(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         try:
             wrapped_blob = wrap_key_recipe(raw, sh, wrap_key_handle, target_key, CKM_AES_ECB)
         except AssertionError as exc:
-            if child_setup_reject_known(
-                exc, _WRAP_SETUP_REJECT_RVS, "AES-ECB key wrap setup rejected"
-            ):
+            if child_setup_reject_known(exc, _WRAP_SETUP_REJECT_RVS, WRAP_REFUSED):
                 return
             raise
 

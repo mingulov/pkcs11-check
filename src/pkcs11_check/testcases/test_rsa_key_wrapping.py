@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKA_VALUE,
     CKA_WRAP,
+    CKF_WRAP,
     CKG_MGF1_SHA1,
     CKK_AES,
     CKM_AES_CBC_PAD,
@@ -60,6 +61,7 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     reject_or_classify,
     require_operational_aes_keygen,
+    skip_if_use_not_offered,
     unwrap_key_for_mechanism_roundtrip,
 )
 
@@ -619,6 +621,7 @@ class TestNonExtractableWrapRefusal:
                 mech_param=mech_param,
             )
         except AssertionError as exc:
+            skip_if_use_not_offered(rs, exc, mechanism, CKF_WRAP)
             reject_or_classify(
                 exc,
                 _NON_EXTRACTABLE_WRAP_REFUSE_RVS,

@@ -93,6 +93,29 @@ def test_cast128_encrypt_mechanisms_have_kat_vectors() -> None:
             assert vec["ciphertext_hex"]
 
 
+def test_cast3_has_no_vectors_of_another_cipher() -> None:
+    """RFC 2144 describes CAST-128. CAST3 is another cipher, with keys of 1 to 8 bytes."""
+    for mech_id in (
+        CKM_CAST3_ECB,
+        CKM_CAST3_CBC,
+        CKM_CAST3_CBC_PAD,
+        CKM_CAST3_MAC,
+        CKM_CAST3_MAC_GENERAL,
+    ):
+        config = MECHANISM_REGISTRY[int(mech_id)]
+        assert config.vector_file is None
+        assert config.key_sizes == (40, 64)
+    for mech_id in (
+        CKM_CAST128_ECB,
+        CKM_CAST128_CBC,
+        CKM_CAST128_CBC_PAD,
+        CKM_CAST128_MAC,
+        CKM_CAST128_MAC_GENERAL,
+    ):
+        vector_file = MECHANISM_REGISTRY[int(mech_id)].vector_file
+        assert vector_file and load_positive_vectors(vector_file)
+
+
 def test_cast_encrypt_mechanisms_have_rfc2144_kat_vectors() -> None:
     expected = {
         int(CKM_CAST_ECB): (
@@ -102,25 +125,11 @@ def test_cast_encrypt_mechanisms_have_rfc2144_kat_vectors() -> None:
             "7ac816d16e9b302e",
             None,
         ),
-        int(CKM_CAST3_ECB): (
-            "cast3_ecb.json",
-            "CKM_CAST3_ECB",
-            "01234567123456782345",
-            "eb6a711a2c02271b",
-            None,
-        ),
         int(CKM_CAST_CBC): (
             "cast_cbc.json",
             "CKM_CAST_CBC",
             "0123456712",
             "7ac816d16e9b302e",
-            "0000000000000000",
-        ),
-        int(CKM_CAST3_CBC): (
-            "cast3_cbc.json",
-            "CKM_CAST3_CBC",
-            "01234567123456782345",
-            "eb6a711a2c02271b",
             "0000000000000000",
         ),
     }
@@ -147,7 +156,6 @@ def test_cast_encrypt_mechanisms_have_rfc2144_kat_vectors() -> None:
 def test_cast_cbc_vector_params_replay_iv() -> None:
     for mech_id, vector_file in {
         int(CKM_CAST_CBC): "cast_cbc.json",
-        int(CKM_CAST3_CBC): "cast3_cbc.json",
     }.items():
         config = MECHANISM_REGISTRY[mech_id]
         vec = load_positive_vectors(vector_file)[0]
@@ -242,12 +250,6 @@ def test_legacy_cbc_pad_mechanisms_have_kat_vectors() -> None:
             "CKM_CAST_CBC_PAD",
             8,
             "7ac816d16e9b302e849d0f944d28e9d9",
-        ),
-        int(CKM_CAST3_CBC_PAD): (
-            "cast3_cbc_pad.json",
-            "CKM_CAST3_CBC_PAD",
-            8,
-            "eb6a711a2c02271bea91f7857df6373b",
         ),
         int(CKM_IDEA_CBC_PAD): (
             "idea_cbc_pad.json",
@@ -367,7 +369,6 @@ def test_legacy_cbc_pad_vector_params_replay_iv_and_effective_bits() -> None:
     expected = {
         int(CKM_RC2_CBC_PAD): "rc2_cbc_pad.json",
         int(CKM_CAST_CBC_PAD): "cast_cbc_pad.json",
-        int(CKM_CAST3_CBC_PAD): "cast3_cbc_pad.json",
         int(CKM_CAST128_CBC_PAD): "cast128_cbc_pad.json",
         int(CKM_IDEA_CBC_PAD): "idea_cbc_pad.json",
         int(CKM_BLOWFISH_CBC_PAD): "blowfish_cbc_pad.json",
@@ -704,12 +705,6 @@ def test_cast_mac_general_mechanisms_have_rfc2144_kat_vectors() -> None:
             "0123456712",
             "7ac816d16e9b302e",
         ),
-        int(CKM_CAST3_MAC_GENERAL): (
-            "cast3_mac_general.json",
-            "CKM_CAST3_MAC_GENERAL",
-            "01234567123456782345",
-            "eb6a711a2c02271b",
-        ),
     }
 
     for mech_id, (vector_file, mechanism_name, key_hex, expected_mac) in expected.items():
@@ -889,14 +884,6 @@ def test_legacy_fixed_mac_mechanisms_have_half_block_kat_vectors() -> None:
             "0123456712",
             "0123456789abcdef",
             "7ac816d1",
-            {},
-        ),
-        int(CKM_CAST3_MAC): (
-            "cast3_mac.json",
-            "CKM_CAST3_MAC",
-            "01234567123456782345",
-            "0123456789abcdef",
-            "eb6a711a",
             {},
         ),
         int(CKM_IDEA_MAC): (

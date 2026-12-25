@@ -25,12 +25,15 @@ from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_OBJECT_HANDLE_PTR,
     CK_ULONG,
+    CKA_CLASS,
     CKA_DECAPSULATE,
     CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
     CKA_PARAMETER_SET,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
+    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKM_XMSS_KEY_PAIR_GEN,
     CKM_XMSSMT_KEY_PAIR_GEN,
@@ -308,8 +311,10 @@ def test_overflow_probe_kem_template_omits_sensitive() -> None:
 
     ctx = SimpleNamespace(raw=_Raw(), sh=1)
     assert ov_mod._create_ml_kem_keypair(ctx) == (121, 122)
-    assert len(seen["types"]) == 4
+    assert len(seen["types"]) == 3
     assert int(CKA_SENSITIVE) not in seen["types"]
+    # v3.2 table 288, footnote 4: not in the private template of a key generation.
+    assert int(CKA_PARAMETER_SET) not in seen["types"]
     assert int(CKA_EXTRACTABLE) in seen["types"]
     assert int(CKA_DECAPSULATE) in seen["types"]
 
@@ -431,3 +436,53 @@ def test_xmss_generation_parameter_set_is_public_only(generate: str, mechanism: 
 
     session = SimpleNamespace(raw=SimpleNamespace(C_GenerateKeyPair=capture), sh=7)
     assert getattr(test_stateful_sigs, generate)(session) == (41, 42)
+
+
+def test_kem_return_code_tests_send_complete_requests() -> None:
+    """v3.2 section 6.68.5: the caller names what the key type of the secret needs."""
+    from pkcs11_check.testcases.ckr import _object_policy as policy
+    from pkcs11_check.testcases.ckr import test_ckr_kem as kem
+
+    sent = kem._secret_key_template()
+    types = {int(sent.ptr[index].type) for index in range(sent.count)}
+    assert {int(CKA_CLASS), int(CKA_KEY_TYPE), int(CKA_VALUE_LEN)} <= types
+    assert set(policy.KEM_SECRET_KEY) < set(policy._kem_secret_template("label"))
+
+    private: list[int] = []
+
+    def generate(*args: Any) -> int:
+        private.extend(int(args[4][index].type) for index in range(int(args[5])))
+        return int(CKR_OK)
+
+    kem._generate_ml_kem_keypair(SimpleNamespace(C_GenerateKeyPair=generate), 1)
+    assert int(CKA_PARAMETER_SET) not in private
+    assert int(CKA_DECAPSULATE) in private
+
+
+def test_unwrap_requests_name_the_class_and_the_type_of_the_key() -> None:
+    """The wrapped bytes say neither, so a module may refuse a template without them."""
+    import ast
+    from pathlib import Path
+
+    from pkcs11_check import testcases
+
+    calls = {"unwrap_key", "unwrap_key_authenticated", "encapsulate_key", "decapsulate_key"}
+    root = Path(testcases.__file__).parent
+    seen = 0
+    incomplete: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if not any(name in text for name in calls):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if not isinstance(node, ast.Call) or getattr(node.func, "id", "") not in calls:
+                continue
+            for sent in [*node.args, *(keyword.value for keyword in node.keywords)]:
+                if not isinstance(sent, ast.Dict) or None in sent.keys:
+                    continue
+                seen += 1
+                names = {ast.unparse(key) for key in sent.keys if key is not None}
+                if not {"CKA_CLASS", "CKA_KEY_TYPE"} <= names:
+                    incomplete.append(f"{path.relative_to(root).as_posix()}:{node.lineno}")
+    assert seen > 10
+    assert incomplete == []

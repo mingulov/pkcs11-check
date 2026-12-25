@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,8 +11,11 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_KEY_TYPE,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKK_AES,
+    CKK_GENERIC_SECRET,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_OK,
@@ -253,3 +257,61 @@ def test_type_without_length_must_be_refused(
     assert CKA_VALUE_LEN not in templates[0]
     sources = [10, 11] if mech_name == "CKM_CONCATENATE_BASE_AND_KEY" else [10]
     assert destroyed == sources + ([12] if rv == CKR_OK else [])
+
+
+class _Deriver:
+    """C_DeriveKey that gives one key type and one part of the material."""
+
+    def __init__(self, key_type: int, part: slice, rv: int = int(CKR_OK)) -> None:
+        self.key_type, self.part, self.rv = key_type, part, rv
+        self.keys: list[bytes] = []
+
+    def session(self) -> Any:
+        return SimpleNamespace(raw=self, sh=1, has_mechanism=lambda _name: True)
+
+    def take(self, value: bytes) -> int:
+        self.keys.append(value)
+        return len(self.keys)
+
+    def C_DeriveKey(self, _sh: int, _mech: Any, _base: int, *rest: Any) -> int:  # noqa: N802
+        if self.rv == CKR_OK:
+            material = self.keys[0] + self.keys[1]
+            rest[-1]._obj.value = self.take(material[self.part])
+        return self.rv
+
+    def read(self, _raw: Any, _sh: int, handle: int, _attrs: Any) -> dict[int, Any]:
+        return {int(CKA_KEY_TYPE): self.key_type, int(CKA_VALUE): self.keys[handle - 1]}
+
+
+@pytest.mark.parametrize(
+    ("deriver", "outcome", "text"),
+    [
+        (_Deriver(int(CKK_AES), slice(16)), None, ""),
+        (_Deriver(int(CKK_AES), slice(32)), pytest.fail.Exception, "new key has 32 bytes"),
+        (
+            _Deriver(int(CKK_GENERIC_SECRET), slice(32)),
+            pytest.fail.Exception,
+            "new key has type CKK_GENERIC_SECRET and 32 bytes",
+        ),
+        (_Deriver(int(CKK_AES), slice(1, 17)), pytest.fail.Exception, "known answer"),
+        (_Deriver(int(CKK_AES), slice(16, 32)), pytest.xfail.Exception, "the last 16 bytes"),
+        (
+            _Deriver(0, slice(0), int(CKR_ATTRIBUTE_VALUE_INVALID)),
+            pytest.xfail.Exception,
+            "CKR_ATTRIBUTE_VALUE_INVALID",
+        ),
+    ],
+)
+def test_a_derived_key_has_the_type_and_length_of_the_template(
+    monkeypatch: pytest.MonkeyPatch, deriver: _Deriver, outcome: Any, text: str
+) -> None:
+    deriver.keys.clear()
+    monkeypatch.setattr(
+        test_misc_kdf, "_import_generic_secret", lambda _rs, value: deriver.take(value)
+    )
+    monkeypatch.setattr(test_misc_kdf, "read_attributes", deriver.read)
+    monkeypatch.setattr(test_misc_kdf, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(test_misc_kdf, "_observe_no_child_created", lambda *_a, **_k: None)
+    test = test_misc_kdf.TestByteKdfTypeAndLength().test_aes_128_out_of_32_bytes
+    with pytest.raises(outcome, match=text) if outcome else nullcontext():
+        test(deriver.session(), "CKM_CONCATENATE_BASE_AND_KEY")

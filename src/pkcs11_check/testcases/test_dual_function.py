@@ -78,6 +78,7 @@ def _skip_missing_mechanisms(rs: Any, names: tuple[str, ...]) -> None:
             pytest.skip(f"{name} not supported by module")
 
 
+_ONE_AT_A_TIME_RVS = (CKR_OPERATION_ACTIVE, CKR_FUNCTION_NOT_SUPPORTED)
 _DUAL_FUNCTIONS = ("C_DigestEncryptUpdate", "C_DecryptDigestUpdate")
 
 
@@ -317,6 +318,8 @@ class TestDigestEncryptUpdate:
         )
         returncode, stdout, stderr = result.returncode, result.stdout, result.stderr
         lines_map = _parse_output(stdout)
+        if returncode == 0:
+            _skip_if_one_at_a_time(p11_raw_session, stdout)
 
         semantic, measurements = _inspect_probe(
             returncode,
@@ -417,6 +420,8 @@ class TestDecryptDigestUpdate:
         )
         returncode, stdout, stderr = result.returncode, result.stdout, result.stderr
         lines_map = _parse_output(stdout)
+        if returncode == 0:
+            _skip_if_one_at_a_time(p11_raw_session, stdout)
 
         semantic, measurements = _inspect_probe(
             returncode,
@@ -480,13 +485,28 @@ def _not_operational(function: str, called: str, rv: int) -> NoReturn:
     )
 
 
+def _skip_if_one_at_a_time(rs: Any, stdout: str) -> None:
+    """Skip if the only complaint of the probe is that the token does one operation at a time."""
+    lines = stdout.splitlines()
+    if any(line.startswith(("BREAK:", "SETUP_XFAIL:", "DEVIATION_XFAIL:")) for line in lines):
+        return
+    parts = [line.split(":") for line in lines if line.startswith("CKR:")]
+    try:
+        refused = [(part[1], int(part[2], 0)) for part in parts if int(part[2], 0) != CKR_OK]
+    except (IndexError, ValueError):
+        return  # the common check reports a malformed line
+    if refused and all(rv in _ONE_AT_A_TIME_RVS for _called, rv in refused):
+        called, rv = refused[0]
+        skip_without_dual_operations(rs.raw, rs.slot_id, called, f"returned {ckr_name(rv)}")
+
+
 def _refused(rs: Any, function: str, called: str, rv: int) -> NoReturn:
     """End the test: a call was refused while the session had two operations, or got a second.
 
     A session need not do two operations at once; a token that does says so with
     CKF_DUAL_CRYPTO_OPERATIONS.
     """
-    if rv in (CKR_OPERATION_ACTIVE, CKR_FUNCTION_NOT_SUPPORTED):
+    if rv in _ONE_AT_A_TIME_RVS:
         skip_without_dual_operations(rs.raw, rs.slot_id, called, f"returned {ckr_name(rv)}")
     _not_operational(function, called, rv)
 

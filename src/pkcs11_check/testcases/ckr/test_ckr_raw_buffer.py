@@ -7,6 +7,7 @@ Uses pkcs11_check.raw.RawPKCS11 - wrapper handles buffer sizing internally.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
@@ -707,7 +708,8 @@ def _collect_buffer_measurement(
 ) -> list[Classification]:
     """Collect provider effects and (when appropriate) protocol defects."""
     failures: list[Classification] = []
-    operation = context.split(":", 1)[0]
+    named = re.search(r"\bC_\w+", context)
+    operation = named.group() if named else context.split(":", 1)[0]
     values: dict[str, int] = {}
 
     def add(
@@ -797,8 +799,8 @@ def _collect_buffer_measurement(
                 "self_contradiction",
                 kind="metadata",
                 summary=(
-                    f"{context}: returned count {returned} contradicts expected count "
-                    f"{expected_returned}"
+                    f"{context}: {'the answer' if ckr is None else ckr_name(ckr)} came with "
+                    f"the count {returned}, expected {expected_returned}"
                 ),
             )
     elif schema.count_mode == "query" and count_is_observable:
@@ -975,14 +977,20 @@ def _collect_buffer_measurement(
     if retry_length is not None and (
         retry_length <= 0 or retry_reference is not None and retry_length != retry_reference
     ):
-        add(
-            "self_contradiction",
-            kind="lifecycle",
-            summary=(
-                f"{context}: retry length {retry_length} is unusable; expected "
-                f"{retry_reference if retry_reference is not None else 'a positive length'}"
-            ),
-        )
+        if retry_length <= 0 or retry_reference is None:
+            text = f"{context}: the retry returned the length {retry_length}"
+        elif schema.retry_length_reference == "RETURNED_COUNT":
+            # The retry is right; it is the refused call that did not name the length.
+            text = (
+                f"{context}: CKR_BUFFER_TOO_SMALL came with the length {retry_reference}, "
+                f"but the output has {retry_length} bytes"
+            )
+        else:
+            text = (
+                f"{context}: the retry returned {retry_length} bytes, expected "
+                f"{retry_reference} as the module had said"
+            )
+        add("self_contradiction", kind="lifecycle", summary=text)
 
     if ckr == int(CKR_OK):
         for name in schema.success_effect_fields:

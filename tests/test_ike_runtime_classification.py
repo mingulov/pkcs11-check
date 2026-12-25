@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from _pytest.outcomes import Failed
+from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - existing convention
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -46,7 +46,9 @@ def test_ike2_prf_plus_base_key_sensitivity_fails_on_same_output(
     base_keys = iter((1, 2))
     derived_keys = iter((10, 11))
 
-    monkeypatch.setattr(test_ike, "_create_base_key", lambda *_args, **_kwargs: next(base_keys))
+    monkeypatch.setattr(
+        test_ike, "_create_sha256_hmac_derive_key", lambda *_args, **_kwargs: next(base_keys)
+    )
     monkeypatch.setattr(test_ike, "_derive_generic", lambda *_args, **_kwargs: next(derived_keys))
     monkeypatch.setattr(test_ike, "_get_value", lambda *_args, **_kwargs: b"x" * 32)
     monkeypatch.setattr(test_ike, "destroy_quietly", lambda *_args, **_kwargs: None)
@@ -326,3 +328,33 @@ def test_ike1_extended_exact_vector_uses_typed_helper_and_fails_on_wrong_output(
 
     expected_extra = test_ike._NONCE_I + test_ike._NONCE_R + test_ike._SPI_I + test_ike._SPI_R
     assert calls == [(1, 2, expected_extra)]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "test_derive_generic_secret",
+        "test_derive_aes128",
+        "test_different_nonces_produce_different_keys",
+        "test_base_key_affects_output",
+        "test_derive_deterministic",
+    ],
+)
+def test_ike2_prf_plus_base_key_has_the_type_of_the_prf(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """v3.2, 6.64.5: "The key type of baseKey must be the key type of the underlying prf"."""
+    from pkcs11_check.raw.types_std import CKA_KEY_TYPE, CKK_SHA256_HMAC
+
+    seen: list[int] = []
+
+    def _create(_raw: object, _sh: int, attrs: dict[int, Any]) -> int:
+        seen.append(int(attrs[CKA_KEY_TYPE]))
+        raise CkrAssertionError("stop here", int(CKR_MECHANISM_PARAM_INVALID))
+
+    monkeypatch.setattr(test_ike, "create_object", _create)
+    with pytest.raises((XFailed, CkrAssertionError)):
+        getattr(test_ike.TestIKE2PRFPlusDerive(), name)(
+            _session_with_mechanisms("IKE2_PRF_PLUS_DERIVE")
+        )
+    assert seen == [int(CKK_SHA256_HMAC)]

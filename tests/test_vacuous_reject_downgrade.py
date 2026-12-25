@@ -99,7 +99,7 @@ def _wire_not_operational(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_gcm_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire_not_operational(monkeypatch)  # canonical probe also refuses -> NOT_OPERATIONAL
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         aead.run_gcm_decrypt_test(_rs(), "tc-inv", _vec_invalid_gcm())
 
 
@@ -161,7 +161,7 @@ def test_ccm_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(aead, "_import_aes_key", lambda *a, **k: 7)
     monkeypatch.setattr(aead, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(aead, "decrypt_single", refuse)
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         aead.run_ccm_decrypt_test(_rs(), "tc-inv", _vec_invalid_ccm())
 
 
@@ -186,7 +186,7 @@ def test_kw_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(wrap, "_import_aes_key", lambda *a, **k: 7)
     monkeypatch.setattr(wrap, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(wrap, "decrypt_single", refuse)
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         wrap.test_acvp_aes_kw_unwrap(_rs(), "tc-inv", _vec_invalid_kw())
 
 
@@ -213,7 +213,7 @@ def test_kwp_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(wrap, "_import_aes_key", lambda *a, **k: 7)
     monkeypatch.setattr(wrap, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(wrap, "decrypt_single", refuse)
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         wrap.test_acvp_aes_kwp_unwrap(_rs(), "tc-inv", _vec_invalid_kwp())
 
 
@@ -302,7 +302,7 @@ def test_wycheproof_ccm_not_operational_xfails(monkeypatch: pytest.MonkeyPatch) 
         "tag": "00" * 16,
         "result": "invalid",
     }
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         wp.test_aes_ccm(_rs(), "tc-inv", vec_data)
 
 
@@ -376,7 +376,7 @@ def test_sigver_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPat
     rs = SimpleNamespace(
         raw=object(), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda _m, _f: True
     )
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         rsa.TestRsaSigVer().test_rsa_pkcs15_verify(rs, "tc-inv", _invalid_sigver_vec())
 
 
@@ -479,7 +479,7 @@ def test_pss_invalid_reject_on_dead_combo_xfails(monkeypatch: pytest.MonkeyPatch
     rs = SimpleNamespace(
         raw=object(), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda _m, _f: True
     )
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         pss.test_rsa_pss(rs, "tc-inv", _pss_vec_invalid())
 
 
@@ -543,7 +543,7 @@ def test_pss_invalid_verify_false_on_dead_combo_xfails(monkeypatch: pytest.Monke
     rs = SimpleNamespace(
         raw=object(), sh=1, has_mechanism=lambda name: True, has_mechanism_flag=lambda _m, _f: True
     )
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         pss.test_rsa_pss(rs, "tc-inv", _pss_vec_invalid())
 
 

@@ -28,7 +28,7 @@ def test_not_operational_reason_wording() -> None:
 
 def test_vacuous_reject_not_operational_xfails() -> None:
     result = OperabilityResult(Operability.NOT_OPERATIONAL, "canonical CCM decrypt rejected")
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         xfail_vacuous_reject(result, label="tc42: AES_CCM decrypt")
 
 

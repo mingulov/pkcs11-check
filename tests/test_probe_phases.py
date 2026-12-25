@@ -373,8 +373,21 @@ def test_a_probe_that_took_too_much_memory_says_so(
 
     reason, summary = _verdict(result)
     assert reason == "probe_incomplete"
-    assert "limit was 20 s instead of 60 s, because the process had taken 2000 MiB" in summary
+    assert "ended after 20 s of 60 s, because its process had taken 2000 MiB of memory" in summary
     assert "_P11CHECK_SUBPROCESS_TIMEOUT:20s" in result.stderr
+
+
+def test_taking_memory_in_another_call_is_not_called_a_hang(
+    launches: _Launches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STAND_IN_STOPS_AT", "call 1")
+    launches.took_memory = 3000 << 20
+
+    reason, summary = _verdict(_probe())
+
+    assert reason == "probe_incomplete"
+    assert "its process had taken 3000 MiB of memory" in summary
+    assert "hung" not in summary
 
 
 @pytest.mark.parametrize(
@@ -444,6 +457,7 @@ class _Child:
 
 _NEVER = float("inf")
 _LOT = _progress.MEMORY_LIMIT_BYTES + 1
+_TOO_MUCH = _progress.EARLY_MEMORY_LIMIT_BYTES + 1
 
 
 @pytest.mark.parametrize(
@@ -451,12 +465,14 @@ _LOT = _progress.MEMORY_LIMIT_BYTES + 1
     [
         (_NEVER, None, {0: _LOT}, None, 2),  # nobody asked to watch it
         (40, None, {0: 0}, 40, 1),
-        (_NEVER, 15, {0: _LOT - 1}, None, 47),
-        (_NEVER, 15, {}, None, 47),  # it cannot be measured any more
-        (40, 15, {0: 0}, 40, 26),  # only slow
-        (_NEVER, 15, {0: _LOT}, 15, 2),
-        (_NEVER, 15, {0: _LOT, 10: 0}, None, 47),  # it gave the memory back
-        (_NEVER, 15, {0: 0, 30: _LOT}, 30, 17),
+        (_NEVER, 15, {0: _LOT - 1}, None, 60),
+        (_NEVER, 15, {}, None, 60),  # it cannot be measured any more
+        (40, 15, {0: 0}, 40, 39),  # only slow
+        (0.5, 15, {0: _TOO_MUCH}, 0.5, 0),  # most probes end before the first measurement
+        (_NEVER, 15, {0: _LOT}, 15, 15),
+        (_NEVER, 15, {0: _LOT, 10: 0}, None, 60),  # it gave the memory back
+        (_NEVER, 15, {0: 0, 30: _LOT}, 30, 30),
+        (_NEVER, 15, {0: 0, 3: _TOO_MUCH}, 3, 3),  # it would take all memory of the machine
     ],
 )
 def test_a_child_is_ended_early_only_if_it_has_taken_a_lot_of_memory(
@@ -476,7 +492,7 @@ def test_a_child_is_ended_early_only_if_it_has_taken_a_lot_of_memory(
         how = "limit"
     except runner._TookTooMuchMemoryError as error:
         how = "memory"
-        assert (error.seconds, error.memory) == (over_at, _LOT)
+        assert (error.seconds, error.memory) == (over_at, max(memory.values()))
 
     assert how == ("limit" if over_at is None else "returned" if ends < _NEVER else "memory")
     assert child.now == (over_at or 60)

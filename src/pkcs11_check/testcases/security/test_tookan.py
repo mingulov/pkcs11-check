@@ -335,7 +335,7 @@ class TestSensitivePreservation:
                         actual=exc.rv,
                         summary=(
                             "C_CopyObject not supported "
-                            f"({ckr_name(exc.rv)}); preservation premise void"
+                            f"({ckr_name(exc.rv)}), so this check is not possible"
                         ),
                     )
                 raise
@@ -1241,7 +1241,7 @@ def _qc3c_import_source(rs: Any) -> int:
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv,
-            label="QC3c omitted-EXTRACTABLE source setup",
+            label="omitted-EXTRACTABLE source setup",
             operation="C_CreateObject",
             kind="policy",
         )
@@ -1250,7 +1250,7 @@ def _qc3c_import_source(rs: Any) -> int:
         xfail_qc3_setup_refusal(
             exc,
             _QC3C_IMPORT_SETUP_REJECT_RVS,
-            label="QC3c omitted-EXTRACTABLE source setup",
+            label="omitted-EXTRACTABLE source setup",
         )
 
 
@@ -1273,7 +1273,7 @@ def _qc3c_import_wrapper(rs: Any) -> int:
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv,
-            label="QC3c control wrapping key setup",
+            label="control wrapping key setup",
             operation="C_CreateObject",
             kind="policy",
         )
@@ -1282,7 +1282,7 @@ def _qc3c_import_wrapper(rs: Any) -> int:
         xfail_qc3_setup_refusal(
             exc,
             _QC3C_IMPORT_SETUP_REJECT_RVS,
-            label="QC3c control wrapping key setup",
+            label="control wrapping key setup",
         )
 
 
@@ -1299,7 +1299,7 @@ def _qc3c_import_control(rs: Any) -> int:
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv,
-            label="QC3c extractable control target setup",
+            label="extractable control target setup",
             operation="C_CreateObject",
             kind="policy",
         )
@@ -1308,7 +1308,7 @@ def _qc3c_import_control(rs: Any) -> int:
         xfail_qc3_setup_refusal(
             exc,
             _QC3C_IMPORT_SETUP_REJECT_RVS,
-            label="QC3c extractable control target setup",
+            label="extractable control target setup",
         )
 
 
@@ -1333,7 +1333,7 @@ class TestExtractableDefaultThroughCopy:
         control in the same run; otherwise it is inapplicable, not passed.
         """
         rs = p11_raw_session
-        label = "C_CopyObject omitted CKA_EXTRACTABLE default (QC3c)"
+        label = "C_CopyObject omitted CKA_EXTRACTABLE default"
         # F6a: imported known-value source (EXTRACTABLE still omitted).
         src = _qc3c_import_source(rs)
         try:
@@ -1372,7 +1372,7 @@ class TestExtractableDefaultThroughCopy:
                     actual=exc.rv,
                     summary=(
                         f"{label}: empty-template copy refused with "
-                        f"{ckr_name(exc.rv)}; copy premise void"
+                        f"{ckr_name(exc.rv)}, so this check is not possible"
                     ),
                 )
             try:
@@ -1397,12 +1397,12 @@ class TestExtractableDefaultThroughCopy:
                     )
                 if not claims_false:
                     note(
-                        "QC3c: source EXTRACTABLE default "
+                        "source EXTRACTABLE default "
                         f"{_qc3c_flag_text(src_flag)} claims true; copy reads "
                         f"{_qc3c_flag_text(copy_flag)} "
                         "(preservation/tightening observed, nothing demanded)",
                         ComplianceLevel.STANDARD,
-                        reference="QC3c #55.4 compatibility observation",
+                        reference="compatibility observation",
                     )
                     return
                 escalated_flag = copy_flag is not MISSING_ATTRIBUTE and copy_flag is True

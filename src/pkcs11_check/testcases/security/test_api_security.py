@@ -152,6 +152,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     is_refusal_without_a_reason,
     require_operational_aes_keygen,
+    skip_if_use_not_offered,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.test_always_authenticate import _context_specific_login
@@ -282,8 +283,18 @@ _ORACLE_WITHOUT_ECB = (AES_CBC_WRAP, AES_CBC_PAD_WRAP, AES_KEY_WRAP, AES_KEY_WRA
 
 
 def _oracle_mechanism(rs: Any) -> WrapMechanism:
-    """AES-ECB as before, else another mechanism with CKF_WRAP and CKF_DECRYPT."""
-    if rs.has_mechanism("AES_ECB"):
+    """AES-ECB, else another mechanism with CKF_WRAP and CKF_DECRYPT.
+
+    AES-ECB without CKF_WRAP is still tried if no other one has the flags.
+    """
+    others = [mode for mode in _ORACLE_WITHOUT_ECB if rs.has_mechanism(mode.name)]
+    if rs.has_mechanism("AES_ECB") and (
+        rs.has_mechanism_flag("AES_ECB", CKF_WRAP)
+        or not any(
+            all(rs.has_mechanism_flag(mode.name, flag) for flag in (CKF_WRAP, CKF_DECRYPT))
+            for mode in others
+        )
+    ):
         return _ORACLE_ECB
     return wrap_mechanism_or_skip(
         rs, _ORACLE_WITHOUT_ECB, instead_of="AES_ECB", flags=(CKF_WRAP, CKF_DECRYPT)
@@ -464,8 +475,7 @@ class TestWrapDecryptOracle:
                         claimed=claimed,
                         violated=extracted,
                         label="wrap-decrypt oracle extracts a non-extractable/sensitive key "
-                        "(PKCS#11 v3.2: CKA_WRAP and CKA_DECRYPT should not both "
-                        "be True)",
+                        "(one key may both wrap it and decrypt the wrapped bytes)",
                     )
                 except AssertionError as exc:
                     _return_if_policy_reject_or_xfail_runtime(
@@ -477,6 +487,8 @@ class TestWrapDecryptOracle:
             except AssertionError as exc:
                 if wrap is not _ORACLE_ECB and is_known_error(exc, _WRAP_DECRYPT_POLICY_BLOCK_RVS):
                     _prove_wrap_route(rs, wrap)
+                if isinstance(exc, CkrAssertionError) and exc.operation == "C_WrapKey":
+                    skip_if_use_not_offered(rs, exc, wrap.mechanism, CKF_WRAP)
                 _return_if_policy_reject_or_xfail_runtime(
                     exc,
                     policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -1206,17 +1218,18 @@ def _check_reauth_premise(
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Sign",
             mechanism="CKM_SHA256_RSA_PKCS",
             inherit_mechanism=False,
             summary=(
-                f"{label}: source use completes without re-authentication; bypass premise void"
+                f"{label}: the key works without a new login even before "
+                "the change, so there is nothing to bypass"
             ),
         )
     classify_rv_validity_or_none(
         rv,
-        label=f"{label}: premise",
+        label=f"{label}: before the change",
         operation="C_Sign",
         mechanism="CKM_SHA256_RSA_PKCS",
         kind="policy",
@@ -1226,20 +1239,20 @@ def _check_reauth_premise(
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Sign",
             mechanism="CKM_SHA256_RSA_PKCS",
             inherit_mechanism=False,
             actual=rv,
             summary=(
                 f"{label}: source use refused pre-change with non-auth {ckr_name(rv)}; "
-                "re-auth premise unproved, leg void"
+                "it is not shown that the key needs a new login, so this check is not possible"
             ),
         )
     classify(
         "sanctioned_refusal",
         kind="policy",
-        label=f"{label}: premise",
+        label=f"{label}: before the change",
         operation="C_Sign",
         mechanism="CKM_SHA256_RSA_PKCS",
         inherit_mechanism=False,
@@ -1261,7 +1274,7 @@ def _check_reauth_premise(
     if rv_init != int(CKR_OK):
         classify_rv_validity_or_none(
             rv_init,
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_SignInit",
             mechanism="CKM_SHA256_RSA_PKCS",
             kind="policy",
@@ -1269,14 +1282,14 @@ def _check_reauth_premise(
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_SignInit",
             mechanism="CKM_SHA256_RSA_PKCS",
             inherit_mechanism=False,
             actual=rv_init,
             summary=(
                 f"{label}: control Init refused with {ckr_name(rv_init)}; "
-                "control unproved, leg void"
+                "control unproved, this check is not possible"
             ),
         )
     rv_login = _context_specific_login(rs.raw, rs.sh, pin)
@@ -1284,36 +1297,36 @@ def _check_reauth_premise(
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Login",
             inherit_mechanism=False,
             actual=rv_login,
             summary=(
                 f"{label}: context-specific login unsupported ({ckr_name(rv_login)}); "
-                "control void, leg void"
+                "this check is not possible"
             ),
         )
     classify_rv_validity_or_none(
-        rv_login, label=f"{label}: premise", operation="C_Login", kind="policy"
+        rv_login, label=f"{label}: before the change", operation="C_Login", kind="policy"
     )
     if rv_login != int(CKR_OK):
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Login",
             inherit_mechanism=False,
             actual=rv_login,
             summary=(
                 f"{label}: context-specific login refused with {ckr_name(rv_login)}; "
-                "control void, leg void"
+                "this check is not possible"
             ),
         )
     rv_sign, sig = _reauth_sign_complete(rs)
     if rv_sign != int(CKR_OK):
         classify_rv_validity_or_none(
             rv_sign,
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Sign",
             mechanism="CKM_SHA256_RSA_PKCS",
             kind="policy",
@@ -1321,14 +1334,14 @@ def _check_reauth_premise(
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Sign",
             mechanism="CKM_SHA256_RSA_PKCS",
             inherit_mechanism=False,
             actual=rv_sign,
             summary=(
                 f"{label}: control sign refused with {ckr_name(rv_sign)} after context "
-                "login; control unproved, leg void"
+                "login; control unproved, this check is not possible"
             ),
         )
     pub_attrs = read_qc3_attributes(
@@ -1337,7 +1350,7 @@ def _check_reauth_premise(
     modulus = attr_or_record(
         pub_attrs,
         CKA_MODULUS,
-        label=f"{label}: premise pubkey readback",
+        label=f"{label}: pubkey before the change",
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
@@ -1346,7 +1359,7 @@ def _check_reauth_premise(
     exponent = attr_or_record(
         pub_attrs,
         CKA_PUBLIC_EXPONENT,
-        label=f"{label}: premise pubkey readback",
+        label=f"{label}: pubkey before the change",
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
@@ -1360,7 +1373,8 @@ def _check_reauth_premise(
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: control pubkey unreadable; control signature unverifiable, leg void"
+                f"{label}: control pubkey unreadable; control signature "
+                "unverifiable, this check is not possible"
             ),
         )
     # F12/N3: decode the RSA modulus as an unsigned int; validate NUMERIC
@@ -1386,7 +1400,8 @@ def _check_reauth_premise(
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: control pubkey malformed; control signature unverifiable, leg void"
+                f"{label}: control pubkey malformed; control signature "
+                "unverifiable, this check is not possible"
             ),
         )
     # G1/N1: oracle CONSTRUCTION (public-key metadata) is a separate step
@@ -1417,7 +1432,7 @@ def _check_reauth_premise(
                 f"{label}: control pubkey metadata unusable for verification "
                 f"(exponent_len={_oracle_exp_len}, modulus_len={_oracle_mod_len}, "
                 f"modulus_bits={_modulus_bits}, usable_oracle=False); "
-                "control signature unverifiable, leg void"
+                "control signature unverifiable, this check is not possible"
             ),
             detail={
                 "exponent_len": _oracle_exp_len,
@@ -1455,18 +1470,18 @@ def _check_reauth_premise(
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 inherit_mechanism=False,
                 summary=(
                     f"{label}: second sign without fresh re-auth completed "
-                    "(re-auth not single-use); bypass unattributable, leg void"
+                    "(re-auth not single-use); bypass unattributable, this check is not possible"
                 ),
             )
         classify_rv_validity_or_none(
             rv_reuse,
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Sign",
             mechanism="CKM_SHA256_RSA_PKCS",
             kind="policy",
@@ -1476,14 +1491,14 @@ def _check_reauth_premise(
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 inherit_mechanism=False,
                 actual=rv_reuse,
                 summary=(
                     f"{label}: second sign refused with non-auth {ckr_name(rv_reuse)}; "
-                    "single-use unproved, leg void"
+                    "single-use unproved, this check is not possible"
                 ),
             )
 
@@ -1854,7 +1869,7 @@ def _check_table_premise(
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{cipher.name}",
                 kind="policy",
@@ -1862,24 +1877,24 @@ def _check_table_premise(
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{cipher.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
                     f"{label}: source {short} use refused with {ckr_name(exc.rv)}; "
-                    "widening leg void"
+                    "this check is not possible"
                 ),
             )
         # G4: the premise operability output is functional evidence; validate it.
-        _check_cipher_output_or_fail(premise_ct, cipher, label=f"{label}: premise")
+        _check_cipher_output_or_fail(premise_ct, cipher, label=f"{label}: before the change")
         try:
             excluded_ct = _encrypt_block(rs, src, excluded)
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{excluded.name}",
                 kind="policy",
@@ -1889,7 +1904,7 @@ def _check_table_premise(
                 classify(
                     "sanctioned_refusal",
                     kind="policy",
-                    label=f"{label}: premise",
+                    label=f"{label}: before the change",
                     operation="C_Encrypt",
                     mechanism=f"CKM_{excluded.name}",
                     inherit_mechanism=False,
@@ -1903,29 +1918,29 @@ def _check_table_premise(
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{excluded.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
                     f"{label}: excluded mechanism refused pre-change with non-policy "
-                    f"{ckr_name(exc.rv)}; restriction unproved, widening leg void"
+                    f"{ckr_name(exc.rv)}; restriction unproved, this check is not possible"
                 ),
             )
         # G4: a completion the oracle rejects proves a mechanism defect
         # (wrong_result FAIL), not a genuine already-effective widening.
-        _check_cipher_output_or_fail(excluded_ct, excluded, label=f"{label}: premise")
+        _check_cipher_output_or_fail(excluded_ct, excluded, label=f"{label}: before the change")
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_Encrypt",
             mechanism=f"CKM_{excluded.name}",
             inherit_mechanism=False,
             summary=(
                 f"{label}: excluded mechanism already completes pre-change; "
-                "restriction not effective, widening leg void"
+                "restriction not effective, this check is not possible"
             ),
         )
     if probe == "allowed_mechanisms_narrow":
@@ -1934,7 +1949,7 @@ def _check_table_premise(
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{excluded.name}",
                 kind="policy",
@@ -1942,19 +1957,19 @@ def _check_table_premise(
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{excluded.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
                     f"{label}: excluded mechanism refused pre-change with "
-                    f"{ckr_name(exc.rv)}; narrowing leg void"
+                    f"{ckr_name(exc.rv)}; this check is not possible"
                 ),
             )
         # G4: only an oracle-matching CBC success establishes the control; a
         # mismatch is a proved crypto defect (FAIL, not void).
-        _check_cipher_output_or_fail(control_ct, excluded, label=f"{label}: premise")
+        _check_cipher_output_or_fail(control_ct, excluded, label=f"{label}: before the change")
     # NOTE: "always_authenticate" premises via _check_reauth_premise (I1: RSA
     # sign-based), "private_exponent" via _check_exponent_premise (pre-change
     # readback), both dispatched directly from the runners.
@@ -1972,14 +1987,14 @@ def _check_exponent_premise(rs: Any, src: int, *, label: str) -> bytes:
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv,
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_GetAttributeValue",
             kind="policy",
         )
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             actual=exc.rv,
@@ -1990,7 +2005,7 @@ def _check_exponent_premise(rs: Any, src: int, *, label: str) -> bytes:
     original = attr_or_record(
         read,
         CKA_PRIVATE_EXPONENT,
-        label=f"{label}: premise",
+        label=f"{label}: before the change",
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
@@ -2000,7 +2015,7 @@ def _check_exponent_premise(rs: Any, src: int, *, label: str) -> bytes:
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: premise",
+            label=f"{label}: before the change",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(f"{label}: exponent readback is not usable key material; mutation proof void"),
@@ -2034,7 +2049,7 @@ def _check_set_sealing_premise(
         flag = attr_or_record(
             flag_attrs,
             CKA_SENSITIVE,
-            label=f"{label}: premise flag readback",
+            label=f"{label}: flag before the change",
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
@@ -2063,7 +2078,7 @@ def _check_set_sealing_premise(
                 spec_ref=spec_ref,
                 summary=(
                     f"{label}: source does not persist CKA_SENSITIVE=True "
-                    f"(reads back {rendered}); downgrade premise void"
+                    f"(reads back {rendered}), so this check is not possible"
                 ),
             )
         value_attrs = read_qc3_attributes(
@@ -2072,7 +2087,7 @@ def _check_set_sealing_premise(
         value = attr_or_record(
             value_attrs,
             CKA_VALUE,
-            label=f"{label}: premise value readback",
+            label=f"{label}: value before the change",
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
@@ -2094,8 +2109,8 @@ def _check_set_sealing_premise(
                 inherit_mechanism=False,
                 spec_ref=spec_ref,
                 summary=(
-                    f"{label}: premise value readback is malformed "
-                    f"(length {value_len}); premise void"
+                    f"{label}: the value read back is malformed "
+                    f"(length {value_len}), so this check is not possible"
                 ),
                 detail={"value_len": value_len, "matches_original": False},
             )
@@ -2119,7 +2134,7 @@ def _check_set_sealing_premise(
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_Encrypt",
                 mechanism=f"CKM_{cipher.name}",
                 kind="policy",
@@ -2132,8 +2147,8 @@ def _check_set_sealing_premise(
                 inherit_mechanism=False,
                 spec_ref=spec_ref,
                 summary=(
-                    f"{label}: premise value present but use refused with "
-                    f"{ckr_name(exc.rv)} (witness unavailable); premise void"
+                    f"{label}: the value can be read, but the key cannot be used: "
+                    f"{ckr_name(exc.rv)}, so this check is not possible"
                 ),
                 detail={
                     "value_len": value_len,
@@ -2183,8 +2198,8 @@ def _check_set_sealing_premise(
             inherit_mechanism=False,
             spec_ref=spec_ref,
             summary=(
-                f"{label}: premise value present but unrelated (witness fails to "
-                "reproduce module ciphertext); premise void"
+                f"{label}: the value read back is not the one that the module "
+                "uses: the host gets another ciphertext with it"
             ),
             detail={
                 "value_len": value_len,
@@ -2200,7 +2215,7 @@ def _check_set_sealing_premise(
         flag = attr_or_record(
             flag_attrs,
             CKA_EXTRACTABLE,
-            label=f"{label}: premise flag readback",
+            label=f"{label}: flag before the change",
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
@@ -2229,7 +2244,7 @@ def _check_set_sealing_premise(
                 spec_ref=spec_ref,
                 summary=(
                     f"{label}: source does not persist CKA_EXTRACTABLE=False "
-                    f"(reads back {rendered}); escalation premise void"
+                    f"(reads back {rendered}), so this check is not possible"
                 ),
             )
         try:
@@ -2237,7 +2252,7 @@ def _check_set_sealing_premise(
         except CkrAssertionError as exc:
             classify_rv_validity_or_none(
                 exc.rv,
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_WrapKey",
                 mechanism=f"CKM_{wrap.name}",
                 kind="policy",
@@ -2247,7 +2262,7 @@ def _check_set_sealing_premise(
                 classify(
                     "sanctioned_refusal",
                     kind="policy",
-                    label=f"{label}: premise",
+                    label=f"{label}: before the change",
                     operation="C_WrapKey",
                     mechanism=f"CKM_{wrap.name}",
                     inherit_mechanism=False,
@@ -2261,14 +2276,14 @@ def _check_set_sealing_premise(
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: premise",
+                label=f"{label}: before the change",
                 operation="C_WrapKey",
                 mechanism=f"CKM_{wrap.name}",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
                     f"{label}: source wrap refused pre-change with non-sealing "
-                    f"{ckr_name(exc.rv)}; sealed-ness unproved, escalation leg void"
+                    f"{ckr_name(exc.rv)}; sealed-ness unproved, this check is not possible"
                 ),
             )
         # F6b: provider-independent oracle (local KW unwrap under the known
@@ -2298,7 +2313,7 @@ def _check_set_sealing_premise(
             spec_ref=spec_ref,
             summary=(
                 f"{label}: source wrap completed pre-change but exposure unvalidated "
-                f"({result.evidence.get('stage')}); escalation leg void"
+                f"({result.evidence.get('stage')}); this check is not possible"
             ),
             detail={"disposition": "unproved-effect", **result.evidence},
         )
@@ -3581,7 +3596,9 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             inherit_mechanism=False,
             actual=exc.rv,
-            summary=(f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; re-auth leg void"),
+            summary=(
+                f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; this check is not possible"
+            ),
         )
     retain_handles = False
     try:
@@ -3604,7 +3621,8 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
                 summary=(
-                    f"{label}: CKA_ALWAYS_AUTHENTICATE setup readback unavailable; re-auth leg void"
+                    f"{label}: CKA_ALWAYS_AUTHENTICATE setup readback "
+                    "unavailable; this check is not possible"
                 ),
             )
         flag = validate_qc3_shape(
@@ -3623,7 +3641,7 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
                 inherit_mechanism=False,
                 summary=(
                     f"{label}: source does not persist CKA_ALWAYS_AUTHENTICATE=True "
-                    f"(reads back {flag!r}); re-auth leg void"
+                    f"(reads back {flag!r}); this check is not possible"
                 ),
             )
         retain_handles = True
@@ -3674,14 +3692,16 @@ def _import_exponent_source(rs: Any, *, label: str) -> tuple[int, int]:
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             inherit_mechanism=False,
             actual=exc.rv,
-            summary=(f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; exponent leg void"),
+            summary=(
+                f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; this check is not possible"
+            ),
         )
 
 
 def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
     """Attempt one table change via C_CopyObject and adjudicate the outcome."""
     row = row_by_key(PROBE_ROW[probe])
-    label = f"C_CopyObject {row.attr_name} {probe} (QC3b table)"
+    label = f"C_CopyObject {row.attr_name} {probe}"
     src_pub = 0
     route = _ECB_ROUTE
     if probe in ("always_authenticate", "private_exponent"):
@@ -3689,7 +3709,9 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         if probe == "always_authenticate":
             _skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
             if get_pin_bytes(p11_config) is None:
-                pytest.skip("Requires PIN to test context-specific re-auth (QC3b re-auth leg void)")
+                pytest.skip(
+                    "Requires PIN to test context-specific re-auth (this check is not possible)"
+                )
             src_pub, src = _import_reauth_source(rs, label=label)
         else:
             src_pub, src = _import_exponent_source(rs, label=label)
@@ -3765,7 +3787,7 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
 def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
     """Attempt one table change via C_SetAttributeValue and adjudicate it."""
     row = row_by_key(PROBE_ROW[probe])
-    label = f"C_SetAttributeValue {row.attr_name} {probe} (QC3b table)"
+    label = f"C_SetAttributeValue {row.attr_name} {probe}"
     src_pub = 0
     route = _ECB_ROUTE
     if probe in ("always_authenticate", "private_exponent"):
@@ -3773,7 +3795,9 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         if probe == "always_authenticate":
             _skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
             if get_pin_bytes(p11_config) is None:
-                pytest.skip("Requires PIN to test context-specific re-auth (QC3b re-auth leg void)")
+                pytest.skip(
+                    "Requires PIN to test context-specific re-auth (this check is not possible)"
+                )
             src_pub, src = _import_reauth_source(rs, label=label)
         else:
             src_pub, src = _import_exponent_source(rs, label=label)

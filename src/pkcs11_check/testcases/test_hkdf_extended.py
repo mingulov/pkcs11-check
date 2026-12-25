@@ -66,6 +66,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     import_secret_key_negotiated,
+    is_known_error,
     is_known_refusal,
     xfail_if_known_ckr,
 )
@@ -95,6 +96,13 @@ _KEYGEN_ERROR_RVS = {
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 }
+
+#: The answers to a key type that the mechanism does not make.
+_KEY_TYPE_REFUSED_RVS = (
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_TEMPLATE_INCONSISTENT,
+)
 
 _KEYGEN_VALUE_READ_ERROR_RVS = {
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -550,11 +558,10 @@ class TestHKDFKeyGen:
 
         Per the OASIS HKDF profile, ``CKM_HKDF_KEY_GEN`` produces a ``CKK_HKDF``
         key.  Requesting ``CKK_GENERIC_SECRET`` therefore probes a spec
-        constraint: a module that produces ``CKK_HKDF`` regardless (the
-        spec-correct type) is a clean, noted deviation from the requested type
-        (``honest_deviation``); a module that honors ``CKK_GENERIC_SECRET`` as
-        asked is also acceptable.  This replaces the prior declarative
-        ``@pytest.mark.xfail`` so every outcome carries a classify() record.
+        constraint: a module that refuses the template is right; one that
+        produces ``CKK_HKDF`` regardless (the spec-correct type) is a clean,
+        noted deviation from the requested type (``honest_deviation``); a
+        module that honors ``CKK_GENERIC_SECRET`` as asked is also acceptable.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_KEY_GEN"):
@@ -564,6 +571,8 @@ class TestHKDFKeyGen:
         try:
             handle = _gen_hkdf_key(rs, key_type, 256)
         except AssertionError as exc:
+            if key_type == CKK_GENERIC_SECRET and is_known_error(exc, _KEY_TYPE_REFUSED_RVS):
+                return  # the mechanism makes HKDF keys, so the template contradicts it
             xfail_if_known_ckr(
                 exc,
                 _KEYGEN_ERROR_RVS,

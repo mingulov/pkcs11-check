@@ -118,6 +118,7 @@ def test_defined_keygen_refusal_is_visible_xfail_with_producer_context(
             CkrAssertionError("template", int(CKR_ATTRIBUTE_TYPE_INVALID))
         ),
     )
+    monkeypatch.setattr(taa, "require_rsa_pair", lambda *_args, **_kwargs: None)
 
     with pytest.raises(XFailed):
         taa._try_gen_always_auth_keypair(_session())

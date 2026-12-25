@@ -250,7 +250,10 @@ def _create_object_checked(rs: Any, attrs: dict[int, Any], *, label: str) -> int
 
 
 def _create_base_key(rs: Any, key_bytes: bytes = _BASE_KEY_BYTES) -> int:
-    """Create a GENERIC_SECRET base key suitable for IKE derivation."""
+    """Create the GENERIC_SECRET base key of CKM_IKE_PRF_DERIVE with bDataAsKey.
+
+    The other IKE mechanisms want the key type of the underlying PRF (v3.2, 6.64.3-6.64.6).
+    """
     return _create_object_checked(
         rs,
         {
@@ -909,7 +912,7 @@ class TestIKE2PRFPlusDerive:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
             pytest.skip("CKM_IKE2_PRF_PLUS_DERIVE not supported")
-        base_key = _create_base_key(rs)
+        base_key = _create_sha256_hmac_derive_key(rs)
         try:
             derived = _derive_generic(
                 rs,
@@ -1042,7 +1045,7 @@ class TestIKE2PRFPlusDerive:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
             pytest.skip("CKM_IKE2_PRF_PLUS_DERIVE not supported")
-        base_key = _create_base_key(rs)
+        base_key = _create_sha256_hmac_derive_key(rs)
         try:
             derived = _derive_aes128(
                 rs,
@@ -1077,7 +1080,7 @@ class TestIKE2PRFPlusDerive:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
             pytest.skip("CKM_IKE2_PRF_PLUS_DERIVE not supported")
-        base_key = _create_base_key(rs)
+        base_key = _create_sha256_hmac_derive_key(rs)
         try:
             nonce_b = b"\x03" * 16 + b"\x04" * 16
             _run_pair_oracle(
@@ -1101,10 +1104,10 @@ class TestIKE2PRFPlusDerive:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
             pytest.skip("CKM_IKE2_PRF_PLUS_DERIVE not supported")
-        base_key_a = _create_base_key(rs)
+        base_key_a = _create_sha256_hmac_derive_key(rs)
         base_key_b: int | None = None
         try:
-            base_key_b = _create_base_key(rs, bytes(reversed(_BASE_KEY_BYTES)))
+            base_key_b = _create_sha256_hmac_derive_key(rs, bytes(reversed(_BASE_KEY_BYTES)))
             _run_pair_oracle(
                 rs,
                 lambda: _derive_generic(
@@ -1157,7 +1160,7 @@ class TestIKE2PRFPlusDerive:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
             pytest.skip("CKM_IKE2_PRF_PLUS_DERIVE not supported")
-        base_key = _create_base_key(rs)
+        base_key = _create_sha256_hmac_derive_key(rs)
         try:
             _run_pair_oracle(
                 rs,

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL
 from pkcs11_check.testcases._probes import ckr_raw_buffer as raw_probe
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer
 from pkcs11_check.testcases.ckr.test_ckr_raw_buffer import classify_buffer_measurement
@@ -562,3 +563,31 @@ def test_decrypt_final_ok_path_requires_fit_marker(
     with pytest.raises(pytest.fail.Exception, match="OUTPUT_LENGTH_WITHIN_DECLARED"):
         _DECRYPT_FINAL(_config())
     assert get_records()[-1].reason == "probe_incomplete"
+
+
+def test_a_refusal_that_names_a_wrong_length_is_blamed_and_not_the_retry() -> None:
+    """The retry was right with 24 bytes; the refused call had left the length at 1."""
+    fields = {
+        "CKR": f"{int(CKR_BUFFER_TOO_SMALL):#x}",
+        "GUARD_OVERWRITTEN": "0",
+        "INITIAL_COUNT": "24",
+        "RETURNED_COUNT": "1",
+        "RETRY_CKR": "0x0",
+        "RETRY_LENGTH": "24",
+        "RETRY_OUTPUT_CORRECT": "1",
+    }
+    records = raw_buffer._collect_buffer_measurement(
+        fields,
+        schema=raw_buffer.BufferProbeSchema(
+            require_initial_count=True,
+            count_mode="query",
+            require_retry=True,
+            retry_length_reference="RETURNED_COUNT",
+        ),
+        context="ECDH-AES C_WrapKey undersized output buffer guard",
+        validate_required=True,
+    )
+    assert [(record.operation, record.outcome) for record in records] == [("C_WrapKey", "fail")]
+    assert records[0].summary.endswith(
+        "CKR_BUFFER_TOO_SMALL came with the length 1, but the output has 24 bytes"
+    )

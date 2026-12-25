@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check.raw.types_std import (
     _CK_ULONG_MAX,
     CKA_KEY_TYPE,
+    CKF_WRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKR_ARGUMENTS_BAD,
@@ -28,9 +29,14 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes._emit import parse_provider_finding
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._probes.secret_key_value_len import WRAP_REFUSED
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._well_formed import AES_KEY, require_import
-from pkcs11_check.testcases.conftest import classify_negative_rv, classify_refusal
+from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    classify_refusal,
+    skip_unless_mechanism_flag,
+)
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     handle_child_provider_finding,
@@ -219,6 +225,7 @@ class TestDigestKeySecretKeyValueLen:
         self,
         p11_raw_session: Any,
         p11_config: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
         """Digesting an accepted bad-length secret key must be clean and correct."""
         rs = p11_raw_session
@@ -256,6 +263,14 @@ class TestDigestKeySecretKeyValueLen:
             result.stderr,
             context=context,
         )
+        if "IMPORT_RV:" in result.stdout:
+            # The length was refused where it came in, so no stored length can do harm.
+            rv = _parse_prefixed_int(result.stdout, "IMPORT_RV:")
+            context = f"C_CreateObject(CKK_GENERIC_SECRET, CKA_VALUE_LEN={_ULONG_MAX:#x})"
+            classify_refusal(rv, _VALUE_LEN_REJECT_RVS, label=context, operation="C_CreateObject")
+            well_formed = {**AES_KEY, CKA_KEY_TYPE: CKK_GENERIC_SECRET}
+            require_import(request, rv, well_formed, "CKK_GENERIC_SECRET")
+            return
         _judge_target(result.stdout, context, "C_DigestKey", "CKM_SHA256")
 
 
@@ -285,6 +300,8 @@ class TestUnwrapSecretKeyValueLen:
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"C_UnwrapKey(AES_ECB, CKA_VALUE_LEN={_ULONG_MAX:#x})"
+        if result.returncode == 0 and WRAP_REFUSED in result.stdout:
+            skip_unless_mechanism_flag(rs, "AES_ECB", CKF_WRAP)
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,

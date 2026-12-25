@@ -238,7 +238,7 @@ def test_gcm_siv_invalid_reject_is_not_operational_without_canonical_success(
     monkeypatch.setattr(gcm, "decrypt_single", lambda *_a, **_k: (_ for _ in ()).throw(refusal))
     monkeypatch.setattr(gcm, "destroy_quietly", lambda *_a: None)
 
-    with pytest.raises(pytest.xfail.Exception, match="vacuous"):
+    with pytest.raises(pytest.xfail.Exception, match="shows nothing"):
         gcm.test_acvp_aes_gcm_siv_decrypt(_GcmSivSession(), vec_id, vec)
     assert classification.get_records()[-1].reason == "not_operational"
 

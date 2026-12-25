@@ -51,6 +51,7 @@ def _patch_nonce_runs(
     run_count = 0
 
     monkeypatch.setattr(ike, "_create_base_key", lambda _rs: 7)
+    monkeypatch.setattr(ike, "_create_sha256_hmac_derive_key", lambda _rs: 7)
 
     def fake_derive(*_args: Any, **_kwargs: Any) -> int:
         nonlocal run_count
@@ -139,6 +140,7 @@ def test_clean_attribute_rejection_in_first_leg_does_not_stop_second_leg(
     )
 
     monkeypatch.setattr(ike, "_create_base_key", lambda _rs: 7)
+    monkeypatch.setattr(ike, "_create_sha256_hmac_derive_key", lambda _rs: 7)
 
     def fake_derive(*_args: Any, **_kwargs: Any) -> int:
         events.append("derive")
@@ -384,6 +386,7 @@ def test_malformed_present_value_is_a_metadata_failure_and_is_cleaned(
 ) -> None:
     events: list[str] = []
     monkeypatch.setattr(ike, "_create_base_key", lambda _rs: 7)
+    monkeypatch.setattr(ike, "_create_sha256_hmac_derive_key", lambda _rs: 7)
     monkeypatch.setattr(ike, "_derive_generic", lambda *_args, **_kwargs: 101)
     monkeypatch.setattr(ike, "read_attributes", lambda *_args: {CKA_VALUE: False})
     monkeypatch.setattr(

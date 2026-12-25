@@ -496,7 +496,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
     )
 
     # ---------------------------------------------------------------------------
-    # CAST3 mechanisms
+    # CAST3 mechanisms. No known answers: the published vectors are for CAST-128.
     # ---------------------------------------------------------------------------
 
     registry[CKM_CAST3_KEY_GEN] = MechConfig(
@@ -517,7 +517,6 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=True,
         keygen_recipe=_sym,
         expected_flags=_ENC_DEC | CKF_WRAP | CKF_UNWRAP,
-        vector_file="cast3_ecb.json",
         notes="CAST3-ECB: 8-byte block, no padding, deterministic",
     )
 
@@ -532,7 +531,6 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_sym,
         expected_flags=_ENC_DEC | CKF_WRAP | CKF_UNWRAP,
-        vector_file="cast3_cbc.json",
         notes="CAST3-CBC: 8-byte block, requires 8-byte IV param",
     )
 
@@ -547,7 +545,6 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_sym,
         expected_flags=_ENC_DEC | CKF_WRAP | CKF_UNWRAP,
-        vector_file="cast3_cbc_pad.json",
         notes="CAST3-CBC with PKCS#7 padding: any-length plaintext, requires 8-byte IV",
     )
 
@@ -557,7 +554,6 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=_CAST3_SIZES,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
-        vector_file="cast3_mac.json",
         notes="CAST3-MAC: CBC-MAC with fixed output length",
     )
 
@@ -569,7 +565,6 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
-        vector_file="cast3_mac_general.json",
         notes="CAST3-MAC-GENERAL: variable-length MAC (CK_MAC_GENERAL_PARAMS)",
     )
 
