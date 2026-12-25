@@ -1,0 +1,59 @@
+"""Token objects of worker processes: the test removes what they leave.
+
+A worker that is ended in a call that hangs, or at the time limit, cannot clean up. So the
+labels of its objects begin with a tag that no other run has, and the test starts one more
+process that removes the objects with this tag, and nothing else.
+"""
+
+from __future__ import annotations
+
+import math
+import secrets
+from types import TracebackType
+from typing import Any, Self
+
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.testcases._probes.runner import run_probe, time_for_probes
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+
+_SECONDS = 60
+
+
+class TaggedObjects:
+    """``with`` the workers inside. They tell by ``all_removed`` that nothing is left."""
+
+    def __init__(self, p11_config: Any) -> None:
+        self._config = p11_config
+        self.tag = f"p11chk-{secrets.token_hex(5)}-"
+        self.all_removed = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        if not self.all_removed and not self._remove():
+            note(
+                f"token objects of this test may be left: their labels begin with {self.tag}",
+                ComplianceLevel.STANDARD,
+            )
+
+    def _remove(self) -> bool:
+        """Whether the token has none of them any more."""
+        left = time_for_probes()
+        child = run_probe(
+            "remove_tagged_objects",
+            {
+                "module_path": str(self._config.module),
+                "slot_id": self._config.slot,
+                "tag": self.tag,
+            },
+            pin=pin_from_config(self._config),
+            timeout=_SECONDS if left is None else max(5, min(_SECONDS, math.ceil(left))),
+            interface=getattr(self._config, "interface", "auto"),
+        )
+        return child.returncode == 0 and "\nLEFT:0\n" in f"\n{child.stdout}"
