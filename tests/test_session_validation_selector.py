@@ -18,7 +18,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_FLAGS,
     CK_FLAGS_PTR,
-    CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_VALIDATION_FLAG,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -159,7 +159,7 @@ class _Module:
         how = self.objects[handle]
         attribute = tmpl[0]
         if how[0] == "refuses":
-            attribute.ulValueLen = CK_ULONG(-1).value
+            attribute.ulValueLen = CK_UNAVAILABLE_INFORMATION
             return CKR_ATTRIBUTE_TYPE_INVALID
         if attribute.pValue:
             width = sizeof(CK_FLAGS)

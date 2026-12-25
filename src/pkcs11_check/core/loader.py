@@ -207,7 +207,7 @@ class RawSlot:
         return RawToken(self._slot_id, self._raw)
 
 
-_FLAGS_MASK = int(CK_ULONG(-1).value)
+_ALL_BITS = int(CK_UNAVAILABLE_INFORMATION)  # Every bit of a CK_ULONG, as of CK_FLAGS.
 
 #: One CK_INTERFACE as read: (name address, function list address, flags).
 _InterfaceRow = tuple[int | None, int | None, int]
@@ -547,7 +547,7 @@ class P11Module:
             result.append((decode_interface_name(bytes(name)), int(ver.major), int(ver.minor)))
             # The second fill began as the complement of the row at this position,
             # which is not the matched row when the module changed the order.
-            unwritten = _FLAGS_MASK ^ rows[0][second_index][2] if second_index < sizes[0] else None
+            unwritten = _ALL_BITS ^ rows[0][second_index][2] if second_index < sizes[0] else None
             seen = rows[1][second_index][2]
             flags.append(value if seen == value and seen != unwritten else None)
         status = (
