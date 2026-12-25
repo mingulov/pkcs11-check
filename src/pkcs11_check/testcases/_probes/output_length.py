@@ -53,6 +53,7 @@ from pkcs11_check.testcases._probes._emit import (
     cleanup_guard,
     emit_harness_error,
     emit_setup_xfail,
+    note_large_region,
     note_large_request,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
@@ -157,7 +158,7 @@ def _demand_zero_pair() -> tuple[mmap.mmap, mmap.mmap]:
         in_mm.close()
         print(f"SETUP_XFAIL:demand-zero output mmap failed: {exc}")
         raise _SetupXfailError() from exc
-    note_large_request()
+    note_large_region()
     return in_mm, out_mm
 
 
@@ -198,6 +199,7 @@ def _run_oracle(
         # pointer that keeps the mmap alive. ``cast`` leaks an export into teardown, while
         # ``byref`` produces pointer-to-array and fails typed argument conversion (GH #11).
         try:
+            note_large_request(op_fn)
             rv = getattr(raw, op_fn)(
                 sh,
                 in_view,

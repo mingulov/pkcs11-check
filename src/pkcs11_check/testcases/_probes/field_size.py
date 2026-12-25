@@ -76,7 +76,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._probes._emit import emit_setup_xfail
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -293,6 +293,7 @@ def _run_find_objects_count(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         guard[idx] = guard_sentinel
 
     count_out = ctypes.c_ulong(0)
+    note_large_request("C_FindObjects")
     rv = raw.C_FindObjects(
         sh,
         handles,
@@ -468,6 +469,7 @@ def _hkdf_truncation_probe(
         mech_probe.ulParameterLen = ctypes.sizeof(params_probe)
 
         derived_probe = CK_OBJECT_HANDLE(0)
+        note_large_request("C_DeriveKey")
         rv_probe = raw.C_DeriveKey(
             sh,
             ctypes.byref(mech_probe),
