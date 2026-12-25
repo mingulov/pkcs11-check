@@ -56,3 +56,4 @@ src/pkcs11_check/testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_
 src/pkcs11_check/testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_XOR_BASE_AND_DATA]
 src/pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_zeros_1byte_recovery
 src/pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_full_1byte_recovery
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_each_process_finds_its_own_object

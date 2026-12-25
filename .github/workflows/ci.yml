@@ -514,7 +514,7 @@ jobs:
             min-total: 11700
             min-passed: 7100
     env:
-      FREEHSM_COMMIT: 988f61d0d27af31739bd4a118c41ef90fa17265c
+      FREEHSM_COMMIT: ddd2167e557f965e0da2fa4d6ab82f733de13520
     steps:
       - uses: actions/checkout@v6
         with:
