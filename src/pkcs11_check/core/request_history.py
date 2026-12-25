@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import stat
+import tempfile
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -259,9 +260,11 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
     """Copy ``log`` to ``target`` with ``changes``. Returns those that apply, and their units."""
     number, unit = 0, ""
     done: list[tuple[str, Change]] = []
-    temporary = target.with_name(target.name + ".settled")
+    # A name that nobody can know: the report may be in a folder where others can write.
+    made, name = tempfile.mkstemp(dir=target.parent, prefix=target.name, suffix=".settled")
+    temporary = Path(name)
     try:
-        with log.open("rb") as lines, temporary.open("wb") as out:
+        with open(made, "wb") as out, log.open("rb") as lines:
             for line in lines:
                 if _START in line:
                     number += 1
@@ -274,8 +277,8 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
                         line = json.dumps(record).encode() + b"\n"  # noqa: PLW2901
                 out.write(line)
         if done or log != target:
-            if log == target:
-                temporary.chmod(stat.S_IMODE(log.stat().st_mode))
+            if target.exists():
+                temporary.chmod(stat.S_IMODE(target.stat().st_mode))
             replace_when_free(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)

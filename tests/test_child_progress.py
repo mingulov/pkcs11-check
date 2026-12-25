@@ -473,3 +473,24 @@ def test_the_logs_of_the_processes_are_in_a_private_folder_that_goes_away(
     assert logs and all(Path(folder).parent == common for _, folder in logs)
     assert os.name == "nt" or {mode for mode, _ in logs} == {"0o700"}
     assert not [path.name for path in common.iterdir() if "log" in path.name or "json" in path.name]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_file_that_somebody_prepared_is_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    if linked and os.name == "nt":
+        pytest.skip("making a link needs a special right")
+    other, name = tmp_path / "other", tmp_path / "report.jsonl.progress"
+    other.write_text("not ours", encoding="utf-8")
+    if linked:
+        name.symlink_to(other)
+    else:
+        os.link(other, name)
+    monkeypatch.setattr(child_progress, "_progress", child_progress._Progress())
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(name))
+    child_progress.begin()
+    child_progress.note_test("test_a.py::test_one")
+    assert json.loads(name.read_text(encoding="utf-8"))["nodeid"] == "test_a.py::test_one"
+    child_progress.end()
+    assert other.read_text(encoding="utf-8") == "not ours" and not name.exists()

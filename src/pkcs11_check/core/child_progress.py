@@ -59,7 +59,10 @@ def begin() -> None:
         return
     end()
     with contextlib.suppress(OSError):
-        _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # The name can be guessed, and the report may be in a folder where others can write:
+        # never use a file, or follow a link, that is there already.
+        Path(raw).unlink(missing_ok=True)
+        _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         _progress.path = Path(raw)
         _progress.state = {"nodeid": None, "module_loaded": False, "exit_at": None}
         _progress.save()  # the file has its space now, also if the disk gets full later
