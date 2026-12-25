@@ -4178,7 +4178,7 @@ def _message_crypto(
             byref(out_len),
         )
         expect_rv(rv, CKR_OK)
-        out_buf = (ctypes.c_ubyte * out_len.value)()
+        out_buf = _alloc_module_output(out_len.value, what=msg_fn)
         rv = fn(
             session,
             msg_buf,
@@ -4191,6 +4191,10 @@ def _message_crypto(
             byref(out_len),
         )
         expect_rv(rv, CKR_OK)
+        if out_len.value > len(out_buf):
+            raise OutputLengthOverrunError(
+                call=msg_fn, capacity=len(out_buf), reported=out_len.value
+            )
         rv = getattr(raw, final_fn)(session)
         expect_rv(rv, CKR_OK)
         return bytes(out_buf[: out_len.value])
@@ -4322,6 +4326,11 @@ def encapsulate_key(
     expect_rv(rv, CKR_OK)
     # Use the handle returned by whichever call actually created the key.
     final_handle = key_handle.value if key_handle.value else first_call_handle
+    if ct_len.value > len(ct_buf):
+        destroy_quietly(raw, session, final_handle)  # the caller does not learn of this key
+        raise OutputLengthOverrunError(
+            call="C_EncapsulateKey", capacity=len(ct_buf), reported=ct_len.value
+        )
     return final_handle, bytes(ct_buf[: ct_len.value])
 
 
