@@ -512,7 +512,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         param_required=True,
         expected_flags=CKF_SIGN | CKF_VERIFY,
-        notes="HOTP computation (RFC 4226 HMAC-based OTP), CK_OTP_PARAMS without entries",
+        notes="HOTP computation (RFC 4226 HMAC-based OTP), CK_OTP_PARAMS with a counter",
         param_recipe=ParamRecipe("otp"),
     )
 

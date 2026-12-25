@@ -41,9 +41,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_KIP_PARAMS,
     CK_OTP_COUNTER,
-    CK_OTP_PARAM,
     CK_OTP_PARAM_MANDATORY,
-    CK_OTP_PARAMS,
     CK_OTP_TIME,
     CK_VOID_PTR,
     CKA_CLASS,
@@ -92,7 +90,9 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attribute_values import attr_or_record
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
+from pkcs11_check.testcases.mechanism_helpers import mech_otp
 
 pytestmark = pytest.mark.full
 
@@ -177,21 +177,16 @@ def _mech_otp(rs: Any, key: int, mechanism: int, counter: int) -> PackedMechanis
     given: list[tuple[int, bytes]] = []
     asks = (CKA_OTP_COUNTER_REQUIREMENT, CKA_OTP_TIME_REQUIREMENT)
     told = read_attributes(rs.raw, rs.sh, key, asks)
-    if mechanism == CKM_HOTP or told.get(CKA_OTP_COUNTER_REQUIREMENT) == CK_OTP_PARAM_MANDATORY:
+    label = "parameters that an OTP key asks for"
+    counter_rule, time_rule = (
+        attr_or_record(told, attr, label=label, reason="honest_deviation", optional_if_absent=True)
+        for attr in asks
+    )
+    if mechanism == CKM_HOTP or counter_rule == CK_OTP_PARAM_MANDATORY:
         given.append((CK_OTP_COUNTER, counter.to_bytes(8, "big")))
-    if told.get(CKA_OTP_TIME_REQUIREMENT) == CK_OTP_PARAM_MANDATORY:
+    if time_rule == CK_OTP_PARAM_MANDATORY:
         given.append((CK_OTP_TIME, time.strftime("%Y%m%d%H%M%S", time.gmtime()).encode()))
-    keepalive: list[Any] = []
-    entries = (CK_OTP_PARAM * len(given))()
-    for entry, (kind, value) in zip(entries, given, strict=True):
-        entry.type = kind
-        entry.pValue, entry.ulValueLen = _bytes_pointer(value, keepalive)
-    keepalive.append(entries)
-    params = CK_OTP_PARAMS()
-    if given:
-        params.pParams = ctypes.cast(entries, CK_VOID_PTR)
-    params.ulCount = len(given)
-    return _mech_struct(mechanism, params, "mech_otp", keepalive)
+    return mech_otp(mechanism, given)
 
 
 def _sign_otp(rs: Any, key: int, mechanism: int, counter: int = 0) -> bytes:

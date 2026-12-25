@@ -1,7 +1,7 @@
 """fw#40: what is sent for the OTP mechanisms must agree with what the registry claims.
 
-CKM_SECURID, CKM_HOTP and CKM_ACTI take a CK_OTP_PARAMS, which may hold no entries. That
-empty structure is what the valid requests send. PKCS#11 does not say that a missing
+CKM_SECURID, CKM_HOTP and CKM_ACTI take a CK_OTP_PARAMS, which may hold no entries. For HOTP
+the valid requests give the counter. PKCS#11 does not say that a missing
 parameter must be refused, so the test that omits it skips these mechanisms.
 """
 
@@ -55,6 +55,7 @@ from pkcs11_check.testcases.test_mech_negative import (
     _MALFORMED_REQUIRED_PARAM_RVS,
     _skip_if_null_param_is_not_refusable,
 )
+from pkcs11_check.testcases.test_mech_sign import TestMechSignRoundtrip
 from tests._skip_assert import assert_skips
 
 _OTP_OP_MECHS: tuple[tuple[int, str], ...] = (
@@ -86,7 +87,7 @@ def test_otp_flag_agrees_with_the_recipe(mech_id: int, mech_name: str) -> None:
 
 
 @pytest.mark.parametrize(("mech_id", "mech_name"), _OTP_OP_MECHS)
-def test_valid_requests_send_an_empty_otp_structure(mech_id: int, mech_name: str) -> None:
+def test_valid_requests_send_only_the_counter_that_hotp_needs(mech_id: int, mech_name: str) -> None:
     entry = _otp_entry(mech_id, mech_name)
     assert entry.config is not None
     for packed in (
@@ -98,8 +99,23 @@ def test_valid_requests_send_an_empty_otp_structure(mech_id: int, mech_name: str
         sent = CK_OTP_PARAMS.from_buffer_copy(
             ctypes.string_at(packed.ck.pParameter, packed.ck.ulParameterLen)
         )
-        assert not sent.pParams
-        assert sent.ulCount == 0
+        if mech_id != int(CKM_HOTP):
+            assert not sent.pParams
+            assert sent.ulCount == 0
+            continue
+        assert sent.ulCount == 1
+        counter = ctypes.cast(sent.pParams, ctypes.POINTER(CK_OTP_PARAM))[0]
+        assert (counter.type, counter.ulValueLen) == (CK_OTP_COUNTER, 8)
+        assert ctypes.string_at(counter.pValue, 8) == bytes(8)
+
+
+def test_a_one_time_password_is_no_signature_of_data() -> None:
+    assert_skips(
+        TestMechSignRoundtrip().test_roundtrip,
+        None,
+        _otp_entry(int(CKM_HOTP), "HOTP"),
+        match="one-time passwords have their own tests",
+    )
 
 
 @pytest.mark.parametrize(("mech_id", "mech_name"), _OTP_OP_MECHS)
