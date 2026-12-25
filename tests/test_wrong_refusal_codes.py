@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -52,9 +53,17 @@ def _outcome(check: Callable[[], object]) -> str:
 class _Refuses(ObjectStore):
     """Refuses to read a value, to change a key or to copy it, each with ``code``."""
 
-    def __init__(self, code: int, *, writes: bool = False, changes: bool = False) -> None:
+    def __init__(
+        self,
+        code: int,
+        *,
+        writes: bool = False,
+        changes: bool = False,
+        unavailable: bool = False,
+    ) -> None:
         super().__init__()
         self.code, self.writes, self.changes = code, writes, changes
+        self.unavailable = unavailable
 
     def C_GetAttributeValue(self, s: int, handle: int, template: Any, count: int) -> int:  # noqa: N802
         template = [template._obj] if hasattr(template, "_obj") else template
@@ -65,6 +74,8 @@ class _Refuses(ObjectStore):
         if self.writes and template[0].pValue:
             self.objects[handle].pop(int(ck.CKA_SENSITIVE), None)
             super().C_GetAttributeValue(s, handle, template, count)
+        if self.unavailable:
+            template[0].ulValueLen = ctypes.c_ulong(-1).value
         return self.code
 
     def C_SetAttributeValue(self, s: int, handle: int, template: Any, count: int) -> int:  # noqa: N802
@@ -192,3 +203,21 @@ def test_calls_with_a_code_of_their_own(
 def test_what_refuses_a_request() -> None:
     assert all(refuses_the_request(code) for code in (*_WRONG, _VENDOR))
     assert not any(refuses_the_request(code) for code in (*_GONE, 0, 0x1234))
+
+
+@pytest.mark.parametrize("check", _READS, ids=lambda check: check.__name__)
+def test_no_value_and_ckr_ok(monkeypatch: pytest.MonkeyPatch, check: Any) -> None:
+    """The length says "unavailable", and the code says that all is well."""
+
+    class Silent(_Refuses):
+        def C_GetAttributeValue(self, *args: Any) -> int:  # noqa: N802
+            rv = super().C_GetAttributeValue(*args)
+            return int(ck.CKR_OK) if rv == ck.CKR_ATTRIBUTE_SENSITIVE else rv
+
+    right = _Refuses(int(ck.CKR_ATTRIBUTE_SENSITIVE), unavailable=True)
+    assert _outcome(lambda: check(_session(right, monkeypatch))) == "pass"
+    silent = Silent(int(ck.CKR_ATTRIBUTE_SENSITIVE), unavailable=True)
+    assert _outcome(lambda: check(_session(silent, monkeypatch))) == "xfail"
+    (record,) = C.get_records()
+    assert (record.severity, record.actual_ckr) == ("LOW", "CKR_OK")
+    assert "CKR_ATTRIBUTE_SENSITIVE is required" in record.summary
