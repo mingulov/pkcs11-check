@@ -36,7 +36,7 @@ Runs without a user PIN, on a token that requires a login:
 
 - `test` and `doctor` say so once. A test that ends with
   `CKR_USER_NOT_LOGGED_IN` is skipped, not failed, unless the module did the
-  same without a login earlier in the run. Tests about the login state keep
+  same without a login at any other time in the run. Tests about the login state keep
   their verdicts. Set the PIN to run the rest.
 
 Exit codes:
@@ -150,7 +150,7 @@ No longer a failure:
 
 - A missing function about objects: a test that only needs it is skipped or
   takes another way. It is a failure if the module carried out the same
-  request earlier in the run: same object class and type, token and private
+  request at any time in the run: same object class and type, token and private
   setting, unusual attributes and session state.
 - A public session that sees a private key with `CKA_PRIVATE` false.
 - A token with few mechanisms or key sizes: no mechanism, count or size is
