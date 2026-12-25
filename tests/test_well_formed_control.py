@@ -98,7 +98,7 @@ def test_known_import_needs_no_call() -> None:
 def test_module_that_refuses_every_import_is_an_expected_failure() -> None:
     module = _Module(create=CKR_TEMPLATE_INCONSISTENT)
     for _ in range(3):
-        with pytest.raises(XFAIL, match="vacuous reject"):
+        with pytest.raises(XFAIL, match="shows nothing"):
             wf.require_import(_rs(module), CKR_TEMPLATE_INCONSISTENT, wf.AES_KEY, "AES key")
     assert module.calls == ["C_CreateObject"]
     assert {record.reason for record in get_records()} == {"not_operational"}
@@ -151,7 +151,7 @@ def test_token_without_generator_is_a_skip(function: str, bad: int) -> None:
 
 
 def test_advertised_generator_that_refuses_is_an_expected_failure() -> None:
-    with pytest.raises(XFAIL, match="vacuous reject"):
+    with pytest.raises(XFAIL, match="shows nothing"):
         wf.require_generator(_rs(_Module(rng=CKR_RANDOM_NO_RNG)), CKR_ARGUMENTS_BAD)
 
 
@@ -176,7 +176,7 @@ def test_mechanism_control() -> None:
         )
 
     ask(CKR_OK, "AES_CBC")
-    with pytest.raises(XFAIL, match="vacuous reject"):
+    with pytest.raises(XFAIL, match="shows nothing"):
         ask(CKR_MECHANISM_INVALID, "AES_CBC")
     with pytest.raises(SKIP, match="CKM_AES_CBC not supported"):
         ask(CKR_OK)
@@ -249,7 +249,7 @@ def test_ec_key_without_curve(monkeypatch: pytest.MonkeyPatch) -> None:
         test.test_get_ec_params_on_curveless_private_key_does_not_crash(config, _rs(module))
 
     refuses_all = _Module(create=CKR_TEMPLATE_INCONSISTENT)
-    with pytest.raises(XFAIL, match="vacuous reject"):
+    with pytest.raises(XFAIL, match="shows nothing"):
         run(CKR_TEMPLATE_INCONSISTENT, refuses_all)
     with pytest.raises(FAIL):
         run(CKR_OK, refuses_all)
@@ -259,7 +259,7 @@ def test_ec_key_without_curve(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_attribute_fuzz_needs_a_working_import() -> None:
     test = attribute_fuzz.TestMalformedAttributes()
-    with pytest.raises(XFAIL, match="vacuous reject"):
+    with pytest.raises(XFAIL, match="shows nothing"):
         test.test_wrong_size_aes_value(_rs(_Module(create=CKR_TEMPLATE_INCONSISTENT)))
 
 

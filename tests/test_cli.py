@@ -31,6 +31,7 @@ from pkcs11_check.core.file_runner import (
     run_isolated_pytest_units,
     save_run_state,
 )
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.test_selection import DisabledBaseline
@@ -901,6 +902,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del console
@@ -2537,6 +2539,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del (
@@ -2610,6 +2613,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del (
@@ -2684,6 +2688,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del (
@@ -2756,6 +2761,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del (
@@ -2856,6 +2862,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
             on_summary_saved: object = None,
         ) -> int:
@@ -3296,6 +3303,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del (
@@ -3375,6 +3383,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
             on_summary_saved: object = None,
         ) -> int:
@@ -3401,7 +3410,7 @@ class TestTestCommand:
             test_cmd,
             "load_run_state",
             lambda path: SimpleNamespace(  # type: ignore[arg-type]
-                units=["saved.py", "saved.py::test_case"], results=[], fingerprint=""
+                units=["saved.py", "saved.py::test_case"], results=[], fingerprint="", choice=None
             ),
         )
         monkeypatch.setattr(
@@ -3451,7 +3460,7 @@ class TestTestCommand:
         monkeypatch.setattr(
             test_cmd,
             "load_run_state",
-            lambda path: SimpleNamespace(units=[str(marked_file)]),  # type: ignore[arg-type]
+            lambda path: SimpleNamespace(units=[str(marked_file)], choice=None),  # type: ignore[arg-type]
         )
         monkeypatch.setattr(
             test_cmd,
@@ -3546,6 +3555,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
             on_summary_saved: object = None,
         ) -> int:
@@ -4462,6 +4472,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
             on_summary_saved: object = None,
         ) -> int:
@@ -4571,6 +4582,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
             on_summary_saved: object = None,
         ) -> int:
@@ -4692,6 +4704,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            choice: object = None,
             on_summary_saved: object = None,
         ) -> int:
             del (
@@ -8246,6 +8259,9 @@ def _write_single_case_manifest(tmp_path: Path, name: str, nodeid: str) -> Path:
     return manifest
 
 
+_ENCRYPT_FILE = str(Path(test_cmd._TESTCASES_DIR) / "test_encrypt.py")
+
+
 def _plant_prior_batch_shard(shard: Path, manifest: Path) -> bytes:
     """A mergeable prior shard: results.json + matching selection.json.
 
@@ -8311,9 +8327,9 @@ def test_cli_selection_manifest_not_written_on_refused_cross_provider_resume(
     save_run_state(
         state_file,
         FileRunState(
-            units=["a.py"],
+            units=[_ENCRYPT_FILE],
             fingerprint="prior",
-            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
             module_snapshot=_path_snapshot(str(module_a)),
         ),
     )
@@ -8491,9 +8507,9 @@ def test_cli_selection_manifest_restored_on_refused_same_provider_batch_resume(
     save_run_state(
         state_file,
         FileRunState(
-            units=["a.py"],
+            units=[_ENCRYPT_FILE],
             fingerprint="prior",
-            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
             module_snapshot=_path_snapshot(str(module)),
         ),
     )
@@ -8581,9 +8597,9 @@ def _gx2r_prior_shard(tmp_path: Path, *, with_manifest: bool) -> tuple[Path, Pat
     save_run_state(
         state_file,
         FileRunState(
-            units=["a.py"],
+            units=[_ENCRYPT_FILE],
             fingerprint="prior",
-            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
             module_snapshot=_path_snapshot(str(module)),
         ),
     )
@@ -9008,9 +9024,9 @@ def test_cli_fresh_run_unreadable_manifest_refuses_before_reset(
     save_run_state(
         state_file,
         FileRunState(
-            units=["a.py"],
+            units=[_ENCRYPT_FILE],
             fingerprint="prior",
-            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
             module_snapshot=_path_snapshot(str(module)),
         ),
     )
@@ -9671,9 +9687,9 @@ def test_cli_fresh_manifest_less_run_with_unreadable_sidecar_refuses_before_unli
     save_run_state(
         state_file,
         FileRunState(
-            units=["a.py"],
+            units=[_ENCRYPT_FILE],
             fingerprint="prior",
-            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
             module_snapshot=_path_snapshot(str(module)),
         ),
     )
@@ -13330,9 +13346,9 @@ def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     save_run_state(
         state_file,
         FileRunState(
-            units=["a.py"],
+            units=[_ENCRYPT_FILE],
             fingerprint="prior",
-            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
             module_snapshot=_path_snapshot(str(module)),
         ),
     )
@@ -13866,18 +13882,24 @@ def _rollback_string_console() -> tuple[Any, Any]:
 
 _ROLLBACK_OLD_CLI_STREAM = (
     b'{"$report_type": "SessionStart"}\n'
-    b'{"$report_type": "TestReport", "nodeid": "a.py::test_old", '
-    b'"when": "call", "outcome": "passed"}\n'
-    b'{"$report_type": "SessionFinish", "exitstatus": 0}\n'
+    + json.dumps(
+        {
+            "$report_type": "TestReport",
+            "nodeid": normalize_nodeid(f"{_ENCRYPT_FILE}::test_old"),
+            "when": "call",
+            "outcome": "passed",
+        }
+    ).encode()
+    + b'\n{"$report_type": "SessionFinish", "exitstatus": 0}\n'
 )
 
 
 def _resume_legacy_state() -> FileRunState:
     """Legacy prior state (no module snapshot: UNVERIFIABLE, never refused)."""
     return FileRunState(
-        units=["a.py"],
+        units=[_ENCRYPT_FILE],
         fingerprint="legacy",
-        results=[FileRunResult("a.py", "passed", 0, 0.1)],
+        results=[FileRunResult(_ENCRYPT_FILE, "passed", 0, 0.1)],
     )
 
 
@@ -13944,7 +13966,7 @@ def test_collection_failure_denied_summary_write_restores_prior_shard(
     assert len(stream_at_fault) == 1
     assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
-    assert b"a.py::test_old" in stream_at_fault[0]
+    assert b"::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
     assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
@@ -14001,7 +14023,7 @@ def test_collection_failure_partial_summary_write_restores_prior_shard(
     assert len(stream_at_fault) == 1
     assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
-    assert b"a.py::test_old" in stream_at_fault[0]
+    assert b"::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
     assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
@@ -14094,7 +14116,7 @@ def test_collection_failure_value_error_summary_write_restores_prior_shard(
     assert len(stream_at_fault) == 1
     assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
-    assert b"a.py::test_old" in stream_at_fault[0]
+    assert b"::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
     assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
@@ -14140,7 +14162,7 @@ def test_collection_failure_counter_persistence_error_summary_write_restores_pri
     assert len(stream_at_fault) == 1
     assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
-    assert b"a.py::test_old" in stream_at_fault[0]
+    assert b"::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
     assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output

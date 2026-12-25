@@ -302,3 +302,24 @@ def test_multipart_hostile_sign_requires_multi_message_before_keygen(
         "C_SignMessageBegin",
         match="CKF_MULTI_MESSAGE",
     )
+
+
+@pytest.mark.parametrize(
+    ("label", "rv", "outcome", "text"),
+    [
+        ("C_Encrypt(n)", 0x31, "xfail", None),
+        ("C_Encrypt(n)", 0x0, "fail", "silent truncation"),
+        ("C_DecryptMessageBegin(n)", 0x54, "skip", None),
+        ("C_Encrypt(n)", 0x54, "xfail", None),
+    ],
+)
+def test_only_an_accepted_length_is_called_a_truncation(
+    label: str, rv: int, outcome: str, text: str | None
+) -> None:
+    ends = {"xfail": pytest.xfail.Exception, "fail": pytest.fail.Exception}
+    with pytest.raises(ends.get(outcome, pytest.skip.Exception)) as caught:
+        boundary._classify_unhonorable_length_outcome(
+            0, f"TARGET_RV:{rv:#x}\n", "", reject_rvs=(0x7,), label_op=label, test_id="x"
+        )
+    assert ("truncation" in str(caught.value)) is (text is not None)
+    assert ("CKR_OK" in str(caught.value)) is (rv == 0)

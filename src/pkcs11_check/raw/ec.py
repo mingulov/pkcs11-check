@@ -97,8 +97,23 @@ def named_curve(ec_params: bytes) -> str | None:
     return _NAMES.get(ec_params)
 
 
+def same_curve(one: bytes, other: bytes) -> bool:
+    """Whether two CKA_EC_PARAMS name the same curve.
+
+    An Edwards curve may be given by its OID or by its name (v3.2 section 6.3.5). The standard
+    calls the keys of the two kinds incompatible, though the curve is the same.
+    """
+    names = [named_curve(params) for params in (one, other)]
+    first, second = (_OID_NAMES_OF_EDWARDS.get(name or "", name) for name in names)
+    return first is not None and first == second
+
+
+#: The names that the OIDs of the Edwards curves have here.
+_OID_NAMES_OF_EDWARDS = {"edwards25519": "ed25519", "edwards448": "ed448"}
+
 __all__ = [
     "encode_edwards_curve_name_parameters",
     "encode_named_curve_parameters",
     "named_curve",
+    "same_curve",
 ]

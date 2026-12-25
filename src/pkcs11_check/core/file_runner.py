@@ -16,7 +16,6 @@ import tempfile
 import threading
 import time
 import warnings
-from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -481,6 +480,7 @@ from pkcs11_check.core._unit_tests import (
     tests_in_unit,
     tests_with_a_result,
 )
+from pkcs11_check.core.bounded_output import BoundedCapture
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
 from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
@@ -506,6 +506,8 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
+from pkcs11_check.core.crash_codes import is_crash_returncode
+from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
@@ -525,7 +527,12 @@ from pkcs11_check.core.recovery import (
     probe_provider_liveness_detailed,
     run_recover_cmd,
 )
-from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
+from pkcs11_check.core.report_log import (
+    QualityReportEvidence,
+    SessionCompletionTracker,
+    iter_report_log_records,
+    parse_report_log_line,
+)
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.provenance import mixed_data_sets, note_data_used
@@ -680,6 +687,28 @@ def _module_terminated_process(
             or (returncode not in _PYTEST_EXIT_CODES and _stream_has_test_reports(jsonl_path))
         )
     )
+
+
+def _module_exited_after_the_tests(
+    *, returncode: int, stdout: str, stderr: str, jsonl_path: Path
+) -> bool:
+    """Whether the process ended with another code than pytest wanted, with the module in it.
+
+    pytest had finished, so only code that runs while the process ends can have changed the
+    code, for example the unloading of the module. An error in Python leaves a traceback, and a
+    refused final ``C_Finalize`` changes the code to 1 and has a record of its own.
+    """
+    if returncode < 0 or any(_PYTHON_TRACEBACK_MARKER in text for text in (stdout, stderr)):
+        return False
+    completion = SessionCompletionTracker()
+    loaded = finalize_failed = False
+    for record in iter_report_log_records(jsonl_path, on_invalid=completion.invalidate):
+        completion.observe(record)
+        kind = record.get("$report_type")
+        loaded |= kind in ("CoverageReport", "TeardownFinalize")
+        finalize_failed |= kind == "TeardownFinalize" and record.get("outcome") != "ok"
+    wanted = completion.single_exitstatus
+    return loaded and wanted not in (None, returncode) and not finalize_failed
 
 
 def module_exit_record(nodeid: str, returncode: int, diagnostic: str) -> dict[str, Any]:
@@ -1002,6 +1031,7 @@ def _collect_counters_for_attempt(
     returncode: int,
     *,
     timed_out: bool = False,
+    state: FileRunState | None = None,
 ) -> None:
     """Collect one attempt's counter evidence into its child JSONL (best effort).
 
@@ -1021,7 +1051,17 @@ def _collect_counters_for_attempt(
         returncode=returncode,
         timed_out=timed_out,
         current_run=os.environ.get(RUN_ID_ENV, "").strip() or None,
+        attempt=_last_attempt(state, unit),
     )
+
+
+def _last_attempt(state: FileRunState | None, unit: str) -> int:
+    """The number of the unit's last process, as in its environment (``_counters_child_env``)."""
+    for process in reversed(state.process_observations if state is not None else []):
+        if process.get("target") == unit and process.get("parent_nodeid") is None:
+            attempt = process.get("attempt")
+            return attempt if isinstance(attempt, int) else 0
+    return 0
 
 
 def _verify_counters_application(
@@ -1434,7 +1474,7 @@ def _cache_attempt_report(
     # and retention untouched), and cache archived recovery sessions
     # alongside. Both are inert when disengaged / absent.
     _collect_counters_for_attempt(
-        unit, jsonl_path, status, returncode, timed_out=(status == "timeout")
+        unit, jsonl_path, status, returncode, timed_out=(status == "timeout"), state=run_state
     )
     jsonl_paths = _supplemented_cache_paths(state_file, unit, jsonl_paths or [jsonl_path])
     # FW2: reconcile cleanup evidence for EVERY attempt (including
@@ -1641,64 +1681,6 @@ def _join_readers_bounded(threads: list[threading.Thread], *, grace: float) -> N
     deadline = time.monotonic() + grace
     for thread in threads:
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
-
-
-_CAPTURE_MAX_BYTES = 1024 * 1024
-_CAPTURE_HEAD_BYTES = 512 * 1024
-
-
-class _BoundedCapture:
-    """Retain at most ``max_bytes`` of a child stream: head + tail (F-021).
-
-    The pump keeps draining (a capped reader must never block the child), but
-    retention is the first ``head_bytes`` plus the last ``max_bytes -
-    head_bytes``. Past the cap, ``getvalue`` splices in a marker with explicit
-    omitted/total counts. The diagnostic tail -- the evidence that explains a
-    timeout -- always survives.
-    """
-
-    def __init__(
-        self,
-        label: str,
-        *,
-        max_bytes: int = _CAPTURE_MAX_BYTES,
-        head_bytes: int = _CAPTURE_HEAD_BYTES,
-    ) -> None:
-        self._label = label
-        self._max_bytes = max_bytes
-        self._head_bytes = min(head_bytes, max_bytes)
-        self._head = bytearray()
-        self._tail: deque[bytes] = deque()
-        self._tail_bytes = 0
-        self._total = 0
-
-    def write(self, chunk: bytes) -> None:
-        if not chunk:
-            return
-        self._total += len(chunk)
-        if len(self._head) < self._head_bytes:
-            room = self._head_bytes - len(self._head)
-            self._head += chunk[:room]
-            chunk = chunk[room:]
-            if not chunk:
-                return
-        self._tail.append(chunk)
-        self._tail_bytes += len(chunk)
-        tail_cap = self._max_bytes - self._head_bytes
-        while self._tail_bytes > tail_cap:
-            self._tail_bytes -= len(self._tail.popleft())
-
-    def getvalue(self) -> bytes:
-        if self._total <= self._max_bytes:
-            return bytes(self._head) + b"".join(self._tail)
-        tail = b"".join(self._tail)
-        shown = len(self._head) + len(tail)
-        marker = (
-            f"\n... [pkcs11-check: {self._label} truncated, "
-            f"{self._total - shown} bytes omitted "
-            f"(showing {shown} of {self._total} bytes)] ...\n"
-        ).encode("ascii")
-        return bytes(self._head) + marker + tail
 
 
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -1919,8 +1901,8 @@ def _run_subprocess_tee(
     )
     if lane is not None:
         lane.attach(proc)
-    stdout_buf = _BoundedCapture("stdout")
-    stderr_buf = _BoundedCapture("stderr")
+    stdout_buf = BoundedCapture("stdout")
+    stderr_buf = BoundedCapture("stderr")
 
     # Drain each pipe in its own thread rather than selecting over the pipe fds:
     # selectors.select() on an OS pipe is POSIX-only (Windows select() accepts
@@ -1929,7 +1911,7 @@ def _run_subprocess_tee(
     # pipe buffer cannot deadlock the child.
     console_lock = threading.Lock()
 
-    def _pump(stream: IO[bytes], buf: _BoundedCapture, is_stdout: bool) -> None:
+    def _pump(stream: IO[bytes], buf: BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
         display_gone = False
         try:
@@ -2067,10 +2049,15 @@ def _append_process_observation(
     state.process_observations.append(entry)
 
 
+def _termination(observation: Mapping[str, object]) -> Mapping[str, object]:
+    """How the observed process ended."""
+    termination = observation.get("termination")
+    return termination if isinstance(termination, Mapping) else {}
+
+
 def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     """Whether a process observation already carries a timeout verdict."""
-    termination = observation.get("termination")
-    return isinstance(termination, Mapping) and termination.get("kind") == "timeout"
+    return _termination(observation).get("kind") == "timeout"
 
 
 #: Where the report logs of the test processes are during a run. Nobody else can write there:
@@ -2167,6 +2154,56 @@ def _timeout_output(exc: subprocess.TimeoutExpired) -> tuple[str, str]:
     return stdout, stderr
 
 
+def _device_gone_file(folder: str, worker: str) -> Path:
+    """The file with which the test processes of one target share the loss of its device."""
+    return Path(folder, f"device-gone-{worker}")
+
+
+def _finished_with(log: Path, returncode: int) -> bool:
+    """Whether the last session in the log finished with this code: the usual case, and quick."""
+    last = b""
+    with contextlib.suppress(OSError), log.open("rb") as lines:
+        for line in lines:
+            if b'"SessionFinish"' in line:
+                last = line
+    record = parse_report_log_line(last) or {}
+    return record.get("$report_type") == "SessionFinish" and record.get("exitstatus") == returncode
+
+
+def _module_ended_the_process(returncode: int, stdout: str, stderr: str, log: Path) -> bool:
+    """Whether the module certainly ended the process with an exit code.
+
+    The process then says itself that it had begun to load the module, or pytest had finished.
+    With less evidence the attempt stays incomplete (see ``_cache_attempt_report``).
+    """
+    if is_crash_returncode(returncode) or _finished_with(log, returncode):
+        return False
+    completion = SessionCompletionTracker()
+    for record in iter_report_log_records(log, on_invalid=completion.invalidate):
+        completion.observe(record)
+    if completion.single_exitstatus is not None:
+        return _module_exited_after_the_tests(
+            returncode=returncode, stdout=stdout, stderr=stderr, jsonl_path=log
+        )
+    return _stream_has_module_load(log) and _module_terminated_process(
+        returncode=returncode,
+        session_exitstatus=None,
+        stdout=stdout,
+        stderr=stderr,
+        jsonl_path=log,
+    )
+
+
+def _status_of_process(state: FileRunState, unit: str, returncode: int) -> str:
+    """The status of the unit's last process: a module that ends it crashed, with any code."""
+    for process in reversed(state.process_observations):
+        if process.get("target") == unit:
+            if _termination(process).get("kind") == "abrupt_exit":
+                return "crashed"
+            break
+    return _status_from_returncode(returncode)
+
+
 def _run_outer_tee(
     cmd: list[str],
     *,
@@ -2216,6 +2253,8 @@ def _run_outer_tee(
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
         env.pop(PROGRESS_ENV, None)
+    if (folder := _LOG_FOLDER_CTX.get()) is not None:
+        env[DEVICE_GONE_ENV] = str(_device_gone_file(folder, lane.worker.id if lane else ""))
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -2250,14 +2289,27 @@ def _run_outer_tee(
         # Synthesized from the code alone: a bare 124 is NOT a timeout here --
         # the evidence upgrade below decides that (F-012).
         observation = build_process_observation(target, role, 0, returncode)
-    if returncode == _TIMEOUT_RETURN_CODE and not _observation_claims_timeout(observation):
+    if _observation_claims_timeout(observation):
+        pass
+    elif returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence():
         # F-012 upgrade: the child exited 124 on its own with no timeout
         # verdict yet. Only positive watchdog evidence (the TimeoutExpired
         # record in its stream) promotes this to a timeout; a provider that
         # merely exits 124 keeps its abrupt-exit evidence.
-        has_evidence = timeout_evidence is not None and timeout_evidence()
-        if has_evidence:
-            observation = build_process_observation(target, role, 0, returncode, timed_out=True)
+        observation = build_process_observation(target, role, 0, returncode, timed_out=True)
+    elif report_path is not None and _module_ended_the_process(
+        returncode, captured_stdout, captured_stderr, report_path
+    ):
+        observation = {
+            **observation,
+            "termination": {**_termination(observation), "kind": "abrupt_exit"},
+        }
+        # The reports show this text, and an exit alone leaves no other trace.
+        culprit = _identify_crash_culprit(report_path)[0]
+        captured_stderr = (
+            f"The module ended the test process with exit code {returncode}"
+            f"{f' in {culprit}' if culprit else ''}.\n{captured_stderr}"
+        )
     _append_process_observation(
         state,
         observation,
@@ -2428,6 +2480,13 @@ def _remove_retired_counters_dir_locked(path: Path) -> None:
         )
 
 
+def _is_report_file(path: Path) -> bool:
+    """Whether ``path`` is a file or a link to one, and not for example ``/dev/stdout``."""
+    if path.absolute().parent == Path("/dev"):
+        return False
+    return path.is_file() or (path.is_symlink() and not path.exists())
+
+
 def _reset_fresh_run_artifacts(
     state_file: Path,
     report_config: IsolatedReportConfig | None,
@@ -2575,6 +2634,8 @@ def _reset_fresh_run_artifacts(
                 {report_config.jsonl_path.parent / name for name in _JSONL_SIDECAR_NAMES}
             )
         report_config.output_path.unlink(missing_ok=True)
+        if report_config.junit_path is not None and _is_report_file(report_config.junit_path):
+            report_config.junit_path.unlink()
         for sidecar_path in sidecar_paths:
             sidecar_path.unlink(missing_ok=True)
         return True
@@ -3561,12 +3622,15 @@ def _run_isolated_pytest_units_impl(
     on_summary_saved: Callable[[], None] | None = None,
     target_binding: str | None = None,
     workers: Sequence[RunWorker] = (),
+    choice: Mapping[str, Any] | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
 
     ``workers`` are independent targets that share the units (see
     ``core.provider_workers``). ``pytest_args`` and the environment then describe the
     first of them. Without workers the units run one after another, as always.
+
+    ``choice`` is what chose the units; the state file keeps it for ``--resume``.
 
     ``target_binding`` is a URI selection that every child re-confirms before it
     uses the selected slot position. It is part of the resume fingerprint.
@@ -3730,8 +3794,11 @@ def _run_isolated_pytest_units_impl(
             _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
         msg = (
             f"state file {state_file} belongs to a different isolated run; "
-            f"{moved_units_hint(previous_state.units)}"
-            "use a different --state-file or remove the old one"
+            + (
+                moved_units_hint(previous_state.units)
+                or "the module, the token, an option, a setting or the test data has changed; "
+            )
+            + "repeat the saved command, or start again without --resume"
         )
         raise StateFingerprintMismatchError(msg)
     else:
@@ -3740,6 +3807,7 @@ def _run_isolated_pytest_units_impl(
             fingerprint=fingerprint,
             results=[],
             module_snapshot=run_module_snapshot,
+            choice=dict(choice) if choice else None,
         )
         # B1/C11: backfill the module snapshot onto legacy states (saved
         # before the field existed) on an accepted resume, so the next
@@ -3775,7 +3843,11 @@ def _run_isolated_pytest_units_impl(
             )
     elif units:
         state = FileRunState(
-            units=units, fingerprint=fingerprint, results=[], module_snapshot=run_module_snapshot
+            units=units,
+            fingerprint=fingerprint,
+            results=[],
+            module_snapshot=run_module_snapshot,
+            choice=dict(choice) if choice else None,
         )
         save_run_state(state_file, state)
         if granularity == "test":
@@ -4291,7 +4363,7 @@ def _run_isolated_pytest_units_impl(
                         timeout_evidence=lambda: _stream_has_timeout_expired(unit_jsonl_path),
                         **outer_tee_kwargs,
                     )
-                    status = _status_from_returncode(returncode)
+                    status = _status_of_process(state, unit, returncode)
                     if authenticated_profile:
                         stop_profile_user = (
                             unit_jsonl_path is None
@@ -4318,7 +4390,7 @@ def _run_isolated_pytest_units_impl(
                         )
                     if unit_jsonl_path is not None:
                         _collect_counters_for_attempt(
-                            unit, unit_jsonl_path, status, returncode, timed_out=True
+                            unit, unit_jsonl_path, status, returncode, timed_out=True, state=state
                         )
                         _write_unit_report_record_cache_from_jsonl_paths(
                             state_file,
@@ -4466,7 +4538,7 @@ def _run_isolated_pytest_units_impl(
                                             ),
                                             **outer_tee_kwargs,
                                         )
-                                        confirm_status = _status_from_returncode(confirm_rc)
+                                        confirm_status = _status_of_process(state, unit, confirm_rc)
                                         ensure_failed_collection_report(
                                             confirm_jsonl_path,
                                             target=culprit,
@@ -4677,7 +4749,7 @@ def _run_isolated_pytest_units_impl(
                                         ),
                                         **outer_tee_kwargs,
                                     )
-                                    retry_status = _status_from_returncode(retry_rc)
+                                    retry_status = _status_of_process(state, unit, retry_rc)
                                     ensure_failed_collection_report(
                                         retry_jsonl_path,
                                         target=unit,
@@ -5138,7 +5210,7 @@ def _run_isolated_pytest_units_impl(
                                             ),
                                             **outer_tee_kwargs,
                                         )
-                                        confirm_status = _status_from_returncode(confirm_rc)
+                                        confirm_status = _status_of_process(state, unit, confirm_rc)
                                         ensure_failed_collection_report(
                                             confirm_jsonl_path,
                                             target=culprit,
@@ -5335,7 +5407,7 @@ def _run_isolated_pytest_units_impl(
                                         ),
                                         **outer_tee_kwargs,
                                     )
-                                    retry_status = _status_from_returncode(retry_rc)
+                                    retry_status = _status_of_process(state, unit, retry_rc)
                                     ensure_failed_collection_report(
                                         retry_jsonl_path,
                                         target=unit,
@@ -5607,6 +5679,11 @@ def _run_isolated_pytest_units_impl(
         ) + _tests_without_result(
             left, isolation_hint=granularity == "file" and not stop_on_failure
         )
+        if (folder := _LOG_FOLDER_CTX.get()) is not None:
+            names = [worker.id for worker in workers] or [""]
+            print_losses(
+                console, [(name, read_events(_device_gone_file(folder, name))) for name in names]
+            )
         if not _compare_files(state_file, state, console):
             exit_code = max(exit_code, 1)
         try:

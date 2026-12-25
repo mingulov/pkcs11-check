@@ -424,7 +424,7 @@ def settle_run(state_file: Path, state: FileRunState) -> list[Change]:
         for index, result in enumerate(state.results):
             if result.target != units[log]:
                 continue
-            if result.status in ("passed", "skipped"):
+            if result.status == "passed":
                 result = replace(result, status="failed", returncode=1)  # noqa: PLW2901
             # The output of the process itself still counts them as something else.
             said = f"\n[after the run: {failed} more failed, see their results]\n"
@@ -561,7 +561,7 @@ def _recount(
         unit.pop(part, None)
         if after.get(part):
             unit[part] = after[part]
-    if fails and unit.get("status") in ("passed", "skipped"):
+    if fails and unit.get("status") == "passed":
         unit |= {"status": "failed", "returncode": 1}
 
 

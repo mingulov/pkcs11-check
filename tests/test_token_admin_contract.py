@@ -2036,7 +2036,7 @@ def test_burn_init_token_refusal_is_explicit_unexercised_skip(capsys: Any) -> No
     trace = token_admin.parse_admin_trace(out)
     assert trace.assumption_failed is not None
     assert "self_provision" in trace.assumption_failed
-    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="QC11a user countdown")
+    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="user countdown")
     assert "self_provision" in str(skipped)
 
 
@@ -2247,7 +2247,7 @@ def test_pin_lengths_init_token_refusal_is_explicit_skip(capsys: Any) -> None:
     trace = token_admin.parse_admin_trace(out)
     assert trace.assumption_failed is not None
     assert "self_provision" in trace.assumption_failed
-    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="QC11b set_pin")
+    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="set_pin")
     assert "self_provision" in str(skipped)
 
 
@@ -2603,7 +2603,7 @@ def test_countdown_unknown_flags_tolerated_but_rvs_judged() -> None:
 
 def test_countdown_non_pristine_initial_is_harness_bug() -> None:
     trace = _lockout_trace("user", [_PIN_INCORRECT], correct_rv=None, initial_rank=1)
-    with pytest.raises(AssertionError, match="pristine"):
+    with pytest.raises(AssertionError, match="not fresh at the start"):
         pin_case._judge_lockout_trace(trace, role="user")
 
 
@@ -4922,9 +4922,7 @@ def test_so_burn_init_pin_refusal_is_explicit_skip(capsys: Any) -> None:
     trace = token_admin.parse_admin_trace(out)
     assert trace.assumption_failed is not None
     assert "setup_init_pin" in trace.assumption_failed
-    skipped = assert_skips(
-        token_admin.check_child_output, 0, out, "", label="QC11a so independence"
-    )
+    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="so independence")
     assert "setup_init_pin" in str(skipped)
 
 
@@ -5063,7 +5061,7 @@ def test_burn_init_token_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_token_always = _UNDEFINED_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
-    _r19_assert_gate_fails(out, label="QC11a user countdown")
+    _r19_assert_gate_fails(out, label="user countdown")
     rec = _assert_fail_record("self_contradiction", "metadata")
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
     assert "undefined" in rec.summary.lower()
@@ -5074,7 +5072,7 @@ def test_pin_lengths_init_token_undefined_fails(op: str, capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_token_always = _UNDEFINED_RV
     out = _run_probe("qc11b_pin_lengths", fake, {"op": op}, capsys)
-    _r19_assert_gate_fails(out, label=f"QC11b {op}")
+    _r19_assert_gate_fails(out, label=f"{op}")
     rec = _assert_fail_record("self_contradiction", "metadata")
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
     assert "undefined" in rec.summary.lower()
@@ -5084,7 +5082,7 @@ def test_setup_init_pin_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_pin_always = _UNDEFINED_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
-    _r19_assert_gate_fails(out, label="QC11a user countdown")
+    _r19_assert_gate_fails(out, label="user countdown")
     rec = _assert_fail_record("self_contradiction", "metadata")
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
@@ -5093,7 +5091,7 @@ def test_setup_open_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.open_script = [_UNDEFINED_RV]
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
-    _r19_assert_gate_fails(out, label="QC11a user countdown")
+    _r19_assert_gate_fails(out, label="user countdown")
     rec = _assert_fail_record("self_contradiction", "metadata")
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
@@ -5102,7 +5100,7 @@ def test_tokeninfo_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
-    _r19_assert_gate_fails(out, label="QC11a user countdown")
+    _r19_assert_gate_fails(out, label="user countdown")
     rec = _assert_fail_record("self_contradiction", "metadata")
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
@@ -5111,7 +5109,7 @@ def test_vendor_init_token_refusal_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_token_always = _VENDOR_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
-    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="QC11a user countdown")
+    skipped = assert_skips(token_admin.check_child_output, 0, out, "", label="user countdown")
     assert "self_provision" in str(skipped)
     assert classification.get_records() == []
 
@@ -5368,7 +5366,7 @@ def test_task22fix3_f3_burn_midrun_undefined_tokeninfo_fails(capsys: Any) -> Non
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_OK, _UNDEFINED_RV]
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
-    trace = token_admin.check_child_output(0, out, "", label="QC11a user countdown")
+    trace = token_admin.check_child_output(0, out, "", label="user countdown")
     _assert_fails(pin_case._judge_lockout_trace, trace, role="user")
     _assert_snapshot_fail_record()
 
@@ -5416,7 +5414,7 @@ def test_task22fix3_f3_pin_lengths_undefined_bounds_fails(op: str, capsys: Any) 
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11b_pin_lengths", fake, {"op": op}, capsys)
-    trace = token_admin.check_child_output(0, out, "", label=f"QC11b {op} lengths")
+    trace = token_admin.check_child_output(0, out, "", label=f"{op} lengths")
     _r19_assert_fail_preempts_skip(tse._judge_pin_lengths, trace, op=op)
     _assert_snapshot_fail_record()
 
@@ -5425,7 +5423,7 @@ def test_task22fix3_f3_pin_lengths_defined_bounds_failure_still_skips(capsys: An
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _GENERAL_ERROR
     out = _run_probe("qc11b_pin_lengths", fake, {"op": "set_pin"}, capsys)
-    trace = token_admin.check_child_output(0, out, "", label="QC11b set_pin lengths")
+    trace = token_admin.check_child_output(0, out, "", label="set_pin lengths")
     skipped = assert_skips(tse._judge_pin_lengths, trace, op="set_pin")
     assert "PIN bounds unreadable" in str(skipped)
     assert classification.get_records() == []
@@ -5523,7 +5521,7 @@ def test_journey_defined_snapshot_setup_failure_still_skips(capsys: Any) -> None
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c journey: sacrificial setup failed: "
+        "journey: sacrificial setup failed: "
         "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert classification.get_records() == []
@@ -5548,8 +5546,7 @@ def test_reset_defined_snapshot_setup_failure_still_skips(capsys: Any) -> None:
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c reset: sacrificial setup failed: "
-        "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
+        "reset: sacrificial setup failed: setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert classification.get_records() == []
 
@@ -5569,7 +5566,7 @@ def test_journey_setup_failure_without_snapshots_still_skips(capsys: Any) -> Non
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c journey: sacrificial setup failed: "
+        "journey: sacrificial setup failed: "
         "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert classification.get_records() == []
@@ -5595,8 +5592,7 @@ def test_reset_setup_failure_without_snapshots_still_skips(capsys: Any) -> None:
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c reset: sacrificial setup failed: "
-        "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
+        "reset: sacrificial setup failed: setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert classification.get_records() == []
 
@@ -5699,7 +5695,7 @@ def test_reset_provision_defined_snapshot_setup_failure_still_skips(
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c reset/provision: sacrificial setup failed: "
+        "reset/provision: sacrificial setup failed: "
         "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert classification.get_records() == []
@@ -5722,7 +5718,7 @@ def test_reset_provision_setup_failure_without_snapshots_still_skips(
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c reset/provision: sacrificial setup failed: "
+        "reset/provision: sacrificial setup failed: "
         "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert classification.get_records() == []
@@ -5737,7 +5733,7 @@ def test_reset_provision_no_slots_still_skips() -> None:
         _session_factory=_session_factory(),
         _launch=launch,
     )
-    assert str(skipped) == "QC11c reset/provision: no present slot on the sacrificial token"
+    assert str(skipped) == "reset/provision: no present slot on the sacrificial token"
     assert classification.get_records() == []
 
 
@@ -5761,8 +5757,7 @@ def test_reset_provision_healthy_reaches_reset_leg(capsys: Any) -> None:
         _launch=launch,
     )
     assert str(skipped) == (
-        "QC11c reset: sacrificial setup failed: "
-        "setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
+        "reset: sacrificial setup failed: setup:open=CKR_GENERAL_ERROR; destructive legs untestable"
     )
     assert len(launch.calls) == 2
     assert classification.get_records() == []

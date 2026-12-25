@@ -49,6 +49,8 @@ def _planned_shard(
     raw_results: bytes | None = None,
     raw_outcomes: bytes | None = None,
     raw_diagnostics: bytes | None = None,
+    completion_evidence: str | None = None,
+    cleanup_evidence: str = "verified",
 ) -> Path:
     """Write one hash-bound planned attempt dir; return its path."""
     assignment = plan.shards[shard_id]
@@ -152,8 +154,9 @@ def _planned_shard(
         accounted_nodeids=accounted,
         unaccounted_nodeids=unaccounted,
         artifact_sha256=_hashes,
-        completion_evidence="complete" if state == "completed" else "prefix",
-        cleanup_evidence="verified",
+        completion_evidence=completion_evidence
+        or ("complete" if state == "completed" else "prefix"),
+        cleanup_evidence=cleanup_evidence,
         terminal_reason=terminal_reason,
         public_exit_class=public_exit_class,
         worker_exit_code=worker_exit_code,
@@ -818,6 +821,36 @@ def test_shard_plan_merge_worker2_torn_report_publishes(tmp_path: Path) -> None:
     result = _merge_cli(["--plan", str(plan_file), str(s0), str(s1), "--output", str(out)])
     assert result.exit_code == 2, result.output
     assert (out / "results.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("completion", "cleanup", "incomplete"),
+    [("complete", "unknown", False), ("prefix", "unknown", True), ("prefix", "failed", True)],
+)
+def test_a_crash_that_hid_the_cleanup_leaves_no_test_without_a_result(
+    tmp_path: Path, completion: str, cleanup: str, incomplete: bool
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    n0, n1 = plan.shards[0].nodeids
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        outcomes={n0: "passed", n1: "crashed"},
+        state="incomplete",
+        terminal_reason="cleanup_unknown",
+        public_exit_class="finding_or_incomplete",
+        worker_exit_code=1,
+        completion_evidence=completion,
+        cleanup_evidence=cleanup,
+        summary_override={"passed": 1, "crashed": 1, "total": 2, "incomplete": False},
+    )
+    out = tmp_path / "merged"
+    shards = [str(s0), str(_planned_shard(tmp_path, plan, 1))]
+    result = _merge_cli(["--plan", str(plan_file), *shards, "--output", str(out)])
+    assert result.exit_code == 1, result.output
+    summary = json.loads((out / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert (summary["crashed"], summary["incomplete"]) == (1, incomplete)
 
 
 def test_shard_plan_merge_crash_confirmed_completed(tmp_path: Path) -> None:

@@ -308,7 +308,7 @@ def test_acvp_aes_gcm_siv_decrypt(
                         kind="crypto",
                         label="AES_GCM_SIV:decrypt",
                         summary=(
-                            "AES_GCM_SIV invalid-vector rejection was vacuous: "
+                            "AES_GCM_SIV refusal of an invalid vector shows nothing: "
                             f"{operability.detail}"
                         ),
                         source=vec.get("_source"),

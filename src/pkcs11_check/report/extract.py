@@ -413,9 +413,11 @@ def _accumulate(
         group["nodeids"].append(nodeid)
     text = finding_text(rec)
     entry = group["texts"].setdefault(
-        text_pattern(text), {"text": text, "count": 0, "tests": {}, "_nodeids": set()}
+        text_pattern(text),
+        {"text": text, "other_numbers": False, "count": 0, "tests": {}, "_nodeids": set()},
     )
     entry["count"] += 1
+    entry["other_numbers"] |= text != entry["text"]
     if nodeid and nodeid not in entry["_nodeids"]:
         entry["_nodeids"].add(nodeid)
         function = entry["tests"].setdefault(
@@ -464,7 +466,12 @@ def _accumulate(
 def _finalize(group: dict[str, Any]) -> dict[str, Any]:
     """Turn accumulators into sorted, capped public fields."""
     group["texts"] = [
-        {"text": entry["text"], "count": entry["count"], "tests": list(entry["tests"].values())}
+        {
+            "text": entry["text"],
+            "count": entry["count"],
+            "tests": list(entry["tests"].values()),
+            **({"other_numbers": True} if entry["other_numbers"] else {}),
+        }
         for entry in sorted(group["texts"].values(), key=lambda entry: -entry["count"])
     ]
     vids = sorted(group.pop("_vector_id_set"))

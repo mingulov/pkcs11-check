@@ -7,14 +7,24 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap
 
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_KEY_TYPE,
     CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKK_AES,
+    CKK_GENERIC_SECRET,
+    CKR_ACTION_PROHIBITED,
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases import test_aes_kw_padding as kw
+from tests._scripted_objects import Attributes, ObjectStore, session, ulong
 
 
 class _Session:
@@ -137,6 +147,95 @@ def test_generated_secret_runs_without_an_import_path(monkeypatch: pytest.Monkey
     _wraps(monkeypatch, bytes(40))  # wrong length for 20 bytes
     with pytest.raises(pytest.fail.Exception):
         _secret()
+
+
+class _Generates(ObjectStore):
+    """Makes the value of a generated key, or refuses to generate with ``code``."""
+
+    def __init__(self, code: int = 0) -> None:
+        super().__init__()
+        self.code = code
+        self.generated = 0
+
+    def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        if self.code:
+            return self.code
+        self.generated += 1
+        size = int.from_bytes(attributes[int(CKA_VALUE_LEN)][:4], "little")
+        attributes[int(CKA_VALUE)] = bytes((self.generated * 50 + i) % 256 for i in range(size))
+        return super().add(attributes, out, operation)
+
+
+def _refuses(monkeypatch: pytest.MonkeyPatch, code: int, *key_types: int) -> None:
+    """C_CreateObject refuses keys of ``key_types`` with ``code``."""
+
+    def provide(_rs: Any, _cfg: Any, key_type: int, *_a: Any, **_k: Any) -> int:
+        if key_type not in key_types:
+            return 7
+        exc = CkrAssertionError("refused", int(code), "C_CreateObject")
+        exc.wanted_ok = True
+        raise exc
+
+    monkeypatch.setattr(kw, "provision_secret_key", provide)
+
+
+def _wraps_like_a_correct_module(monkeypatch: pytest.MonkeyPatch, module: ObjectStore) -> None:
+    fixed = {CKK_AES: kw.KEK_VALUE, CKK_GENERIC_SECRET: kw.SECRET_VALUE}
+
+    def value(handle: int, key_type: int) -> bytes:
+        if handle == 7:
+            return fixed[key_type]
+        assert module.objects[handle][int(CKA_KEY_TYPE)] == ulong(int(key_type))
+        return module.objects[handle][int(CKA_VALUE)]
+
+    def wrap(_raw: Any, _sh: int, kek: int, key: int, _mech: Any) -> bytes:
+        return aes_key_wrap(value(kek, CKK_AES), _pad(value(key, CKK_GENERIC_SECRET)))
+
+    monkeypatch.setattr(kw, "wrap_key", wrap)
+
+
+@pytest.mark.parametrize(
+    "code", [CKR_TEMPLATE_INCONSISTENT, CKR_ACTION_PROHIBITED, CKR_KEY_TYPE_INCONSISTENT]
+)
+@pytest.mark.parametrize(
+    "refused", [(CKK_AES,), (CKK_GENERIC_SECRET,), (CKK_AES, CKK_GENERIC_SECRET)]
+)
+def test_a_generated_key_replaces_a_refused_import(
+    monkeypatch: pytest.MonkeyPatch, refused: tuple[int, ...], code: int
+) -> None:
+    """Also a token that refuses only one type of key gets its wrapping tested."""
+    module = _Generates()
+    _refuses(monkeypatch, code, *refused)
+    _wraps_like_a_correct_module(monkeypatch, module)
+    test = kw.TestAesKeyWrapPadding().test_wrap_secret_key_of_unaligned_length
+    clear_notes()
+    test(session(module), None)
+    assert module.generated == len(refused)
+    assert any("used a generated key instead" in str(each) for each in get_notes())
+    clear_notes()
+    _wraps(monkeypatch, bytes(32))
+    with pytest.raises(pytest.fail.Exception):
+        test(session(module), None)
+
+
+@pytest.mark.parametrize(
+    ("code", "keygen"),
+    [
+        (CKR_DEVICE_ERROR, 0),
+        (0x1234, 0),
+        (CKR_ACTION_PROHIBITED, int(CKR_MECHANISM_INVALID)),
+        (CKR_ACTION_PROHIBITED, int(CKR_KEY_SIZE_RANGE)),
+    ],
+)
+def test_the_error_of_the_import_stays_if_nothing_replaces_it(
+    monkeypatch: pytest.MonkeyPatch, code: int, keygen: int
+) -> None:
+    module = _Generates(keygen)
+    _refuses(monkeypatch, code, CKK_AES)
+    with pytest.raises(CkrAssertionError) as caught:
+        kw.TestAesKeyWrapPadding().test_wrap_secret_key_of_unaligned_length(session(module), None)
+    assert (caught.value.rv, caught.value.operation) == (code, "C_CreateObject")
+    assert not module.generated
 
 
 def test_unwrap_of_a_padded_private_key(monkeypatch: pytest.MonkeyPatch) -> None:

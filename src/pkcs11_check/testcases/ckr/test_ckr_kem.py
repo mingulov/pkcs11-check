@@ -23,6 +23,7 @@ from pkcs11_check.raw.pack import (
     attr_ulong,
     mech_simple,
     template,
+    template_from_dict,
 )
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import (
@@ -62,6 +63,15 @@ _NEVER_ISSUED_HANDLE = 0x5EEDF00D
 _CT_LEN = 1088
 
 
+def _secret_key_template() -> Any:
+    """A complete template for the secret key, so that only the fault under test is wrong.
+
+    v3.2 section 6.68.5: the mechanism contributes the value; "other attributes required by the
+    key type must be specified in the template".
+    """
+    return template_from_dict(_qc4.KEM_SECRET_KEY)
+
+
 def _nonissued_handle(handle_kind: str) -> int:
     if handle_kind == "zero":
         return 0
@@ -82,8 +92,8 @@ def _judge_kem_handle_probe(
 ) -> None:
     """Judge one KEM invalid-handle probe (uniform tiers + O1 + R1).
 
-    Only a proved-new delta object fails; templates are empty, so proof
-    is output-handle membership in the delta outside the baseline. An
+    Only a proved-new delta object fails; the templates name no label, so
+    proof is output-handle membership in the delta outside the baseline. An
     unproved delta xfails and is left alive by the caller.
     """
     handle_class = (
@@ -359,9 +369,9 @@ def _generate_ml_kem_keypair(
     # NOTE (#72): no CKA_SENSITIVE request -- KEM tests never read the
     # private value, so the token chooses sensitivity. Asking FALSE fails
     # on modules whose private keys are always sensitive.
+    # The standard forbids CKA_PARAMETER_SET here (v3.2 table 288, footnote 4).
     priv_packed = [
         attr_bool(CKA_DECAPSULATE, True),
-        attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
         attr_bool(CKA_TOKEN, False),
         attr_bool(CKA_EXTRACTABLE, False),
     ]
@@ -408,7 +418,7 @@ class TestEncapsulateKeyErrors:
             #                  pulCiphertextLen, phSecret)
             ct_len = CK_ULONG(0)
             secret = CK_OBJECT_HANDLE(0)
-            secret_tmpl = template()
+            secret_tmpl = _secret_key_template()
             rv = rs.raw.C_EncapsulateKey(
                 rs.sh,
                 mech.byref(),
@@ -446,7 +456,7 @@ class TestEncapsulateKeyErrors:
             mech = mech_simple(CKM_ML_KEM)
             ct_len = CK_ULONG(0)
             secret = CK_OBJECT_HANDLE(0)
-            secret_tmpl = template()
+            secret_tmpl = _secret_key_template()
             rv = rs.raw.C_EncapsulateKey(
                 rs.sh,
                 mech.byref(),
@@ -510,7 +520,7 @@ class TestEncapsulateKeyErrors:
             ct_buf = (ctypes.c_ubyte * _CT_LEN)()
             ct_len = CK_ULONG(_CT_LEN)
             secret = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)
-            secret_tmpl = template()
+            secret_tmpl = _secret_key_template()
             C.set_mechanism("CKM_ML_KEM", "C_EncapsulateKey", expect_success=False)
             rv = rs.raw.C_EncapsulateKey(
                 rs.sh,
@@ -562,7 +572,7 @@ class TestDecapsulateKeyErrors:
             mech = mech_simple(CKM_AES_ECB)  # Wrong: not a KEM mechanism
             ct_buf = (ctypes.c_ubyte * 1088)(*([0] * 1088))  # ML-KEM-768 ct size
             secret = CK_OBJECT_HANDLE(0)
-            secret_tmpl = template()
+            secret_tmpl = _secret_key_template()
             rv = rs.raw.C_DecapsulateKey(
                 rs.sh,
                 mech.byref(),
@@ -600,7 +610,7 @@ class TestDecapsulateKeyErrors:
             # ML-KEM-768 ciphertext = 1088 bytes. Provide garbage.
             ct_buf = (ctypes.c_ubyte * 1088)(*([0xFF] * 1088))
             secret = CK_OBJECT_HANDLE(0)
-            secret_tmpl = template()
+            secret_tmpl = _secret_key_template()
             rv = rs.raw.C_DecapsulateKey(
                 rs.sh,
                 mech.byref(),
@@ -652,7 +662,7 @@ class TestDecapsulateKeyErrors:
             stage_buf = (ctypes.c_ubyte * _CT_LEN)()
             stage_len = CK_ULONG(_CT_LEN)
             stage_secret = CK_OBJECT_HANDLE(0)
-            stage_tmpl = template()
+            stage_tmpl = _secret_key_template()
             stage_before = _staging_inventory(rs)
             rv = rs.raw.C_EncapsulateKey(
                 rs.sh,
@@ -858,7 +868,7 @@ class TestDecapsulateKeyErrors:
             )
             ct_buf = (ctypes.c_ubyte * len(ciphertext)).from_buffer_copy(ciphertext)
             secret = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)
-            secret_tmpl = template()
+            secret_tmpl = _secret_key_template()
             C.set_mechanism("CKM_ML_KEM", "C_DecapsulateKey", expect_success=False)
             rv = rs.raw.C_DecapsulateKey(
                 rs.sh,

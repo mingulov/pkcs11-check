@@ -20,6 +20,7 @@ from pkcs11_check.core.report_log import (
     map_report_record_outcome,
     outcome_is_higher,
 )
+from pkcs11_check.core.run_metrics import unit_has_no_test
 
 _FAILING = ("failed", "error", "crashed", "timeout")
 #: No failure, but the test did not do what a passed test does.
@@ -97,6 +98,8 @@ class CaseSide:
         self._normalize = normalize
         self.log = results.with_name("report.jsonl")
         for unit in data.get("units", []):
+            if unit_has_no_test(unit):
+                continue
             name = normalize(str(unit.get("target", ""))).partition("::")[0]
             file = self.files.setdefault(name, _File())
             counts = unit.get("counts")

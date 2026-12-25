@@ -46,7 +46,7 @@ def test_missing_attribute_is_structured_without_raising(reason: str) -> None:
     assert rec.outcome == "xfail"
     assert rec.kind == "metadata"
     assert rec.operation == "C_GetAttributeValue"
-    assert rec.summary == "certificate label: attribute unavailable"
+    assert rec.summary == "certificate label: attribute unavailable: CKA_LABEL"
     assert rec.actual_ckr is None
     assert rec.detail == {
         "attribute": {"name": "CKA_LABEL", "id": int(CKA_LABEL)},

@@ -30,7 +30,12 @@ def _clear_classifications() -> Generator[None, None, None]:
 
 
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda name: name == "AES_GCM")
+    return SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda name: name == "AES_GCM",
+        has_mechanism_flag=lambda _name, _flag: True,
+    )
 
 
 def test_missing_original_value_is_structured_and_cleans_up(
@@ -516,6 +521,7 @@ def test_skip_if_authenticated_wrap_not_implemented_skips_on_fns() -> None:
     exc = CkrAssertionError("CKR_FUNCTION_NOT_SUPPORTED", int(CKR_FUNCTION_NOT_SUPPORTED))
     assert_skips(
         authenticated_wrap._skip_if_authenticated_wrap_not_implemented,
+        _rs(),
         exc,
         "C_WrapKeyAuthenticated",
         match="C_WrapKeyAuthenticated",
@@ -525,7 +531,9 @@ def test_skip_if_authenticated_wrap_not_implemented_skips_on_fns() -> None:
 def test_skip_if_authenticated_wrap_not_implemented_ignores_other_ckr() -> None:
     exc = CkrAssertionError("CKR_MECHANISM_INVALID", int(CKR_MECHANISM_INVALID))
     # Must return quietly (no skip) so the caller's own mechanism-level xfail path runs.
-    authenticated_wrap._skip_if_authenticated_wrap_not_implemented(exc, "C_WrapKeyAuthenticated")
+    authenticated_wrap._skip_if_authenticated_wrap_not_implemented(
+        _rs(), exc, "C_WrapKeyAuthenticated"
+    )
 
 
 def _wrap_unwrap_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:

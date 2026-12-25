@@ -42,7 +42,7 @@ class ParamRecipe:
         "string_data"  -- CK_KEY_DERIVATION_STRING_DATA (data bytes)
         "t_bits"       -- CK_MAC_GENERAL_PARAMS holding t of SHA-512/t, in bits
         "bytes"        -- a fixed structure given as bytes (CK_VERSION, version byte)
-        "otp"          -- CK_OTP_PARAMS with no entries
+        "otp"          -- CK_OTP_PARAMS, with a counter for HOTP and without entries for the others
         "tls_mac"      -- CK_TLS_MAC_PARAMS
     """
 

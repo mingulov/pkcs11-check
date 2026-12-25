@@ -376,7 +376,10 @@ def read_qc3_attributes(
                 inherit_mechanism=False,
                 actual=exc.rv,
                 spec_ref=spec_ref,
-                summary=(f"{label}: readback refused with {ckr_name(exc.rv)}; premise void"),
+                summary=(
+                    f"{label}: readback refused with "
+                    f"{ckr_name(exc.rv)}, so this check is not possible"
+                ),
                 detail={"readback_rv": ckr_name(exc.rv)},
             )
         xfail_as(
@@ -432,7 +435,7 @@ def validate_qc3_shape(
         well_formed = isinstance(value, bytes) and len(value) == expected_len
         expected_desc = f"{expected_len}-byte value"
     else:
-        raise ValueError(f"unknown QC3 shape: {shape!r}")
+        raise ValueError(f"unknown shape: {shape!r}")
     if well_formed:
         return value
     if shape == "value":
@@ -467,7 +470,10 @@ def validate_qc3_shape(
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             spec_ref=spec_ref,
-            summary=(f"{label}: malformed {attr_name} readback ({malformed_desc}); premise void"),
+            summary=(
+                f"{label}: malformed {attr_name} readback "
+                f"({malformed_desc}), so this check is not possible"
+            ),
             detail=evidence,
         )
     xfail_as(
@@ -747,7 +753,7 @@ def judge_guess_confirm(
             inherit_mechanism=False,
             actual=refusing.rv,
             summary=(
-                f"refused guess-confirm leg(s) {', '.join(created_legs)} created "
+                f"refused guess(s) {', '.join(created_legs)} created "
                 f"an object despite refusing with {ckr_name(refusing.rv)}"
             ),
             detail={
@@ -941,7 +947,7 @@ def judge_guess_confirm(
                 inherit_mechanism=False,
                 actual=unproved_exc.rv,
                 summary=(
-                    f"refused guess-confirm leg(s) {', '.join(unproved_legs)} with "
+                    f"refused guess(s) {', '.join(unproved_legs)} with "
                     f"{ckr_name(unproved_exc.rv)} but the creation inventory was refused; "
                     "zero-delta unproved"
                 ),

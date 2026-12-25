@@ -649,11 +649,7 @@ def _by_profile(rs: Any) -> None:
 
 
 def _by_route(rs: Any) -> None:
-    text = "no way to the object"
-    _provisioning.profile_for(rs).create_verdict("data")
-    _provisioning._external_or_skip(
-        rs, None, material=b"", label="x", key_type=0, obj_class="data", skip_msg=text
-    )
+    _provisioning.provision_data(rs, None, value=b"", attrs={}, label="x")
 
 
 @pytest.mark.parametrize("worked", ["never", "before", "after"])

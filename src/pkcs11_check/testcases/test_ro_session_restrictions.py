@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from ctypes import byref
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -802,6 +802,34 @@ class TestROExactCKR:
             close_session_quietly(rs.raw, ro_sh)
 
 
+def _judge_refused_session_unwrap(
+    rs: Any, exc: CkrAssertionError, key: int, wrapped: bytes, attrs: dict[Any, Any]
+) -> NoReturn:
+    """A read-only session refused to unwrap a session object: the same in a read-write one?"""
+    also: str | None = None
+    try:
+        handle = unwrap_key(rs.raw, rs.sh, key, wrapped, CKM_AES_KEY_WRAP, attrs=attrs)
+        destroy_quietly(rs.raw, rs.sh, handle)
+    except CkrAssertionError as other:
+        also = ckr_name(other.rv)
+    refused = f"C_UnwrapKey of a session key in a read-only session: {ckr_name(exc.rv)}"
+    xfail_as(
+        "not_operational",
+        label="RO-session:unwrap-session-object",
+        operation="C_UnwrapKey",
+        mechanism="CKM_AES_KEY_WRAP",
+        expected=CKR_OK,
+        actual=exc.rv,
+        summary=(
+            f"{refused}; a read-write session accepts the same request, and the standard "
+            "allows session objects in both"
+            if also is None
+            else f"{refused}; a read-write session refuses it too ({also}), so the kind of "
+            "session is not the reason"
+        ),
+    )
+
+
 class TestROWrapUnwrapRestrictions:
     """Unwrap creating TOKEN=True key in RO session must fail."""
 
@@ -861,6 +889,8 @@ class TestROWrapUnwrapRestrictions:
                         wrapped,
                         CKM_AES_KEY_WRAP,
                         attrs={
+                            CKA_CLASS: CKO_SECRET_KEY,
+                            CKA_KEY_TYPE: CKK_AES,
                             CKA_TOKEN: True,
                             CKA_SENSITIVE: False,
                             CKA_EXTRACTABLE: True,
@@ -927,39 +957,24 @@ class TestROWrapUnwrapRestrictions:
                 tmpl = template_from_dict({CKA_LABEL: "ro-unwrap-session-wrapkey"})
                 found = find_objects(rs.raw, ro_sh, tmpl)
                 assert len(found) >= 1, "Wrapping key not found in RO session"
+                attrs = {
+                    CKA_CLASS: CKO_SECRET_KEY,
+                    CKA_KEY_TYPE: CKK_AES,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                }
                 try:
                     unwrapped_h = unwrap_key(
-                        rs.raw,
-                        ro_sh,
-                        found[0],
-                        wrapped,
-                        CKM_AES_KEY_WRAP,
-                        attrs={
-                            CKA_TOKEN: False,
-                            CKA_SENSITIVE: False,
-                            CKA_EXTRACTABLE: True,
-                        },
+                        rs.raw, ro_sh, found[0], wrapped, CKM_AES_KEY_WRAP, attrs=attrs
                     )
                     assert unwrapped_h != 0
                     destroy_quietly(rs.raw, ro_sh, unwrapped_h)
-                except AssertionError as exc:
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
+                except CkrAssertionError as exc:
                     fail_if_called_invalid(
                         exc, label="RO-session:unwrap-session-object", holds_valid_key=True
                     )
-                    note(
-                        "Module rejects C_UnwrapKey with TOKEN=False in RO session "
-                        f"({exc}); PKCS#11 spec permits session-object "
-                        "creation via C_UnwrapKey in RO sessions",
-                        ComplianceLevel.NOT_RECOMMENDED,
-                    )
-                    xfail_as(
-                        "not_operational",
-                        label="RO-session:unwrap-session-object",
-                        operation="C_UnwrapKey",
-                        summary=f"Module overly restricts RO session unwrap ({exc})",
-                    )
+                    _judge_refused_session_unwrap(rs, exc, wrapping_key_h, wrapped, attrs)
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:

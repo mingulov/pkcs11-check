@@ -37,8 +37,8 @@ _UNDEFINED = 0x7FFFFFFF
 _TINIT = int(CKF_TOKEN_INITIALIZED)
 _UINIT = int(CKF_USER_PIN_INITIALIZED)
 
-_JOURNEY_LABEL = "QC11c provisioning journey"
-_PERSIST_LABEL = "QC11c provisioning persistence"
+_JOURNEY_LABEL = "provisioning journey"
+_PERSIST_LABEL = "provisioning persistence"
 
 
 def _journey_flags() -> tuple[tuple[str, int | None], ...]:

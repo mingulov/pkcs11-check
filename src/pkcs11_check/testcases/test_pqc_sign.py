@@ -256,8 +256,8 @@ class TestMLDSAKeyGeneration:
                 raise
             skip_refused(
                 exc.rv,
-                f"Module does not support CKA_PARAMETER_SET={param_set:#x}",
-                label=f"ML_DSA key pair with CKA_PARAMETER_SET={param_set:#x}",
+                f"Module does not support CKA_PARAMETER_SET={param_set}",
+                label=f"ML_DSA key pair with CKA_PARAMETER_SET={param_set}",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_ML_DSA_KEY_PAIR_GEN",
             )
@@ -551,8 +551,8 @@ class TestSLHDSAKeyGeneration:
                 raise
             skip_refused(
                 exc.rv,
-                f"Module does not support CKA_PARAMETER_SET={param_set:#x}",
-                label=f"SLH_DSA key pair with CKA_PARAMETER_SET={param_set:#x}",
+                f"Module does not support CKA_PARAMETER_SET={param_set}",
+                label=f"SLH_DSA key pair with CKA_PARAMETER_SET={param_set}",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_SLH_DSA_KEY_PAIR_GEN",
             )

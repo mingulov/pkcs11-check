@@ -16,7 +16,7 @@ from pkcs11_check.core.report_log import (
     first_claimed_op,
     map_report_outcome,
 )
-from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS, coverage_gap
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS, coverage_gap, unit_has_no_test
 
 # A claimed operation (e.g. "C_Decrypt") is productively satisfied by any function in its
 # family, so a multipart test that runs C_DecryptUpdate still counts. Ops not listed map to
@@ -1386,7 +1386,7 @@ def _count_units(results: Mapping[str, Any]) -> int:
     units = results.get("units")
     if not isinstance(units, list):
         return 0
-    return sum(1 for unit in units if isinstance(unit, Mapping))
+    return sum(isinstance(unit, Mapping) and not unit_has_no_test(unit) for unit in units)
 
 
 def _coerce_int(value: Any, *, default: int) -> int:

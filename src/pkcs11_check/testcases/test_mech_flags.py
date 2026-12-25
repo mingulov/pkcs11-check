@@ -103,6 +103,9 @@ _FLAG_FUNCTIONS: dict[int, tuple[str, ...]] = {
 }
 
 
+_WRAP_FLAGS = int(CKF_WRAP) | int(CKF_UNWRAP)
+
+
 def _flag_names(mask: int) -> list[str]:
     """Convert a bitmask to a sorted list of CKF_* flag name strings."""
     names = []
@@ -175,6 +178,14 @@ class TestMechFlags:
 
         expected = entry.config.expected_flags
         actual = entry.flags
+        if (
+            expected & ~_WRAP_FLAGS
+            and not actual & _WRAP_FLAGS
+            and "KEY_WRAP" not in entry.mech_name
+        ):
+            # Wrapping is only one more use of a cipher. A token that does not offer it says
+            # so by leaving out the flags, as it should.
+            expected &= ~_WRAP_FLAGS
         missing = expected & ~actual
         if missing:
             missing_names = _flag_names(missing)

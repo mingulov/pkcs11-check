@@ -322,7 +322,7 @@ def _import_fixed_dsa_keypair(
     pub = create_object_negotiated(
         rs,
         _fixed_dsa_public_attrs(label=label, copyable=copyable),
-        purpose="QC5b fixed DSA-2048 public import",
+        purpose="fixed DSA-2048 public import",
     )
     try:
         priv = create_object_negotiated(
@@ -337,7 +337,7 @@ def _import_fixed_dsa_keypair(
                 CKA_VALUE: _FIXED_DSA_X,
                 CKA_SIGN: True,
             },
-            purpose="QC5b fixed DSA-2048 private import",
+            purpose="fixed DSA-2048 private import",
         )
     except BaseException:
         destroy_quietly(rs.raw, rs.sh, pub)
@@ -357,7 +357,7 @@ def _import_fixed_dsa_public(
     return create_object_negotiated(
         rs,
         _fixed_dsa_public_attrs(label=label, copyable=copyable),
-        purpose="QC6b fixed DSA-2048 public-only import",
+        purpose="fixed DSA-2048 public-only import",
     )
 
 
@@ -1649,7 +1649,7 @@ class TestDSABoundedWidth:
             except CkrAssertionError as exc:
                 # A clean refusal produces no output -> not_operational xfail
                 # (original RV preserved); it demonstrates no wrong signature.
-                xfail_if_op_not_operational(exc, "CKM_DSA QC5b padded-half stimulus sign")
+                xfail_if_op_not_operational(exc, "CKM_DSA padded-half stimulus sign")
             # Premise: the stimulus must be a well-formed 64-byte raw
             # signature with scalars in range of the FIXED subprime; a
             # malformed token signature is itself a wrong_result finding.
@@ -1657,7 +1657,7 @@ class TestDSABoundedWidth:
                 sig,
                 half_len=_FIXED_DSA_HALF_LEN,
                 order=_FIXED_DSA_Q_INT,
-                label="CKM_DSA:sign QC5b padded-half stimulus",
+                label="CKM_DSA:sign padded-half stimulus",
                 operation="C_Sign",
                 mechanism="CKM_DSA",
             )
@@ -2144,7 +2144,7 @@ class TestDSAPublicCopyObservations:
                 f"{leg} DSA public copy: baseline sign refused with "
                 f"{ckr_name(exc.rv)}; copy not attempted",
                 ComplianceLevel.STANDARD,
-                reference="QC6b #58.3 compatibility observation",
+                reference="compatibility observation",
             )
             return
         try:
@@ -2155,7 +2155,7 @@ class TestDSAPublicCopyObservations:
             note(
                 f"{leg} DSA public copy refused with {ckr_name(exc.rv)} (no material to compare)",
                 ComplianceLevel.STANDARD,
-                reference="QC6b #58.3 compatibility observation",
+                reference="compatibility observation",
             )
             return
         try:
@@ -2209,7 +2209,7 @@ class TestDSAPublicCopyObservations:
             note(
                 f"{leg} DSA public copy accepted (CKR_OK); {material}; {behavior}",
                 ComplianceLevel.STANDARD,
-                reference="QC6b #58.3 compatibility observation",
+                reference="compatibility observation",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, copy)
@@ -2249,7 +2249,7 @@ class TestDSAPublicCopyObservations:
     ) -> None:
         """Copy with a different DSA public value must refuse or ignore it."""
         rs = p11_module_session
-        label = "C_CopyObject DSA public CKA_VALUE different-value (QC6b)"
+        label = "C_CopyObject DSA public CKA_VALUE different-value"
         pub, priv = _stage_fixed_dsa_pair(rs, copyable=True)
         try:
             sig = _qc6b_baseline_signature(rs, pub, priv, label=label)
@@ -2322,7 +2322,7 @@ class TestDSAPublicCopyCompare:
         outcomes; a value-changing copy fails.
         """
         rs = p11_module_session
-        label = "C_CopyObject DSA public empty-vs-restated (QC6b compare)"
+        label = "C_CopyObject DSA public empty-vs-restated"
         pub = _stage_fixed_dsa_public(rs, copyable=True)
         try:
             source_value = _read_dsa_public_value_or_void(rs, pub, label=label)

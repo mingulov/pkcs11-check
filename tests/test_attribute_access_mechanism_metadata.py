@@ -509,6 +509,11 @@ def test_derive_template_readable_missing_is_recorded_and_key_destroyed(
 
 
 class _HotpRaw:
+    def C_GetMechanismInfo(self, _slot: int, _mech: int, info: Any) -> int:  # noqa: N802
+        info._obj.ulMinKeySize, info._obj.ulMaxKeySize = 16, 64
+        info._obj.flags = 0
+        return 0
+
     def C_GenerateKey(  # noqa: N802
         self, _sh: int, _mech: Any, _tmpl: Any, _count: int, out: Any
     ) -> int:
@@ -528,7 +533,10 @@ def test_otp_attribute_loop_missing_both_records_each_and_completes(
     replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(
-        raw=_HotpRaw(), has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+        raw=_HotpRaw(),
+        slot_id=0,
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
     )
 
     rg.TestOtpKeyAttributes().test_otp_key_format_attribute(rs)
@@ -554,7 +562,10 @@ def test_otp_attribute_loop_present_values_pass_without_recording(
     )
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(
-        raw=_HotpRaw(), has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+        raw=_HotpRaw(),
+        slot_id=0,
+        has_mechanism=lambda _n: True,
+        has_mechanism_flag=lambda *_a: True,
     )
 
     rg.TestOtpKeyAttributes().test_otp_key_format_attribute(rs)

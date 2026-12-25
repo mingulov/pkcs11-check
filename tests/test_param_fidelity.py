@@ -250,13 +250,12 @@ def _wire_pss(
         monkeypatch.setattr(pss_mod, "read_rsa_public_key_or_xfail", read_pub)
 
 
-def test_pss_mismatch_clean_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A module that rejects the mismatched PSS params -> xfail(not_operational)."""
+def test_pss_mismatch_refused_parameters_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module that rejects the mismatched PSS params does what the standard says."""
     clear()
     _wire_pss(monkeypatch, sign=_ckr_refuse)
-    with pytest.raises(XFailed):
-        pss_mod.TestPssParamMismatch().test_pss_hash_mismatch(_rs())
-    assert get_records()[-1].reason == "not_operational"
+    pss_mod.TestPssParamMismatch().test_pss_hash_mismatch(_rs())
+    assert not get_records()
 
 
 def test_pss_mismatch_accept_then_invalid_sig_is_fail(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,8 +324,8 @@ def _wire_oaep(
         monkeypatch.setattr(oaep_mod, "encrypt_single", encrypt)
 
 
-def test_oaep_mismatch_clean_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A module that rejects the self-contradictory OAEP params -> xfail(not_operational)."""
+def test_oaep_mismatch_refused_parameters_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module that rejects the self-contradictory OAEP params does what the standard says."""
     clear()
     real_key = rsa.generate_private_key(65537, 2048)
     _wire_oaep(
@@ -334,9 +333,8 @@ def test_oaep_mismatch_clean_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) ->
         import_kp=lambda rs, cfg: (real_key, 3, 4),
         encrypt=_ckr_refuse,
     )
-    with pytest.raises(XFailed):
-        oaep_mod.TestOaepParamMismatch().test_oaep_source_param_self_contradiction(_rs(), None)
-    assert get_records()[-1].reason == "not_operational"
+    oaep_mod.TestOaepParamMismatch().test_oaep_source_param_self_contradiction(_rs(), None)
+    assert not get_records()
 
 
 def test_oaep_mismatch_accept_recoverable_is_honest_deviation(

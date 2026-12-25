@@ -60,20 +60,22 @@ So a group lists every different text of its findings, the most frequent first.
 
 Two texts are the same if they differ only in values: a number that stands alone (a size, a
 handle, a position), bytes, a hex string of 16 digits or more, or the number of a test case
-(`tc12`). The first text is shown as the example, with the number of findings. A number that
-belongs to a name keeps texts apart (`AES-128` and `AES-256`, `SHA3_256`, the name of a vector
-file), and so does a hex number of eight digits, because a return code without a name is written
-like that. The text is the `summary` of the finding; for a failed test without a reason code it
-is the first line of its message, for a crash the message with the function that was called.
+(`tc12`). The first text is shown as the example, with the number of findings, and with the words
+"and other numbers" if another one had other values. A number that belongs to a name keeps texts
+apart (`AES-128` and `AES-256`, `SHA3_256`, the name of a vector file), and so does a hex number
+of eight digits, because a return code without a name is written like that. The text is the
+`summary` of the finding; for a failed test without a reason code it is the first line of its
+message, for a crash the message with the function that was called.
 
 `<provider>.md` shows the 5 most frequent texts of a group, each with one test and the number of
 other tests, then how many texts are left out. A group with 6 texts is shown in full.
 `<provider>.fail.md` has all texts. There an entry names one test of each test function, with
 the number of its cases, so that each of them can be repeated.
 
-In `<provider>.jsonl` the list is `texts`: `text`, `count` and `tests` (`nodeid`, `cases`). The
-groups and their other fields do not depend on it: the comparison of several modules uses
-`reason`, `kind` and `mechanism`.
+In `<provider>.jsonl` the list is `texts`: `text`, `count`, `tests` (`nodeid`, `cases`), and
+`other_numbers` (`true`) if `text` stands for others with other values. The groups and their
+other fields do not depend on it: the comparison of several modules uses `reason`, `kind` and
+`mechanism`.
 
 An arrow (`->`) in the report says what to do with a record. It stands for the field `routing`.
 

@@ -34,7 +34,12 @@ _MISSING = object()
 
 
 def _session() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
+    return SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda n: True,
+        has_mechanism_flag=lambda n, flag: True,
+    )
 
 
 # --- :241 wrap-decrypt oracle ---------------------------------------------

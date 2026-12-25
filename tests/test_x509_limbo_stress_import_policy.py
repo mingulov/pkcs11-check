@@ -309,7 +309,7 @@ def test_cert_stress_allows_pkcs11_import_reject(monkeypatch: pytest.MonkeyPatch
             int(CKR_ATTRIBUTE_VALUE_INVALID),
         )
 
-    monkeypatch.setattr(test_limbo_stress, "create_object", reject_create_object)
+    monkeypatch.setattr(test_limbo_stress, "import_cert_raw", reject_create_object)
     monkeypatch.setattr(test_limbo_stress, "skip_unless_cert_storage", lambda _rs: None)
 
     test_limbo_stress.test_exhaustive_cert_import_no_crash(
@@ -357,7 +357,8 @@ def test_stress_does_not_accept_undefined_ckr(
             raise error
         return len(material)
 
-    monkeypatch.setattr(test_limbo_stress, "create_object", create)
+    importer = "import_cert_raw" if kind == "cert" else "create_object"
+    monkeypatch.setattr(test_limbo_stress, importer, create)
     monkeypatch.setattr(test_limbo_stress, "read_attributes", read)
     monkeypatch.setattr(test_limbo_stress, "get_object_size", size)
     monkeypatch.setattr(test_limbo_stress, "destroy_quietly", lambda *_a, **_k: None)
@@ -380,7 +381,7 @@ def test_cert_stress_does_not_swallow_python_import_errors(
     def broken_create_object(*_args: Any, **_kwargs: Any) -> int:
         raise ValueError("broken test harness")
 
-    monkeypatch.setattr(test_limbo_stress, "create_object", broken_create_object)
+    monkeypatch.setattr(test_limbo_stress, "import_cert_raw", broken_create_object)
     monkeypatch.setattr(test_limbo_stress, "skip_unless_cert_storage", lambda _rs: None)
 
     with pytest.raises(ValueError, match="broken test harness"):
@@ -400,7 +401,7 @@ def test_cert_stress_does_not_swallow_generic_assertion_errors(
     def broken_create_object(*_args: Any, **_kwargs: Any) -> int:
         raise AssertionError("broken test harness assertion")
 
-    monkeypatch.setattr(test_limbo_stress, "create_object", broken_create_object)
+    monkeypatch.setattr(test_limbo_stress, "import_cert_raw", broken_create_object)
     monkeypatch.setattr(test_limbo_stress, "skip_unless_cert_storage", lambda _rs: None)
 
     with pytest.raises(AssertionError, match="broken test harness assertion"):
@@ -429,3 +430,53 @@ def test_crl_stress_does_not_swallow_python_import_errors(
             _RawSession(),
             object(),
         )
+
+
+def _stress_store(monkeypatch: pytest.MonkeyPatch, *, full: int) -> tuple[_CertStore, list[int]]:
+    """A store that wants CKA_SUBJECT, and the list of the certificates read back from it."""
+    store, read = _CertStore(monkeypatch, plain=_INCOMPLETE, odd=_INCOMPLETE, full=full), []
+
+    def read_back(_raw: Any, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
+        read.append(handle)
+        return {CKA_VALUE: store.sent[-1][CKA_VALUE]}
+
+    monkeypatch.setattr(test_limbo_stress, "skip_unless_cert_storage", lambda _rs: None)
+    monkeypatch.setattr(test_limbo_stress, "read_attributes", read_back)
+    monkeypatch.setattr(test_limbo_stress, "get_object_size", lambda *_a: 1)
+    monkeypatch.setattr(test_limbo_stress, "destroy_quietly", lambda *_a: None)
+    return store, read
+
+
+def test_cert_stress_reaches_a_module_that_needs_the_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, read = _stress_store(monkeypatch, full=0)
+    der = _sample_cert_der()
+    test_limbo_stress.test_exhaustive_cert_import_no_crash("case", der, store, object())
+    assert CKA_SUBJECT in store.sent[-1]
+    assert read == [7, 7]
+
+
+@pytest.mark.parametrize(("full", "tries"), [(0, 1), (int(CKR_ATTRIBUTE_VALUE_INVALID), 20)])
+def test_cert_stress_without_a_stored_certificate_says_so(
+    monkeypatch: pytest.MonkeyPatch, full: int, tries: int
+) -> None:
+    store, _ = _stress_store(monkeypatch, full=full)
+    der = _sample_cert_der()
+    certs = [(f"case{i}", der) for i in range(45)]
+    monkeypatch.setattr(test_limbo_stress, "_all_certs", certs)
+    if full:
+        with pytest.raises(pytest.xfail.Exception, match="was not tested"):
+            test_limbo_stress.test_stress_has_an_accepted_certificate(store, object())
+    else:
+        test_limbo_stress.test_stress_has_an_accepted_certificate(store, object())
+    assert len(store.sent) == tries
+
+
+def test_cert_stress_fails_for_an_undefined_code_on_each_certificate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _ = _stress_store(monkeypatch, full=0x12345678)
+    monkeypatch.setattr(test_limbo_stress, "_all_certs", [("case", _sample_cert_der())])
+    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+        test_limbo_stress.test_stress_has_an_accepted_certificate(store, object())

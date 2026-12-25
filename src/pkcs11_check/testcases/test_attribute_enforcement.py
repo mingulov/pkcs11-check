@@ -24,6 +24,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ckr_name,
     expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
@@ -614,8 +615,8 @@ class TestCopyableOneWay:
                     actual=e.rv,
                     detail={"attribute": CKA_COPYABLE},
                     summary=(
-                        "CKA_COPYABLE=True to False was rejected despite being a valid "
-                        "one-way transition"
+                        f"CKA_COPYABLE=True to False was refused with {ckr_name(e.rv)}, "
+                        "although the standard allows this change"
                     ),
                 )
                 raise

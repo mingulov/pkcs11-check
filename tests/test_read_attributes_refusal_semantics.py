@@ -728,7 +728,7 @@ def test_attr_or_record_lenient_keeps_today_shape_on_unproved() -> None:
     assert value is MISSING_ATTRIBUTE
     record = get_records()[-1]
     assert (record.detail or {}).get("unproved_delivery") is not True
-    assert record.summary == "unproved delivery: attribute unavailable"
+    assert record.summary == "unproved delivery: attribute unavailable: CKA_VALUE"
 
 
 def test_canary_valued_bytes_still_decode() -> None:
@@ -3741,7 +3741,9 @@ def test_sentinel_without_ckr_bare_default_carries_flag() -> None:
     assert plain_record.detail is not None
     assert "sentinel_without_ckr" not in plain_record.detail
     # Everything else identical: same summary, no invented CKR.
-    assert bare_record.summary == plain_record.summary == "F20 pair: attribute unavailable"
+    assert (
+        bare_record.summary == plain_record.summary == "F20 pair: attribute unavailable: CKA_VALUE"
+    )
     assert bare_record.actual_ckr is None
     assert plain_record.actual_ckr is None
     assert bare_record.detail == {
@@ -3776,7 +3778,7 @@ def test_sentinel_without_ckr_bare_e2e_from_real_read() -> None:
     assert len(get_records()) == 1
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "F20 e2e: attribute unavailable"
+    assert record.summary == "F20 e2e: attribute unavailable: CKA_VALUE"
     assert record.detail is not None
     assert record.detail.get("sentinel_without_ckr") is True
 
@@ -3800,7 +3802,7 @@ def test_sentinel_mark_combined_default_rides_mark() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "T3 combined: attribute unavailable"
+    assert record.summary == "T3 combined: attribute unavailable: CKA_VALUE"
     assert record.detail is not None
     assert record.detail.get("unproved_delivery") is True
 
@@ -3824,7 +3826,7 @@ def test_sentinel_mark_combined_default_excludes_bare_flag() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "T3 combined exclusion: attribute unavailable"
+    assert record.summary == "T3 combined exclusion: attribute unavailable: CKA_VALUE"
     assert record.detail is not None
     assert "sentinel_without_ckr" not in record.detail
 
@@ -3861,7 +3863,7 @@ def test_sentinel_mark_combined_e2e_reaches_default_with_mark() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "T3 e2e: attribute unavailable"
+    assert record.summary == "T3 e2e: attribute unavailable: CKA_VALUE"
     assert record.detail is not None
     assert record.detail.get("unproved_delivery") is True
 
@@ -3886,7 +3888,7 @@ def test_sentinel_mark_combined_e2e_excludes_bare_flag() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "T3 e2e exclusion: attribute unavailable"
+    assert record.summary == "T3 e2e exclusion: attribute unavailable: CKA_VALUE"
     assert record.detail is not None
     assert "sentinel_without_ckr" not in record.detail
 
@@ -3933,7 +3935,7 @@ def test_optional_bare_and_plain_omission_count_split() -> None:
     assert bare is MISSING_ATTRIBUTE
     bare_records = [rec for rec in get_records() if rec.label == "F20 optional bare"]
     assert len(bare_records) == 1
-    assert bare_records[0].summary == "F20 optional bare: attribute unavailable"
+    assert bare_records[0].summary == "F20 optional bare: attribute unavailable: CKA_VALUE"
     assert bare_records[0].actual_ckr is None
     assert bare_records[0].detail is not None
     assert {
@@ -3971,7 +3973,7 @@ def test_sentinel_without_ckr_strict_bare_records_with_flag() -> None:
     assert len(get_records()) == 1
     records = [rec for rec in get_records() if rec.label == "F20 strict bare"]
     assert len(records) == 1
-    assert records[0].summary == "F20 strict bare: attribute unavailable"
+    assert records[0].summary == "F20 strict bare: attribute unavailable: CKA_VALUE"
     assert records[0].detail is not None
     assert records[0].detail.get("sentinel_without_ckr") is True
 
@@ -3999,7 +4001,7 @@ def test_sentinel_without_ckr_plain_omission_record_byte_pinned() -> None:
     assert derive_verdict("honest_deviation", "metadata") == ("xfail", "LOW")
     assert record.kind == "metadata"
     assert record.label == "F20 omission"
-    assert record.summary == "F20 omission: attribute unavailable"
+    assert record.summary == "F20 omission: attribute unavailable: CKA_VALUE"
     assert record.operation == "C_GetAttributeValue"
     assert record.mechanism is None
     assert record.expected_ckr is None
@@ -4220,7 +4222,7 @@ def test_sensitive_conformant_bare_routes_default() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "F20 conformant bare: attribute unavailable"
+    assert record.summary == "F20 conformant bare: attribute unavailable: CKA_VALUE"
     baseline = attr_or_record(
         _sentinel_channels(),
         CKA_VALUE,
@@ -4307,7 +4309,7 @@ def test_sibling_sentinel_omission_unflagged() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert record.actual_ckr is None
-    assert record.summary == "sibling sentinel: attribute unavailable"
+    assert record.summary == "sibling sentinel: attribute unavailable: CKA_VALUE"
     assert record.detail == {"attribute": {"name": "CKA_VALUE", "id": 17}}
 
 
@@ -4334,7 +4336,7 @@ def test_sentinel_mark_combined_optional_records_with_mark() -> None:
     assert len(records) == 1
     assert records[0].reason == "honest_deviation"
     assert records[0].actual_ckr is None
-    assert records[0].summary == "sentinel-mark optional: attribute unavailable"
+    assert records[0].summary == "sentinel-mark optional: attribute unavailable: CKA_VALUE"
     assert records[0].detail == {
         "attribute": {"name": "CKA_VALUE", "id": 17},
         "unproved_delivery": True,

@@ -482,6 +482,20 @@ def test_attempt_dir_admission(tmp_path) -> None:
         se.admit_attempt_dir(target, binding=binding, resume=True)
 
 
+def test_the_empty_folder_of_the_benchmark_plugin_is_no_foreign_entry(tmp_path) -> None:
+    """A run inside its attempt folder leaves it there, and has to be resumable."""
+    binding = _binding(tmp_path)
+    target = tmp_path / "attempt"
+    folder = target / ".benchmarks"
+    folder.mkdir(parents=True)
+    assert se.admit_attempt_dir(target, binding=binding, resume=False) == "new"
+    se.write_shard_receipt(target / se.RECEIPT_FILENAME, _started(binding))
+    assert se.admit_attempt_dir(target, binding=binding, resume=True) == "resume"
+    (folder / "0001_mine.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(se.ShardAdmissionError, match="benchmarks"):
+        se.admit_attempt_dir(target, binding=binding, resume=True)
+
+
 def test_adapter_module_mismatch_incomplete_not_foreign(tmp_path) -> None:
     binding = _binding(tmp_path)
     base = _started(binding)

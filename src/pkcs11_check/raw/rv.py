@@ -16,6 +16,7 @@ from .types_std import (
     CKA_ID,
     CKA_LABEL,
     CKR,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -121,6 +122,10 @@ class CkrAssertionError(AssertionError):
     unless_contradicts: tuple[Kind, ...] = ()
     #: The same for an operation, which contradicts one with as much data.
     unless_worked: Work | None = None
+    #: The call opened or checked data that nobody has shown to be good, see `raw.operations`.
+    may_be_wrong: bool = False
+    #: The output buffer had the size that the module had just asked for.
+    own_size: int | None = None
     #: What the module did before, if `contradicts`.
     did_before: str = "the module accepted the same request earlier in this run"
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
@@ -158,6 +163,8 @@ class CkrAssertionError(AssertionError):
     def contradicts(self) -> bool:
         """The module accepted exactly this request earlier in the run, as far as it matters
         to a module, and now refuses it, or gives no reason. To read it is to rely on it."""
+        if self.may_be_wrong and not _is_said_to_be_good():
+            return False
         if not self._contradicts:
             note_request(ASSUMED_NEW, *self.unless_contradicts)
             if self.unless_worked is not None:
@@ -173,11 +180,20 @@ class CkrAssertionError(AssertionError):
         self.unless_contradicts = () if self._contradicts else (*self.unless_contradicts, kind)
         self._accepted_before = self._accepted_before or self._contradicts
 
-    def set_worked(self, work: Work) -> None:
+    def set_worked(self, work: Work, *, may_be_wrong: bool = False) -> None:
         """Compare with the operations of the kind of ``work`` that had no less data."""
+        self.may_be_wrong = may_be_wrong
         self.did_before = DID_AS_MUCH
         self._contradicts = did_as_much(work)
         self.unless_worked = None if self._contradicts else work
+
+    def only_the_size_was_wrong(self, works_with: int) -> None:
+        """The same request worked with a buffer of ``works_with`` bytes."""
+        self._contradicts, self.unless_contradicts, self.unless_worked = True, (), None
+        self.did_before = (
+            f"the module had just asked for a buffer of {self.own_size} bytes, and it signed "
+            f"into one of {works_with} bytes"
+        )
 
     def had_wrong_data(self) -> None:
         """The data were changed on purpose: what worked with good data says nothing here."""
@@ -221,6 +237,8 @@ class _LastCall(threading.local):
     seen: tuple[Asked, int] | None = None
     #: The operation that this call was to carry out, if that is known.
     work: Work | None = None
+    #: It opened or checked data that nobody has shown to be good.
+    may_be_wrong: bool = False
 
 
 last_call = _LastCall()
@@ -236,6 +254,12 @@ worked_in: dict[str, str] = {}
 
 #: The most data that worked in each kind of operation in this process, and the test.
 most_data: dict[Kind, tuple[int, str]] = {}
+#: A test that sends more and more data gets so many lines for each kind of operation.
+_MOST_LINES = 32
+#: The last test that raised `most_data`, and how often for each kind.
+_raised: list[Any] = ["", {}]
+#: The kinds whose most data are not in the report log.
+_unwritten: set[Kind] = set()
 #: What `CkrAssertionError.did_before` says of an operation.
 DID_AS_MUCH = "the module did the same operation with as much data earlier in this run"
 
@@ -294,7 +318,7 @@ class _RequestLog:
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
     def add(self, field: str, what: str, size: int | None = None, **more: Any) -> None:
-        test = _this_test()
+        test = this_test()
         record: dict[str, Any] = {"$report_type": REQUEST_REPORT, "nodeid": test, field: what}
         record |= self._worker
         if size is not None:
@@ -310,7 +334,7 @@ class _RequestLog:
             self._write(record)
 
 
-def _this_test() -> str:
+def this_test() -> str:
     return os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
 
 
@@ -328,7 +352,7 @@ OBJECT_REFUSED = "object_refused"
 WORKS = "works"
 #: A skip assumes that this function works in no test at all.
 ASSUMED_MISSING = "assumed_missing"
-#: The most data in ``size`` that worked in a kind of operation, once at the end of a process.
+#: More data, in ``size``, than worked in a kind of operation before in this process.
 MOST_DATA = "most_data"
 #: A verdict assumes that no earlier file did this operation with ``size`` or more data.
 ASSUMED_LIMIT = "assumed_limit"
@@ -357,25 +381,43 @@ def note_request(field: str, *kinds: tuple[object, ...]) -> None:
 def note_works(function: str) -> None:
     """Note that ``function`` returned CKR_OK, so the module has it."""
     if function not in worked_in:
-        worked_in[function] = _this_test()
+        worked_in[function] = this_test()
         if _request_log is not None:
             _request_log.add(WORKS, function)
 
 
 def note_worked(work: Work) -> None:
-    """Note that the module did ``work``. It is written at the end, by `share_most_data`."""
+    """Note that the module did ``work``, if it is more than before.
+
+    It is written at once, with the test and its place in the file. The tests of one file may
+    run in several processes, and one that dies later must not take this with it.
+    """
     known = most_data.get(work.kind)
-    if known is None or known[0] < work.size:
-        most_data[work.kind] = work.size, _this_test()
+    if known is not None and known[0] >= work.size:
+        return
+    test = this_test()
+    most_data[work.kind] = work.size, test
+    if _request_log is None:
+        return
+    times = _raised[1].get(work.kind, 0) + 1 if _raised[0] == test else 1
+    if _raised[0] != test:
+        _raised[0], _raised[1] = test, {}
+    _raised[1][work.kind] = times
+    if times <= _MOST_LINES:
+        _unwritten.discard(work.kind)
+        _request_log.add(MOST_DATA, request_digest(work.kind), work.size)
+    else:
+        _unwritten.add(work.kind)
 
 
 def share_most_data() -> None:
-    """Write what the process learned by `note_worked`, one line for each kind."""
+    """Write at the end of the process what `note_worked` left out."""
     if _request_log is not None:
-        for kind, (size, test) in most_data.items():
-            # The place in the file would be that of the last test. Only other files need this.
-            digest = request_digest(kind)
-            _request_log.add(MOST_DATA, digest, size, nodeid=test, place=None)
+        for kind in _unwritten:
+            size, test = most_data[kind]
+            # The place would be that of the last test, so this is for other files only.
+            _request_log.add(MOST_DATA, request_digest(kind), size, nodeid=test, place=None)
+        _unwritten.clear()
 
 
 def did_as_much(work: Work) -> bool:
@@ -390,6 +432,13 @@ def note_assumed_limit(work: Work) -> None:
         _request_log.add(ASSUMED_LIMIT, request_digest(work.kind), work.size)
 
 
+def _is_said_to_be_good() -> bool:
+    """Whether the test is about a vector that has to work, see `set_mechanism`."""
+    from pkcs11_check.classification import current_claimed_op
+
+    return current_claimed_op() is not None
+
+
 def answer_contradicts(rv: int, function: str | None) -> bool:
     """Whether the last call contradicts an operation that worked, if it returned ``rv``.
 
@@ -399,6 +448,8 @@ def answer_contradicts(rv: int, function: str | None) -> bool:
     if seen is None or work is None or seen[1] != int(rv) or int(rv) not in NO_REASON_RVS:
         return False
     if function is not None and function != seen[0].function:
+        return False
+    if last_call.may_be_wrong and not _is_said_to_be_good():
         return False
     if did_as_much(work):
         return True
@@ -511,6 +562,11 @@ def gives_no_reason(rv: int) -> bool:
 def may_contradict(rv: int) -> bool:
     """Whether ``rv`` contradicts an earlier CKR_OK for the same request."""
     return is_refusal(rv) or gives_no_reason(rv)
+
+
+def may_contradict_import(rv: int) -> bool:
+    """`may_contradict` for C_CreateObject, where CKR_ACTION_PROHIBITED is a refusal too."""
+    return may_contradict(rv) or int(rv) == int(CKR_ACTION_PROHIBITED)
 
 
 def _may_be_about_the_parameter(rv: int) -> bool:
@@ -627,7 +683,7 @@ def expect_rv(
     work, last_call.seen, last_call.work = last_call.work, None, None
     if seen is not None and seen[1] == int(rv):
         if work is not None and error.wanted_ok and int(rv) in NO_REASON_RVS:
-            error.set_worked(work)
+            error.set_worked(work, may_be_wrong=last_call.may_be_wrong)
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):
@@ -642,12 +698,13 @@ def expect_rv(
     if request is not None:
         if int(rv) not in _ABOUT_THE_MECHANISM:
             error.accepted_before, error.unless_before = False, ()
-        if may_contradict(rv):
+        is_import = request[0] == "C_CreateObject"
+        if may_contradict_import(rv) if is_import else may_contradict(rv):
             if request in ever_accepted:
                 error.accepted_before = True
             error.unless_before = (*error.unless_before, request)
             # A refused import may be about a duplicate: its negotiation finds out.
-            if request[0] == "C_CreateObject":
+            if is_import:
                 error.same_object = None if whole is None else _exact(request, details, whole)
             elif not _names_the_object(request) and whole is not None:
                 error.set_contradicts((*request, details, whole))
@@ -676,6 +733,7 @@ __all__ = [
     "is_standard_ckr",
     "last_call",
     "may_contradict",
+    "may_contradict_import",
     "note_accepted",
     "note_kind_accepted",
     "request_digest",
@@ -691,4 +749,5 @@ __all__ = [
     "most_data",
     "note_worked",
     "share_most_data",
+    "this_test",
 ]

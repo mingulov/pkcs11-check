@@ -27,6 +27,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     LengthArg,
     attr_bool,
@@ -38,7 +39,6 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.pack_mechanisms import mech_hkdf
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, wrap_key
-from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -171,7 +171,7 @@ class TestOperationPermissionBoolOverlong:
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
-            label=(f"C_CreateObject with CK_ULONG-sized {ckr_name(attr_type)} boolean attribute"),
+            label=(f"C_CreateObject with CK_ULONG-sized {ATTR_NAMES[attr_type]} boolean attribute"),
         )
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -221,7 +221,7 @@ class TestSensitivityBoolOverlong:
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
-            label=(f"C_CreateObject with CK_ULONG-sized {ckr_name(attr_type)} boolean attribute"),
+            label=(f"C_CreateObject with CK_ULONG-sized {ATTR_NAMES[attr_type]} boolean attribute"),
         )
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -589,7 +589,7 @@ class TestBoolOverlongInGenerateDerive:
             rv,
             TEMPLATE_ERRORS,
             label=(
-                f"C_GenerateKey(AES) with CK_ULONG-sized {ckr_name(attr_type)} boolean attribute"
+                f"C_GenerateKey(AES) with CK_ULONG-sized {ATTR_NAMES[attr_type]} boolean attribute"
             ),
         )
 
@@ -648,7 +648,7 @@ class TestBoolOverlongInGenerateDerive:
             TEMPLATE_ERRORS,
             label=(
                 f"C_GenerateKeyPair(RSA) priv-tmpl with CK_ULONG-sized"
-                f" {ckr_name(attr_type)} boolean attribute"
+                f" {ATTR_NAMES[attr_type]} boolean attribute"
             ),
         )
 
@@ -732,7 +732,7 @@ class TestBoolOverlongInGenerateDerive:
                 TEMPLATE_ERRORS,
                 label=(
                     f"C_DeriveKey(ECDH1) with CK_ULONG-sized"
-                    f" {ckr_name(attr_type)} boolean attribute in derived-key template"
+                    f" {ATTR_NAMES[attr_type]} boolean attribute in derived-key template"
                 ),
             )
         finally:

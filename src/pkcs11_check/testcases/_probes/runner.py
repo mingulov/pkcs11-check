@@ -1028,12 +1028,12 @@ def _wait_for(
 ) -> tuple[Any, Any]:
     """Wait for the child like ``communicate``, and measure it on the way.
 
-    With ``watch_memory_after`` its memory is measured every second from then on, and
-    :class:`_TookTooMuchMemoryError` ends the wait. The output must go to files.
+    With ``watch_memory_after`` its memory is measured every second, and
+    :class:`_TookTooMuchMemoryError` ends the wait if there is too much: until that time
+    ``EARLY_MEMORY_LIMIT_BYTES``, then ``MEMORY_LIMIT_BYTES``. The output must go to files.
     """
     begun = time.monotonic()
-    first = (timeout if watch_memory_after is None else min(timeout, watch_memory_after)) / 2
-    stop = first
+    stop = timeout / 2 if watch_memory_after is None else min(timeout, 1.0)
     while True:
         try:
             return proc.communicate(timeout=max(0.0, begun + stop - time.monotonic()))
@@ -1046,13 +1046,14 @@ def _wait_for(
         if watch_memory_after is None:
             stop = timeout
             continue
-        if (
-            sample is not None
-            and stop >= watch_memory_after
-            and sample.memory_bytes > _progress.MEMORY_LIMIT_BYTES
-        ):
+        most = (
+            _progress.EARLY_MEMORY_LIMIT_BYTES
+            if stop < watch_memory_after
+            else _progress.MEMORY_LIMIT_BYTES
+        )
+        if sample is not None and sample.memory_bytes > most:
             raise _TookTooMuchMemoryError(round(stop), sample.memory_bytes)
-        stop = min(timeout, max(watch_memory_after, stop + 1))
+        stop = min(timeout, stop + 1)
 
 
 def run_probe(
@@ -1073,8 +1074,8 @@ def run_probe(
     call, the others of that file that ask for no limit get ``HUNG_PROBE_TIMEOUT_SECONDS``.
 
     ``watch_memory`` is for a call that asks for something so large that a module which starts
-    to work on it may take more memory every second. Its process is ended after
-    ``HUNG_PROBE_TIMEOUT_SECONDS`` if it has taken a lot by then, and at any time later. The
+    to work on it may take more memory every second. Its process is ended at any time when it
+    has taken a lot, and after ``HUNG_PROBE_TIMEOUT_SECONDS`` less than that is enough. The
     same limit holds where memory cannot be measured, and after another such probe of the file
     got nowhere. Otherwise the call has the common limit: it may only be slow.
     """
@@ -1325,6 +1326,9 @@ def _launch_probe(
                     # No limit ran out, so a short call is no sign of a slow module either.
                     phase, _ = _read_phase(phase_path, limit=0)
                     err += f"\n{PROBE_PHASE_MARKER}{phase}\n"
+                    if samples:
+                        size = samples[-1].memory_bytes >> 20
+                        err += f"{PROBE_LIMIT_MARKER}it had {size} MiB of memory shortly before\n"
             except (subprocess.TimeoutExpired, _TookTooMuchMemoryError) as exc:
                 proc.kill()
                 proc.wait()
@@ -1332,14 +1336,17 @@ def _launch_probe(
                 if isinstance(exc, _TookTooMuchMemoryError):
                     out, err = files.decoded((None, None))
                     limit_note = (
-                        f"the limit was {exc.seconds} s instead of {timeout} s, because the "
-                        f"process had taken {exc.memory >> 20} MiB of memory"
+                        f"it was ended after {exc.seconds} s of {timeout} s, because its process "
+                        f"had taken {exc.memory >> 20} MiB of memory"
                     )
                     timeout = exc.seconds
                 else:
                     out, err = files.decoded((exc.stdout, exc.stderr))
                 # Always written, so that only these last lines count and not one from a module.
-                phase, call = _read_phase(phase_path, timeout)
+                over_memory = isinstance(exc, _TookTooMuchMemoryError)
+                phase, call = _read_phase(phase_path, 0 if over_memory else timeout)
+                if over_memory and phase == "call":
+                    phase = PROBE_PHASE_SLOW  # taking memory is not hanging
                 done = _progress.progress(samples) if call else None
                 if _test_file is not None:
                     if phase == "call":

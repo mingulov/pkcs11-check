@@ -1,6 +1,6 @@
 """Meta-tests: skip_unless_can_create per-class robust guard.
 
-Uses monkeypatch to stub the underlying create_object / import_ec_public_key recipes
+Uses monkeypatch to stub the underlying create_object recipe
 so all three create-availability verdicts can be exercised without a real PKCS#11 module.
 Mirrors tests/test_provisioning_profile_classes.py for the fake-rs + monkeypatch recipe.
 """
@@ -78,8 +78,8 @@ def test_skip_unless_can_create_available_public(monkeypatch: pytest.MonkeyPatch
     destroyed: list[int] = []
 
     monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.import_ec_public_key",
-        lambda raw, sh, *, ec_params, ec_point, **kw: destroyed.append(99) or 99,
+        "pkcs11_check.raw.recipes.create_object",
+        _make_fake_create_object(None, handle=99),
     )
     monkeypatch.setattr(
         "pkcs11_check.raw.recipes.destroy_quietly",
@@ -90,6 +90,7 @@ def test_skip_unless_can_create_available_public(monkeypatch: pytest.MonkeyPatch
 
     rs = _make_rs(sh=302)
     _prov.skip_unless_can_create(rs, "public")
+    assert destroyed == [99]
     events = _prov.get_provisioning_events()
     assert not any(e.method == "skipped_no_path" for e in events)
 
@@ -139,13 +140,9 @@ def test_skip_unless_can_create_prohibited_data(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_skip_unless_can_create_prohibited_public(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pkcs11_check.raw.rv import CkrAssertionError
-
     monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.import_ec_public_key",
-        lambda raw, sh, *, ec_params, ec_point, **kw: (_ for _ in ()).throw(
-            CkrAssertionError("template inconsistent", int(CKR_TEMPLATE_INCONSISTENT))
-        ),
+        "pkcs11_check.raw.recipes.create_object",
+        _make_fake_create_object(int(CKR_TEMPLATE_INCONSISTENT)),
     )
     _reset_cache()
     _prov.clear_provisioning_events()

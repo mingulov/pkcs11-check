@@ -207,9 +207,9 @@ def test_fixed_requested_and_generated_expectations_are_not_token_defaults(
         tests.test_modifiable_default(key)
     with pytest.raises(AssertionError):
         tests.test_token_is_false(key)
-    with pytest.raises(pytest.xfail.Exception):
+    with pytest.raises(pytest.fail.Exception):
         tests.test_local_is_true(key)
-    assert [r.reason for r in C.get_records()] == ["honest_deviation"]
+    assert [r.reason for r in C.get_records()] == ["self_contradiction"]
 
 
 @pytest.mark.parametrize(

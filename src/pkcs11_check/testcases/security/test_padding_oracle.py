@@ -696,7 +696,7 @@ def _v15_unresolved_reasons(assessment: V15Assessment) -> str:
     if not gates["complete_evidence"]:
         reasons.append("incomplete accepted-output evidence (missing bytes/length)")
     if not gates["nonzero_outputs"]:
-        reasons.append("zero/empty accepted output")
+        reasons.append("most accepted outputs are empty or zero")
     return "; ".join(reasons) if reasons else "uncharacterized evidence gap"
 
 
@@ -782,7 +782,7 @@ def _destroy_v15_keys_scoped(raw: Any, session: int, handles: tuple[int, ...]) -
             "finding (if any) is preserved and every owned key was still "
             "destroy-attempted",
             ComplianceLevel.EXTENDED,
-            reference="QF4 scoped exception-safe cleanup",
+            reference="scoped exception-safe cleanup",
         )
     if faults and sys.exception() is None:
         raise faults[0][1]

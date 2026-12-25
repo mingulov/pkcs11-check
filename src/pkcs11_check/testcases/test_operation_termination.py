@@ -217,6 +217,7 @@ def _assert_verify_terminates(
                 raw, sh, int(CKF_VERIFY)
             )  # tidy (best-effort; session is closed after the test anyway)
             classify_lifecycle_effect(
+                label_tells_all=True,
                 claimed_success=True,  # C_Verify returned a verdict (op complete per spec)
                 effect_observed=True,  # yet a verify op is still active
                 label=(
@@ -363,6 +364,7 @@ def _assert_verify_final_terminates(
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(raw, sh, int(CKF_VERIFY))  # tidy; session closed after the test
             classify_lifecycle_effect(
+                label_tells_all=True,
                 claimed_success=True,  # C_VerifyFinal returned a verdict (op complete per spec)
                 effect_observed=True,  # yet a verify op is still active
                 label=(
@@ -700,6 +702,7 @@ def _assert_digest_terminates(rs: Any, digest_mech: int, label: str) -> None:
         if rv2 == CKR_OPERATION_ACTIVE:
             _cancel_operation(raw, sh, int(CKF_DIGEST))
             classify_lifecycle_effect(
+                label_tells_all=True,
                 claimed_success=True,  # C_Digest returned a verdict (op complete per spec)
                 effect_observed=True,  # yet a digest op is still active
                 label=(
@@ -779,6 +782,7 @@ def test_c_encrypt_terminates_after_multipart(
         rv2 = int(rs.raw.C_EncryptInit(rs.sh, probe.byref(), enc_key))
         _cancel_operation(rs.raw, rs.sh, int(CKF_ENCRYPT))  # tidy (session closed after the test)
         classify_lifecycle_effect(
+            label_tells_all=True,
             claimed_success=True,  # C_EncryptFinal completed (op complete per spec)
             effect_observed=(rv2 == CKR_OPERATION_ACTIVE),  # yet an encrypt op is still active
             label=(
@@ -860,6 +864,7 @@ def test_null_argument_rejection_terminates_encrypt_decrypt_operation(
         if restart_rv == CKR_OPERATION_ACTIVE:
             _cancel_operation(rs.raw, rs.sh, _enc_dec_cancel_flag(operation))
             classify_lifecycle_effect(
+                label_tells_all=True,
                 claimed_success=True,
                 effect_observed=True,
                 label=(

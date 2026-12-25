@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_BASE,
@@ -20,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases import test_crossverify as crossverify
 from pkcs11_check.testcases import test_crossverify_extended as extended
 from pkcs11_check.testcases import test_dsa_complete, test_message_crypto
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
@@ -46,7 +50,9 @@ def _pss_run(
     *,
     wrong: str = "",
     refused: str = "",
+    mgf: hashes.HashAlgorithm | None = None,
     code: int = int(CKR_MECHANISM_PARAM_INVALID),
+    public: Any = None,
 ) -> None:
     cases = {int(case.mechanism): case for case in extended._PSS_CASES}
 
@@ -55,11 +61,13 @@ def _pss_run(
         if case.name == refused:
             raise CkrAssertionError("refused", code)
         text = b"?" + data[1:] if case.name == wrong else data
-        pss = padding.PSS(mgf=padding.MGF1(case.host), salt_length=case.host.digest_size)
+        pss = padding.PSS(mgf=padding.MGF1(mgf or case.host), salt_length=case.host.digest_size)
         return key.sign(text, pss, case.host)
 
     monkeypatch.setattr(extended, "gen_rsa_keypair_or_xfail", lambda *_a: (1, 2))
-    monkeypatch.setattr(extended, "read_rsa_public_key_or_xfail", lambda *_a: key.public_key())
+    monkeypatch.setattr(
+        extended, "read_rsa_public_key_or_xfail", lambda *_a: public or key.public_key()
+    )
     monkeypatch.setattr(extended, "sign_single", sign)
     monkeypatch.setattr(extended, "destroy_quietly", lambda *_a: None)
     extended.TestRSAPSSCrossVerify().test_rsa_pss_other_digests_verify_crypto(
@@ -83,6 +91,46 @@ def test_one_wrong_pss_signature_is_named_beside_a_refusal(
         ("not_operational", "CKM_SHA224_RSA_PKCS_PSS"),
         ("wrong_result", "CKM_SHA384_RSA_PKCS_PSS"),
     ]
+
+
+def test_a_pss_signature_with_another_mgf1_hash_names_it(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey
+) -> None:
+    """It is a valid signature, but not the one that was asked for."""
+    with pytest.raises(pytest.xfail.Exception):
+        _pss_run(monkeypatch, rsa_key, mgf=hashes.SHA224())
+    records = C.get_records()
+    assert {(each.reason, each.severity) for each in records} == {("honest_deviation", "LOW")}
+    assert "SHA224_RSA_PKCS_PSS" not in str([each.mechanism for each in records])
+    assert "MGF1-SHA224, but MGF1-SHA384 was requested" in str([each.summary for each in records])
+
+
+@pytest.mark.parametrize(("lacks", "reasons"), [("sha384", set()), ("sha1", {"honest_deviation"})])
+def test_a_host_without_a_hash_blames_nobody(
+    monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey, lacks: str, reasons: set[str]
+) -> None:
+    """It cannot check a signature with the hash, or cannot find out which one was used."""
+
+    class Key:
+        def verify(self, *args: Any) -> None:
+            if lacks in (args[2].mgf._algorithm.name, args[3].name):
+                raise UnsupportedAlgorithm(lacks)
+            rsa_key.public_key().verify(*args)
+
+    clear_notes()
+    monkeypatch.setattr(
+        extended, "_PSS_CASES", [c for c in extended._PSS_CASES if "SHA384" in c.name]
+    )
+    run = pytest.raises(pytest.xfail.Exception) if reasons else contextlib.nullcontext()
+    with run:
+        _pss_run(
+            monkeypatch,
+            rsa_key,
+            mgf=hashes.SHA224() if reasons else None,
+            public=Key(),
+        )
+    assert {each.reason for each in C.get_records()} == reasons
+    assert bool(get_notes()) is not bool(reasons)
 
 
 def test_an_undefined_code_of_a_pss_signature_stays_a_failure(
@@ -164,3 +212,21 @@ def test_a_changed_message_signature_is_sent(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(pytest.fail.Exception, match="accepted a wrong signature"):
         module.TestMessageSignVerify().test_message_verify_bad_signature(session)
     assert sent == [bytes(256), b"\x55" * 255 + b"\x54"]
+
+
+def test_a_host_without_sha1_signatures_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module made the signature. Nobody can say that it is wrong."""
+
+    class Key:
+        def verify(self, *_args: Any) -> None:
+            raise UnsupportedAlgorithm("sha1")
+
+    monkeypatch.setattr(crossverify, "gen_rsa_keypair_or_xfail", lambda *_a: (1, 2))
+    monkeypatch.setattr(crossverify, "sign_single", lambda *_a: b"signature")
+    monkeypatch.setattr(crossverify, "destroy_quietly", lambda *_a: None)
+    tests = crossverify.TestRSAKeySizeCrossVerify()
+    monkeypatch.setattr(tests, "_export_rsa_pubkey", lambda *_a: Key())
+    session = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    with pytest.raises(pytest.skip.Exception, match="this host cannot check SHA-1"):
+        tests.test_rsa_2048_sha1(session)
+    assert not C.get_records()

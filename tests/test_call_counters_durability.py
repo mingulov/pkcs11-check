@@ -830,6 +830,8 @@ class TestSweepAndFence:
         Same unit (past the arg filter) but attempt 2 vs the framed
         attempt 0: the gate must still hold.
         """
+        import warnings
+
         pid, birth = _dead_pid_with_birth()
         planted = _plant_producer(
             engaged,
@@ -858,6 +860,13 @@ class TestSweepAndFence:
             )
         assert records == [], "foreign evidence never publishes"
         assert Path(planted["sidecar"]).exists(), "nothing consumes on a scope hold"
+        # The same log belongs to the evidence if the caller says that it is of attempt 2.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            durability.collect_unit(
+                engaged, unit="a.py", child_jsonl=child, status="passed", returncode=0, attempt=2
+            )
+        assert not Path(planted["sidecar"]).exists()
 
     def test_barrier_cycles_converge_mutual_debris(self, engaged: Path) -> None:
         """#88R4-F5a: mutual debris converges through real barrier cycles."""
