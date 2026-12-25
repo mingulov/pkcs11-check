@@ -302,8 +302,12 @@ def test_a_pin_from_the_c_locale_is_put_together() -> None:
         (" ", "12345678"),
         ("red", "12345678"),
         ("act", "redacted"),
+        ("a.*b[", "1|2"),
     ],
-    ids=["prefix", "suffix", "middle", "equal", "empty", "blank", "in the mark", "both in it"],
+    ids=[
+        *("prefix", "suffix", "middle", "equal", "empty", "blank", "in the mark", "both in it"),
+        "signs of a pattern",
+    ],
 )
 @pytest.mark.parametrize("turned", [False, True])
 def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> None:

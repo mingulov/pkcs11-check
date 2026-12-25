@@ -1067,6 +1067,8 @@ class RawPKCS11:
             self._rv_trace_total += 1
         if without_login.is_watching():
             without_login.seen(self, name, args, result)
+        elif name == "C_GenerateRandom" and result == CKR_OK:
+            without_login.random_worked(args)
         return ckr
 
     # C_* methods (C_Initialize, C_GenerateKey, C_OpenSession, ...) are attached

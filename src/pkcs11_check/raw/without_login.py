@@ -13,7 +13,8 @@ of these:
 * the standard gives this code to the function, see `MAY_NEED_A_LOGIN`.
 
 Whatever works without a login is tested and counts. Tests about the login itself have the
-marker ``login_state`` and keep their verdicts. With a PIN, nothing here does anything.
+marker ``login_state`` and keep their verdicts. With a PIN, only random numbers that came
+without a login are noted, for the test that asks for some after a logout.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from .types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
 )
-from .verdict_code import End, ended_with, hides_a_finding
+from .verdict_code import End, code_of, ended_with, hides_a_finding
 
 if TYPE_CHECKING:
     from .api import RawPKCS11
@@ -257,6 +258,33 @@ def seen(raw: RawPKCS11, function: str, args: tuple[Any, ...], rv: int) -> None:
     _tell(refused=[function, slot, asked])
 
 
+def random_worked(args: tuple[Any, ...]) -> None:
+    """The call layer reports that random numbers came, if a user PIN is configured."""
+    # In a destructive run somebody may have made the token anew since.
+    if len(args) == 3 and args[1] and _number(args[2]) and not _state.may_have_changed:
+        if (kind := _random_without_login(args[0])) is not None:
+            note_kind_accepted(kind)
+
+
+def random_never_worked(session: Any) -> bool:
+    """Whether the token gave no random numbers without a login in this run.
+
+    A True is noted for the end of the run, as in `_worked_before`.
+    """
+    kind = _random_without_login(session)
+    if kind is None or kind in ever_accepted:
+        return False
+    note_request(ASSUMED_NEVER, kind)
+    return True
+
+
+def _random_without_login(session: Any) -> Kind | None:
+    slot = known_state.sessions.get(_number(session), (None,))[0]
+    if slot is None or slot in known_state.logins:
+        return None
+    return _WORKED, "random numbers", known_state.tested_slot not in (None, slot)
+
+
 def _number(value: Any) -> int:
     value = getattr(value, "value", value)
     return value if isinstance(value, int) else -1
@@ -349,6 +377,11 @@ def excuse(exc: BaseException | None) -> str | None:
     # pytest raises the error of a shared fixture again for its other tests.
     setattr(end.error, "_needs_a_login", text)
     return text
+
+
+def is_excused(record: Any) -> bool:
+    """Whether a verdict that an excused test noted before its end is about the same refusal."""
+    return code_of(record) == CODE and CODE not in (record.expected_ckr or ())
 
 
 def _ended_with(exc: BaseException) -> End | None:
@@ -456,8 +489,11 @@ __all__ = [
     "excuse",
     "flags_known",
     "forget_everything",
+    "is_excused",
     "is_watching",
     "probe_started",
+    "random_never_worked",
+    "random_worked",
     "refusal_from",
     "seen",
     "take_from_probe",

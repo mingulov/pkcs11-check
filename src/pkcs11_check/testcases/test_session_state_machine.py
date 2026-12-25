@@ -127,7 +127,7 @@ from pkcs11_check.testcases._login_state import (
     login_after_logout,
     logout_after_login,
     require_state,
-    skip_if_a_login_is_wanted,
+    skip_if_random_wants_a_login,
 )
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -1523,17 +1523,20 @@ class TestLogoutEffects:
         skip_unless_generate_random_supported(rs, length=4)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        refused = None
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             _logout(rs.raw, test_sh)
-            try:
-                rand = generate_random(rs.raw, test_sh, 4)
-            except CkrAssertionError as exc:
-                skip_if_a_login_is_wanted(rs, exc)
-                raise
+            rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes
+        except CkrAssertionError as exc:
+            refused = exc
         finally:
             close_session_quietly(rs.raw, test_sh)
+        if refused is not None:
+            if refused.called == "C_GenerateRandom":
+                skip_if_random_wants_a_login(rs, refused.rv, p11_config)
+            raise refused
 
     @pytest.mark.destructive
     def test_logout_cross_token_control_usable(self, p11_config: Any) -> None:

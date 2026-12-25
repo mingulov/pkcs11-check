@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check import testcases
@@ -29,8 +30,9 @@ from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.recipes import create_object
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
-from pkcs11_check.testcases._login_state import skip_if_a_login_is_wanted
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, last_call
+from pkcs11_check.testcases import _login_state, test_session_state_machine
+from pkcs11_check.testcases._login_state import skip_if_random_wants_a_login
 from pkcs11_check.testcases._probes import runner, session
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -232,27 +234,124 @@ def test_only_tests_about_the_login_state_are_marked_so() -> None:
     }
 
 
+class _Random(Token):
+    """Gives the answers of ``random`` one after the other, then the last one again."""
+
+    def __init__(self, *random: int, flags: int = NEEDS_LOGIN) -> None:
+        super().__init__(flags=flags)
+        self.random = list(random)
+
+    def C_GenerateRandom(self, *_args: Any) -> int:  # noqa: N802
+        return self.random.pop(0) if len(self.random) > 1 else self.random[0]
+
+
+CONFIG = SimpleNamespace(module="m.so", slot=0, pin=SecretStr("1234"))
+
+
+@pytest.fixture(autouse=True)
+def elsewhere(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """What the module answers in a process where nobody was ever logged in."""
+    answer = {"rv": NOT_LOGGED_IN}
+
+    def child(probe: str, extra: dict[str, Any], *, pin: object, **_options: Any) -> Any:
+        assert (probe, extra["which"], extra["length"], pin) == (
+            "random_length",
+            "generate",
+            4,
+            None,
+        )
+        said = f"GENRAND_RV:0x{answer['rv']:08x}\n"
+        return SimpleNamespace(returncode=0, stdout=said, stderr="", observation=None)
+
+    monkeypatch.setattr(_login_state, "run_probe", child)
+    return answer
+
+
+def _after_a_logout(token: Token, sh: int, rv: int = NOT_LOGGED_IN) -> None:
+    del sh
+    rs = SimpleNamespace(raw=token.raw, slot_id=SLOT)
+    skip_if_random_wants_a_login(rs, rv, CONFIG)
+    raise CkrAssertionError("refused after the logout", rv, "C_GenerateRandom")
+
+
 @pytest.mark.parametrize(
-    ("function", "code", "flags", "skipped"),
+    ("token", "rv", "skipped"),
     [
-        ("C_GenerateRandom", NOT_LOGGED_IN, NEEDS_LOGIN, True),
-        ("C_GenerateRandom", NOT_LOGGED_IN, int(ck.CKF_TOKEN_INITIALIZED), False),
-        ("C_GenerateRandom", int(ck.CKR_DEVICE_ERROR), NEEDS_LOGIN, False),
-        ("C_FindObjectsInit", NOT_LOGGED_IN, NEEDS_LOGIN, False),
+        (_Random(NOT_LOGGED_IN), NOT_LOGGED_IN, True),
+        (_Random(OK), NOT_LOGGED_IN, False),
+        (_Random(int(ck.CKR_DEVICE_ERROR)), NOT_LOGGED_IN, False),
+        (_Random(NOT_LOGGED_IN, flags=int(ck.CKF_TOKEN_INITIALIZED)), NOT_LOGGED_IN, False),
+        (_Random(int(ck.CKR_DEVICE_ERROR)), int(ck.CKR_DEVICE_ERROR), False),
     ],
+    ids=["for everybody", "only after a logout", "another answer", "needs no login", "fault"],
 )
-def test_after_a_logout_the_token_may_want_a_login_again(
-    function: str, code: int, flags: int, skipped: bool
+def test_random_numbers_after_a_logout_are_compared_with_a_new_session(
+    token: Token, rv: int, skipped: bool
 ) -> None:
-    """With a PIN such a test logs out itself and asks for something."""
-    rs = SimpleNamespace(raw=Token(flags=flags).raw, slot_id=SLOT)
-    with pytest.raises(CkrAssertionError) as caught:
-        expect_rv(code, ck.CKR_OK, operation=function)
-    if skipped:
-        with pytest.raises(pytest.skip.Exception, match=f"wants a login for {function}"):
-            skip_if_a_login_is_wanted(rs, caught.value)
-    else:
-        skip_if_a_login_is_wanted(rs, caught.value)
+    report = _end(token, lambda t, sh: _after_a_logout(t, sh, rv), pin=True)
+    assert _skipped(report) is skipped
+
+
+@pytest.mark.parametrize("rv", [OK, int(ck.CKR_DEVICE_ERROR)])
+def test_random_numbers_that_only_a_logout_takes_away(elsewhere: dict[str, int], rv: int) -> None:
+    """All sessions of this process get the refusal, but it is the logout that broke them."""
+    elsewhere["rv"] = rv
+    assert _end(_Random(NOT_LOGGED_IN), _after_a_logout, pin=True).outcome == "failed"
+
+
+@pytest.mark.parametrize("for_everybody", [False, True])
+def test_the_test_after_a_logout_uses_that(for_everybody: bool) -> None:
+    """The first answer is for the check that the token gives random numbers at all."""
+    flags = NEEDS_LOGIN | int(ck.CKF_RNG)
+    token = _Random(OK, NOT_LOGGED_IN, NOT_LOGGED_IN if for_everybody else OK, flags=flags)
+
+    def body(token: Token, sh: int) -> None:
+        token.raw.C_Login(sh, ck.CKU_USER, None, 0)
+        rs = SimpleNamespace(raw=token.raw, slot_id=SLOT, sh=sh)
+        tests = test_session_state_machine.TestLogoutEffects()
+        tests.test_generate_random_works_after_logout(rs, CONFIG)
+
+    report = _end(token, body, pin=True)
+    assert _skipped(report) is for_everybody, report.longrepr
+    assert report.outcome != "passed"
+
+
+@pytest.mark.parametrize("login", [False, True])
+def test_random_numbers_that_came_before_without_a_login(login: bool) -> None:
+    """Only those say that the token wants no login for them. A PIN is configured."""
+
+    def earlier(token: Token, sh: int) -> None:
+        if login:
+            token.raw.C_Login(sh, ck.CKU_USER, None, 0)
+        expect_rv(token.raw.C_GenerateRandom(sh, (ck.CK_BYTE * 4)(), 4), ck.CKR_OK)
+        token.raw.C_Logout(sh)
+
+    token = _Random(OK, NOT_LOGGED_IN)
+    assert _end(token, earlier, pin=True).outcome == "passed"
+    _next_test()
+    assert _skipped(_end(token, _after_a_logout, pin=True)) is login
+
+
+@pytest.mark.parametrize("destructive", [False, True])
+def test_another_process_can_get_random_numbers(
+    monkeypatch: pytest.MonkeyPatch, destructive: bool
+) -> None:
+    """In a destructive run it may have been before the token was made anew."""
+    if destructive:
+        without_login.token_may_have_changed()
+    notes: dict[str, set[Any]] = {raw_rv.ACCEPTED: set(), raw_rv.ASSUMED_NEVER: set()}
+
+    def note(field: str, *kinds: Any) -> None:
+        notes.setdefault(field, set()).update(kinds)
+
+    for module in (raw_rv, without_login):
+        monkeypatch.setattr(module, "note_request", note)
+    token = _Random(NOT_LOGGED_IN)
+    assert _skipped(_end(token, _after_a_logout, pin=True))
+    token.random = [OK]
+    ask = ((ck.CK_BYTE * 4)(), 4)
+    assert _end(token, lambda t, sh: t.raw.C_GenerateRandom(sh, *ask), pin=True).outcome == "passed"
+    assert bool(notes[raw_rv.ACCEPTED] & notes[raw_rv.ASSUMED_NEVER]) is not destructive
 
 
 def test_a_verdict_that_wanted_this_code_is_about_something_else() -> None:
@@ -751,6 +850,18 @@ def _after(finding: Callable[[], object]) -> Callable[[Token, int], None]:
     return body
 
 
+def _refused(token: Token, sh: int) -> int:
+    empty = (ck.CK_ATTRIBUTE * 0)()
+    return int(token.raw.C_CreateObject(sh, empty, 0, ctypes.byref(ck.CK_ULONG())))
+
+
+def _after_a_skip(finding: Callable[[], object]) -> None:
+    try:
+        finding()
+    finally:
+        pytest.skip("the cleanup needs something else")
+
+
 def _wrong_data() -> None:
     raise AssertionError("wrong data")
 
@@ -762,11 +873,144 @@ def _wrong_data() -> None:
         lambda: C.fail_as("wrong_result", kind="crypto", label="x", summary="wrong bytes"),
         lambda: C.xfail_as("accepted_invalid", kind="crypto", label="x", summary="took it"),
         lambda: expect_rv(int(ck.CKR_DEVICE_ERROR), ck.CKR_OK),
+        lambda: expect_rv(int(ck.CKR_ARGUMENTS_BAD), ck.CKR_OK),
+        lambda: {}["what the module should have given"],
+        lambda: _after_a_skip(_wrong_data),
     ],
-    ids=["assertion", "wrong result", "accepted", "fault"],
+    ids=[
+        "assertion",
+        "wrong result",
+        "accepted",
+        "fault",
+        "refusal",
+        "error of Python",
+        "behind a skip",
+    ],
 )
 def test_a_refusal_in_a_cleanup_does_not_hide_a_finding(finding: Callable[[], object]) -> None:
     assert not _skipped(_end(Token(), _after(finding)))
+
+
+def test_a_bare_assertion_in_a_cleanup_does_not_hide_a_finding() -> None:
+    def body(token: Token, sh: int) -> None:
+        try:
+            _wrong_data()
+        finally:
+            rv = _refused(token, sh)
+            assert rv == OK, ckr_name(rv)
+
+    assert _end(Token(), body).outcome == "failed"
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        lambda: C.fail_as("wrong_result", kind="crypto", label="x", actual=NOT_LOGGED_IN),
+        lambda: C.xfail_as("honest_deviation", label="x", summary="not CKR_USER_NOT_LOGGED_IN"),
+    ],
+    ids=["an effect", "only a text"],
+)
+def test_a_verdict_about_something_else_is_kept(verdict: Callable[[], object]) -> None:
+    def body(token: Token, sh: int) -> None:
+        _refused(token, sh)
+        verdict()
+
+    assert not _skipped(_end(Token(), body))
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected", "kept"),
+    [
+        ("not_operational", None, False),
+        ("honest_deviation", ck.CKR_KEY_FUNCTION_NOT_PERMITTED, False),
+        ("honest_deviation", ck.CKR_USER_NOT_LOGGED_IN, True),
+        ("accepted_invalid", None, True),
+    ],
+)
+def test_what_the_test_noted_about_the_refusal_goes_with_it(
+    reason: str, expected: int | None, kept: bool
+) -> None:
+    """Otherwise the reason says "skipped" and the test still counts as an expected failure."""
+
+    def body(token: Token, sh: int) -> None:
+        try:
+            _create(token, sh)
+        except CkrAssertionError as exc:
+            C.record_as(reason, kind="crypto", label="x", expected=expected, actual=exc.rv)
+        _create(token, sh)
+
+    report = _end(Token(), body)
+    assert bool(C.get_records()) is kept
+    assert _skipped(report) or kept
+
+
+def _raise(error: BaseException) -> None:
+    raise error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        lambda: CkrAssertionError("x", int(ck.CKR_USER_NOT_LOGGED_IN), "C_SignInit"),
+        lambda: AttributeError("C_SeedRandom not available in this module"),
+        lambda: pytest.skip.Exception("not here"),
+    ],
+    ids=["the same code", "missing function", "skip"],
+)
+def test_what_is_no_finding_does_not_spoil_the_excuse(error: Callable[[], BaseException]) -> None:
+    assert _skipped(_end(Token(), _after(lambda: _raise(error()))))
+
+
+_ERRORS: list[Callable[[], BaseException]] = [
+    lambda: KeyError("no such mechanism"),
+    lambda: ValueError("no such curve"),
+    lambda: CkrAssertionError("x", int(ck.CKR_SESSION_READ_ONLY), "C_CreateObject"),
+    lambda: CkrAssertionError("x", int(ck.CKR_TOKEN_WRITE_PROTECTED), "C_CreateObject"),
+    lambda: CkrAssertionError("x", int(ck.CKR_ARGUMENTS_BAD), "C_CreateObject"),
+]
+
+
+@pytest.mark.parametrize("error", _ERRORS)
+@pytest.mark.parametrize("nested", [False, True])
+def test_an_error_that_the_test_caught_is_no_finding(
+    error: Callable[[], BaseException], nested: bool
+) -> None:
+    """The test takes another route then, and only that one ends for want of a login."""
+
+    def body(token: Token, sh: int) -> None:
+        try:
+            _raise(error())
+        except (KeyError, ValueError, CkrAssertionError):
+            if nested:
+                try:
+                    _raise(error())
+                except (KeyError, ValueError, CkrAssertionError):
+                    _create(token, sh)
+            else:
+                _create(token, sh)
+
+    assert _skipped(_end(Token(), body))
+
+
+@pytest.mark.parametrize("error", _ERRORS)
+@pytest.mark.parametrize("named", [False, True])
+def test_an_error_that_is_raised_again_is_a_finding(
+    error: Callable[[], BaseException], named: bool
+) -> None:
+    def body(token: Token, sh: int) -> None:
+        if named:
+            try:
+                _raise(error())
+            except (KeyError, ValueError, CkrAssertionError) as exc:
+                _create(token, sh)
+                raise exc
+        try:
+            _raise(error())
+        except (KeyError, ValueError, CkrAssertionError):
+            _create(token, sh)
+            raise
+
+    assert not _skipped(_end(Token(), body))
 
 
 @pytest.mark.parametrize("summary", ["key import refused: {}", "not operational ({})"])
@@ -841,6 +1085,16 @@ def _taken(said: str) -> Any:
         raise refusal or AssertionError("the probe failed")
 
     return _run(body, "call", _marked())
+
+
+def test_a_probe_that_ends_with_another_code_is_no_refusal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def body(token: Token, sh: int) -> None:
+        _refused(token, sh)
+        expect_rv(int(ck.CKR_DEVICE_ERROR), ck.CKR_OK)
+
+    assert _taken(_probe_says(Token(), body, capsys)).outcome == "failed"
 
 
 def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
