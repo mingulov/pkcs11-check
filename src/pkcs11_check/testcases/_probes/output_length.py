@@ -42,7 +42,6 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pkcs11_check.raw.pack import mech_chacha20
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_aes_key,
     import_secret_key,
     told_attribute,
 )
@@ -81,6 +80,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     output_region,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import AES_KEYGEN_RUNTIME_REJECT_RVS, is_known_refusal
 from pkcs11_check.testcases.security._boundary_values import OVERSIZE_WRITE_LEN, PROBE_OFFSET
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
@@ -100,8 +100,14 @@ _KEYGEN = {
 }
 
 
+def _key_len(key_type: int) -> int:
+    return aes_len(256) if key_type == CKK_AES else 32
+
+
 def _setup_key(raw: Any, sh: int, key_type: int) -> tuple[int, bytes | None]:
     """A new 256-bit session key and its value, or None for the value if the module keeps it.
+
+    An AES key has another size if the token has no AES-256.
 
     The value is needed only to compute what the output has to be. So a module that makes no
     readable key gets a known one, and if it takes none either, it makes one that it keeps.
@@ -116,10 +122,10 @@ def _setup_key(raw: Any, sh: int, key_type: int) -> tuple[int, bytes | None]:
             raise
     else:
         value = told_attribute(raw, sh, key, CKA_VALUE)
-        if isinstance(value, bytes) and len(value) == 32:
+        if isinstance(value, bytes) and len(value) == _key_len(key_type):
             return key, value
         destroy_quietly(raw, sh, key)
-    value = bytes(range(32))
+    value = bytes(range(_key_len(key_type)))
     uses = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     try:
         return import_secret_key(raw, sh, key_type, value, attrs=uses), value

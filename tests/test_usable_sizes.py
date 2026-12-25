@@ -27,6 +27,7 @@ from pkcs11_check.raw.rv import (
 from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
+    CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
@@ -38,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_1024,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
@@ -53,6 +55,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers
 from pkcs11_check.testcases import _usable_sizes as sizes
+from pkcs11_check.testcases._probes import ckr_raw_buffer, output_length
 from pkcs11_check.testcases._usable_sizes import AES, EC, ML_KEM, RSA, with_usable_size
 from pkcs11_check.testcases.conftest import require_operational_aes_keygen
 
@@ -499,3 +502,38 @@ def test_the_line_of_a_probe_is_one_write(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.undo()
     (line,) = written
     assert line.startswith(sizes.PROBE_PREFIX) and line.endswith("\n")
+
+
+class _WrappingAesOnly(_AesOnly):
+    """It wraps with CKM_AES_KEY_WRAP too, keys of the one size that it has."""
+
+    def C_WrapKey(  # noqa: N802
+        self, _sh: int, _mech: Any, _wrapping: int, _key: int, out: Any, length: Any
+    ) -> int:
+        needed = self.bits // 8 + 8
+        short = out is not None and length._obj.value < needed
+        length._obj.value = needed
+        return int(CKR_BUFFER_TOO_SMALL) if short else int(CKR_OK)
+
+
+def test_a_probe_wraps_a_key_of_a_size_of_the_token(capsys: pytest.CaptureFixture[str]) -> None:
+    token = _WrappingAesOnly(256)
+    ckr_raw_buffer._wrap_key_buffer_too_small(SimpleNamespace(raw=token, sh=1))  # type: ignore[arg-type]
+    lines = capsys.readouterr().out.splitlines()
+    assert "NEEDED:40" in lines and "RETRY_OUTPUT_CORRECT:1" in lines
+    assert token.asked == [256, 128, 256]
+
+
+def test_the_key_of_the_oversize_probe_has_the_length_of_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _AesOnly(128)
+    imported: list[int] = []
+    monkeypatch.setattr(output_length, "told_attribute", lambda *_a: None)
+    monkeypatch.setattr(
+        output_length,
+        "import_secret_key",
+        lambda _raw, _sh, _type, value, **_kw: imported.append(len(value)) or 7,
+    )
+    key, value = output_length._setup_key(token, 1, int(CKK_AES))
+    assert (key, value and len(value), imported) == (7, 16, [16])
