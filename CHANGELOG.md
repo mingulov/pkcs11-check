@@ -211,6 +211,8 @@ Now an expected failure (xfail):
 - `CKR_FUNCTION_FAILED` for a wrong PIN or a destroyed key.
 - `CKR_PIN_LOCKED` for a wrong PIN when the right PIN still works.
 - A device, memory or general error as the refusal of changed data.
+- A key asked for with the OID of X25519 or X448 that shows the curve name
+  `curve25519` or `curve448`. It was a failure.
 
 No longer a failure:
 
@@ -263,6 +265,10 @@ No longer a failure:
 - AES-GCM with a tag of 0 bits, which PKCS#11 allows. The text says that the
   output has no authentication.
 - A token that limits the length of one request, or that is slow.
+- `CKM_ML_DSA_EXTERNAL_MU` in the general sign tests, which now send the 64
+  bytes that it needs.
+- A module that asks for an OAEP decryption buffer of the size of the modulus,
+  and an imported ML-DSA key without a seed that shows an empty `CKA_SEED`.
 
 Now skipped, or no longer skipped:
 
@@ -328,6 +334,8 @@ Which tests run:
   `--output`: the failed and crashed tests (at most 50), the totals, why the run
   is incomplete, and where the reports are. Before, a run with `--output json`
   showed none of it. In a log, names are no longer cut at 80 columns.
+- Ten tests of the `ENCRYPT_DATA` derivations that could not fail are gone.
+  The new comparisons replace them.
 
 ### Changed reports and exit codes
 
@@ -493,6 +501,16 @@ New checks. A module that passed before can fail or xfail them:
   implementation. KEMs with ECDH and RSA keys.
 - Subject, issuer and serial number of certificates. A token certificate
   outlives its session.
+- Known answers for HSS, XMSS and XMSS^MT signatures. Wrong signatures must be
+  refused.
+- The one-time passwords of RFC 4226 for HOTP, and the pointers in the result
+  of HOTP, SecurID and ACTI.
+- `CKM_SHA512_T`, its HMAC and its key derivation, compared with FIPS 180-4.
+  The digest must refuse values of t that are not allowed.
+- Keys derived with the `ECB_ENCRYPT_DATA` and `CBC_ENCRYPT_DATA` mechanisms
+  of DES, DES3, ARIA, Camellia and SEED, compared with published ciphertext.
+- The results of `CKM_TLS_MASTER_KEY_DERIVE_DH`, `CKM_MD2_KEY_DERIVATION`,
+  `CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS` and `CKM_ML_DSA_EXTERNAL_MU_GEN`.
 
 ### Fixed
 
