@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._genuine_step import step_accepted
+from pkcs11_check.testcases._rsa_range import make_below_every_modulus
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -189,7 +190,7 @@ class TestVerifySignatureRoundtrip:
         try:
             chunks = [b"chunk one ", b"chunk two "]
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(chunks))
-            sig_ptr, sig_len = _sig_buf(bytes([sig[0] ^ 0x01]) + sig[1:])
+            sig_ptr, sig_len = _sig_buf(sig[:-1] + bytes([sig[-1] ^ 0x01]))
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             function = "C_VerifySignatureInit"
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
@@ -249,8 +250,15 @@ class TestVerifySignatureRoundtrip:
         pub1, priv1 = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         pub2, priv2 = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         try:
-            data = b"key mismatch test"
-            sig = sign_single(rs.raw, rs.sh, priv1, CKM_RSA_PKCS, data)
+            # The other key has another modulus: the signature is a number that both can take.
+            data = b""
+
+            def sign(attempt: int) -> bytes:
+                nonlocal data
+                data = b"key mismatch test %d" % attempt
+                return sign_single(rs.raw, rs.sh, priv1, CKM_RSA_PKCS, data)
+
+            sig = make_below_every_modulus(sign)
             sig_ptr, sig_len = _sig_buf(sig)
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub2, sig_ptr, sig_len)

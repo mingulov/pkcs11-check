@@ -906,7 +906,7 @@ class TestMessageSignVerify:
         parts = [b"correct data ", b"with multiple parts"]
         try:
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
-            bad_signature = bytes([signature[0] ^ 0x01]) + signature[1:]
+            bad_signature = signature[:-1] + bytes([signature[-1] ^ 0x01])
             result = _message_verify_multipart(
                 rs, pub, CKM_SHA256_RSA_PKCS, parts, bad_signature, expect_valid=False
             )

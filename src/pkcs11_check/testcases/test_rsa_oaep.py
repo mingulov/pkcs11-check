@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._rsa_range import make_below_every_modulus
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -382,13 +383,11 @@ class TestRSAOAEPCrossVerify:
         )
         oaep = _oaep_sha1()
         try:
-            ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                pub1,
-                CKM_RSA_PKCS_OAEP,
-                b"wrong key test",
-                mech_param=oaep,
+            # The other key has another modulus, and only the padding shall be wrong.
+            ct = make_below_every_modulus(
+                lambda _attempt: encrypt_single(
+                    rs.raw, rs.sh, pub1, CKM_RSA_PKCS_OAEP, b"wrong key test", mech_param=oaep
+                )
             )
             # The key is a valid one, so only C_Decrypt can see that it is the wrong one.
             rv = rs.raw.C_DecryptInit(rs.sh, oaep.byref(), priv2)
