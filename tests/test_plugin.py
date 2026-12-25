@@ -388,6 +388,7 @@ class _FakeMetafunc:
     def __init__(self, config: object, fixturenames: list[str]) -> None:
         self.config = config
         self.fixturenames = fixturenames
+        self.definition = SimpleNamespace(path=Path("testcases/test_mech.py"))
         self.calls: list[dict[str, object]] = []
 
     def parametrize(

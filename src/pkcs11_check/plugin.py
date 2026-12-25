@@ -780,7 +780,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         if name in metafunc.fixturenames:
             requested = name
             break
-    if requested is None:
+    # Another project may use these names for its own fixtures.
+    if requested is None or not _is_testcase_item(metafunc.definition):
         return
 
     catalog = _ensure_mechanism_catalog(metafunc.config)
