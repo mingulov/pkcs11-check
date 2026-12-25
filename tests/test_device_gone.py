@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -12,10 +13,14 @@ import pytest
 from rich.console import Console
 
 from pkcs11_check import fixtures
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.cli.app import app
 from pkcs11_check.core import device_gone, file_runner
 from pkcs11_check.core.provider_workers import RunWorker
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_PIN_INCORRECT
+from tests._plain_cli_runner import PlainCliRunner
+from tests.test_resume_same_run import ready
 
 
 class _Token:
@@ -125,7 +130,37 @@ def test_a_run_in_one_process_needs_no_file(token: _Token, monkeypatch: pytest.M
     monkeypatch.setenv(device_gone.DEVICE_GONE_ENV, device_gone.ONE_PROCESS)
     device_gone.begin()
     assert [token.use(), token.use()] == [WHOLE_WAIT, ONE_TRY]
-    assert len(device_gone.describe([("", device_gone.seen())])) == 1
+    assert len(device_gone.describe([("", device_gone.end())])) == 1
+    # What this process does after the run waits again, each time.
+    assert [token.use(), token.use()] == [WHOLE_WAIT, WHOLE_WAIT]
+
+
+@pytest.mark.parametrize("how", ["ends", "raises"])
+def test_the_command_forgets_the_device_after_a_run_in_one_process(
+    token: _Token, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    def main(*args: Any, **options: Any) -> int:
+        device_gone.begin()
+        token.use()
+        assert device_gone.is_gone()
+        if how == "raises":
+            raise RuntimeError("broken")
+        return 1
+
+    monkeypatch.setattr(device_gone, "_device", device_gone._Device())
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", ready)
+    monkeypatch.setattr(pytest, "main", main)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "test_it.py").write_text("def test_it(): pass\n", encoding="utf-8")
+    module = tmp_path / "module.so"
+    module.touch()
+    said = PlainCliRunner().invoke(
+        app, ["test", "-m", str(module), "--isolation", "none", "test_it.py"]
+    )
+    assert said.exit_code != 0
+    assert ("DEVICE GONE" in said.output) == (how == "ends"), said.output
+    assert device_gone.DEVICE_GONE_ENV not in os.environ
+    assert [token.use(), token.use()] == [WHOLE_WAIT, WHOLE_WAIT]
 
 
 def test_without_a_run_each_test_waits(token: _Token, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -49,9 +49,12 @@ def begin() -> None:
     _device.gone = bool(_device.events) and "back" not in _device.events[-1]
 
 
-def seen() -> list[dict[str, Any]]:
-    """What this process and those before it saw."""
-    return _device.events
+def end() -> list[dict[str, Any]]:
+    """End a run in one process: return what it saw, and forget it."""
+    events = _device.events
+    os.environ.pop(DEVICE_GONE_ENV, None)
+    begin()
+    return events
 
 
 def is_gone() -> bool:

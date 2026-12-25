@@ -20,22 +20,24 @@ from tests._plain_cli_runner import PlainCliRunner
 pytestmark = pytest.mark.timeout(300)
 
 
+def ready(module: Path, *, output_path: Path, **options: Any) -> CapabilityManifest:
+    """The answer of a working module to the capability check."""
+    manifest = CapabilityManifest(
+        status="ok",
+        module_path=str(module),
+        requested_interface="auto",
+        interface_version="3.2",
+        slot_index=options["slot"],
+        slot_count=1,
+        mechanisms=[],
+    )
+    save_manifest(output_path, manifest)
+    return manifest
+
+
 @pytest.fixture
 def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Run the command on two small test files, in real test processes."""
-
-    def ready(module: Path, *, output_path: Path, **options: Any) -> CapabilityManifest:
-        manifest = CapabilityManifest(
-            status="ok",
-            module_path=str(module),
-            requested_interface="auto",
-            interface_version="3.2",
-            slot_index=options["slot"],
-            slot_count=1,
-            mechanisms=[],
-        )
-        save_manifest(output_path, manifest)
-        return manifest
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("P11TEST_PIN", raising=False)

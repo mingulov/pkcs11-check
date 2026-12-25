@@ -7876,15 +7876,17 @@ def test_command(
             in_supervised_pytest = True
         os.environ[DEVICE_GONE_ENV] = device_gone.ONE_PROCESS
         first_failure = StopAtFirstFailure()
-        if stop_on_failure:
-            exit_code = pytest.main(args, plugins=[first_failure])
-        else:
-            exit_code = pytest.main(args)
+        try:
+            if stop_on_failure:
+                exit_code = pytest.main(args, plugins=[first_failure])
+            else:
+                exit_code = pytest.main(args)
+        finally:
+            losses = device_gone.end()
         in_supervised_pytest = False
         not_run = list(first_failure.left) if exit_code == pytest.ExitCode.TESTS_FAILED else []
         os.environ.pop(PROGRESS_ENV, None)
-        os.environ.pop(DEVICE_GONE_ENV, None)
-        device_gone.print_losses(console, [("", device_gone.seen())])
+        device_gone.print_losses(console, [("", losses)])
         if not_run:
             console.print(f"[red]INCOMPLETE[/red] {stopped_text(not_run)}")
         earlier_reports.put_back()
