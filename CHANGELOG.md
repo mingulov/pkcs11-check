@@ -405,6 +405,10 @@ New checks. A module that passed before can fail or xfail them:
 - With `--isolation auto` or `file`, disabled tests of class targets ran.
 - `--isolation none` reported every clean run as incomplete.
 - `pkcs11-check-report` could present a broken-off run as complete.
+- The first line of the conformance report counts tests, as `results.json` does.
+  Before, "passed" counted tests, and "fail", "crash" and "xfail" beside it
+  counted records, of which one test can have several. Numbers of records are
+  now called so.
 - The conformance report counts the expected failures by function, mechanism
   and return code, with one test each. Before, it had one example for each kind.
   The new file `<provider>.xfail.md` has all of them.

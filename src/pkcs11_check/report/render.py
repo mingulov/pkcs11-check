@@ -228,7 +228,7 @@ def _crash_section(groups: list[dict[str, Any]]) -> list[str]:
     if not crashes:
         return []
     total = sum(int(g.get("count", 0)) for g in crashes)
-    out = [f"## CRASH ({total})", ""]
+    out = [f"## CRASH ({health.records(total)})", ""]
     for g in crashes:
         target = str(g.get("test_file") or g.get("summary") or "?")
         summ = summarize_crash(str(g.get("summary", "process crashed")))
@@ -285,7 +285,7 @@ def _harness_error_section(groups: list[dict[str, Any]]) -> list[str]:
         return []
     total = sum(int(g.get("count", 0)) for g in harness)
     out = [
-        f"## harness errors ({total}) - NOT provider findings",
+        f"## harness errors ({health.records(total)}) - NOT provider findings",
         "",
         "pkcs11-check itself failed here. These are defects in this tool, not in the",
         "module under test, and are excluded from every provider count above.",
@@ -303,7 +303,7 @@ def _fail_section(severity: str, groups: list[dict[str, Any]]) -> list[str]:
     if not members:
         return []
     total = sum(int(g.get("count", 0)) for g in members)
-    return [f"## {severity} - fail ({total})", "", *_render_fail_buckets(members)]
+    return [f"## {severity} - fail ({health.records(total)})", "", *_render_fail_buckets(members)]
 
 
 def _uncategorized_fail_section(groups: list[dict[str, Any]]) -> list[str]:
@@ -317,7 +317,7 @@ def _uncategorized_fail_section(groups: list[dict[str, Any]]) -> list[str]:
     members = [g for g in groups if _is_scored_fail(g) and g.get("severity") not in _FAIL_SECTIONS]
     if not members:
         return []
-    total = sum(int(g.get("count", 0)) for g in members)
+    total = health.records(sum(int(g.get("count", 0)) for g in members))
     return [f"## other severity - fail ({total})", "", *_render_fail_buckets(members)]
 
 
@@ -347,7 +347,7 @@ def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
     if not xfails:
         return []
     total = sum(int(g.get("count", 0)) for g in xfails)
-    out = [f"## deviations (xfail) ({total})", ""]
+    out = [f"## deviations (xfail) ({health.records(total)})", ""]
     # Render the known reasons in a stable order, then any leftover reason, so the per-reason
     # lines always sum to the heading total (a new xfail reason can never go uncounted).
     present = {str(g.get("reason") or "") for g in xfails}
@@ -370,10 +370,8 @@ def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
         shown = rows if shorten_for is None else rows[:_SHOWN_XFAILS]
         out += [line, "", *(f"- {count} x {text}" for count, text in shown)]
         if rest := rows[len(shown) :]:
-            records = sum(count for count, _text in rest)
-            out.append(
-                f"- {len(rest)} more with {records} records: see {xfail_file_name(shorten_for)}"
-            )
+            left_out = health.records(sum(count for count, _text in rest))
+            out.append(f"- {len(rest)} more with {left_out}: see {xfail_file_name(shorten_for)}")
         out.append("")
     return out
 
@@ -641,8 +639,8 @@ def render_provider(
     """
     summary = summary or {}
     out: list[str] = [f"# {provider} - conformance report", ""]
-    out.extend(health.health_lines(summary, coverage, groups))
-    out.append("")
+    for line in health.health_lines(summary, coverage, groups):
+        out += [line, ""]
 
     banner = health.incomplete_banner(summary, units or [])
     limits = (describe_skips(units or []), describe_missing_functions(units or [], coverage))

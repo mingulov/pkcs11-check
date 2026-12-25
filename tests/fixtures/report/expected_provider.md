@@ -1,6 +1,8 @@
 # example-provider - conformance report
 
-passed unknown (give --results-json) · fail 8 (CRITICAL 4 · HIGH 4) · crash 1 or more · xfail 3 · unclassified 1 (migration backlog)
+passed unknown (give --results-json)
+
+records, also in brackets below (a test can have several): fail 8 (CRITICAL 4 · HIGH 4) · crash 1 or more · xfail 3 · unclassified 1 (migration backlog)
 
 ## before you report
 
@@ -8,11 +10,11 @@ A PKCS#11 module runs in-process, inside the calling application's trust boundar
 
 This report is produced by an automated suite and is not hand-verified: it can both MISS real issues (a probe that does not cover them, or a finding mis-bucketed as a benign deviation - false negatives) and OVER-REPORT (false positives, or harness artifacts that are not module defects). Also, a large fail/xfail count is usually one underlying behavior repeated across many test vectors, not that many distinct defects - read the per-finding count, the `by param` breakdown, and the reproducer before concluding. Treat every line as a lead to verify against the module's behavior and the PKCS#11 spec; investigate deeper before acting on or forwarding it.
 
-## CRASH (1)
+## CRASH (1 record)
 
 [1] tests/test_arithmetic_overflow.py - process crashed with SIGSEGV
 
-## CRITICAL - fail (4)
+## CRITICAL - fail (4 records)
 
 ### crypto · accepted_invalid
 [2] C_Verify CKM_ECDSA_SHA256 - ECDSA accepts forged signature
@@ -26,7 +28,7 @@ This report is produced by an automated suite and is not hand-verified: it can b
 [1] C_GetAttributeValue CKM_AES_KEY_GEN - CKA_SENSITIVE key value extractable
   got CKR_OK · PKCS#11 v3.2 §4.9 · tests/test_attr_sensitive.py::test_leak
 
-## HIGH - fail (4)
+## HIGH - fail (4 records)
 
 ### lifecycle · self_contradiction
 [1] C_DestroyObject - object usable after destroy reported success
@@ -48,7 +50,7 @@ This report is produced by an automated suite and is not hand-verified: it can b
 
 - no advertised-capability gaps observed
 
-## deviations (xfail) (3)
+## deviations (xfail) (3 records)
 
 [1] not_operational -> CAPABILITY_AUDIT
 

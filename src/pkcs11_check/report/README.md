@@ -32,7 +32,9 @@ report.jsonl + results.json
   reducer over raw phase records, so the two totals legitimately differ
   (a marker xfail has no classification; a teardown deviation classifies
   after a passing call).
-- **render** (`render.py`) - emits the compact provider markdown: a counts line, crash and fail
+- **render** (`render.py`) - emits the compact provider markdown: a line with the numbers of
+  tests as in `results.json`, a line with the numbers of records (a test can have several; every
+  other number in the report counts records), crash and fail
   sections ordered by severity (`🔴 CRITICAL` → `🟠 HIGH` → `🟡 MEDIUM` → `⚪ LOW`) grouped within
   each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations · xfail`
   section (for each xfail reason the 15 most frequent functions, mechanisms and return codes with
@@ -78,6 +80,6 @@ Crash findings are not emitted in-test (the process is dead); they are built run
 - `<provider>.xfail.md` - every expected failure by reason, function, mechanism and return code,
   with a count and one test.
 - `<provider>.jsonl` - one enriched group per line (machine-readable backing data).
-- `_index.md` - counts table per provider + top universal themes + links (multi-provider only).
+- `_index.md` - counts of tests per provider (of records without `--results-json`) + top universal themes + links (multi-provider only).
 - `_universal.md` - full cross-provider correlation (universal themes + outliers) (multi-provider
   only).
