@@ -60,6 +60,86 @@
       "reassess": false,
       "release": "0.4.0",
       "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_aria.py::TestARIAKeyDerivation::test_aria_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_aria.py::TestARIAKeyDerivation::test_aria_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_camellia.py::TestCAMELLIAKeyDerivation::test_camellia_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_camellia.py::TestCAMELLIAKeyDerivation::test_camellia_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_seed.py::TestSEEDKeyDerivation::test_seed_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_seed.py::TestSEEDKeyDerivation::test_seed_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_des_kdf.py::test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des3_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des3_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_des_kdf.py::test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
     }
   ],
   "schema": 1
