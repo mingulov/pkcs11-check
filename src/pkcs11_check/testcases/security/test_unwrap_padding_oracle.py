@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import attr_or_record, refusal_for
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_rsa_keypair_or_xfail,
@@ -202,6 +203,9 @@ def _judge_control(attempt: _Attempt, expected: bytes, *, when: str) -> None:
     if not (is_standard_ckr(attempt.rv) or is_vendor_defined_ckr(attempt.rv)):
         classify_refusal(attempt.rv, label=label, **_COMMON)
     if attempt.rv != CKR_OK:
+        fail_if_code_calls_invalid(
+            attempt.rv, "C_UnwrapKey", label=label, holds_valid_key=True, mechanism="CKM_RSA_PKCS"
+        )
         xfail_as(
             "not_operational",
             label=label,

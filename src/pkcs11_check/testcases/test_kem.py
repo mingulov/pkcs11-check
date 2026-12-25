@@ -363,7 +363,12 @@ def _encap_attrs(
 
 
 def _xfail_kem_operation_reject(exc: CkrAssertionError, operation: str) -> NoReturn:
-    xfail_if_known_ckr(exc, _KEM_OPERATION_REJECT_RVS, f"ML-KEM {operation} not operational")
+    xfail_if_known_ckr(
+        exc,
+        _KEM_OPERATION_REJECT_RVS,
+        f"ML-KEM {operation} not operational",
+        holds_valid_key=True,
+    )
     raise exc
 
 

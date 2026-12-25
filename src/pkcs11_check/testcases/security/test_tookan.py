@@ -885,6 +885,7 @@ class TestKeyTypeConfusionOnUnwrap:
                     exc,
                     _TYPE_CONFUSION_WRAP_RUNTIME_REJECT_RVS,
                     "Tookan key-type-confusion valid-leg AES unwrap not operational",
+                    holds_valid_key=True,
                 )
                 raise
             good_value_attrs = read_attributes(rs.raw, rs.sh, good, [CKA_VALUE])

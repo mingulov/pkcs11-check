@@ -35,6 +35,7 @@ the right thing done imperfectly is `xfail`; the wrong thing done (or a crash) i
 |---|---|---|
 | **pass** | `CKR_OK` + correct output/value | rejects with the **expected** spec CKR |
 | **xfail** | clean error - advertised but not operational | rejects with **some other** (clean) code |
+| **fail** | a code that calls valid data invalid | - |
 | **fail** | `CKR_OK` but **wrong** output/value | `CKR_OK`/success **and** it is a crypto-correctness break or a self-contradiction (see rules) |
 | **fail** | crash / hang | crash / hang |
 | **skip** | capability genuinely absent | capability genuinely absent |
@@ -286,7 +287,14 @@ C_SignInit"); `CKR_OPERATION_NOT_VALIDATED` is the sanctioned validation-policy 
    the pass untouched: OPERATIONAL rejections are genuine passes; INCONCLUSIVE (staging
    failure, no mechanism evidence) keeps legacy rules; WRONG_OUTPUT surfaces as a finding.
 
-Both refinements are provider-general: discrimination is by return code, probe effect, and
+3. **Valid data called invalid:** a decryption, unwrap, decapsulation or verification of valid
+   data that ends with a code about the content of the data (`CKR_ENCRYPTED_DATA_INVALID`,
+   `CKR_AEAD_DECRYPT_FAILED`, `CKR_DATA_INVALID`, `CKR_WRAPPED_KEY_INVALID`) is no refusal but
+   a wrong answer → fail (`wrong_result`, crypto), whatever the canonical probe says. Codes
+   about the length, the parameters, the size or the key stay xfail. The rule and its limits
+   are in `testcases/_genuine_data.py`.
+
+The refinements are provider-general: discrimination is by return code, probe effect, and
 CKO_VALIDATION capability only.
 
 ## Refinement (2026-06-14): at-source emission + reason vocabulary

@@ -136,6 +136,7 @@ from pkcs11_check.testcases._further_session import (
     open_in_place,
 )
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import (
@@ -1532,6 +1533,9 @@ class TestTrustedAttribute:
             except CkrAssertionError as exc:
                 if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                     pytest.skip(f"{untested}: the function is not supported")
+                fail_if_called_invalid(
+                    exc, label=f"{untested}: the same call without it", holds_valid_key=True
+                )
                 _classify_operation_unavailable(
                     exc,
                     label=f"{untested}: the same call without the attribute",

@@ -113,6 +113,7 @@ from pkcs11_check.testcases._further_session import (
     open_in_place,
     own_session_replaced,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -1161,9 +1162,12 @@ def _check_copies_keep_restriction(
     try:
         expected_output = permitted(source)
     except CkrAssertionError as exc:
+        fail_if_called_invalid(exc, label=f"{label}: permitted use", holds_valid_key=True)
         xfail_as("not_operational", label=f"{label}: permitted use", actual=exc.rv, **context)
     refused = _refusal(forbidden, source)
     unusable = _refusal(forbidden, unrestricted)
+    if unusable is not None:
+        fail_if_called_invalid(unusable, label=f"{label}: use of a key without the restriction")
     if refused is None:
         record_as(
             "honest_deviation",
@@ -1232,6 +1236,9 @@ def _check_copies_keep_restriction(
             try:
                 output = permitted(copy)
             except CkrAssertionError as exc:
+                fail_if_called_invalid(
+                    exc, label=f"{label}: permitted use of copy", holds_valid_key=True
+                )
                 record_as(
                     "not_operational",
                     label=f"{label}: permitted use of copy",

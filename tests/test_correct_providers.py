@@ -99,8 +99,9 @@ def test_a_valid_signature_called_invalid_still_fails() -> None:
     try:
         raise CkrAssertionError("refused", int(CKR_SIGNATURE_INVALID), "C_Verify")
     except CkrAssertionError as exc:
-        with pytest.raises(CkrAssertionError):
+        with pytest.raises(pytest.fail.Exception, match="called valid data invalid"):
             pss._xfail_if_rsa_pss_runtime_reject(exc, "RSA-PSS")
+    C.clear()
 
 
 @pytest.fixture

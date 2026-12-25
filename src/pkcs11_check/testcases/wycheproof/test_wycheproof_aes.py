@@ -72,6 +72,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._aes_operability import xts_encrypt_operability
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._negotiation import (
     TEMPLATE_SHAPE_REJECTS,
     negotiate_request,
@@ -138,6 +139,7 @@ def _xfail_if_aes_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
     """Classify advertised AES operation rejects as non-clean findings."""
     if not isinstance(exc, CkrAssertionError):
         raise exc
+    fail_if_called_invalid(exc, label=label)
     if exc.rv in _AES_RUNTIME_REJECT_CKRS:
         xfail_if_known_ckr(
             exc,
@@ -384,6 +386,8 @@ def test_aes_key_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
             # 384-byte CounterOverflow vectors (TEMPLATE_INCONSISTENT) and others
             # reject CKA_VALUE_LEN itself (ATTRIBUTE_READ_ONLY).
             # Several modules successfully unwrap these vectors, so the inputs are valid.
+            # A generic secret may have any length, so the wrapped data is a valid key.
+            fail_if_called_invalid(exc, label=f"AES-KW {vec_id}", holds_valid_key=True)
             known_rejects = _AES_RUNTIME_REJECT_CKRS + _AES_KW_VALID_VECTOR_CLEAN_REJECTS
             if exc.rv in known_rejects:
                 xfail_if_known_ckr(

@@ -144,10 +144,21 @@ def test_an_undefined_code_fails_even_if_every_decryption_gets_it(
 def test_an_expected_code_with_a_refused_control_is_not_operational(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    codes = [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_ENCRYPTED_DATA_LEN_RANGE]
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, codes)
     with pytest.raises(pytest.xfail.Exception, match="unchanged wrapped key"):
         _judge_kwp(monkeypatch, out)
     assert classification.get_records()[-1].reason == "not_operational"
+
+
+def test_a_control_that_is_called_invalid_is_a_wrong_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The unchanged data is right, so this code about its content is a wrong answer."""
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    with pytest.raises(pytest.fail.Exception, match="unchanged wrapped key"):
+        _judge_kwp(monkeypatch, out)
+    assert classification.get_records()[-1].reason == "wrong_result"
 
 
 def test_an_undefined_unwrap_code_fails_whatever_the_control_says(

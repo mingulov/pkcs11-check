@@ -60,6 +60,7 @@ Every test classifies `pass`/`xfail`/`fail`/`skip` by one provider-general rule.
 |---|---|---|
 | **pass** | `CKR_OK` + correct output/value | rejects with the **expected** spec CKR |
 | **xfail** | clean error - advertised but not operational | rejects with **some other** (clean) code |
+| **fail** | a code that calls valid data invalid | - |
 | **fail** | `CKR_OK` but **wrong** output/value | `CKR_OK`/accepted **and** it is a crypto-correctness break or a self-contradiction |
 | **fail** | crash / hang | crash / hang |
 | **skip** | capability genuinely absent | capability genuinely absent |

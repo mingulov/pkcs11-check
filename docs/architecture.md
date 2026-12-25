@@ -256,7 +256,8 @@ If a test still ends at a clean refusal that it did not judge, one rule does
 `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
-that the module accepted earlier in the run. Do not add codes to that rule to
+that the module accepted earlier in the run. A code that calls valid data invalid is a
+wrong result (`testcases/_genuine_data.py`). Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
 A module may lack a function as a whole, or only for some objects or sessions. A call that
@@ -363,6 +364,11 @@ judges the refused start of a valid operation, and `skip_refused` (`testcases/co
 only for a standard refusal of the request. A refused call that only checks whether an attack has
 worked does not show that it failed: compute the check in software, or end as an expected failure
 "not verified".
+
+`xfail_if_known_ckr` and the other helpers for a valid request also fail for a code that calls
+the data invalid. Pass `genuine=False` if the test changed the data. For an unwrap, only the test
+knows whether the bytes inside are a valid key of the type in the template: if so, pass
+`holds_valid_key=True`, and `CKR_WRAPPED_KEY_INVALID` fails too.
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused

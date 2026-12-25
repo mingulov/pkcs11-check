@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._pqc_import_policy import (
     ONE_ATTRIBUTE_POLICY_RVS,
     skip_if_import_refused,
@@ -297,8 +298,15 @@ def _check_decapsulation(
             destroy_quietly(rs.raw, rs.sh, shared_key)
     except CkrAssertionError as exc:
         if result == "valid":
-            # A valid vector has no expected refusal: a clean code is xfail, an undefined
-            # one fails.
+            # A valid vector has no expected refusal: a code that calls the ciphertext
+            # invalid and an undefined one fail, another clean code is xfail.
+            fail_if_called_invalid(
+                exc,
+                label=f"ML-KEM decapsulation {vec_id}",
+                holds_valid_key=True,
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
             reject_or_classify(
                 exc,
                 (),
