@@ -51,7 +51,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._named_length import judge_named_length
+from pkcs11_check.testcases._named_length import judge_named_length, note_longer_than_exact
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import (
@@ -69,8 +69,10 @@ _CIPHER_CALLS = ("C_Encrypt", "C_Decrypt")
 
 
 def _judge_length_after_a_small_buffer(
-    named: int, needed: int, operation: str, mechanism: str
+    rs: Any, named: int, needed: int, operation: str, mechanism: str
 ) -> None:
+    version = getattr(rs.raw, "interface_version", None)
+    note_longer_than_exact(named, needed, version=version, operation=operation, mechanism=mechanism)
     judge_named_length(
         named, needed, after="after CKR_BUFFER_TOO_SMALL", operation=operation, mechanism=mechanism
     )
@@ -500,7 +502,7 @@ class TestOutputBufferEdgeCases:
         )
         assert out_len.value == 32
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
-        _judge_length_after_a_small_buffer(small_len.value, 32, "C_DigestFinal", "CKM_SHA256")
+        _judge_length_after_a_small_buffer(rs, small_len.value, 32, "C_DigestFinal", "CKM_SHA256")
 
     def test_digest_final_preserves_state_across_multiple_retries(
         self, p11_raw_session: Any
@@ -551,7 +553,7 @@ class TestOutputBufferEdgeCases:
         )
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
         for length in named:
-            _judge_length_after_a_small_buffer(length, 32, "C_DigestFinal", "CKM_SHA256")
+            _judge_length_after_a_small_buffer(rs, length, 32, "C_DigestFinal", "CKM_SHA256")
 
     def test_digest_final_probe_null_buffer_returns_size(self, p11_raw_session: Any) -> None:
         """C_DigestFinal(NULL pBuffer, &pulSize) must populate pulSize.
@@ -685,7 +687,7 @@ class TestOutputBufferEdgeCases:
             )
             assert sig_len.value == 256
             _judge_length_after_a_small_buffer(
-                small_len.value, 256, "C_SignFinal", "CKM_SHA256_RSA_PKCS"
+                rs, small_len.value, 256, "C_SignFinal", "CKM_SHA256_RSA_PKCS"
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
