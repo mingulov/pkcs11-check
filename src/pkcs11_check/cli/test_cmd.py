@@ -36,7 +36,7 @@ from pkcs11_check.cli._choices import (
     slow_selection_conflict,
 )
 from pkcs11_check.cli._expected import Review, request_review
-from pkcs11_check.cli._first_failure import StopAtFirstFailure, stopped_text
+from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -122,6 +122,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
 from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
+    is_started_test,
     module_was_loaded,
     progress_file_for,
     running_test,
@@ -2822,9 +2823,12 @@ def _exit_of_the_module(unit: Mapping[str, Any], death: Mapping[str, Any]) -> di
 
 
 def _write_incomplete_none_junit(
-    path: Path, detail: dict[str, Any] | None, returncode: int
+    path: Path, detail: dict[str, Any] | None, returncode: int, not_run: Sequence[str] = ()
 ) -> None:
-    """Write the JUnit report of a run without isolation that did not end normally."""
+    """Write the JUnit report of a run without isolation that did not end normally.
+
+    One error says that it is incomplete: with the names of the tests in ``not_run``, if known.
+    """
     target = "<non-isolated>"
     report_detail = detail or {"counts": {}, "tests": []}
     counts = report_detail.get("counts")
@@ -2837,13 +2841,15 @@ def _write_incomplete_none_junit(
         status=status,
         returncode=returncode,
         duration_s=0.0,
-        completion_verified=False,
+        completion_verified=bool(not_run),
     )
     write_isolated_junit_report(
         path,
         FileRunState(units=[target], fingerprint="", results=[result]),
         per_unit_details={target: report_detail},
     )
+    if not_run:
+        append_junit_incomplete_case(path, _ended_early_text(not_run))
 
 
 def _none_reports(output: str, output_file: str | None, junit_file: str | None) -> list[Path]:
@@ -2928,7 +2934,14 @@ def _finish_cut_off_run(
         death = _death(test or str(module), kind, code, what)
     if hung:
         what = "timed out"
-    end = f"the test process {what}{f' in {test}' if test else ''}; the remaining tests did not run"
+    not_run = _tests_without_a_result(facts.get("tests") or (), log, None if death else test)
+    end = f"the test process {what}{f' in {test}' if test else ''}; " + (
+        f"{len(not_run)} test(s) have no final result"
+        if not_run
+        else "no other test was left"
+        if facts.get("tests")
+        else "the remaining tests did not run"
+    )
     if evidence := facts.get("preflight_evidence"):
         with suppress(OSError):
             splice_preflight_evidence(log, Path(evidence))
@@ -2956,6 +2969,8 @@ def _finish_cut_off_run(
                     run_mono_end=time.monotonic(),
                     junit_path=Path(junit_file) if junit_file is not None else None,
                     death=death,
+                    not_run=not_run,
+                    not_run_text=_ended_early_text(not_run),
                 )
                 counts = payload["summary"]
                 selection = facts.get("selection")
@@ -2975,9 +2990,8 @@ def _finish_cut_off_run(
                 payload = {"summary": detail["counts"], "units": [detail]}
                 if output == "junit":
                     counts = detail["counts"]
-                    _write_incomplete_none_junit(
-                        Path(output_file or "pkcs11-check-results.xml"), detail, code
-                    )
+                    path = Path(output_file or "pkcs11-check-results.xml")
+                    _write_incomplete_none_junit(path, detail, code, not_run)
             written = True
     except (RunArtifactsLockedError, OSError) as exc:
         console.print(f"[red]Error:[/red] the reports could not be written: {escape(str(exc))}")
@@ -3000,6 +3014,20 @@ def _finish_cut_off_run(
     # The code of an interruption, unless the module already has a finding.
     found = any(counts.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
     return 2 if returncode is None and not found else 1
+
+
+def _ended_early_text(not_run: Iterable[str]) -> str:
+    return f"no final result, because the test process ended early: {', '.join(not_run)}"
+
+
+def _tests_without_a_result(tests: Iterable[str], log: Path, running: str | None) -> list[str]:
+    """The tests of a run that did not start, and the one that was ``running`` at a stop."""
+    started = {
+        str(record.get("nodeid", ""))
+        for record in iter_report_log_records(log)
+        if is_started_test(record)
+    }
+    return [test for test in tests if test not in started or test == running]
 
 
 def _death(nodeid: str, outcome: str, returncode: int, what: str) -> dict[str, Any]:
@@ -3031,6 +3059,7 @@ def _assemble_json_artifacts_from_jsonl(
     review: Review | None = None,
     death: Mapping[str, Any] | None = None,
     not_run: Sequence[str] = (),
+    not_run_text: str = "",
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
@@ -3045,7 +3074,7 @@ def _assemble_json_artifacts_from_jsonl(
     target removed (NX1) -- and re-raises (LX2): the hook fires only
     after the stream commits, so the sidecar is never dropped on that
     path. ``death`` is the entry of a test whose process crashed or hung, and ``not_run``
-    names the tests after a failure that stopped the run.
+    names the tests without a result, for which ``not_run_text`` has the reason.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3198,7 +3227,7 @@ def _assemble_json_artifacts_from_jsonl(
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, {**results_payload, "coverage": coverage_data})
         if not_run:
-            append_junit_incomplete_case(junit_path, stopped_text(not_run))
+            append_junit_incomplete_case(junit_path, not_run_text)
         elif incomplete:
             append_junit_incomplete_case(junit_path, "the test process did not end normally")
     announce_run_limits(results_payload.get("units", ()), coverage_data)
@@ -7980,9 +8009,9 @@ def test_command(
         first_failure = StopAtFirstFailure()
         try:
             if stop_on_failure:
-                exit_code = pytest.main(args, plugins=[first_failure])
+                exit_code = pytest.main(args, plugins=[NoteTests(), first_failure])
             else:
-                exit_code = pytest.main(args)
+                exit_code = pytest.main(args, plugins=[NoteTests()])
         finally:
             losses = device_gone.end()
             with suppress(OSError, ValueError):
@@ -8067,6 +8096,7 @@ def test_command(
                 on_summary_saved=_on_summary_saved,
                 review=review,
                 not_run=not_run,
+                not_run_text=stopped_text(not_run),
             )
             # HX1: the assembly replaced the canonical summary -- the new
             # manifest belongs (non-JSON none-paths restore in the finally).

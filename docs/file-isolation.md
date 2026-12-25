@@ -309,6 +309,8 @@ result, and:
 - `summary.incomplete` is `true`;
 - the JUnit report has an `<error type="incomplete">` with the names.
 
+Without isolation the last line of the run gives the reason and this number.
+
 If the tests of the file cannot be collected, their number is unknown. The file then counts as
 one unfinished unit. The exit code stays that of the crash or timeout. A resumed run does not run
 these tests and reports them again.

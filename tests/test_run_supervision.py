@@ -586,7 +586,7 @@ def test_the_second_ctrl_c_ends_a_call_that_hangs(tmp_path: Path) -> None:
     finally:
         process.kill()
     assert process.returncode == 2
-    assert said.count("Press Ctrl+C again") == 1 and "test_a.py::test_second; the" in said
+    assert said.count("Press Ctrl+C again") == 1 and "test_a.py::test_second; " in said
     payload = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
     summary = payload["summary"]
     assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
@@ -634,3 +634,22 @@ def test_the_log_of_a_run_is_in_a_private_folder_that_goes_away(tmp_path: Path, 
     assert (code == 0) is (end == "clean")
     left = [path.name for path in common.iterdir()]
     assert not [name for name in left if name.startswith("pkcs11-check-")], left
+
+
+@pytest.mark.parametrize("output", ["json", "junit"])
+def test_the_tests_after_a_crash_have_no_result_and_are_named(tmp_path: Path, output: str) -> None:
+    body = "def test_b(): os.abort()\ndef test_c(): pass\ndef test_d(): pass\n"
+    more = ["--junit-file", "j.xml"] if output == "json" else []
+    file = "out/results" if output == "json" else "j.xml"
+    done = _run(tmp_path, body, "-o", output, "--output-file", file, *more)
+    assert "::test_b; 2 test(s) have no final result" in done.stderr
+    if output == "json":
+        payload = json.loads((tmp_path / "out" / "results").read_text(encoding="utf-8"))
+        names = [name.partition("::")[2] for name in payload["unfinished_tests"]]
+        assert names == ["test_c", "test_d"] and payload["unfinished_units"] == 2
+    texts = [
+        str(error.get("message"))
+        for error in ET.parse(tmp_path / "j.xml").getroot().iter("error")
+        if error.get("type") == "incomplete"
+    ]
+    assert any("test_a.py::test_c, " in text and "::test_d" in text for text in texts), texts

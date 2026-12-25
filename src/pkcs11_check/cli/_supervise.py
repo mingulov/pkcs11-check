@@ -30,6 +30,7 @@ RUN_ENV = "PKCS11_CHECK_SUPERVISED_RUN"
 # The first process makes the empty file ``running``. The run renames it to ``exit-<code>`` when
 # it ends by itself: a new name needs no free space, so a full disk does not look like a crash.
 _RUNNING, _EXIT, _HANDOFF = "running", "exit-", "run.json"
+_TESTS = "tests.json"
 
 
 class _Role:
@@ -137,6 +138,13 @@ def hand_off(facts: Mapping[str, Any]) -> None:
         path.write_text(json.dumps(facts, default=str), encoding="utf-8")
 
 
+def hand_off_tests(names: list[str]) -> None:
+    """Tell the waiting process which tests there are: it names those without a result."""
+    if _Role.folder is not None:
+        with contextlib.suppress(OSError):  # the end of the run then has no number
+            (_Role.folder / _TESTS).write_text(json.dumps(names), encoding="utf-8")
+
+
 def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
     """Do the command in a second process and return its exit code.
 
@@ -168,6 +176,7 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
         facts: dict[str, Any] = {}
         with contextlib.suppress(OSError, ValueError):
             facts = json.loads(Path(raw, _HANDOFF).read_text(encoding="utf-8"))
+            facts["tests"] = json.loads(Path(raw, _TESTS).read_text(encoding="utf-8"))
         # The run removes its report log itself, but leaves it here when pytest raised an error.
         log = facts.get("report_log")
         raised = (
