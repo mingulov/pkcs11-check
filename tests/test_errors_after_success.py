@@ -54,6 +54,7 @@ class Module:
 def _raw(module: Module) -> Any:
     raw = through_the_call_layer(module)
     for key in (5, 6):
+        known_state.new_handle(1, key)
         known_state.key_facts[key] = _AES
     return raw
 
@@ -126,16 +127,22 @@ def test_the_first_error_and_another_mechanism_contradict_nothing() -> None:
 
 def _start(raw: Any, name: str, key: int, mechanism: int = int(ck.CKM_AES_ECB)) -> None:
     mech = recipes.mech_simple(mechanism)
-    args = () if name == "C_DigestInit" else (key,)
+    args: tuple[Any, ...] = () if name == "C_DigestInit" else (key,)
+    if name == "C_VerifySignatureInit":
+        args += ((ck.CK_BYTE * 8)(), 8)
     assert getattr(raw, name)(1, mech.byref(), *args) == ck.CKR_OK
 
 
 def _args(name: str, size: int) -> tuple[Any, ...]:
     """Arguments with ``size`` bytes of data, and a buffer for each output."""
-    does = operations.DOES[name]
+    does, uses = operations.DOES[name], operations._USES.get(name)
     args: list[Any] = [1, *[None] * 9]
     for place in does.lengths:
         args[place] = size // len(does.lengths)
+        args[place - 1] = (ck.CK_BYTE * args[place])()
+    if uses is not None and uses.sealed is not None and not uses.makes:
+        if args[uses.sealed] is None:
+            args[uses.sealed : uses.sealed + 2] = (ck.CK_BYTE * 8)(), 8
     if does.output is not None:
         args[does.output] = _BUFFER
     return tuple(args)
@@ -158,7 +165,15 @@ def test_every_call_that_does_an_operation(name: str) -> None:
     raw = _raw(module)
     assert _work(raw, name, 40) == "pass"
     module.fails, module.code = name, _NO_REASON[0]
-    assert _work(raw, name, 20 if operations.DOES[name].lengths else 0) == "fail"
+    uses = operations._USES.get(name)
+    checks = uses is not None and not uses.makes
+    if name in operations._NOT_JUDGED:  # nobody can tell whether the data are right
+        assert _work(raw, name, 40) == "xfail"
+        return
+    # Of the calls that check data, only the very same one is known to be right.
+    assert _work(raw, name, 40 if checks else 20) == "fail"
+    if checks:
+        assert _work(raw, name, 20) == ("xfail" if operations.DOES[name].lengths else "fail")
     if operations.DOES[name].lengths:
         assert _work(raw, name, 80) == "xfail"
 
@@ -337,7 +352,7 @@ def test_another_shard_had_as_much(tmp_path: Path, units: list[str]) -> None:
 @pytest.mark.parametrize(
     ("declared", "outcome"),
     [
-        (None, "fail"),
+        (None, "xfail"),  # nobody has said it, and the arguments do not show it
         ({"operation": "C_Verify", "expect_success": True}, "fail"),
         ({"operation": "C_Verify"}, "xfail"),
     ],
@@ -353,7 +368,7 @@ def test_a_vector_with_wrong_data(raises: bool, declared: Any, outcome: str) -> 
     if declared:
         C.set_mechanism("CKM_X", **declared)
     _start(raw, "C_VerifyInit", 5)
-    code = int(raw.C_Verify(*_args("C_Verify", 40)))
+    code = int(raw.C_Verify(*_args("C_Verify", 39)))
     if raises:
         try:
             rv.expect_rv(code, ck.CKR_OK)

@@ -121,6 +121,8 @@ class CkrAssertionError(AssertionError):
     unless_contradicts: tuple[Kind, ...] = ()
     #: The same for an operation, which contradicts one with as much data.
     unless_worked: Work | None = None
+    #: The call opened or checked data that nobody has shown to be good, see `raw.operations`.
+    may_be_wrong: bool = False
     #: What the module did before, if `contradicts`.
     did_before: str = "the module accepted the same request earlier in this run"
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
@@ -158,6 +160,8 @@ class CkrAssertionError(AssertionError):
     def contradicts(self) -> bool:
         """The module accepted exactly this request earlier in the run, as far as it matters
         to a module, and now refuses it, or gives no reason. To read it is to rely on it."""
+        if self.may_be_wrong and not _is_said_to_be_good():
+            return False
         if not self._contradicts:
             note_request(ASSUMED_NEW, *self.unless_contradicts)
             if self.unless_worked is not None:
@@ -173,8 +177,9 @@ class CkrAssertionError(AssertionError):
         self.unless_contradicts = () if self._contradicts else (*self.unless_contradicts, kind)
         self._accepted_before = self._accepted_before or self._contradicts
 
-    def set_worked(self, work: Work) -> None:
+    def set_worked(self, work: Work, *, may_be_wrong: bool = False) -> None:
         """Compare with the operations of the kind of ``work`` that had no less data."""
+        self.may_be_wrong = may_be_wrong
         self.did_before = DID_AS_MUCH
         self._contradicts = did_as_much(work)
         self.unless_worked = None if self._contradicts else work
@@ -221,6 +226,8 @@ class _LastCall(threading.local):
     seen: tuple[Asked, int] | None = None
     #: The operation that this call was to carry out, if that is known.
     work: Work | None = None
+    #: It opened or checked data that nobody has shown to be good.
+    may_be_wrong: bool = False
 
 
 last_call = _LastCall()
@@ -414,6 +421,13 @@ def note_assumed_limit(work: Work) -> None:
         _request_log.add(ASSUMED_LIMIT, request_digest(work.kind), work.size)
 
 
+def _is_said_to_be_good() -> bool:
+    """Whether the test is about a vector that has to work, see `set_mechanism`."""
+    from pkcs11_check.classification import current_claimed_op
+
+    return current_claimed_op() is not None
+
+
 def answer_contradicts(rv: int, function: str | None) -> bool:
     """Whether the last call contradicts an operation that worked, if it returned ``rv``.
 
@@ -423,6 +437,8 @@ def answer_contradicts(rv: int, function: str | None) -> bool:
     if seen is None or work is None or seen[1] != int(rv) or int(rv) not in NO_REASON_RVS:
         return False
     if function is not None and function != seen[0].function:
+        return False
+    if last_call.may_be_wrong and not _is_said_to_be_good():
         return False
     if did_as_much(work):
         return True
@@ -651,7 +667,7 @@ def expect_rv(
     work, last_call.seen, last_call.work = last_call.work, None, None
     if seen is not None and seen[1] == int(rv):
         if work is not None and error.wanted_ok and int(rv) in NO_REASON_RVS:
-            error.set_worked(work)
+            error.set_worked(work, may_be_wrong=last_call.may_be_wrong)
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):

@@ -142,6 +142,7 @@ def _every_fake_module_is_new() -> None:
     rv.ever_accepted.clear()
     rv.worked_in.clear()
     rv.most_data.clear()
+    rv.last_call.may_be_wrong = False
     rv.last_call.seen = rv.last_call.work = None
     operations.forget_operations()
     rv.share_requests(None)

@@ -6,15 +6,24 @@ with its function, its start (mechanism, kind of key and numbers of the paramete
 `rv.Asked`) and the most data that it worked with. If the module then gives an error without a
 reason for no more data than that, it contradicts itself. More data may be beyond a limit.
 
+A call that opens or checks data is different: many tests send it changed data, another key or
+another context, which it has to refuse. The arguments do not show that, and a test can forget
+to say it. So a refusal counts only if the data are known to be good (`_is_good`): the module
+made them itself with the same mechanism, parameter and key, or it took the very same before in
+this test. A test vector says it with `classification.set_mechanism`.
+
 This makes no call to the module, and keeps one entry for each kind.
 """
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 from typing import Any, NamedTuple
 
+from . import known_state
 from .known_state import asks_for_login, is_known_key
-from .rv import Asked, Work
+from .rv import NO_REASON_RVS, Asked, Work, last_call, this_test
 from .types_std import CKR_BUFFER_TOO_SMALL, CKR_OK
 
 _OK, _TOO_SMALL = int(CKR_OK), int(CKR_BUFFER_TOO_SMALL)
@@ -88,25 +97,295 @@ STARTS = frozenset(start for does in DOES.values() for start in does.starts)
 _ENDS_ALL = frozenset({"C_CloseSession", "C_SessionCancel", "C_SetOperationState"})
 
 #: The calls that `follow` needs to see.
-CHANGES = STARTS | _ENDS_ALL | DOES.keys() | {"C_CloseAllSessions", "C_Finalize"}
+CHANGES = (
+    STARTS | _ENDS_ALL | DOES.keys() | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair"}
+)
+
+
+class _Uses(NamedTuple):
+    """What a call says about data that another call makes or checks.
+
+    Each is the place of a buffer among the arguments; its length is the next argument. The
+    ``sealed`` data are the signature or the ciphertext, the ``plain`` ones belong to it.
+    """
+
+    #: The two calls that belong together have the same name here.
+    about: str
+    sealed: int | None = None
+    plain: int | None = None
+    #: The sealed data are an output of the call.
+    makes: bool = False
+    #: A message function has its parameter in each call.
+    parameter: int | None = None
+
+
+#: The calls that end with a signature or ciphertext, and those that judge one. Of the functions
+#: that open or check data, those that are not here are never compared: see `_NOT_JUDGED`.
+_USES = {
+    "C_Sign": _Uses("sign", 3, 1, makes=True),
+    "C_SignFinal": _Uses("sign", 1, makes=True),
+    "C_Verify": _Uses("sign", 3, 1),
+    "C_VerifyFinal": _Uses("sign", 1),
+    "C_VerifySignature": _Uses("sign", None, 1),
+    "C_VerifySignatureFinal": _Uses("sign"),
+    "C_SignRecover": _Uses("recover", 3, makes=True),
+    "C_VerifyRecover": _Uses("recover", 1),
+    "C_Encrypt": _Uses("encrypt", 3, makes=True),
+    "C_EncryptFinal": _Uses("encrypt", 1, makes=True),
+    "C_Decrypt": _Uses("encrypt", 1),
+    "C_DecryptFinal": _Uses("encrypt"),
+    "C_SignMessage": _Uses("message sign", 5, 3, makes=True, parameter=1),
+    "C_VerifyMessage": _Uses("message sign", 5, 3, parameter=1),
+    "C_EncryptMessage": _Uses("message encrypt", 7, 3, makes=True, parameter=1),
+    "C_DecryptMessage": _Uses("message encrypt", 5, 3, parameter=1),
+}
+#: These get data in parts before the module can know whether they are right, or none at all. So
+#: an error of theirs is no verdict about the data.
+_NO_VERDICT = frozenset(
+    {"C_VerifyUpdate", "C_VerifySignatureUpdate", "C_DecryptUpdate"}
+    | {"C_DecryptDigestUpdate", "C_DecryptVerifyUpdate"}
+    | {"C_DecryptMessageBegin", "C_VerifyMessageBegin"}
+    | {"C_MessageDecryptFinal", "C_MessageVerifyFinal"}
+)
+#: The last part has the tag or signature, and nothing puts the parts of a message together.
+_NOT_JUDGED = frozenset(
+    name
+    for name in DOES
+    if ("Verify" in name or "Decrypt" in name) and name not in _NO_VERDICT | _USES.keys()
+)
 
 
 class _Operation:
     """An operation that a session has started, and how much data it has got."""
 
-    __slots__ = ("start", "total")
+    __slots__ = ("about", "key", "parts", "sealed", "start", "total")
 
     def __init__(self, start: tuple[object, ...]) -> None:
         self.start = start
         self.total = 0
+        #: Mechanism and data of its parameter, None if that is not known.
+        self.about: tuple[object, ...] | None = None
+        self.key: int | None = None
+        #: The data so far, None if a part could not be read: those that are signed, or the
+        #: ciphertext, which the parts of an encryption return.
+        self.parts: Any = None
+        #: The signature, if the start gave it.
+        self.sealed: bytes | None = None
 
 
 _running: dict[tuple[int, str], _Operation] = {}
+#: The start of the last operation in each session.
+_last_start: dict[int, str] = {}
+
+
+#: Signatures and ciphertexts that the module made, or took in this test: with the numbers of
+#: the keys that did it. Only the newest are kept.
+_good: dict[tuple[object, ...], set[int]] = {}
+_MOST_GOOD = 4096
+#: The other key of a pair, by number. Of an imported pair it is known once one of them opened
+#: what the other had made.
+_partner: dict[int, int] = {}
+#: The test in which `_taken` and `_met` were learned. A run may give each test a process of its
+#: own, and the verdict must not depend on that.
+_learned_in = ""
+_taken: set[tuple[tuple[object, ...], int]] = set()
+_met: set[tuple[int, int]] = set()
 
 
 def _number(value: Any) -> int:
     value = getattr(value, "value", value)
     return value if isinstance(value, int) else -1
+
+
+def _bytes_at(args: tuple[Any, ...], place: int | None) -> bytes | None:
+    """The buffer at ``place`` with the length after it. None if it is not surely readable."""
+    if place is None or place + 1 >= len(args):
+        return None
+    buffer, given = args[place], args[place + 1]
+    length = _number(getattr(given, "_obj", given))
+    if length == 0:
+        return b""
+    if isinstance(buffer, bytes):
+        return buffer[:length] if 0 < length <= len(buffer) else None
+    if not isinstance(buffer, ctypes.Array) or not 0 < length <= ctypes.sizeof(buffer):
+        return None
+    return ctypes.string_at(buffer, length)
+
+
+def _parts_of(value: Any) -> list[Any]:
+    """The arrays and structures that a ctypes object keeps alive, itself first."""
+    found: list[Any] = []
+    seen: set[int] = set()
+    waiting = [value]
+    while waiting:
+        each = waiting.pop(0)
+        if id(each) in seen:  # a pointer keeps itself
+            continue
+        seen.add(id(each))
+        if isinstance(each, ctypes.Array | ctypes.Structure):
+            found.append(each)
+        kept = each if isinstance(each, dict) else getattr(each, "_objects", None)
+        if isinstance(kept, dict):
+            waiting += list(kept.values())
+    return found
+
+
+def _pointers_in(value: ctypes.Structure) -> int:
+    found = 0
+    for name, *_ in value._fields_:
+        field = getattr(value, name)
+        if isinstance(field, ctypes.Structure):
+            found += _pointers_in(field)
+        elif isinstance(field, ctypes._Pointer):
+            found += bool(field)
+    return found + sum(
+        1 for name, kind, *_ in value._fields_ if kind is ctypes.c_void_p and getattr(value, name)
+    )
+
+
+def _numbers_in(value: ctypes.Structure) -> tuple[object, ...]:
+    """Numbers and arrays in a structure, but no address."""
+    found: list[object] = []
+    for name, kind, *_ in value._fields_:
+        field = getattr(value, name)
+        if isinstance(field, ctypes.Structure):
+            found.append(_numbers_in(field))
+        elif isinstance(field, ctypes.Array):
+            found.append(bytes(field))
+        elif isinstance(field, int) and kind is not ctypes.c_void_p:
+            found.append(field)
+    return tuple(found)
+
+
+def _data_of(argument: Any) -> tuple[object, ...] | None:
+    """All data of a parameter that is given with ``byref``, or None if some are not known.
+
+    Nothing is read through a pointer: tests also send wild ones. A structure of ctypes keeps
+    the buffers that it points to, and one that has more pointers than buffers is not known.
+    """
+    if argument is None:
+        return ()
+    given = getattr(argument, "_obj", None)
+    if not isinstance(given, ctypes.Structure):
+        return None
+    parts = _parts_of(given)
+    structures = [part for part in parts if isinstance(part, ctypes.Structure)]
+    if sum(map(_pointers_in, structures)) > len(parts) - 1:
+        return None
+    return tuple(
+        _numbers_in(part) if isinstance(part, ctypes.Structure) else bytes(part) for part in parts
+    )
+
+
+def _of_key(handle: int) -> int | None:
+    """The number of the object with ``handle``: a later object may get the same handle."""
+    home = known_state._key_sessions.get(handle)
+    return None if home is None else home[1]
+
+
+def _begun(name: str, args: tuple[Any, ...], start: tuple[object, ...]) -> _Operation:
+    """The operation that ``name`` started."""
+    operation = _Operation(start)
+    if len(args) > 2 and "Digest" not in name:
+        operation.key = _of_key(_number(args[2]))
+        if (data := _data_of(args[1])) is not None:
+            operation.about = data
+        operation.parts = hashlib.blake2b(digest_size=16)
+        if name == "C_VerifySignatureInit":
+            operation.sealed = _bytes_at(args, 3)
+    return operation
+
+
+def _add_part(name: str, args: tuple[Any, ...], does: _Does, operation: _Operation) -> None:
+    """Add what a call for a part of the data gave, or for an encryption what it returned."""
+    if operation.parts is None:
+        return
+    encrypts = name == "C_EncryptUpdate"
+    part = _bytes_at(args, does.output if encrypts else does.lengths[0] - 1)
+    if part is None:
+        operation.parts = None
+    else:
+        operation.parts.update(part)
+
+
+def _what(name: str, args: tuple[Any, ...], operation: _Operation) -> tuple[object, ...] | None:
+    """The sealed data of a call with all that has to fit them, or None if it is not known."""
+    uses = _USES[name]
+    if operation.about is None or operation.key is None:
+        return None
+    parameter = () if uses.parameter is None else _data_of(args[uses.parameter])
+    in_parts = name.endswith("Final")
+    if parameter is None or (in_parts and operation.parts is None):
+        return None
+    parts = operation.parts.copy() if in_parts else hashlib.blake2b(digest_size=16)
+    if uses.about == "encrypt":  # one ciphertext, however it was cut
+        last = b"" if uses.sealed is None else _bytes_at(args, uses.sealed)
+        if last is None:
+            return None
+        parts.update(last)
+        return uses.about, operation.about, parts.digest()
+    plain = b"" if uses.plain is None else _bytes_at(args, uses.plain)
+    sealed = operation.sealed if uses.sealed is None else _bytes_at(args, uses.sealed)
+    if plain is None or sealed is None:
+        return None
+    parts.update(plain)
+    signed = hashlib.blake2b(sealed, digest_size=16).digest()
+    return uses.about, operation.about, parameter, parts.digest(), signed
+
+
+def _this_test_only() -> None:
+    global _learned_in
+    if (test := this_test()) != _learned_in:
+        _taken.clear()
+        _met.clear()
+        _learned_in = test
+
+
+def _note_good(name: str, args: tuple[Any, ...], operation: _Operation) -> None:
+    """Remember what the module made, or that it took data and with which key."""
+    if (what := _what(name, args, operation)) is None or operation.key is None:
+        return
+    key = operation.key
+    if _USES[name].makes:
+        _good.setdefault(what, set()).add(key)
+        if len(_good) > _MOST_GOOD:
+            _good.pop(next(iter(_good)), None)
+        return
+    _this_test_only()
+    _taken.add((what, key))
+    _met.update((key, maker) for maker in _good.get(what, ()))
+
+
+def _is_good(name: str, args: tuple[Any, ...], operation: _Operation) -> bool:
+    """Whether the data of a call that opens or checks them are right, as far as is known."""
+    if (what := _what(name, args, operation)) is None or operation.key is None:
+        return False
+    _this_test_only()
+    key, makers = operation.key, _good.get(what, set())
+    return (
+        (what, key) in _taken
+        or key in makers
+        or _partner.get(key) in makers
+        or any((key, maker) in _met for maker in makers)
+    )
+
+
+def _note_data(name: str, args: tuple[Any, ...], operation: _Operation, rv: int) -> None:
+    """Learn from a call that worked, or tell the judge whether one that failed may count."""
+    uses = _USES.get(name)
+    if rv != _OK:
+        if name in _NOT_JUDGED:
+            last_call.may_be_wrong = True
+        elif uses is not None and not uses.makes and rv in NO_REASON_RVS:
+            last_call.may_be_wrong = not _is_good(name, args, operation)
+    elif uses is not None:
+        _note_good(name, args, operation)
+    elif len(DOES[name].starts) > 1:
+        # Each operation gets the output of the other one, or its input.
+        for start in DOES[name].starts:
+            _running[(_number(args[0]), start)].parts = None
+    elif DOES[name].adds and DOES[name].lengths and DOES[name].parameter is None:
+        _add_part(name, args, DOES[name], operation)
 
 
 def work_of(name: str, args: tuple[Any, ...]) -> Work | None:
@@ -142,12 +421,13 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
     if name in STARTS:
         if rv != _OK or not args:
             return
+        _last_start[_number(args[0])] = name
         key = (_number(args[0]), name)
         # Without its login, an operation of such a key has to be refused.
         waits = len(args) > 2 and asks_for_login(_number(args[2]))
         known = asked.mechanism is not None and all(is_known_key(facts) for facts in asked.keys)
         if known and not waits:
-            _running[key] = _Operation(tuple(asked[:4]))
+            _running[key] = _begun(name, args, tuple(asked[:4]))
         else:
             _running.pop(key, None)
     elif (does := DOES.get(name)) is not None:
@@ -155,6 +435,9 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
             return
         session = _number(args[0])
         asks = work is not None and work.kind[1]
+        last_call.may_be_wrong = False
+        if work is not None and not (rv == _OK and asks):
+            _note_data(name, args, _running[(session, does.starts[0])], rv)
         if rv == _OK and asks and name != "C_SignMessageNext":
             return
         for start in does.starts:
@@ -168,8 +451,18 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
             _running.pop(key, None)
     elif name in ("C_CloseAllSessions", "C_Finalize"):
         _running.clear()
+    elif rv == _OK and name == "C_GenerateKeyPair" and len(args) > 7:
+        one, other = (_of_key(_number(getattr(args[n], "_obj", None))) for n in (6, 7))
+        if one is not None and other is not None:
+            _partner[one], _partner[other] = other, one
+
+
+def last_start(session: int) -> str | None:
+    """The call that started the last operation of the session, if one was seen."""
+    return _last_start.get(session)
 
 
 def forget_operations() -> None:
     """Test hook: behave like a new process."""
-    _running.clear()
+    for each in (_running, _last_start, _good, _partner, _taken, _met):
+        each.clear()

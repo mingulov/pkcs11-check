@@ -346,10 +346,13 @@ and no data at all is a case of its own. A vendor-defined code stays an expected
 the data are not compared: it may mean that a key was used too often, or that somebody has to touch
 the token. Nothing is compared for a request that has to be refused or for data that are wrong on
 purpose: a vector for which `set_mechanism` does not say `expect_success`, a changed signature
-(`signature_rejected_or_xfail`), and a key with `CKA_ALWAYS_AUTHENTICATE`.
-The end of the run compares the tests of all processes in the order of the files: a test that does
-more than those before it writes a line at once (`most_data`), with its place in the file.
-Operations in probe processes are not compared.
+(`signature_rejected_or_xfail`), and a key with `CKA_ALWAYS_AUTHENTICATE`. For a call that opens
+or checks data, such as `C_Verify` or `C_Decrypt`, no test has to remember this: a refusal counts
+only if the module made these very data itself with the key that belongs to this one, if it took
+them before in the same test, or if `set_mechanism` says `expect_success`. The end of the run
+compares the tests of all processes in the order of the files: a test that does more than those
+before it writes a line at once (`most_data`), with its place in the file. Operations in probe
+processes are not compared.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
