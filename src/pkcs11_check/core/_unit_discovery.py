@@ -10,6 +10,7 @@ import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
 )
@@ -776,10 +777,7 @@ def load_isolation_policy(path: Path) -> dict[str, BackendIsolationPolicy]:
     if not path.exists():
         return {}
 
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        msg = f"invalid isolation policy file: {path}"
-        raise ValueError(msg)
+    raw = read_json_object(path)
     raw_backends = raw.get("backends", {})
     if not isinstance(raw_backends, dict):
         msg = f"invalid isolation policy file: {path}"

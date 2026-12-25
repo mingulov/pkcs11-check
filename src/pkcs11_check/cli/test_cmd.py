@@ -28,7 +28,12 @@ from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.cli import _supervise
-from pkcs11_check.cli._choices import InterfaceChoice, absolute_path, slow_selection_conflict
+from pkcs11_check.cli._choices import (
+    InterfaceChoice,
+    ReportChoice,
+    absolute_path,
+    slow_selection_conflict,
+)
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -223,6 +228,8 @@ from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
+# A log keeps each name in one line, so that it can be searched and copied.
+console.soft_wrap = not console.file.isatty()
 
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
@@ -316,6 +323,29 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     except ValueError as exc:
         raise ConfigurationError(str(exc)) from None
     return command
+
+
+def _check_report_files(
+    ctx: typer.Context | None, output: str, output_file: str | None, junit_file: str | None
+) -> None:
+    """Refuse a report file that nothing can write: the run would end without a report."""
+    kind = "xml" if output == "junit" else "json"
+    results = output_file or f"pkcs11-check-results.{kind}"
+    for option, name in (
+        ("--output-file", results if output != "rich" else output_file),
+        ("--junit-file", junit_file),
+    ):
+        if name and Path(name).is_dir():
+            raise ConfigurationError(f"{option}: this is a folder, not a file: {name}")
+    if output != "rich" or not output_file:
+        return
+    text = "--output-file needs a kind of report: add --output json or --output junit"
+    set_elsewhere = "output" in read_toml_settings() or any(
+        name.upper() == "P11TEST_OUTPUT" for name in os.environ
+    )
+    if set_elsewhere and not _is_on_the_command_line(ctx, "output"):
+        text += f" ({_where_set(ctx, 'output')} has no effect)"
+    raise ConfigurationError(text)
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -5321,7 +5351,7 @@ def test_command(
         1,
         "--sessions",
         "-s",
-        help="Concurrent sessions (U13: dead knob, ignored; kept so old scripts still parse)",
+        help="No effect; kept so that old scripts still parse",
         hidden=True,
     ),
     timeout: int = typer.Option(180, "--timeout", "-t", min=1, help="Per-test timeout (seconds)"),
@@ -5363,13 +5393,15 @@ def test_command(
     ckr_strict: bool = typer.Option(
         False,
         "--ckr-strict",
-        help="Strict CKR compliance: spec deviations are test failures, not notes",
+        help="Return codes that the CKR tables allow but do not prefer fail instead of xfail",
         rich_help_panel="Advanced",
     ),
-    output: str = typer.Option(
+    output: ReportChoice = typer.Option(
         "rich", "--output", "-o", "--format", help="Output: rich, json, junit"
     ),
-    output_file: str | None = typer.Option(None, "--output-file", help="Output file path"),
+    output_file: str | None = typer.Option(
+        None, "--output-file", help="Report file (requires --output json or junit)"
+    ),
     junit_file: str | None = typer.Option(
         None,
         "--junit-file",
@@ -5386,7 +5418,7 @@ def test_command(
         help="Fail if a reviewed case now passes.",
     ),
     shard_plan: Path | None = typer.Option(
-        None, "--shard-plan", help="Execute one shard of a verified shard plan (CI4 planned mode)"
+        None, "--shard-plan", help="Run one shard of a plan made by plan-shards"
     ),
     shard_index: int | None = typer.Option(
         None, "--shard-index", help="Shard index within the plan"
@@ -5601,6 +5633,7 @@ def test_command(
     try:
         settings = load_config(module, **options)
         recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
+        _check_report_files(ctx, output, output_file, junit_file)
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         # As for every other early end: a finding of the resumed run stays a finding.
@@ -6719,7 +6752,8 @@ def test_command(
             raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
         if manifest.status != "ok":
             console.print(
-                f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: {manifest.error}"
+                f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: "
+                + str(manifest.error).removeprefix("IndexError: ")
             )
             # B1: one prior-state load feeds both writers, so retain and
             # report always agree on merge-vs-fresh. The module gate refuses

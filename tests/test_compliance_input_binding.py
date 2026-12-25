@@ -136,7 +136,8 @@ def test_omitted_results_still_allows_inventory(module: Path) -> None:
     code, body = _visible(_run(module, None))
     assert code == 0
     assert body["mechanisms"]["SHA256"] == "SUPPORTED"
-    assert body["aggregate"]["functions_tested"] == 0
+    assert body["aggregate"]["functions_called"] is None
+    assert body["aggregate"]["functions_tested"] is None
 
 
 def _versioned_run(*, slot: int, target: str, outcome: str) -> dict[str, Any]:
@@ -895,7 +896,7 @@ def test_looped_coverage_repaired_and_selected_retargeted_cli(
     assert body["run_summary"]["failed"] == 1
     assert body["run_summary"]["total"] == 1
     assert body["sources"]["results"]["slot_index"] == 0
-    assert body["functions"]["C_GetInfo"]["tests"] == 77
+    assert body["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_looped_coverage_repaired_and_selected_retargeted_direct(
@@ -928,7 +929,7 @@ def test_looped_coverage_repaired_and_selected_retargeted_direct(
     assert report["run_summary"]["failed"] == 1
     assert report["run_summary"]["total"] == 1
     assert report["sources"]["results"]["slot_index"] == 0
-    assert report["functions"]["C_GetInfo"]["tests"] == 77
+    assert report["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_looped_coverage_repaired_only_cli_keeps_sidecar_present(
@@ -950,7 +951,7 @@ def test_looped_coverage_repaired_only_cli_keeps_sidecar_present(
     assert body["run_summary"]["failed"] == 1
     assert body["run_summary"]["total"] == 1
     assert body["sources"]["results"]["slot_index"] == 0
-    assert body["functions"]["C_GetInfo"]["tests"] == 77
+    assert body["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_missing_coverage_created_and_selected_retargeted_keeps_live_fallback(
@@ -1096,7 +1097,7 @@ def test_eacces_coverage_restored_and_selected_retargeted_cli(
     assert body["run_summary"]["failed"] == 1
     assert body["run_summary"]["total"] == 1
     assert body["sources"]["results"]["slot_index"] == 0
-    assert body["functions"]["C_GetInfo"]["tests"] == 77
+    assert body["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_eacces_coverage_restored_and_selected_retargeted_direct(
@@ -1129,7 +1130,7 @@ def test_eacces_coverage_restored_and_selected_retargeted_direct(
     assert report["run_summary"]["failed"] == 1
     assert report["run_summary"]["total"] == 1
     assert report["sources"]["results"]["slot_index"] == 0
-    assert report["functions"]["C_GetInfo"]["tests"] == 77
+    assert report["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_eacces_coverage_restored_only_cli_keeps_sidecar_present(
@@ -1151,7 +1152,7 @@ def test_eacces_coverage_restored_only_cli_keeps_sidecar_present(
     assert body["run_summary"]["failed"] == 1
     assert body["run_summary"]["total"] == 1
     assert body["sources"]["results"]["slot_index"] == 0
-    assert body["functions"]["C_GetInfo"]["tests"] == 77
+    assert body["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_two_links_into_shared_loop_repaired_to_different_files_direct(
@@ -1192,7 +1193,7 @@ def test_two_links_into_shared_loop_repaired_to_different_files_direct(
     assert report["run_summary"]["failed"] == 1
     assert report["run_summary"]["total"] == 1
     assert report["sources"]["results"]["slot_index"] == 0
-    assert report["functions"]["C_GetInfo"]["tests"] == 77
+    assert report["functions"]["C_GetInfo"]["calls"] == 77
 
 
 def test_looped_coverage_named_selected_repaired_keeps_exclusion(

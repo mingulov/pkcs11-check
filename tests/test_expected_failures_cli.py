@@ -151,6 +151,8 @@ def test_refusal_precedes_execution_and_preserves_file(
         extra += ["--shard-plan", "not-a-plan"]
     elif variant == "rich":
         fixture["args"][fixture["args"].index("json")] = "rich"
+        at = fixture["args"].index("--output-file")
+        del fixture["args"][at : at + 2]
     elif variant == "state":
         extra += ["--state-file", str(path)]
     raw = TEXT.encode() if variant != "broken" else b"unknown=true"

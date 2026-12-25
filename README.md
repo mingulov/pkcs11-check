@@ -194,7 +194,7 @@ and the copy-paste pipelines in `examples/ci/`.
 ### Files a run creates
 
 A default `pkcs11-check test` run writes these entries in the current
-directory (fresh-dir `ls -a`, nothing else):
+directory:
 
 - **`.pkcs11-check-isolation-state.json`** - run state for resume
   (`--resume` continues from it; `--state-file` moves it elsewhere)
@@ -203,17 +203,23 @@ directory (fresh-dir `ls -a`, nothing else):
   dots - historical name, kept so old run dirs still resume)
 - **`.pkcs11-check-isolation-state.json.counters.<id>`** - call-counter
   evidence dir (`<id>` differs per run; the previous one is removed)
-- **`.pkcs11-check-isolation-state.json.lock`** - run guard marker
+- **`.pkcs11-check-isolation-state.json.lock`**,
+  **`.pkcs11-check-isolation-state.json.counters.<id>.lock`** - lock files; they
+  stay after the run, the second kind one per run, and can be deleted then
 - **`.pkcs11-check-isolation-state.json.preflight-counters.jsonl`** -
   preflight counter evidence
+- **`.pkcs11-check-isolation-policy.json`** - files that crashed and run test by
+  test next time, only after a crash (`--policy-file` moves it elsewhere)
 - **`.benchmarks/`**, **`.hypothesis/`** - pytest-plugin caches, only when
   suites using those plugins ran
 
 With `--output json` the machine-readable `results.json`, `report.jsonl`,
 and `quality.json` land next to `--output-file` instead of the system temp
 dir (default file name `pkcs11-check-results.json` in the current
-directory), plus `coverage.json` only when the run collected coverage
-data. Suggested `.gitignore` for run dirs:
+directory), plus `coverage.json` and `provisioning.json` (how keys got into the
+token) only when the run collected this data.
+Each of these reports leaves a small `<name>.lock` next to it.
+Suggested `.gitignore` for run dirs:
 
 ```gitignore
 .pkcs11-check-*
@@ -222,6 +228,9 @@ pkcs11-check-results.*
 report.jsonl
 coverage.json
 quality.json
+provisioning.json
+*.json.lock
+report.jsonl.lock
 .benchmarks/
 .hypothesis/
 ```
@@ -277,7 +286,7 @@ src/pkcs11_check/
 
 ## Key features
 
-- **`pkcs11_check.raw`** - pure Python ctypes binding with v2.40/v3.0/v3.1/v3.2 interface negotiation, PQC mechanisms (ML-KEM, ML-DSA, SLH-DSA), all 68 standard functions
+- **`pkcs11_check.raw`** - pure Python ctypes binding with v2.40/v3.0/v3.1/v3.2 interface negotiation, PQC mechanisms (ML-KEM, ML-DSA, SLH-DSA), all 68 functions of v2.40 and the functions added in v3.x
 - **Crash-safe by default** - `--isolation auto` runs each test unit in its own subprocess, so a provider crash is recorded as that unit's result instead of killing the suite. `disabled-tests` files are for hangs/crashes you deliberately exclude up front, not a crash workaround
 - **CKR return codes** - for checks driven by the CKR table policy, `pkcs11-check test --ckr-strict ...` turns a recognized but nonpreferred rejection from XFAIL into FAIL. Review both outcomes; the flag enables no extra checks and certifies nothing. See [interpreting results](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md).
 - **Wycheproof + ACVP vectors** - cross-verification against C2SP and NIST test vectors
@@ -296,6 +305,13 @@ src/pkcs11_check/
 - `docs/providers.md` - PKCS#11 implementations pkcs11-check is exercised against
 - `docs/platform-support.md` - OS support matrix (Linux / Windows / macOS / FreeBSD)
 - `docs/roadmap.md` - planned and considered work
+
+## Contributing
+
+Push all your commits before you open a pull request: CI runs once, for the
+commit that the request has when it is opened. A later push does not start it,
+closing and reopening does not either, and "Re-run" repeats the old commit. Ask
+the maintainer to check later commits.
 
 ## License
 

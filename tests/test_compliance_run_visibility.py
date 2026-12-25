@@ -90,7 +90,7 @@ def test_text_keeps_an_expected_failure_alongside_a_failure(tmp_path: Path) -> N
 def test_no_issue_assigned_from_a_call_count_alone(tmp_path: Path) -> None:
     issue = _render(tmp_path, {"failed": 1, "xfailed": 1})
     info = issue["functions"]["C_GetInfo"]
-    assert info["passed"] == info["failed"] == info["xfailed"] == 0
+    assert info["passed"] is info["failed"] is info["xfailed"] is None
 
 
 def test_legacy_json_keeps_both_outcomes_separate(tmp_path: Path) -> None:

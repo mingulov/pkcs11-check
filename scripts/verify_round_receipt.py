@@ -12,8 +12,8 @@ by exact match only, never parsed as hex.
 Standard library only, deliberately: like ``release_check.py``, this runs
 in CI glue where third-party imports may be unavailable.
 
-Receipt schema (PINNED cross-repo contract; p11lab implements the
-producer side)::
+Receipt schema (PINNED cross-repo contract; the repository that
+starts the lanes implements the producer side)::
 
     {
       "receipt_contract_v": 1,
@@ -35,7 +35,7 @@ producer side)::
     }
 
 SHA fields are exact-match strings (no hex validation — opaque pins,
-``"PENDING-P11LAB"``-style values are legal during bring-up; equality is
+``"PENDING"``-style values are legal during bring-up; equality is
 what matters). ``*_hash`` + ``evidence_digest`` + ``bundle_identity`` +
 wheel values MUST match ``^[0-9a-f]{64}$``. ``attempt`` is int >= 1.
 ``job_ids`` must be an object (contents opaque). ``lanes`` must be a
@@ -48,13 +48,14 @@ over the concatenation, sorted by lane name, of
 ``b""`` by construction, but an empty lanes object never reaches
 recomputation: it fails the non-empty-closure check (rule 5) first.
 
-Evidence-digest producer contract (PINNED cross-repo; p11lab implements
-the producer side): each lane's ``evidence_digest`` is DEFINED AS the
-sha256 hex of the EXACT ``ledger.jsonl`` artifact bytes as uploaded --
+Evidence-digest producer contract (PINNED cross-repo; the repository that
+starts the lanes implements the producer side): each lane's
+``evidence_digest`` is DEFINED AS the sha256 hex of the EXACT
+``ledger.jsonl`` artifact bytes as uploaded --
 byte-for-byte, no canonicalization, no re-serialization. Recomputation
-enforcement (download the ledger, hash it, compare) is E5 release-job
-wiring; this verifier stays artifact-I/O-free by design (it checks the
-digest SHAPE and bundle binding, never the ledger bytes).
+enforcement (download the ledger, hash it, compare) is
+release-job wiring that does not exist yet; this verifier stays
+artifact-I/O-free by design (it checks the digest SHAPE and bundle binding, never the ledger bytes).
 
 Lock schema (PINNED; this file lives at
 ``.github/provider-round.lock.json``)::
@@ -66,10 +67,10 @@ Lock schema (PINNED; this file lives at
 
 Tier objects carry a non-empty ``lanes`` list of non-empty UTF-8-encodable strings plus
 ``quorum``/``budgets`` objects (presence-checked only — shapes and
-thresholds are TBD-E5). Staged
+thresholds are not decided yet). Staged
 Windows/macOS lanes (``win-softhsm2``, ``win-bouncyhsm``,
 ``mac-softhsm2``) are NOT in the initial lock; they land as staged
-additions in E5.
+additions later.
 
 Verification rules (normative):
 1. ``receipt_contract_v`` == lock ``receipt_contract_v``.

@@ -15,13 +15,14 @@ from tests._plain_cli_runner import PIPED
 
 
 class _Slot:
-    def __init__(self, refuse: bool = False) -> None:
+    def __init__(self, refuse: bool = False, mechanisms: tuple[int, ...] = (0x250,)) -> None:
         self.refuse = refuse
+        self.mechanisms = mechanisms
 
     def get_mechanisms(self) -> list[int]:
         if self.refuse:
             raise RuntimeError("C_GetMechanismList: CKR_DEVICE_ERROR")
-        return [0x250]
+        return list(self.mechanisms)
 
 
 class _Module:
@@ -68,6 +69,7 @@ def test_the_reason_is_given_and_the_number_is_unknown(
     report = json.loads(result.stdout)
     assert reason in report["mechanisms_error"]
     assert report["aggregate"]["mechanisms_supported"] is None
+    assert report["other_mechanisms"] is None
     assert set(report["mechanisms"].values()) == {"ERROR"}
 
     result = _report(tmp_path, monkeypatch, module, *options, "--output", "summary")
@@ -85,6 +87,20 @@ def test_a_module_that_answers_is_counted(tmp_path: Path, monkeypatch: pytest.Mo
     assert report["aggregate"]["mechanisms_supported"] == 1
 
 
+def test_mechanisms_that_the_report_does_not_list_are_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # SHA-256 and EC key generation are in the list; MD5 and a vendor mechanism are not.
+    module = _Module([_Slot(mechanisms=(0x250, 0x1040, 0x210, 0x80000001))])
+    report = json.loads(_report(tmp_path, monkeypatch, module).stdout)
+    assert report["aggregate"]["mechanisms_supported"] == 2
+    assert report["other_mechanisms"] == ["0x80000001", "MD5"]
+    text = _report(tmp_path, monkeypatch, module, "--output", "summary").stdout
+    assert "The token has 2 more that are not in this table: 0x80000001, MD5" in " ".join(
+        text.split()
+    )
+
+
 def test_functions_of_a_run_that_lost_a_process_are_a_lower_bound(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -100,4 +116,4 @@ def test_functions_of_a_run_that_lost_a_process_are_a_lower_bound(
     result = _report(tmp_path, monkeypatch, _Module([_Slot()]), *options)
     assert "test_sign.py" in json.loads(result.stdout)["coverage_gap"]
     result = _report(tmp_path, monkeypatch, _Module([_Slot()]), *options, "--output", "summary")
-    assert "tested or more: 1 test process(es)" in result.stdout.replace("\n", " ")
+    assert "called or more: 1 test process(es)" in result.stdout.replace("\n", " ")

@@ -27,8 +27,8 @@ unmapped verdict.
 
 OUT OF SCOPE (explicitly not implemented here): baseline
 freshness/replay (receipt/E4 domain); settle-N identical ledgers
-(orchestration, p11lab side); traceback-excerpt CONTENT (raw-stream
-access, p11lab side -- fw summaries carry LOCATORS); QEMU/platform
+(orchestration); traceback-excerpt CONTENT (raw-stream
+access -- the summaries here carry LOCATORS); QEMU/platform
 masking (admission/provenance); stop rules for repeats.
 """
 
@@ -40,7 +40,7 @@ from dataclasses import dataclass, field, replace
 
 from pkcs11_check.core.evidence.schema import LedgerHeader, LedgerRow, Outcome
 from pkcs11_check.core.moved_tests import shipped_moved_tests
-from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.nodeids import name_across_runs, testcases_tail
 
 #: Version string a rotation-delta bundle must carry (ComparisonAdmissionV1).
 DELTA_BUNDLE_VERSION = "ComparisonAdmissionV1"
@@ -128,6 +128,8 @@ class ComparisonVerdict:
     moved_files: Mapping[str, str] = field(default_factory=dict)  # old -> new
     raw: ComparisonVerdict | None = None  # without that mapping
     unmapped_files: Mapping[str, str] = field(default_factory=dict)  # old -> why not mapped
+    #: The tests have the names of `name_across_runs`: the installations are in two folders.
+    shared_names: bool = False
 
 
 def fingerprint(row: LedgerRow) -> tuple[str, ...]:
@@ -585,6 +587,32 @@ def view_node_id(node_id: str, moved_files: Mapping[str, str]) -> str:
     return shipped_moved_tests().new_nodeid(node_id) or node_id
 
 
+def _without_the_installation(
+    baseline: list[LedgerRow], candidate: list[LedgerRow], deltas: RotationDeltas
+) -> tuple[list[LedgerRow], list[LedgerRow], RotationDeltas]:
+    """The same rows with names that two installations in different folders share.
+
+    Nothing changes if the shipped tests are at the same place on both sides, or if a side
+    has a test at two places: those are two tests.
+    """
+
+    def places(rows: list[LedgerRow]) -> set[str]:
+        found = {(row.node_id, name_across_runs(row.node_id)) for row in rows}
+        return {full.removesuffix(name) for full, name in found if full != name}
+
+    if places(baseline) == places(candidate) or any(
+        len({row.node_id for row in rows}) != len({name_across_runs(row.node_id) for row in rows})
+        for rows in (baseline, candidate)
+    ):
+        return baseline, candidate, deltas
+    base, cand = (
+        [replace(row, node_id=name_across_runs(row.node_id)) for row in rows]
+        for rows in (baseline, candidate)
+    )
+    entries = (replace(each, case_id=name_across_runs(each.case_id)) for each in deltas.entries)
+    return base, cand, replace(deltas, entries=tuple(entries))
+
+
 def compare_moved_lanes(
     baseline: tuple[LedgerHeader, list[LedgerRow]],
     candidate: tuple[LedgerHeader, list[LedgerRow]],
@@ -599,7 +627,10 @@ def compare_moved_lanes(
     then declared these cases one by one. ``unmapped_files`` says why a recorded
     move was not used.
     """
-    raw = compare_lanes(baseline, candidate, deltas, quorum)
+    base, cand, deltas = _without_the_installation(baseline[1], candidate[1], deltas)
+    shared_names = base is not baseline[1]
+    baseline, candidate = (baseline[0], base), (candidate[0], cand)
+    raw = replace(compare_lanes(baseline, candidate, deltas, quorum), shared_names=shared_names)
     declared = {testcases_tail(entry.case_id).partition("::")[0] for entry in deltas.entries}
     moved = shipped_moved_tests()
     sides = [{row.node_id for row in rows} for _header, rows in (baseline, candidate)]
@@ -617,4 +648,6 @@ def compare_moved_lanes(
     mapped = compare_lanes(
         (baseline[0], view(baseline[1])), (candidate[0], view(candidate[1])), deltas, quorum
     )
-    return replace(mapped, moved_files=rename, raw=raw, unmapped_files=unmapped)
+    return replace(
+        mapped, moved_files=rename, raw=raw, unmapped_files=unmapped, shared_names=shared_names
+    )

@@ -4,12 +4,17 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    types: [opened]
+    types: [opened]  # once for each pull request; README.md tells contributors
     branches: [main, dev]
 
-# The free plan gives the account 20 jobs at a time, for all repositories together. This
-# repository takes at most 12: its runs wait in one queue, the three quick jobs of a run
-# come first, and the long ones start only if those pass (tests/test_ci_job_limit.py).
+# No job writes to the repository.
+permissions:
+  contents: read
+
+# The free plan gives the account 20 jobs at a time, for all repositories together. The runs
+# for a push or a pull request take at most 12: they wait in one queue, the three quick jobs
+# of a run come first, and the long ones start only if those pass (tests/test_ci_job_limit.py).
+# The publish workflows and pypi-gate.yml are not in this queue and can run at the same time.
 # `queue: max` keeps waiting runs; by default a new run replaces a waiting one.
 concurrency:
   group: ci
@@ -252,7 +257,7 @@ jobs:
         run: uv run pytest (Get-Content tests/_windows_contract_files.txt) -q --tb=short --timeout=60 -o addopts=
 
   smoke-windows:
-    # Real-Windows conformance gate (the workspace's Wine smoke only *reproduces*
+    # Real-Windows conformance gate (a run under Wine only *reproduces*
     # the ABI). uv installs the package normally, so the pytest plugin entry point
     # registers and the isolated `test` runner works natively -- unlike the Wine
     # src-only mount. SoftHSM2-for-Windows (disig portable) is the provider.

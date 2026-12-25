@@ -13,6 +13,7 @@ from typing import Any, cast
 import pytest
 
 from pkcs11_check import _plugin_report_attach, check_evidence
+from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKM_SHA224,
@@ -535,3 +536,57 @@ def test_a_real_run_saves_the_records_of_each_test(tmp_path: Path) -> None:
     # Its records are lost with the process; the reader still names the test.
     assert cases["test_dies"].checks is None and cases["test_dies"].unfinished
     assert not cases["test_checked"].unfinished and not cases["test_other"].unfinished
+
+
+_SHIPPED = "pkcs11_check/testcases/test_mech_digest.py::t"
+_PLACES = [
+    "src/",
+    "opt/venv/lib/python3.12/site-packages/",
+    "D:/a/testcases/venv/Lib/site-packages/",
+]
+
+
+@pytest.mark.parametrize("old_place", _PLACES)
+@pytest.mark.parametrize("new_place", _PLACES)
+def test_the_place_of_the_installation_does_not_matter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_place: str, new_place: str
+) -> None:
+    def log(name: str, place: str, *checks: dict[str, str]) -> Path:
+        row = {**_row("t", *checks, planned=1), "nodeid": place + _SHIPPED}
+        return _log(tmp_path / name, row)
+
+    old, new = log("old", old_place, _check(_BYTES)), log("new", new_place, _check(_BYTES))
+    assert report_main(["checks", "--report-log", str(new), "--before", str(old)]) == 0
+    assert "Compared with the earlier report: 1" in capsys.readouterr().out
+    weak = log("weak", new_place, _check("presence"))
+    assert report_main(["checks", "--report-log", str(weak), "--before", str(old)]) == 1
+    assert "Checked less than before: 1" in capsys.readouterr().out
+
+
+def test_tests_of_other_folders_keep_their_whole_name(tmp_path: Path) -> None:
+    names = [
+        "src/pkcs11_check/testcases/test_a.py::t",
+        "mine/testcases/test_a.py::t",
+        "other/testcases/test_a.py::t",
+        "test_a.py::t",
+    ]
+    rows = [{**_row("t"), "nodeid": name} for name in names]
+    assert sorted(read_checks(_log(tmp_path / "log", *rows))) == sorted(
+        ["testcases/test_a.py::t", *names[1:]]
+    )
+
+
+def test_a_test_file_that_moved_is_found_again(tmp_path: Path) -> None:
+    (old, new) = next(iter(shipped_moved_tests().files.items()))
+    logs = [
+        read_checks(
+            _log(
+                tmp_path / str(number),
+                {**_row("t", _check(_BYTES), planned=1), "nodeid": f"src/pkcs11_check/{file}::t"},
+            )
+        )
+        for number, file in enumerate((old, new))
+    ]
+    for before, after in (logs, logs[::-1]):
+        changes = compare_checks(before, after)
+        assert changes["compared"] == 1 and not changes["passed_only_before"]

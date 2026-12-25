@@ -733,8 +733,11 @@ def render_text(
     base_fail, curr_fail = cmp.summary["failed"]
     base_crash, curr_crash = cmp.summary["crash"]
     base_skip, curr_skip = cmp.summary["skipped"]
+    # The summary counts a crash as a failure too. In the text each test has one line.
+    all_failures_increase = curr_fail > base_fail
+    base_fail, curr_fail = base_fail - base_crash, curr_fail - curr_crash
 
-    fail_increase = curr_fail > base_fail
+    fail_increase = all_failures_increase and curr_fail > base_fail
     crash_increase = curr_crash > base_crash
 
     def p(line: str = "") -> None:

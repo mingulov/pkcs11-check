@@ -77,7 +77,7 @@ def test_observed_functions_do_not_follow_the_parent(tmp_path: Path) -> None:
     label = PureWindowsPath("D:/test_sign/package/src/pkcs11_check/testcases/test_digest.py")
     native = _projection(tmp_path, str(label), "run", "xfailed", observed=True)
     assert native["functions"]["C_Sign"]["status"] == "NOT_TESTED"
-    assert native["functions"]["C_GetInfo"]["tests"] == 3
+    assert native["functions"]["C_GetInfo"]["calls"] == 3
     assert native == _projection(tmp_path, label.as_posix(), "run", "xfailed", observed=True)
 
 

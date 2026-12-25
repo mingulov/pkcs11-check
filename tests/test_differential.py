@@ -1539,9 +1539,7 @@ def test_cross_platform_nodeids_compare_as_one_test() -> None:
     disagreements = find_disagreements({"windows": windows, "posix": posix})
 
     assert len(disagreements) == 1
-    assert disagreements[0].nodeid == (
-        "src/pkcs11_check/testcases/wycheproof/test_rsa.py::test_kat[v1]"
-    )
+    assert disagreements[0].nodeid == "testcases/wycheproof/test_rsa.py::test_kat[v1]"
 
 
 def _call(nodeid: str, outcome: str) -> dict[str, object]:
@@ -1692,3 +1690,21 @@ def test_nodeid_filter_restricts_to_kat_suites() -> None:
     }
     d = find_disagreements(per_provider, nodeid_filter=frozenset({"wp.py::kat[v]"}))
     assert [x.nodeid for x in d] == ["wp.py::kat[v]"]
+
+
+def test_differential_compares_installations_in_different_folders(tmp_path) -> None:
+    kat = "pkcs11_check/testcases/wycheproof/test_rsa.py::test_kat[a]"
+    a = _write_artifact(tmp_path, "a", {f"opt/one/site-packages/{kat}": "passed"})
+    b = _write_artifact(tmp_path, "b", {f"src/{kat}": "failed"})
+    c = _write_artifact(tmp_path, "c", {f"src/{kat}": "passed"})
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", f"c={c}"])
+    assert result.exit_code == 1, result.output
+    assert "odd-one-out=b" in result.output and "1 comparable" in result.output
+
+
+def test_differential_keeps_tests_of_other_folders_apart(tmp_path) -> None:
+    a = _write_artifact(tmp_path, "a", {"one/testcases/test_x.py::t": "passed"})
+    b = _write_artifact(tmp_path, "b", {"two/testcases/test_x.py::t": "failed"})
+    result = runner.invoke(app, ["differential", "--all", f"a={a}", f"b={b}"])
+    assert result.exit_code == 2
+    assert "no comparable node-ids" in result.output

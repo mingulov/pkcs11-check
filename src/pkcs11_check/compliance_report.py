@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.compliance import ComplianceNote, get_notes
+from pkcs11_check.core.loader import MechValue
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
     logical_test_vote,
@@ -45,6 +46,19 @@ _COMPLIANCE_NOTE_FIELDS: tuple[str, ...] = (
     "reference",
     "test_id",
     "nodeid",
+)
+
+
+#: The outcomes that a row of the function table has.
+_OUTCOME_COLUMNS = (
+    "passed",
+    "failed",
+    "skipped",
+    "xfailed",
+    "xpassed",
+    "error",
+    "crashed",
+    "timeout",
 )
 
 
@@ -570,12 +584,15 @@ class _MechanismProbe:
     mechanisms: dict[str, str]
     error: str | None = None
     slot_missing: bool = False
+    #: Mechanisms of the token that the standard list lacks, or None if not known.
+    others: tuple[str, ...] | None = None
 
     def as_probe(self) -> dict[str, Any]:
         return {
             "mechanisms": self.mechanisms,
             "mechanisms_error": self.error,
             "slot_missing": self.slot_missing,
+            "other_mechanisms": None if self.others is None else list(self.others),
         }
 
 
@@ -628,7 +645,12 @@ def _collect_mechanisms(module: Any, slot_index: int = 0) -> _MechanismProbe:
         else:
             result[mech_name] = "NOT_SUPPORTED"
 
-    return _MechanismProbe(result)
+    listed: set[int | None] = {catalog_ids.get(name) for name in STANDARD_MECHANISMS}
+    others = {MechValue(number).name for number in supported_ids - listed}
+    # An adapter without numbers gives only names.
+    others |= {str(getattr(m, "name", m)) for m in supported if not isinstance(m, int)}
+    others -= set(STANDARD_MECHANISMS)
+    return _MechanismProbe(result, others=tuple(sorted(others)))
 
 
 def _file_base(label: str) -> str:
@@ -1105,13 +1127,16 @@ def _counts_from_coverage_payload(coverage: Mapping[str, Any]) -> dict[str, dict
         called_names = set()
     raw_called_counts = raw_fc.get("called_counts")
     called_counts = raw_called_counts if isinstance(raw_called_counts, Mapping) else {}
-    called_names.update(str(name) for name in called_counts if isinstance(name, str))
+    raw_bootstrap = raw_fc.get("bootstrap_counts")
+    bootstrap_counts = raw_bootstrap if isinstance(raw_bootstrap, Mapping) else {}
+    for counts in (called_counts, bootstrap_counts):
+        called_names.update(str(name) for name in counts if isinstance(name, str))
     if not called_names:
         return None
 
     result: dict[str, dict[str, int]] = {}
     for name in sorted(called_names):
-        count = _count_value(called_counts.get(name))
+        count = _count_value(called_counts.get(name)) + _count_value(bootstrap_counts.get(name))
         if count <= 0:
             count = 1
         result[name] = {"tests": count}
@@ -2216,16 +2241,39 @@ def _load_observed_function_coverage(
         )
         if fused_log is not None:
             fused_log["streamed"] = True
-        if report_counts:
-            observed.update(report_counts)
+        for name, row in (report_counts or {}).items():
+            # The trace says what the tests found, the coverage how many calls there were.
+            calls = observed.get(name, {}).get("tests")
+            observed[name] = row if calls is None else {**row, "calls": calls}
 
     return observed or None
 
 
+#: The states of a function for which nothing says what a test found.
+_WITHOUT_TESTS = frozenset({"CALLED", "NOT_TESTED", "UNKNOWN"})
+
+
+def _count_tested(functions: Mapping[str, Mapping[str, Any]]) -> int:
+    untested = {*_WITHOUT_TESTS, "SKIP"}
+    return sum(1 for row in functions.values() if row["status"] not in untested)
+
+
+def _row_without_tests(status: str, calls: int | None) -> dict[str, Any]:
+    """The row of a function for which nothing says what the tests found."""
+    return {"status": status, "calls": calls, "tests": None, **dict.fromkeys(_OUTCOME_COLUMNS)}
+
+
 def _classify_functions_from_observed_coverage(
     observed_function_counts: Mapping[str, Mapping[str, int]],
+    *,
+    incomplete: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Classify functions from observed C_* calls, not filename keywords."""
+    """Classify functions from observed C_* calls, not filename keywords.
+
+    Coverage only counts calls. Without a trace nothing says which tests made them, so such
+    a function is ``CALLED`` and its numbers of tests are None. With ``incomplete`` coverage
+    a function without a recorded call may have been called: ``UNKNOWN``.
+    """
     result: dict[str, dict[str, Any]] = {}
 
     for func_name in STANDARD_FUNCTIONS:
@@ -2237,9 +2285,16 @@ def _classify_functions_from_observed_coverage(
             explicit_tests = _count_value(raw_counts.get("tests"))
             outcome_total = sum(totals[key] for key in _OUTCOME_KEYS)
             totals["tests"] = max(explicit_tests, outcome_total)
+            if not outcome_total and totals["tests"]:
+                result[func_name] = _row_without_tests("CALLED", totals["tests"])
+                continue
+        elif incomplete:
+            result[func_name] = _row_without_tests("UNKNOWN", None)
+            continue
 
         result[func_name] = {
             "status": _status_from_counts(totals),
+            "calls": 0 if raw_counts is None else raw_counts.get("calls"),
             "tests": totals["tests"],
             "passed": totals["passed"],
             "failed": totals["failed"],
@@ -2280,6 +2335,7 @@ def _classify_functions(
 
         result[func_name] = {
             "status": status,
+            "calls": None,
             "tests": total_tests,
             "passed": totals["passed"],
             "failed": totals["failed"],
@@ -2459,6 +2515,7 @@ def generate_report(
         interface_version = str(module_probe.get("interface_version", "2.40"))
         mechanisms = dict(module_probe.get("mechanisms", {}))
         mechanisms_error = module_probe.get("mechanisms_error")
+        other_mechanisms = module_probe.get("other_mechanisms")
     else:
         if module is None:
             raise TypeError("generate_report() requires module or module_probe")
@@ -2467,6 +2524,7 @@ def generate_report(
         # Mechanism support
         probed = _collect_mechanisms(module, slot_index=slot_index)
         mechanisms, mechanisms_error = probed.mechanisms, probed.error
+        other_mechanisms = None if probed.others is None else list(probed.others)
 
     # Function coverage from test results. The summary-to-sidecar
     # association is resolved once, before both count and note extraction,
@@ -2479,6 +2537,9 @@ def generate_report(
     selected: Any = None
     selected_snapshot: _SelectedFileSnapshot | None = None
     have_selected = False
+    functions_called: int | None = None
+    functions_tested: int | None = None
+    gap = ""
     if test_results_payload is not None and test_results_path is not None:
         selected = test_results_payload
         selected_summary = selected if isinstance(selected, Mapping) else None
@@ -2517,16 +2578,25 @@ def generate_report(
             selected_snapshot,
             fused_log,
         )
+        coverage = _coverage_mapping_from_payload(selected_summary) if selected_summary else None
+        gap = coverage_gap(coverage)
         if observed_function_counts is not None:
             functions = _classify_functions_from_observed_coverage(
-                observed_function_counts,
+                observed_function_counts, incomplete=bool(gap)
             )
+            functions_called = sum(1 for row in functions.values() if row["calls"] or row["tests"])
+            if any(row["status"] not in _WITHOUT_TESTS for row in functions.values()):
+                functions_tested = _count_tested(functions)
         else:
             functions = _classify_functions(test_counts)
+            functions_tested = _count_tested(functions)
+            if _called_functions_from_payload(selected_summary) == frozenset() and not gap:
+                functions_called = 0
     else:
         functions = {
             f: {
                 "status": "NOT_TESTED",
+                "calls": None,
                 "tests": 0,
                 "passed": 0,
                 "failed": 0,
@@ -2572,7 +2642,6 @@ def generate_report(
     mechs_supported = (
         None if mechanisms_error else sum(1 for v in mechanisms.values() if v == "SUPPORTED")
     )
-    funcs_tested = sum(1 for v in functions.values() if v["status"] not in {"NOT_TESTED", "SKIP"})
     ckr_total = ckr_coverage["total_specs"]
     ckr_tested = ckr_coverage["tested"]
     ckr_pct = round(ckr_tested / ckr_total * 100, 1) if ckr_total > 0 else 0.0
@@ -2597,11 +2666,9 @@ def generate_report(
         "timestamp": datetime.now(UTC).isoformat(),
         "mechanisms": mechanisms,
         "mechanisms_error": mechanisms_error,
+        "other_mechanisms": other_mechanisms,
         "functions": functions,
-        "coverage_gap": coverage_gap(
-            _coverage_mapping_from_payload(selected_summary) if selected_summary else None
-        )
-        or None,
+        "coverage_gap": gap or None,
         "run_summary": run_summary,
         "ckr_coverage": ckr_coverage,
         "compliance_notes": compliance_notes,
@@ -2611,7 +2678,8 @@ def generate_report(
         "aggregate": {
             "mechanisms_supported": mechs_supported,
             "mechanisms_total": len(STANDARD_MECHANISMS),
-            "functions_tested": funcs_tested,
+            "functions_called": functions_called,
+            "functions_tested": functions_tested,
             "functions_total": len(STANDARD_FUNCTIONS),
             "ckr_coverage_pct": ckr_pct,
         },

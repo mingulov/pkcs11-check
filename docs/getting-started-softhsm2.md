@@ -76,7 +76,9 @@ check the downloaded sources.
 
 ## 4. Run and see results
 
-Start small - a quick functional run prints a summary to the console:
+Start small. This run takes some minutes and prints a summary to the console. A
+failed test, and so exit code 1, is normal here: the suite also finds faults of
+SoftHSM2. [Interpreting results](interpreting-results.md) explains the numbers.
 
 ```bash
 pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \

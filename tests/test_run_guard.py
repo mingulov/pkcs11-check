@@ -183,6 +183,8 @@ def test_cli_second_run_refused_before_reset(
                 str(module),
                 "--state-file",
                 str(state_file),
+                "--output",
+                "json",
                 "--output-file",
                 str(results_file),
                 "--isolation",

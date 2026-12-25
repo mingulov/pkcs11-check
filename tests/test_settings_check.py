@@ -406,6 +406,25 @@ def test_a_misspelt_variable_is_named_without_its_value(
         assert "P11TEST_PIN_OF_LAB is set" in output and _SECRET not in output
 
 
+def test_a_listing_and_a_shard_plan_name_a_misspelt_variable(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("P11TEST_PINN", _SECRET)
+    monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(tmp_path / "no-data"))
+    monkeypatch.setattr(
+        list_tests_cmd, "collect_pytest_nodeids_with_files", lambda *_a, **_k: [("a::t", "a")]
+    )
+    result = PlainCliRunner().invoke(app, ["list-tests"])
+    assert result.exit_code == 0 and result.stdout == "a::t\n"
+    plan = ["plan-shards", "--shards", "1", "--module", "m.so", "--out", "plan"]
+    planned = PlainCliRunner().invoke(app, [*plan, "--runtime-equivalence-sha256", "0" * 64])
+    assert planned.exit_code == 2
+    assert "run `pkcs11-check fetch-data all`" in " ".join(planned.stderr.split())
+    for text in (result.stderr, planned.stderr):
+        assert "P11TEST_PINN is set, but there is no such setting" in text
+        assert _SECRET not in text
+
+
 def test_a_variable_of_a_worker_is_known(
     provider: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -501,3 +520,85 @@ def test_a_configured_key_that_is_named_is_accepted(provider: _Provider) -> None
         *("--wrap-key-source", "configured", "--wrap-key-label", "kek"),
     )
     assert result.exit_code == 0, result.output
+
+
+# -- the kind of report -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["jsno", "JSON", "yaml", ""])
+def test_an_unknown_kind_of_report_is_refused_before_the_run(
+    provider: _Provider, value: str
+) -> None:
+    result = _call("test", "--output", value, "--output-file", "r.json")
+    assert result.exit_code == 2, result.output
+    assert "Invalid value" in result.output and "'json'" in result.output
+    assert not provider.runs and not Path("r.json").exists()
+
+
+@pytest.mark.parametrize("mode", ["auto", "none"])
+def test_a_report_file_without_a_kind_of_report_is_refused(provider: _Provider, mode: str) -> None:
+    result = _call("test", "--isolation", mode, "--output-file", "r.json")
+    assert result.exit_code == 2, result.output
+    (error,) = _errors(result.output)
+    assert "--output-file" in error and "add --output json or --output junit" in error
+    assert not provider.runs
+
+
+@pytest.mark.parametrize("where", ["variable", "file"])
+def test_a_kind_of_report_that_does_not_count_is_named(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    if where == "variable":
+        monkeypatch.setenv("P11TEST_OUTPUT", "json")
+    else:
+        _toml('output = "json"\n')
+    result = _call("test", "--output-file", "r.json")
+    assert result.exit_code == 2, result.output
+    (error,) = _errors(result.output)
+    assert "add --output json" in error
+    named = "P11TEST_OUTPUT" if where == "variable" else "output in pkcs11_check.toml"
+    assert f"{named} has no effect" in error
+
+
+def test_an_impossible_kind_of_report_in_a_variable_is_refused(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("P11TEST_OUTPUT", "jsno")
+    result = _call("test")
+    assert result.exit_code == 2, result.output
+    (error,) = _errors(result.output)
+    assert "P11TEST_OUTPUT: input should be 'rich', 'json' or 'junit'" in error
+
+
+@pytest.mark.parametrize(
+    ("arguments", "option", "name"),
+    [
+        (("json", "--output-file", "."), "--output-file", "."),
+        (("junit", "--output-file", "taken"), "--output-file", "taken"),
+        (("json", "--junit-file", "taken"), "--junit-file", "taken"),
+        (("json",), "--output-file", "pkcs11-check-results.json"),
+    ],
+)
+def test_a_folder_is_no_report_file(
+    provider: _Provider, arguments: tuple[str, ...], option: str, name: str
+) -> None:
+    if name != ".":
+        Path(name).mkdir()
+    result = _call("test", "--isolation", "file", "--output", *arguments)
+    assert result.exit_code == 2, result.output
+    (error,) = _errors(result.output)
+    assert f"{option}: this is a folder, not a file: {name}" in error
+    assert not provider.runs
+
+
+@pytest.mark.parametrize("arguments", [(), ("--output-file", ""), ("--output", "rich")])
+def test_a_run_without_a_report_goes_on(provider: _Provider, arguments: tuple[str, ...]) -> None:
+    assert _call("test", "--isolation", "file", *arguments).exit_code == 0
+    assert provider.runs
+
+
+@pytest.mark.parametrize("kind", ["json", "junit"])
+def test_a_report_with_a_kind_is_accepted(provider: _Provider, kind: str) -> None:
+    result = _call("test", "--isolation", "file", "--output", kind, "--output-file", "r.out")
+    assert result.exit_code == 0, result.output
+    assert provider.runs

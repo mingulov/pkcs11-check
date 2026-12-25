@@ -109,7 +109,7 @@ class P11TestConfig(BaseSettings):
     max_sessions: int = 1
     skip_unsupported: bool = True
     log_level: str = "INFO"
-    output: str = "rich"
+    output: Literal["rich", "json", "junit"] = "rich"
     disabled_tests_file: Path | None = None
     # Per-test CK_RV trace (off by default). rv_trace_compact = ring-buffer
     # window size N (last-N entries); None = full capture. See docs/rv-trace-design.md.

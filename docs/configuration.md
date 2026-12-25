@@ -133,7 +133,7 @@ The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a ca
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
-| `output` | `P11TEST_OUTPUT` | `rich` | CLI only | `rich`, `json`, or `junit`. Only `--output` applies. |
+| `output` | `P11TEST_OUTPUT` | `rich` | CLI only | `rich`, `json`, or `junit`. Only `--output` applies. `--output-file` needs `json` or `junit`. |
 | `log_level` | `P11TEST_LOG_LEVEL` | `INFO` | CLI only | Standard Python level name. Only the global `--log-level` flag applies. |
 | `rv_trace` | `P11TEST_RV_TRACE` | `false` | CLI > env > TOML | Record every `CK_RV` per test. See [rv-trace-design.md](rv-trace-design.md). The `PKCS11_CHECK_RV_TRACE` switch (below) also enables it. |
 | `rv_trace_compact` | `P11TEST_RV_TRACE_COMPACT` | none | CLI > env > TOML | Keep only the last N trace entries instead of all; at least 1. |
@@ -224,8 +224,8 @@ itself): `PKCS11_CHECK_BUILD_PROVENANCE`,
 `PKCS11_CHECK_RV_TRACE_JOURNAL`, `PKCS11_CHECK_RV_TRACE_JOURNAL_DIR`,
 `PKCS11_CHECK_SELECTION_MANIFEST`, `PKCS11_CHECK_STATE_INLINE_RECORDS`,
 `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_CONF_ENV`,
-`PKCS11_CHECK_TOKEN_MINT_CMD`, `PKCS11_CHECK_UNIT_CHILD`. This list rots;
-the authoritative inventory is always
+`PKCS11_CHECK_TOKEN_MINT_CMD`, `PKCS11_CHECK_UNIT_CHILD`. The list can be
+incomplete; this command gives the current one:
 `grep -rho 'PKCS11_CHECK_[A-Z0-9_]*' src/ --include='*.py' | sort -u`.
 
 ## When a setting seems to be ignored
