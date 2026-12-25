@@ -45,7 +45,7 @@ _RS = SimpleNamespace(raw=None, sh=1)
 
 
 def _tell(monkeypatch: pytest.MonkeyPatch, values: dict[Any, Any]) -> None:
-    monkeypatch.setattr(schemes, "read_attributes", lambda _raw, _sh, _handle, _asked: values)
+    monkeypatch.setattr(schemes, "told_attribute", lambda _raw, _sh, _key, asked: values.get(asked))
 
 
 def _judge(check: schemes.HostCheck, mechanism: int, signature: bytes) -> None:
@@ -150,7 +150,7 @@ def test_only_a_refusal_to_tell_is_ignored(monkeypatch: pytest.MonkeyPatch) -> N
         def read(*_args: Any) -> None:
             raise CkrAssertionError("read", int(rv), "C_GetAttributeValue")
 
-        monkeypatch.setattr(schemes, "read_attributes", read)
+        monkeypatch.setattr(schemes, "told_attribute", read)
 
     answer(CKR_ATTRIBUTE_TYPE_INVALID)
     assert schemes._told(_RS, 1, CKA_VALUE) is None

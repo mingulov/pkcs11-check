@@ -29,8 +29,8 @@ from pkcs11_check.raw.pack_mechanisms import mech_pss
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     gen_keypair,
-    read_attributes,
     sign_single,
+    told_attribute,
     verify_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
@@ -172,12 +172,11 @@ def _told(rs: Any, handle: int, *attributes: int) -> list[bytes] | None:
     Other tests judge that. Here C_Verify takes the place of the host then.
     """
     try:
-        attrs = read_attributes(rs.raw, rs.sh, handle, list(attributes))
+        values = [told_attribute(rs.raw, rs.sh, handle, attribute) for attribute in attributes]
     except CkrAssertionError as exc:
         if not is_refusal(exc.rv):
             raise
         return None
-    values = [attrs.get(attribute) for attribute in attributes]
     found = [value for value in values if isinstance(value, bytes) and value]
     return found if len(found) == len(attributes) else None
 
