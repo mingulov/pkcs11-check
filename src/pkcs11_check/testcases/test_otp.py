@@ -429,14 +429,19 @@ def _import_hotp_key(rs: Any, usage: int) -> tuple[int, int]:
     }
     otp: dict[Any, Any] = {
         CKA_OTP_FORMAT: CK_OTP_FORMAT_DECIMAL,
-        CKA_OTP_LENGTH: 6,
         CKA_OTP_COUNTER: bytes(8),
         **_COUNTER_IS_GIVEN,
     }
     try:
-        return create_object(rs.raw, rs.sh, {**plain, **otp}), 6
+        for digits in (6, 8, 7):  # a token may have one length only
+            try:
+                length: dict[Any, Any] = {CKA_OTP_LENGTH: digits}
+                return create_object(rs.raw, rs.sh, {**plain, **otp, **length}), digits
+            except CkrAssertionError as exc:
+                if exc.rv != CKR_ATTRIBUTE_VALUE_INVALID or digits == 7:
+                    raise
     except CkrAssertionError as exc:
-        if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
+        if exc.rv not in (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_VALUE_INVALID):
             raise
         key = create_object(rs.raw, rs.sh, plain)
         record_as(

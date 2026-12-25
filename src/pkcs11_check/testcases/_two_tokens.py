@@ -12,7 +12,7 @@ import hashlib
 import os
 import secrets
 from collections.abc import Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import byref
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_CLASS,
     CKA_DECRYPT,
+    CKA_DERIVE,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
     CKA_LABEL,
@@ -100,6 +101,7 @@ from pkcs11_check.testcases._further_session import (
     READ_WRITE,
     check_session_count_refusal,
 )
+from pkcs11_check.testcases._own_objects import hides_the_label
 
 TESTED, SECOND = "the tested token", "the second token"
 _USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
@@ -140,6 +142,8 @@ class Side:
     writable: bool = True
     #: The session objects that a test made and has not destroyed.
     made: list[int] = field(default_factory=list)
+    #: The handles of dead objects. Another object, also one of the user, may have the number.
+    ended: set[int] = field(default_factory=set)
 
     def ask(self, function: str, *args: Any) -> int:
         """The answer to a call. A function that the module does not have is not supported."""
@@ -163,6 +167,7 @@ class Side:
             if rv == CKR_OK:
                 self.sh, self.writable = int(made.value), bool(flags & CKF_RW_SESSION)
                 self.made.clear()  # they ended with the session before
+                self.ended.clear()
             if rv not in (CKR_SESSION_COUNT, CKR_TOKEN_WRITE_PROTECTED):
                 break
         return rv
@@ -198,6 +203,7 @@ class Side:
 
     def log_out(self) -> None:
         rv = self.ask("C_Logout", self.sh)
+        self.made.clear()  # the private ones ended, and a login may give their numbers away
         if rv not in (CKR_OK, CKR_USER_NOT_LOGGED_IN):
             raise RefusedError(self, "C_Logout", rv)
 
@@ -206,6 +212,7 @@ class Side:
     def _make(self, function: str, attributes: Sequence[PackedAttribute], *mechanism: Any) -> int:
         wanted, made = template(*attributes), CK_OBJECT_HANDLE(0)
         self.need(function, self.sh, *mechanism, wanted.ptr, wanted.count, byref(made))
+        self.ended.discard(int(made.value))
         stored = [each.storage.value for each in attributes if each.attribute.type == CKA_TOKEN]
         if stored == [0]:
             self.made.append(int(made.value))
@@ -273,22 +280,62 @@ class Side:
         size = int(wanted[0].ulValueLen)
         return rv, bytes(room[:size]) if rv == CKR_OK and size <= len(room) else b""
 
+    def _read_into(self, room: Any, attribute: int, handle: int) -> int:
+        wanted = (CK_ATTRIBUTE * 1)()
+        wanted[0].type, wanted[0].ulValueLen = attribute, ctypes.sizeof(room)
+        wanted[0].pValue = ctypes.addressof(room)
+        return self.ask("C_GetAttributeValue", self.sh, handle, wanted, 1)
+
     def names_an_object(self, handle: int) -> bool:
         """Whether ``handle`` is one of an object of this token itself."""
-        kind = CK_ULONG(0)
-        wanted = (CK_ATTRIBUTE * 1)()
-        wanted[0].type, wanted[0].ulValueLen = CKA_CLASS, ctypes.sizeof(kind)
-        wanted[0].pValue = ctypes.addressof(kind)
-        return self.ask("C_GetAttributeValue", self.sh, handle, wanted, 1) == CKR_OK
+        return self._read_into(CK_ULONG(0), int(CKA_CLASS), handle) == CKR_OK
+
+    def follows(self, owner: Side, handle: int) -> bool:
+        """Whether this session sees a change that ``owner`` makes to its own key.
+
+        It shows without a label that the handle names that key here too. Nothing is changed
+        in this session, and the key is as before.
+        """
+
+        def read(side: Side) -> bool | None:
+            value = ctypes.c_ubyte(0)
+            rv = side._read_into(value, int(CKA_DERIVE), handle)
+            return bool(value.value) if rv == CKR_OK else None
+
+        def write(value: bool) -> bool:
+            wanted = template(attr_bool(CKA_DERIVE, value))
+            given = wanted.ptr, wanted.count
+            return owner.ask("C_SetAttributeValue", owner.sh, handle, *given) == CKR_OK
+
+        if (first := read(owner)) is None or read(self) != first or not write(not first):
+            return False
+        followed = read(self) == (not first)
+        return write(first) and followed and read(self) == first
 
     def find(self, label: bytes) -> list[int]:
         return list(run_alone(search_steps(self, label)))
 
     def destroy(self, *handles: int) -> None:
+        """Destroy objects that a test made. An object is destroyed once."""
         for handle in handles:
-            self.ask("C_DestroyObject", self.sh, handle)
+            if handle in self.ended:
+                continue
+            if self.ask("C_DestroyObject", self.sh, handle) == CKR_OK:
+                self.ended.add(handle)
             if handle in self.made:
                 self.made.remove(handle)
+
+    def destroy_named(self, label: bytes) -> None:
+        """Destroy what a search finds, unless it is an object with another label.
+
+        The user may have objects too, and a module may ignore the template of a search.
+        """
+        found = self.find(label)
+        told = {handle: self.label_of(handle) for handle in found}
+        hidden = [handle for handle in found if hides_the_label(*told[handle])]
+        if hidden and self.find(new_label()):
+            hidden = []
+        self.destroy(*(h for h in found if told[h] == (CKR_OK, label) or h in hidden))
 
     # -- operations ----------------------------------------------------------------
 
@@ -304,6 +351,9 @@ class Side:
 class TwoTokens:
     tested: Side
     second: Side
+    #: C_Login to the second token, if it is refused only while the user is logged in to the
+    #: tested one.
+    refused_beside: RefusedError | None = None
 
     def both(self) -> tuple[Side, Side]:
         return self.tested, self.second
@@ -508,6 +558,7 @@ class SecondSession:
         self._raw = raw
         self._pin = config.other_pin.get_secret_value().encode() if config.other_pin else None
         self._refused: str | None = None
+        self._refused_beside: RefusedError | None = None
         slot_id = second_slot_id(raw, config.other_slot, tested_slot, os.environ)
         self._tested_flags = self._token_flags(tested_slot)
         flags = self._token_flags(slot_id)
@@ -541,9 +592,9 @@ class SecondSession:
             login_required=bool(self._tested_flags & CKF_LOGIN_REQUIRED),
             writable=not self._tested_flags & CKF_WRITE_PROTECTED,
         )
-        return TwoTokens(tested, self.ready())
+        return TwoTokens(tested, self.ready(tested), self._refused_beside)
 
-    def ready(self) -> Side:
+    def ready(self, tested: Side) -> Side:
         """The open session, with the user logged in if the PIN is given."""
         side = self.side
         if self._refused is not None:  # a wrong PIN is sent once
@@ -556,16 +607,42 @@ class SecondSession:
             if rv != CKR_OK:
                 with preparing("be used together with the tested one"):
                     raise RefusedError(side, "C_OpenSession", rv)
-        if side.pin is not None and not side.is_logged_in():
-            try:
-                side.log_in()
-            except RefusedError as refused:
-                if refused.rv in (CKR_PIN_INCORRECT, CKR_PIN_LOCKED):
-                    self._refused = f"the second token refuses P11TEST_OTHER_PIN: {refused}"
-                    raise RuntimeError(self._refused) from None
-                with preparing("log in"):
-                    raise
+        if side.pin is None or self._refused_beside is not None or side.is_logged_in():
+            return side
+        try:
+            self._log_in()
+        except RefusedError as refused:
+            if refused.rv not in LIMITS and self._logs_in_without(tested):
+                self._refused_beside = refused
+                return side
+            with preparing("log in"):
+                raise
         return side
+
+    def _log_in(self) -> None:
+        try:
+            self.side.log_in()
+        except RefusedError as refused:
+            if refused.rv in (CKR_PIN_INCORRECT, CKR_PIN_LOCKED):
+                self._refused = f"the second token refuses P11TEST_OTHER_PIN: {refused}"
+                raise RuntimeError(self._refused) from None
+            raise
+
+    def _logs_in_without(self, tested: Side) -> bool:
+        """Whether the same login works as soon as nobody is logged in to the tested token."""
+        if tested.pin is None or tested.sh == self.side.sh or not tested.is_logged_in():
+            return False
+        try:
+            tested.log_out()
+            self._log_in()
+            works = True
+        except RefusedError:
+            works = False
+        with suppress(RefusedError):
+            if works:
+                self.side.log_out()
+            tested.log_in()
+        return works
 
     def close(self) -> None:
         if self.side.sh:

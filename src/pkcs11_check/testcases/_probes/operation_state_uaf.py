@@ -747,8 +747,9 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         xsession_rv2 = raw.C_Sign(signer, data, 16, sig_buf, ctypes.byref(sig_len))
         print(f"XSESSION_SIGN_RV2:0x{xsession_rv2:08x}")
 
-    # --- clean up session B and token object (best-effort; may already be gone) ---
-    raw.C_DestroyObject(destroyer, token_key.value)
+    # --- clean up session B and the token object, whose number is free once it is gone ---
+    if destroy_rv != CKR_OK:
+        raw.C_DestroyObject(destroyer, token_key.value)
     raw.C_CloseSession(sh_b)
 
     cleanup()

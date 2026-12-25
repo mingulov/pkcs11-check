@@ -86,6 +86,9 @@ _RESULTS: dict[str, Callable[[bytes, bytes], bytes]] = {
 
 
 class HandleModule:
+    #: Correct, but unusual: C_GetAttributeValue does not give CKA_LABEL.
+    hides_labels = False
+
     def __init__(self, mode: str = "") -> None:
         self.mode = mode
         self.sessions: dict[int, _Session] = {}
@@ -284,6 +287,8 @@ class HandleModule:
     def C_GetAttributeValue(self, _sh: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
         if (found := self._find(handle, "read")) is None:
             return int(ck.CKR_OBJECT_HANDLE_INVALID)
+        if self.hides_labels and any(int(each.type) == _LABEL for each in wanted[: int(n)]):
+            return int(ck.CKR_ATTRIBUTE_SENSITIVE)
         for each in wanted[: int(n)]:
             value = found.attributes.get(int(each.type), b"")
             if each.pValue:
@@ -526,10 +531,12 @@ class HandleModule:
     def C_SetOperationState(  # noqa: N802
         self, sh: int, state: Any, n: int, encrypts: int, signs: int
     ) -> int:
+        if self.mode == "the saved state has the key, and no other is taken" and encrypts + signs:
+            return int(ck.CKR_KEY_NOT_NEEDED)
         active = {}
         for name, (key, data) in json.loads(_bytes(state, n)).items():
             value = bytes.fromhex(key)
-            if self.mode != "the saved state has the key":
+            if not self.mode.startswith("the saved state has the key"):
                 handle = signs if name == "Sign" else encrypts
                 if (found := self._find(handle, "saved operation")) is None:
                     return int(ck.CKR_KEY_HANDLE_INVALID)
@@ -616,3 +623,71 @@ class HandleModule:
             attributes = {_LABEL: label, _VALUE: self._fresh(), _TOKEN: b"\x01"}
             self.objects[handle] = _Object(None, False, _number(object_class), attributes)
         return {"step": "done", "found": len(found), "made": len(new)}
+
+
+class UserKeysModule(HandleModule):
+    """A correct module, unless ``mode`` says something else, on a token with keys of the user.
+
+    A login makes these private token keys visible. A new handle gets the number that was freed
+    last, as with a pointer from malloc.
+    """
+
+    def __init__(self, mode: str = "") -> None:
+        self.free: list[int] = []
+        super().__init__(mode)
+        self.user = [
+            _Object(
+                None,
+                True,
+                _number(int(ck.CKO_SECRET_KEY)),
+                {
+                    _CLASS: _number(int(ck.CKO_SECRET_KEY)),
+                    _LABEL: b"key %d of the user" % place,
+                    _VALUE: hashlib.sha256(b"user %d" % place).digest(),
+                    _TOKEN: b"\x01",
+                    _PRIVATE: b"\x01",
+                },
+            )
+            for place in range(3)
+        ]
+        self.before = [dict(each.attributes) for each in self.user]
+        self.hidden = list(self.user)
+
+    def user_lost_something(self) -> bool:
+        kept = [*self.hidden, *self.objects.values()]
+        return self.before != [
+            each.attributes for each in self.user if any(each is other for other in kept)
+        ]
+
+    def _new_handle(self) -> int | None:
+        while self.free:
+            if (handle := self.free.pop()) not in self.objects:
+                return handle
+        return max(self.objects, default=0) + 1
+
+    def _forget(self, handle: int) -> None:
+        super()._forget(handle)
+        self.free.append(handle)
+
+    def _hide(self) -> None:
+        gone = [h for h, o in self.objects.items() if any(o is each for each in self.user)]
+        self.hidden += [self.objects.pop(handle) for handle in gone]
+        self.free[:0] = gone
+
+    def C_Login(self, *args: Any) -> int:  # noqa: N802
+        rv = super().C_Login(*args)
+        for each in self.hidden if rv == 0 else ():
+            handle = self._new_handle()
+            assert handle is not None
+            self.objects[handle] = each
+        self.hidden = [] if rv == 0 else self.hidden
+        return rv
+
+    def C_Logout(self, sh: int) -> int:  # noqa: N802
+        self._hide()
+        return super().C_Logout(sh)
+
+    def _close(self, sh: int, function: str) -> None:
+        super()._close(sh, function)
+        if not self.sessions:
+            self._hide()

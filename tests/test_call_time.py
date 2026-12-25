@@ -28,6 +28,8 @@ from tests._scripted_objects import Attributes, ObjectStore, session, ulong
 class _Module(ObjectStore):
     """``lost`` names what is gone after the wait."""
 
+    seconds = 0.040
+
     def __init__(self, lost: str = "") -> None:
         super().__init__()
         self.lost, self.waited = lost, 0.0
@@ -48,7 +50,7 @@ class _Module(ObjectStore):
 
     def C_GetSessionInfo(self, _session: int, info: Any) -> int:  # noqa: N802
         self.asked += 1
-        self.now += 0.040 if self.asked != 50 else 0.7
+        self.now += self.seconds if self.asked != 50 else 0.7
         if self.waited and self.lost == "session":
             return int(CKR_SESSION_HANDLE_INVALID)
         if self.waited and self.lost == "connection":
@@ -91,6 +93,31 @@ def test_the_median_and_the_slowest_call_are_a_note(monkeypatch: pytest.MonkeyPa
     (note,) = compliance.get_notes()
     assert "median 40.00 ms, slowest 700.00 ms" in note.description
     assert module.asked == 100
+
+
+@pytest.mark.parametrize(
+    ("seconds", "timeout", "calls"), [(2.0, 120.0, 12), (2.0, None, 15), (50.0, 120.0, 1)]
+)
+def test_a_slow_module_makes_fewer_calls(
+    monkeypatch: pytest.MonkeyPatch, seconds: float, timeout: float | None, calls: int
+) -> None:
+    module = _Module()
+    module.seconds = seconds
+    monkeypatch.setattr(test_call_time, "perf_counter", lambda: module.now)
+    monkeypatch.setattr(runner, "_test_timeout", timeout)
+    monkeypatch.setattr(runner, "_test_started", None)
+    compliance.clear_notes()
+    test_call_time.test_time_of_a_short_call(session(module))
+    (note,) = compliance.get_notes()
+    assert module.asked == calls and note.description.startswith(f"{calls} calls of")
+
+
+def test_the_calls_around_the_wait_need_their_time_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _Module()
+    module.seconds = 6.0
+    monkeypatch.setattr(test_call_time, "perf_counter", lambda: module.now)
+    assert "--timeout 210" in _wait(module, monkeypatch)
+    assert module.waited == 0 and not module.objects
 
 
 def _wait(module: _Module, monkeypatch: pytest.MonkeyPatch, seconds: int = 90) -> str:

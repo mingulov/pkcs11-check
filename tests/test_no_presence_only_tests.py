@@ -29,6 +29,8 @@ _ALSO_NOTHING = {
     "sorted",
     "getattr",
     "isinstance",
+    "print",
+    "suppress",
     "any",
     "all",
 }
@@ -36,6 +38,15 @@ _ALSO_NOTHING = {
 
 def _called(call: ast.Call) -> str:
     return str(getattr(call.func, "id", getattr(call.func, "attr", "")))
+
+
+def _is_a_look(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "mechanisms"
+
+
+def _asks_nothing_new(test: ast.expr, asked: set[str]) -> bool:
+    """A constant, or a look at an entry of the list again: the first look skipped the test."""
+    return isinstance(test, ast.Constant) or ast.dump(test) in asked
 
 
 def _only_looks(
@@ -46,18 +57,21 @@ def _only_looks(
     None if it does something else, False if it does nothing at all.
     """
     looked = False
+    asked: set[str] = set()
     for node in (
         node for statement in getattr(function, "body", []) for node in ast.walk(statement)
     ):
         if isinstance(node, ast.Raise):
             return None
-        if isinstance(node, ast.Assert) and not isinstance(node.test, ast.Constant):
+        if isinstance(node, ast.Assert) and not _asks_nothing_new(node.test, asked):
             return None
+        looked = looked or _is_a_look(node)
         if not isinstance(node, ast.Call):
             continue
         name = _called(node)
         if name in _LOOKS:
             looked = True
+            asked.add(ast.dump(node))
         elif name not in _ALSO_NOTHING:
             helper = functions.get(name)
             if helper is None or helper in seen:
@@ -100,6 +114,10 @@ def _presence_only(sources: dict[str, str]) -> list[str]:
         "if not rs.has_mechanism('X'): pytest.skip('no X')",
         "require(rs)",
         "if not rs.has_mechanism('X'): pytest.skip('no X')\n    assert True",
+        "if not rs.has_mechanism('X'): pytest.skip('no X')\n    assert rs.has_mechanism('X')",
+        "if not rs.has_mechanism('X'): pytest.skip('no X')\n    print('ok')",
+        "if 'X' not in rs.mechanisms: pytest.skip('no X')",
+        "with suppress(Exception): rs.has_mechanism('X')",
     ],
 )
 def test_a_test_that_only_looks_is_found(body: str) -> None:
@@ -112,6 +130,9 @@ def test_a_test_that_only_looks_is_found(body: str) -> None:
     [
         "if not rs.has_mechanism('X'): pytest.skip('no X')\n    sign(rs)",
         "assert rs.has_mechanism('X')",
+        "assert 'X' in rs.mechanisms",
+        "if not rs.has_mechanism('X'): pytest.skip('no X')\n    assert rs.f('X')",
+        "if not rs.has_mechanism('X'): pytest.skip('no X')\n    assert rs.has_mechanism('Y')",
         "if rs.has_mechanism('X'): note('listed')",
         "pytest.skip('not written')",
     ],

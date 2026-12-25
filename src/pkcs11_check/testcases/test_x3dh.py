@@ -276,21 +276,6 @@ def _destroy_all(rs: Any, *handles: int) -> None:
 class TestX3DH:
     """X3DH mechanism availability and consistency tests."""
 
-    def test_x3dh_initialize_mechanism_check(self, p11_raw_session: Any) -> None:
-        """CKM_X3DH_INITIALIZE is listed as a supported mechanism."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("X3DH_INITIALIZE"):
-            pytest.skip("CKM_X3DH_INITIALIZE not supported")
-        # Module claims support - mechanism is present in the slot's list.
-        assert rs.has_mechanism("X3DH_INITIALIZE")
-
-    def test_x3dh_respond_mechanism_check(self, p11_raw_session: Any) -> None:
-        """CKM_X3DH_RESPOND is listed as a supported mechanism."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("X3DH_RESPOND"):
-            pytest.skip("CKM_X3DH_RESPOND not supported")
-        assert rs.has_mechanism("X3DH_RESPOND")
-
     def test_x3dh_both_sides_available(self, p11_raw_session: Any) -> None:
         """If X3DH_INITIALIZE is available, X3DH_RESPOND must also be present.
 

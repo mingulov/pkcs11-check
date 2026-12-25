@@ -14,17 +14,15 @@ from typing import Any
 
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.bootstrap import get_slot_ids, login_user, open_session, resolve_slot_id
-from pkcs11_check.raw.pack import attr_bytes, template
-from pkcs11_check.raw.recipes import destroy_object, find_objects
+from pkcs11_check.raw.recipes import destroy_object
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
-    CKA_LABEL,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKR_OK,
     CKU_USER,
 )
-from pkcs11_check.testcases._own_objects import OwnObjects
+from pkcs11_check.testcases._own_objects import OwnObjects, named
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
@@ -44,9 +42,10 @@ def _swap(ctx: ProbeContext, extra: dict[str, Any], done: dict[str, Any]) -> Non
     if pin := os.environ.get("_P11CHECK_PIN"):
         login_user(raw, sh, CKU_USER, pin.encode())
     done["step"] = "destroy"
-    found = find_objects(raw, sh, template(attr_bytes(CKA_LABEL, bytes.fromhex(extra["old"]))))
+    # A search that ignores its template finds the objects of the user too.
+    found = named(raw, sh, bytes.fromhex(extra["old"]))
     done["found"] = len(found)
-    if len(found) == 1:  # a search that ignores its template finds the objects of the user too
+    if len(found) == 1:
         destroy_object(raw, sh, found[0])
         done["step"] = "create"
 
