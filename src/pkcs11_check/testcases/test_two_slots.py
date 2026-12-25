@@ -674,6 +674,15 @@ def _for_a_key(what: str, private: bool) -> Any:
     return preparing(f"{what} with a {kind} key", may_refuse=may_refuse)
 
 
+def _is_text(label: bytes) -> bool:
+    """CKA_LABEL is an RFC 2279 (UTF-8) string."""
+    try:
+        label.decode()
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _is_dead_or(side: Side, handle: int, label: bytes) -> bool:
     """Whether a handle from before a logout names nothing, or the object with this label.
 
@@ -837,7 +846,8 @@ class TestHandles:
     def _only_its_own(two: TwoTokens, handle: int, label: bytes, *, key: bool = False) -> bool:
         """Whether ``handle`` is the number of an object of the second token: hands off.
 
-        Its label may be hidden while the class is not. Then the object of the tested token
+        Its label may be hidden while the class is not, or be no text: a token that decrypts
+        it with its own key gets random bytes. Then the object of the tested token
         is destroyed, and what the second session no longer has was that one. An answer that
         does not say whether there is an object is judged here, and no other call is made.
         A ``key`` is to be used after this: it is destroyed only if nothing else can tell.
@@ -847,7 +857,8 @@ class TestHandles:
         if found == label or rv in _NO_SUCH_OBJECT:
             return False
         named = second.names_an_object(handle)
-        if key and named and rv != CKR_OK and second.follows(tested, handle):
+        told = rv == CKR_OK and _is_text(found)
+        if key and named and not told and second.follows(tested, handle):
             return False  # test_read tells about the class
         tested.destroy(handle)
         if not named:

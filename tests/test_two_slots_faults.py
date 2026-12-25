@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import sys
 from collections.abc import Iterator
@@ -260,17 +261,25 @@ def test_a_common_table_of_handles_is_found_in_every_use(
     assert record.severity == ("CRITICAL" if private or is_key else "HIGH")
 
 
+@pytest.mark.parametrize("shown", [None, b"\x9c\xff\x02\xe1"], ids=["refused", "no text"])
 @pytest.mark.parametrize("can_change", [True, False])
 def test_a_key_that_hides_its_label_is_used_only_if_it_is_the_one_of_the_tested_token(
-    can_change: bool,
+    can_change: bool, shown: bytes | None
 ) -> None:
-    """A change of the key, seen in the second session, tells it from a key of that token."""
+    """A change of the key, seen in the second session, tells it from a key of that token.
+
+    A label that was decrypted with the key of the other token is refused, or it is no text.
+    """
 
     class Hides(TwoTokenModule):
         def C_GetAttributeValue(self, sh: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+            rv = super().C_GetAttributeValue(sh, handle, wanted, n)
             if int(wanted[0].type) == ck.CKA_LABEL and self.sessions[sh].slot == SLOTS[1]:
-                return int(ck.CKR_GENERAL_ERROR)
-            return super().C_GetAttributeValue(sh, handle, wanted, n)
+                if shown is None:
+                    return int(ck.CKR_GENERAL_ERROR)
+                ctypes.memmove(wanted[0].pValue, shown, len(shown))
+                wanted[0].ulValueLen = len(shown)
+            return rv
 
         def C_SetAttributeValue(self, sh: int, *args: Any) -> int:  # noqa: N802
             if not can_change:
