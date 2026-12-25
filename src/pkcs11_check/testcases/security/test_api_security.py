@@ -135,6 +135,7 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
@@ -478,6 +479,7 @@ class TestWrapDecryptOracle:
                         "(one key may both wrap it and decrypt the wrapped bytes)",
                     )
                 except AssertionError as exc:
+                    xfail_poor_code(exc, label="decryption of a wrapped, protected key")
                     _return_if_policy_reject_or_xfail_runtime(
                         exc,
                         policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -487,6 +489,8 @@ class TestWrapDecryptOracle:
             except AssertionError as exc:
                 if wrap is not _ORACLE_ECB and is_known_error(exc, _WRAP_DECRYPT_POLICY_BLOCK_RVS):
                     _prove_wrap_route(rs, wrap)
+                # The target is not extractable, so the module has to refuse.
+                xfail_poor_code(exc, label="wrapping of a key that is not extractable")
                 if isinstance(exc, CkrAssertionError) and exc.operation == "C_WrapKey":
                     skip_if_use_not_offered(rs, exc, wrap.mechanism, CKF_WRAP)
                 _return_if_policy_reject_or_xfail_runtime(

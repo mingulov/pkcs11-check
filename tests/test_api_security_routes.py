@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_WRAP,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
 )
@@ -51,6 +52,7 @@ from tests.test_object_policy_effect_contract import (
     _qc4b_unwrap,
     _rs,
 )
+from tests.test_unnamed_refusals import outcome
 
 _CBC = int(CKM_AES_CBC)
 _PAD = int(CKM_AES_CBC_PAD)
@@ -170,6 +172,16 @@ def test_oracle_without_ecb_passes_a_protecting_module_after_a_control_wrap(
     )
     _run_oracle(rs)
     assert used == [_CBC, _CBC], "the refused wrap and the control wrap"
+
+
+def test_a_general_error_for_the_protected_key_is_a_poor_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wrap has to be refused, so this is no contradiction to one that worked before."""
+    flags = {"AES_ECB": _ALL_FLAGS}
+    error = int(CKR_GENERAL_ERROR)
+    rs, _used = _oracle(monkeypatch, {"AES_ECB", "AES_KEY_GEN"}, flags=flags, target_wrap_rv=error)
+    assert outcome(lambda: _run_oracle(rs)) == "xfail"
 
 
 def test_oracle_without_ecb_does_not_pass_on_a_mechanism_that_cannot_wrap(
