@@ -396,6 +396,9 @@ New checks. A module that passed before can fail or xfail them:
 - With `--isolation auto` or `file`, disabled tests of class targets ran.
 - `--isolation none` reported every clean run as incomplete.
 - `pkcs11-check-report` could present a broken-off run as complete.
+- `pkcs11-check-report` without `--results-json` said "passed 0/0" and too few
+  crashes. It now says "passed unknown". An output folder that it cannot write
+  to, or a provider name that is a path, is an error with exit code 2.
 - A full disk could leave a truncated report file. The old file is now kept.
 - `info` keeps the rows it has received when a later query crashes or hangs.
 - The package no longer lets `cryptography` load the OpenSSL legacy provider

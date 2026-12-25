@@ -550,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--results-json",
         action="append",
-        help="results.json path for crash findings (or NAME=path, repeatable)",
+        help="results.json path for the totals and all crashes (or NAME=path, repeatable)",
     )
     parser.add_argument(
         "--provider",
@@ -580,6 +580,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    for name in report_logs:
+        if not name or "\\" in name or Path(f"{name}.md").name != f"{name}.md" or name == "..":
+            print(
+                f"pkcs11-check-report: error: the provider name must be a plain file name,"
+                f" not {name!r}",
+                file=sys.stderr,
+            )
+            return 2
     payloads: dict[str, dict[str, Any]] = {}
     crashes: dict[str, list[dict[str, Any]]] = {}
     skipped_lines: dict[str, int] = {}
@@ -630,37 +638,43 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
 
-    provider_groups: dict[str, list[dict[str, Any]]] = {}
-    for provider, report_path in report_logs.items():
-        results_json = results_jsons.get(provider)
-        payload = payloads.get(provider, {})
-        groups = extract_groups(report_path, crashes=crashes[provider])
-        enrich(groups, module_issues_text=module_issues, provider=provider)
-        provider_groups[provider] = groups
-        provenance = payload.get("provenance") or None
-        if provenance is None or "framework" not in provenance:
-            from pkcs11_check.core.file_runner import extract_provenance_from_jsonl
+        provider_groups: dict[str, list[dict[str, Any]]] = {}
+        for provider, report_path in report_logs.items():
+            results_json = results_jsons.get(provider)
+            payload = payloads.get(provider, {})
+            groups = extract_groups(report_path, crashes=crashes[provider])
+            enrich(groups, module_issues_text=module_issues, provider=provider)
+            provider_groups[provider] = groups
+            provenance = payload.get("provenance") or None
+            if provenance is None or "framework" not in provenance:
+                from pkcs11_check.core.file_runner import extract_provenance_from_jsonl
 
-            harness = extract_provenance_from_jsonl(report_path)
-            if harness is not None:
-                provenance = {**(provenance or {}), "framework": harness}
-        _write_provider(
-            provider,
-            groups,
-            out_dir,
-            summary=payload.get("summary") or {},
-            coverage=payload.get("coverage"),
-            units=payload.get("units") or [],
-            quality=_quality_for(results_json),
-            provenance=provenance,
+                harness = extract_provenance_from_jsonl(report_path)
+                if harness is not None:
+                    provenance = {**(provenance or {}), "framework": harness}
+            _write_provider(
+                provider,
+                groups,
+                out_dir,
+                summary=payload.get("summary") or {},
+                coverage=payload.get("coverage"),
+                units=payload.get("units") or [],
+                quality=_quality_for(results_json),
+                provenance=provenance,
+            )
+
+        if len(provider_groups) > 1:
+            correlation = correlate(provider_groups)
+            _write_index(provider_groups, correlation, out_dir)
+            _write_universal(correlation, out_dir)
+    except OSError as exc:
+        print(
+            f"pkcs11-check-report: error: cannot write to {str(out_dir)!r}: {exc}", file=sys.stderr
         )
-
-    if len(provider_groups) > 1:
-        correlation = correlate(provider_groups)
-        _write_index(provider_groups, correlation, out_dir)
-        _write_universal(correlation, out_dir)
+        return 2
 
     # Partial recovery stays recoverable: readable findings above were
     # retained, and the skipped tail is made visible here instead of

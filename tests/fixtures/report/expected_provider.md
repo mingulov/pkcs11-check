@@ -1,6 +1,6 @@
 # example-provider - conformance report
 
-passed 0/0 (0%) · fail 8 (CRITICAL 4 · HIGH 4) · crash 1 · xfail 3 · unclassified 1 (migration backlog)
+passed unknown (give --results-json) · fail 8 (CRITICAL 4 · HIGH 4) · crash 1 or more · xfail 3 · unclassified 1 (migration backlog)
 
 ## before you report
 

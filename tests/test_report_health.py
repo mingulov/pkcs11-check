@@ -95,6 +95,22 @@ def test_health_zero_total_does_not_divide_by_zero() -> None:
     assert line.startswith("passed 0/0 (0%)")
 
 
+def test_health_says_that_the_totals_are_unknown_without_results() -> None:
+    line = health_lines({}, None, GROUPS)[0]
+    assert line.startswith("passed unknown (give --results-json)")
+    assert "crash 7 or more" in line
+    # A gap that was found in the report log adds a summary without totals.
+    assert health_lines({"incomplete": True}, None, [])[0].startswith("passed unknown")
+
+
+def test_coverage_funnel_says_that_one_mechanism_has_two_names() -> None:
+    names = ["CKM_AES_ECB", "CKM_ECDSA_KEY_PAIR_GEN", "CKM_EC_KEY_PAIR_GEN", "0x80000001"]
+    funnel = coverage_funnel(
+        {"mechanism_coverage": {"advertised_names": names, "invoked_names": names[:1]}}
+    )
+    assert funnel == "mechanisms advertised 4 names for 3 mechanisms -> invoked 1"
+
+
 def test_coverage_funnel_mechanism_and_function() -> None:
     cov = {
         "mechanism_coverage": {

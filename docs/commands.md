@@ -605,7 +605,8 @@ conformance reports. Run after a test run that produced a `report.jsonl` (the `t
 JSON path passes `--report-log` so the report plugin writes one).
 
 ```bash
-# Single provider (bare paths; --provider names it; --results-json adds crash findings):
+# Single provider (bare paths; --provider names it; --results-json adds the totals and
+# the crashes that ended a test process):
 pkcs11-check-report --report-log /path/report.jsonl \
     --results-json /path/results.json --provider <name> --out <dir>
 
@@ -615,8 +616,9 @@ pkcs11-check-report \
 ```
 
 Flags: `--report-log` (path, or `NAME=path`, repeatable), `--results-json` (optional, same
-forms, for crash/timeout findings), `--provider` (names the provider for the single bare-path
-form), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
+forms, for the totals and for crash and timeout findings; without it the report says
+"passed unknown"), `--provider` (names the provider for the single bare-path
+form; a plain name, because the files get it), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
 `PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).

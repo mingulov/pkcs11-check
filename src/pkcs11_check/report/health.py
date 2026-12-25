@@ -14,6 +14,7 @@ from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.run_metrics import coverage_gap, run_is_incomplete
+from pkcs11_check.raw import types_std
 
 _FAIL_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _SEP = " · "  # middle dot, matching the existing report separator
@@ -90,7 +91,10 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
         else:
             invoked = int(mech.get("invoked", 0))
             extra = 0
-        line = f"mechanisms advertised {advertised} -> invoked {invoked}"
+        # The names of one number are aliases: the token lists that mechanism once.
+        numbers = len({getattr(types_std, str(name), name) for name in adv})
+        names = "" if numbers == advertised else f" names for {numbers} mechanisms"
+        line = f"mechanisms advertised {advertised}{names} -> invoked {invoked}"
         # Verdict buckets are additive fields: absent in legacy records,
         # where printing zeros would invent measurements that never
         # happened. Present-but-empty stays a measured zero. Each side
@@ -122,13 +126,15 @@ def health_lines(
     passed = int(summary.get("passed", 0))
     total = int(summary.get("total", 0))
     pct = f"{100 * passed / total:.0f}%" if total else "0%"
+    # Only results.json has the totals, and the crashes that ended a test process.
+    measured = "total" in summary
     counts = outcome_counts(groups)
     sev = fail_severity_counts(groups)
 
     parts = [
-        f"passed {passed}/{total} ({pct})",
+        f"passed {passed}/{total} ({pct})" if measured else "passed unknown (give --results-json)",
         f"fail {counts['fail']} (CRITICAL {sev['CRITICAL']}{_SEP}HIGH {sev['HIGH']})",
-        f"crash {counts['crash']}",
+        f"crash {counts['crash']}" + ("" if measured else " or more"),
         f"xfail {counts['xfail']}",
     ]
     if counts["unclassified"]:
