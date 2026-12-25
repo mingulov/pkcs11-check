@@ -19,6 +19,7 @@ from pkcs11_check.core.file_runner import (
     run_isolated_pytest_units,
 )
 from pkcs11_check.report.__main__ import _unit_deaths
+from tests._child_crash import CRASH
 from tests.test_run_supervision import _json
 
 # The module of this file ends the process if two tests have used it: a test that is active
@@ -196,7 +197,7 @@ def test_a_file_that_does_not_run_again_names_its_dead_test(
 
 def test_a_crash_in_the_process_of_one_test_leaves_nothing_out(tmp_path: Path) -> None:
     (tmp_path / "test_it.py").write_text(
-        "import os\ndef test_a(): pass\ndef test_b(): os.abort()\n", encoding="utf-8"
+        f"def test_a(): pass\ndef test_b(): {CRASH}\n", encoding="utf-8"
     )
     units = [f"{tmp_path / 'test_it.py'}::test_{name}" for name in "ab"]
     said = StringIO()
