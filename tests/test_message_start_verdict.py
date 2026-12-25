@@ -85,3 +85,16 @@ def test_every_start_gets_the_same_verdict(function: str) -> None:
 def test_an_accepted_start_goes_on() -> None:
     test_mech_message._judge_message_start(0, "C_MessageDecryptInit", "CKM_AES_GCM")
     assert not C.get_records()
+
+
+def test_a_device_error_after_a_message_that_worked_is_a_failure() -> None:
+    def start(**more: Any) -> str:
+        code = int(ck.CKR_DEVICE_ERROR)
+        return _verdict(
+            lambda: test_mech_message._judge_message_start(
+                code, "C_MessageDecryptInit", "CKM_AES_GCM", **more
+            )
+        )
+
+    assert start(worked=True).startswith("fail:")
+    assert start().startswith("xfail:")

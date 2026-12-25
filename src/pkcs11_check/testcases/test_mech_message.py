@@ -76,6 +76,7 @@ from pkcs11_check.raw.types_std import (
     CKM_BLAKE2B_512_HMAC_GENERAL,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKR_ARGUMENTS_BAD,
+    CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
@@ -160,7 +161,6 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
     """
     from pkcs11_check.raw.rv import ckr_name
     from pkcs11_check.raw.types_std import (
-        CKR_DEVICE_ERROR,
         CKR_FUNCTION_FAILED,
         CKR_FUNCTION_NOT_SUPPORTED,
         CKR_GENERAL_ERROR,
@@ -190,14 +190,16 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
         )
 
 
-def _judge_message_start(rv: int, function: str, mechanism: str) -> None:
+def _judge_message_start(rv: int, function: str, mechanism: str, *, worked: bool = False) -> None:
     """Return if a valid ``C_Message*Init`` was accepted.
 
     A refusal that `_xfail_if_message_init_rejected` does not list goes to the common rule, like
-    that of every other start. Nothing was computed, so it is never a wrong result.
+    that of every other start. Nothing was computed, so it is never a wrong result. If the token
+    has just ``worked`` with this key and mechanism, a device error is a failure.
     """
     label = f"{function} ({mechanism})"
-    _xfail_if_message_init_rejected(rv, label=label)
+    if not (worked and rv == CKR_DEVICE_ERROR):
+        _xfail_if_message_init_rejected(rv, label=label)
     expect_rv(rv, CKR_OK, context=label, operation=function)
 
 
@@ -1736,7 +1738,7 @@ class TestMessageEncrypt:
             dec_init_iv = os.urandom(12)
             dec_init_mech = mech_gcm_message(CKM_AES_GCM, dec_init_iv, tag_bits=128)
             rv = rs.raw.C_MessageDecryptInit(rs.sh, dec_init_mech.byref(), key)
-            _judge_message_start(rv, "C_MessageDecryptInit", "CKM_AES_GCM")
+            _judge_message_start(rv, "C_MessageDecryptInit", "CKM_AES_GCM", worked=True)
             with _ended_on_failure(rs, "C_MessageDecryptFinal"):
                 # Reconstruct the ciphertext+tag blob that the token expects.
                 # GCM ciphertext from C_EncryptMessage may or may not include the tag;
