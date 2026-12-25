@@ -29,8 +29,8 @@ Output protocol (for ``assert_ckr_subprocess_ok`` + the parent ``_classify_state
   ``SETUP_REFUSED:C_GenerateKey:0x<rv>`` -- shared AES keygen refused with valid
                                        -- inputs (target untested, issue #28)
 
-A wrong CK_RV trips the child ``assert`` (non-zero exit) -> the parent reports a child
-failure; a crash (returncode < 0) is a provider crash finding.
+A refused first call raises ``CkrAssertionError`` with its function and code, and the common
+rule judges it (``_unjudged_refusal.py``); a crash (returncode < 0) is a provider crash finding.
 
 Required ``extra`` keys:
   ``"probe"`` -- one of the dispatch keys above.
@@ -125,7 +125,7 @@ def _double_digest_init(ctx: ProbeContext, _key_handle: int) -> None:
         return
     mech = mech_simple(CKM_SHA256)
     rv1 = ctx.raw.C_DigestInit(ctx.sh, mech.byref())
-    assert rv1 == CKR_OK
+    expect_rv(rv1, CKR_OK)
 
     rv2 = ctx.raw.C_DigestInit(ctx.sh, mech.byref())
     print(f"CKR:0x{rv2:08x}")

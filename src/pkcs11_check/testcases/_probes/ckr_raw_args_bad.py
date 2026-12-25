@@ -26,8 +26,7 @@ Dispatch on ``extra["probe"]`` (one child body each):
 Output protocol (byte-identical to the legacy child, for ``assert_ckr_subprocess_ok``):
   ``CKR:0x{rv:08x}``                                          -- return value of the call
   ``OK``                                                      -- probe reached its expected CKR
-  ``SETUP_XFAIL:C_GenerateKey for AES encrypt setup failed: {name}``  -- keygen setup reject
-  ``SETUP_XFAIL:C_GenerateKey for AES decrypt setup failed: {name}``  -- keygen setup reject
+  ``SETUP_REFUSED:C_GenerateKey:0x{rv:08x}``  -- keygen setup reject
 
 A wrong CK_RV trips the child ``assert`` (non-zero exit) -> the parent reports a child
 failure; a crash (returncode < 0) is a provider crash finding.
@@ -46,7 +45,6 @@ from typing import Any
 
 from pkcs11_check.raw.faults import null_pointer
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
-from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
@@ -100,7 +98,7 @@ def _init_with_null_mech(ctx: ProbeContext, *, encrypt: bool, label: str) -> Non
         ctx.sh, mech_kg.byref(), _template_ptr(attrs), attrs.count, byref(key)
     )
     if rv != CKR_OK:
-        print(f"SETUP_XFAIL:C_GenerateKey for AES {label} setup failed: {ckr_name(rv)}")
+        print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         return
     # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
     init = ctx.raw.C_EncryptInit if encrypt else ctx.raw.C_DecryptInit

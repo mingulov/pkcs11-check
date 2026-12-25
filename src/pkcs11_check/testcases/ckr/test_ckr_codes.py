@@ -18,6 +18,7 @@ from pkcs11_check.raw.recipes import destroy_object, destroy_quietly, read_attri
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
@@ -149,7 +150,8 @@ class TestCKRAttributeErrors:
             tmpl[0].ulValueLen = 0
             rv = rs.raw.C_GetAttributeValue(rs.sh, key, tmpl, 1)
             # Module should reject nonsense attribute type
-            assert rv != CKR_OK or tmpl[0].ulValueLen == 0xFFFFFFFF
+            unavailable = CK_ULONG(CK_UNAVAILABLE_INFORMATION).value
+            assert rv != CKR_OK or tmpl[0].ulValueLen == unavailable
             classify_refusal(
                 rv,
                 (CKR_ATTRIBUTE_TYPE_INVALID,),

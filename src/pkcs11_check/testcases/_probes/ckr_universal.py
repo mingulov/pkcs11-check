@@ -27,6 +27,7 @@ through params, never a PIN), reproducing the legacy child's pre-load ``os.envir
 Output protocol (byte-identical to the legacy child, for ``assert_ckr_subprocess_ok`` and the
 parent-side ``in stdout`` checks):
   ``CKR:0x{rv:08x}``     -- C_GetSlotList return value after C_Finalize (not_initialized)
+  ``SETUP_REFUSED:C_Finalize:0x{rv:08x}`` -- C_Finalize itself was refused (not_initialized)
   ``OK``                 -- not_initialized probe reached its expected point
   ``OK:DEVICE_REMOVED``  -- device_removed probe saw the injected CKR_DEVICE_REMOVED
   ``FAIL``               -- device_removed probe saw CKR_OK (injection did not fire)
@@ -56,7 +57,10 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 
 def _not_initialized(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_GetSlotList after C_Finalize -> CKR_CRYPTOKI_NOT_INITIALIZED (or CKR_OK)."""
-    ctx.raw.C_Finalize(None)
+    finalized = int(ctx.raw.C_Finalize(None))
+    if finalized != CKR_OK:
+        print(f"SETUP_REFUSED:C_Finalize:0x{finalized:08x}")
+        return
     # Now call something - should get NOT_INITIALIZED
     sc = ctypes.c_ulong(0)
     rv = ctx.raw.C_GetSlotList(1, None, ctypes.byref(sc))

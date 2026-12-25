@@ -10,7 +10,6 @@ the others also get the subject, issuer and serial number, copied from it byte b
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
 import pytest
@@ -35,8 +34,10 @@ from pkcs11_check.testcases._import_negotiation import _ImportRefusals
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error, is_known_refusal
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_raw,
+    judge_refused_failure_cert,
     load_limbo_testcases,
     pem_to_der,
+    portable_label,
     skip_unless_cert_storage,
 )
 
@@ -52,21 +53,6 @@ _TRUSTED_FLAG_REFUSALS = _ImportRefusals(
 )
 
 _all_cases = load_limbo_testcases()
-
-
-def _portable_label(raw_label: str) -> str:
-    """CKA_LABEL within the 32-byte floor common to embedded object stores.
-
-    Some modules cap labels at 32 bytes and reject longer ones with
-    CKR_DATA_LEN_RANGE before looking at the certificate at all (observed:
-    493 limbo vectors hard-failed on the label, not the DER). The label
-    is the harness's own bookkeeping, so send a deterministic short form for
-    long testcase ids; modules with roomier stores see identical behavior for
-    ids that already fit.
-    """
-    if len(raw_label.encode()) <= 32:
-        return raw_label
-    return "limbo-" + hashlib.sha256(raw_label.encode()).hexdigest()[:16]
 
 
 def _build_testcase_sample(
@@ -148,7 +134,7 @@ class TestLimboCertImport:
                 rs,
                 der,
                 extra_attrs={
-                    CKA_LABEL: _portable_label(tc["id"]),
+                    CKA_LABEL: portable_label(tc["id"]),
                     CKA_TOKEN: False,
                 },
             )
@@ -162,10 +148,10 @@ class TestLimboCertImport:
                 kind="metadata",
                 inherit_mechanism=False,
             )
-            if label is not MISSING_ATTRIBUTE and label != "Pkcs11Interop":
+            if label is not MISSING_ATTRIBUTE:
                 assert_correct(
                     actual=label,
-                    expected=_portable_label(tc["id"]),
+                    expected=portable_label(tc["id"]),
                     label="X509:CKA_LABEL round-trips on raw cert import",
                     operation="C_GetAttributeValue",
                     inherit_mechanism=False,
@@ -224,7 +210,7 @@ class TestLimboCertImport:
             if not der:
                 continue
 
-            label = _portable_label(f"{tc['id']}-ca-{i}")
+            label = portable_label(f"{tc['id']}-ca-{i}")
             h = None
             try:
                 try:
@@ -289,7 +275,7 @@ def test_import_limbo_failure_cert_raw(
             rs,
             der,
             extra_attrs={
-                CKA_LABEL: _portable_label(tc["id"]),
+                CKA_LABEL: portable_label(tc["id"]),
                 CKA_TOKEN: False,
             },
         )
@@ -315,19 +301,7 @@ def test_import_limbo_failure_cert_raw(
             )
 
     except AssertionError as e:
-        if is_known_error(e, {CKR_TEMPLATE_INCONSISTENT, CKR_ATTRIBUTE_VALUE_INVALID}):
-            note(
-                f"[FAILURE cert] Module rejected {tc['id']} "
-                f"({str(e).split(';')[0]}) - validates on import",
-                ComplianceLevel.VENDOR,
-            )
-        elif is_known_refusal(e, {CKR_FUNCTION_FAILED}):
-            note(
-                f"[FAILURE cert] Module gave no reason for {tc['id']} ({str(e).split(';')[0]})",
-                ComplianceLevel.VENDOR,
-            )
-        else:
-            raise
+        judge_refused_failure_cert(e, tc["id"])
     finally:
         if h is not None:
             destroy_quietly(rs.raw, rs.sh, h)

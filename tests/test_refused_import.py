@@ -576,7 +576,7 @@ def test_requests_are_told_apart_and_keys_are_not_kept() -> None:
         describe({**certificate, ck.CKA_VALUE: bytes(range(start, start + 40))}) for start in (0, 1)
     )
     assert one != two, "a certificate may be refused for what it says"
-    labels = [describe(_key(CKA_LABEL=label)) for label in (b"a", b"other", b"", b"x" * 300)]
+    labels = [describe(_key(CKA_LABEL=label)) for label in (b"a", b"b", b"", b"other")]
     assert labels[0] == labels[1] and len(set(labels)) == 3
 
 

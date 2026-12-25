@@ -1,9 +1,10 @@
-"""Probe: C_Initialize called twice must return OK or ALREADY_INITIALIZED.
+"""Probe: report the code of a second C_Initialize.
 
 Runs at Level.LOAD (the module is loaded but NOT initialized by the entry point) so the
 probe itself drives both C_Initialize calls, reproducing the legacy double-initialize
-subprocess script.  Output protocol preserved verbatim for the parent classifier in
-test_protocol_edge_cases.py::TestProtocolEdgeCases.test_double_initialize.
+subprocess script.  Output protocol, for ``assert_ckr_subprocess_ok`` and ``printed_rv``:
+  ``CKR:0x{rv:08x}`` and ``OK``                 -- the code of the second call
+  ``SETUP_REFUSED:C_Initialize:0x{rv:08x}``     -- the first call was refused
 """
 
 from __future__ import annotations
@@ -15,16 +16,14 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 
 
 def _double_initialize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """Call C_Initialize twice; the second must return OK or ALREADY_INITIALIZED."""
+    """Call C_Initialize twice; report the code of the second call."""
     raw = ctx.raw
-    raw.C_Initialize(None)
-    rv = raw.C_Initialize(None)
-    if rv == CKR_OK:
-        print("OK: second init succeeded")
-    elif rv == CKR_CRYPTOKI_ALREADY_INITIALIZED:
-        print("OK: CKR_CRYPTOKI_ALREADY_INITIALIZED")
-    else:
-        print(f"OK: 0x{rv:08x}")
+    first = raw.C_Initialize(None)
+    if first not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
+        print(f"SETUP_REFUSED:C_Initialize:0x{first:08x}")
+        return
+    print(f"CKR:0x{raw.C_Initialize(None):08x}")
+    print("OK")
     raw.C_Finalize(None)
 
 

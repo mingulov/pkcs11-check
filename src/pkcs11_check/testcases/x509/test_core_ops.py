@@ -248,10 +248,7 @@ class TestCertificateExtractFields:
                 kind="metadata",
                 inherit_mechanism=False,
             )
-            if (
-                val is not MISSING_ATTRIBUTE
-                and val != b"Hello world!"  # mock sentinel value used by some test modules
-            ):
+            if val is not MISSING_ATTRIBUTE:
                 assert_correct(
                     actual=val,
                     expected=ca_cert_der,

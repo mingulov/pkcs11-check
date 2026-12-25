@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
 )
+from tests._skip_assert import assert_xfails
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -219,12 +220,12 @@ def test_size_escalation_2048_refused_3072_succeeds(monkeypatch: pytest.MonkeyPa
 
 
 # ---------------------------------------------------------------------------
-# All sizes refused -> returns None
+# All sizes refused -> recorded, no context
 # ---------------------------------------------------------------------------
 
 
-def test_all_sizes_refused_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """gen_rsa_keypair refuses all sizes -> build_wrap_context returns None."""
+def test_all_sizes_refused_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both RSA and AES refuse their keys -> build_wrap_context names the refusal."""
 
     def fake_gen_rsa_keypair(
         raw: Any, session: int, bits: int = 2048, **kwargs: Any
@@ -245,9 +246,12 @@ def test_all_sizes_refused_returns_none(monkeypatch: pytest.MonkeyPatch) -> None
 
     cfg = P11TestConfig(module=Path("/ignored.so"), key_inject="unwrap", wrap_rsa_bits=2048)
     rs = _make_rs(sh=102)
-    ctx = build_wrap_context(rs, cfg)
-
-    assert ctx is None
+    assert_xfails(
+        build_wrap_context,
+        rs,
+        cfg,
+        match="AES-KWP bootstrap AES key generation:CKR_MECHANISM_INVALID",
+    )
 
 
 # ---------------------------------------------------------------------------
