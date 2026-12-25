@@ -26,6 +26,8 @@ from pkcs11_check.testcases import test_cctv_ed25519 as cctv_ed25519
 from pkcs11_check.testcases import test_mech_message as mech_message
 from pkcs11_check.testcases import test_message_crypto as message_crypto
 from pkcs11_check.testcases import test_misc_kdf as misc_kdf
+from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested
+from pkcs11_check.testcases import test_operation_state as operation_state
 from pkcs11_check.testcases import test_remaining_gaps as remaining_gaps
 from pkcs11_check.testcases import test_sensitivity as sensitivity
 from pkcs11_check.testcases import test_session_exhaustion as exhaustion
@@ -295,3 +297,34 @@ def test_a_start_of_the_message_api_that_worked_before(judge: Any, code: int) ->
     assert _start(judge, code) == "fail"
     assert "accepted the same request earlier" in str(C.get_records()[-1].summary)
     assert _start(judge, code, "C_MessageEncryptInit") == "xfail", "another function"
+
+
+# --- Undefined codes ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"), [(UNDEFINED, "fail"), (VENDOR, "xfail"), (DEVICE, "xfail")]
+)
+def test_the_state_of_an_operation(code: int, wanted: str) -> None:
+    records, malformed, found = operation_state._ckr_measurements(
+        f"CKR:GetState_len:{code:#x}\n", "state"
+    )
+    assert (malformed, found) == (False, True)
+    assert [record.outcome for record in records] == [wanted]
+
+
+@pytest.mark.parametrize("call", ["C_CreateObject", "C_FindObjectsInit:Init"])
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [(UNDEFINED, "fail"), (VENDOR, "pass"), (int(ck.CKR_TEMPLATE_INCONSISTENT), "pass")],
+)
+def test_an_answer_to_a_nested_template(
+    monkeypatch: pytest.MonkeyPatch, call: str, code: int, wanted: str
+) -> None:
+    answers = {"C_FindObjectsInit:Init": 0, "C_CreateObject": 0, call: code}
+    lines = [f"CALL:{name}:0x{answer:08x}\n" for name, answer in answers.items()]
+    result = ProbeResult(0, "".join([*lines, "AFTER_RV:0x00000000\n"]), "")
+    replace(monkeypatch, nested, run_probe=gives(result), require_import=gives(None))
+    config = SimpleNamespace(module="module", slot=0, pin=None)
+    test = nested.TestDeeplyNestedTemplates().test_nested_template_depth
+    assert outcome(lambda: test(config, 1, None)) == wanted
