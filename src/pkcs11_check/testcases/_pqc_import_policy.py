@@ -46,6 +46,10 @@ def skip_if_import_refused(
         )
 
 
+#: The functions that a probe asks for a length first, and then gives a buffer of that length.
+_WITH_A_BUFFER = ("C_EncapsulateKey", "C_GetAttributeValue", "C_Sign")
+
+
 def fail_if_output_is_wrong(facts: Mapping[str, Any], *, label: str, mechanism: str) -> None:
     """Fail for a signature or ciphertext with a wrong length, see ``_probes/pqc_import.py``."""
     if "wrong_output" in facts:
@@ -61,6 +65,11 @@ def fail_if_output_is_wrong(facts: Mapping[str, Any], *, label: str, mechanism: 
         )
     if "too_small" in facts:
         function = facts["too_small"]
+        why = (
+            "for a buffer of the length that the module reported"
+            if function in _WITH_A_BUFFER
+            else "but it has no buffer for an output"
+        )
         fail_as(
             "self_contradiction",
             kind="metadata",
@@ -68,6 +77,5 @@ def fail_if_output_is_wrong(facts: Mapping[str, Any], *, label: str, mechanism: 
             operation=function,
             mechanism=mechanism,
             actual=CKR_BUFFER_TOO_SMALL,
-            summary=f"{label}: {function} answered CKR_BUFFER_TOO_SMALL for a buffer of the "
-            "length that the module reported",
+            summary=f"{label}: {function} answered CKR_BUFFER_TOO_SMALL, {why}",
         )

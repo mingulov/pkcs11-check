@@ -17,6 +17,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std
+from pkcs11_check.raw.rv import Asked, last_call
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
@@ -51,6 +52,12 @@ def _keys(family: str) -> dict[str, tuple[int, dict[str, str]]]:
         f"{family}-{ps}": (ps, {"value": "0a" * size, "public": "0a" * _PUBLIC_LENGTHS[ps]})
         for ps, size in _LENGTHS.items()
     }
+
+
+def _too_small(function: str) -> int:
+    """Answer as the call layer notes it: with the name of the function."""
+    last_call.seen = (Asked(function, None), int(CKR_BUFFER_TOO_SMALL))
+    return int(CKR_BUFFER_TOO_SMALL)
 
 
 class _Module:
@@ -122,6 +129,11 @@ class _Module:
             template[i].ulValueLen = len(value)
         return int(CKR_OK)
 
+    def _is_too_small(self, function: str, key: dict[str, Any]) -> bool:
+        """For one function and one of: the right key, the bad one, the one of the other set."""
+        which = "bad" if not key["good"] else "right" if key["ps"] == 1 else "other"
+        return self.behaviour == f"{function} too small for the {which} key"
+
     def _works(self, key: dict[str, Any]) -> bool:
         return key["good"] or self.behaviour == "operates"
 
@@ -138,9 +150,14 @@ class _Module:
     def C_SignInit(self, _sh: int, _mechanism: Any, key: int) -> int:
         if self.behaviour == "use says no such set":
             return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
-        return int(CKR_OK if self._works(self.objects[key]) else CKR_KEY_SIZE_RANGE)
+        self.signer = self.objects[key]
+        if self._is_too_small("C_Sign", self.signer):
+            return int(CKR_OK)
+        return int(CKR_OK if self._works(self.signer) else CKR_KEY_SIZE_RANGE)
 
     def C_Sign(self, _sh: int, _data: Any, _size: int, out: Any, size: Any) -> int:
+        if out is not None and self._is_too_small("C_Sign", self.signer):
+            return _too_small("C_Sign")
         self.output = 7 if self.behaviour == "short output" else 8
         return self._output(out, size, bytes([_OWNER]) * self.output)
 
@@ -148,6 +165,8 @@ class _Module:
         if self.behaviour == "short output":
             return int(CKR_DEVICE_ERROR)
         found = self.objects[key]
+        if self._is_too_small("C_VerifyInit", found):
+            return _too_small("C_VerifyInit")
         self.verifier = self._works(found)
         if self.behaviour == "says invalid":
             return int(CKR_OK)
@@ -172,7 +191,9 @@ class _Module:
         found = self.objects[key]
         if self.behaviour == "use says no such set":
             return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
-        if not self._works(found):
+        if out is not None and self._is_too_small("C_EncapsulateKey", found):
+            return _too_small("C_EncapsulateKey")
+        if not self._works(found) and "too small for the bad" not in self.behaviour:
             return int(CKR_KEY_SIZE_RANGE)
         if out is None:
             size._obj.value = 4
@@ -196,6 +217,8 @@ class _Module:
         handle: Any,
     ) -> int:
         found = self.objects[key]
+        if self._is_too_small("C_DecapsulateKey", found):
+            return _too_small("C_DecapsulateKey")
         if self.behaviour == "short output":
             return int(CKR_ENCRYPTED_DATA_LEN_RANGE)
         if not self._works(found):
@@ -332,6 +355,48 @@ def test_a_buffer_of_the_reported_length_that_is_too_small_fails(
     record = classification.get_records()[-1]
     assert (record.reason, record.kind) == ("self_contradiction", "metadata")
     assert record.operation == ("C_EncapsulateKey" if family == "ML-KEM" else "C_Sign")
+
+
+_REPORTED = "for a buffer of the length that the module reported"
+_NO_BUFFER = "but it has no buffer for an output"
+
+
+@pytest.mark.parametrize("which", ["right", "bad"])
+@pytest.mark.parametrize(
+    ("family", "object_class", "function", "text"),
+    [
+        ("ML-DSA", "private", "C_Sign", _REPORTED),
+        ("ML-DSA", "public", "C_VerifyInit", _NO_BUFFER),
+        ("SLH-DSA", "private", "C_Sign", _REPORTED),
+        ("ML-KEM", "public", "C_EncapsulateKey", _REPORTED),
+        ("ML-KEM", "private", "C_DecapsulateKey", _NO_BUFFER),
+    ],
+)
+def test_buffer_too_small_is_no_refusal_of_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+    family: str,
+    object_class: str,
+    function: str,
+    text: str,
+    which: str,
+) -> None:
+    with pytest.raises(_FAIL):
+        behaviour = f"{function} too small for the {which} key"
+        _run(monkeypatch, family, object_class, "short", behaviour)
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", function)
+    assert text in str(record.summary)
+
+
+def test_buffer_too_small_for_a_key_of_the_set_in_the_label_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The use of this key is only a preparation, and any real refusal of it counts for nothing."""
+    with pytest.raises(_FAIL):
+        behaviour = "C_EncapsulateKey too small for the other key"
+        _run(monkeypatch, "ML-KEM", "private", "other-set", behaviour)
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_EncapsulateKey")
 
 
 def test_an_output_of_a_wrong_length_for_the_set_in_the_label_fails(
