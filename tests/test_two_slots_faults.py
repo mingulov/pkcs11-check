@@ -378,6 +378,23 @@ def test_a_login_that_is_refused_alone_too_is_no_mix_up(rv: int) -> None:
     assert outcome == "xfailed" and "the second token cannot log in" in text
 
 
+def test_one_refused_login_is_recorded_and_the_file_goes_on() -> None:
+    class Once(TwoTokenModule):
+        refusals = 1
+
+        def C_Login(self, sh: int, *args: Any) -> int:  # noqa: N802
+            if self.sessions[sh].slot == SLOTS[1] and self.refusals:
+                self.refusals -= 1
+                return int(ck.CKR_DEVICE_ERROR)
+            return super().C_Login(sh, *args)
+
+    (case,) = (each for each in CASES if each[1] == "test_the_user_is_logged_in_to_both")
+    assert _run(Once(), case) == ("passed", "")
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation) == ("not_operational", "C_Login")
+    assert "worked when it was repeated" in str(record.summary)
+
+
 def test_the_login_that_is_refused_beside_another_is_tried_once_for_the_file() -> None:
     module = TwoTokenModule("one login at a time")
     with _two(module) as (two, of_file):

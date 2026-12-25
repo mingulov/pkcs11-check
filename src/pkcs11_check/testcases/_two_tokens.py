@@ -20,7 +20,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.core.second_token import second_slot_id
 from pkcs11_check.raw.pack import (
     PackedAttribute,
@@ -631,12 +631,33 @@ class SecondSession:
         try:
             self._log_in()
         except RefusedError as refused:
-            if refused.rv not in LIMITS and self._logs_in_without(tested):
-                self._refused_beside = refused
-                return side
-            with preparing("log in"):
-                raise
+            if refused.rv in LIMITS or not self._logs_in_without(tested):
+                with preparing("log in"):
+                    raise
+            first = refused
+        else:
+            return side
+        if tested.is_logged_in() and self._logs_in_now():
+            record_as(
+                "not_operational",
+                label="two tokens at once",
+                operation=first.function,
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=first.rv,
+                summary=f"{first}, and the same login worked when it was repeated",
+            )
+        else:
+            self._refused_beside = first
         return side
+
+    def _logs_in_now(self) -> bool:
+        """Whether the login works beside the tested token after all: one refusal may pass."""
+        try:
+            self._log_in()
+        except RefusedError:  # audit-ok: the first refusal is the one that is judged
+            return False
+        return True
 
     def _log_in(self) -> None:
         try:
