@@ -91,7 +91,7 @@ def test_derive_with_huge_value_len(
         result.stderr,
         context=context,
         expected_reason="wrong_result",
-        expected_kind="crypto",
+        expected_kind="metadata",
         operation="C_DeriveKey",
         mechanism=f"CKM_{mechanism}",
     ):

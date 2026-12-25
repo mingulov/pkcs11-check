@@ -29,6 +29,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.metadata_std import KEY_TYPE_NAMES
 from pkcs11_check.raw.pack import (
     attr_bytes,
     mech_hkdf,
@@ -71,6 +72,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_WRAP,
+    CKK_AES,
     CKK_CDMF,
     CKK_DES,
     CKK_DES2,
@@ -2230,7 +2232,7 @@ def _xfail_permitted_derive_refusal(rv: int, *, label: str, mechanism: str) -> N
             expected=CKR_OK,
             actual=rv,
             spec_ref=f"{_DERIVE_SPEC} · {mechanism}",
-            summary=f"{label}: permitted derive refused; inheritance unprovable",
+            summary=f"{label}: this ordinary C_DeriveKey was refused with {ckr_name(rv)}",
         )
     fail_as(
         "self_contradiction",
@@ -2889,6 +2891,92 @@ class TestByteKdfLengthRequired:
                 destroy_quietly(rs.raw, rs.sh, handle)
 
 
+class TestByteKdfTypeAndLength:
+    """The new key is "of the specified type and length", also if there is more material."""
+
+    @pytest.mark.parametrize(
+        "mech_name", [name for name in _BYTE_KDF_MECH_IDS if name != _EXTRACT_NAME]
+    )
+    def test_aes_128_out_of_32_bytes(self, p11_raw_session: Any, mech_name: str) -> None:
+        """PKCS#11 v3.2 sections 6.43.3 to 6.43.6, compared with the value from the host."""
+        rs = p11_raw_session
+        if not rs.has_mechanism(mech_name):
+            pytest.skip(f"{mech_name} not supported")
+        label = f"{mech_name}: AES-128 key out of 32 bytes"
+        data = _parity_pattern(32 if mech_name == "CKM_XOR_BASE_AND_DATA" else 16, 0x40, step=3)
+        base = _parity_pattern(len(data), 0x10)
+        material = {
+            _BASE_AND_KEY_NAME: base + data,
+            "CKM_CONCATENATE_BASE_AND_DATA": base + data,
+            "CKM_CONCATENATE_DATA_AND_BASE": data + base,
+            "CKM_XOR_BASE_AND_DATA": bytes(a ^ b for a, b in zip(base, data, strict=True)),
+        }[mech_name]
+        handles: list[int] = []
+        try:
+            for value in (base, data) if mech_name == _BASE_AND_KEY_NAME else (base,):
+                handles.append(_import_parity_source(rs, value, label=label, mech_name=mech_name))
+            rv, child = _derive_raw(
+                rs,
+                _BYTE_KDF_MECH_IDS[mech_name],
+                handles[0],
+                _des_child_attrs(CKK_AES, 16),
+                mech_param=_des_parity_mech_param(mech_name, handles, data),
+            )
+            if rv != CKR_OK:
+                _handle_refused_permitted_derive(rs, rv, child, label=label, mechanism=mech_name)
+            handles.append(child)
+            attrs = read_attributes(rs.raw, rs.sh, child, [CKA_KEY_TYPE, CKA_VALUE])
+            key_type = attr_or_record(attrs, CKA_KEY_TYPE, label=f"{label}: CKA_KEY_TYPE")
+            value = attr_or_record(attrs, CKA_VALUE, label=f"{label}: CKA_VALUE")
+        except CkrAssertionError as exc:
+            _xfail_setup_refusal(
+                exc.rv,
+                label=f"{label}: readback",
+                operation="C_GetAttributeValue",
+                mechanism=mech_name,
+                summary=f"{label}: the attributes of the new key cannot be read",
+            )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
+        wrong = []
+        if key_type is not MISSING_ATTRIBUTE and key_type != CKK_AES:
+            wrong.append("type " + KEY_TYPE_NAMES.get(key_type, str(key_type)))
+        if value is not MISSING_ATTRIBUTE and len(value) != 16:
+            wrong.append(f"{len(value)} bytes")
+        if wrong:
+            fail_as(
+                "wrong_result",
+                kind="metadata",
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=mech_name,
+                expected="CKK_AES, 16 bytes",
+                actual=", ".join(wrong),
+                spec_ref=f"{_DERIVE_SPEC} · {mech_name}",
+                summary=f"{label}: CKR_OK, but the new key has {' and '.join(wrong)}: "
+                "the template was ignored",
+            )
+        if value is MISSING_ATTRIBUTE:
+            return
+        if value == material[16:]:
+            xfail_as(
+                "honest_deviation",
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=mech_name,
+                summary=f"{label}: the key has the last 16 bytes; other tokens take the first, "
+                "and the standard does not say which",
+            )
+        assert_correct(
+            actual=value,
+            expected=material[:16],
+            label=f"{label}: value",
+            operation="C_DeriveKey",
+            mechanism=mech_name,
+        )
+
+
 class TestByteKdfShortChild:
     """QC2: permitted short children keep inheritance (recovery is QC12b)."""
 
@@ -3350,9 +3438,8 @@ def _skip_unless_single_byte_child(
     The gate measures via CKA_VALUE_LEN, which stays answerable on
     sensitive children (fw#114: CKA_VALUE reads fail on default-sensitive
     tokens, and the digest oracle needs no value bytes). Explicit-length
-    shapes pin CKA_VALUE_LEN=1; a non-1-byte child voids the comparison
-    (skip, never fail: length semantics belong to the mechanism, and an
-    uncalibrated oracle proves nothing). If a module echoes CKA_VALUE_LEN=1
+    shapes ask for CKA_VALUE_LEN=1; a key of another length fails, because
+    the new key must be "of the specified type and length". If a module echoes CKA_VALUE_LEN=1
     over a longer child, the digest brute force finds no 1-byte match and
     the control KAT fails loud as wrong_result. An UNAVAILABLE length skips
     in all shapes -- it is not a length of -1. A PRESENT but malformed
@@ -3404,8 +3491,20 @@ def _skip_unless_single_byte_child(
                 ),
                 detail={"child_len": child_len, "expected_len": 1},
             )
-        why = f"child length is {child_len} (template asked 1)"
-        pytest.skip(f"{label}: {leg} 1-byte oracle untestable ({why})")
+        fail_as(
+            "wrong_result",
+            kind="metadata",
+            label=f"{label}: {leg} length",
+            operation="C_DeriveKey",
+            inherit_mechanism=False,
+            actual=int(CKR_OK),
+            spec_ref=_DERIVE_SPEC,
+            summary=(
+                f"{label}: {leg} key has {child_len} bytes, but the template asked for 1: "
+                "CKA_VALUE_LEN was ignored"
+            ),
+            detail={"child_len": child_len, "expected_len": 1},
+        )
 
 
 #: Definitive sealed-derive refusals: the shape/operation is rejected,

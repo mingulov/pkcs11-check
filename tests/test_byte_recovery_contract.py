@@ -752,11 +752,11 @@ def test_recovery_short_default_nonunit_fails() -> None:
         pytest.fail("non-conforming default passed instead of failing")
 
 
-def test_recovery_explicit_length_mismatch_skips() -> None:
-    """R3F5: a child ignoring explicit length voids calibration (never KAT-fails)."""
+def test_recovery_explicit_length_mismatch_fails() -> None:
+    """A key of another length than the template asked for is the fault, not a missing oracle."""
     rs = _kdf_rs()
     rs.raw.derive_child_len = 32
-    with pytest.raises(Skipped, match="1-byte"):
+    with pytest.raises(Failed, match="32 bytes, but the template asked for 1"):
         kdf._run_byte_recovery_case(rs, shape="xor_short", label="t")
 
 
@@ -1124,13 +1124,13 @@ def test_single_byte_gate_skips_when_length_unavailable(
 def test_single_byte_gate_strict_shape_still_fails_on_read_length(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """fw#114 pin: a READ wrong length still fails strict, skips elsewhere."""
+    """fw#114 pin: a READ wrong length fails, whether the length was asked for or a default."""
     monkeypatch.setattr(kdf, "read_attributes", lambda *_a: {int(CKA_VALUE_LEN): 2})
     with pytest.raises(Failed, match="want 1"):
         kdf._skip_unless_single_byte_child(
             _gate_rs(), 99, label="t", leg="control", shape="xor_short_default"
         )
-    with pytest.raises(Skipped):
+    with pytest.raises(Failed, match="CKA_VALUE_LEN was ignored"):
         kdf._skip_unless_single_byte_child(
             _gate_rs(), 99, label="t", leg="control", shape="xor_short"
         )
