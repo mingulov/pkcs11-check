@@ -5,18 +5,22 @@ Its bits are the ones that the validation objects of the token name.
 
 from __future__ import annotations
 
-from ctypes import cast, sizeof
+import sys
+from ctypes import cast, memmove, sizeof, string_at
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_FLAGS,
     CK_FLAGS_PTR,
+    CK_ULONG,
     CKA_VALIDATION_FLAG,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_OK,
@@ -36,7 +40,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
 def _named(monkeypatch: pytest.MonkeyPatch, objects: list[dict[int, Any]]) -> None:
     """Give the token these validation objects."""
     monkeypatch.setattr(probe, "find_objects_exhaustive", lambda *_a: list(range(len(objects))))
-    monkeypatch.setattr(probe, "read_attributes", lambda _raw, _sh, h, _types: objects[h])
+    monkeypatch.setattr(probe, "read_attributes", lambda _raw, _sh, h, _types, **_: objects[h])
 
 
 def _invoke(
@@ -123,8 +127,119 @@ def test_bits_that_no_validation_names_are_an_expected_failure(
     monkeypatch: pytest.MonkeyPatch, bits: int, objects: list[dict[int, Any]]
 ) -> None:
     _named(monkeypatch, objects)
-    with pytest.raises(pytest.xfail.Exception, match="no CKO_VALIDATION object"):
+    expected = "mapping is incomplete" if {} in objects else "no CKO_VALIDATION object"
+    with pytest.raises(pytest.xfail.Exception, match=expected):
         _invoke([], bits=bits)
     records = classification.get_records()
     assert len(records) == 1 + objects.count({})  # an object without its flag is named too
     assert {(each.reason, each.kind) for each in records} == {("honest_deviation", "metadata")}
+
+
+class _Module:
+    """Session flags ``bits``; each validation object answers its flag read in one way.
+
+    An object is ``("writes", value)``, ``("partial", value, bytes written)``, ``("nothing",)``,
+    ``("fill",)`` for a genuine value equal to what the first read found in the buffer, or
+    ``("refuses",)``. All but the last claim a whole CK_FLAGS with CKR_OK.
+    """
+
+    def __init__(self, bits: int, *objects: tuple[Any, ...]) -> None:
+        self.bits = bits
+        self.objects = objects
+        self.genuine: bytes | None = None
+
+    def available_function_names(self) -> set[str]:
+        return {_NAME, "C_GetAttributeValue"}
+
+    def C_GetSessionValidationFlags(self, _sh: int, _selector: int, out: Any) -> int:  # noqa: N802
+        cast(out, CK_FLAGS_PTR)[0] = self.bits
+        return CKR_OK
+
+    def C_GetAttributeValue(self, _sh: int, handle: int, tmpl: Any, _n: int) -> int:  # noqa: N802
+        how = self.objects[handle]
+        attribute = tmpl[0]
+        if how[0] == "refuses":
+            attribute.ulValueLen = CK_ULONG(-1).value
+            return CKR_ATTRIBUTE_TYPE_INVALID
+        if attribute.pValue:
+            width = sizeof(CK_FLAGS)
+            if how[0] in ("writes", "partial"):
+                data = how[1].to_bytes(width, sys.byteorder)
+                memmove(attribute.pValue, data, how[2] if how[0] == "partial" else width)
+            elif how[0] == "fill":
+                self.genuine = self.genuine or string_at(attribute.pValue, width)
+                memmove(attribute.pValue, self.genuine, width)
+        attribute.ulValueLen = sizeof(CK_FLAGS)
+        return CKR_OK
+
+
+def _run_reader(monkeypatch: pytest.MonkeyPatch, module: _Module) -> str:
+    """Run the case on the real attribute reader; the message of its xfail, or ''."""
+    monkeypatch.setattr(probe, "read_attributes", read_attributes)
+    monkeypatch.setattr(
+        probe, "find_objects_exhaustive", lambda *_a: list(range(len(module.objects)))
+    )
+    case = probe.TestSessionValidationFlags()
+    try:
+        case.test_get_session_validation_flags_returns_flags(SimpleNamespace(raw=module, sh=17))
+    except pytest.xfail.Exception as exc:
+        return str(exc)
+    return ""
+
+
+def _unproved() -> list[Any]:
+    return [r for r in classification.get_records() if (r.detail or {}).get("unproved_delivery")]
+
+
+@pytest.mark.parametrize("how", [("nothing",), ("partial", 1, 2)], ids=["nothing", "partial"])
+def test_a_flag_that_was_not_delivered_names_no_bit(
+    monkeypatch: pytest.MonkeyPatch, how: tuple[Any, ...]
+) -> None:
+    message = _run_reader(monkeypatch, _Module(1, how))
+    assert "mapping is incomplete" in message and "1 of 1" in message
+    assert len(_unproved()) == 1
+
+
+def test_a_delivered_value_equal_to_the_fill_names_its_bits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe_module = _Module(1, ("fill",))
+    _run_reader(monkeypatch, probe_module)
+    assert probe_module.genuine is not None
+    value = int.from_bytes(probe_module.genuine, sys.byteorder)
+    classification.clear()
+    module = _Module(value & -value, ("fill",))
+    assert not _run_reader(monkeypatch, module)
+    assert not classification.get_records()
+
+
+def test_a_named_bit_keeps_the_record_of_the_other_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert not _run_reader(monkeypatch, _Module(1, ("nothing",), ("writes", 1)))
+    assert len(_unproved()) == 1
+    assert len(classification.get_records()) == 1
+
+
+@pytest.mark.parametrize(
+    ("objects", "incomplete"),
+    [
+        ((("writes", 1), ("writes", 4)), False),
+        ((("writes", 0),), False),
+        ((("writes", 1), ("nothing",)), True),
+        ((("writes", 1), ("refuses",)), True),
+    ],
+)
+def test_an_unnamed_bit_says_whether_the_mapping_is_complete(
+    monkeypatch: pytest.MonkeyPatch, objects: tuple[tuple[Any, ...], ...], incomplete: bool
+) -> None:
+    message = _run_reader(monkeypatch, _Module(3, *objects))
+    assert message
+    assert ("mapping is incomplete" in message) is incomplete
+    assert ("no CKO_VALIDATION object" in message) is not incomplete
+
+
+@pytest.mark.parametrize("bits", [1, 5])
+def test_delivered_flags_leave_no_record(monkeypatch: pytest.MonkeyPatch, bits: int) -> None:
+    assert not _run_reader(monkeypatch, _Module(bits, ("writes", 1), ("writes", 4)))
+    assert not classification.get_records()
