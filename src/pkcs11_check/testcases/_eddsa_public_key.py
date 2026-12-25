@@ -174,9 +174,13 @@ def probe_eddsa_public_key_encodings(
     public_key: bytes,
     message: bytes,
     signature: bytes,
-) -> dict[EdDsaPointEncoding, bool]:
-    """Return which Edwards public-key encodings verify a known-good signature."""
-    result: dict[EdDsaPointEncoding, bool] = {"raw": False, "der": False}
+) -> dict[EdDsaPointEncoding, bool | None]:
+    """Return which Edwards public-key encodings verify a known-good signature.
+
+    False says that the module took the key and called the signature invalid, None that it
+    refused the key or the mechanism.
+    """
+    result: dict[EdDsaPointEncoding, bool | None] = {"raw": None, "der": None}
     refusals: list[AssertionError] = []
     for profile in _PREFERRED_PROFILES:
         try:
@@ -193,9 +197,9 @@ def probe_eddsa_public_key_encodings(
             if not _is_profile_reject(exc):
                 raise
             refusals.append(exc)
-            verified = False
-        result[profile.point_encoding] = result[profile.point_encoding] or verified
-    if not any(result.values()):
+            continue
+        result[profile.point_encoding] = bool(result[profile.point_encoding]) or verified
+    if all(answer is None for answer in result.values()):
         _judge_vendor_code(refusals)
     return result
 
@@ -209,13 +213,19 @@ def select_eddsa_public_key_profile(
     message: bytes,
     signature: bytes,
 ) -> EdDsaPublicKeyProfile:
-    """Probe and cache the working EdDSA verification profile for this module/curve."""
+    """Probe and cache the working EdDSA verification profile for this module/curve.
+
+    If no profile works, it is the first one for which the module gave a verdict: it called a
+    genuine signature invalid there, and the vectors show that. A refusal of another profile is
+    no reason for it. Only a module that refused all of them raises its first refusal.
+    """
     cache_key = _cache_key(raw, ec_params)
     cached = _PROFILE_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
     refusals: list[AssertionError] = []
+    called_invalid: EdDsaPublicKeyProfile | None = None
 
     for profile in _PREFERRED_PROFILES:
         try:
@@ -236,14 +246,14 @@ def select_eddsa_public_key_profile(
         if verified:
             _PROFILE_CACHE[cache_key] = profile
             return profile
+        called_invalid = called_invalid or profile
 
-    if refusals:
+    if called_invalid is None:
         _judge_vendor_code(refusals)
         raise refusals[0]
 
-    profile = _PREFERRED_PROFILES[0]
-    _PROFILE_CACHE[cache_key] = profile
-    return profile
+    _PROFILE_CACHE[cache_key] = called_invalid
+    return called_invalid
 
 
 def select_eddsa_public_key_encoding(

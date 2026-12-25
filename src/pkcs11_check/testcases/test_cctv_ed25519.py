@@ -61,7 +61,10 @@ from pkcs11_check.testcases._eddsa_public_key import (
     verify_eddsa_signature_with_supported_params,
 )
 from pkcs11_check.testcases._provisioning import profile_for, provision_public_key
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases._well_formed import is_device_or_general_error, remembered_request
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 from pkcs11_check.testcases.data import CCTV_DIR, load_json_cached
@@ -318,7 +321,10 @@ def test_ed25519_cctv(vec: dict[str, Any], p11_module_session: Any, p11_config: 
                 signature=sig_bytes,
             )
         except AssertionError as exc:
-            accepted = signature_rejected_or_xfail(exc, f"CCTV Ed25519 vector {vec['number']}")
+            label = f"CCTV Ed25519 vector {vec['number']}"
+            if not flags:
+                judge_refused_genuine(exc, label)
+            accepted = signature_rejected_or_xfail(exc, label)
         _judge_answer(vec, accepted)
     finally:
         if pub:

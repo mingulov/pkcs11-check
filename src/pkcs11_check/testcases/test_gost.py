@@ -65,6 +65,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
 pytestmark = pytest.mark.full
@@ -422,7 +423,7 @@ class TestGOST28147MAC:
                     _GOST28147_RFC7836_CEK_MAC,
                     mech_param=mech_bytes(CKM_GOST28147_MAC, _GOST28147_RFC7836_SEED),
                 )
-                assert ok, "CKM_GOST28147_MAC rejected the RFC 7836 CEK_MAC"
+                require_verified(ok, mechanism=CKM_GOST28147_MAC, made_by="RFC 7836")
                 return mac
 
             mac = _try_or_xfail(_do, "CKM_GOST28147_MAC RFC 7836 KAT not operational")

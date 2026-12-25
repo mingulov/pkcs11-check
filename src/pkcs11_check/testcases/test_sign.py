@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import require_rejected, signature_rejected_or_xfail
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -183,7 +184,10 @@ class TestRSASignature:
             data = b"test data for PKCS#11 signing"
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS, data)
             assert len(sig) == 256  # 2048-bit RSA = 256 bytes
-            assert _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS, data, sig) is True
+            require_verified(
+                _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -226,7 +230,7 @@ class TestRSASignature:
         try:
             data = b"hash mechanism test data"
             sig = _sign_or_xfail(rs, priv, mechanism, data)
-            assert _verify_or_xfail(rs, pub, mechanism, data, sig) is True
+            require_verified(_verify_or_xfail(rs, pub, mechanism, data, sig), mechanism=mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -245,9 +249,9 @@ class TestRSASignature:
                 salt_len=32,
             )
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS_PSS, data, mech_param=pss)
-            assert (
-                _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS_PSS, data, sig, mech_param=pss)
-                is True
+            require_verified(
+                _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS_PSS, data, sig, mech_param=pss),
+                mechanism=CKM_SHA256_RSA_PKCS_PSS,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -304,7 +308,9 @@ class TestECDSASignature:
                     "ECDSA advertised but sign is not operational",
                 )
             assert len(sig) > 0
-            assert verify_single(rs.raw, rs.sh, pub, CKM_ECDSA, digest, sig) is True
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub, CKM_ECDSA, digest, sig), mechanism=CKM_ECDSA
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -347,7 +353,9 @@ class TestECDSASignature:
         try:
             digest = hashlib.sha256(b"multi-curve test").digest()
             sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
-            assert verify_single(rs.raw, rs.sh, pub, CKM_ECDSA, digest, sig) is True
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub, CKM_ECDSA, digest, sig), mechanism=CKM_ECDSA
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -562,7 +570,10 @@ class TestDSASignature:
             # Step 4: Sign and verify
             data = b"DSA test data for signing"
             sig = sign_single(rs.raw, rs.sh, priv_h.value, CKM_DSA_SHA256, data)
-            assert verify_single(rs.raw, rs.sh, pub_h.value, CKM_DSA_SHA256, data, sig) is True
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub_h.value, CKM_DSA_SHA256, data, sig),
+                mechanism=CKM_DSA_SHA256,
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, param_obj.value)
             if pub_h.value:

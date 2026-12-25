@@ -822,6 +822,7 @@ class TestMechWrapRoundtrip:
                     attrs=_target_unwrap_attrs(entry),
                     mech_param=None,
                     purpose="AES_KEY_WRAP explicit-IV blob under default IV",
+                    holds_valid_key=False,
                 )
             except AssertionError as caught:
                 control_exc = caught

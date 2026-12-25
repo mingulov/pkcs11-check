@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -485,15 +486,16 @@ class TestAuthenticatedWrap:
             # Unwrap: share the wrap-side pTag so the module sees the auth tag.
             if _has_nonzero_bytes(tag):
                 unwrap_mech = mech_gcm_message_inherit_tag(CKM_AES_GCM, iv, source=wrap_mech)
-                unwrapped = unwrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    wrapped,
-                    CKM_AES_GCM,
-                    attrs=_UNWRAPPED_KEY,
-                    mech_param=unwrap_mech,
-                )
+                with valid_key_inside("CKM_AES_GCM:authenticated wrap/unwrap"):
+                    unwrapped = unwrap_key_authenticated(
+                        rs.raw,
+                        rs.sh,
+                        wrap_h,
+                        wrapped,
+                        CKM_AES_GCM,
+                        attrs=_UNWRAPPED_KEY,
+                        mech_param=unwrap_mech,
+                    )
                 try:
                     unwrapped_value = _read_attr_or_record(
                         rs.raw,
@@ -1292,6 +1294,7 @@ class TestWrapIntegrity:
                         attrs=unwrap_attrs,
                         value_len=len(original_bytes) if original_bytes is not None else 16,
                         purpose="AES-KEY-WRAP unwrap of bit-flipped ciphertext",
+                        holds_valid_key=False,
                     )
                     invalid_outcome = h
                     destroy_quietly(rs.raw, rs.sh, h)
@@ -1792,6 +1795,7 @@ class TestEcdhAesKeyWrap:
                         attrs=unwrap_attrs,
                         mech_param=_ecdh_aes_kw_mech(case),
                         purpose=f"CKM_{case.short_name} unwrap of bit-flipped ciphertext",
+                        holds_valid_key=False,
                     )
                     invalid_outcome = h
                     destroy_quietly(rs.raw, rs.sh, h)

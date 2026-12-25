@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pkcs11_check.report.sanitize import (
     collapse_multiline,
     collapse_redundant_vector,
@@ -137,3 +139,25 @@ def test_summarize_crash_no_double_naming() -> None:
     trace = '[{"i":0,"fn":"C_DigestInit","rv":0}]'
     summary = f"double C_DigestInit: exit code 1\nstdout: P11_RV_TRACE_JSON:{trace}"
     assert summarize_crash(summary) == "double C_DigestInit: exit code 1"
+
+
+def test_long_values_that_start_alike_show_where_they_differ() -> None:
+    got, expected = "ab" * 40 + "01020304" + "00" * 20, "ab" * 40 + "05060708" + "00" * 20
+    out = truncate_hex(f"got {got}, expected {expected}")
+    shown = "ab" * 32
+    assert out == (
+        f"got {shown}...(64 bytes, first difference at offset 40: 01020304), "
+        f"expected {shown}...(64 bytes, first difference at offset 40: 05060708)"
+    )
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["ab" * 64, "AB" * 64, "cd" * 64, "ab" * 60],
+    ids=["same", "same-in-capitals", "differs-in-the-shown-part", "shorter"],
+)
+def test_no_difference_is_named_when_the_text_shows_it(other: str) -> None:
+    out = truncate_hex(f"got {'ab' * 64}, expected {other}")
+    assert out == (
+        f"got {'ab' * 32}...(64 bytes), expected {other[:64]}...({len(other) // 2} bytes)"
+    )

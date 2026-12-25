@@ -96,6 +96,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -380,19 +381,20 @@ class TestTookanUnwrapAttrs:
             )
 
             # Unwrap with EXTRACTABLE=False - must stay non-extractable
-            unwrapped = unwrap_key(
-                rs.raw,
-                rs.sh,
-                wrap_h,
-                wrapped,
-                CKM_AES_KEY_WRAP,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_AES,
-                    CKA_EXTRACTABLE: False,
-                    CKA_SENSITIVE: True,
-                },
-            )
+            with valid_key_inside("Tookan unwrap with a protective template"):
+                unwrapped = unwrap_key(
+                    rs.raw,
+                    rs.sh,
+                    wrap_h,
+                    wrapped,
+                    CKM_AES_KEY_WRAP,
+                    attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_KEY_TYPE: CKK_AES,
+                        CKA_EXTRACTABLE: False,
+                        CKA_SENSITIVE: True,
+                    },
+                )
             try:
                 attrs = read_attributes(
                     rs.raw,
@@ -561,6 +563,7 @@ class TestTookanUnwrapAttrs:
                     },
                 )
             except CkrAssertionError as exc:
+                fail_if_called_invalid(exc, label="Tookan unbound unwrap", holds_valid_key=True)
                 if exc.rv in _SENSITIVE_UNWRAP_POLICY_REJECT_RVS:
                     classify(
                         "not_operational",
