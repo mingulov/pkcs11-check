@@ -5327,7 +5327,8 @@ def _tell_changed_pins() -> bool:
     texts = changed_pins.left(folder)
     for text in texts:
         console.print(f"[red]INCOMPLETE[/red] {escape(text)}", highlight=False, soft_wrap=True)
-    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
     return bool(texts)
 
 
@@ -5348,7 +5349,7 @@ def _watch_changed_pins() -> Iterator[None]:
     if changed_pins.FOLDER_ENV in os.environ:
         yield  # another process of this command waits for this one, and does it
         return
-    os.environ[changed_pins.FOLDER_ENV] = tempfile.mkdtemp(prefix="pkcs11-check-pins-")
+    os.environ[changed_pins.FOLDER_ENV] = str(changed_pins.new_folder())
     try:
         yield
     finally:

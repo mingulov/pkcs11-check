@@ -55,6 +55,22 @@ def _fresh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     classification.clear()
 
 
+@posix
+def test_the_folder_is_private_and_comes_with_the_first_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    folder = changed_pins.new_folder()
+    assert folder.parent == tmp_path and folder != changed_pins.new_folder()
+    monkeypatch.setenv(changed_pins.FOLDER_ENV, str(folder))
+    changed_pins.clear()
+    changed_pins.process_ended(os.environ)
+    assert changed_pins.left(folder) == [] and not changed_pins.run_is_over(os.environ)
+    assert not folder.exists()
+    changed_pins.note("text")
+    assert folder.stat().st_mode & 0o077 == 0 and changed_pins.left(folder) == ["text"]
+
+
 # --- the other PIN ---
 
 
