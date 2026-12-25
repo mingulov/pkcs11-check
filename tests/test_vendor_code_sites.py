@@ -34,6 +34,7 @@ from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer
 from pkcs11_check.testcases.ckr import test_ckr_universal as ckr_universal
 from pkcs11_check.testcases.security import test_api_security as api_security
 from pkcs11_check.testcases.security import test_crypto_weakness as weakness
+from pkcs11_check.testcases.x509 import conftest as certificates
 from pkcs11_check.testcases.x509 import test_limbo_import as limbo
 from tests._vector_module import load_vector_module
 from tests.test_unnamed_refusals import UNDEFINED, VENDOR, VENDOR_CODES, named, outcome
@@ -49,7 +50,7 @@ def notes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The text of every note for the report."""
     texts: list[str] = []
     monkeypatch.setattr(compliance, "note", lambda text, *_a, **_k: texts.append(text))
-    for module in (weakness, limbo):
+    for module in (weakness, certificates):
         monkeypatch.setattr(module, "note", lambda text, *_a, **_k: texts.append(text))
     monkeypatch.setattr(shared, "note", lambda text, *_a, **_k: texts.append(text))
     return texts
@@ -404,7 +405,7 @@ def test_a_refused_certificate(
     rs = SimpleNamespace(raw=object(), sh=1)
     test = limbo.TestLimboCertImport().test_import_peer_cert
     assert outcome(lambda: test(case, rs, None)) == wanted
-    assert any(f"{code:#x}" in text for text in notes) is (wanted == "pass")
+    assert any(refusal_name(code) in text for text in notes) is (wanted == "pass")
 
 
 @pytest.mark.parametrize(("code", "wanted"), [(VENDOR, "pass"), (UNDEFINED, "fail")])
@@ -422,7 +423,7 @@ def test_a_refused_trusted_certificate(
     rs = SimpleNamespace(raw=object(), sh=1)
     test = limbo.TestLimboCertImport().test_import_trusted_certs
     assert outcome(lambda: test(case, rs, None)) == wanted
-    assert any(f"{code:#x}" in text for text in notes) is (wanted == "pass")
+    assert any(refusal_name(code) in text for text in notes) is (wanted == "pass")
 
 
 @pytest.mark.parametrize(
