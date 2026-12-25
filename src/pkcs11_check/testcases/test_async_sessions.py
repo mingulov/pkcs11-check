@@ -118,7 +118,8 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = [pytest.mark.v32, pytest.mark.full, pytest.mark.needs_function("C_AsyncComplete")]
 
 _NOTHING_PENDING = (
-    "no operation of this module was pending, so there was none to close, share or hand over"
+    "none of the operations that this test started was pending, so there was none to cancel or "
+    "to hand over"
 )
 
 #: One that hashes at once is enough: these tests are not about the hash.
