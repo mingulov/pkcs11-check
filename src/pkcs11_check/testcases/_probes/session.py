@@ -86,6 +86,7 @@ from pkcs11_check.testcases._probes._emit import (
     write_coverage,
 )
 from pkcs11_check.testcases._probes.params import ProbeParams
+from pkcs11_check.testcases._usable_sizes import start_probe_with
 
 
 class Level(StrEnum):
@@ -457,6 +458,7 @@ def probe_main(
     teardown = _ProbeTeardown(raw)
     atexit.register(teardown)
 
+    start_probe_with(params.extra.pop("key_sizes", None))
     try:
         slot_id = params.slot_id
         ctx = ProbeContext(

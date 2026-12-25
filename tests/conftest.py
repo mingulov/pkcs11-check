@@ -142,6 +142,7 @@ def _every_fake_module_is_new() -> None:
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
+    from pkcs11_check.testcases._usable_sizes import reset_usable_sizes
     from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 
     known_state.forget_everything()
@@ -159,6 +160,7 @@ def _every_fake_module_is_new() -> None:
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()
+    reset_usable_sizes()
     reset_well_formed_cache()
     v30 = sys.modules.get("pkcs11_check.testcases.test_v30_session")
     if v30 is not None:
@@ -166,6 +168,15 @@ def _every_fake_module_is_new() -> None:
     chains = sys.modules.get("pkcs11_check.testcases.acvp.aes.base_runner_simple")
     if chains is not None:
         chains.reset_multipart_faults()
+
+
+@pytest.fixture
+def usual_sizes(_every_fake_module_is_new: None) -> None:
+    """The token has already made keys of the usual sizes, so no test looks for them."""
+    from pkcs11_check.testcases._usable_sizes import AES, EC, RSA, remember_size
+
+    for kind, size in ((AES, 128), (AES, 256), (RSA, 2048), (EC, "secp256r1")):
+        remember_size(kind, size)
 
 
 @pytest.fixture(autouse=True)

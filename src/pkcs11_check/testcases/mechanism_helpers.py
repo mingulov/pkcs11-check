@@ -44,6 +44,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_tls_mac,
 )
 from pkcs11_check.raw.recipes import (
+    describe_request,
     gen_keypair,
     gen_secret_key,
     get_mechanism_info,
@@ -106,7 +107,13 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import (
+    KeyUse,
+    gen_pqc_keypair,
+    gen_rsa_keypair,
+    with_usable_curve,
+)
+from pkcs11_check.testcases._usable_sizes import AES, SIZES, ask_for_aes_key
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
 
@@ -922,10 +929,6 @@ def ask_for_symmetric_key(
     extra_attrs: dict[int, Any] | None = None,
 ) -> tuple[int, int]:
     """Send C_GenerateKey for the generator in ``entry``: its answer and the handle."""
-    from ctypes import byref
-
-    from pkcs11_check.raw.pack import attr_ulong, template
-
     key_type = config.key_type
     is_fixed = config.keygen_recipe.style == "fixed_length" or (
         key_type is not None and int(key_type) in FIXED_LENGTH_KEY_TYPES
@@ -937,21 +940,12 @@ def ask_for_symmetric_key(
     if extra_attrs:
         attrs.update(extra_attrs)
 
-    packed: list[Any] = []
+    key_size: int | None = None
     if not is_fixed:
-        key_size = pick_key_size(entry, config)
-        if key_size is None:
-            key_size = _fallback_generator_key_size(entry)
-        packed.append(attr_ulong(CKA_VALUE_LEN, key_size // 8))
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-    else:
-        packed.extend(pack_attrs(attrs))
+        key_size = pick_key_size(entry, config) or _fallback_generator_key_size(entry)
 
     import pytest
 
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
-
-    tmpl = template(*packed)
     if int(entry.mech_id) == int(CKM_PKCS5_PBKD2):
         mech = _pbkdf2_keygen_mechanism()
     elif config.param_required:
@@ -964,6 +958,32 @@ def ask_for_symmetric_key(
     else:
         mech = mech_simple(CKM(entry.mech_id))
     _skip_if_keygen_mechanism_absent(rs, int(entry.mech_id), entry.mech_name)
+    return _generate_key(rs, int(entry.mech_id), mech, attrs, key_size, config.key_sizes)
+
+
+def _generate_key(
+    rs: Any,
+    generator: int,
+    mech: PackedMechanism,
+    attrs: dict[int, Any],
+    bits: int | None,
+    sizes: tuple[int, ...],
+) -> tuple[int, int]:
+    """C_GenerateKey: its answer and the handle.
+
+    An AES key has another size than ``bits`` if the token does not make that one and the
+    mechanism takes more than one of ``sizes``.
+    """
+    from pkcs11_check.raw.pack import attr_ulong, template
+    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
+
+    packed = pack_attrs(attrs, skip=None if bits is None else {CKA_VALUE_LEN})
+    if bits in SIZES[AES] and generator == int(CKM_AES_KEY_GEN) and len(sizes) > 1:
+        assert bits is not None
+        return ask_for_aes_key(rs.raw, rs.sh, bits, *packed)
+    if bits is not None:
+        packed = [attr_ulong(CKA_VALUE_LEN, bits // 8), *packed]
+    tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
     return int(rv), handle.value
@@ -989,8 +1009,6 @@ def gen_keypair_for_mech(
     ``needs``: the only use the test needs, see ``_key_pairs``.
     """
     import pytest
-
-    from pkcs11_check.raw.pack import attr_ulong
 
     if config.key_type is None:
         pytest.skip(f"{entry.mech_name}: no key_type in registry config")
@@ -1038,26 +1056,32 @@ def gen_keypair_for_mech(
         keygen_mech = (
             int(config.keygen_mech) if config.keygen_mech is not None else int(CKM_EC_KEY_PAIR_GEN)
         )
-        return _generate_keypair_or_xfail(
-            rs,
-            entry,
-            keygen_mech,
-            lambda: gen_keypair(
+        verifies: dict[Any, Any] = {CKA_VERIFY: True, CKA_TOKEN: False}
+        signs: dict[Any, Any] = {CKA_SIGN: True, CKA_TOKEN: False}
+
+        def generate(oid: bytes) -> tuple[int, int]:
+            return gen_keypair(
                 rs.raw,
                 rs.sh,
                 keygen_mech,
-                pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
+                pub_base=[attr_bytes(CKA_EC_PARAMS, oid)],
                 priv_base=[],
-                public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-                private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
+                public_attrs=verifies,
+                private_attrs=signs,
                 pub_skip={int(CKA_EC_PARAMS)},
-            ),
-        )
+            )
+
+        def usable() -> tuple[int, int]:
+            if curve_oid != p256_oid:
+                return generate(curve_oid)
+            asked = describe_request(verifies, signs)
+            return with_usable_curve(rs.raw, rs.sh, generate, asked)
+
+        return _generate_keypair_or_xfail(rs, entry, keygen_mech, usable)
 
     # PQC key types
     try:
         from pkcs11_check.raw.types_std import (
-            CKA_PARAMETER_SET,
             CKK_ML_DSA,
             CKK_ML_KEM,
             CKK_SLH_DSA,
@@ -1079,15 +1103,13 @@ def gen_keypair_for_mech(
                 rs,
                 entry,
                 keygen_mech,
-                lambda: gen_keypair(
+                lambda: gen_pqc_keypair(
                     rs.raw,
                     rs.sh,
                     keygen_mech,
-                    pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768)],
-                    priv_base=[],
-                    public_attrs={CKA_TOKEN: False},
-                    private_attrs={CKA_TOKEN: False},
-                    pub_skip={CKA_PARAMETER_SET},
+                    CKP_ML_KEM_768,
+                    {CKA_TOKEN: False},
+                    {CKA_TOKEN: False},
                 ),
             )
         if kt == int(CKK_ML_DSA):
@@ -1100,15 +1122,13 @@ def gen_keypair_for_mech(
                 rs,
                 entry,
                 keygen_mech,
-                lambda: gen_keypair(
+                lambda: gen_pqc_keypair(
                     rs.raw,
                     rs.sh,
                     keygen_mech,
-                    pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65)],
-                    priv_base=[],
-                    public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-                    private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
-                    pub_skip={CKA_PARAMETER_SET},
+                    CKP_ML_DSA_65,
+                    {CKA_VERIFY: True, CKA_TOKEN: False},
+                    {CKA_SIGN: True, CKA_TOKEN: False},
                 ),
             )
         if kt == int(CKK_SLH_DSA):
@@ -1121,15 +1141,13 @@ def gen_keypair_for_mech(
                 rs,
                 entry,
                 keygen_mech,
-                lambda: gen_keypair(
+                lambda: gen_pqc_keypair(
                     rs.raw,
                     rs.sh,
                     keygen_mech,
-                    pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_SLH_DSA_SHA2_128S)],
-                    priv_base=[],
-                    public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-                    private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
-                    pub_skip={CKA_PARAMETER_SET},
+                    CKP_SLH_DSA_SHA2_128S,
+                    {CKA_VERIFY: True, CKA_TOKEN: False},
+                    {CKA_SIGN: True, CKA_TOKEN: False},
                 ),
             )
     except ImportError:
@@ -1176,9 +1194,6 @@ def generate_key_from_recipe(
     """
     import pytest
 
-    from pkcs11_check.raw.pack import attr_ulong, template
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
-
     recipe: KeygenRecipe = config.keygen_recipe
     style = recipe.style
 
@@ -1211,7 +1226,7 @@ def generate_key_from_recipe(
         if extra_attrs:
             attrs.update(extra_attrs)
 
-        packed: list[Any] = []
+        key_size: int | None = None
         if not is_fixed:
             # The operation entry range constrains the choice; where the
             # generator range is also known it is intersected, and disjoint
@@ -1226,22 +1241,16 @@ def generate_key_from_recipe(
                     key_size = max(256, min_bits)
                 else:
                     pytest.skip(f"{entry.mech_name}: no usable key size in registry")
-            packed.append(attr_ulong(CKA_VALUE_LEN, key_size // 8))
-            packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-        else:
-            packed.extend(pack_attrs(attrs))
 
-        tmpl = template(*packed)
         if keygen_mech == CKM_PKCS5_PBKD2:
             mech = _pbkdf2_keygen_mechanism()
         else:
             mech = mech_simple(CKM(keygen_mech))
         _skip_if_keygen_mechanism_absent(rs, int(keygen_mech), entry.mech_name)
-        handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        _xfail_if_keygen_runtime_reject(int(rv), entry.mech_name)
+        rv, key = _generate_key(rs, int(keygen_mech), mech, attrs, key_size, config.key_sizes)
+        _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
         assert rv == CKR_OK, f"C_GenerateKey failed: {rv} for {entry.mech_name}"
-        return handle.value, None
+        return key, None
 
     if style in ("rsa", "ec", "ec_edwards", "ec_montgomery", "pqc"):
         pub, priv = gen_keypair_for_mech(rs, entry, config, needs=needs)
