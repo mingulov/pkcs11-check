@@ -291,8 +291,7 @@ def test_slot_list_after_finalize(
         ("encrypt_then_sign_init", f"0x{int(CKR_GENERAL_ERROR):08x}", "pass"),
         ("encrypt_then_sign_init", f"0x{VENDOR:08x}", "pass"),
         ("encrypt_then_sign_init", f"0x{UNDEFINED:08x}", "fail"),
-        ("double_sign_init", f"0x{int(CKR_GENERAL_ERROR):08x}:first_init_failed", "pass"),
-        ("double_sign_init", f"0x{UNDEFINED:08x}:first_init_failed", "fail"),
+        ("double_sign_init", f"0x{UNDEFINED:08x}", "fail"),
     ],
 )
 def test_undefined_code_of_a_start_beside_another_one(

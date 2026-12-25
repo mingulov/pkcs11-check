@@ -420,16 +420,16 @@ _changed_pin.py::_officer_sets_old
 _changed_pin.py::_restore
 _login_state.py::login_after_logout
 _login_state.py::officer_login_after
-_probes/_good_logins.py::good_logins
+_probes/_good_logins.py::_login
+_probes/_good_logins.py::give_user_pin_back
 _probes/ckr_destructive.py::_init_pin_not_logged_in
 _probes/ckr_destructive.py::_init_pin_short_pin
 _probes/ckr_destructive.py::_init_pin_token_not_initialized
 _probes/ckr_destructive.py::_init_token_session_exists
 _probes/ckr_destructive.py::_init_token_wrong_so_pin
 _probes/ckr_destructive.py::_set_pin_wrong_old
+_probes/ffi_null_pointer.py::_init_token
 _probes/ffi_null_pointer.py::_run_init_pin_null
-_probes/ffi_null_pointer.py::_run_init_token_null_label
-_probes/ffi_null_pointer.py::_run_init_token_null_pin
 _probes/ffi_null_pointer.py::_run_login_null_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_new_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_old_pin
@@ -538,7 +538,7 @@ def test_the_documents_state_the_numbers(document: str) -> None:
         for stated in (
             "Up to 67 wrong user tries",
             "so up to 69",
-            "up to 4 wrong SO tries",
+            "up to 3 wrong SO tries",
             "two in the worst",
         ):
             assert stated in text

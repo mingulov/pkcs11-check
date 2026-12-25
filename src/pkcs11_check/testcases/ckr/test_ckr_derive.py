@@ -14,18 +14,21 @@ from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_ulong,
-    mech_bytes,
     mech_simple,
     template,
+    template_from_dict,
 )
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_DERIVE,
+    CKA_EC_POINT,
     CKA_KEY_TYPE,
     CKA_TOKEN,
     CKA_VALUE_LEN,
+    CKD_NULL,
     CKK_GENERIC_SECRET,
     CKM_ECDH1_DERIVE,
     CKM_SHA256,
@@ -34,6 +37,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._probe_key import SECRET_KEY
+from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DERIVE, assert_ckr
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
@@ -89,7 +94,7 @@ class TestDeriveKeyErrors:
         )
         try:
             mech = mech_simple(CKM_SHA256)
-            tmpl = template(attr_ulong(CKA_VALUE_LEN, 16))
+            tmpl = template_from_dict(SECRET_KEY)
             derived = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_DeriveKey(
                 rs.sh,
@@ -126,9 +131,12 @@ class TestDeriveKeyErrors:
             private_attrs={CKA_DERIVE: True},
         )
         try:
-            # ECDH1_DERIVE with garbage param
-            mech = mech_bytes(CKM_ECDH1_DERIVE, b"\x00" * 65)
-            tmpl = template(attr_ulong(CKA_VALUE_LEN, 16))
+            # Parameter and template are good ones: a module may look at them before the key.
+            point = EC_PUBLIC_KEY[CKA_EC_POINT]
+            assert isinstance(point, bytes)
+            # Without the DER header of the attribute.
+            mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point[2:])
+            tmpl = template_from_dict(SECRET_KEY)
             derived = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_DeriveKey(
                 rs.sh,

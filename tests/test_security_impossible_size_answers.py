@@ -117,7 +117,9 @@ _CASES: dict[str, tuple[Callable[[], None], int, bool]] = {
     "encapsulate": (_kem("C_EncapsulateKey"), t.CKR_TEMPLATE_INCONSISTENT, True),
     "decapsulate": (_kem("C_DecapsulateKey"), t.CKR_TEMPLATE_INCONSISTENT, False),
     "des3_size": (_key_size("DES3"), t.CKR_ATTRIBUTE_TYPE_INVALID, False),
-    "value_get": (_value_length("C_GetAttributeValue"), t.CKR_OBJECT_HANDLE_INVALID, False),
+    # The buffer is as long as the call says.
+    "value_get": (_value_length("C_GetAttributeValue"), t.CKR_ARGUMENTS_BAD, True),
+    "value_set": (_value_length("C_SetAttributeValue"), t.CKR_ATTRIBUTE_VALUE_INVALID, False),
     "value_create": (_value_length("C_CreateObject"), t.CKR_ATTRIBUTE_VALUE_INVALID, False),
     "key_pair": (_key_pair, t.CKR_TEMPLATE_INCONSISTENT, False),
 }

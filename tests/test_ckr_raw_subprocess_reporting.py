@@ -62,7 +62,9 @@ def test_v30_probe_returns_normally_after_unexpected_ckr(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ctx = SimpleNamespace(
-        raw=SimpleNamespace(C_MessageEncryptInit=lambda *_args: 0x00000007),
+        raw=SimpleNamespace(
+            C_GenerateKey=lambda *_args: 0, C_MessageEncryptInit=lambda *_args: 0x00000007
+        ),
         sh=1,
     )
 
@@ -77,7 +79,9 @@ def test_v32_probe_returns_normally_after_unexpected_ckr(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ctx = SimpleNamespace(
-        raw=SimpleNamespace(C_VerifySignatureInit=lambda *_args: 0x00000000),
+        raw=SimpleNamespace(
+            C_GenerateKey=lambda *_args: 0, C_VerifySignatureInit=lambda *_args: 0x00000000
+        ),
         sh=1,
     )
 
@@ -237,7 +241,7 @@ def test_reporting_v3_result_protocol_classifies_clean_wrong_ckr_as_provider_xfa
     records = get_records()
     assert [record.reason for record in records] == ["nonspec_reject"]
     assert records[0].actual_ckr == "CKR_ARGUMENTS_BAD"
-    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID", "CKR_KEY_HANDLE_INVALID"]
+    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID", "CKR_KEY_TYPE_INCONSISTENT"]
 
 
 @pytest.mark.parametrize(
@@ -731,7 +735,7 @@ def test_reporting_v3_undefined_ckr_is_provider_self_contradiction() -> None:
     records = get_records()
     assert [record.reason for record in records] == ["self_contradiction"]
     assert records[0].actual_ckr == "0x00001234"
-    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID", "CKR_KEY_HANDLE_INVALID"]
+    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID", "CKR_KEY_TYPE_INCONSISTENT"]
     assert records[0].kind == "metadata"
 
 

@@ -932,9 +932,14 @@ class TestAttributeValueLenOverflow:
                 test_id="TestAttributeValueLenOverflow.test_attribute_value_len_overflow",
             )
             return
-        # The object handle is 0, except for C_CreateObject, which has none.
-        no_object = () if op == "C_CreateObject" else (CKR_OBJECT_HANDLE_INVALID,)
-        _judge_answer(result, op, (*_TEMPLATE_RVS, *no_object), context=context)
+        _judge_answer(
+            result,
+            op,
+            _TEMPLATE_RVS,
+            context=context,
+            # The buffer is as long as the call says, so the module may fill it.
+            may_accept=op == "C_GetAttributeValue",
+        )
 
 
 # ---------------------------------------------------------------------------

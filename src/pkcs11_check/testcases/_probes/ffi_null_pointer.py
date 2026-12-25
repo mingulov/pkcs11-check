@@ -29,7 +29,7 @@ NULL buffer in random operations:
 
 NULL PIN / state / wrapped-key:
   ``"login_null_pin"``           -- C_Login(CKU_USER, pin=NULL, len=8); parent passes pin=None
-  ``"init_pin_null"``            -- C_InitPIN(pin=NULL, len=8); parent passes pin=None
+  ``"init_pin_null"``            -- C_InitPIN(pin=NULL, len=8) as SO; parent passes pin=None
   ``"set_pin_null_old_pin"``     -- C_SetPIN(old=NULL, old_len=8, new=configured PIN)
   ``"set_pin_null_new_pin"``     -- C_SetPIN(old=configured PIN, new=NULL, new_len=8)
   ``"set_operation_state_null"`` -- C_SetOperationState(state=NULL, len=32)
@@ -50,11 +50,11 @@ v3.0 Message API NULL plaintext/ciphertext:
   ``"decrypt_message_null_ciphertext"`` -- C_DecryptMessage(ciphertext=NULL, len=32)
 
 v3.2 KEM NULL ciphertext:
-  ``"decapsulate_key_null_ciphertext"`` -- C_DecapsulateKey(ct=NULL, ct_len=32)
+  ``"decapsulate_key_null_ciphertext"`` -- C_DecapsulateKey(ct=NULL, ct_len=1088)
 
 NULL PIN / label in C_InitToken:
   ``"init_token_null_pin"``   -- C_InitToken(pin=NULL, pin_len=8, label=valid)
-  ``"init_token_null_label"`` -- C_InitToken(pin=valid, pin_len=4, label=NULL)
+  ``"init_token_null_label"`` -- C_InitToken(pin=the SO PIN, label=NULL)
 """
 
 from __future__ import annotations
@@ -63,13 +63,14 @@ import ctypes
 from collections.abc import Callable
 from typing import Any
 
+from pkcs11_check.raw.bootstrap import open_session
+from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, import_secret_key
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_ATTRIBUTE,
     CK_GCM_MESSAGE_PARAMS,
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
-    CK_TOKEN_INFO,
     CK_ULONG,
     CK_UTF8CHAR_PTR,
     CKA_CLASS,
@@ -77,26 +78,46 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_UNWRAP,
-    CKA_VALUE_LEN,
     CKA_VERIFY,
-    CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
     CKG_GENERATE,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
     CKM_AES_GCM,
+    CKM_ML_KEM,
     CKM_SHA256,
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
     CKO_SECRET_KEY,
     CKR_OK,
+    CKR_USER_TYPE_INVALID,
     CKU_SO,
     CKU_USER,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
-from pkcs11_check.testcases._probes._good_logins import configured_pin, good_logins
-from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._probe_key import (
+    ML_KEM_CIPHERTEXT_LEN,
+    SECRET_KEY,
+    probe_ml_kem_keys,
+)
+from pkcs11_check.testcases._probes._good_logins import (
+    OWN_SO_PIN_ENV,
+    PIN_REFUSED,
+    configured_pin,
+    give_user_pin_back,
+    good_logins,
+    has_pin_reader,
+    log_in_officer,
+)
+from pkcs11_check.testcases._probes.session import (
+    Level,
+    ProbeContext,
+    probe_main,
+    replace_session,
+)
 
 
 def tell_pin_path(ctx: ProbeContext, rv: int) -> None:
@@ -104,11 +125,8 @@ def tell_pin_path(ctx: ProbeContext, rv: int) -> None:
 
     With a protected authentication path a NULL PIN is the documented request.
     """
-    if rv != CKR_OK or ctx.slot_id is None:
-        return
-    info = CK_TOKEN_INFO()
-    if ctx.raw.C_GetTokenInfo(ctx.slot_id, ctypes.byref(info)) == CKR_OK:
-        print(f"protected_path={int(bool(info.flags & CKF_PROTECTED_AUTHENTICATION_PATH))}")
+    if rv == CKR_OK and ctx.slot_id is not None:
+        print(f"protected_path={int(has_pin_reader(ctx))}")
 
 
 # ---------------------------------------------------------------------------
@@ -412,10 +430,19 @@ def _run_login_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     good_logins(ctx)
 
 
-def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_Login(SO, NULL, 0) then C_InitPIN(pin=NULL, len=8).
+def _end_changed(ctx: ProbeContext, rv: int, *, officer: bool) -> None:
+    """End a probe whose call can take the user PIN away: set it again if so, then log in."""
+    if rv == CKR_OK and not has_pin_reader(ctx) and not give_user_pin_back(ctx, officer=officer):
+        return
+    good_logins(ctx, user=rv == CKR_OK)
 
-    Parent passes ``pin=None`` so no auto-login occurs before this call.
+
+def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """C_Login(SO, NULL, 0), then C_InitPIN(pin=NULL, len=8) as the security officer.
+
+    Parent passes ``pin=None`` so no auto-login occurs before this call. The login without a
+    PIN must be refused. The right one follows: without a login C_InitPIN need not look at
+    the PIN.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
@@ -423,10 +450,15 @@ def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     rv_login = raw.C_Login(sh, CKU_SO, None, 0)
     print(f"so_login_rv={int(rv_login)}")
     tell_pin_path(ctx, rv_login)
+    officer = rv_login if rv_login == CKR_OK else log_in_officer(ctx)
+    # Also without the login: a module that takes the NULL even then has two faults.
     rv = raw.C_InitPIN(sh, None, 8)
     print(f"rv={int(rv)}", flush=True)
     tell_pin_path(ctx, rv)
-    good_logins(ctx, user=rv == CKR_OK)
+    if officer in PIN_REFUSED:
+        good_logins(ctx, user=rv == CKR_OK, officer=False)
+    else:
+        _end_changed(ctx, rv, officer=officer == CKR_OK)
 
 
 def _run_set_pin_null_old_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -494,11 +526,10 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     wrap_key = gen_aes_key(raw, sh, 256, attrs={CKA_UNWRAP: True})
     try:
         mech = probe_block_cipher(ctx).packed()
-        token_false = ctypes.c_ubyte(0)
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_TOKEN
-        attr.pValue = ctypes.cast(ctypes.pointer(token_false), ctypes.c_void_p)
-        attr.ulValueLen = 1
+        # Complete: a module may look at the template before the data.
+        secret = template_from_dict(
+            {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
+        )
         out_key = CK_OBJECT_HANDLE(0)
         rv = raw.C_UnwrapKey(
             sh,
@@ -506,8 +537,8 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
             wrap_key,
             None,
             32,
-            ctypes.pointer(attr),
-            1,
+            secret.ptr,
+            secret.count,
             ctypes.byref(out_key),
         )
         print(f"rv={int(rv)}")
@@ -784,50 +815,30 @@ def _run_decrypt_message_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
 
 
 def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_DecapsulateKey(ct=NULL, ct_len=32) with AES-ECB decap key.
+    """C_DecapsulateKey(ct=NULL, ct_len=1088) with an ML-KEM key and mechanism.
 
     Prints ``not_supported`` and returns if C_DecapsulateKey is absent.
     """
     raw = ctx.raw
-    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
-    sh = ctx.sh
     if "C_DecapsulateKey" not in raw.available_function_names():
         print("not_supported")
         return
-    key = gen_aes_key(raw, sh, 256)
-    try:
-        mech = probe_block_cipher(ctx).packed()
-        token_false = ctypes.c_ubyte(0)
-        cls_val = CK_ULONG(CKO_SECRET_KEY)
-        kt_val = CK_ULONG(CKK_AES)
-        vl_val = CK_ULONG(16)
-        attrs = (CK_ATTRIBUTE * 4)()
-        attrs[0].type = CKA_CLASS
-        attrs[0].pValue = ctypes.cast(ctypes.pointer(cls_val), ctypes.c_void_p)
-        attrs[0].ulValueLen = ctypes.sizeof(CK_ULONG)
-        attrs[1].type = CKA_KEY_TYPE
-        attrs[1].pValue = ctypes.cast(ctypes.pointer(kt_val), ctypes.c_void_p)
-        attrs[1].ulValueLen = ctypes.sizeof(CK_ULONG)
-        attrs[2].type = CKA_TOKEN
-        attrs[2].pValue = ctypes.cast(ctypes.pointer(token_false), ctypes.c_void_p)
-        attrs[2].ulValueLen = 1
-        attrs[3].type = CKA_VALUE_LEN
-        attrs[3].pValue = ctypes.cast(ctypes.pointer(vl_val), ctypes.c_void_p)
-        attrs[3].ulValueLen = ctypes.sizeof(CK_ULONG)
-        out_key = CK_OBJECT_HANDLE(0)
-        rv = raw.C_DecapsulateKey(
-            sh,
-            mech.byref(),
-            key,
-            ctypes.cast(attrs, ctypes.POINTER(CK_ATTRIBUTE)),
-            4,
-            None,
-            32,
-            ctypes.byref(out_key),
-        )
-        print(f"rv={int(rv)}")
-    finally:
-        destroy_quietly(raw, sh, key)
+    if (keys := probe_ml_kem_keys(ctx)) is None:
+        return
+    mech = mech_simple(CKM_ML_KEM)
+    secret = template_from_dict(SECRET_KEY)
+    new = CK_OBJECT_HANDLE(0)
+    rv = raw.C_DecapsulateKey(
+        ctx.sh,
+        mech.byref(),
+        keys[1],
+        secret.ptr,
+        secret.count,
+        None,
+        ML_KEM_CIPHERTEXT_LEN,
+        ctypes.byref(new),
+    )
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------
@@ -835,48 +846,52 @@ def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
 # ---------------------------------------------------------------------------
 
 
-def _run_init_token_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_InitToken(pin=NULL, pin_len=8, label=valid).
+def _init_token(ctx: ProbeContext, pin: bytes | None, label: bytes | None) -> None:
+    """C_InitToken without a session of this process: with one it need not look any further.
 
-    Parent passes ``pin=None`` so no auto-login occurs.  Uses ``ctx.slot_id``
-    which is always resolved by session.py before run_fn is called.
+    A NULL ``pin`` has the length 8.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     assert ctx.slot_id is not None, "probe requires slot_id"
-    slot_id = ctx.slot_id
-    label_bytes = b"test_label" + b" " * 22  # 32-byte padded label
-    label_buf = (ctypes.c_ubyte * 32)(*label_bytes)
+    expect_rv(raw.C_CloseSession(ctx.sh), CKR_OK)
+    replace_session(ctx, None)
+    pin_buf = None if pin is None else (ctypes.c_ubyte * len(pin))(*pin)
+    label_buf = None if label is None else (ctypes.c_ubyte * 32)(*label.ljust(32))
     rv = raw.C_InitToken(
-        slot_id,
-        None,
-        8,
-        ctypes.cast(ctypes.pointer(label_buf), CK_UTF8CHAR_PTR),
+        ctx.slot_id,
+        None if pin_buf is None else ctypes.cast(pin_buf, CK_UTF8CHAR_PTR),
+        8 if pin is None else len(pin),
+        None if label_buf is None else ctypes.cast(label_buf, CK_UTF8CHAR_PTR),
     )
     print(f"rv={int(rv)}", flush=True)
-    tell_pin_path(ctx, rv)
-    good_logins(ctx, user=rv == CKR_OK)
+    if pin is None:
+        tell_pin_path(ctx, rv)
+    try:
+        replace_session(ctx, open_session(raw, ctx.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION))
+    except CkrAssertionError as exc:  # the answer above is what the parent judges
+        print(f"so_login_after={int(exc.rv)}")
+        print("logins_done=1", flush=True)
+        return
+    _end_changed(ctx, rv, officer=False)
+
+
+def _run_init_token_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """C_InitToken(pin=NULL, pin_len=8, label=valid)."""
+    _init_token(ctx, None, b"test_label")
 
 
 def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_InitToken(pin=valid, pin_len=4, label=NULL).
+    """C_InitToken(pin=the SO PIN, label=NULL).
 
-    Parent passes ``pin=None`` so no auto-login occurs.  Uses ``ctx.slot_id``
-    which is always resolved by session.py before run_fn is called.
+    A login shows first that the PIN is the right one: with another one the module need not
+    look at the label, and the call would be a wrong try. A token without a security officer
+    counts no tries of that one.
     """
-    raw = ctx.raw
-    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
-    assert ctx.slot_id is not None, "probe requires slot_id"
-    slot_id = ctx.slot_id
-    pin_buf = (ctypes.c_ubyte * 4)(0x31, 0x32, 0x33, 0x34)
-    rv = raw.C_InitToken(
-        slot_id,
-        ctypes.cast(ctypes.pointer(pin_buf), CK_UTF8CHAR_PTR),
-        4,
-        None,
-    )
-    print(f"rv={int(rv)}", flush=True)
-    good_logins(ctx, user=rv == CKR_OK)
+    if log_in_officer(ctx) in (CKR_OK, CKR_USER_TYPE_INVALID):
+        _init_token(ctx, configured_pin(OWN_SO_PIN_ENV), None)
+    else:
+        print("logins_done=1", flush=True)
 
 
 def _run_good_logins(ctx: ProbeContext, _extra: dict[str, Any]) -> None:

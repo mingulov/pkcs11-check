@@ -3748,6 +3748,13 @@ def _record_rv_validity(
 #: domain params on AES, an operational failure) leave the malformation
 #: unadjudicated and xfail with the proved zero delta, never pass.
 _SWAP_REJECTION_RVS = frozenset({int(CKR_TEMPLATE_INCONSISTENT)})
+#: C_GenerateKey and C_GenerateKeyPair name CKR_TEMPLATE_INCONSISTENT
+#: for a class or a key type that does not fit (sections 5.18.1 and
+#: 5.18.2). No text names a code for C_CreateObject and C_UnwrapKey:
+#: there section 4.1.1 decides, "any of the error codes ... that
+#: applies", and section 5.1 says that it can be difficult to tell
+#: CKR_ATTRIBUTE_VALUE_INVALID from CKR_TEMPLATE_INCONSISTENT.
+_SWAP_VALUE_INVALID_OPERATIONS = frozenset({"C_CreateObject", "C_UnwrapKey"})
 _MISSING_REJECTION_RVS = frozenset({int(CKR_TEMPLATE_INCOMPLETE)})
 _MISSING_PARAMS_EXTRA_RVS = frozenset({int(CKR_DOMAIN_PARAMS_INVALID)})
 #: Cells where a missing-params template may also legitimately refuse
@@ -3770,6 +3777,8 @@ def _malformed_rejection_rvs(operation: str, family: str, malformation: str) -> 
         return _MISSING_REJECTION_RVS | _MISSING_PARAMS_EXTRA_RVS
     if malformation.startswith("missing_"):
         return _MISSING_REJECTION_RVS
+    if operation in _SWAP_VALUE_INVALID_OPERATIONS:
+        return _SWAP_REJECTION_RVS | {int(CKR_ATTRIBUTE_VALUE_INVALID)}
     return _SWAP_REJECTION_RVS
 
 
