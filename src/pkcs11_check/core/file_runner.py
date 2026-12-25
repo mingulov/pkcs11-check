@@ -28,7 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.core import changed_pins
+from pkcs11_check.core import changed_pins, never_called
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -1814,6 +1814,29 @@ class _QuietDisplayFilter:
         return b""
 
 
+def _say_never_called(
+    coverage: Mapping[str, Any] | None, state_file: Path, state: FileRunState
+) -> None:
+    """Name the listed mechanisms that no test called, after a run of the whole suite.
+
+    ``coverage`` is what coverage.json got. A run without that file has the same records.
+    """
+    if not never_called.whole_suite():
+        return
+    saved = bool(coverage)
+    if not coverage:
+        with tempfile.TemporaryDirectory(prefix="pkcs11-check-coverage-") as folder:
+            log = Path(folder, "report.jsonl")
+            _write_report_jsonl_from_record_sources(
+                state_file,
+                units=state.units,
+                inline_records_by_unit=dict(state.report_records_by_unit),
+                output_path=log,
+            )
+            coverage = extract_coverage_from_jsonl(log) if log.exists() else None
+    never_called.announce_never_called(coverage, saved=saved)
+
+
 def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> list[str]:
     """Build a crash/timeout retry child command (single constructor).
 
@@ -3189,6 +3212,8 @@ def _exit_code_for_no_pending_units(
             state, per_unit_details=merged_details, owner_aliases=owner_aliases
         )
     announce_run_limits(merged_details.values(), coverage_data)
+    if not without_result.total:
+        _say_never_called(coverage_data, state_file, state)
     gaps = _tests_without_result(without_result, isolation_hint=isolation_hint)
     _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
     if results_payload["summary"]["incomplete"] or without_result.total > 0:
@@ -3504,6 +3529,8 @@ def _write_final_reports(
             state, per_unit_details=merged_details, owner_aliases=owner_aliases
         )
     announce_run_limits(merged_details.values(), coverage_data)
+    if not without_result.total:
+        _say_never_called(coverage_data, state_file, state)
     _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
     incomplete = bool(results_payload["summary"]["incomplete"])
     return merged_details, incomplete or without_result.total > 0
