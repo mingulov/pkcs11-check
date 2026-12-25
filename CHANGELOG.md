@@ -671,8 +671,7 @@ New checks. A module that passed before can fail or xfail them:
 - On a token with one session, tests that need two at once are skipped.
 - The check for writes beside buffers does not see a read behind a buffer, a
   write more than 256 bytes away, buffers inside a mechanism parameter or a
-  template, asynchronous sessions, or the few probes that call the module
-  directly. See `docs/probe-soundness.md`.
+  template, or asynchronous sessions. See `docs/probe-soundness.md`.
 - An early 0.4.0 build was compared with 0.3.5 by full runs on a few software
   modules: no test case was lost, except one that crashed the module in both.
   Later changes were not compared this way, and real hardware was not tried.
