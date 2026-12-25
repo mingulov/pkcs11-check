@@ -109,6 +109,9 @@ class FileRunState:
     # Data set name -> the commits of the invocations that ran tests (None: not
     # recorded). None as a whole: a state with results from an earlier release.
     data_used: dict[str, list[str | None]] | None = field(default_factory=dict)
+    # The files and options that chose the tests of the run, see cli/_resume.py. None if
+    # the state is from an earlier release.
+    choice: dict[str, Any] | None = None
 
 
 @dataclass

@@ -1504,7 +1504,7 @@ def test_resume_does_not_inherit_work_from_the_old_layout(
                 baseline_fingerprint="fp",
             )
         assert state_file.read_bytes() == saved
-        assert f"{old_unit} is now {new_unit.as_posix()}; use a different" in str(refused.value)
+        assert f"{old_unit} is now {new_unit.as_posix()}; repeat" in str(refused.value)
         assert stays not in str(refused.value)
 
 

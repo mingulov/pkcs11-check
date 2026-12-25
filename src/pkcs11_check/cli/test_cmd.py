@@ -35,6 +35,7 @@ from pkcs11_check.cli._choices import (
     slow_selection_conflict,
 )
 from pkcs11_check.cli._expected import Review, request_review
+from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
@@ -6084,6 +6085,26 @@ def test_command(
             "in place. Run again without --resume to start over."
         )
         raise typer.Exit(code=2)
+    choice = choice_of_run(
+        isolation=isolation,
+        targets=targets,
+        match=match,
+        category=category,
+        marker=marker,
+        skip_slow=skip_slow,
+        only_slow=only_slow,
+    )
+    saved_run = load_run_state(state_file) if resume else None
+    if saved_run is not None and saved_run.units:
+        if other := why_not_the_saved_run(saved_run, choice):
+            console.print(
+                f"[red]Error:[/red] state file {escape(str(state_file))} {escape(other)}",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2)
+        if saved_run.choice and not targets and (saved_files := saved_run.choice.get("files")):
+            targets = list(saved_files)
+            run_selection["targets"] = targets
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")
@@ -7507,6 +7528,7 @@ def test_command(
                         provenance=run_provenance,
                         recovery_config=recovery_config,
                         counters_barrier_plan=counters_barrier_plan,
+                        choice=choice,
                         **bound,
                         # JX3: commit at summary save (the runner fires
                         # at each durable-summary point, before its

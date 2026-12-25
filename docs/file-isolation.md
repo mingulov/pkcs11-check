@@ -99,6 +99,13 @@ Only targets missing from saved results run. Failed, crashed, timed-out, unverif
 `--resume` when those targets must be revalidated. An escalated parent remains in the saved
 results while any missing expanded child still runs.
 
+Without test files on the command line, `--resume` continues the saved run, whatever files that
+run had. With other test files, another `--isolation` or another choice of tests (`--match`,
+`--category`, `--marker`, `--skip-slow`, `--only-slow`) than the saved run, the command ends with
+exit code 2 before the module is loaded and says what differs. The saved run stays as it is:
+repeat its command, or start again without `--resume`. This includes files that you only want to
+add; run them on their own with another `--state-file` and `--output-file`.
+
 > **Warning -- back up reports before resuming.** If a resumed run fails its
 > startup checks, the failure is merged into the prior results (a resume
 > refused as a different module's run reports separately instead); only a

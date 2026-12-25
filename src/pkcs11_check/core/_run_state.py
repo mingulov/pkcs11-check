@@ -494,6 +494,7 @@ def load_run_state(path: Path) -> FileRunState | None:
         else None,
         run_segments=run_segments,
         data_used=_load_data_used(raw.get("data_used"), has_results=bool(results)),
+        choice=dict(raw_choice) if isinstance(raw_choice := raw.get("choice"), Mapping) else None,
     )
     _reconcile_recovery_attempts(path, state, _load_recovery_attempt_sidecar(path))
     return state
@@ -536,6 +537,8 @@ def save_run_state(path: Path, state: FileRunState) -> None:
         payload["dead_tests"] = state.dead_tests
     if state.data_used is not None:
         payload["data_used"] = state.data_used
+    if state.choice is not None:
+        payload["choice"] = state.choice
     if state.counters_dir is not None:
         payload["counters_dir"] = state.counters_dir
     if state.module_snapshot is not None:

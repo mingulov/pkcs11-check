@@ -3558,12 +3558,15 @@ def _run_isolated_pytest_units_impl(
     on_summary_saved: Callable[[], None] | None = None,
     target_binding: str | None = None,
     workers: Sequence[RunWorker] = (),
+    choice: Mapping[str, Any] | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
 
     ``workers`` are independent targets that share the units (see
     ``core.provider_workers``). ``pytest_args`` and the environment then describe the
     first of them. Without workers the units run one after another, as always.
+
+    ``choice`` is what chose the units; the state file keeps it for ``--resume``.
 
     ``target_binding`` is a URI selection that every child re-confirms before it
     uses the selected slot position. It is part of the resume fingerprint.
@@ -3727,8 +3730,11 @@ def _run_isolated_pytest_units_impl(
             _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
         msg = (
             f"state file {state_file} belongs to a different isolated run; "
-            f"{moved_units_hint(previous_state.units)}"
-            "use a different --state-file or remove the old one"
+            + (
+                moved_units_hint(previous_state.units)
+                or "the module, the token, an option, a setting or the test data has changed; "
+            )
+            + "repeat the saved command, or start again without --resume"
         )
         raise StateFingerprintMismatchError(msg)
     else:
@@ -3737,6 +3743,7 @@ def _run_isolated_pytest_units_impl(
             fingerprint=fingerprint,
             results=[],
             module_snapshot=run_module_snapshot,
+            choice=dict(choice) if choice else None,
         )
         # B1/C11: backfill the module snapshot onto legacy states (saved
         # before the field existed) on an accepted resume, so the next
@@ -3772,7 +3779,11 @@ def _run_isolated_pytest_units_impl(
             )
     elif units:
         state = FileRunState(
-            units=units, fingerprint=fingerprint, results=[], module_snapshot=run_module_snapshot
+            units=units,
+            fingerprint=fingerprint,
+            results=[],
+            module_snapshot=run_module_snapshot,
+            choice=dict(choice) if choice else None,
         )
         save_run_state(state_file, state)
         if granularity == "test":
