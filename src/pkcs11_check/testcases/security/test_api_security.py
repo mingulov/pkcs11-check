@@ -1867,7 +1867,7 @@ def _fail_if_list_excludes(
         kind="policy",
         inherit_mechanism=False,
     )
-    if claimed == [cipher.mechanism]:
+    if claimed is not MISSING_ATTRIBUTE and claimed == [cipher.mechanism]:
         _fail_excluded_use(cipher, excluded, label=label)
 
 
