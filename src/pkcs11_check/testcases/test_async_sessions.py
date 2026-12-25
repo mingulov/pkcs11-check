@@ -100,12 +100,14 @@ from pkcs11_check.testcases._async_operation import (
     token_offers_it,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._generated_iv import key_with_value
+from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
-from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme, Signer
+from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.ckr._subprocess import refused_start
@@ -317,7 +319,7 @@ class KeyGeneration:
         _wrong(self.mechanism, self.function, "the handle of the new key", why)
 
 
-class Kit(Signer):
+class Kit(KeptKeys):
     """What the tests of this file need: made when a test needs it, and then kept."""
 
     _offered: bool | None = None
@@ -720,7 +722,10 @@ class TestResults:
         """CK_ASYNC_DATA has the handles, hAdditionalObject for the second key of a pair."""
         with asynchronous_session(kit.rs) as session:
             work = kit.key_generation(kind)
-            work.deliver(kit.rs, session, work.start(session))
+            call = session.finish(work.start(session))
+            if call.rv in NO_ROOM_RVS and kit.give_back():
+                call = work.start(session)
+            work.deliver(kit.rs, session, call)
 
 
 class TestErrors:

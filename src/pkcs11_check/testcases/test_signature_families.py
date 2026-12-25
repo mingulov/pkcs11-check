@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._genuine_step import step_accepted
+from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
 from pkcs11_check.testcases._signature_schemes import (
@@ -77,7 +78,7 @@ _FLAG_NAMES = {
 
 @pytest.fixture(scope="module")
 def _kept_keys() -> Signer:
-    return Signer()
+    return KeptKeys()
 
 
 @pytest.fixture
