@@ -425,4 +425,4 @@ def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
-    probe_main(_run, level=Level.LOGIN)
+    probe_main(_run, level=Level.LOGIN, bad_arguments=False)

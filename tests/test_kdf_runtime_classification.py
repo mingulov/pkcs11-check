@@ -980,7 +980,7 @@ def test_ecdh_extract_delegates_to_curve_aware_export_helper(
     point = test_kdf.TestECDHDerive()._extract_ec_point(_session(), 41)
 
     assert point.sec1_bytes == expected
-    assert calls == [(41, "secp256r1:ECDH P-256 public key")]
+    assert calls == [(41, "secp256r1:ECDH public key")]
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["raw", "wrapped"])

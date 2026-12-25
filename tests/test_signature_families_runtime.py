@@ -247,6 +247,8 @@ class _Token:
         code = int(ctypes.cast(mechanism, CK_MECHANISM_PTR).contents.mechanism)
         if "initlen" in self.faults and length != _size(code):
             return int(CKR_SIGNATURE_LEN_RANGE)
+        if "vsall" in self.faults:  # reads a whole signature, whatever the caller declared
+            length = max(length, _size(code))
         return self._init("C_VerifySignatureInit", "vs", mechanism, key, _bytes(given, length))
 
     def _verdict(self, data: bytes, fault: str) -> int:
@@ -377,6 +379,11 @@ _FAULTS = [
     ("vso", 4, "C_VerifySignature", _FORGERY),
     ("vsf", 5, "C_VerifySignatureFinal", _FORGERY),
 ]
+
+
+def test_a_module_that_reads_past_a_short_signature_is_found() -> None:
+    records = _run(_FIRST.test_wrong_length_is_refused, _Token("vsall"))
+    assert ("accepted_invalid", "C_VerifySignature", "fail") in records
 
 
 @pytest.mark.parametrize(

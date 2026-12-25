@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bytes, mech_bytes, mech_simple
+from pkcs11_check.raw.pack import attr_bytes, mech_bytes
 from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm,
     mech_ecdh,
@@ -889,7 +889,7 @@ class TestXtsKeyValidation:
             return
         # Key was imported; try to use it
         try:
-            mech = mech_simple(CKM_AES_XTS)
+            mech = mech_bytes(CKM_AES_XTS, bytes(16))  # the data unit sequence number
             pt = b"C" * 32  # At least two blocks
             reject_exc: AssertionError | None = None
             try:

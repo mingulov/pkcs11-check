@@ -100,7 +100,7 @@ def _main() -> None:
         os.environ["PKCS11_REAL_MODULE"] = params.extra["real_module"]
         os.environ["PKCS11_INJECT_FUNCTION"] = params.extra["inject_function"]
         os.environ["PKCS11_INJECT_ERROR"] = params.extra["inject_error"]
-        probe_main(_run, level=Level.SESSION)
+        probe_main(_run, level=Level.SESSION, bad_arguments=False)
     else:
         probe_main(_run, level=Level.INIT)
 

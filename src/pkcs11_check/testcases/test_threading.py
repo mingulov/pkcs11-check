@@ -6,12 +6,14 @@ promises not to do this, so nothing is tested then. The shared session of the ot
 is opened without it; the threads therefore run in a child process with its own
 ``C_Initialize``. The work is done by one thread first, and only what works there is judged.
 
-Runs by default: the threads make session objects only.
+Runs by default: the threads make session objects, except in one test, which makes token
+objects and removes them again. ``stress_seconds`` repeats the work for longer.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import pytest
@@ -42,10 +44,17 @@ from pkcs11_check.testcases._further_session import (
     READ_ONLY,
     check_session_count_refusal,
 )
-from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
+from pkcs11_check.testcases._probes.runner import (
+    ProbeResult,
+    run_probe,
+    stress_time,
+    time_for_probes,
+)
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._tagged_objects import TaggedObjects
 from pkcs11_check.testcases._well_formed import skip_if_no_generator
+from pkcs11_check.testcases.conftest import skip_if_token_write_protected
 
 pytestmark = pytest.mark.stress
 
@@ -60,14 +69,26 @@ _WORKLOADS = {
     "random": (),
     "search": ("AES_KEY_GEN",),
 }
+#: The workloads in which threads destroy, close and create while others work, and the number of
+#: rounds. A token object may cost a slow write to flash memory, so there are few of these.
+_CHANGING = {"destroy-same": 40, "destroy-used": 40, "open-close": 20, "token-objects": 3}
+#: After one of these a token object may be left.
+_MAY_LEAVE = ("alone", "wrong", "refused", "crashed", "internal", "no_handle")
+_NEEDS = {"destroy-used": ("AES_KEY_GEN", "AES_CBC")}
 #: workload -> the function that gives its result
 _RESULT_OF = {
+    "destroy-same": "C_DestroyObject",
+    "destroy-used": "C_Encrypt",
+    "open-close": "C_FindObjects",
+    "token-objects": "C_FindObjects",
+    "long-call": "C_GetSessionInfo",
     "digest": "C_DigestFinal",
     "encrypt": "C_EncryptFinal",
     "keygen": "C_GenerateKey",
     "random": "C_GenerateRandom",
     "search": "C_FindObjects",
 }
+_CRYPTO = ("destroy-used", "digest", "encrypt", "random")
 _SAME_VALUES = {
     "keygen": "two live objects have the same handle",
     "random": "C_GenerateRandom gave the same 32 bytes twice",
@@ -123,7 +144,9 @@ def _result(child: ProbeResult, context: str) -> dict[str, Any]:
     lines = [line for line in child.stdout.splitlines() if line.startswith("RESULT:")]
     if len(lines) != 1:
         fail_as(
-            "harness_error", label=context, summary=f"{context}: {len(lines)} results, expected 1"
+            "probe_incomplete",
+            label=context,
+            summary=f"{context}: {len(lines)} results, expected 1",
         )
     result = dict(json.loads(lines[0].removeprefix("RESULT:")))
     for line in child.stdout.splitlines():
@@ -140,14 +163,15 @@ def judge(workload: str, result: dict[str, Any]) -> None:
     if result.get("no_pin"):
         pytest.skip("this needs a login, and no PIN is configured")
     operation = _RESULT_OF[workload]
-    kind = "lifecycle" if workload in ("keygen", "search") else "crypto"
+    kind = "crypto" if workload in _CRYPTO else "lifecycle"
+    wrong = "; ".join(result.get("texts") or [result.get("text") or _WRONG.get(workload, "")])
     if result.get("alone") == "wrong result":
         fail_as(
             "wrong_result",
             kind=kind,
             label=label,
             operation=operation,
-            summary=f"{label}: with one thread alone, {_WRONG[workload]}",
+            summary=f"{label}: with one thread alone, {wrong}",
         )
     if result.get("alone"):
         rv = result["rv"]
@@ -176,7 +200,7 @@ def judge(workload: str, result: dict[str, Any]) -> None:
             kind=kind,
             label=label,
             operation=operation,
-            summary=f"{label}: {_WRONG[workload]} ({result['wrong']} times)",
+            summary=f"{label}: {wrong} ({result['wrong']} times)",
             detail=detail,
         )
     if result["same_values"]:
@@ -250,6 +274,18 @@ def judge(workload: str, result: dict[str, Any]) -> None:
             summary=text,
             detail=detail,
         )
+    for function, rv in sorted(result.get("other_codes", ()), key=lambda it: known(it[1])):
+        judge_other = xfail_as if known(rv) else fail_as
+        judge_other(
+            "honest_deviation" if known(rv) else "self_contradiction",
+            kind="lifecycle" if known(rv) else "metadata",
+            label=label,
+            operation=function,
+            actual=rv,
+            summary=f"{label}: {function} returned {ckr_name(rv)} for an object that another "
+            "thread had destroyed",
+            detail=detail,
+        )
     if result["threads"] < 2:
         pytest.skip("the token gives no second thread a session of its own")
 
@@ -272,6 +308,33 @@ def _check_session_refusal(rs: Any, result: dict[str, Any]) -> None:
         )
 
 
+def _run(p11_config: Any, workload: str, rounds: int, tag: str = "") -> dict[str, Any]:
+    asked = getattr(p11_config, "stress_seconds", 0)
+    params = {
+        "module_path": str(p11_config.module),
+        "slot_id": p11_config.slot,
+        "workload": workload,
+        "threads": THREADS,
+        "rounds": rounds,
+        "tag": tag,
+    }
+    left = time_for_probes()
+    limit = 120 if left is None else max(5, min(120, math.floor(left)))
+    if asked:
+        seconds, limit = stress_time(asked)
+        params |= {"rounds": 10**9, "seconds": seconds}
+    if tag:
+        limit = math.floor(limit * 0.7)  # the rest is for the removal of what may be left
+    child = run_probe(
+        "concurrent_sessions",
+        params,
+        pin=pin_from_config(p11_config),
+        timeout=limit,
+        interface=getattr(p11_config, "interface", "auto"),
+    )
+    return _result(child, f"threading:{workload}")
+
+
 class TestConcurrentUnderOSLocking:
     """Threads with their own sessions must not disturb each other."""
 
@@ -282,21 +345,50 @@ class TestConcurrentUnderOSLocking:
         for mechanism in _WORKLOADS[workload]:
             if not p11_public_raw_session.has_mechanism(mechanism):
                 pytest.skip(f"CKM_{mechanism} not supported")
-        child = run_probe(
-            "concurrent_sessions",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "workload": workload,
-                "threads": THREADS,
-                "rounds": ROUNDS,
-            },
-            pin=pin_from_config(p11_config),
-            timeout=120,
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        result = _result(child, f"threading:{workload}")
+        result = _run(p11_config, workload, ROUNDS)
         if result.get("alone") == "refused" and result["function"] == "C_GenerateRandom":
             skip_if_no_generator(p11_public_raw_session, result["rv"])
         _check_session_refusal(p11_public_raw_session, result)
         judge(workload, result)
+
+    @pytest.mark.parametrize("workload", list(_CHANGING))
+    def test_objects_and_sessions_change_meanwhile(
+        self, p11_public_raw_session: Any, p11_config: Any, workload: str
+    ) -> None:
+        """Threads destroy, close and create while others work with their own things."""
+        rs = p11_public_raw_session
+        for mechanism in _NEEDS.get(workload, ("AES_KEY_GEN",)):
+            if not rs.has_mechanism(mechanism):
+                pytest.skip(f"CKM_{mechanism} not supported")
+        if workload == "token-objects":
+            skip_if_token_write_protected(rs.raw, rs.slot_id)
+        if workload == "token-objects":
+            with TaggedObjects(p11_config) as left:
+                result = _run(p11_config, workload, _CHANGING[workload], left.tag)
+                left.all_removed = not any(result.get(each) for each in _MAY_LEAVE)
+        else:
+            result = _run(p11_config, workload, _CHANGING[workload])
+        _check_session_refusal(rs, result)
+        judge(workload, result)
+
+    def test_long_call_of_another_thread(
+        self, p11_public_raw_session: Any, p11_config: Any
+    ) -> None:
+        """How long a short call waits while another thread generates a key.
+
+        A module may do one thing at a time, so a long wait is no fault. An application with
+        many threads has to know it.
+        """
+        rs = p11_public_raw_session
+        if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
+            pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not supported")
+        result = _run(p11_config, "long-call", 1)
+        _check_session_refusal(rs, result)
+        judge("long-call", result)
+        note(
+            f"while one thread generated an RSA key of {result['bits']} bits "
+            f"({result['call'] * 1000:.0f} ms), the longest C_GetSessionInfo of another thread "
+            f"took {result['longest'] * 1000:.1f} ms (alone usually {result['usual'] * 1000:.1f} "
+            f"ms, {result['asked']} calls)",
+            ComplianceLevel.EXTENDED,
+        )

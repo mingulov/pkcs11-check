@@ -29,9 +29,11 @@ from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
+    cut_short,
     destroy_quietly,
     import_secret_key,
     sign_single,
+    to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -61,6 +63,7 @@ from pkcs11_check.raw.types_std import (
     CKK_SHA512_256_HMAC,
     CKK_SHA512_HMAC,
     CKK_SHA_1_HMAC,
+    CKM,
     CKM_AES_CMAC,
     CKM_ECDSA,
     CKM_EDDSA,
@@ -362,6 +365,15 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
     )
 
 
+def _genuine_signature(rs: Any, key: int, mechanism: CKM, data: bytes, width: int) -> bytes:
+    """A genuine signature to cut short, or zeros where the module refuses to make one."""
+    try:
+        signature = sign_single(rs.raw, rs.sh, key, mechanism, data)
+    except CkrAssertionError:  # audit-ok: setup only; the refusal to sign has its own tests
+        return bytes(width)
+    return signature if len(signature) == width else bytes(width)
+
+
 def _verify_mac(
     raw: Any, session: int, mac: _Mac, key: int, tag: bytes, *, multipart: bool
 ) -> tuple[str, int]:
@@ -371,8 +383,7 @@ def _verify_mac(
     if rv != CKR_OK:
         return "C_VerifyInit", rv
     data = (ctypes.c_ubyte * len(_MAC_DATA)).from_buffer_copy(_MAC_DATA)
-    # Never a NULL pointer: an empty tag is one of the cases.
-    tag_buf = (ctypes.c_ubyte * (len(tag) + 1)).from_buffer_copy(tag + b"\x00")
+    tag_buf = to_ubyte_buf(tag)  # never NULL: the empty tag is a cut one, with a buffer
     if not multipart:
         return "C_Verify", raw.C_Verify(session, data, len(data), tag_buf, len(tag))
     for start, end in ((0, 5), (5, len(_MAC_DATA))):
@@ -500,15 +511,16 @@ class TestVerifyErrors:
         try:
             exp = CKR_VERIFY["signature_len_range"]
             data = b"CKR compliance test data"
+            genuine = _genuine_signature(rs, _priv, CKM_SHA256_RSA_PKCS, data, 256)
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
             judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
-            # RSA-2048 signature should be 256 bytes, provide 128
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            sig_buf = (ctypes.c_ubyte * 128)(*([0] * 128))
-            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), sig_buf, 128)
+            # RSA-2048 signature is 256 bytes, declare 128
+            short = cut_short(genuine, 128)
+            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), to_ubyte_buf(short), len(short))
             # CKR_DEVICE_ERROR is a clean non-spec reject -> classified as a noted
             # deviation (xfail) by assert_ckr via _TOKEN_UNIVERSAL; no provider-
             # specific pre-guard (it would leak provider identity into the report).
@@ -529,14 +541,15 @@ class TestVerifyErrors:
         try:
             data = b"CKR compliance test data"
 
+            genuine = _genuine_signature(rs, _priv, CKM_ECDSA, data, 64)
             mech = mech_simple(CKM_ECDSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
             judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
 
-            # P-256 raw ECDSA signature is 64 bytes (two 32-byte scalars), provide 32
+            # The signature is 64 bytes, declare 32
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            sig_buf = (ctypes.c_ubyte * 32)(*([0] * 32))
-            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), sig_buf, 32)
+            short = cut_short(genuine, 32)
+            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), to_ubyte_buf(short), len(short))
             # A wrong-length ECDSA signature that verifies (CKR_OK) is a crypto
             # break -> fail; expected reject -> pass; other clean reject -> xfail.
             assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
@@ -785,6 +798,7 @@ class TestVerifyErrors:
         skip_unless_mechanism_flag(rs, CKM_SHA256_HMAC, int(CKF_VERIFY))
         key_bytes = bytes(range(32))
         hmac_key = 0
+        made_by_module = False
         attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
         refusal: AssertionError | None = None
         for key_type in (CKK_SHA256_HMAC, CKK_GENERIC_SECRET):
@@ -817,20 +831,24 @@ class TestVerifyErrors:
                 rs, refusal, key_type=CKK_GENERIC_SECRET, size=len(key_bytes), attrs=attrs
             )
             hmac_key = generated or 0
+            made_by_module = True
         if hmac_key == 0:
             xfail_if_offered_size_refused(rs, refusal, "SHA256_HMAC", len(key_bytes))
             pytest.skip("Cannot create HMAC key for SHA256_HMAC verify")
         try:
             data = b"CKR compliance test data"
+            genuine = hmac.digest(key_bytes, data, "sha256")
+            if made_by_module:  # its value is not ours, so the module must make the tag
+                genuine = _genuine_signature(rs, hmac_key, CKM_SHA256_HMAC, data, 32)
 
             mech = mech_simple(CKM_SHA256_HMAC)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), hmac_key)
             judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_HMAC)
 
-            # SHA-256 HMAC tag is 32 bytes; provide a 16-byte wrong-length tag
+            # SHA-256 HMAC tag is 32 bytes, declare 16
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            sig_buf = (ctypes.c_ubyte * 16)(*([0] * 16))
-            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), sig_buf, 16)
+            short = cut_short(genuine, 16)
+            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), to_ubyte_buf(short), len(short))
             # A wrong-length HMAC tag that verifies (CKR_OK) is a crypto break ->
             # fail; expected reject -> pass; other clean reject -> xfail.
             assert_ckr(CKR_VERIFY["hmac_signature_len_range"], rv, ckr_strict)
@@ -854,10 +872,10 @@ class TestVerifyErrors:
         key, value = _import_mac_key(rs, mac)
         tag = mac.tag(value, _MAC_DATA)
         lengths = {
-            "without its last byte": tag[:-1],
-            "first eight bytes": tag[:8],
-            "first byte": tag[:1],
-            "empty": b"",
+            "without its last byte": cut_short(tag, len(tag) - 1),
+            "first eight bytes": cut_short(tag, 8),
+            "first byte": cut_short(tag, 1),
+            "empty": cut_short(tag, 0),
             "with one more byte": tag + b"\x00",
         }
         spare: list[int] = []
@@ -954,14 +972,15 @@ class TestVerifyErrors:
         try:
             data = b"CKR compliance test data"
 
+            genuine = _genuine_signature(rs, _priv, CKM_EDDSA, data, 64)
             mech = mech_simple(CKM_EDDSA)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
             judge_valid_start(rs, rv, "C_VerifyInit", CKM_EDDSA)
 
-            # Ed25519 signature is 64 bytes; provide a 32-byte wrong-length buffer
+            # The signature is 64 bytes, declare 32
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            sig_buf = (ctypes.c_ubyte * 32)(*([0] * 32))
-            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), sig_buf, 32)
+            short = cut_short(genuine, 32)
+            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), to_ubyte_buf(short), len(short))
             # A wrong-length EdDSA signature that verifies (CKR_OK) is a crypto
             # break -> fail; expected reject -> pass; other clean reject -> xfail.
             assert_ckr(CKR_VERIFY["eddsa_signature_len_range"], rv, ckr_strict)

@@ -50,6 +50,8 @@ def _mech_sort_key(m: object) -> str:
 
 
 console = Console()
+#: Not in the output: a script can read that.
+errors = Console(stderr=True)
 
 
 class InfoQueryError(Exception):
@@ -505,7 +507,7 @@ def info_command(
 ) -> None:
     """Show PKCS#11 module information: version, slots, mechanisms."""
     if not module.exists():
-        console.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
+        errors.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
 
     try:
@@ -514,12 +516,12 @@ def info_command(
     except InfoQueryCrashError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        errors.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
     except InfoQueryError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
-        console.print(f"[red]Error loading module:[/red] {escape(str(exc))}")
+        errors.print(f"[red]Error loading module:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
 
     _render_module_info(info)
@@ -528,7 +530,7 @@ def info_command(
         and info.interface_discovery.status not in ("not_available", "returned")
     ):
         # Partial inventory is shown above but must not pass a gate.
-        console.print(
+        errors.print(
             "[yellow]Incomplete:[/yellow] the module did not answer every question, "
             "see the lines above (exit code 3)."
         )

@@ -21,12 +21,15 @@ from typing import Any
 
 import typer
 
+from pkcs11_check.cli import _second_token
+from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import _opt_arg
 from pkcs11_check.cli._target_options import _slot_is_explicit
 from pkcs11_check.config import NOT_PIN_TEXT, is_pin_text
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, capability_identity_v1
 from pkcs11_check.core.provider_workers import RunWorker
+from pkcs11_check.core.second_token import ENVIRONMENT
 from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget, read_worker_config
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
@@ -117,6 +120,8 @@ class WorkerSet:
         self._folder: Path | None = None
         self._saved: dict[str, str | None] = {}
         self._pins: dict[str, tuple[str | None, str | None]] = {}
+        #: The second token of each target that has one, for the tests that use two slots.
+        self.seconds: dict[str, SecondToken] = {}
 
     @property
     def first(self) -> WorkerTarget:
@@ -140,9 +145,15 @@ class WorkerSet:
 
     # -- environment ---------------------------------------------------------------
 
-    def enter_environment(self, pin: str | None, so_pin: str | None) -> tuple[str | None, ...]:
+    def enter_environment(
+        self,
+        pin: str | None,
+        so_pin: str | None,
+        other: tuple[str | None, str | None] = (None, None),
+    ) -> tuple[str | None, ...]:
         """Configure this process for the first target; return its PIN and SO PIN.
 
+        ``other`` has the PINs for a second token without a variable of its own.
         A variable named by ``pin_env`` is taken out of the environment: a test process
         gets the PIN of its own target only.
         """
@@ -160,6 +171,10 @@ class WorkerSet:
                     raise WorkerConfigError(f"worker {target.id}: {name}: {NOT_PIN_TEXT}")
                 own.append(value)
             self._pins[target.id] = (own[0], own[1])
+            if target.other_slot is not None:
+                self.seconds[target.id] = SecondToken.beside(
+                    target, target.other_slot, *self._pins_of_second(target, other)
+                )
         for which, what in enumerate(("a PIN", "an SO PIN")):
             having = [target.id for target in self.targets if self._pins[target.id][which]]
             if having and len(having) != len(self.targets):
@@ -168,15 +183,54 @@ class WorkerSet:
                     f"worker {having[0]} has {what} and worker {without} has none; the tests "
                     "that run would depend on the worker"
                 )
+        self._require_equal_seconds()
+        for name in ENVIRONMENT:
+            self._set(name, None)
         for target in (*self.targets, *self.unused):
-            for name in (target.pin_env, target.so_pin_env):
-                if name and name not in (_PIN, _SO_PIN):
+            for name in (
+                target.pin_env,
+                target.so_pin_env,
+                target.other_pin_env,
+                target.other_so_pin_env,
+            ):
+                if name and name not in (_PIN, _SO_PIN, *ENVIRONMENT):
                     self._set(name, None)
         for name in {name for target in self.targets for name in target.env}:
             self._saved.setdefault(name, os.environ.get(name))
         for name, value in self.first.env.items():
             self._set(name, value)
         return self._pins[self.first.id]
+
+    @staticmethod
+    def _pins_of_second(
+        target: WorkerTarget, common: tuple[str | None, str | None]
+    ) -> tuple[str | None, str | None]:
+        own = []
+        names = (target.other_pin_env, target.other_so_pin_env)
+        for name, shared in zip(names, common, strict=True):
+            value = os.environ.get(name) if name else shared
+            if name and not value:
+                raise WorkerConfigError(f"worker {target.id}: {name} is not set")
+            if name and not is_pin_text(value or ""):
+                raise WorkerConfigError(f"worker {target.id}: {name}: {NOT_PIN_TEXT}")
+            own.append(value)
+        return own[0], own[1]
+
+    def _require_equal_seconds(self) -> None:
+        """One worker runs the tests for two tokens; which one must not matter."""
+        for what, having in (
+            ("a second token", set(self.seconds)),
+            ("a PIN for its second token", {n for n, s in self.seconds.items() if s.pin}),
+            ("an SO PIN for its second token", {n for n, s in self.seconds.items() if s.so_pin}),
+        ):
+            if having and len(having) != len(self.targets):
+                names = [target.id for target in self.targets]
+                one = next(name for name in names if name in having)
+                without = next(name for name in names if name not in having)
+                raise WorkerConfigError(
+                    f"worker {one} has {what} and worker {without} has none; the tests that run "
+                    "would depend on the worker"
+                )
 
     def restore_environment(self) -> None:
         for name, value in self._saved.items():
@@ -200,25 +254,18 @@ class WorkerSet:
         # Always set or removed: this process holds the PIN of the first target, and a
         # wrong PIN can lock a token.
         changes[_PIN], changes[_SO_PIN] = self._pins[target.id]
-        return changes
+        # The same for a second token: its place is known only after the checks.
+        return {**changes, **_second_token.NONE}
 
     @contextmanager
     def _as(self, target: WorkerTarget) -> Iterator[None]:
         changes = self.changes_for(target)
         before = {name: os.environ.get(name) for name in changes}
         try:
-            self._put(changes)
+            _second_token.put(changes)
             yield
         finally:
-            self._put(before)
-
-    @staticmethod
-    def _put(values: dict[str, str | None]) -> None:
-        for name, value in values.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
+            _second_token.put(before)
 
     # -- checks before the run -----------------------------------------------------
 
@@ -244,6 +291,37 @@ class WorkerSet:
                     f"capabilities ({difference}); the tests that run would depend on the worker"
                 )
             self._prepared.append(ready)
+        return self._look_up_seconds(module, manifest, probe)
+
+    def _look_up_seconds(
+        self, module: Path, manifest: CapabilityManifest, probe: Preflight
+    ) -> CapabilityManifest:
+        """Check the second tokens. No other worker may use one of them at the same time."""
+        assert self._folder is not None
+        used = list(self._prepared)
+        first: SecondToken | None = None
+        for position, ready in enumerate(self._prepared, start=len(self.targets)):
+            if (second := self.seconds.get(ready.target.id)) is None:
+                continue
+            path = self._folder / f"{position}.json"
+            with self._as(ready.target):
+                own = probe(second.target, path, position)
+            if own.status != "ok":
+                self.failed = second.target.id
+                return own
+            second.manifest = own
+            second.require_another_than(ready.manifest)
+            other = PreparedTarget(second.target, own, path, own.slot_index, None)
+            for each in used:
+                self._require_separate(each, other)
+            used.append(other)
+            if first is None:
+                first = second
+            elif first.manifest and (difference := _difference(first.manifest, own)):
+                raise WorkerConfigError(
+                    f"{first.target.id} and {second.target.id} do not offer the same "
+                    f"capabilities ({difference}); the results would depend on the worker"
+                )
         return manifest
 
     @staticmethod
@@ -300,9 +378,30 @@ class WorkerSet:
                     f"workers {self.first.id} and {ready.target.id} answer a login differently "
                     f"({answers[0]}; {answers[1]})"
                 )
+        return self._check_seconds(login, so_pin=so_pin)
+
+    def _check_seconds(self, login: Login, *, so_pin: bool) -> LoginProbe | None:
+        for position, ready in enumerate(self._prepared, start=len(self.targets)):
+            second = self.seconds.get(ready.target.id)
+            if second is None or not (second.pin or (so_pin and second.so_pin)):
+                continue
+            assert second.manifest is not None
+            other = PreparedTarget(second.target, second.manifest, Path(), second.slot, None)
+            with self._as(ready.target), _second_token.only_its_pins(second):
+                result = login(other, second.pin or "", position)
+            if result.status in LOGIN_REFUSALS:
+                self.failed = second.target.id
+                return result
         return None
 
+    def summary_of_seconds(self) -> str:
+        places = ", ".join(f"{name} slot {each.slot}" for name, each in self.seconds.items())
+        return f"Second tokens: {places}"
+
     def slot_of(self, name: str) -> int:
+        for second in self.seconds.values():
+            if second.target.id == name:
+                return second.slot
         return next(ready.slot for ready in self._prepared if ready.target.id == name)
 
     # -- the run -------------------------------------------------------------------
@@ -322,6 +421,9 @@ class WorkerSet:
                 args = _replaced(args, _opt_arg(option, str(ours)), _opt_arg(option, str(own)))
             changes = self.changes_for(ready.target)
             changes[TARGET_BINDING_ENV] = ready.binding
+            second = self.seconds.get(ready.target.id)
+            if second is not None:
+                changes.update(second.changes(Path(ready.manifest.module_path)))
             workers.append(
                 RunWorker(
                     id=ready.target.id,
@@ -330,6 +432,7 @@ class WorkerSet:
                     description={
                         "slot_index": ready.slot,
                         "selected_by": "slot" if ready.target.uri is None else "uri",
+                        **({} if second is None else {"second_token": second.description()}),
                     },
                     check=partial(self._confirm, recheck, ready),
                 )
@@ -376,7 +479,9 @@ def _replaced(args: list[str], old: list[str], new: list[str]) -> list[str]:
     return [*args[: at[0]], *new, *args[at[0] + len(old) :]]
 
 
-def open_worker_set(ctx: typer.Context | None, path: Path | None, count: int) -> WorkerSet | None:
+def open_worker_set(
+    ctx: typer.Context | None, path: Path | None, count: int, other_slot: str | None = None
+) -> WorkerSet | None:
     """Read the list for ``--workers``; None without a list."""
     if path is None:
         return None
@@ -384,6 +489,12 @@ def open_worker_set(ctx: typer.Context | None, path: Path | None, count: int) ->
         raise typer.BadParameter(
             "the list selects every token; remove --slot, --uri, P11TEST_SLOT and a slot in "
             "pkcs11_check.toml",
+            param_hint=_HINT,
+        )
+    if other_slot is not None:
+        raise typer.BadParameter(
+            "the list selects every token; give a second one as other_slot of its [[worker]] and "
+            "remove --other-slot, P11TEST_OTHER_SLOT and other_slot in pkcs11_check.toml",
             param_hint=_HINT,
         )
     try:

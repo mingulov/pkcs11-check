@@ -24,9 +24,17 @@ from pkcs11_check.raw.ec import (
     encode_edwards_curve_name_parameters,
     encode_named_curve_parameters,
 )
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_bytes, mech_simple, template
+from pkcs11_check.raw.pack import (
+    attr_bytes,
+    attr_ulong,
+    mech_bytes,
+    mech_simple,
+    mech_ulong,
+    template,
+)
 from pkcs11_check.raw.pack_mechanisms import mech_string_data
 from pkcs11_check.raw.recipes import (
+    cut_short,
     derive_key,
     destroy_quietly,
     encrypt_single,
@@ -174,7 +182,6 @@ try:
         CKM_SHA512_224_KEY_DERIVATION,
         CKM_SHA512_256_KEY_DERIVATION,
         CKM_SHA512_KEY_DERIVATION,
-        CKM_SHA512_T_KEY_DERIVATION,
         CKM_SHAKE_128_KEY_DERIVATION,
         CKM_SHAKE_256_KEY_DERIVATION,
     )
@@ -187,7 +194,6 @@ try:
         int(CKM_SHA512_KEY_DERIVATION),
         int(CKM_SHA512_224_KEY_DERIVATION),
         int(CKM_SHA512_256_KEY_DERIVATION),
-        int(CKM_SHA512_T_KEY_DERIVATION),
         int(CKM_SHA3_224_KEY_DERIVATION),
         int(CKM_SHA3_256_KEY_DERIVATION),
         int(CKM_SHA3_384_KEY_DERIVATION),
@@ -195,6 +201,15 @@ try:
         int(CKM_SHAKE_128_KEY_DERIVATION),
         int(CKM_SHAKE_256_KEY_DERIVATION),
     }
+except ImportError:
+    pass
+
+# The one hash derivation with a parameter: the length of its result, t.
+_DERIVE_SHA512_T_MECH_ID: int = 0
+try:
+    from pkcs11_check.raw.types_std import CKM_SHA512_T_KEY_DERIVATION
+
+    _DERIVE_SHA512_T_MECH_ID = int(CKM_SHA512_T_KEY_DERIVATION)
 except ImportError:
     pass
 
@@ -238,6 +253,8 @@ def _derive_negative_param_or_skip(
     mech_id = int(entry.mech_id)
     if mech_id in _DERIVE_SHA_KEY_DERIV_MECHS:
         return None, []
+    if _DERIVE_SHA512_T_MECH_ID and mech_id == _DERIVE_SHA512_T_MECH_ID:
+        return mech_ulong(CKM(mech_id), 256), []
     if mech_id in _DERIVE_STRING_DATA_MECHS:
         return mech_string_data(CKM(mech_id), b"pkcs11-check-derive"), []
     if _DERIVE_EXTRACT_MECH_ID and mech_id == _DERIVE_EXTRACT_MECH_ID:
@@ -1500,7 +1517,7 @@ class TestMalformedWrappedBlob:
                     rs.raw,
                     rs.sh,
                     wrapping_key,
-                    wrapped[:-1],
+                    cut_short(wrapped, len(wrapped) - 1),
                     entry.mech_id,
                     attrs={
                         CKA_CLASS: CKO_SECRET_KEY,

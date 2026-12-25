@@ -55,11 +55,6 @@ def _find_has_mechanism_literals(source: str) -> list[tuple[str, int]]:
 KNOWN_UNRESOLVED = frozenset(
     {
         "AES_GCM_SIV",  # acvp/aes/test_gcm.py — availability gate, always skips
-        "RSA_PKCS_NULL",  # test_remaining_gaps.py — availability gate, always skips
-        "SHAKE_128",  # test_remaining_gaps.py — only KEY_DERIVE variants exist
-        "SHAKE_256",  # test_remaining_gaps.py — only KEY_DERIVE variants exist
-        "PKCS12_PBE_EXPORT",  # test_remaining_gaps.py — no constant in tree
-        "PKCS12_PBE_IMPORT",  # test_remaining_gaps.py — no constant in tree
     }
 )
 # KMAC_128/KMAC_256 were removed from the set above: the KMAC tests now resolve
