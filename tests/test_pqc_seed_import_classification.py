@@ -390,9 +390,9 @@ def test_the_packaged_key_pairs() -> None:
 @pytest.mark.parametrize(
     ("family", "function", "text"),
     [
-        ("ML-DSA", "C_Sign", "for a buffer of the length that the module reported"),
+        ("ML-DSA", "C_Sign", "although it is asked for the length first"),
         ("ML-DSA", "C_Verify", "but it has no buffer for an output"),
-        ("ML-KEM", "C_EncapsulateKey", "for a buffer of the length that the module reported"),
+        ("ML-KEM", "C_EncapsulateKey", "although it is asked for the length first"),
         ("ML-KEM", "C_DecapsulateKey", "but it has no buffer for an output"),
     ],
 )

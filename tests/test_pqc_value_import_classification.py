@@ -357,7 +357,7 @@ def test_a_buffer_of_the_reported_length_that_is_too_small_fails(
     assert record.operation == ("C_EncapsulateKey" if family == "ML-KEM" else "C_Sign")
 
 
-_REPORTED = "for a buffer of the length that the module reported"
+_REPORTED = "although it is asked for the length first"
 _NO_BUFFER = "but it has no buffer for an output"
 
 

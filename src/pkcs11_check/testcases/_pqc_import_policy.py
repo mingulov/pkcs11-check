@@ -66,7 +66,7 @@ def fail_if_output_is_wrong(facts: Mapping[str, Any], *, label: str, mechanism: 
     if "too_small" in facts:
         function = facts["too_small"]
         why = (
-            "for a buffer of the length that the module reported"
+            "although it is asked for the length first, and then gets a buffer of that length"
             if function in _WITH_A_BUFFER
             else "but it has no buffer for an output"
         )

@@ -15,8 +15,8 @@ seen before a crash still reaches the parent.
 
 Both also print ``wrong_output``: ``[function, length]`` of a signature or ciphertext whose
 length is not the one of the parameter set. What the module says to it later is no answer
-about the key. ``too_small`` is the function that answered CKR_BUFFER_TOO_SMALL to a buffer of the
-length that it had asked for, or that has no buffer for an output at all.
+about the key. ``too_small`` is the function that answered CKR_BUFFER_TOO_SMALL. No buffer here is
+shorter than the length that the module reported for it.
 
 ``"value_import"`` (ML-KEM, ML-DSA and SLH-DSA public or private key with a ``CKA_VALUE``
 of another length than the parameter set of the template):
