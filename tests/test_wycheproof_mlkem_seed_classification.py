@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECAPSULATE,
     CKA_PARAMETER_SET,
@@ -235,6 +236,41 @@ def test_each_fault_is_reported(
     with pytest.raises(outcome):
         _run(test, vec, behaviour)
     assert classification.get_records()[-1].reason == reason
+
+
+@pytest.mark.parametrize("vec", _BAD_SEEDS)
+def test_a_refused_bad_seed_shows_nothing_if_a_right_one_is_refused_too(
+    vec: dict[str, Any],
+) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="vacuous"):
+        _run(_DECAPS, vec, "refuses seed alone as a bad value")
+    (record,) = classification.get_records()
+    assert (record.reason, record.actual_ckr) == ("not_operational", "CKR_ATTRIBUTE_VALUE_INVALID")
+
+
+@pytest.mark.parametrize("takes_a_right_key", [True, False])
+def test_a_refused_bad_key_needs_a_right_one_that_is_taken(
+    monkeypatch: pytest.MonkeyPatch, takes_a_right_key: bool
+) -> None:
+    def load(_rs: Any, _bits: int, value: bytes) -> int:
+        if value == _DK and takes_a_right_key:
+            return 5
+        raise CkrAssertionError(
+            "refused", int(CKR_ATTRIBUTE_VALUE_INVALID), operation="C_CreateObject"
+        )
+
+    monkeypatch.setattr(subject, "_import_from_dk", load)
+    monkeypatch.setattr(subject, "destroy_quietly", lambda *_a: None)
+    right = {**_vector(), "_group": {}}
+    bad = {**right, "result": "invalid", "dk": "11", "flags": ["InvalidDecapsulationKey"]}
+    monkeypatch.setattr(subject, "_ALL_MLKEM_VECTORS", [("bad", bad), ("right", right)])
+    if takes_a_right_key:
+        _run(subject.test_mlkem_decaps, bad)
+        assert classification.get_records() == []
+        return
+    with pytest.raises(pytest.xfail.Exception, match="vacuous"):
+        _run(subject.test_mlkem_decaps, bad)
+    assert classification.get_records()[-1].reason == "not_operational"
 
 
 def _skip_of(test: Any, vec: dict[str, Any], behaviour: str) -> str:

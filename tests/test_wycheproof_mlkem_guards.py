@@ -86,10 +86,16 @@ def test_mlkem_invalid_ciphertext_does_not_hide_valid_key_import_refusal(
 def test_mlkem_invalid_key_import_expected_reject_is_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     vec = _valid_vector(result="invalid", flags=["InvalidDecapsulationKey"])
 
-    def reject_import(*_a: Any, **_k: Any) -> int:
+    asked: list[int] = []
+
+    def reject_the_first(*_a: Any, **_k: Any) -> int:
+        asked.append(1)
+        if len(asked) > 1:
+            return 1  # the valid key that is asked for as a control
         raise CkrAssertionError("invalid key", int(CKR_ATTRIBUTE_VALUE_INVALID))
 
-    monkeypatch.setattr(mlkem, "import_pqc_private_key", reject_import)
+    monkeypatch.setattr(mlkem, "_ONE_ATTRIBUTE_CONTROL", {})
+    monkeypatch.setattr(mlkem, "import_pqc_private_key", reject_the_first)
     monkeypatch.setattr(mlkem, "destroy_quietly", lambda *_a, **_k: None)
     classification.clear()
 
