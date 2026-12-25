@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, fail_as
 from pkcs11_check.raw.bootstrap import get_slot_ids
 from pkcs11_check.raw.recipes import generate_random, get_slot_info
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
@@ -23,6 +23,8 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
+    CK_UNAVAILABLE_INFORMATION,
+    CK_UNAVAILABLE_INFORMATION_32,
     CKF_TOKEN_INITIALIZED,
     CKF_TOKEN_PRESENT,
     CKF_USER_PIN_FINAL_TRY,
@@ -87,6 +89,24 @@ class TestTokenInfo:
         assert (major, minor) != (0xFF, 0xFF), (
             f"firmware_version {major}.{minor} looks like uninitialized memory"
         )
+
+    def test_open_session_is_counted(self, p11_raw_session: Any) -> None:
+        """ulSessionCount counts the sessions of this application, so also the one of this test."""
+        info = self._get_token_info(p11_raw_session)
+        total, writable = int(info.ulSessionCount), int(info.ulRwSessionCount)
+        unknown = (int(CK_UNAVAILABLE_INFORMATION), int(CK_UNAVAILABLE_INFORMATION_32))
+        if total in unknown:
+            pytest.skip("the module does not tell the number of open sessions")
+        if total == 0 or (writable not in unknown and writable > total):
+            fail_as(
+                "wrong_result",
+                kind="metadata",
+                label="CK_TOKEN_INFO.ulSessionCount",
+                operation="C_GetTokenInfo",
+                inherit_mechanism=False,
+                summary=f"C_GetTokenInfo reports {total} open sessions, {writable} of them "
+                "read/write, while the session of this test is open",
+            )
 
 
 class TestTokenFlags:
