@@ -94,7 +94,6 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._attribute_values import attr_or_record
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 from pkcs11_check.testcases.mechanism_helpers import mech_otp
 
@@ -181,14 +180,11 @@ def _mech_otp(rs: Any, key: int, mechanism: int, counter: int) -> PackedMechanis
     given: list[tuple[int, bytes]] = []
     asks = (CKA_OTP_COUNTER_REQUIREMENT, CKA_OTP_TIME_REQUIREMENT)
     told = read_attributes(rs.raw, rs.sh, key, asks)
-    label = "parameters that an OTP key asks for"
-    counter_rule, time_rule = (
-        attr_or_record(told, attr, label=label, reason="honest_deviation", optional_if_absent=True)
-        for attr in asks
-    )
-    if mechanism == CKM_HOTP or counter_rule == CK_OTP_PARAM_MANDATORY:
+    # A key need not have these attributes: then it asks for nothing.
+    needed = [attr for attr in asks if attr in told and told[attr] == CK_OTP_PARAM_MANDATORY]
+    if mechanism == CKM_HOTP or CKA_OTP_COUNTER_REQUIREMENT in needed:
         given.append((CK_OTP_COUNTER, counter.to_bytes(8, "big")))
-    if time_rule == CK_OTP_PARAM_MANDATORY:
+    if CKA_OTP_TIME_REQUIREMENT in needed:
         given.append((CK_OTP_TIME, time.strftime("%Y%m%d%H%M%S", time.gmtime()).encode()))
     return mech_otp(mechanism, given)
 
