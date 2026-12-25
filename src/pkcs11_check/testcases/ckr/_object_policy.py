@@ -2663,9 +2663,18 @@ def _generate_kem_pair(
         )
 
 
+#: What the standard asks a caller to say about the secret key of a KEM.
+KEM_SECRET_KEY: dict[Any, Any] = {
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_KEY_TYPE: CKK_AES,
+    CKA_VALUE_LEN: ML_KEM_768_SECRET_LEN,
+    CKA_TOKEN: False,
+}
+
+
 def _kem_secret_template(tag: str) -> dict[Any, Any]:
     return {
-        CKA_TOKEN: False,
+        **KEM_SECRET_KEY,
         CKA_SENSITIVE: False,
         CKA_EXTRACTABLE: True,
         CKA_LABEL: tag,

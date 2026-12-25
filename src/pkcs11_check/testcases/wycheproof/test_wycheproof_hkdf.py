@@ -20,6 +20,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKA_DERIVE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -33,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA384,
     CKM_SHA512,
     CKM_SHA_1,
+    CKO_SECRET_KEY,
     CKR_KEY_SIZE_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -180,6 +182,7 @@ def test_hkdf(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None
                 ikm_key,
                 CKM_HKDF_DERIVE,
                 attrs={
+                    CKA_CLASS: CKO_SECRET_KEY,
                     CKA_KEY_TYPE: CKK_GENERIC_SECRET,
                     CKA_VALUE_LEN: okm_size,
                     CKA_SENSITIVE: False,

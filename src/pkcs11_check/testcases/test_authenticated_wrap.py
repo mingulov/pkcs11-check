@@ -83,6 +83,15 @@ from pkcs11_check.testcases.conftest import (
 
 pytestmark = pytest.mark.keymgmt
 
+# The wrapped bytes say neither the class nor the type of the key: the caller names both, as
+# the example of PKCS#11 v3.2 section 5.18.7 does.
+_UNWRAPPED_KEY: dict[int, Any] = {
+    CKA_CLASS: CKO_SECRET_KEY,
+    CKA_KEY_TYPE: CKK_AES,
+    CKA_EXTRACTABLE: True,
+    CKA_SENSITIVE: False,
+}
+
 # Clean codes that mean a wrap/unwrap PRECONDITION could not be established: the operation
 # is advertised-but-not-operational, OR (after negotiation exhausts every spec-equivalent
 # template) the module refuses the unwrap template shape -- a safety net so a cleanly-rejected
@@ -403,7 +412,7 @@ class TestAuthenticatedWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original_value = _read_attr_or_record(
                 rs.raw,
@@ -475,10 +484,7 @@ class TestAuthenticatedWrap:
                     wrap_h,
                     wrapped,
                     CKM_AES_GCM,
-                    attrs={
-                        CKA_EXTRACTABLE: True,
-                        CKA_SENSITIVE: False,
-                    },
+                    attrs=_UNWRAPPED_KEY,
                     mech_param=unwrap_mech,
                 )
                 try:
@@ -548,7 +554,7 @@ class TestAuthenticatedWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -633,7 +639,7 @@ class TestAuthenticatedWrap:
                         wrap_h,
                         made.output[: -generated_iv.TAG_LEN],
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         aad=aad,
                         mech_param=mech_gcm_message_inherit_tag(
                             CKM_AES_GCM, made.iv, source=made.params
@@ -730,7 +736,7 @@ class TestAuthenticatedWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -790,7 +796,7 @@ class TestAuthenticatedWrap:
                         wrap_h,
                         wrapped,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=good_mech,
                     )
                 except AssertionError as exc:
@@ -842,7 +848,7 @@ class TestAuthenticatedWrap:
                         wrap_h,
                         wrapped,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=bad_mech,
                     )
                     invalid_outcome = h
@@ -965,7 +971,7 @@ class TestAuthenticatedWrapAAD:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1040,7 +1046,7 @@ class TestAuthenticatedWrapAAD:
                     wrap_h,
                     wrapped,
                     CKM_AES_GCM,
-                    attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                    attrs=_UNWRAPPED_KEY,
                     aad=aad_x,
                     mech_param=good_mech,
                 )
@@ -1092,7 +1098,7 @@ class TestAuthenticatedWrapAAD:
                     wrap_h,
                     wrapped,
                     CKM_AES_GCM,
-                    attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                    attrs=_UNWRAPPED_KEY,
                     aad=aad_y,
                     mech_param=bad_mech,
                 )
@@ -1160,7 +1166,7 @@ class TestWrapIntegrity:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1343,7 +1349,7 @@ class TestWrapIntegrity:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1403,7 +1409,7 @@ class TestWrapIntegrity:
                         wrap_h,
                         wrapped,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=good_mech,
                     )
                 except AssertionError as exc:
@@ -1457,7 +1463,7 @@ class TestWrapIntegrity:
                         wrap_h,
                         tampered_bytes,
                         CKM_AES_GCM,
-                        attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                        attrs=_UNWRAPPED_KEY,
                         mech_param=bad_mech,
                     )
                     invalid_outcome = h
@@ -1528,7 +1534,7 @@ class TestEcdhAesKeyWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
@@ -1666,7 +1672,7 @@ class TestEcdhAesKeyWrap:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
+                attrs=_UNWRAPPED_KEY,
             )
             original = _read_attr_or_record(
                 rs.raw,
