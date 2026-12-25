@@ -84,7 +84,12 @@ class Module:
                 array[index].type, array[index].ulValueLen = kind, len(value)
                 array[index].pValue = ctypes.addressof(self.own)
             return 0
-        return self._fill(array, pairs)
+        rv = self._fill(array, pairs)
+        if rv and self.fault == "forgets an entry":
+            outer.ulValueLen -= _ENTRY
+        if rv and self.fault == "knows no length after an error":
+            outer.ulValueLen = UNKNOWN
+        return rv
 
     def _no_room(self, outer: Any, array: Any, room: int, pairs: Pairs) -> int:
         if self.fault == "writes behind the array":
@@ -183,10 +188,12 @@ def test_each_attribute(
         ("stops early", 0, "xfail"),
         ("tells the size", 0, "pass"),
         ("careful", 0, "xfail"),
+        ("forgets an entry", 0, "fail"),
+        ("knows no length after an error", 0, "pass"),
         # An array that has no room for the last entry.
         ("writes behind the array", 0, "fail"),
         ("takes the short array", 0, "fail"),
-        ("fills the short array", 0, "pass"),
+        ("fills the short array", 0, "fail"),
         ("short array", INCONSISTENT, "pass"),
         ("short array", int(ck.CKR_ARGUMENTS_BAD), "xfail"),
         ("short array", UNDEFINED, "fail"),

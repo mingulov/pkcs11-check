@@ -99,8 +99,11 @@ class _Judge:
         rv, name = step["rv"], step["step"]
         code = refusal_name(rv)
         if name == "fewer":
-            if rv == CKR_OK and step["length"] > len(step["inside"]) * step["entry"]:
-                self.tell("wrong_result", step, f"{code}, with a length that is not there")
+            if rv == CKR_OK:
+                # "MUST be large enough to hold all attributes in the array"; a smaller one is
+                # valid only if the application left out templates inside, and there are none.
+                missing = f"{len(step['inside'])} of {len(INNER)} attributes have room"
+                self.tell("wrong_result", step, f"{code}, but only {missing}")
             elif rv not in (CKR_OK, CKR_BUFFER_TOO_SMALL, CKR_TEMPLATE_INCONSISTENT):
                 self.tell("honest_deviation", step, f"{code}, not CKR_BUFFER_TOO_SMALL")
         elif name == "small":
@@ -112,10 +115,16 @@ class _Judge:
             self.tell(
                 "not_operational" if clean else "self_contradiction", step, f"{code}, but {what}"
             )
-        elif step["length"] != len(INNER) * step["entry"]:
-            self.tell("wrong_result", step, f"the length {step['length']} for {len(INNER)} entries")
-        elif name != "length":
+        elif self._count(step) and name != "length":
             self._contents(step, inside)
+
+    def _count(self, step: dict[str, Any]) -> bool:
+        """Whether the length is the one of all attributes; an error may leave it unknown."""
+        right = step["length"] == len(INNER) * step["entry"]
+        if not right and (step["rv"] == CKR_OK or step["length"] != UNKNOWN):
+            what = f"the length {step['length']} for {len(INNER)} entries"
+            self.tell("wrong_result", step, what)
+        return right
 
     def _memory(self, step: dict[str, Any], inside: dict[int, Any]) -> None:
         if not step["behind"]:
@@ -151,6 +160,7 @@ class _Judge:
             code = refusal_name(rv)
             self.tell("honest_deviation", step, f"{code}, not CKR_BUFFER_TOO_SMALL")
             return
+        self._count(step)
         if length not in (UNKNOWN, _LENGTHS[_NAME]):
             self.tell("honest_deviation", step, f"the length {length} says nothing about the size")
         if set(inside) == set(_WANTED):
