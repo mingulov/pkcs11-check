@@ -43,8 +43,10 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_VERIFY,
     CKF_SIGN,
     CKF_SIGN_RECOVER,
+    CKF_UNWRAP,
     CKF_VERIFY,
     CKF_VERIFY_RECOVER,
+    CKF_WRAP,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
@@ -116,6 +118,9 @@ _FLAG_FUNCTIONS: dict[int, tuple[str, ...]] = {
     int(CKF_MESSAGE_SIGN): ("C_MessageSignInit", "C_SignMessage", "C_MessageSignFinal"),
     int(CKF_MESSAGE_VERIFY): ("C_MessageVerifyInit", "C_VerifyMessage", "C_MessageVerifyFinal"),
 }
+
+
+_WRAP_FLAGS = int(CKF_WRAP) | int(CKF_UNWRAP)
 
 
 def _flag_names(mask: int) -> list[str]:
@@ -190,6 +195,14 @@ class TestMechFlags:
 
         expected = entry.config.expected_flags
         actual = entry.flags
+        if (
+            expected & ~_WRAP_FLAGS
+            and not actual & _WRAP_FLAGS
+            and "KEY_WRAP" not in entry.mech_name
+        ):
+            # Wrapping is only one more use of a cipher. A token that does not offer it says
+            # so by leaving out the flags, as it should.
+            expected &= ~_WRAP_FLAGS
         missing = expected & ~actual
         if missing:
             missing_names = _flag_names(missing)

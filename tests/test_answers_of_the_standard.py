@@ -1,0 +1,251 @@
+"""Answers that the standard allows or asks for must not be reported as deviations."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from _pytest.outcomes import Failed, Skipped, XFailed
+
+from pkcs11_check import classification as C  # noqa: N812 - existing convention
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
+    CKF_UNWRAP,
+    CKF_WRAP,
+    CKK_DES3,
+    CKM_AES_GCM,
+    CKR_DEVICE_ERROR,
+    CKR_GENERAL_ERROR,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
+)
+from pkcs11_check.testcases import (
+    test_always_authenticate,
+    test_dual_function,
+    test_hkdf_extended,
+    test_mech_flags,
+    test_misc_kdf,
+    test_oaep_parameter_fidelity,
+    test_pss_parameter_fidelity,
+)
+from pkcs11_check.testcases.conftest import skip_if_use_not_offered
+from pkcs11_check.testcases.security import test_api_security, test_handle_reuse
+
+
+@pytest.fixture(autouse=True)
+def _no_records() -> Any:
+    C.clear()
+    yield
+    C.clear()
+
+
+def _token(flags: dict[str, int], **extra: Any) -> Any:
+    def has_flag(name: Any, flag: int) -> bool:
+        if not isinstance(name, str):
+            name = {int(CKM_AES_GCM): "AES_GCM"}[int(name)]
+        return bool(flags.get(name, 0) & int(flag))
+
+    return SimpleNamespace(
+        raw=SimpleNamespace(),
+        sh=1,
+        slot_id=0,
+        has_mechanism=lambda name: name in flags,
+        has_mechanism_flag=has_flag,
+        **extra,
+    )
+
+
+def _refuse(rv: int, operation: str | None = None) -> Any:
+    def call(*_args: Any, **_kwargs: Any) -> Any:
+        raise CkrAssertionError("refused", int(rv), operation=operation)
+
+    return call
+
+
+_CIPHER = int(CKF_ENCRYPT) | int(CKF_DECRYPT)
+_WRAPS = int(CKF_WRAP) | int(CKF_UNWRAP)
+
+
+@pytest.mark.parametrize(
+    ("flags", "rv", "skips"),
+    [
+        (_CIPHER, CKR_MECHANISM_INVALID, True),
+        (_CIPHER | _WRAPS, CKR_MECHANISM_INVALID, False),
+        (_CIPHER, CKR_DEVICE_ERROR, False),  # a broken token is no missing feature
+    ],
+)
+def test_a_refused_use_is_skipped_only_if_it_is_not_offered(
+    flags: int, rv: int, skips: bool
+) -> None:
+    exc = CkrAssertionError("refused", int(rv))
+    rs = _token({"AES_GCM": flags})
+    if skips:
+        with pytest.raises(Skipped, match="CKF_WRAP"):
+            skip_if_use_not_offered(rs, exc, int(CKM_AES_GCM), int(CKF_WRAP))
+    else:
+        skip_if_use_not_offered(rs, exc, int(CKM_AES_GCM), int(CKF_WRAP))
+
+
+@pytest.mark.parametrize(
+    ("rv", "right"),
+    [(CKR_WRAPPING_KEY_HANDLE_INVALID, True), (CKR_KEY_HANDLE_INVALID, True), (CKR_OK, False)],
+)
+def test_a_destroyed_wrapping_key_may_be_called_by_its_name(
+    monkeypatch: pytest.MonkeyPatch, rv: int, right: bool
+) -> None:
+    monkeypatch.setattr(test_handle_reuse, "_aes_handle_reuse_key", lambda *a, **k: 5)
+    monkeypatch.setattr(test_handle_reuse, "_destroy_object", lambda *a: None)
+    monkeypatch.setattr(test_handle_reuse, "destroy_quietly", lambda *a: None)
+    rs = _token({"AES_KEY_WRAP": _WRAPS})
+    rs.raw.C_WrapKey = lambda *a: int(rv)
+    test = test_handle_reuse.TestHandleReuseAfterDestroy().test_wrap_after_destroy
+    if right:
+        test(rs)
+        assert not C.get_records()
+    else:
+        with pytest.raises(Failed):
+            test(rs)
+
+
+@pytest.mark.parametrize(
+    ("ecb", "cbc", "chosen"),
+    [
+        (_CIPHER | _WRAPS, _CIPHER | _WRAPS, "AES_ECB"),
+        (_CIPHER, _CIPHER | _WRAPS, "AES_CBC"),
+        (_CIPHER, _CIPHER, "AES_ECB"),
+        (_CIPHER, None, "AES_ECB"),
+    ],
+)
+def test_the_wrap_decrypt_attack_uses_a_mechanism_that_wraps(
+    ecb: int, cbc: int | None, chosen: str
+) -> None:
+    flags = {"AES_ECB": ecb} | ({} if cbc is None else {"AES_CBC": cbc})
+    assert test_api_security._oracle_mechanism(_token(flags)).name == chosen
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual", "deviates"),
+    [
+        (_CIPHER | _WRAPS, _CIPHER, False),
+        (_CIPHER | _WRAPS, int(CKF_ENCRYPT), True),
+        (_CIPHER | _WRAPS, _CIPHER | int(CKF_WRAP), True),
+        (_WRAPS, 0, True),  # a mechanism that can only wrap
+    ],
+)
+def test_a_cipher_need_not_wrap(expected: int, actual: int, deviates: bool) -> None:
+    entry: Any = SimpleNamespace(
+        mech_name="CKM_X",
+        info_error=None,
+        flags=actual,
+        config=SimpleNamespace(expected_flags=expected),
+    )
+    check = test_mech_flags.TestMechFlags().test_expected_flags_present
+    if deviates:
+        with pytest.raises(XFailed):
+            check(_token({}), entry)
+    else:
+        check(_token({}), entry)
+        assert not C.get_records()
+
+
+@pytest.mark.parametrize(
+    ("key_type", "rv", "passes"),
+    [
+        (test_hkdf_extended.CKK_GENERIC_SECRET, CKR_TEMPLATE_INCONSISTENT, True),
+        (test_hkdf_extended.CKK_GENERIC_SECRET, CKR_GENERAL_ERROR, False),
+        (test_hkdf_extended.CKK_HKDF, CKR_TEMPLATE_INCONSISTENT, False),
+    ],
+)
+def test_hkdf_key_generation_may_refuse_another_key_type(
+    monkeypatch: pytest.MonkeyPatch, key_type: int, rv: int, passes: bool
+) -> None:
+    monkeypatch.setattr(test_hkdf_extended, "_gen_hkdf_key", _refuse(rv, "C_GenerateKey"))
+    test = test_hkdf_extended.TestHKDFKeyGen().test_hkdf_key_gen_basic
+    rs = _token({"HKDF_KEY_GEN": 0})
+    if passes:
+        test(rs, key_type)
+    else:
+        with pytest.raises(XFailed):
+            test(rs, key_type)
+
+
+@pytest.mark.parametrize(
+    ("rv", "passes"), [(CKR_MECHANISM_PARAM_INVALID, True), (CKR_MECHANISM_INVALID, False)]
+)
+def test_contradictory_rsa_parameters_may_be_refused(
+    monkeypatch: pytest.MonkeyPatch, rv: int, passes: bool
+) -> None:
+    pss, oaep = test_pss_parameter_fidelity, test_oaep_parameter_fidelity
+    for module in (pss, oaep):
+        monkeypatch.setattr(module, "destroy_quietly", lambda *a: None)
+    monkeypatch.setattr(pss, "_gen_pss_keypair", lambda _rs: (1, 2))
+    monkeypatch.setattr(pss, "sign_single", _refuse(rv, "C_SignInit"))
+    monkeypatch.setattr(oaep, "_import_known_keypair", lambda *_a: (None, 1, 2))
+    monkeypatch.setattr(oaep, "encrypt_single", _refuse(rv, "C_EncryptInit"))
+    rs = _token({"SHA256_RSA_PKCS_PSS": 0, "RSA_PKCS_KEY_PAIR_GEN": 0, "RSA_PKCS_OAEP": 0})
+    calls = (
+        lambda: pss.TestPssParamMismatch().test_pss_hash_mismatch(rs),
+        lambda: oaep.TestOaepParamMismatch().test_oaep_source_param_self_contradiction(rs, None),
+    )
+    for call in calls:
+        if passes:
+            call()
+        else:
+            with pytest.raises(XFailed):
+                call()
+    assert bool(C.get_records()) is not passes
+
+
+@pytest.mark.parametrize(
+    ("names", "rv", "skips"),
+    [
+        ({"XOR_BASE_AND_DATA": 0}, CKR_TEMPLATE_INCONSISTENT, True),
+        ({"DES3_CBC": 0}, CKR_TEMPLATE_INCONSISTENT, False),
+        ({"XOR_BASE_AND_DATA": 0}, CKR_GENERAL_ERROR, False),
+    ],
+)
+def test_a_token_without_des_need_not_derive_a_des_key(
+    names: dict[str, int], rv: int, skips: bool
+) -> None:
+    if skips:
+        with pytest.raises(Skipped, match="DES3_KEY_GEN"):
+            test_misc_kdf._skip_without_des(_token(names), int(rv), int(CKK_DES3))
+    else:
+        test_misc_kdf._skip_without_des(_token(names), int(rv), int(CKK_DES3))
+
+
+def test_implicit_rejection_is_no_deviation() -> None:
+    with pytest.raises(Skipped):
+        test_always_authenticate._qc10b_failure_stage_or_judge(int(CKR_OK), label="x")
+    assert not C.get_records()
+
+
+@pytest.mark.parametrize(
+    ("stdout", "asked"),
+    [
+        (f"CKR:C_DigestInit:0\nCKR:C_EncryptInit:{int(CKR_OPERATION_ACTIVE):#x}\n", True),
+        (f"CKR:C_EncryptInit:{int(CKR_GENERAL_ERROR):#x}\n", False),
+        (f"BREAK: digest\nCKR:C_EncryptInit:{int(CKR_OPERATION_ACTIVE):#x}\n", False),
+        ("CKR:C_EncryptInit\n", False),
+        ("OK\n", False),
+    ],
+)
+def test_one_operation_at_a_time_is_asked_about_the_flag(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, asked: bool
+) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        test_dual_function,
+        "skip_without_dual_operations",
+        lambda _r, _s, name, _why: seen.append(name),
+    )
+    test_dual_function._skip_if_one_at_a_time(_token({}), stdout)
+    assert seen == (["C_EncryptInit"] if asked else [])

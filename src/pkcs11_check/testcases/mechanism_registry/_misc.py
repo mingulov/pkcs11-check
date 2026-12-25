@@ -493,7 +493,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_mech=CKM_SECURID_KEY_GEN,
         key_sizes=(),
         param_required=True,
-        expected_flags=CKF_SIGN | CKF_VERIFY | CKF_GENERATE,
+        expected_flags=CKF_SIGN | CKF_VERIFY,
         notes="SecurID OTP computation, CK_OTP_PARAMS without entries",
         param_recipe=ParamRecipe("otp"),
     )
@@ -511,7 +511,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_mech=CKM_HOTP_KEY_GEN,
         key_sizes=(),
         param_required=True,
-        expected_flags=CKF_SIGN | CKF_VERIFY | CKF_GENERATE,
+        expected_flags=CKF_SIGN | CKF_VERIFY,
         notes="HOTP computation (RFC 4226 HMAC-based OTP), CK_OTP_PARAMS without entries",
         param_recipe=ParamRecipe("otp"),
     )
@@ -529,7 +529,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_mech=CKM_ACTI_KEY_GEN,
         key_sizes=(),
         param_required=True,
-        expected_flags=CKF_SIGN | CKF_VERIFY | CKF_GENERATE,
+        expected_flags=CKF_SIGN | CKF_VERIFY,
         notes="ACTI OTP computation, CK_OTP_PARAMS without entries",
         param_recipe=ParamRecipe("otp"),
     )

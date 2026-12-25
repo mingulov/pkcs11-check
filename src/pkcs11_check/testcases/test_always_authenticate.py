@@ -1834,7 +1834,10 @@ def _qc10b_failure_stage_or_judge(rv: int, *, label: str) -> None:
     """Garbage decrypt must fail canonically; other outcomes xfail the premise."""
     if rv in _QC10B_BAD_CIPHERTEXT_RVS:
         return
-    if _qc10b_is_clean(rv) or rv == int(CKR_OK):
+    if rv == int(CKR_OK):
+        # Allowed: implicit rejection gives random data for a bad padding.
+        pytest.skip("C_Decrypt of a wrong ciphertext returned CKR_OK, so no failure ended it")
+    if _qc10b_is_clean(rv):
         xfail_as(
             "not_operational",
             label=label,
@@ -2359,15 +2362,8 @@ class TestContextAuthTransitions:
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
             rv_u = _qc10b_sign_update_raw(rs.raw, rs.sh, part)
             if rv_u == int(CKR_OK):
-                xfail_as(
-                    "not_operational",
-                    label=label,
-                    operation="C_SignUpdate",
-                    mechanism="CKM_SHA256_RSA_PKCS",
-                    actual=rv_u,
-                    summary=(
-                        f"{label}: Update returned CKR_OK; no update error to judge termination on"
-                    ),
+                pytest.skip(
+                    "C_SignUpdate returned CKR_OK, so there is no error to end the operation"
                 )
             # No BTS exception: v3.2 §5.13.3 gives SignUpdate errors no
             # BUFFER_TOO_SMALL carve-out, so BTS routes through the termination

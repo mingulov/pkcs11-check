@@ -152,6 +152,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     is_refusal_without_a_reason,
     require_operational_aes_keygen,
+    skip_if_use_not_offered,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.test_always_authenticate import _context_specific_login
@@ -282,8 +283,18 @@ _ORACLE_WITHOUT_ECB = (AES_CBC_WRAP, AES_CBC_PAD_WRAP, AES_KEY_WRAP, AES_KEY_WRA
 
 
 def _oracle_mechanism(rs: Any) -> WrapMechanism:
-    """AES-ECB as before, else another mechanism with CKF_WRAP and CKF_DECRYPT."""
-    if rs.has_mechanism("AES_ECB"):
+    """AES-ECB, else another mechanism with CKF_WRAP and CKF_DECRYPT.
+
+    AES-ECB without CKF_WRAP is still tried if no other one has the flags.
+    """
+    others = [mode for mode in _ORACLE_WITHOUT_ECB if rs.has_mechanism(mode.name)]
+    if rs.has_mechanism("AES_ECB") and (
+        rs.has_mechanism_flag("AES_ECB", CKF_WRAP)
+        or not any(
+            all(rs.has_mechanism_flag(mode.name, flag) for flag in (CKF_WRAP, CKF_DECRYPT))
+            for mode in others
+        )
+    ):
         return _ORACLE_ECB
     return wrap_mechanism_or_skip(
         rs, _ORACLE_WITHOUT_ECB, instead_of="AES_ECB", flags=(CKF_WRAP, CKF_DECRYPT)
@@ -477,6 +488,8 @@ class TestWrapDecryptOracle:
             except AssertionError as exc:
                 if wrap is not _ORACLE_ECB and is_known_error(exc, _WRAP_DECRYPT_POLICY_BLOCK_RVS):
                     _prove_wrap_route(rs, wrap)
+                if isinstance(exc, CkrAssertionError) and exc.operation == "C_WrapKey":
+                    skip_if_use_not_offered(rs, exc, wrap.mechanism, CKF_WRAP)
                 _return_if_policy_reject_or_xfail_runtime(
                     exc,
                     policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,

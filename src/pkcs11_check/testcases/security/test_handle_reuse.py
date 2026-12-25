@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_WRAP,
     CKM_SHA256_RSA_PKCS,
     CKR_OK,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
@@ -54,7 +55,9 @@ def _destroy_object(raw: Any, sh: int, handle: int) -> None:
     expect_rv(raw.C_DestroyObject(sh, handle), CKR_OK)
 
 
-def _assert_destroyed_handle_error(rv: int, operation: str) -> None:
+def _assert_destroyed_handle_error(
+    rv: int, operation: str, expected: tuple[int, ...] = HANDLE_ERRORS
+) -> None:
     # lifecycle use-after-destroy 3-way classification. The object was already
     # destroyed (the prior C_DestroyObject was asserted to return CKR_OK), so
     # the operation must reject the stale handle:
@@ -63,7 +66,7 @@ def _assert_destroyed_handle_error(rv: int, operation: str) -> None:
     #   other clean reject  -> xfail (rejected, but with a non-handle code).
     classify_negative_rv(
         rv,
-        HANDLE_ERRORS,
+        expected,
         label=f"{operation} on a destroyed object handle (use-after-destroy)",
     )
 
@@ -144,7 +147,9 @@ class TestHandleReuseAfterDestroy:
             buf = (ctypes.c_ubyte * 256)()
             buf_len = CK_ULONG(256)
             rv = rs.raw.C_WrapKey(rs.sh, mech.byref(), wrap_key, target, buf, byref(buf_len))
-            _assert_destroyed_handle_error(rv, "C_WrapKey")
+            _assert_destroyed_handle_error(
+                rv, "C_WrapKey", (CKR_WRAPPING_KEY_HANDLE_INVALID, *HANDLE_ERRORS)
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, target)
 

@@ -261,8 +261,9 @@ class TestOaepParamMismatch:
     consistency requirement. This probe uses a genuine struct self-contradiction
     instead.
 
-    Three-state classification (same as TestOaepParameterFidelity):
-    - Module rejects with a clean CKR -> xfail(not_operational) -- correct.
+    Classification:
+    - Module rejects with one of these two codes -> pass; with another clean CKR ->
+      xfail(not_operational).
     - Module encrypts: recover_oaep_params tries all (hash, mgf) combinations
       against the ciphertext.  conforms=False by construction (accepting a
       self-contradictory param struct is a spec violation regardless of output).
@@ -307,6 +308,8 @@ class TestOaepParamMismatch:
                     output_overhead=256,
                 )
             except CkrAssertionError as exc:
+                if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
+                    return
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
                         "not_operational",

@@ -92,6 +92,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_NOT_PRESENT,
     CKR_TOKEN_WRITE_PROTECTED,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
@@ -668,6 +670,29 @@ def skip_without_function(rs: Any, function: str, mechanism: Any = None, flag: i
             summary=f"{function} is not implemented, but C_GetMechanismInfo offers it for {name}",
         )
     pytest.skip(f"{function} not supported by this module")
+
+
+#: Codes by which a token can say that it does not do an operation with a mechanism.
+_OPERATION_NOT_OFFERED_RVS = (
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
+)
+
+
+def skip_if_use_not_offered(rs: Any, exc: BaseException, mechanism: int, flag: int) -> None:
+    """Skip after a refusal, if C_GetMechanismInfo does not offer that use of ``mechanism``.
+
+    ``flag`` is the CKF_ flag of the refused function. A token need not do everything that a
+    mechanism is good for. It is asked only now, so an operation that the token does without the
+    flag is still judged by its result.
+    """
+    if isinstance(exc, CkrAssertionError) and exc.rv in _OPERATION_NOT_OFFERED_RVS:
+        skip_unless_mechanism_flag(rs, mechanism, flag)
 
 
 def skip_without_dual_operations(raw: Any, slot_id: int, function: str, why: str) -> None:

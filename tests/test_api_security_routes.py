@@ -128,13 +128,15 @@ def _run_oracle(rs: SimpleNamespace) -> None:
     tas.TestWrapDecryptOracle().test_wrap_decrypt_combination_prevented(rs)
 
 
-def test_oracle_with_ecb_keeps_the_mechanism_and_asks_no_flags(
+def test_oracle_with_ecb_keeps_the_mechanism(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    rs, used = _oracle(monkeypatch, {"AES_ECB", "AES_CBC", "AES_KEY_GEN"})
+    rs, used = _oracle(
+        monkeypatch, {"AES_ECB", "AES_CBC", "AES_KEY_GEN"}, flags={"AES_ECB": _ALL_FLAGS}
+    )
     _run_must_fail(_run_oracle, rs)
     assert used == [_ECB, _ECB]
-    assert rs.queried == []
+    assert len(rs.queried) == 1
 
 
 def test_oracle_without_ecb_fails_a_violating_module(monkeypatch: pytest.MonkeyPatch) -> None:

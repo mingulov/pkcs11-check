@@ -51,6 +51,7 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     is_standard_ckr,
+    is_undefined_ckr,
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
@@ -138,6 +139,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     import_secret_key_negotiated,
+    is_refusal_without_a_reason,
     skip_refused,
     xfail_if_known_ckr,
 )
@@ -4090,6 +4092,28 @@ def _import_parity_source(rs: Any, value: bytes, *, label: str, mech_name: str) 
         )
 
 
+_DES3_USES = ("DES3_ECB", "DES3_CBC", "DES3_CBC_PAD", "DES3_MAC", "DES3_CMAC")
+#: The mechanisms that use or make a key of the type. Without one the token has no DES.
+_DES_MECHANISMS: dict[int, tuple[str, ...]] = {
+    int(CKK_DES): ("DES_KEY_GEN", "DES_ECB", "DES_CBC", "DES_CBC_PAD", "DES_MAC"),
+    int(CKK_DES2): ("DES2_KEY_GEN", *_DES3_USES),
+    int(CKK_DES3): ("DES3_KEY_GEN", *_DES3_USES),
+    int(CKK_CDMF): ("CDMF_KEY_GEN", "CDMF_ECB", "CDMF_CBC", "CDMF_CBC_PAD", "CDMF_MAC"),
+}
+
+
+def _skip_without_des(rs: Any, rv: int, key_type: int) -> None:
+    """Skip after a refused derivation if no mechanism of the token uses the wanted key type."""
+    names = _DES_MECHANISMS.get(key_type, ())
+    if (
+        names
+        and not is_undefined_ckr(rv)
+        and not is_refusal_without_a_reason(rv)
+        and not any(rs.has_mechanism(name) for name in names)
+    ):
+        pytest.skip(f"the token has none of {', '.join(names)}, so it need not make such a key")
+
+
 def _derive_parity_child(
     rs: Any,
     *,
@@ -4102,6 +4126,7 @@ def _derive_parity_child(
 ) -> int:
     rv, handle = _derive_raw(rs, mech_id, base, child_attrs, mech_param=mech_param)
     if rv != int(CKR_OK):
+        _skip_without_des(rs, rv, int(child_attrs[CKA_KEY_TYPE]))
         _xfail_setup_refusal(
             rv,
             label=label,
