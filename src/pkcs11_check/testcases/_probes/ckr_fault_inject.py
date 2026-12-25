@@ -199,7 +199,7 @@ def _main() -> None:
         os.environ["PKCS11_INJECT_FUNCTION"] = inject_function
         os.environ["PKCS11_INJECT_ERROR"] = extra["inject_error"]
     level = Level.INIT if extra.get("probe") == "proxy_loads_real_module" else Level.LOGIN
-    probe_main(_run, level=level)
+    probe_main(_run, level=level, bad_arguments=False)
 
 
 if __name__ == "__main__":

@@ -92,7 +92,7 @@ from pkcs11_check.raw import without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
-from pkcs11_check.testcases._probes import _progress
+from pkcs11_check.testcases._probes import _progress, _survival
 from pkcs11_check.testcases._probes._emit import (
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
@@ -1444,6 +1444,7 @@ def _launch_probe(
             cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
+        out = _survival.judge(probe, out)
         return ProbeResult(
             returncode=rc,
             stdout=without_login.take_from_probe(
