@@ -12,8 +12,8 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,7 +61,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import metadata_probe
+from pkcs11_check.core import changed_pins, metadata_probe
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -5212,9 +5212,10 @@ def _run_planned_shard(
                     observed_count=observed_count,
                     observed_digest=observed_digest,
                 )
-            if runner_rc not in (0, 1):
+            pin_changed = changed_pins.run_is_over(os.environ)
+            if pin_changed or runner_rc not in (0, 1):
                 return _terminal(
-                    reason="harness_error",
+                    reason="pin_changed" if pin_changed else "harness_error",
                     code=2,
                     exit_class="harness_or_config",
                     state="incomplete",
@@ -5309,6 +5310,33 @@ def _run_planned_shard(
     return 2  # unreachable; chunk2 returns from inside the guard
 
 
+def _tell_changed_pins() -> bool:
+    """Say once which PIN a token has now if a test could not set the configured one back."""
+    folder = Path(os.environ[changed_pins.FOLDER_ENV])
+    texts = changed_pins.left(folder)
+    for text in texts:
+        console.print(f"[red]INCOMPLETE[/red] {escape(text)}", highlight=False, soft_wrap=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    return bool(texts)
+
+
+@contextmanager
+def _watch_changed_pins() -> Iterator[None]:
+    """Whatever ends the run: tell the user if a token has another PIN than before."""
+    if changed_pins.FOLDER_ENV in os.environ:
+        yield  # another process of this command waits for this one, and does it
+        return
+    os.environ[changed_pins.FOLDER_ENV] = tempfile.mkdtemp(prefix="pkcs11-check-pins-")
+    try:
+        yield
+    finally:
+        changed = _tell_changed_pins()
+        del os.environ[changed_pins.FOLDER_ENV]
+        if changed:
+            raise typer.Exit(2)
+
+
+@_watch_changed_pins()
 def test_command(
     ctx: typer.Context,
     module: Path = typer.Option(
@@ -5613,18 +5641,20 @@ def test_command(
     state_file, policy_file = settings.state_file, settings.policy_file
     max_crashes_per_file = settings.max_crashes_per_file
     if isolation == "none" and _supervise.can_supervise() and not show_config:
-        raise typer.Exit(
-            _supervise.supervise(
-                lambda facts, returncode: _finish_cut_off_run(
-                    facts,
-                    returncode,
-                    module=module,
-                    output=output,
-                    output_file=output_file,
-                    junit_file=junit_file,
-                )
+
+        def finish(facts: dict[str, Any], returncode: int | None) -> int:
+            changed = _tell_changed_pins()  # a signal can end this process right after this
+            code = _finish_cut_off_run(
+                facts,
+                returncode,
+                module=module,
+                output=output,
+                output_file=output_file,
+                junit_file=junit_file,
             )
-        )
+            return 2 if changed else code
+
+        raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
     worker_set = open_worker_set(ctx, worker_config, workers)
     if worker_set is not None:

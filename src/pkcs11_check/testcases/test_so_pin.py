@@ -16,7 +16,7 @@ unexercised-lifecycle outcome, never a green journey).
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, ExitStack, suppress
+from contextlib import AbstractContextManager
 from ctypes import byref
 from typing import Any
 
@@ -41,34 +41,33 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     set_pin,
 )
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_TOKEN_INITIALIZED,
     CKF_USER_PIN_INITIALIZED,
     CKR_ARGUMENTS_BAD,
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_PIN_INCORRECT,
-    CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
     CKR_SESSION_COUNT,
-    CKR_SESSION_READ_ONLY,
-    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
-    CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
     CKR_USER_TYPE_INVALID,
     CKU_SO,
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
+from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._login_state import (
     judge_wrong_pin,
@@ -82,8 +81,6 @@ from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     get_pin_bytes,
-    is_known_error,
-    xfail_if_known_ckr,
 )
 
 # SO-login guards classify 3-way via classify_negative_rv: a wrong-PIN /
@@ -96,24 +93,6 @@ def _session_for_call(rs: Any) -> AbstractContextManager[int]:
     """A further session for the call; the test's own where the token has no other."""
     return further_or_own_session(rs, opener=raw_open_session, closer=close_session_quietly)
 
-
-_SET_PIN_POLICY_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_PIN_INCORRECT,
-    CKR_PIN_INVALID,
-    CKR_PIN_LEN_RANGE,
-    CKR_PIN_LOCKED,
-    CKR_SESSION_READ_ONLY,
-    CKR_TOKEN_WRITE_PROTECTED,
-    CKR_USER_NOT_LOGGED_IN,
-)
-
-_SET_PIN_RUNTIME_REJECT_RVS = (
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
-)
 
 pytestmark = [pytest.mark.security, pytest.mark.destructive]
 
@@ -243,46 +222,22 @@ class TestSetPIN:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
 
-        new_pin = pin_bytes + b"X"
+        with ChangedPin(rs, p11_config, pin_bytes) as pin:
+            # Open a session and change the PIN
+            with _session_for_call(rs) as s1:
+                login_user(rs.raw, s1, CKU_USER, pin_bytes)
+                try:
+                    pin.set(s1, lambda new: set_pin(rs.raw, s1, pin_bytes, new))
+                except CkrAssertionError as exc:
+                    judge_refused_change(rs, s1, exc, "C_SetPIN")
+                rs.raw.C_Logout(s1)
 
-        # Open a session and change the PIN
-        with _session_for_call(rs) as s1:
-            login_user(rs.raw, s1, CKU_USER, pin_bytes)
-            try:
-                set_pin(rs.raw, s1, pin_bytes, new_pin)
-            except AssertionError as exc:
-                if is_known_error(exc, _SET_PIN_POLICY_REJECT_RVS):
-                    pytest.skip(f"C_SetPIN not usable with configured token policy: {exc}")
-                xfail_if_known_ckr(
-                    exc,
-                    _SET_PIN_RUNTIME_REJECT_RVS,
-                    "C_SetPIN rejected valid PIN-change setup",
-                )
-                raise  # unreachable
-            rs.raw.C_Logout(s1)
-
-        # Login with new PIN should work
-        second = ExitStack()
-        try:
-            s2 = second.enter_context(_session_for_call(rs))
-        except BaseException:
-            # No new session to restore in: the changed PIN must not stay.
-            with suppress(AssertionError):
-                set_pin(rs.raw, rs.sh, new_pin, pin_bytes)
-            raise
-        with second:
-            try:
-                login_user(rs.raw, s2, CKU_USER, new_pin)
+            # Login with new PIN should work
+            with _session_for_call(rs) as s2:
+                expect_rv(pin.login(s2), CKR_OK)
                 key_h = gen_aes_key(rs.raw, s2, 256)
                 assert key_h != 0
                 destroy_quietly(rs.raw, s2, key_h)
-            finally:
-                # Restore original PIN
-                try:
-                    set_pin(rs.raw, s2, new_pin, pin_bytes)
-                except AssertionError:
-                    pass  # audit-ok: best-effort PIN restore in cleanup, not the tested claim
-                rs.raw.C_Logout(s2)
 
 
 # --- QC11c: sacrificial provisioning journey (#52.8) ----------------------------

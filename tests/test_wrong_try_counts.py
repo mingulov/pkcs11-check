@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import (
+    _changed_pin,
     _so_login,
     test_access_levels,
     test_pin,
@@ -390,7 +391,7 @@ def test_a_refused_unknown_name_passes(
 def test_an_so_call_probe_needs_a_configured_so_pin(
     monkeypatch: pytest.MonkeyPatch, cls: type, name: str
 ) -> None:
-    monkeypatch.setattr(test_ffi_null_pointer, "run_probe", lambda *_a, **_k: pytest.fail("sent"))
+    monkeypatch.setattr(_changed_pin, "run_probe", lambda *_a, **_k: pytest.fail("sent"))
     with pytest.raises(Skipped, match="No SO PIN configured"):
         getattr(cls(), name)(NO_SO_PIN_CONFIG)
 
@@ -410,16 +411,22 @@ def test_a_login_user_that_logs_nobody_in_fails(
 #: Where a PIN or a user name is sent other than through ``login_user`` (the configured PIN).
 #: A new entry needs its count above, or a reason in the documents.
 _SENDERS = """
+_changed_pin.py::_login
+_changed_pin.py::_officer_sets_old
+_changed_pin.py::_restore
 _login_state.py::login_after_logout
 _login_state.py::officer_login_after
-_probes/api_boundary.py::_run_login_null_pin
+_probes/_good_logins.py::good_logins
+_probes/ckr_destructive.py::_init_pin_not_logged_in
 _probes/ckr_destructive.py::_init_pin_short_pin
+_probes/ckr_destructive.py::_init_pin_token_not_initialized
 _probes/ckr_destructive.py::_init_token_session_exists
 _probes/ckr_destructive.py::_init_token_wrong_so_pin
 _probes/ckr_destructive.py::_set_pin_wrong_old
 _probes/ffi_null_pointer.py::_run_init_pin_null
 _probes/ffi_null_pointer.py::_run_init_token_null_label
 _probes/ffi_null_pointer.py::_run_init_token_null_pin
+_probes/ffi_null_pointer.py::_run_login_null_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_new_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_old_pin
 _probes/mutex_workload.py::_control
@@ -428,6 +435,8 @@ _probes/token_admin.py::_login
 _probes/token_admin.py::_qc11b_pin_lengths
 _probes/token_admin.py::_qc11c_concurrent_pin
 _probes/token_admin.py::_qc11c_journey
+_probes/token_admin.py::_qc9b_cross_token
+_probes/token_admin.py::_setup_burn_session
 _probes/token_admin.py::race
 _probes/v30_session.py::_cancel_after_digest_init
 _so_login.py::so_session
@@ -440,6 +449,7 @@ security/test_public_session_private_creation.py::_qc10a_restore_user
 security/test_public_session_private_creation.py::_qc10a_so_login_scope
 test_access_levels.py::_login_user_raw
 test_access_levels.py::test_always_authenticate_with_context_login
+test_access_levels.py::test_so_can_init_pin
 test_access_levels.py::test_so_login_rejected_on_ro_session
 test_access_levels.py::test_so_login_succeeds_on_rw_session
 test_access_levels.py::test_so_user_mutual_exclusion
@@ -459,6 +469,7 @@ test_session_state_machine.py::_login_user_raw
 test_session_state_machine.py::test_so_login_requires_rw_session
 test_session_state_machine.py::test_so_login_while_user_logged_in
 test_session_state_machine.py::test_user_login_via_second_session_rejected
+test_so_pin.py::test_set_pin_changes_pin
 test_so_pin.py::test_so_empty_pin_must_not_fail_open
 test_so_pin.py::test_so_login_wrong_pin
 test_so_pin.py::test_user_and_so_cannot_coexist
@@ -484,7 +495,10 @@ def _senders() -> set[str]:
         "C_Login",
         "C_LoginUser",
         "C_SetPIN",
+        "C_InitPIN",
         "C_InitToken",
+        "set_pin",
+        "init_pin",
         "_raw_login",
         "_raw_login_user",
         "_try_login",
