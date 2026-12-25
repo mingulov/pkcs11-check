@@ -108,6 +108,7 @@ from pkcs11_check.raw.types_std import (
     CKR_NO_EVENT,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_PENDING,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
@@ -119,6 +120,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -815,6 +817,12 @@ class TestTemplateConstraintAttributes:
                 byref(violating_unwrapped),
             )
             if rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    rv,
+                    "C_UnwrapKey",
+                    label="CKM_AES_KEY_WRAP:C_UnwrapKey (matching template)",
+                    holds_valid_key=True,
+                )
                 classify_negative_rv(
                     rv,
                     (),
@@ -1234,19 +1242,26 @@ class TestMessageFinalizers:
 # ---------------------------------------------------------------------------
 
 
+def _judge_without_async_operation(rv: int, function: str) -> None:
+    """Judge an answer about an asynchronous operation that was never started."""
+    if rv in (CKR_OK, CKR_PENDING):
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{function} without an asynchronous operation",
+            operation=function,
+            inherit_mechanism=False,
+            actual=rv,
+            summary=f"{function} returned {ckr_name(rv)}, but no asynchronous operation was "
+            "started and no function was named",
+        )
+    _validate_defined_ckr(rv, function)
+
+
 class TestAsyncLifecycle:
-    """C_AsyncComplete, C_AsyncJoin, C_AsyncGetID - v3.2 async operation management.
+    """C_AsyncComplete, C_AsyncJoin and C_AsyncGetID (v3.2) in a session without such an operation.
 
-    Testing async lifecycle requires a module that actively supports async
-    operations. Most current modules report the functions but do not have
-    in-flight async ops, so we verify availability and document the limitation.
-
-    TODO: Add full async lifecycle test when a module supports it:
-      1. Start an async operation (e.g., async C_GenerateKeyPair)
-      2. Get the operation ID with C_AsyncGetID (persistence identifier)
-      3. Complete with C_AsyncComplete or C_AsyncJoin
-      4. Verify the result matches a synchronous equivalent
-    Currently no tested module supports async operations.
+    test_async_sessions.py has the operations themselves, on a token that offers them.
     """
 
     @pytest.mark.needs_function("C_AsyncComplete")
@@ -1261,31 +1276,31 @@ class TestAsyncLifecycle:
 
     @pytest.mark.needs_function("C_AsyncComplete")
     def test_async_complete_no_active_operation(self, p11_raw_session: Any) -> None:
-        """C_AsyncComplete with no active async op should return a defined CKR."""
+        """C_AsyncComplete with no active async op returns an error that the standard defines."""
         rs = p11_raw_session
         if "C_AsyncComplete" not in rs.raw.available_function_names():
             pytest.skip("C_AsyncComplete not available")
         rv = int(rs.raw.C_AsyncComplete(rs.sh, None, None))
-        _validate_defined_ckr(rv, "C_AsyncComplete")
+        _judge_without_async_operation(rv, "C_AsyncComplete")
 
     @pytest.mark.needs_function("C_AsyncJoin")
     def test_async_join_no_active_operation(self, p11_raw_session: Any) -> None:
-        """C_AsyncJoin with no active async op should return a defined CKR."""
+        """C_AsyncJoin with no active async op returns an error that the standard defines."""
         rs = p11_raw_session
         if "C_AsyncJoin" not in rs.raw.available_function_names():
             pytest.skip("C_AsyncJoin not available")
         rv = int(rs.raw.C_AsyncJoin(rs.sh, None, 0, None, 0))
-        _validate_defined_ckr(rv, "C_AsyncJoin")
+        _judge_without_async_operation(rv, "C_AsyncJoin")
 
     @pytest.mark.needs_function("C_AsyncGetID")
     def test_async_get_id_no_active_operation(self, p11_raw_session: Any) -> None:
-        """C_AsyncGetID with no active async op should return a defined CKR."""
+        """C_AsyncGetID with no active async op returns an error that the standard defines."""
         rs = p11_raw_session
         if "C_AsyncGetID" not in rs.raw.available_function_names():
             pytest.skip("C_AsyncGetID not available")
         async_id = c_ulong(0)
         rv = int(rs.raw.C_AsyncGetID(rs.sh, None, byref(async_id)))
-        _validate_defined_ckr(rv, "C_AsyncGetID")
+        _judge_without_async_operation(rv, "C_AsyncGetID")
 
 
 # ---------------------------------------------------------------------------

@@ -22,6 +22,8 @@ from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
     CKR_KEY_HANDLE_INVALID,
     CKR_MUTEX_BAD,
     CKR_MUTEX_NOT_LOCKED,
@@ -32,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_CLOSED,
     CKR_SESSION_COUNT,
     CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._further_session import (
@@ -92,6 +95,17 @@ _LOST_STATE = frozenset(
         CKR_SESSION_CLOSED,
         CKR_SESSION_HANDLE_INVALID,
         CKR_USER_NOT_LOGGED_IN,
+    )
+)
+
+#: One thread alone does not need as much memory or as many sessions as several do.
+_LIMITS = frozenset(
+    int(rv)
+    for rv in (
+        CKR_DEVICE_MEMORY,
+        CKR_HOST_MEMORY,
+        CKR_SESSION_COUNT,
+        CKR_TOKEN_RESOURCE_EXCEEDED,
     )
 )
 
@@ -205,10 +219,20 @@ def judge(workload: str, result: dict[str, Any]) -> None:
     def broken(rv: int) -> bool:
         return rv in _LOST_STATE or not known(rv)
 
-    for function, rv in sorted(refused, key=lambda entry: not broken(entry[1])):
+    def promised(function: str, rv: int) -> bool:
+        """One thread did this, and C_Initialize had accepted CKF_OS_LOCKING_OK for several.
+
+        Nobody knows whether a vendor code means a limit. C_Finalize was not called before.
+        """
+        limit = rv in _LIMITS or is_vendor_defined_ckr(rv)
+        return broken(rv) or (function != "C_Finalize" and not limit)
+
+    for function, rv in sorted(refused, key=lambda it: (not broken(it[1]), not promised(*it))):
         when = "after the threads" if function == "C_Finalize" else "but not to one thread alone"
+        if function == "C_OpenSession":
+            when = "but one thread alone got a further session"
         text = f"{label}: {function} returned {ckr_name(rv)}, {when}"
-        if broken(rv):
+        if promised(function, rv):
             fail_as(
                 "self_contradiction",
                 kind="lifecycle" if known(rv) else "metadata",

@@ -16,7 +16,7 @@ from pkcs11_check.core.report_log import (
     first_claimed_op,
     map_report_outcome,
 )
-from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS, coverage_gap
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS, coverage_gap, unit_has_no_test
 
 # A claimed operation (e.g. "C_Decrypt") is productively satisfied by any function in its
 # family, so a multipart test that runs C_DecryptUpdate still counts. Ops not listed map to
@@ -256,6 +256,16 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "cts variant detection failed",
             "detection reporter is retained by the selected cts item",
             "skipping cs",
+            # What a test needs or knows, not what the module has.
+            "mechanism params are not required",
+            "registered mechanism -- tested elsewhere",
+            "needs a mechanism parameter, so",
+            "follows from the mechanism parameter",
+            "mechanism requires c_digestxof",
+            "not in test map",
+            "no ec params for curve",
+            "no ec params mapping",
+            "no hash mechanism mapping",
         )
     ):
         return "framework_constraint"
@@ -1376,7 +1386,7 @@ def _count_units(results: Mapping[str, Any]) -> int:
     units = results.get("units")
     if not isinstance(units, list):
         return 0
-    return sum(1 for unit in units if isinstance(unit, Mapping))
+    return sum(isinstance(unit, Mapping) and not unit_has_no_test(unit) for unit in units)
 
 
 def _coerce_int(value: Any, *, default: int) -> int:

@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKM_DSA,
     CKR_BUFFER_TOO_SMALL,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -383,7 +384,7 @@ def test_abandoned_size_query_is_no_leak(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.parametrize("hint", [0, 20])
 def test_operation_left_active_after_another_error_is_still_a_leak(hint: int) -> None:
-    refused = int(CKR_ENCRYPTED_DATA_INVALID)
+    refused = int(CKR_ENCRYPTED_DATA_LEN_RANGE)
     session = make_session(OldModule(refused, refused, needs=20, leaks=True))
     with pytest.raises(pytest.xfail.Exception):
         evaluate_case(session, decrypt_case(session, hint))
@@ -391,7 +392,7 @@ def test_operation_left_active_after_another_error_is_still_a_leak(hint: int) ->
         evaluate_case(session, decrypt_case(session, hint))
     leaks = [r for r in classification.get_records() if r.label == "leaked operation"]
     assert [(r.outcome, r.severity) for r in leaks] == [("fail", "HIGH")]
-    assert "CKR_ENCRYPTED_DATA_INVALID" in leaks[0].summary
+    assert "CKR_ENCRYPTED_DATA_LEN_RANGE" in leaks[0].summary
     assert "recorded separately" in leaks[0].summary
 
 

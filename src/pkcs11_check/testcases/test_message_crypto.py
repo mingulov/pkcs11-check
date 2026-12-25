@@ -22,6 +22,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKF_DECRYPT,
     CKF_END_OF_MESSAGE,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
@@ -561,7 +562,22 @@ class TestMessageEncryptDecrypt:
             if rv != CKR_OK:
                 _handle_message_rv(rv, "C_MessageEncryptFinal")
 
-            assert out_len.value > 0
+            if not rs.has_mechanism_flag("AES_CBC", int(CKF_DECRYPT)):
+                pytest.skip("CKM_AES_CBC does not decrypt, so the ciphertext was not checked")
+            assert_correct(
+                actual=decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_CBC,
+                    bytes(out_buf[: out_len.value]),
+                    mech_param=packed,
+                ),
+                expected=plaintext,
+                label="AES_CBC:C_Decrypt of a message encrypted with Begin and Next",
+                operation="C_EncryptMessageNext",
+                mechanism="CKM_AES_CBC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -818,10 +834,16 @@ class TestMessageSignVerify:
         _require_message_functions(rs, *_one_message(MESSAGE_VERIFY_FUNCS))
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         data = b"correct data"
-        bad_sig = b"\x00" * 256
         try:
             result = _message_verify(
-                rs, pub, CKM_SHA256_RSA_PKCS, data, bad_sig, expect_valid=False
+                rs, pub, CKM_SHA256_RSA_PKCS, data, b"\x00" * 256, expect_valid=False
+            )
+            _assert_signature_rejected(result, operation="C_VerifyMessage")
+            # One changed bit: a module that only looks for an empty signature takes it.
+            signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
+            changed = signature[:-1] + bytes([signature[-1] ^ 0x01])
+            result = _message_verify(
+                rs, pub, CKM_SHA256_RSA_PKCS, data, changed, expect_valid=False
             )
             _assert_signature_rejected(result, operation="C_VerifyMessage")
         finally:

@@ -833,6 +833,7 @@ class TestRSAAESKeyWrap:
                     exc,
                     _RSA_OP_REJECT_RVS,
                     "CKM_RSA_AES_KEY_WRAP unwrap (valid leg) not operational",
+                    holds_valid_key=True,
                 )
                 raise
             good_attrs = read_attributes(rs.raw, rs.sh, good, [CKA_VALUE])

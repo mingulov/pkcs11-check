@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from pkcs11_check.core.quality_audit import classify_skip_reason
+
 # Trailing wording on a skip reason ("AES_CCM not supported by module" /
 # "... not supported"), stripped to recover the mechanism token for merging.
 _SKIP_SUFFIX_RE = re.compile(r"\s+not supported( by module)?\.?$", re.IGNORECASE)
@@ -64,11 +66,10 @@ def render_capability_section(audit: dict[str, int]) -> str:
         "## capability audit",
         "",
         f"- advertised-but-not-operational (xfail) records: **{total}**",
-        f"- claimed-refused review weight: **{claimed}** "
-        "(IN_RANGE tags; legacy groups use representative weights; size not implied)",
+        f"- refused although the module lists the mechanism for this operation: **{claimed}** "
+        "(records; the key size was not always compared)",
         "",
-        "_Genuine-absence (mechanism not advertised) counts come from the coverage "
-        "meta-check, not this summary._",
+        "_Mechanisms that the module does not advertise are not counted here._",
     ]
     return "\n".join(lines) + "\n"
 
@@ -152,19 +153,29 @@ def skip_reasons(
     The same mechanism arrives under different phrasings ("AES_CCM not supported by
     module" vs "AES_CCM not supported") and prefixes (``CKM_``) from different skip
     sites; merge by the mechanism token so a mechanism is one row with the summed
-    vector count, then take the top ``limit`` (count desc, name asc).
+    vector count, then take the top ``limit`` (count desc, name asc). A reason with
+    another wording stays as it is.
     """
     merged: dict[str, int] = {}
+    reasons: dict[str, str] = {}
     for c in framework_skip_candidates or []:
         if c.get("category") != "missing_capability":
             continue
         reason = str(c.get("reason", ""))
+        # An older run put reasons of the framework itself into this category.
+        if classify_skip_reason(reason) == "framework_constraint":
+            continue
         mech = _SKIP_SUFFIX_RE.sub("", reason).strip()
-        mech = mech[4:] if mech.startswith("CKM_") else mech
-        key = mech or reason
+        if mech and mech != reason.strip():
+            key = mech.removeprefix("CKM_")
+            reasons[key] = f"{key} not supported"
+        else:
+            # It says something else, such as "Module does not support C_X".
+            key = reason
+            reasons.setdefault(key, reason)
         merged[key] = merged.get(key, 0) + int(c.get("count", 0) or 0)
     top = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-    return [{"reason": f"{mech} not supported", "count": count} for mech, count in top]
+    return [{"reason": reasons[key], "count": count} for key, count in top]
 
 
 def _capped(names: list[str], cap: int = 12) -> str:
@@ -194,11 +205,11 @@ def render_capability_gaps(
     lines = ["## capability gaps", ""]
     rows = [
         (
-            "advertised with non-OK return(s), no CKR_OK recorded",
+            "advertised, but no call returned CKR_OK",
             gaps["rejected_cleanly"],
         ),
-        ("advertised but CRASHED on probe", gaps["crashed"]),
-        ("advertised but TIMED OUT on probe", gaps["timeout"]),
+        ("advertised, the call crashed", gaps["crashed"]),
+        ("advertised, the call did not return in time", gaps["timeout"]),
     ]
     never = set(never_invoked_advertised(mechanism_findings))
     explicit_never = set(gaps["limbo_explicit_never"])
@@ -228,14 +239,18 @@ def render_capability_gaps(
         limbo_never = [m for m in gaps["limbo"] if m in never and m not in conflict]
         limbo_conflict = [m for m in gaps["limbo"] if m in conflict]
         limbo_other = [m for m in gaps["limbo"] if m not in never and m not in conflict]
-        label = "advertised but never invoked this run (coverage gap, not a module defect)"
+        label = "advertised, but no test of this run called it (not a fault of the module)"
         if coverage_gap:
             label = f"advertised, not known whether invoked: {coverage_gap}"
         rows.append((label, limbo_never))
-        rows.append(("advertised, conflicting invocation evidence (uncertain)", limbo_conflict))
-        rows.append(("advertised, invoked but no canonical accept/reject", limbo_other))
+        rows.append(
+            ("advertised, but the records disagree on whether it was called", limbo_conflict)
+        )
+        rows.append(
+            ("advertised and called, but neither accepted nor cleanly refused", limbo_other)
+        )
     else:
-        rows.append(("advertised, no canonical accept/reject observed", gaps["limbo"]))
+        rows.append(("advertised, but neither accepted nor cleanly refused", gaps["limbo"]))
     any_row = False
     for label, names in rows:
         if names:

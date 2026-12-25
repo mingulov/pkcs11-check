@@ -82,6 +82,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
@@ -970,6 +971,9 @@ class TestROWrapUnwrapRestrictions:
                     assert unwrapped_h != 0
                     destroy_quietly(rs.raw, ro_sh, unwrapped_h)
                 except CkrAssertionError as exc:
+                    fail_if_called_invalid(
+                        exc, label="RO-session:unwrap-session-object", holds_valid_key=True
+                    )
                     _judge_refused_session_unwrap(rs, exc, wrapping_key_h, wrapped, attrs)
             finally:
                 close_session_quietly(rs.raw, ro_sh)

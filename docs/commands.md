@@ -88,7 +88,7 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 **What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
 
-**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. A test that was skipped because the module said that it has no such function becomes an expected failure if the function worked for another request in any file. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
+**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. A test that was skipped because the module said that it has no such function becomes an expected failure if the function worked for another request in any file. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For an operation such as a digest or a signature the amount of data counts instead: such an error is a failure if the same kind of operation worked with as much data before. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
 
 **A module that stops taking objects.** After a refused import, an object like one that the same token accepted earlier in the run is sent, and the test fails if it is refused now. It gets a new label and ID, and a secret key a new value, because a module may allow each of them only once. That finding belongs to the token where it happened. **With several workers a module that stops taking objects at some point can pass**, because each token then sees fewer objects: if no such object was accepted on that token before, there is nothing to compare with. Test such a module with one worker. With `--isolation none` it can fail more tests, because one process also remembers the private keys, which are never written down for another one. A module that answers the same request in the same way every time gets the same results with any number of tokens.
 
@@ -349,7 +349,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 | Option | Meaning |
 |---|---|
 | `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
-| `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
+| `--junit-file PATH` | Also write JUnit XML, with a case for each test; needs `--output json`. With `--output junit`, an isolated run has one case for each file or test that had a process of its own |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 
 `pkcs11-check fetch-data --checksums` downloads the sources and prints their SHA-256. Every option of a command is listed by its `--help`.
@@ -682,8 +682,10 @@ forms, for the totals and for crash and timeout findings; without it the report 
 form; a plain name, because the files get it), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
 `PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2).
 
-Writes for each provider `<provider>.md`, the report; `<provider>.xfail.md`, all expected
-failures by function, mechanism and return code (the report shows the most frequent ones); and
+Writes for each provider `<provider>.md`, the report; `<provider>.fail.md`, every different text
+of the failures and crashes with a test of each test function (the report shortens long groups);
+`<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
+shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).

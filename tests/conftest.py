@@ -131,7 +131,14 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
-    from pkcs11_check.raw import known_state, rv, shared_objects, write_protection
+    from pkcs11_check.raw import (
+        known_state,
+        operations,
+        recipes,
+        rv,
+        shared_objects,
+        write_protection,
+    )
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
@@ -139,8 +146,13 @@ def _every_fake_module_is_new() -> None:
 
     known_state.forget_everything()
     write_protection.forget_everything()
+    recipes.consume_session_reopen_request()
     rv.ever_accepted.clear()
     rv.worked_in.clear()
+    rv.most_data.clear()
+    rv.last_call.may_be_wrong = False
+    rv.last_call.seen = rv.last_call.work = None
+    operations.forget_operations()
     rv.share_requests(None)
     shared_objects.share_objects(None)
     shared_objects.forget_told_objects()  # a value that was given counts as in use

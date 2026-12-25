@@ -36,6 +36,14 @@ Settings and the start of a run:
   selected file uses it. A wrong or locked SO PIN then ends the run with exit
   code 2, not with skipped tests. Without `--destructive`, three tests still
   send it in a state in which the token must refuse the login.
+- With `--destructive`, the two tests that change the user PIN use one of the
+  same length and kind, set yours back and check it. If the token does not take
+  it back, or a test process ends in between, the run stops with exit code 2 and
+  names the PIN that the token has now. Before, every later test sent the old
+  PIN, which can lock a token.
+- A token that takes the PIN only at its own reader: with `--pin`, the run ends
+  before the first test with one message and exit code 2. Without a PIN, the run
+  tests what needs no login and says so at the end.
 - `--module` with a bare file name loads that file in every process.
 
 Runs without a user PIN, on a token that requires a login:
@@ -125,6 +133,11 @@ Now a failure:
 - A device or general error, or an undefined code, for a wrong PIN or a
   destroyed key.
 - A token that reports a locked PIN and still accepts the right one.
+- A right PIN with an extra character that logs in (with `--destructive`).
+- `C_SetPIN` or `C_InitPIN` that denies the login that has just worked, for
+  example with `CKR_PIN_INCORRECT` or `CKR_USER_NOT_LOGGED_IN`.
+- A vendor-defined code where a program needs one exact answer to go on:
+  `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` or `CKR_USER_ALREADY_LOGGED_IN`.
 - `C_Finalize` returns success and the library stays initialized.
 - The security officer finds a private object of the user.
 - A token that declares no session limit and refuses a second session.
@@ -135,6 +148,9 @@ Now a failure:
 Now an expected failure (xfail):
 
 - A missing `C_GenerateKey` or `C_GenerateKeyPair`.
+- `CKR_FUNCTION_NOT_SUPPORTED` from a function that worked for other requests in
+  the run, for example for another curve, or only for imported keys. The text
+  names a test in which it worked.
 - A counter IV generator that starts again in a new operation. A repeat inside
   one operation still fails.
 - A public key `CKA_VALUE` that holds only public data.
@@ -162,6 +178,7 @@ No longer a failure:
   takes another way. It is a failure if the module carried out the same
   request at any time in the run: same object class and type, token and private
   setting, unusual attributes and session state.
+- A token that stores equal keys only once and refuses the second import.
 - A public session that sees a private key with `CKA_PRIVATE` false.
 - A token with few mechanisms or key sizes: no mechanism, count or size is
   required. Contradictions in the sizes still fail.
@@ -396,6 +413,10 @@ New checks. A module that passed before can fail or xfail them:
   them needed 13 and 25 seconds of CPU instead of 90 and 177.
 - With `--slot` above 0, child processes used the first token and could spend
   its PIN attempts.
+- The destructive tests with a NULL PIN sent a fixed PIN as the old one. They
+  send yours, and a login with the right PIN follows each of them.
+- Tests that lock a PIN on purpose could use the first token of the module when
+  `PKCS11_CHECK_TOKEN_CONF_ENV` was not set. They now skip.
 - Tests could delete or change objects of the user if the module's search
   ignored the template.
 - A module that reports mechanism flags unreliably silently lost tests.

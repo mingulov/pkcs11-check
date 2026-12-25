@@ -80,7 +80,7 @@ def test_critical_before_deviations_and_xfail_collapsed() -> None:
     assert len(collapsed) == 1
     assert "not_operational" in collapsed[0]
     # its per-reason routing is surfaced
-    assert "CAPABILITY_AUDIT" in collapsed[0]
+    assert "advertises it, but it does not work" in collapsed[0]
 
     # NO sha1 anywhere
     assert "sha1" not in out.lower()
@@ -145,7 +145,7 @@ def test_unclassified_is_scored_and_detail_rendered_with_backlog_count() -> None
     assert "## HIGH - fail (37 records)" in out
     assert "### other · unclassified" in out
     assert "raw pytest.fail" in out
-    assert "migration backlog: 37 unclassified" in out
+    assert "37 failures and expected failures without a reason code" in out
 
 
 def test_incomplete_banner_from_summary_names_unit() -> None:

@@ -16,6 +16,7 @@ import pytest
 
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import load_config
+from pkcs11_check.core import device_gone
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
@@ -399,6 +400,31 @@ def _open_or_reinit(
     public_only: bool = False,
     recover_ambiguous_bootstrap_general_error: bool = False,
 ) -> tuple[RawPKCS11, int, int, bool]:
+    """Open a session, and wait for a device that is gone, but not again for each test."""
+    from pkcs11_check.core.process_observation import active_item
+
+    start = time.time()
+    try:
+        opened = _open_or_wait(
+            p11_module,
+            p11_config,
+            public_only=public_only,
+            recover_ambiguous_bootstrap_general_error=recover_ambiguous_bootstrap_general_error,
+        )
+    except Exception:
+        device_gone.note_failed_test(active_item(), start)
+        raise
+    device_gone.note_open_session()
+    return opened
+
+
+def _open_or_wait(
+    p11_module: P11Module,
+    p11_config: P11TestConfig,
+    *,
+    public_only: bool,
+    recover_ambiguous_bootstrap_general_error: bool,
+) -> tuple[RawPKCS11, int, int, bool]:
     """Open a session; bridge a provider/proxy restart with a bounded wait loop.
 
     A proxied provider crash + proxy restart leaves the surviving
@@ -412,6 +438,9 @@ def _open_or_reinit(
     infinite loop). Any *non*-restart CKR (e.g. a clean CKR_PIN_INCORRECT)
     propagates unchanged. The triggering test still records its own result; this
     only un-cascades the *subsequent* tests in the file.
+
+    If an earlier test of the run waited in vain and no session has opened since, there is
+    one attempt and no wait (see ``core.device_gone``).
 
     ``CKR_GENERAL_ERROR`` is included only when explicitly requested by a caller
     that is reopening after a previously healthy session became unusable. The
@@ -458,8 +487,9 @@ def _open_or_reinit(
             _record_recovery("initial_failure", exc, operation="open_session")
 
     deadline = time.monotonic() + _RECONNECT_TIMEOUT_S
+    most = 1 if device_gone.is_gone() else _RECONNECT_MAX_ATTEMPTS
     stage = "reinitialize"
-    for attempt in range(1, _RECONNECT_MAX_ATTEMPTS + 1):
+    for attempt in range(1, most + 1):
         try:
             stage = "reinitialize"
             p11_module.reinitialize(recovery_attempt=attempt)  # reconnect after restart
@@ -507,7 +537,7 @@ def _open_or_reinit(
                 stacklevel=2,
             )
             return result
-        if attempt >= _RECONNECT_MAX_ATTEMPTS or time.monotonic() >= deadline:
+        if attempt >= most or time.monotonic() >= deadline:
             break
         delay = min(_RECONNECT_INITIAL_DELAY_S * 2 ** (attempt - 1), _RECONNECT_MAX_DELAY_S)
         time.sleep(delay)
@@ -520,6 +550,7 @@ def _open_or_reinit(
         recovery_attempts=attempt,
         error=f"{type(last_exc).__name__}: {last_exc}",
     )
+    device_gone.note_wait_in_vain()
     raise last_exc
 
 

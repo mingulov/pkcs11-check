@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import xfail_as
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKR_DATA_INVALID,
     CKR_DATA_LEN_RANGE,
@@ -29,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases._genuine_data import calls_data_invalid
 from pkcs11_check.testcases._probes.error_path_kwp import CONTROL_REFUSED_PREFIX
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -57,15 +59,24 @@ _KW_KWP_REJECT_RVS = (
 )
 
 
+#: The unchanged data is a wrapped AES key, and the template asks for one.
+_CALLS_THE_CONTROL_INVALID = frozenset(
+    (function, ckr_name(code))
+    for function in ("C_UnwrapKey", "C_Decrypt")
+    for code in _KW_KWP_REJECT_RVS
+    if calls_data_invalid(CkrAssertionError("control", int(code), function), holds_valid_key=True)
+)
+
+
 def _xfail_if_control_refused(stdout: str, label: str) -> None:
     """A module that refuses the unchanged data too has not shown an integrity check."""
     for line in stdout.splitlines():
         if line.startswith(CONTROL_REFUSED_PREFIX):
-            xfail_as(
-                "not_operational",
-                label=label,
-                summary=line.removeprefix(CONTROL_REFUSED_PREFIX),
-            )
+            what = line.removeprefix(CONTROL_REFUSED_PREFIX)
+            function, code = what.split(" ", 1)[0], what.rsplit(": ", 1)[-1]
+            if (function, code) in _CALLS_THE_CONTROL_INVALID:
+                fail_as("wrong_result", kind="crypto", label=label, summary=what)
+            xfail_as("not_operational", label=label, summary=what)
 
 
 _CORRUPTIONS = [

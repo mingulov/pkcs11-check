@@ -57,6 +57,12 @@ def test_failure_count_decrease_is_no_regression() -> None:
     assert c.has_regressions is False
 
 
+def test_a_failure_that_became_a_crash_is_a_regression() -> None:
+    counts = {"failed": 2, "crashed": 0}, {"failed": 1, "crashed": 1}
+    assert _cmp({"a.py": "failed"}, counts[0], {"a.py": "failed"}, counts[1]).has_regressions
+    assert not _cmp({"a.py": "failed"}, counts[1], {"a.py": "failed"}, counts[0]).has_regressions
+
+
 def test_lost_coverage_previously_passing_target_now_absent_is_regression() -> None:
     c = _cmp({"a.py": "passed"}, {"passed": 1}, {}, {})
     assert "a.py" in c.lost_coverage

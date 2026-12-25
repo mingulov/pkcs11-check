@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC_PAD,
     CKR_OK,
 )
+from pkcs11_check.testcases._interface_version import check_interface_version
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
 pytestmark = pytest.mark.smoke
@@ -33,7 +34,7 @@ class TestLibraryInfo:
 
     def test_interface_version_reported(self, p11_interface_version: str) -> None:
         """Interface version is a known value."""
-        assert p11_interface_version in ("2.40", "3.0", "3.1", "3.2")
+        check_interface_version(p11_interface_version)
 
     def test_library_has_slots(self, p11_module: Any) -> None:
         """Module reports at least one slot."""

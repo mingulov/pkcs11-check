@@ -87,6 +87,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -587,7 +588,12 @@ class TestBlake2bProperties:
         if not rs.has_mechanism("BLAKE2B_256"):
             pytest.skip("CKM_BLAKE2B_256 not supported")
         data = b"\xab" * (1024 * 1024)
-        p11_digest = digest_single(rs.raw, rs.sh, CKM_BLAKE2B_256, data)
+        p11_digest = large_request(
+            lambda size: digest_single(rs.raw, rs.sh, CKM_BLAKE2B_256, data[:size]),
+            len(data),
+            "C_Digest",
+            mechanism=CKM_BLAKE2B_256,
+        )
         expected = hashlib.blake2b(data, digest_size=32).digest()
         assert_correct(
             actual=p11_digest,

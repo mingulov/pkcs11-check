@@ -73,9 +73,9 @@ def _operational_probe(*_args: Any, **_kwargs: Any) -> runner.OperabilityResult:
     return runner.OperabilityResult(runner.Operability.OPERATIONAL, "stubbed operational probe")
 
 
-def _raise_ckr(rv: int) -> Any:
+def _raise_ckr(rv: int, function: str | None = None) -> Any:
     def _raise(*_args: Any, **_kwargs: Any) -> Any:
-        raise CkrAssertionError(f"Unexpected CK_RV 0x{rv:08x}", rv)
+        raise CkrAssertionError(f"Unexpected CK_RV 0x{rv:08x}", rv, function)
 
     return _raise
 
@@ -161,12 +161,11 @@ def test_ccm_broken_import_path_is_inconclusive(monkeypatch: pytest.MonkeyPatch)
         runner.run_ccm_encrypt_test(_AeadSession(), "tc1", _ckm_ccm_vec())
 
 
-def test_gcm_decrypt_valid_tag_rejection_with_dead_mechanism_xfails(
+def test_gcm_decrypt_valid_tag_called_invalid_with_dead_mechanism_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A valid-tag GCM vector rejected as ENCRYPTED_DATA_INVALID is only a
-    tag-auth FINDING when canonical decrypt works; with a dead decrypt path it
-    is 'advertised but not operational'."""
+    """A module that calls every valid tag invalid is not 'not operational'. It
+    answers, and the answer is wrong: an application drops good data."""
     from pkcs11_check.raw.types_std import CKR_ENCRYPTED_DATA_INVALID
 
     monkeypatch.setattr(runner, "import_secret_key_negotiated", lambda *a, **k: 7)
@@ -189,7 +188,7 @@ def test_gcm_decrypt_valid_tag_rejection_with_dead_mechanism_xfails(
         "test_passed": True,
         "tag_len_bits": 128,
     }
-    with pytest.raises(pytest.xfail.Exception, match="not operational"):
+    with pytest.raises(pytest.fail.Exception, match="called valid data invalid"):
         runner.run_gcm_decrypt_test(_AeadSession(), "tc-valid", vec)
 
 
@@ -238,7 +237,8 @@ def test_gcm_decrypt_setup_data_reject_is_not_invalid_vector_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A data-result CKR from setup must not count as rejecting ciphertext."""
-    monkeypatch.setattr(runner, "_import_aes_key", _raise_ckr(int(CKR_ENCRYPTED_DATA_INVALID)))
+    refuse = _raise_ckr(int(CKR_ENCRYPTED_DATA_INVALID), "C_CreateObject")
+    monkeypatch.setattr(runner, "_import_aes_key", refuse)
     monkeypatch.setattr(runner, "_aead_operability", _operational_probe)
 
     with pytest.raises(CkrAssertionError, match="Unexpected CK_RV"):

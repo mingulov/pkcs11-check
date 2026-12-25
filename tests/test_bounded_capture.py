@@ -9,31 +9,36 @@ The diagnostic tail -- the evidence that explains a timeout -- always survives.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
-from pkcs11_check.core.file_runner import _BoundedCapture, _run_subprocess_tee
+import pytest
+
+from pkcs11_check.core.bounded_output import MAX_BYTES, BoundedCapture, shorten
+from pkcs11_check.core.file_runner import _run_subprocess_tee
 
 
 def test_small_output_retained_verbatim() -> None:
-    capture = _BoundedCapture("stdout")
+    capture = BoundedCapture("stdout")
     capture.write(b"hello\n")
     capture.write(b"world\n")
     assert capture.getvalue() == b"hello\nworld\n"
 
 
 def test_empty_capture() -> None:
-    assert _BoundedCapture("stdout").getvalue() == b""
+    assert BoundedCapture("stdout").getvalue() == b""
 
 
 def test_at_cap_no_marker() -> None:
-    capture = _BoundedCapture("stdout", max_bytes=16, head_bytes=8)
+    capture = BoundedCapture("stdout", max_bytes=16, head_bytes=8)
     capture.write(b"0123456789abcdef")
     assert capture.getvalue() == b"0123456789abcdef"
 
 
 def test_over_cap_keeps_head_and_tail_with_counts() -> None:
-    capture = _BoundedCapture("stdout", max_bytes=16, head_bytes=8)
+    capture = BoundedCapture("stdout", max_bytes=16, head_bytes=8)
     capture.write(b"HEADHEAD")
     capture.write(b"mid" * 100)
     capture.write(b"TAILTAIL")
@@ -49,7 +54,7 @@ def test_over_cap_keeps_head_and_tail_with_counts() -> None:
 
 
 def test_marker_counts_span_many_writes() -> None:
-    capture = _BoundedCapture("stderr", max_bytes=10, head_bytes=4)
+    capture = BoundedCapture("stderr", max_bytes=10, head_bytes=4)
     for _ in range(50):
         capture.write(b"xy")
     retained = capture.getvalue()
@@ -79,3 +84,54 @@ def test_tee_capture_bounded_with_tail_preserved(tmp_path: Path) -> None:
     assert "omitted" in out
     assert "line-000000" in out
     assert "FINAL-DIAGNOSTIC-TAIL" in out
+
+
+FILL = b"noise noise noise\n" * 5000
+
+
+@pytest.mark.parametrize("size", [1, 7, 100, 8192, 10**7])
+def test_a_crash_message_in_the_omitted_part_is_kept(size: int) -> None:
+    hint = b"thread 'main' panicked at src/lib.rs:7: index out of range"
+    raw = b"BEGIN" + FILL + b"\n" + hint + b"\n" + FILL + b"END"
+    capture = BoundedCapture("stderr", max_bytes=100, head_bytes=50)
+    for start in range(0, len(raw), size):
+        capture.write(raw[start : start + size])
+    kept = capture.getvalue()
+    assert kept.startswith(b"BEGIN") and kept.endswith(b"END")
+    assert kept.count(hint) == 1 and len(kept) < 500
+    assert f"{len(raw) - 100} bytes omitted".encode() in kept
+
+
+def test_crash_messages_without_end_stay_small() -> None:
+    capture = BoundedCapture("stderr", max_bytes=100, head_bytes=50)
+    for _ in range(1000):
+        capture.write(b"double free " * 1000)
+    assert len(capture.getvalue()) < 20 * 500
+
+
+def test_a_text_at_the_limit_is_unchanged() -> None:
+    text = "\u00e4" * (MAX_BYTES // 2)
+    assert shorten("Captured stderr call", text) is text
+    assert "3 bytes omitted" in shorten("Captured stderr call", text + "abc")
+
+
+def test_the_captured_output_of_a_test_is_limited(tmp_path: Path) -> None:
+    folder = tmp_path / "testcases"
+    folder.mkdir()
+    (folder / "test_loud.py").write_text(
+        "import sys\ndef test_loud():\n    sys.stderr.write('x' * 5_000_000)\n    assert 0\n",
+        encoding="utf-8",
+    )
+    log = tmp_path / "log.jsonl"
+    command = [sys.executable, "-m", "pytest", "-c", os.devnull, "--report-log", str(log)]
+    command += ["--p11-module", str(log.with_name("module.so"))]  # the test does not load it
+    subprocess.run([*command, str(folder)], capture_output=True, cwd=tmp_path, check=False)
+    assert log.stat().st_size < 3 * MAX_BYTES
+    assert "bytes omitted" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("piece", ["x", "Assertion ", "SIG", "\n", "free() "])
+def test_the_search_for_crash_messages_is_quick(piece: str) -> None:
+    text = piece * (20 * MAX_BYTES // len(piece))
+    assert len(shorten("Captured stderr call", text)) < MAX_BYTES + 20 * 500

@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_OK,
 )
+from pkcs11_check.report.sanitize import text_pattern
 from pkcs11_check.testcases import test_attribute_invariants as tai
 from tests._attribute_access_guard import analyze_file
 
@@ -945,3 +946,19 @@ def test_faithful_clean_rejection_keeps_operation_and_mechanism_context(
     assert record.operation == "C_GenerateKey"
     assert record.mechanism == "CKM_AES_KEY_GEN"
     assert record.actual_ckr == "CKR_DEVICE_ERROR"
+
+
+def test_two_attributes_do_not_look_like_one_finding_in_the_report() -> None:
+    """The report shows a text only once if its numbers are all that differs."""
+
+    class Module:
+        def C_GetAttributeValue(self, _s: int, _h: int, query: Any, _count: int) -> int:  # noqa: N802
+            query._obj.ulValueLen = 3
+            return 0
+
+    C.clear()
+    for attribute in (CKA_SIGN, CKA_VERIFY):
+        with pytest.raises(pytest.fail.Exception):
+            tai._read_ulong_attr_state(Module(), 1, 2, int(attribute))
+    texts = {text_pattern(str(record.summary)) for record in C.get_records()}
+    assert len(texts) == 2 and any("CKA_SIGN" in text for text in texts)

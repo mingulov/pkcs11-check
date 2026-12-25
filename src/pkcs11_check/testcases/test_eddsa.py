@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKK_EC_EDWARDS,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
     CKM_EDDSA,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -71,7 +72,10 @@ def _sign_eddsa_params(rs: Any, priv: int, data: bytes, mech_param: Any) -> byte
     try:
         return sign_single(rs.raw, rs.sh, priv, CKM_EDDSA, data, mech_param=mech_param)
     except CkrAssertionError as exc:
-        xfail_if_known_ckr(exc, _EDDSA_RUNTIME_REJECT_RVS, "advertised EdDSA sign rejected")
+        # CKR_ARGUMENTS_BAD gets the same verdict as in test_mech_sign.py. A C_Verify that must
+        # reject a signature may not answer it, so only signing takes it.
+        refusals = (*_EDDSA_RUNTIME_REJECT_RVS, CKR_ARGUMENTS_BAD)
+        xfail_if_known_ckr(exc, refusals, "advertised EdDSA sign rejected")
     raise
 
 

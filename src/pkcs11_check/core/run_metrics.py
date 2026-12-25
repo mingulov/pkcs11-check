@@ -199,6 +199,25 @@ def unit_is_evidence_only(unit: Mapping[str, Any]) -> bool:
     return all(type(value) is int and value == 0 for value in counts.values())
 
 
+#: Units that stand for a whole run, not for a test file.
+RUN_UNITS = frozenset({"<collection>", "<lifecycle>"})
+
+
+def unit_has_no_test(unit: Mapping[str, Any]) -> bool:
+    """Whether a unit stands for the whole run and has nothing to report.
+
+    A planned shard, and a merge of such shards, has one that passed; an ordinary run has
+    none. It is no test target, so its absence is no lost coverage. A failure stays one.
+    """
+    counts = unit.get("counts")
+    return (
+        unit.get("target") in RUN_UNITS
+        and unit.get("status") in ("passed", "empty")
+        and not unit.get("tests")
+        and not (any(counts.values()) if isinstance(counts, Mapping) else counts)
+    )
+
+
 def run_is_incomplete(summary: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> bool:
     """Return whether a run abandoned test coverage.
 

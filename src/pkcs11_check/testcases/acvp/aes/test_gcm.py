@@ -350,6 +350,7 @@ def test_acvp_aes_gcm_siv_decrypt(
                 exc,
                 CIPHER_OP_RUNTIME_REJECT_RVS,
                 "AES_GCM_SIV advertised but decrypt is not operational",
+                genuine=vec["test_passed"],
             )
             raise
         if vec["test_passed"]:

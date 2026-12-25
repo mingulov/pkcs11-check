@@ -132,6 +132,7 @@ def _xfail_if_mlkem_runtime_reject(exc: AssertionError, label: str) -> None:
         exc,
         _MLKEM_RUNTIME_REJECT_RVS,
         f"{label}: ML-KEM advertised but operation is not cleanly operational",
+        holds_valid_key=True,
     )
 
 

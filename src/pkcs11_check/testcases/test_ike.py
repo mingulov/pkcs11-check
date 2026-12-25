@@ -34,6 +34,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -54,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
+    CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
@@ -1256,31 +1258,42 @@ class TestIKEPRFDerive:
             destroy_quietly(rs.raw, rs.sh, base_key)
 
     def test_derive_aes128(self, p11_raw_session: Any) -> None:
+        """An AES-128 key is refused: this prf makes 32 bytes, and never another number."""
         rs = p11_raw_session
         if not rs.has_mechanism("IKE_PRF_DERIVE"):
             pytest.skip("CKM_IKE_PRF_DERIVE not supported")
+        label = "CKM_IKE_PRF_DERIVE with CKA_VALUE_LEN=16 and a prf of 32 bytes"
         base_key = _create_base_key(rs)
+        derived = 0
+        refused: AssertionError | None = None
         try:
-            derived = _derive_aes128(rs, base_key, CKM_IKE_PRF_DERIVE, _NONCE_I + _NONCE_R)
             try:
-                value = _get_value(
-                    rs,
-                    derived,
+                derived = _derive_aes128(rs, base_key, CKM_IKE_PRF_DERIVE, _NONCE_I + _NONCE_R)
+            except AssertionError as exc:
+                refused = exc
+            if refused is None:
+                made = "a key"
+                value = read_or_none(rs.raw, rs.sh, derived, int(CKA_VALUE))
+                if value is not None:
+                    ignored = ", so CKA_VALUE_LEN was ignored" if len(value) == 32 else ""
+                    made = f"a key of {len(value)} bytes{ignored}"
+                C.fail_as(
+                    "accepted_invalid",
+                    kind="metadata",
+                    label=label,
+                    operation="C_DeriveKey",
                     mechanism="CKM_IKE_PRF_DERIVE",
-                    label="CKM_IKE_PRF_DERIVE:AES-128 CKA_VALUE",
+                    expected=(CKR_KEY_SIZE_RANGE,),
+                    actual="CKR_OK",
+                    summary=f"{label}: made {made}; the standard wants CKR_KEY_SIZE_RANGE, "
+                    "as the key always has the length of the prf",
                 )
-                _assert_value_length(
-                    value,
-                    expected=16,
-                    mechanism="CKM_IKE_PRF_DERIVE",
-                    label="CKM_IKE_PRF_DERIVE:AES-128 CKA_VALUE",
-                )
-            finally:
-                if derived:
-                    destroy_quietly(rs.raw, rs.sh, derived)
-        except AssertionError as exc:
-            _xfail_derive_if_known(exc, "CKM_IKE_PRF_DERIVE", "CKM_IKE_PRF_DERIVE AES-128")
+            _reject_or_classify_derive(
+                refused, (CKR_KEY_SIZE_RANGE,), label=label, mechanism="CKM_IKE_PRF_DERIVE"
+            )
         finally:
+            if derived:
+                destroy_quietly(rs.raw, rs.sh, derived)
             destroy_quietly(rs.raw, rs.sh, base_key)
 
     def test_different_nonces_produce_different_keys(self, p11_raw_session: Any) -> None:

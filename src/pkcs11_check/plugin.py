@@ -257,8 +257,9 @@ from pkcs11_check._vector_effect import p11_vector as p11_vector
 from pkcs11_check._vector_effect import (
     pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
-from pkcs11_check.core import changed_pins, child_progress
+from pkcs11_check.core import changed_pins, child_progress, device_gone
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
+from pkcs11_check.core.bounded_output import shorten
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
@@ -692,6 +693,7 @@ def pytest_configure(config: pytest.Config) -> None:
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
 
     child_progress.begin()
+    device_gone.begin()
     if os.environ.get(UNIT_CHILD_ENV):
         _end_with_runner()
 
@@ -725,7 +727,7 @@ def pytest_configure(config: pytest.Config) -> None:
             # the last call. The module did nothing wrong if the log cannot be written.
             if (log := getattr(config, "_report_log_plugin", None)) is not None:
                 if (place := config.stash.get(_PLACE_OF_TEST, None)) is not None:
-                    record = record | {"place": place}
+                    record = {"place": place} | record
                 with contextlib.suppress(OSError, ValueError):
                     log._write_json_data(record)
 
@@ -1222,6 +1224,10 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         _name_missing_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)
+        report.sections = [(name, shorten(name, text)) for name, text in report.sections]
+    if report.when == "setup" and report.failed:
+        # Also with a session for a whole file: pytest tries that only for the first test.
+        device_gone.note_failed_test(item.nodeid, report.start)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)
@@ -1483,6 +1489,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if config.getoption("p11_module", default=None) is None:
         return
 
+    from pkcs11_check.raw.rv import share_most_data
+
+    share_most_data()
     selection_telemetry = config.stash.get(_SELECTION_TELEMETRY_KEY, {})
     if selection_telemetry:
         selection_report = {

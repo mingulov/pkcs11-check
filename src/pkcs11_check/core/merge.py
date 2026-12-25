@@ -83,8 +83,10 @@ from pkcs11_check.core.request_history import describe_changes, settle_shards
 from pkcs11_check.core.run_metrics import (
     MERGE_FAILURE_OUTCOMES,
     RESULT_OUTCOME_KEYS,
+    RUN_UNITS,
     compute_child_subprocess_counts,
     run_is_incomplete,
+    unit_has_no_test,
     unit_is_evidence_only,
 )
 from pkcs11_check.core.shard_execution import (
@@ -459,11 +461,7 @@ def _unit_coverage_selectors(payload: dict[str, Any]) -> set[str]:
         if not isinstance(unit, dict):
             continue
         target = str(unit.get("target", ""))
-        if (
-            not target
-            or target in {"<collection>", "<lifecycle>"}
-            or "::daemon-recovery-" in target
-        ):
+        if not target or target in RUN_UNITS or "::daemon-recovery-" in target:
             continue
         if _unit_is_evidence_only(unit):
             continue
@@ -1606,7 +1604,12 @@ def _merge_shard_bundle(
         if planned is not None:
             source["shard_id"] = planned[0]
         payload_sources.append(source)
-        files_per_shard.append(len(payload.get("units", []) or []))
+        files_per_shard.append(
+            sum(
+                not (isinstance(unit, Mapping) and unit_has_no_test(unit))
+                for unit in payload.get("units") or ()
+            )
+        )
         if isinstance(payload.get("shards"), Mapping):
             # Already-merged input: its leaf run blocks cannot survive a
             # nested merge (only direct inputs contribute shards.runs).
@@ -2539,7 +2542,11 @@ def merge_planned_shard_dirs(
                 shards_block = {}
                 merged["shards"] = shards_block
             shards_block["plan"] = plan_block
-            incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
+            incomplete = bool(missing_ids) or any(
+                d["state"] == "incomplete"
+                and not (d["included"] and by_shard[d["shard_id"]][1].every_test_has_a_result)
+                for d in dispositions
+            )
             if plan.vector_files:
                 from pkcs11_check.core.vector_receipts import (
                     vector_requirement,

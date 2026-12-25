@@ -105,6 +105,7 @@ def xfail_if_op_not_operational(exc: AssertionError, label: str) -> NoReturn:
         exc,
         OP_NOT_OPERATIONAL_RVS,
         f"{label}: advertised mechanism not operational (refused at runtime)",
+        holds_valid_key=True,
     )
     raise exc
 
@@ -132,6 +133,8 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
     the verify capability is absent -- classified as ``not_operational``
     (lifecycle) before the reject-vs-xfail handling below.
     """
+    if isinstance(exc, CkrAssertionError):
+        exc.had_wrong_data()
     if is_known_error(exc, MODULE_VERIFY_UNUSABLE_RVS):
         xfail_as(
             "not_operational",
@@ -171,6 +174,7 @@ def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
     try:
         yield
     except CkrAssertionError as exc:
+        exc.had_wrong_data()
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{mechanism}:{what}",

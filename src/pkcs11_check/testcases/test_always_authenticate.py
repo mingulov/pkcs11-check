@@ -74,6 +74,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._well_formed import require_rsa_pair
@@ -785,6 +786,7 @@ def _qc10b_positive_or_judge(
             expected_len=expected_len,
         )
         return
+    fail_if_code_calls_invalid(rv, operation, label=label, mechanism=mechanism)
     if _qc10b_is_clean(rv):
         xfail_as(
             "not_operational",
@@ -962,6 +964,7 @@ def _qc10b_preserved_or_judge(
                 "must preserve it"
             ),
         )
+    fail_if_code_calls_invalid(rv, operation, label=label, mechanism=mechanism)
     if _qc10b_is_clean(rv):
         xfail_as(
             "not_operational",

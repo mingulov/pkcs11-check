@@ -12,6 +12,13 @@ from pkcs11_check.raw.types_std import CKM_SHA256, CKR_DATA_LEN_RANGE, CKR_GENER
 from pkcs11_check.testcases import test_hash_ml_dsa
 
 
+@pytest.fixture(autouse=True)
+def _no_host_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The signatures here are made up. tests/test_ml_kem_with_the_host.py has the host check."""
+    monkeypatch.setattr(test_hash_ml_dsa, "read_value_if_given", lambda *_a, **_k: None)
+    monkeypatch.setattr(test_hash_ml_dsa, "require_ml_dsa_signature", lambda *_a, **_k: False)
+
+
 def _session() -> SimpleNamespace:
     return SimpleNamespace(
         raw=object(),

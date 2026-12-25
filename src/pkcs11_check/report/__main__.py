@@ -15,6 +15,7 @@ Multiple providers (repeat ``--report-log NAME=path``; ``--results-json`` too)::
 Also callable as ``python -m pkcs11_check.report``.
 
 For each provider this writes ``<out>/<provider>.md`` (render),
+``<out>/<provider>.fail.md`` (every different failure and crash),
 ``<out>/<provider>.xfail.md`` (all expected failures) and
 ``<out>/<provider>.jsonl`` (one enriched group per line). With more than one
 provider it also writes ``<out>/_index.md`` (counts table + top themes + links)
@@ -55,7 +56,13 @@ from pkcs11_check.report.extract import (
 from pkcs11_check.report.extract import (
     extract_groups,
 )
-from pkcs11_check.report.render import render_provider, render_xfails, xfail_file_name
+from pkcs11_check.report.render import (
+    fail_file_name,
+    render_failures,
+    render_provider,
+    render_xfails,
+    xfail_file_name,
+)
 
 _DISCLAIMER = (
     "> These are pkcs11-check's observations under a software-token threat model"
@@ -149,8 +156,17 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
             returncode = -abs(unit_code)
 
     def finding(name: str, code: int | None) -> dict[str, Any]:
+        seen = own
+        if (
+            seen is None
+            and kind == "crashed"
+            and code is not None
+            and not is_crash_returncode(code)
+        ):
+            # Only the module can have ended the process with an exit code and count as crashed.
+            seen = {"termination": {"kind": "abrupt_exit", "raw_code": code}}
         return crash_classification(
-            returncode=code, target=name, timed_out=kind == "timeout", observation=own
+            returncode=code, target=name, timed_out=kind == "timeout", observation=seen
         )
 
     found = []
@@ -183,7 +199,7 @@ def _outer_execution(
     if status is None:
         return executions[0] if executions else None
     if status == "crashed":
-        desired_kinds = {"signal", "exception", "external-kill"}
+        desired_kinds = {"signal", "exception", "external-kill", "abrupt_exit"}
     elif status == "timeout":
         desired_kinds = {"timeout"}
     else:
@@ -464,11 +480,13 @@ def _write_provider(
     (out_dir / f"{provider}.md").write_text(
         _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
     )
-    (out_dir / xfail_file_name(provider)).write_text(
-        _DISCLAIMER + "\n\n" + render_xfails(provider, groups),
-        encoding="utf-8",
-        errors=UNENCODABLE,
-    )
+    for name, text in (
+        (fail_file_name(provider), render_failures(provider, groups)),
+        (xfail_file_name(provider), render_xfails(provider, groups)),
+    ):
+        (out_dir / name).write_text(
+            _DISCLAIMER + "\n\n" + text, encoding="utf-8", errors=UNENCODABLE
+        )
     with (out_dir / f"{provider}.jsonl").open("w", encoding="utf-8", errors=UNENCODABLE) as fh:
         for group in groups:
             fh.write(json.dumps(group, sort_keys=True, ensure_ascii=False) + "\n")
@@ -486,12 +504,12 @@ def _write_index(
         "",
         "# conformance index",
         "",
-        "| provider | failed | xfailed | crashed | migration backlog |",
+        "| provider | failed | xfailed | crashed | failed without a reason code |",
         "|---|---|---|---|---|",
     ]
     for provider in sorted(provider_groups):
         # Tests as results.json counts them. Without it there are only records, see the report.
-        # `unclassified` is a separately visible migration-backlog subset of the fail records.
+        # `unclassified` records have their own column and are also among the fail records.
         c = health.outcome_counts(provider_groups[provider])
         summary = (summaries or {}).get(provider) or {}
         cells = [
@@ -503,21 +521,21 @@ def _write_index(
             f"{health.records(c['unclassified'])} |"
         )
     lines.append("")
-    lines.append("## top universal themes")
+    lines.append("## found in the most modules")
     for theme in correlation["universal_themes"][:10]:
         mech = theme["mechanism"] or "-"
         lines.append(
             f"- {theme['providers']}x · {theme['reason']} · {theme['kind'] or '-'} · {mech}"
         )
     lines.append("")
-    lines.append("See [_universal.md](_universal.md) for the full correlation.")
+    lines.append("See [_universal.md](_universal.md) for the complete list.")
     (out_dir / "_index.md").write_text(
         "\n".join(lines) + "\n", encoding="utf-8", errors=UNENCODABLE
     )
 
 
 def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
-    lines = ["# universal themes (shared by >=2 providers)", ""]
+    lines = ["# found in two or more modules", ""]
     for theme in correlation["universal_themes"]:
         mech = theme["mechanism"] or "-"
         names = ", ".join(theme["provider_names"])
@@ -526,7 +544,7 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
             f"- {names}"
         )
     lines.append("")
-    lines.append("## single-provider outliers")
+    lines.append("## found in one module only")
     for theme in correlation["outliers"]:
         mech = theme["mechanism"] or "-"
         names = ", ".join(theme["provider_names"])

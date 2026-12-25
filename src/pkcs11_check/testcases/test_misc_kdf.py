@@ -2,7 +2,7 @@
 
 Covers CKM_CONCATENATE_BASE_AND_KEY, CKM_CONCATENATE_BASE_AND_DATA,
 CKM_CONCATENATE_DATA_AND_BASE, CKM_XOR_BASE_AND_DATA, and
-CKM_EXTRACT_KEY_FROM_KEY.
+CKM_EXTRACT_KEY_FROM_KEY. `TestDeriveFromAesKey` has the hash-based derivations as well.
 
 Uses the raw PKCS#11 API via pkcs11_check.raw.
 """
@@ -90,6 +90,7 @@ from pkcs11_check.raw.types_std import (
     CKM_DES_ECB,
     CKM_EXTRACT_KEY_FROM_KEY,
     CKM_HKDF_DERIVE,
+    CKM_MD5_KEY_DERIVATION,
     CKM_SHA1_KEY_DERIVATION,
     CKM_SHA3_224_KEY_DERIVATION,
     CKM_SHA3_256_KEY_DERIVATION,
@@ -131,6 +132,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
     require_ulong_attr,
 )
+from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -4155,20 +4157,26 @@ def _digest_parity_materials(mech_name: str, out_len: int) -> tuple[bytes, bytes
     Hash mechs slice the fixed-base digest; BLAKE2b hashes unkeyed;
     SHAKE reads out_len bytes directly (XOF, no slicing).
     """
-    _mech_id, kind, digest_len = _DIGEST_PARITY_MECHS[mech_name]
     base = _DIGEST_PARITY_BASE
+    return base, _digest_of(mech_name, base, out_len)
+
+
+def _digest_of(mech_name: str, base: bytes, out_len: int | None) -> bytes:
+    """The first ``out_len`` bytes that the hash of ``mech_name`` makes of ``base``, or all."""
+    _mech_id, kind, digest_len = _DIGEST_PARITY_MECHS[mech_name]
     if kind.startswith("hash:"):
         digest = hashlib.new(kind[5:], base, usedforsecurity=False).digest()
         assert digest_len is not None and len(digest) == digest_len, (mech_name, len(digest))
-        return base, digest[:out_len]
+        return digest[:out_len]
     if kind.startswith("blake2b:"):
         size = int(kind.split(":")[1])
         digest = hashlib.blake2b(base, digest_size=size, usedforsecurity=False).digest()
         assert digest_len is not None and len(digest) == digest_len, (mech_name, len(digest))
-        return base, digest[:out_len]
+        return digest[:out_len]
     if kind.startswith("xof:"):
+        assert out_len is not None, "an extendable output function needs a length"
         shake = hashlib.shake_128 if kind == "xof:shake_128" else hashlib.shake_256
-        return base, shake(base, usedforsecurity=False).digest(out_len)
+        return shake(base, usedforsecurity=False).digest(out_len)
     raise ValueError(f"not a digest-parity oracle kind: {kind!r}")
 
 
@@ -4636,3 +4644,102 @@ class TestDerivedDesParity:
                 destroy_quietly(rs.raw, rs.sh, handle)
             for handle in sources:
                 destroy_quietly(rs.raw, rs.sh, handle)
+
+
+#: The value of the base key.
+_AES_BASE = bytes(range(32))
+_AES_AUX = bytes(range(0x80, 0x90))
+
+#: The derivations from any secret key whose result the host can compute. CKM_SHA512_T has a
+#: parameter without a settled encoding, and MD2 is not available on the host.
+_FROM_ANY_KEY: dict[str, int] = {
+    **_BYTE_KDF_MECH_IDS,
+    "CKM_MD5_KEY_DERIVATION": int(CKM_MD5_KEY_DERIVATION),
+    _SHA1_DERIVATION_NAME: int(CKM_SHA1_KEY_DERIVATION),
+    **{name: mechanism for name, (mechanism, _, _) in _DIGEST_PARITY_MECHS.items()},
+}
+
+
+def _derived_on_the_host(mech_name: str, base: bytes, second: bytes) -> bytes:
+    """What ``mech_name`` derives from ``base``; ``second`` is the second key or the data."""
+    if mech_name in (_BASE_AND_KEY_NAME, "CKM_CONCATENATE_BASE_AND_DATA"):
+        return base + second
+    if mech_name == "CKM_CONCATENATE_DATA_AND_BASE":
+        return second + base
+    if mech_name == "CKM_XOR_BASE_AND_DATA":
+        return bytes(a ^ b for a, b in zip(base, second))
+    if mech_name == _EXTRACT_NAME:
+        return base[:16]
+    if mech_name == "CKM_MD5_KEY_DERIVATION":
+        return hashlib.md5(base, usedforsecurity=False).digest()
+    if mech_name == _SHA1_DERIVATION_NAME:
+        return hashlib.sha1(base, usedforsecurity=False).digest()
+    return _digest_of(mech_name, base, 32 if "SHAKE" in mech_name else None)
+
+
+class TestDeriveFromAesKey:
+    """Derivations that take the value of any secret key also take that of an AES key."""
+
+    @pytest.mark.parametrize("mech_name", list(_FROM_ANY_KEY))
+    def test_value(self, p11_raw_session: Any, mech_name: str) -> None:
+        """The key derived from an AES key has the value that the host computes."""
+        rs = p11_raw_session
+        if not rs.has_mechanism(mech_name.removeprefix("CKM_")):
+            pytest.skip(f"{mech_name} not supported")
+        mechanism = _FROM_ANY_KEY[mech_name]
+        label = f"{mech_name} from an AES key"
+        attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True, CKA_DERIVE: True}
+        keys: list[int] = []
+
+        def aes_key(value: bytes) -> bytes:
+            try:
+                key, known = secret_key_with_known_value(
+                    rs,
+                    lambda: import_secret_key_negotiated(rs, CKK_AES, value, attrs=attrs),
+                    key_type=CKK_AES,
+                    value=value,
+                    attrs=attrs,
+                )
+            except CkrAssertionError as exc:
+                _xfail_setup_refusal(
+                    exc.rv,
+                    label=f"{label}: AES key",
+                    operation=exc.operation,
+                    mechanism=None,
+                    summary=f"{label}: no AES key with a known value ({ckr_name(exc.rv)})",
+                )
+            keys.append(key)
+            return known
+
+        try:
+            base = aes_key(_AES_BASE)
+            second = aes_key(_AES_AUX) if mech_name == _BASE_AND_KEY_NAME else _AES_AUX
+            expected = _derived_on_the_host(mech_name, base, second)
+            if mech_name in _BYTE_KDF_MECH_IDS:
+                mech_param = _des_parity_mech_param(mech_name, keys, _AES_AUX)
+            else:
+                mech_param = mech_simple(mechanism)
+            rv, derived = _derive_raw(
+                rs, mechanism, keys[0], _generic_child_attrs(len(expected)), mech_param=mech_param
+            )
+            if rv != int(CKR_OK):
+                _xfail_setup_refusal(
+                    rv,
+                    label=label,
+                    operation="C_DeriveKey",
+                    mechanism=mech_name,
+                    spec_ref=_DERIVE_SPEC,
+                    summary=f"{mech_name} does not derive from an AES key ({ckr_name(rv)}), "
+                    "but the standard lets it derive from any secret key",
+                )
+            keys.append(derived)
+            assert_correct(
+                actual=_read_derived_value(rs, derived, label=f"{label}: CKA_VALUE"),
+                expected=expected,
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=mech_name,
+            )
+        finally:
+            for key in reversed(keys):
+                destroy_quietly(rs.raw, rs.sh, key)

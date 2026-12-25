@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, set_params
+from pkcs11_check.classification import classify, set_params, xfail_as
 from pkcs11_check.raw.recipes import (
     AttrReadResult,
     create_object,
@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._pqc_import_policy import (
     ONE_ATTRIBUTE_POLICY_RVS,
     skip_if_import_refused,
@@ -196,6 +197,26 @@ def _skip_if_one_attribute_refused(
         skip_if_import_refused(rv, parameter_set=f"ML-KEM-{ps_bits}", only=attribute)
 
 
+def _require_control(rs: Any, ps_bits: int, attribute: str, material: bytes | None) -> None:
+    """After a bad key was refused as it should: the token must take a right one.
+
+    A token that refuses every private key refuses the bad one too, without looking at it.
+    """
+    rv = _one_attribute_refusal(rs, ps_bits, attribute, material)
+    if rv is None:
+        return
+    label = f"ML-KEM-{ps_bits} private key from a valid {attribute}"
+    xfail_as(
+        "not_operational",
+        label=label,
+        operation="C_CreateObject",
+        mechanism="CKM_ML_KEM",
+        actual=rv,
+        summary=f"{label} is refused too, with {ckr_name(rv)}: the refusal of the bad key "
+        "shows nothing (vacuous reject)",
+    )
+
+
 def _import_from_dk(rs: Any, ps_bits: int, dk: bytes) -> int:
     return import_pqc_private_key(
         rs.raw,
@@ -297,8 +318,15 @@ def _check_decapsulation(
             destroy_quietly(rs.raw, rs.sh, shared_key)
     except CkrAssertionError as exc:
         if result == "valid":
-            # A valid vector has no expected refusal: a clean code is xfail, an undefined
-            # one fails.
+            # A valid vector has no expected refusal: a code that calls the ciphertext
+            # invalid and an undefined one fail, another clean code is xfail.
+            fail_if_called_invalid(
+                exc,
+                label=f"ML-KEM decapsulation {vec_id}",
+                holds_valid_key=True,
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
             reject_or_classify(
                 exc,
                 (),
@@ -350,6 +378,7 @@ def test_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session: Any)
                 label=f"{vec_id}: invalid decapsulation-key import reject",
                 kind="crypto",
             )
+            _require_control(rs, ps_bits, "CKA_VALUE", control)
             return
         # The control dk imports, or its refusal is not one a token may make (a token that
         # requires CKA_SEED too was skipped above): this dk is refused.
@@ -421,6 +450,7 @@ def test_mlkem_seed_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
                 operation="C_CreateObject",
                 mechanism="CKM_ML_KEM",
             )
+            _require_control(rs, ps_bits, "CKA_SEED", control)
         else:
             _reject_valid_seed(exc, vec_id)
         return

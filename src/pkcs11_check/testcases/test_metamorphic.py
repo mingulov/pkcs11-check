@@ -58,6 +58,7 @@ from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
 )
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -379,7 +380,12 @@ class TestDigestProperties:
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256")
         for size in [0, 1, 16, 64, 1024, 10000]:
-            d = digest_single(rs.raw, rs.sh, CKM_SHA256, b"X" * size)
+            d = large_request(
+                lambda length: digest_single(rs.raw, rs.sh, CKM_SHA256, b"X" * length),
+                size,
+                "C_Digest",
+                mechanism=CKM_SHA256,
+            )
             assert len(d) == 32
 
     def test_sha_family_different_outputs(self, p11_raw_session: Any) -> None:

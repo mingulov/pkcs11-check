@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -127,7 +128,12 @@ class TestMultiPartDigest:
         """SHA-512 of large data produces 64-byte output."""
         rs = p11_raw_session
         data = b"test data " * 1000
-        result = _digest_or_xfail(rs, CKM_SHA512, "SHA512", data)
+        result = large_request(
+            lambda size: _digest_or_xfail(rs, CKM_SHA512, "SHA512", data[:size]),
+            len(data),
+            "C_Digest",
+            mechanism=CKM_SHA512,
+        )
         assert len(result) == 64
 
 
@@ -136,11 +142,16 @@ class TestMultiPartEncrypt:
         """Encrypt 16KB of data (multiple AES blocks)."""
         rs = p11_raw_session
         cipher, key = _aes_key_for_multipart_smoke(rs)
-        plaintext = b"X" * (1024 * 16)
-        try:
+
+        def roundtrip(size: int) -> None:
+            plaintext = b"X" * size
             ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
-            pt = _decrypt_or_xfail(rs, cipher, key, ct)
-            assert pt == plaintext
+            assert _decrypt_or_xfail(rs, cipher, key, ct) == plaintext
+
+        try:
+            large_request(
+                roundtrip, 1024 * 16, "C_Encrypt", "C_Decrypt", mechanism=cipher.mechanism
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -175,11 +186,16 @@ class TestMultiPartSign:
         """Sign a 10KB payload with RSA."""
         rs = p11_raw_session
         pub, priv = _rsa_keypair_for_multipart_smoke(rs)
-        data = b"Y" * 10000
-        try:
-            sig = _sign_or_xfail(rs, priv, data)
+
+        def sign_and_verify(size: int) -> None:
+            sig = _sign_or_xfail(rs, priv, b"Y" * size)
             assert len(sig) == 256
-            assert _verify_or_xfail(rs, pub, data, sig) is True
+            assert _verify_or_xfail(rs, pub, b"Y" * size, sig) is True
+
+        try:
+            large_request(
+                sign_and_verify, 10000, "C_Sign", "C_Verify", mechanism=CKM_SHA256_RSA_PKCS
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

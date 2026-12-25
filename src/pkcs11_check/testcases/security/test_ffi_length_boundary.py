@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._probes._ffi_length_base import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes._ffi_length_message import (
     SETUP_CONTRADICTION_PREFIX,
@@ -3089,6 +3090,9 @@ class TestContinueAfterNullOutputQuery:
         if has_update_step:
             update_rv = _parse_prefixed_int(stdout, "UPDATE_RV:")
             if update_rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    update_rv, op.replace("Final", "Update"), label=f"{op} continuation probe"
+                )
                 classify(
                     "not_operational",
                     label=f"{op} continuation probe",
@@ -3118,6 +3122,9 @@ class TestContinueAfterNullOutputQuery:
                     f"(PKCS#11 spec violation)"
                 ),
             )
+        fail_if_code_calls_invalid(
+            continuation_rv, op, label=f"{op} continuation after NULL-output size query"
+        )
         classify(
             "honest_deviation",
             label=f"{op} continuation after NULL-output size query",

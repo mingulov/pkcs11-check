@@ -903,12 +903,26 @@ def gen_symmetric_key(
 
     Raises pytest.skip if key size cannot be determined.
     """
-    from ctypes import byref
-
     if not _generates_own_key(entry, config):
         handle_value, private = generate_key_from_recipe(rs, entry, config, extra_attrs=extra_attrs)
         assert private is None, f"{entry.mech_name}: setup needs a secret key"
         return handle_value
+
+    rv, handle_value = ask_for_symmetric_key(rs, entry, config, extra_attrs=extra_attrs)
+    _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
+    assert rv == CKR_OK, f"C_GenerateKey failed: {rv} for {entry.mech_name}"
+    return handle_value
+
+
+def ask_for_symmetric_key(
+    rs: Any,
+    entry: MechEntry,
+    config: MechConfig,
+    *,
+    extra_attrs: dict[int, Any] | None = None,
+) -> tuple[int, int]:
+    """Send C_GenerateKey for the generator in ``entry``: its answer and the handle."""
+    from ctypes import byref
 
     from pkcs11_check.raw.pack import attr_ulong, template
 
@@ -952,9 +966,7 @@ def gen_symmetric_key(
     _skip_if_keygen_mechanism_absent(rs, int(entry.mech_id), entry.mech_name)
     handle = CK_OBJECT_HANDLE(0)
     rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-    _xfail_if_keygen_runtime_reject(int(rv), entry.mech_name)
-    assert rv == CKR_OK, f"C_GenerateKey failed: {rv} for {entry.mech_name}"
-    return handle.value
+    return int(rv), handle.value
 
 
 # ---------------------------------------------------------------------------

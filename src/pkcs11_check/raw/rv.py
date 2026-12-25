@@ -31,6 +31,8 @@ from .types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_NOT_VALIDATED,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_VENDOR_DEFINED,
@@ -86,6 +88,15 @@ class ObjectCall(NamedTuple):
     attributes: tuple[int, ...] = ()
 
 
+class Work(NamedTuple):
+    """An operation that a call carries out, see `raw.operations`."""
+
+    #: The function, and everything about the operation but the data.
+    kind: Kind
+    #: How much data the module gets, with that of the calls before.
+    size: int
+
+
 class CkrAssertionError(AssertionError):
     """AssertionError raised by ``expect_rv`` carrying the offending CKR int.
 
@@ -108,6 +119,14 @@ class CkrAssertionError(AssertionError):
     #: `accepted_before` and `contradicts` would be true.
     unless_before: tuple[Kind, ...] = ()
     unless_contradicts: tuple[Kind, ...] = ()
+    #: The same for an operation, which contradicts one with as much data.
+    unless_worked: Work | None = None
+    #: The call opened or checked data that nobody has shown to be good, see `raw.operations`.
+    may_be_wrong: bool = False
+    #: The output buffer had the size that the module had just asked for.
+    own_size: int | None = None
+    #: What the module did before, if `contradicts`.
+    did_before: str = "the module accepted the same request earlier in this run"
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
     same_object: Kind | None = None
     #: The call of one of `ABOUT_OBJECTS` for which the module says that it has no function.
@@ -143,8 +162,12 @@ class CkrAssertionError(AssertionError):
     def contradicts(self) -> bool:
         """The module accepted exactly this request earlier in the run, as far as it matters
         to a module, and now refuses it, or gives no reason. To read it is to rely on it."""
+        if self.may_be_wrong and not _is_said_to_be_good():
+            return False
         if not self._contradicts:
             note_request(ASSUMED_NEW, *self.unless_contradicts)
+            if self.unless_worked is not None:
+                note_assumed_limit(self.unless_worked)
         return self._contradicts
 
     def set_contradicts(self, kind: Kind) -> None:
@@ -155,6 +178,26 @@ class CkrAssertionError(AssertionError):
         self._contradicts = self._contradicts or kind in ever_accepted
         self.unless_contradicts = () if self._contradicts else (*self.unless_contradicts, kind)
         self._accepted_before = self._accepted_before or self._contradicts
+
+    def set_worked(self, work: Work, *, may_be_wrong: bool = False) -> None:
+        """Compare with the operations of the kind of ``work`` that had no less data."""
+        self.may_be_wrong = may_be_wrong
+        self.did_before = DID_AS_MUCH
+        self._contradicts = did_as_much(work)
+        self.unless_worked = None if self._contradicts else work
+
+    def only_the_size_was_wrong(self, works_with: int) -> None:
+        """The same request worked with a buffer of ``works_with`` bytes."""
+        self._contradicts, self.unless_contradicts, self.unless_worked = True, (), None
+        self.did_before = (
+            f"the module had just asked for a buffer of {self.own_size} bytes, and it signed "
+            f"into one of {works_with} bytes"
+        )
+
+    def had_wrong_data(self) -> None:
+        """The data were changed on purpose: what worked with good data says nothing here."""
+        if self.did_before == DID_AS_MUCH:
+            self._contradicts, self.unless_worked = False, None
 
 
 class Asked(NamedTuple):
@@ -191,6 +234,10 @@ class _LastCall(threading.local):
     """The last module call of this thread and its return value."""
 
     seen: tuple[Asked, int] | None = None
+    #: The operation that this call was to carry out, if that is known.
+    work: Work | None = None
+    #: It opened or checked data that nobody has shown to be good.
+    may_be_wrong: bool = False
 
 
 last_call = _LastCall()
@@ -203,6 +250,17 @@ ever_accepted: set[tuple[object, ...]] = set()
 #: Every function that returned CKR_OK for any request in this process, and the first test in
 #: which it did.
 worked_in: dict[str, str] = {}
+
+#: The most data that worked in each kind of operation in this process, and the test.
+most_data: dict[Kind, tuple[int, str]] = {}
+#: A test that sends more and more data gets so many lines for each kind of operation.
+_MOST_LINES = 32
+#: The last test that raised `most_data`, and how often for each kind.
+_raised: list[Any] = ["", {}]
+#: The kinds whose most data are not in the report log.
+_unwritten: set[Kind] = set()
+#: What `CkrAssertionError.did_before` says of an operation.
+DID_AS_MUCH = "the module did the same operation with as much data earlier in this run"
 
 #: Codes about the mechanism as a whole, whatever the key.
 _ABOUT_THE_MECHANISM = frozenset({int(CKR_MECHANISM_INVALID), int(CKR_FUNCTION_NOT_SUPPORTED)})
@@ -226,6 +284,8 @@ REFUSAL_RVS = frozenset(
         CKR_KEY_TYPE_INCONSISTENT,
         CKR_MECHANISM_INVALID,
         CKR_MECHANISM_PARAM_INVALID,
+        CKR_OPERATION_NOT_VALIDATED,
+        CKR_PARAMETER_SET_NOT_SUPPORTED,
         CKR_TEMPLATE_INCOMPLETE,
         CKR_TEMPLATE_INCONSISTENT,
     )
@@ -256,11 +316,15 @@ class _RequestLog:
         self._lock = threading.Lock()
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
-    def add(self, field: str, what: str) -> None:
-        test = _this_test()
-        record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: what, **self._worker}
+    def add(self, field: str, what: str, size: int | None = None, **more: Any) -> None:
+        test = this_test()
+        record: dict[str, Any] = {"$report_type": REQUEST_REPORT, "nodeid": test, field: what}
+        record |= self._worker
+        if size is not None:
+            record |= {"size": size}
+        record |= more
         with self._lock:
-            if field not in (ACCEPTED, OBJECT_TAKEN, WORKS):  # those are given once in a process
+            if field not in (ACCEPTED, OBJECT_TAKEN, WORKS, MOST_DATA):  # given once in a process
                 if self._assumed[0] != test:
                     self._assumed = (test, set())
                 if (field, what) in self._assumed[1]:
@@ -269,7 +333,7 @@ class _RequestLog:
             self._write(record)
 
 
-def _this_test() -> str:
+def this_test() -> str:
     return os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
 
 
@@ -287,6 +351,10 @@ OBJECT_REFUSED = "object_refused"
 WORKS = "works"
 #: A skip assumes that this function works in no test at all.
 ASSUMED_MISSING = "assumed_missing"
+#: More data, in ``size``, than worked in a kind of operation before in this process.
+MOST_DATA = "most_data"
+#: A verdict assumes that no earlier file did this operation with ``size`` or more data.
+ASSUMED_LIMIT = "assumed_limit"
 
 _request_log: _RequestLog | None = None
 
@@ -312,9 +380,80 @@ def note_request(field: str, *kinds: tuple[object, ...]) -> None:
 def note_works(function: str) -> None:
     """Note that ``function`` returned CKR_OK, so the module has it."""
     if function not in worked_in:
-        worked_in[function] = _this_test()
+        worked_in[function] = this_test()
         if _request_log is not None:
             _request_log.add(WORKS, function)
+
+
+def note_worked(work: Work) -> None:
+    """Note that the module did ``work``, if it is more than before.
+
+    It is written at once, with the test and its place in the file. The tests of one file may
+    run in several processes, and one that dies later must not take this with it.
+    """
+    known = most_data.get(work.kind)
+    if known is not None and known[0] >= work.size:
+        return
+    test = this_test()
+    most_data[work.kind] = work.size, test
+    if _request_log is None:
+        return
+    times = _raised[1].get(work.kind, 0) + 1 if _raised[0] == test else 1
+    if _raised[0] != test:
+        _raised[0], _raised[1] = test, {}
+    _raised[1][work.kind] = times
+    if times <= _MOST_LINES:
+        _unwritten.discard(work.kind)
+        _request_log.add(MOST_DATA, request_digest(work.kind), work.size)
+    else:
+        _unwritten.add(work.kind)
+
+
+def share_most_data() -> None:
+    """Write at the end of the process what `note_worked` left out."""
+    if _request_log is not None:
+        for kind in _unwritten:
+            size, test = most_data[kind]
+            # The place would be that of the last test, so this is for other files only.
+            _request_log.add(MOST_DATA, request_digest(kind), size, nodeid=test, place=None)
+        _unwritten.clear()
+
+
+def did_as_much(work: Work) -> bool:
+    """Whether the module did the same with no less data before, in this process."""
+    known = most_data.get(work.kind)
+    return known is not None and known[0] >= work.size
+
+
+def note_assumed_limit(work: Work) -> None:
+    """Note that a verdict rests on `did_as_much` being false in the whole run."""
+    if _request_log is not None:
+        _request_log.add(ASSUMED_LIMIT, request_digest(work.kind), work.size)
+
+
+def _is_said_to_be_good() -> bool:
+    """Whether the test is about a vector that has to work, see `set_mechanism`."""
+    from pkcs11_check.classification import current_claimed_op
+
+    return current_claimed_op() is not None
+
+
+def answer_contradicts(rv: int, function: str | None) -> bool:
+    """Whether the last call contradicts an operation that worked, if it returned ``rv``.
+
+    For a test that reads the code itself, and calls it the refusal of a valid request.
+    """
+    seen, work = last_call.seen, last_call.work
+    if seen is None or work is None or seen[1] != int(rv) or int(rv) not in NO_REASON_RVS:
+        return False
+    if function is not None and function != seen[0].function:
+        return False
+    if last_call.may_be_wrong and not _is_said_to_be_good():
+        return False
+    if did_as_much(work):
+        return True
+    note_assumed_limit(work)
+    return False
 
 
 def note_missing(function: str) -> None:
@@ -535,8 +674,10 @@ def expect_rv(
     allowed_names = ", ".join(ckr_name(value) for value in allowed)
     error = CkrAssertionError(f"{msg}; expected one of: {allowed_names}", rv, operation)
     error.wanted_ok = CKR_OK in allowed
-    last_call.seen = None
+    work, last_call.seen, last_call.work = last_call.work, None, None
     if seen is not None and seen[1] == int(rv):
+        if work is not None and error.wanted_ok and int(rv) in NO_REASON_RVS:
+            error.set_worked(work, may_be_wrong=last_call.may_be_wrong)
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):
@@ -594,4 +735,11 @@ __all__ = [
     "refusal_name",
     "was_accepted",
     "worked_in",
+    "Work",
+    "answer_contradicts",
+    "did_as_much",
+    "most_data",
+    "note_worked",
+    "share_most_data",
+    "this_test",
 ]

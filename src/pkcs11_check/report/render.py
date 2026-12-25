@@ -34,7 +34,7 @@ from pkcs11_check.raw.rv import is_vendor_defined_ckr
 from pkcs11_check.raw.write_protection import describe_skips
 from pkcs11_check.report import health
 from pkcs11_check.report.capability import in_range_counts, render_capability_gaps
-from pkcs11_check.report.sanitize import sanitize_line, summarize_crash, truncate_ckr_list
+from pkcs11_check.report.sanitize import finding_text, truncate_ckr_list
 
 # How many top targets/files to surface in the classification observability section.
 _MAX_OBSERVABILITY_TOP_ITEMS = 5
@@ -47,12 +47,35 @@ _XFAIL_REASONS = ("not_operational", "nonspec_reject", "honest_deviation", "unde
 # How many functions, mechanisms and codes each reason of an xfail shows in the main report.
 _SHOWN_XFAILS = 15
 
+_LIST_NOTE = (
+    "Every different text of a failure or a crash is here. Texts that differ only in numbers"
+    " (sizes, handles, the number of a test vector) are one entry, and the first one is shown."
+    " An entry names one test of each test function that had it: `pkcs11-check test NAME` repeats"
+    " this test, and NAME without the part in brackets repeats all cases of the function."
+)
+
+# How many texts of one group the main report shows.
+_SHOWN_TEXTS = 5
+
 # Severity sections in render order (real markdown headings, not box-drawing).
 _FAIL_SECTIONS: list[str] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
 # Routing values worth showing inline; the default fail routing carries no extra
 # information beyond "this is a fail" and is omitted.
 _HIDDEN_ROUTING = frozenset({"PROVIDER_REPORT"})
+
+# What a reader does with a record, for each ``routing`` of the .jsonl file.
+_NEXT_STEP = {
+    "CAPABILITY_AUDIT": "the module advertises it, but it does not work",
+    "DEVIATION_REVIEW": "compare with the specification",
+    "DOCS_ONLY": "already known",
+    "EVIDENCE_RERUN": "not decided, run it again",
+    "HARNESS_FIX": "to fix in pkcs11-check",
+    "INVESTIGATE": "find out if it is intended",
+    "MANUAL_REVIEW": "read the message of the test",
+    "METADATA_REVIEW": "it works, but the module does not advertise it",
+    "SPEC_REVIEW": "refused, but with an unexpected return code",
+}
 
 _THREAT_NOTE = (
     "A PKCS#11 module runs in-process, inside the calling application's trust boundary,"
@@ -183,13 +206,57 @@ def _reproducer_handle(g: dict[str, Any], max_ids: int = 3) -> str:
     return f"unpaired hints: {parts}"
 
 
-def _finding_lines(g: dict[str, Any]) -> list[str]:
-    """Two lines for one finding group: a count-prefixed headline + detail."""
-    op = g.get("operation") or ""
-    mech = g.get("mechanism") or ""
-    summary = sanitize_line(str(g.get("summary") or g.get("reason") or ""))
-    head = " ".join(p for p in (op, mech) if p)
-    headline = f"[{g.get('count', 0)}] {head} - {summary}".replace("  ", " ").strip()
+def _texts(g: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every different text of a group. A group without them has one: its summary."""
+    if texts := g.get("texts"):
+        return list(texts)
+    tests = [{"nodeid": nodeid, "cases": 1} for nodeid in g.get("nodeids") or ()]
+    return [{"text": finding_text(g), "count": g.get("count", 0), "tests": tests}]
+
+
+def _tests_of(texts: list[dict[str, Any]]) -> str:
+    """One test and how many others there are, or an empty string."""
+    tests = [test for text in texts for test in text["tests"]]
+    if not tests:
+        return ""
+    more = sum(int(test["cases"]) for test in tests) - 1
+    return str(tests[0]["nodeid"]) + (
+        f" (+{more} more test{'s' if more > 1 else ''})" if more > 0 else ""
+    )
+
+
+def _test_lines(text: Mapping[str, Any]) -> list[str]:
+    """One test of each function that had this text, with the number of its cases."""
+    return [
+        str(test["nodeid"]) + (f" ({test['cases']} cases)" if test["cases"] > 1 else "")
+        for test in text["tests"]
+    ]
+
+
+def _text_lines(texts: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
+    """List several texts of one group; with ``shorten_for`` only the most frequent ones."""
+    complete = shorten_for is None or len(texts) <= _SHOWN_TEXTS + 1
+    shown = texts if complete else texts[:_SHOWN_TEXTS]
+    out = []
+    for text in shown:
+        tests = _test_lines(text) if shorten_for is None else [_tests_of([text])]
+        inline = tests[0] if len(tests) == 1 else ""
+        out.append(f"- {text['count']} x {text['text']}" + (f" - {inline}" if inline else ""))
+        if len(tests) > 1:
+            out += [f"  - {test}" for test in tests]
+    if rest := texts[len(shown) :]:
+        left_out = health.records(sum(int(text["count"]) for text in rest))
+        out.append(f"- {len(rest)} more texts with {left_out}: see {fail_file_name(shorten_for)}")
+    return out
+
+
+def _finding_lines(g: dict[str, Any], shorten_for: str | None = None) -> list[str]:
+    """One finding group: a count-prefixed headline, the details, and its different texts."""
+    call = " ".join(str(g[key]) for key in ("operation", "mechanism") if g.get(key))
+    head = call or str(g.get("test_file") or "?").rsplit("/", 1)[-1]
+    texts = _texts(g)
+    said = texts[0]["text"] if len(texts) == 1 else f"{len(texts)} different texts"
+    headline = f"[{g.get('count', 0)}] {head} - {said}"
 
     detail: list[str] = []
     expected = g.get("expected_ckr")
@@ -203,12 +270,11 @@ def _finding_lines(g: dict[str, Any]) -> list[str]:
         detail.append(str(spec_ref))
     routing = g.get("routing")
     if routing and routing not in _HIDDEN_ROUTING:
-        detail.append(f"-> {routing}")
+        detail.append(f"-> {_NEXT_STEP.get(str(routing), routing)}")
     if g.get("soft_token_caveat"):
         detail.append("(soft-token caveat)")
-    nodeids = g.get("nodeids") or []
-    if nodeids:
-        detail.append(str(nodeids[0]))
+    if len(texts) == 1 and shorten_for is not None and (test := _tests_of(texts)):
+        detail.append(test)
     repro = _reproducer_handle(g)
     if repro:
         detail.append(repro)
@@ -219,10 +285,14 @@ def _finding_lines(g: dict[str, Any]) -> list[str]:
     lines = [headline]
     if detail:
         lines.append("  " + " · ".join(detail))
+    if len(texts) > 1:
+        lines += ["", *_text_lines(texts, shorten_for), ""]
+    elif shorten_for is None:
+        lines += ["", *(f"- {test}" for test in _test_lines(texts[0])), ""]
     return lines
 
 
-def _crash_section(groups: list[dict[str, Any]]) -> list[str]:
+def _crash_section(groups: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
     """Render crashes first: descriptor + crashing C_* call, raw dump dropped."""
     crashes = [g for g in groups if g.get("reason") == "crash"]
     if not crashes:
@@ -231,7 +301,8 @@ def _crash_section(groups: list[dict[str, Any]]) -> list[str]:
     out = [f"## CRASH ({health.records(total)})", ""]
     for g in crashes:
         target = str(g.get("test_file") or g.get("summary") or "?")
-        summ = summarize_crash(str(g.get("summary", "process crashed")))
+        texts = _texts(g)
+        summ = str(texts[0]["text"]) if len(texts) == 1 else f"{len(texts)} different texts"
         # runner-side crash summaries are "<target>: ..." per-kind descriptions --
         # drop the leading target so it is not printed twice.
         if summ.startswith(target):
@@ -241,12 +312,20 @@ def _crash_section(groups: list[dict[str, Any]]) -> list[str]:
         tag = detail.get("signal") or detail.get("mode")
         if tag and str(tag) not in summ:
             summ = f"{summ} ({tag})"
-        out.append(f"[{g.get('count', 0)}] {target} - {summ}")
+        line = f"[{g.get('count', 0)}] {target} - {summ}"
+        if len(texts) > 1:
+            out += [line, "", *_text_lines(texts, shorten_for), ""]
+        elif shorten_for is None:
+            out += [line, "", *(f"- {test}" for test in _test_lines(texts[0])), ""]
+        else:
+            test = _tests_of(texts)
+            named = test.split("::", 1)[-1] in line
+            out.append(line if named else f"{line} - {test}")
     out.append("")
     return out
 
 
-def _render_fail_buckets(members: list[dict[str, Any]]) -> list[str]:
+def _render_fail_buckets(members: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
     """Group fail members by kind/reason (count desc) into ``###`` sub-sections."""
     buckets: dict[tuple[str | None, str], list[dict[str, Any]]] = {}
     for g in members:
@@ -255,8 +334,9 @@ def _render_fail_buckets(members: list[dict[str, Any]]) -> list[str]:
     for (kind, reason), grps in buckets.items():
         out.append(f"### {_kind_subheader(kind, reason)}")
         for g in sorted(grps, key=lambda x: -int(x.get("count", 0))):
-            out.extend(_finding_lines(g))
-        out.append("")
+            out.extend(_finding_lines(g, shorten_for))
+        if out[-1]:
+            out.append("")
     return out
 
 
@@ -274,7 +354,7 @@ def _is_scored_fail(g: dict[str, Any]) -> bool:
     )
 
 
-def _harness_error_section(groups: list[dict[str, Any]]) -> list[str]:
+def _harness_error_section(groups: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
     """Render pkcs11-check's own failures, explicitly NOT attributed to the provider.
 
     Kept separate and clearly labelled so a harness bug can never be read as a module
@@ -292,21 +372,27 @@ def _harness_error_section(groups: list[dict[str, Any]]) -> list[str]:
         "",
     ]
     for g in sorted(harness, key=lambda x: -int(x.get("count", 0))):
-        out.extend(_finding_lines(g))
+        out.extend(_finding_lines(g, shorten_for))
     out.append("")
     return out
 
 
-def _fail_section(severity: str, groups: list[dict[str, Any]]) -> list[str]:
+def _fail_section(
+    severity: str, groups: list[dict[str, Any]], shorten_for: str | None
+) -> list[str]:
     """Render one severity section, grouping its members by kind/reason (count desc)."""
     members = [g for g in groups if _is_scored_fail(g) and g.get("severity") == severity]
     if not members:
         return []
     total = sum(int(g.get("count", 0)) for g in members)
-    return [f"## {severity} - fail ({health.records(total)})", "", *_render_fail_buckets(members)]
+    return [
+        f"## {severity} - fail ({health.records(total)})",
+        "",
+        *_render_fail_buckets(members, shorten_for),
+    ]
 
 
-def _uncategorized_fail_section(groups: list[dict[str, Any]]) -> list[str]:
+def _uncategorized_fail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
     """Catch-all so a scored fail is NEVER silently dropped.
 
     A fail whose severity is outside the four known sections is still counted by the
@@ -318,7 +404,26 @@ def _uncategorized_fail_section(groups: list[dict[str, Any]]) -> list[str]:
     if not members:
         return []
     total = health.records(sum(int(g.get("count", 0)) for g in members))
-    return [f"## other severity - fail ({total})", "", *_render_fail_buckets(members)]
+    return [f"## other severity - fail ({total})", "", *_render_fail_buckets(members, shorten_for)]
+
+
+def _failure_sections(groups: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
+    out = _crash_section(groups, shorten_for)
+    for severity in _FAIL_SECTIONS:
+        out += _fail_section(severity, groups, shorten_for)
+    out += _uncategorized_fail_section(groups, shorten_for)
+    return out + _harness_error_section(groups, shorten_for)
+
+
+def fail_file_name(provider: str | None) -> str:
+    """The file with every different text of the failures and crashes."""
+    return f"{provider}.fail.md"
+
+
+def render_failures(provider: str, groups: list[dict[str, Any]]) -> str:
+    """Render the complete list of the failures and crashes of one provider."""
+    lines = _failure_sections(groups, None) or ["no failures and no crashes"]
+    return "\n".join([f"# {provider} - failures and crashes", "", _LIST_NOTE, "", *lines]) + "\n"
 
 
 def _xfail_rows(groups: list[dict[str, Any]]) -> list[tuple[int, str]]:
@@ -328,12 +433,13 @@ def _xfail_rows(groups: list[dict[str, Any]]) -> list[tuple[int, str]]:
     for g in groups:
         call = " ".join(str(g[key]) for key in ("operation", "mechanism") if g.get(key))
         code = str(g.get("actual_ckr") or "")
-        # The text says what the fields do not.
-        said = "" if g.get("operation") and code else sanitize_line(str(g.get("summary") or ""))
-        text = ": ".join(part for part in (call, said, "" if code in said else code) if part)
-        counts[text] += int(g.get("count", 0))
-        if nodeids := g.get("nodeids"):
-            tests.setdefault(text, str(nodeids[0]))
+        for entry in _texts(g):
+            # The text says what the fields do not.
+            said = "" if g.get("operation") and code else str(entry["text"])
+            text = ": ".join(part for part in (call, said, "" if code in said else code) if part)
+            counts[text] += int(entry["count"])
+            if entry["tests"]:
+                tests.setdefault(text, str(entry["tests"][0]["nodeid"]))
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     return [(n, f"{text} - {tests[text]}" if text in tests else text) for text, n in ordered]
 
@@ -359,7 +465,7 @@ def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
         n = sum(int(g.get("count", 0)) for g in members)
         top = max(members, key=lambda g: int(g.get("count", 0)))
         routing = str(top.get("routing") or "")
-        line = f"[{n}] {reason}" + (f" -> {routing}" if routing else "")
+        line = f"[{n}] {reason}" + (f" -> {_NEXT_STEP.get(routing, routing)}" if routing else "")
         agg: Counter[str] = Counter()
         for member in members:
             for key, value in (member.get("param_breakdown") or {}).items():
@@ -433,7 +539,7 @@ def _appendix(groups: list[dict[str, Any]]) -> list[str]:
         lines.append(vendor_codes)
     if unclassified:
         lines.append(
-            f"- migration backlog: {unclassified} unclassified fail/xfail (framework debt)"
+            f"- {unclassified} failures and expected failures without a reason code (unclassified)"
         )
     lines.append("- full detail (raw stdout/stderr, full traces, full hex): see <provider>.jsonl")
     return ["## appendix", "", *lines]
@@ -497,15 +603,13 @@ def _in_range_contradiction_line(groups: list[dict[str, Any]]) -> str:
         return ""
     labels = []
     if total:
-        labels.append(
-            f"IN_RANGE-tagged {total} (size recorded {recorded}, size unrecorded {unrecorded})"
-        )
+        labels.append(f"{total} records (key size recorded {recorded}, not recorded {unrecorded})")
     if legacy:
-        labels.append(f"legacy representative tagged, group weight {legacy}")
+        labels.append(f"about {legacy} records of an older version")
     examples = ", ".join(sorted(mechanisms)[:6]) or "see .jsonl"
     return (
-        f"- contradiction candidates: {'; '.join(labels)}: {examples}; "
-        "not proof of size or curve support"
+        "- refused although the module lists the mechanism for the operation: "
+        f"{'; '.join(labels)}: {examples}; the size or curve may still be unsupported"
     )
 
 
@@ -550,7 +654,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
     if not isinstance(block, dict):
         return []
 
-    out = ["## classification observability", ""]
+    out = ["## records without a reason code", ""]
     contract_version = block.get("contract_version")
     status = block.get("status")
     if contract_version != F11_CONTRACT_VERSION or status not in {
@@ -559,8 +663,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
         "unavailable",
     }:
         out.append(
-            "- status: -- (unsupported or legacy classification_observability contract"
-            f" {contract_version!r})"
+            f"- status: -- (quality.json has an unsupported or legacy format {contract_version!r})"
         )
         out.append("")
         return out
@@ -571,7 +674,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
 
     unclassified = block.get("unclassified")
     if status == "unavailable" or not isinstance(unclassified, dict):
-        out.append("- unclassified occurrences: --")
+        out.append("- unclassified records: --")
         out.append("")
         return out
 
@@ -580,7 +683,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
     unique = _format_observability_count(
         unclassified.get("unique_testcases"), lower_bound=lower_bound
     )
-    out.append(f"- unclassified occurrences: {occ} across {unique} logical testcase(s)")
+    out.append(f"- unclassified records: {occ} in {unique} test(s)")
 
     phase_counts = unclassified.get("phase_counts")
     if isinstance(phase_counts, dict) and phase_counts:
@@ -593,9 +696,9 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
     dup = unclassified.get("exact_duplicate_occurrences")
     unattributed = unclassified.get("unattributed_occurrences")
     out.append(
-        "- exact duplicate occurrences: "
+        "- exact duplicates: "
         f"{_format_observability_count(dup, lower_bound=lower_bound)}"
-        " · unattributed (no isolation marker) occurrences: "
+        " · records that name no test process: "
         f"{_format_observability_count(unattributed, lower_bound=lower_bound)}"
     )
 
@@ -605,7 +708,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
         limit=_MAX_OBSERVABILITY_TOP_ITEMS,
     )
     if top_targets:
-        out.append(f"- top retry targets: {top_targets}")
+        out.append(f"- most of them in the runs of: {top_targets}")
 
     top_files = _top_count_items(
         unclassified.get("per_file_counts"),
@@ -613,7 +716,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
         limit=_MAX_OBSERVABILITY_TOP_ITEMS,
     )
     if top_files:
-        out.append(f"- top files: {top_files}")
+        out.append(f"- most of them in the files: {top_files}")
 
     out.append("")
     return out
@@ -672,11 +775,7 @@ def render_provider(
     out.append(_AUTOMATION_NOTE)
     out.append("")
 
-    out.extend(_crash_section(groups))
-    for severity in _FAIL_SECTIONS:
-        out.extend(_fail_section(severity, groups))
-    out.extend(_uncategorized_fail_section(groups))
-    out.extend(_harness_error_section(groups))
+    out.extend(_failure_sections(groups, provider))
 
     mech_cov = (coverage or {}).get("mechanism_coverage")
     fsc = (quality or {}).get("framework_skip_candidates")

@@ -608,6 +608,7 @@ class TestCrossSessionDestruction:
         label = _ulabel("xdestroy")
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
+        h = 0
         try:
             h = _create_data_obj(rs.raw, sh_a, label, b"doomed", token=True)
 
@@ -619,6 +620,7 @@ class TestCrossSessionDestruction:
 
                 # Destroy in A
                 destroy_object(rs.raw, sh_a, h)
+                h = 0
 
                 # Should be gone from B's search
                 found_after = _find_data_by_label(rs.raw, sh_b, label)
@@ -626,6 +628,8 @@ class TestCrossSessionDestruction:
             finally:
                 close_session_quietly(rs.raw, sh_b)
         finally:
+            if h:
+                destroy_quietly(rs.raw, sh_a, h)
             close_session_quietly(rs.raw, sh_a)
 
     def test_destroy_session_object_cross_session(
@@ -964,6 +968,7 @@ class TestTokenObjectImmediateVisibility:
         label = _ulabel("immed-destroy")
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
+        h = 0
         try:
             h = _create_data_obj(rs.raw, sh_a, label, b"gone-soon", token=True)
 
@@ -975,6 +980,7 @@ class TestTokenObjectImmediateVisibility:
 
                 # Destroy in A
                 destroy_object(rs.raw, sh_a, h)
+                h = 0
 
                 # Should be gone from B immediately
                 found_after = _find_data_by_label(rs.raw, sh_b, label)
@@ -982,4 +988,6 @@ class TestTokenObjectImmediateVisibility:
             finally:
                 close_session_quietly(rs.raw, sh_b)
         finally:
+            if h:
+                destroy_quietly(rs.raw, sh_a, h)
             close_session_quietly(rs.raw, sh_a)

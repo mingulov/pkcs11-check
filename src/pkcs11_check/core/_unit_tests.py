@@ -172,7 +172,9 @@ def _deaths(
             code = end.get("raw_code")
             if end.get("kind") == "timeout":
                 deaths[target].append(("timeout", _TIMEOUT_RETURN_CODE))
-            elif isinstance(code, int) and is_crash_returncode(code):
+            elif isinstance(code, int) and (
+                is_crash_returncode(code) or end.get("kind") == "abrupt_exit"
+            ):
                 deaths[target].append(("crashed", code))
     return deaths, earlier
 
@@ -204,6 +206,8 @@ def death_words(status: str, returncode: int) -> tuple[str, str, str]:
     if how_it_died(status, returncode) == "killed":
         verb = f"was {external_kill_text(returncode)}"
         return verb, "kill", f" ({external_kill_cause(returncode)})"
+    if status == "crashed" and not is_crash_returncode(returncode):
+        return f"was ended by the module (exit code {returncode})", "exit", ""
     return *_DEATH[status], ""
 
 

@@ -101,6 +101,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._attribute_values import attr_or_record as _attr_or_record
 from pkcs11_check.testcases._capability import Capability, capability_for
 from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS, lists_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -375,7 +376,8 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
             label="CKF_RNG",
             operation="C_GenerateRandom",
             actual=rv,
-            summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)}",
+            summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)} "
+            f"for {length} bytes",
         )
 
     if rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):
@@ -1478,6 +1480,9 @@ def xfail_if_known_ckr(
     exc: Exception,
     known_ckrs: set[Any] | tuple[Any, ...] | frozenset[Any],
     msg: str,
+    *,
+    genuine: bool = True,
+    holds_valid_key: bool = False,
 ) -> None:
     """xfail if ``exc`` corresponds to a known CKR, otherwise re-raise.
 
@@ -1492,7 +1497,12 @@ def xfail_if_known_ckr(
         exc: The caught exception.
         known_ckrs: Iterable of CKR integer values to match against.
         msg: Message for pytest.xfail if a known CKR is matched.
+        genuine: Whether the data of the request is right, as it is in a valid request. A
+            code that calls it invalid is then a wrong result, in ``known_ckrs`` or not.
+        holds_valid_key: See `_genuine_data.calls_data_invalid`.
     """
+    if genuine:
+        fail_if_called_invalid(exc, label=msg, holds_valid_key=holds_valid_key)
     matched = _matched_ckr_name(exc, known_ckrs)
     if matched is not None:
         from pkcs11_check import classification as C
@@ -1906,6 +1916,9 @@ def reject_or_classify(
       rejection).
     - any other clean reject code -> ``xfail`` (honest non-spec deviation).
 
+    With no ``expected_rvs`` the request is a valid one: a code that calls its data invalid
+    is a wrong result.
+
     Mirrors ``classify_negative_rv`` for the exception path, reusing
     ``is_known_error`` for the match. ``operation``/``mechanism`` land on the
     emitted record, overriding any ambient context.
@@ -1929,6 +1942,8 @@ def reject_or_classify(
         raise exc
     if is_known_error(exc, expected_rvs):
         return
+    if not expected_rvs:
+        fail_if_called_invalid(exc, label=label)
     _classify_unexpected_clean_rv(
         exc.rv,
         expected_rvs,

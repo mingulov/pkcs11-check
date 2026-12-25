@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DATA_INVALID,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
 )
@@ -524,15 +525,23 @@ def test_valid_control_clean_refusal_is_not_operational(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A rejected valid control voids the premise; the assessment is unresolved."""
-    raw = _V15FakeRaw(lambda ct, _qi: _reject("output", CKR_ENCRYPTED_DATA_INVALID))
+    raw = _V15FakeRaw(lambda ct, _qi: _reject("output", CKR_ENCRYPTED_DATA_LEN_RANGE))
     with pytest.raises(pytest.xfail.Exception, match="not operational|unresolved"):
         _run_structured(monkeypatch, raw)
     assert raw.init_count == 103
     assert [r.reason for r in _records()] == ["not_operational"]
     detail = _records()[0].detail
     assert detail is not None
-    assert detail["rv"] == "CKR_ENCRYPTED_DATA_INVALID"
+    assert detail["rv"] == "CKR_ENCRYPTED_DATA_LEN_RANGE"
     assert detail["phase"] == "output"
+
+
+def test_valid_control_called_invalid_is_a_wrong_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control is a right ciphertext, made without the module."""
+    raw = _V15FakeRaw(lambda ct, _qi: _reject("output", CKR_ENCRYPTED_DATA_INVALID))
+    with pytest.raises(Failed, match="valid RSA PKCS#1 v1.5 ciphertext rejected"):
+        _run_structured(monkeypatch, raw)
+    assert [r.reason for r in _records() if r.outcome == "fail"] == ["wrong_result"]
 
 
 # --- Category oracle: persistent correlation vs startup transient ---
@@ -642,7 +651,7 @@ def test_init_phase_refusal_carries_phase_evidence(monkeypatch: pytest.MonkeyPat
 
 def test_query_phase_refusal_carries_phase_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Query-phase rejects never reach the output call; the phase is retained."""
-    raw = _V15FakeRaw(lambda ct, _qi: _reject("query", CKR_DATA_INVALID))
+    raw = _V15FakeRaw(lambda ct, _qi: _reject("query", CKR_ENCRYPTED_DATA_LEN_RANGE))
     with pytest.raises(pytest.xfail.Exception, match="not operational|unresolved"):
         _run_structured(monkeypatch, raw)
     assert raw.init_count == 103

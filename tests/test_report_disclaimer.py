@@ -67,8 +67,8 @@ def test_index_fail_count_includes_unclassified_and_labels_backlog(tmp_path: Pat
     row = next(ln for ln in content.splitlines() if ln.startswith("| [alpha]"))
     # 132 provider fails includes the 130 unclassified records; the subset remains visible.
     assert "| 132 records |" in row, f"unclassified fail evidence was dropped: {row}"
-    assert "130" in row, f"migration backlog not surfaced separately: {row}"
-    assert "migration backlog" in content
+    assert "130" in row, f"failed without a reason code not surfaced separately: {row}"
+    assert "failed without a reason code" in content
 
 
 def test_index_counts_tests_where_the_results_are_known(tmp_path: Path) -> None:
@@ -77,6 +77,6 @@ def test_index_counts_tests_where_the_results_are_known(tmp_path: Path) -> None:
     correlation: dict[str, Any] = {"universal_themes": [], "outliers": []}
     _write_index(groups, correlation, tmp_path, summaries={"alpha": summary})
     rows = (tmp_path / "_index.md").read_text(encoding="utf-8").splitlines()
-    assert "| provider | failed | xfailed | crashed | migration backlog |" in rows
+    assert "| provider | failed | xfailed | crashed | failed without a reason code |" in rows
     assert "| [alpha](alpha.md) | 1 | 3 | 0 | 0 records |" in rows
     assert "| [beta](beta.md) | 0 records | 2 records | 0 records | 0 records |" in rows

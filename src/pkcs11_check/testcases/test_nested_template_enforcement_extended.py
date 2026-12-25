@@ -122,6 +122,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unjudged_refusal import probe_session
@@ -973,6 +974,13 @@ class TestUnwrapTemplateRepeatedAttributes:
                     )
                 rv, unprotected = unwrap(*sealed)
             if rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    rv,
+                    "C_UnwrapKey",
+                    label="CKA_UNWRAP_TEMPLATE without a conflict",
+                    holds_valid_key=True,
+                    mechanism=mechanism,
+                )
                 C.xfail_as(
                     "not_operational",
                     label="CKA_UNWRAP_TEMPLATE without a conflict",

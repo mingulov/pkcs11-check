@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pydantic import SecretStr
 
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as t
+from pkcs11_check.testcases import _changed_pin
 from pkcs11_check.testcases._probes import ffi_null_pointer as pin_probe
 from pkcs11_check.testcases._probes import secret_key_value_len as value_len_probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
@@ -21,6 +23,8 @@ NO_SKIP_OR_XFAIL = True
 
 _RS = SimpleNamespace(has_mechanism=lambda _name: True)
 _CFG = SimpleNamespace(module="module", slot=0, pin=None)
+_WITH_PIN = SimpleNamespace(module="module", slot=0, pin=SecretStr("1234"))
+_LOGINS = "user_login_after=0\nlogins_done=1\n"
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +69,7 @@ def test_refused_or_missing_answers_with_an_empty_context(monkeypatch: pytest.Mo
 
 
 def _init_pin() -> None:
-    assert_runs(pointer.TestNullPinBuffer().test_init_pin_null_with_length, _CFG)
+    assert_runs(pointer.TestNullPinBuffer().test_init_pin_null_with_length, _WITH_PIN)
 
 
 @pytest.mark.parametrize(
@@ -74,7 +78,8 @@ def _init_pin() -> None:
 def test_login_without_a_pin(monkeypatch: pytest.MonkeyPatch, path: int, accepted: bool) -> None:
     monkeypatch.setattr(pointer, "_need_so_pin", lambda _config: None)
     refused = f"rv={int(t.CKR_ARGUMENTS_BAD)}\n"
-    _answer(monkeypatch, pointer, f"so_login_rv=0\nprotected_path={path}\n{refused}")
+    answer = f"so_login_rv=0\nprotected_path={path}\n{refused}{_LOGINS}"
+    _answer(monkeypatch, _changed_pin, answer)
     if not accepted:
         _init_pin()
         return
@@ -88,8 +93,8 @@ def test_no_login_without_a_pin_is_judged_when_the_so_pin_is_empty(
     monkeypatch: pytest.MonkeyPatch, so_pin: str | None
 ) -> None:
     """C_Login(CKU_SO, NULL, 0) is the right login for an empty SO PIN: nothing is sent."""
-    monkeypatch.setattr(pointer, "run_probe", lambda *_a, **_k: pytest.fail("a probe ran"))
-    config = SimpleNamespace(module="module", slot=0, pin=None, so_pin=so_pin)
+    monkeypatch.setattr(_changed_pin, "run_probe", lambda *_a, **_k: pytest.fail("a probe ran"))
+    config = SimpleNamespace(module="module", slot=0, pin=SecretStr("1234"), so_pin=so_pin)
     assert_skips(pointer.TestNullPinBuffer().test_init_pin_null_with_length, config)
 
 
@@ -98,7 +103,8 @@ def test_refused_login_leaves_the_verdict_to_the_call_under_test(
 ) -> None:
     monkeypatch.setattr(pointer, "_need_so_pin", lambda _config: None)
     login = f"so_login_rv={int(t.CKR_PIN_INCORRECT)}\n"
-    _answer(monkeypatch, pointer, f"{login}rv={int(t.CKR_USER_NOT_LOGGED_IN)}\n")
+    answer = f"{login}rv={int(t.CKR_USER_NOT_LOGGED_IN)}\n{_LOGINS}"
+    _answer(monkeypatch, _changed_pin, answer)
     _init_pin()
 
 
@@ -107,6 +113,7 @@ def test_probe_tells_the_pin_path_after_an_accepted_login(
 ) -> None:
     raw = SimpleNamespace(
         C_Login=lambda *_a: 0,
+        C_Logout=lambda *_a: 0,
         C_InitPIN=lambda *_a: int(t.CKR_ARGUMENTS_BAD),
         C_GetTokenInfo=lambda *_a: 0,
     )
@@ -116,6 +123,7 @@ def test_probe_tells_the_pin_path_after_an_accepted_login(
         "so_login_rv=0",
         "protected_path=0",
         f"rv={int(t.CKR_ARGUMENTS_BAD)}",
+        "logins_done=1",
     ]
 
 

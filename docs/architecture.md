@@ -89,7 +89,7 @@ See [interpreting-results.md](interpreting-results.md) for guidance on why xfail
 
 - `pkcs11_check.raw` is the sole PKCS#11 access layer: pure ctypes, v2.40-v3.2 interface negotiation, PQC mechanisms, generated type/metadata from vendored PKCS#11 headers
 - `pkcs11-check test` defaults to `--isolation auto`; explicit `--isolation none` is the unsafe fast path: one process runs all tests, and the command only waits for it (`cli/_supervise.py`)
-- **Provider/proxy-restart recovery (bounded wait-and-reconnect):** when a *proxied* provider crashes and the proxy (for example [pkcs11-proxy-ng](https://github.com/mingulov/pkcs11-proxy-ng)) restarts it, the surviving client module returns a connection-lost CK_RV for the whole restart window (`CKR_CRYPTOKI_NOT_INITIALIZED`, a stale `CKR_SESSION_HANDLE_INVALID` / `CKR_SESSION_CLOSED`, or a transport `CKR_DEVICE_ERROR` / `CKR_DEVICE_REMOVED`) - or a transport `OSError`. A restart is **not instantaneous**, so the session fixtures (`fixtures._open_or_reinit`, used by `p11_session`/`p11_raw_session` bootstrap and the `p11_module_session` health-check reopen) bridge it with a **bounded wait-and-reconnect loop**: reconnect (`C_Finalize` + `C_Initialize`), re-open + re-login, capped exponential backoff between attempts, until the provider returns or a time **and** attempt budget is exhausted (`_RECONNECT_*` constants in `fixtures.py` - no CLI/env knob by design). It is applied **only at the fixture open/login layer**, never inside a test-body assertion path, because those same codes are legitimate negative-test outcomes (e.g. some providers return `CKR_DEVICE_ERROR` for a rejected signature). The crash-triggering test still records its own real result; recovery only un-cascades *subsequent* tests, and the fixture warns after each successful recovery. Warning filters apply, so promoting that warning to an error can fail the fixture before the test body runs. When present, `TeardownFinalize.reinit_count` in `report.jsonl` counts accepted reinitializations of that module instance - not affected tests, restarts, or service requests; missing or null is not zero. The retry budget is checked between attempts, never as a timeout on an in-flight call. The loop is bounded so a genuinely dead provider fails as a finding, never hangs. For a directly-loaded module a provider crash is a real SIGSEGV handled by `--isolation auto` instead (see AGENTS.md execution model). Regression: `tests/test_reinit_recovery.py` (fakes) + `testcases/test_reinitialize.py::test_harness_recovers_lost_init_at_bootstrap` (real module).
+- **Provider/proxy-restart recovery (bounded wait-and-reconnect):** when a *proxied* provider crashes and the proxy (for example [pkcs11-proxy-ng](https://github.com/mingulov/pkcs11-proxy-ng)) restarts it, the surviving client module returns a connection-lost CK_RV for the whole restart window (`CKR_CRYPTOKI_NOT_INITIALIZED`, a stale `CKR_SESSION_HANDLE_INVALID` / `CKR_SESSION_CLOSED`, or a transport `CKR_DEVICE_ERROR` / `CKR_DEVICE_REMOVED`) - or a transport `OSError`. A restart is **not instantaneous**, so the session fixtures (`fixtures._open_or_reinit`, used by `p11_session`/`p11_raw_session` bootstrap and the `p11_module_session` health-check reopen) bridge it with a **bounded wait-and-reconnect loop**: reconnect (`C_Finalize` + `C_Initialize`), re-open + re-login, capped exponential backoff between attempts, until the provider returns or a time **and** attempt budget is exhausted (`_RECONNECT_*` constants in `fixtures.py` - no CLI/env knob by design). It is applied **only at the fixture open/login layer**, never inside a test-body assertion path, because those same codes are legitimate negative-test outcomes (e.g. some providers return `CKR_DEVICE_ERROR` for a rejected signature). The crash-triggering test still records its own real result; recovery only un-cascades *subsequent* tests, and the fixture warns after each successful recovery. Warning filters apply, so promoting that warning to an error can fail the fixture before the test body runs. When present, `TeardownFinalize.reinit_count` in `report.jsonl` counts accepted reinitializations of that module instance - not affected tests, restarts, or service requests; missing or null is not zero. The retry budget is checked between attempts, never as a timeout on an in-flight call. The loop is bounded so a genuinely dead provider fails as a finding, never hangs. If the whole wait was in vain, the later tests of the run try once and do not wait, also in the next test processes, until a session opens; then the next loss gets the whole wait again (`core/device_gone.py`). The end of the run says since when the device was gone and how many tests that affected. For a directly-loaded module a provider crash is a real SIGSEGV handled by `--isolation auto` instead (see AGENTS.md execution model). Regression: `tests/test_reinit_recovery.py` and `tests/test_device_gone.py` (fakes) + `testcases/test_reinitialize.py::test_harness_recovers_lost_init_at_bootstrap` (real module).
 - **Normal-teardown `C_Finalize` (release per-process resources):** the plugin's `pytest_sessionfinish` (in `plugin.py`) calls `C_Finalize` once per test process on the way out - after every test outcome **and** the coverage report are already recorded - so stateful shared backends (e.g. a wolfTPM fwTPM that leaks one SRK transient per file) release per-process resources instead of relying on OS exit. A non-OK rv, raised exception, timeout, or translated Windows access violation does not rewrite a completed test's call verdict, but it does make the pytest process non-green and emits one additive `TeardownFinalize` lifecycle record. The isolated runner converts that record to one synthetic `C_Finalize::teardown` error/crash/timeout, so teardown defects cannot disappear behind otherwise passing tests. A Python-level hang (spin-wait in a ctypes callback or any stall that yields to the CPython eval loop) is bounded by a SIGALRM watchdog (`_TEARDOWN_FINALIZE_TIMEOUT_S`); a module stuck inside native C code is backstopped by the outer per-file subprocess deadline. No double-finalize: recovery always re-inits, so the library is live at teardown, and an idempotency flag makes a repeated `sessionfinish` a no-op. Regression: `tests/test_teardown_finalize.py`, `tests/test_report_log.py`, and `tests/test_report_extract.py`.
 - `p11_session` fixture does explicit `login()` / `logout()` per test to avoid `UserAlreadyLoggedIn` cascading
 - Tests auto-skip on absent capability: `@pytest.mark.needs_function("C_X")` skips when the module lacks a v3.x function (`C_EncapsulateKey`, `C_*Message*`, `C_LoginUser`, `C_SessionCancel`, ...); in-test `rs.has_mechanism(...)` skips when a mechanism is absent. Interface version is reporting-only.
@@ -244,6 +244,12 @@ Helpers for a means:
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
 
+A test with much data in one call sends it with `large_request` or `random_data`
+(`testcases/_size_limit.py`). The standard names no length that every module must take, so a
+refusal for the length is an expected failure if the same request with little data works. A test
+with hundreds of calls counts its rounds with `timed_rounds` (`testcases/_timed_rounds.py`), so
+that a slow token does not run into the time limit.
+
 A refusal of a bad request shows something only if the module takes the same request
 without the defect. After such a refusal, call `require_import`, `require_generator` or
 `require_mechanism` (`testcases/_well_formed.py`). They use what the module has already
@@ -256,7 +262,8 @@ If a test still ends at a clean refusal that it did not judge, one rule does
 `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
-that the module accepted earlier in the run. Do not add codes to that rule to
+that the module accepted earlier in the run. A code that calls valid data invalid is a
+wrong result (`testcases/_genuine_data.py`). Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
 A module may lack a function as a whole, or only for some objects or sessions. A call that
@@ -329,6 +336,29 @@ imports an object. From a function that only goes on, such as `C_Encrypt`, `C_Si
 it is a failure. A test with its own list of codes decides by itself.
 `skip_refused` never skips for one of the four.
 
+The calls that carry out an operation, such as `C_Digest`, `C_SignUpdate` or `C_EncryptMessage`, do
+not name the mechanism or the key. `raw/operations.py` remembers the start of each operation, and
+for each function and start the most data that worked. A standard code of the four for no more data
+than that is a failure if the test calls it `not_operational`, also if its own list has the code.
+What is compared: the function, the mechanism, the kind of key and the numbers of the parameter as
+for the start, and all data of the operation so far. More data may be beyond a limit of the module,
+and no data at all is a case of its own. A vendor-defined code stays an expected failure, because
+the data are not compared: it may mean that a key was used too often, or that somebody has to touch
+the token. Nothing is compared for a request that has to be refused or for data that are wrong on
+purpose: a vector for which `set_mechanism` does not say `expect_success`, a changed signature
+(`signature_rejected_or_xfail`), and a key with `CKA_ALWAYS_AUTHENTICATE`. For a call that opens
+or checks data, such as `C_Verify` or `C_Decrypt`, no test has to remember this: a refusal counts
+only if the module made these very data itself with the key that belongs to this one, if it took
+them before in the same test, or if `set_mechanism` says `expect_success`. The end of the run
+compares the tests of all processes in the order of the files: a test that does more than those
+before it writes a line at once (`most_data`), with its place in the file. Operations in probe
+processes are not compared.
+
+A module that answers the query for the length of a signature and then refuses a buffer of just
+that length with `CKR_ARGUMENTS_BAD` contradicts itself too, but the code does not say what is
+wrong. So `sign_single` repeats the request with a buffer of the real length, where the curve alone
+decides it (ECDSA, EdDSA). Only if that works is it a failure, whose text names both lengths.
+
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
 import, or ends as an expected failure that names the code. It is no reason for a skip, and the
@@ -364,9 +394,22 @@ only for a standard refusal of the request. A refused call that only checks whet
 worked does not show that it failed: compute the check in software, or end as an expected failure
 "not verified".
 
+`xfail_if_known_ckr` and the other helpers for a valid request also fail for a code that calls
+the data invalid. Pass `genuine=False` if the test changed the data. For an unwrap, only the test
+knows whether the bytes inside are a valid key of the type in the template: if so, pass
+`holds_valid_key=True`, and `CKR_WRAPPED_KEY_INVALID` fails too.
+
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
 imports is printed at the end of the run and stored in `provisioning.json`.
+
+The `provision_*` functions (`testcases/_provisioning.py`) try no other key first: the import
+that the test needs shows what the module takes. A refusal counts for the class and type of the
+key and for its curve or size, never for another type, and so do the reason of a skip and the way
+around `C_CreateObject` (unwrap, or an external command). Only if the code may be a policy of the
+token does the first such test also send usual keys, of at most two types. If the module refuses
+them too, tests that have no other way to their key are skipped, and `test_provisioning_capability`
+reports it once.
 
 ### Write-protected tokens
 
@@ -464,9 +507,10 @@ never fabricated).
 ### Report generator (`pkcs11_check.report` / `pkcs11-check-report`)
 
 Rolls the records up into per-provider reports: `<provider>.md` (compact, severity-first, grouped by
-`kind`) + `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
+`kind`), `<provider>.fail.md` (every different text of a failure or crash), `<provider>.xfail.md`
+(all expected failures) and `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
 fail-closed provider evidence rendered in the relevant severity section and retained as a separately
-labeled migration-backlog count; with more than one
+labeled count; with more than one
 provider it also writes `_index.md` (counts table + top themes) and `_universal.md` (cross-provider
 correlation). See [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md) and
 [commands.md](commands.md) for invocation.

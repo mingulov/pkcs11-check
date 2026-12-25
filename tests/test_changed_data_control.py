@@ -60,10 +60,20 @@ def test_full_tag_refusal_is_followed_by_the_unchanged_message(
 def test_full_tag_module_that_refuses_everything_does_not_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    codes = [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_ENCRYPTED_DATA_LEN_RANGE]
     with pytest.raises(pytest.xfail.Exception):
-        _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+        _full_tag(monkeypatch, codes)
     (record,) = classification.get_records()
     assert record.reason == "not_operational"
+
+
+def test_full_tag_module_that_calls_every_message_invalid_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="valid data invalid"):
+        _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    (record,) = classification.get_records()
+    assert record.reason == "wrong_result"
 
 
 def test_full_tag_acceptance_still_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,10 +154,21 @@ def test_an_undefined_code_fails_even_if_every_decryption_gets_it(
 def test_an_expected_code_with_a_refused_control_is_not_operational(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    codes = [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_ENCRYPTED_DATA_LEN_RANGE]
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, codes)
     with pytest.raises(pytest.xfail.Exception, match="unchanged wrapped key"):
         _judge_kwp(monkeypatch, out)
     assert classification.get_records()[-1].reason == "not_operational"
+
+
+def test_a_control_that_is_called_invalid_is_a_wrong_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The unchanged data is right, so this code about its content is a wrong answer."""
+    _calls, out = _kwp_decrypt(monkeypatch, capsys, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    with pytest.raises(pytest.fail.Exception, match="unchanged wrapped key"):
+        _judge_kwp(monkeypatch, out)
+    assert classification.get_records()[-1].reason == "wrong_result"
 
 
 def test_an_undefined_unwrap_code_fails_whatever_the_control_says(

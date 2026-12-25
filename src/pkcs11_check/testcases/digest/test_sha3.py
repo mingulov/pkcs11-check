@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
 # Unambiguous "advertised SHA-3 mechanism is not operational for standalone
@@ -137,7 +138,12 @@ class TestSHA3Digest:
             pytest.skip(f"{name} not supported by this module")
 
         data = b"X" * 10240
-        p11_digest = _digest_or_xfail(rs, mechanism, data, name)
+        p11_digest = large_request(
+            lambda size: _digest_or_xfail(rs, mechanism, data[:size], name),
+            len(data),
+            "C_Digest",
+            mechanism=mechanism,
+        )
         py_digest = hash_fn(data).digest()
 
         assert_correct(

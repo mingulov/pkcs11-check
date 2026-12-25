@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 
 
 class Operability(Enum):
@@ -143,12 +144,14 @@ def classify_kat_clean_error(
     *,
     result: OperabilityResult,
     label: str,
+    genuine: bool = True,
 ) -> NoReturn:
     """Classify a clean CKR raised by a positive KAT vector operation.
 
     Call from the runner's ``except AssertionError`` with the canonical-probe
     verdict for the same (mechanism, direction). Either xfails (recorded
-    deviation) or re-raises ``exc`` (the finding stands).
+    deviation) or re-raises ``exc`` (the finding stands). ``genuine`` is False for a
+    vector with wrong data: only then may the module call the data invalid.
     """
     if not isinstance(exc, CkrAssertionError):
         # Not a module return code -- a harness/ctypes bug must never be
@@ -164,6 +167,8 @@ def classify_kat_clean_error(
             actual=exc.rv,
             summary=f"{label}: rejected with undefined CK_RV {ckr_name(exc.rv)}",
         )
+    if genuine:
+        fail_if_called_invalid(exc, label=label)
     if result.status is Operability.NOT_OPERATIONAL:
         xfail_as(
             "not_operational",
@@ -174,9 +179,8 @@ def classify_kat_clean_error(
     if result.status is Operability.OPERATIONAL:
         # Classification model, positive-op row: a defined clean error is an
         # honest deviation (the module refused; it produced no wrong crypto) ->
-        # xfail, whatever the code. Only wrong output / crash /
-        # self-contradiction fail; decrypt-side clean refusals of VALID data
-        # are failure-like xfails handled by the runners before reaching here.
+        # xfail. Wrong output, a crash, a self-contradiction and, above, a
+        # verdict that genuine data is invalid fail.
         xfail_as(
             "honest_deviation",
             label=label,

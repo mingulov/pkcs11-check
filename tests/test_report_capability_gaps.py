@@ -35,11 +35,11 @@ def test_capability_gaps_splits_never_invoked_coverage_gap() -> None:
         {"mechanism": "CKM_AES_CTR", "advertised": True, "invoked": True},
     ]
     out = render_capability_gaps(mc, [], mf)
-    assert "never invoked this run" in out
-    nline = next(line for line in out.splitlines() if "never invoked this run" in line)
+    assert "no test of this run called it" in out
+    nline = next(line for line in out.splitlines() if "no test of this run called it" in line)
     assert "CKM_DES3_CBC_ENCRYPT_DATA" in nline
     assert "CKM_AES_CTR" not in nline  # it WAS invoked - not a coverage gap
-    assert "invoked but no canonical accept/reject" in out
+    assert "called, but neither accepted nor cleanly refused" in out
 
 
 MC = {
@@ -118,12 +118,27 @@ def test_render_capability_gaps_content() -> None:
         [{"reason": "AES_CCM not supported", "category": "missing_capability", "count": 8398}],
     )
     assert "## capability gaps" in out
-    assert "advertised with non-OK return(s), no CKR_OK recorded (1): CKM_RSA_PKCS" in out
-    assert "advertised but CRASHED on probe (1): CKM_DSA" in out
-    assert "no canonical accept/reject observed (1): CKM_AES_CMAC" in out
+    assert "advertised, but no call returned CKR_OK (1): CKM_RSA_PKCS" in out
+    assert "advertised, the call crashed (1): CKM_DSA" in out
+    assert "advertised, but neither accepted nor cleanly refused (1): CKM_AES_CMAC" in out
     assert "AES_CCM not supported (x8398)" in out
 
 
 def test_render_capability_gaps_empty() -> None:
     out = render_capability_gaps({}, [])
     assert "no advertised-capability gaps observed" in out
+
+
+def test_skip_reasons_keep_a_reason_with_another_wording() -> None:
+    """A reason that does not end with "not supported" gets no such ending."""
+    lacks = "Mechanism CKM_POLY1305 lacks required capability CKF_VERIFY"
+    candidates = [
+        {"reason": lacks, "category": "missing_capability", "count": 3},
+        # Written by an older version: the test needs no parameter, the module lacks nothing.
+        {
+            "reason": "RSA_PKCS: mechanism params are not required",
+            "category": "missing_capability",
+            "count": 40,
+        },
+    ]
+    assert skip_reasons(candidates) == [{"reason": lacks, "count": 3}]

@@ -904,15 +904,27 @@ class TestSessionObjectsAfterLogout:
             destroy_labeled(rs.raw, rs.sh, found_default, default_label)
 
 
-class TestROCAFingerprint:
-    """ROCA CVE-2017-15361 - weak RSA key generation (task 7b.13).
+#: The primes that divide M for every key size of the flawed generator, without 2.
+_ROCA_PRIMES = tuple(p for p in range(3, 168) if all(p % q for q in range(2, p)))
+#: For each of them the remainders that a power of 65537 can have.
+_ROCA_REMAINDERS = {p: frozenset(pow(65537, i, p) for i in range(p - 1)) for p in _ROCA_PRIMES}
 
-    Infineon RSALib generated keys with a detectable fingerprint in the
-    modulus. Test: generate RSA keys and verify no ROCA pattern.
+
+def has_roca_fingerprint(modulus: int) -> bool:
+    """Return True for the modulus of an RSA key of the ROCA generator.
+
+    Its primes are ``k * M + (65537 ** a mod M)`` with M the product of the first 39 or more
+    primes. So each prime, and the modulus too, is a power of 65537 modulo every prime of M. An
+    ordinary modulus fits all 38 odd primes up to 167 by chance once in 240 million keys.
     """
+    return all(modulus % p in remainders for p, remainders in _ROCA_REMAINDERS.items())
+
+
+class TestROCAFingerprint:
+    """ROCA, CVE-2017-15361: RSA keys whose primes have a structure that others can use."""
 
     def test_rsa_modulus_not_roca(self, p11_raw_session: Any) -> None:
-        """Generated RSA-2048 modulus should not have ROCA fingerprint."""
+        """A generated RSA-2048 modulus does not have the ROCA fingerprint."""
         rs = p11_raw_session
         pub, priv = _gen_cve_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
@@ -930,31 +942,17 @@ class TestROCAFingerprint:
             assert isinstance(modulus, bytes)
             n = int.from_bytes(modulus, "big")
 
-            # ROCA detection: check if n mod small primes follows the pattern
-            # Simplified check - full ROCA uses 39 primes
-            roca_primes = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43]
-            roca_markers = [
-                0x6,
-                0x18,
-                0x60,
-                0x420,
-                0x1800,
-                0x30000,
-                0xC0000,
-                0x780000,
-                0x18000000,
-                0xC0000000,
-                0x3000000000,
-                0x60000000000,
-                0x1C0000000000,
-            ]
-            roca_hits = 0
-            for p, marker in zip(roca_primes, roca_markers):
-                if (1 << (n % p)) & marker:
-                    roca_hits += 1
-
-            # Software tokens should NOT produce ROCA-patterned keys
-            assert roca_hits < 10, f"RSA modulus has ROCA-like fingerprint ({roca_hits}/13 matches)"
+            if has_roca_fingerprint(n):
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label="RSA key generation: ROCA fingerprint (CVE-2017-15361)",
+                    summary=(
+                        "the modulus of a generated RSA-2048 key has the ROCA structure: modulo "
+                        "each prime from 3 to 167 it is a power of 65537, so finding the "
+                        "private key from the public key takes far less work than it should"
+                    ),
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

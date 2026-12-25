@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -317,7 +318,11 @@ class TestRSAOAEPCrossVerify:
             in_buf = (ctypes.c_ubyte * len(ct))(*ct)
             out_len = CK_ULONG(0)
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), None, byref(out_len))
+            label = "CKM_RSA_PKCS_OAEP: ciphertext of another implementation"
             if rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    rv, "C_Decrypt", label=label, mechanism="CKM_RSA_PKCS_OAEP"
+                )
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -330,6 +335,9 @@ class TestRSAOAEPCrossVerify:
             out_buf = (ctypes.c_ubyte * out_len.value)()
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), out_buf, byref(out_len))
             if rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    rv, "C_Decrypt", label=label, mechanism="CKM_RSA_PKCS_OAEP"
+                )
                 classify(
                     "not_operational",
                     kind="crypto",

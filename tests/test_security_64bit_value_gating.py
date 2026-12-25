@@ -16,8 +16,8 @@ under Wine / Win64.
 
 Scope: only literals in (2^32, 2^64] count. Larger literals are crypto material
 (RSA moduli, EC curve orders), never CK_ULONG arguments, and are excluded by the
-upper bound. The two files that embed 33-to-64-bit *crypto* constants -- ROCA
-fingerprint bitmasks and the P-256 group order -- are allowlisted below.
+upper bound. The file that embeds 33-to-64-bit *crypto* constants -- the P-256 group
+order -- is allowlisted below.
 """
 
 from __future__ import annotations
@@ -30,9 +30,9 @@ _GATE = "requires_64bit_ck_ulong"
 _LOW = 0xFFFFFFFF  # 32-bit CK_ULONG max; a CK_ULONG arg above this is unrepresentable there
 _HIGH = 0xFFFFFFFFFFFFFFFF  # 64-bit CK_ULONG max; anything larger is crypto material, not a length
 
-# Files whose >2^32 literals are cryptographic constants (modulus fingerprints,
-# curve orders), never passed as a CK_ULONG argument.
-_CRYPTO_CONSTANT_FILES = {"test_cve_regression.py", "test_ecdsa_low_s.py"}
+# Files whose >2^32 literals are cryptographic constants (curve orders), never
+# passed as a CK_ULONG argument.
+_CRYPTO_CONSTANT_FILES = {"test_ecdsa_low_s.py"}
 
 
 def _is_unhonorable_literal(node: ast.AST) -> bool:

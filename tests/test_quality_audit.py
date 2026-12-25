@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pkcs11_check.core.quality_audit import (
     build_quality_audit,
     classify_skip_reason,
@@ -756,3 +758,34 @@ def test_build_quality_audit_understands_crashed_and_timeout_outcomes() -> None:
         "src/pkcs11_check/testcases/test_demo.py::test_crash",
         "src/pkcs11_check/testcases/test_demo.py::test_timeout",
     ]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "RSA_PKCS: mechanism params are not required",
+        "AES_CBC: registered mechanism -- tested elsewhere",
+        "AES_CBC needs a mechanism parameter, so the message call was not tried",
+        "PBE: the key follows from the mechanism parameter, it is not random",
+        "SHAKE_128: XOF mechanism requires C_DigestXof* (v3.1), not tested here",
+        "Curve P-192 not in test map",
+        "No EC params for curve secp160r1",
+        "No EC params mapping for curve secp160r1",
+        "No hash mechanism mapping for SHA-3",
+    ],
+)
+def test_a_choice_of_the_tests_is_not_a_missing_capability(reason: str) -> None:
+    assert classify_skip_reason(reason) == "framework_constraint"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Mechanism CKM_X not supported by module",
+        "Mechanism CKM_POLY1305 lacks required capability CKF_VERIFY",
+        "No AES wrap mechanism available",
+        "ML-KEM: no mlkem mechanism advertised",
+    ],
+)
+def test_a_missing_mechanism_stays_a_missing_capability(reason: str) -> None:
+    assert classify_skip_reason(reason) == "missing_capability"

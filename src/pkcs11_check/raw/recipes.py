@@ -23,6 +23,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.rv import (
     ObjectCall,
     ever_accepted,
+    last_object_call,
     note_object_call,
     same_was_accepted,
 )
@@ -147,6 +148,8 @@ from .types_std import (
     CKM,
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
+    CKM_ECDSA,
+    CKM_EDDSA,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
@@ -617,7 +620,11 @@ def _two_call_output(
     _note_output_result(session, call_fn, rv)
     with_buffer = f" with a buffer of {size} bytes, the size that it had asked for"
     context = call_fn + (with_buffer if rv in _MAY_BE_ABOUT_THE_BUFFER else "")
-    expect_rv(rv, CKR_OK, context=context, operation=call_fn)
+    try:
+        expect_rv(rv, CKR_OK, context=context, operation=call_fn)
+    except CkrAssertionError as exc:
+        exc.own_size = size
+        raise
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
         # provider output. Surface it typed (with both lengths) instead
@@ -844,9 +851,22 @@ def _expect_offered(rv: int, call: ObjectCall) -> None:
     try:
         expect_rv(rv, CKR_OK, context=call.function)
     except CkrAssertionError as exc:
-        _set_missing(exc, call)
+        _compare_with_the_same(exc, call)
         raise
     note_object_call(call)
+
+
+def _compare_with_the_same(exc: CkrAssertionError, call: ObjectCall) -> None:
+    """Only the same ``call`` accepted earlier contradicts its refusal.
+
+    A policy may allow the copy or change of one kind of object, or of one attribute, and
+    forbid another. If the object is not known, any accepted call of the function counts.
+    """
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        _set_missing(exc, call)
+    elif call.session is not None:
+        exc.accepted_before = call in ever_accepted
+        exc.unless_before = () if exc.seen_accepted else (call,)
 
 
 def _set_missing(exc: CkrAssertionError, call: ObjectCall) -> None:
@@ -1684,12 +1704,45 @@ def sign_single(
             len(data),
             output_size_hint=output_size_hint,
         )
-    except BaseException:
+    except BaseException as exc:
         _cancel_operation(raw, session, int(CKF_SIGN))
+        if isinstance(exc, CkrAssertionError) and exc.rv == CKR_ARGUMENTS_BAD:
+            _look_for_a_refused_size(raw, session, key, mech, data, exc)
         raise
     if _KEY_OBSERVER is not None:
         _KEY_OBSERVER.signed(int(key), signature)
     return signature
+
+
+#: The lengths of the signatures that depend on the curve alone.
+_SIGNATURE_LENGTHS = {int(CKM_EDDSA): (64, 114), int(CKM_ECDSA): (64, 96, 132)}
+
+
+def _look_for_a_refused_size(
+    raw: RawPKCS11,
+    session: int,
+    key: int,
+    mech: PackedMechanism,
+    data: bytes,
+    refused: CkrAssertionError,
+) -> None:
+    """Find out whether C_Sign refused a buffer only because of its size.
+
+    ``CKR_ARGUMENTS_BAD`` does not say what is wrong. If the same request works with a buffer
+    of the real length, the module contradicts its answer to the query for the length.
+    """
+    if refused.own_size is None:
+        return
+    for length in _SIGNATURE_LENGTHS.get(int(mech.ck.mechanism), ()):
+        if length == refused.own_size:
+            continue
+        if raw.C_SignInit(session, mech.byref(), key) != CKR_OK:
+            return
+        out, out_len = (ctypes.c_ubyte * length)(), CK_ULONG(length)
+        if raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len)) == CKR_OK:
+            refused.only_the_size_was_wrong(length)
+            return
+        _cancel_operation(raw, session, int(CKF_SIGN))
 
 
 def decrypt_single(
@@ -3692,7 +3745,12 @@ def set_attributes(
     packed = pack_attrs(attrs)
     tmpl = template(*packed)
     rv = raw.C_SetAttributeValue(session, handle, tmpl.ptr, tmpl.count)
-    expect_rv(rv, CKR_OK, context="C_SetAttributeValue")
+    call = last_object_call("C_SetAttributeValue", rv)
+    try:
+        expect_rv(rv, CKR_OK, context="C_SetAttributeValue")
+    except CkrAssertionError as exc:
+        _compare_with_the_same(exc, call)
+        raise
 
 
 # --- Multipart operation helpers ---
@@ -4224,7 +4282,7 @@ def _message_crypto(
             byref(out_len),
         )
         expect_rv(rv, CKR_OK, context=msg_fn)
-        out_buf = (ctypes.c_ubyte * out_len.value)()
+        out_buf = _alloc_module_output(out_len.value, what=msg_fn)
         rv = fn(
             session,
             msg_buf,
@@ -4237,6 +4295,10 @@ def _message_crypto(
             byref(out_len),
         )
         expect_rv(rv, CKR_OK, context=msg_fn)
+        if out_len.value > len(out_buf):
+            raise OutputLengthOverrunError(
+                call=msg_fn, capacity=len(out_buf), reported=out_len.value
+            )
         rv = getattr(raw, final_fn)(session)
         expect_rv(rv, CKR_OK, context=final_fn)
         return bytes(out_buf[: out_len.value])
@@ -4368,6 +4430,11 @@ def encapsulate_key(
     expect_rv(rv, CKR_OK, context="C_EncapsulateKey")
     # Use the handle returned by whichever call actually created the key.
     final_handle = key_handle.value if key_handle.value else first_call_handle
+    if ct_len.value > len(ct_buf):
+        destroy_quietly(raw, session, final_handle)  # the caller does not learn of this key
+        raise OutputLengthOverrunError(
+            call="C_EncapsulateKey", capacity=len(ct_buf), reported=ct_len.value
+        )
     return final_handle, bytes(ct_buf[: ct_len.value])
 
 

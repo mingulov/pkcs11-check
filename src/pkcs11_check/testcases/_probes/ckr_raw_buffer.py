@@ -1153,7 +1153,7 @@ def _aes_cbc_pad_encrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                     byref(plain_len),
                 )
                 print(f"VERIFY_CKR:0x{dec_rv:08x}")
-                return bytes(plain_buf[: plain_len.value])
+                return bytes(plain_buf[: plain_len.value]) if dec_rv == CKR_OK else b""
 
             enc_mech = mech_bytes(CKM_AES_CBC_PAD, iv)
             rv = raw.C_EncryptInit(sh, enc_mech.byref(), key.value)
