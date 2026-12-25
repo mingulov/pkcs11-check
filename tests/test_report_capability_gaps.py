@@ -127,3 +127,18 @@ def test_render_capability_gaps_content() -> None:
 def test_render_capability_gaps_empty() -> None:
     out = render_capability_gaps({}, [])
     assert "no advertised-capability gaps observed" in out
+
+
+def test_skip_reasons_keep_a_reason_with_another_wording() -> None:
+    """A reason that does not end with "not supported" gets no such ending."""
+    lacks = "Mechanism CKM_POLY1305 lacks required capability CKF_VERIFY"
+    candidates = [
+        {"reason": lacks, "category": "missing_capability", "count": 3},
+        # Written by an older version: the test needs no parameter, the module lacks nothing.
+        {
+            "reason": "RSA_PKCS: mechanism params are not required",
+            "category": "missing_capability",
+            "count": 40,
+        },
+    ]
+    assert skip_reasons(candidates) == [{"reason": lacks, "count": 3}]

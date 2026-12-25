@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from pkcs11_check.core.quality_audit import classify_skip_reason
+
 # Trailing wording on a skip reason ("AES_CCM not supported by module" /
 # "... not supported"), stripped to recover the mechanism token for merging.
 _SKIP_SUFFIX_RE = re.compile(r"\s+not supported( by module)?\.?$", re.IGNORECASE)
@@ -152,19 +154,29 @@ def skip_reasons(
     The same mechanism arrives under different phrasings ("AES_CCM not supported by
     module" vs "AES_CCM not supported") and prefixes (``CKM_``) from different skip
     sites; merge by the mechanism token so a mechanism is one row with the summed
-    vector count, then take the top ``limit`` (count desc, name asc).
+    vector count, then take the top ``limit`` (count desc, name asc). A reason with
+    another wording stays as it is.
     """
     merged: dict[str, int] = {}
+    reasons: dict[str, str] = {}
     for c in framework_skip_candidates or []:
         if c.get("category") != "missing_capability":
             continue
         reason = str(c.get("reason", ""))
+        # An older run put reasons of the framework itself into this category.
+        if classify_skip_reason(reason) == "framework_constraint":
+            continue
         mech = _SKIP_SUFFIX_RE.sub("", reason).strip()
-        mech = mech[4:] if mech.startswith("CKM_") else mech
-        key = mech or reason
+        if mech and mech != reason.strip():
+            key = mech.removeprefix("CKM_")
+            reasons[key] = f"{key} not supported"
+        else:
+            # It says something else, such as "Module does not support C_X".
+            key = reason
+            reasons.setdefault(key, reason)
         merged[key] = merged.get(key, 0) + int(c.get("count", 0) or 0)
     top = sorted(merged.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-    return [{"reason": f"{mech} not supported", "count": count} for mech, count in top]
+    return [{"reason": reasons[key], "count": count} for key, count in top]
 
 
 def _capped(names: list[str], cap: int = 12) -> str:
