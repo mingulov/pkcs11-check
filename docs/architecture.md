@@ -272,8 +272,8 @@ creates, copies, changes, destroys or searches objects is therefore known as an 
 - the types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`
   (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
 
-If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one before,
-in this file or in an earlier one, the test fails with `self_contradiction`. If the two calls
+If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one
+in any test of the run, the test fails with `self_contradiction`. If the two calls
 differ in any of these, or something about a call is not known, the test is a skip that names
 the call. No request is sent to a working module to find out more. A call in a probe process is
 known only if the probe or its test says what it was, and a success there is not noted.
