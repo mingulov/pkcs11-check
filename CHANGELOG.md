@@ -1,234 +1,437 @@
 # Changelog
 
-## [0.4.0] - 2026-12-19
+## [0.4.0] - 2026-12-26
 
-Provider Behavior Profile release. This release adds a way to measure
-selected provider behavior without running the whole suite, makes planned
-sharding work without a calibration run, and tightens several verdicts so
-that a case no longer passes without doing the work it names. Some
-verdicts you may be used to seeing change; see "Changed".
+Provider Behavior Profile release. It adds a way to measure selected
+behavior of a module, several ways to split a run, and many new and
+stricter checks. Results, exit codes and settings differ from 0.3.5: read the
+next three sections before you upgrade. Versions 0.3.6 to 0.3.17 were not published on PyPI,
+so their entries below are part of this upgrade too.
+
+### Behaviour changes
+
+Settings and the start of a run:
+
+- All settings are checked once, before the module is loaded. An impossible
+  value, an unknown key or a broken `pkcs11_check.toml` is one line and exit
+  code 2, also in `list-tests` and `plan-shards`. A setup that ran with a wrong
+  value now stops.
+- `P11TEST_ISOLATION`, `P11TEST_RESUME`, `P11TEST_STOP_ON_FAILURE`,
+  `P11TEST_STATE_FILE`, `P11TEST_POLICY_FILE` and
+  `P11TEST_MAX_CRASHES_PER_FILE`, and their keys in the file, now work. Before,
+  nothing read them: check your environment.
+- An unknown `P11TEST_` variable gets a warning.
+- `--recover-cmd` with `--recover-mode off` is refused.
+  With key injection, `--wrap-key-source configured` needs a label or a handle.
+- The user PIN (option, variable or file) is tried once before the run. A
+  wrong, locked, expired or never set PIN, or a token that is not initialized,
+  ends the run with exit code 2.
+- With `--destructive`, the SO PIN is tried once too, if you give one and a
+  selected file uses it. A wrong or locked SO PIN then ends the run with exit
+  code 2, not with skipped tests. Without `--destructive`, three tests still
+  send it in a state in which the token must refuse the login.
+- `--module` with a bare file name loads that file in every process.
+
+Runs without a user PIN, on a token that requires a login:
+
+- `test` and `doctor` say so once. A test that ends with
+  `CKR_USER_NOT_LOGGED_IN` is skipped, not failed, unless the module did the
+  same without a login at any other time in the run. Tests about the login state keep
+  their verdicts. Set the PIN to run the rest.
+
+Exit codes:
+
+- `compare-results` exits 1 when a test that passed is now an xfail or
+  skipped, and names it. A first comparison with a 0.3.x baseline will usually
+  exit 1. It takes the names from the `report.jsonl` beside each
+  `results.json`: keep them together. It exits 2 for a file that is no
+  `results.json`.
+- `compare-results` also reports a failure or crash that moves to another test
+  of the same file, and prints `INCOMPLETE` for an incomplete input.
+- A run that was cut short is `incomplete` and can now exit 1 where it
+  exited 0.
+- A report that cannot be written ends the run with exit code 1.
+- With `--isolation none`, a crash or `exit` gives exit code 1, and no matching
+  test exits 2 (0.3.5: 1).
+- `doctor` fails when the module describes none of its mechanisms.
+- `compliance-report` no longer says "0 supported" when it could not ask: the
+  count is `null`, and it exits 2 for a missing slot, 3 for a refusal.
+- Damaged input files end with one line and exit 2, not with a traceback. So
+  do `test --resume` with a broken state file, `crash-calls` without journals,
+  `list -c` with an unknown category and an unreadable `--module-issues` file.
+- `merge-shards` without `--plan` exits 1 if `report.jsonl` lacks results that
+  `results.json` counts.
+
+### Changed verdicts
+
+Many tests of 0.3.x skipped, passed or xfailed after any error code. Now they
+read the code:
+
+- A code that is neither standard nor vendor-defined is always a failure.
+- A vendor-defined code is a refusal of unknown meaning: an xfail that names
+  the code, or a failure where the module accepted the same request before. It
+  is never a skip, and no proof that an attack failed. The report counts these
+  codes.
+- A test skips only after a code that means "not offered" or "not allowed".
+- A function that a token flag promises, but that is missing, is an xfail.
+- Where a request must be refused, `CKR_GENERAL_ERROR`, `CKR_DEVICE_ERROR`
+  and similar codes are an xfail.
+
+Now a failure:
+
+- `CKR_FUNCTION_FAILED`, `CKR_DEVICE_ERROR`, `CKR_GENERAL_ERROR` or a
+  vendor-defined code for a request that the module accepted earlier in the
+  run.
+- `CKR_OBJECT_HANDLE_INVALID` for a key just made, and
+  `CKR_BUFFER_TOO_SMALL` for a buffer of the length the module reported.
+- A wrong result or an unreported refusal that security, `ckr`, certificate
+  or CCTV tests used to skip, pass or ignore.
+- `CKR_OK` for a NULL buffer that has a length, where the standard gives the
+  call no other meaning.
+- A search that returns the wrong object or misses one. A generated key or a
+  signature of the wrong size.
+- A public token object that is gone after `C_Logout`.
+- A wrong signature from `C_Sign`, or a valid one that `C_Verify` rejects, in
+  ML-DSA tests. An ECDSA signature that differs from RFC 6979 and does not
+  verify.
+- A wrong digest after `C_SessionCancel`.
+- A public key `CKA_VALUE` that holds private data or another public key.
+- A 32-byte AES key where `C_DecapsulateKey` accepted 16 or 24 bytes.
+- An output that the module leaves alone, or only ORs into, after `CKR_OK`.
+- A list count or output length that contradicts the size query.
+- A session handle that `C_OpenSession` did not write, or wrote only in part.
+- Wrong output of `C_EncryptUpdate` in any mode. More found objects than
+  `C_FindObjects` was asked for.
+- A wrong derived key (AES encrypt-data, HKDF, SHA-3, SHAKE, SP 800-108).
+- `CKR_OK` for an output buffer that is too small for the output.
+- An accepted wrong signature, MAC or changed data. RSA-OAEP decryption with
+  the wrong key that returns `CKR_OK`.
+- An accepted Ed25519 edge case that satisfies no verification equation.
+- Changed data refused with an undefined code.
+- A device or general error for the import of a certificate.
+- An IV used twice under one key, or changed fixed IV bits.
+- A wrong PIN that logs in. A login state that does not match the answer of
+  the login call.
+- A device or general error, or an undefined code, for a wrong PIN or a
+  destroyed key.
+- A token that reports a locked PIN and still accepts the right one.
+- `C_Finalize` returns success and the library stays initialized.
+- The security officer finds a private object of the user.
+- A token that declares no session limit and refuses a second session.
+- A module that accepted a request and later refuses the same one.
+- A vector case blocked by an operation that the module left active and
+  cannot cancel. The case then runs again on a new session.
+
+Now an expected failure (xfail):
+
+- A missing `C_GenerateKey` or `C_GenerateKeyPair`.
+- A counter IV generator that starts again in a new operation. A repeat inside
+  one operation still fails.
+- A public key `CKA_VALUE` that holds only public data.
+- `CKR_OPERATION_ACTIVE` from `C_SessionCancel` with nothing to cancel.
+- A length query more than 1024 bytes above the size.
+- Room for fewer than two keys, where a test needs many.
+- A module lists a mechanism but cleanly refuses a step that a test only
+  needs on the way. A device error or a wrong result still fails.
+- `CKR_KEY_FUNCTION_NOT_PERMITTED` for a key that the module generated, if it
+  never accepted that use. It stays a failure for other keys.
+- A refused key import. The run prints how many imports were refused.
+- A certificate refused for its size or for lack of memory, whether the test
+  wants it accepted or not.
+- A refused multi-part update or start in the output-buffer checks.
+- A valid ML-KEM key or ciphertext that is refused.
+- A mechanism flag, key size or `CKF_RNG` flag that could not be confirmed.
+- Two operation starts that overlap on one session and are both accepted.
+- `CKR_FUNCTION_FAILED` for a wrong PIN or a destroyed key.
+- `CKR_PIN_LOCKED` for a wrong PIN when the right PIN still works.
+- A device, memory or general error as the refusal of changed data.
+
+No longer a failure:
+
+- A missing function about objects: a test that only needs it is skipped or
+  takes another way. It is a failure if the module carried out the same
+  request at any time in the run: same object class and type, token and private
+  setting, unusual attributes and session state.
+- A public session that sees a private key with `CKA_PRIVATE` false.
+- A token with few mechanisms or key sizes: no mechanism, count or size is
+  required. Contradictions in the sizes still fail.
+- A length query above the exact size (up to 1024 bytes).
+- A write-protected token. It is tested in read-only sessions.
+- ML-KEM to an AES key of 16 or 24 bytes that is refused. DES
+  `ECB_ENCRYPT_DATA` tests now give enough data.
+- A right AES-GCM-SIV output.
+- One pause of the machine or network in a timing check, or a few varying
+  answers in a padding oracle check. These checks now ask again.
+- A slow call in a probe: the limit is 60 seconds, less with a short
+  `--timeout`.
+- A busy but working mutex in the thread test.
+- A generated IV whose first value is zero.
+- A module that needs `CKA_VALUE_LEN` for a derived generic secret.
+- A module that needs `CKA_SUBJECT` for an X.509 import.
+- A module that keeps the data of `C_EncryptUpdate` in a short buffer.
+- `CKR_AEAD_DECRYPT_FAILED` for changed or short AEAD data.
+- A module that answers the length query of a forbidden `C_WrapKey` with
+  `CKR_OK` and refuses the real call.
+- A found object with a new handle, or a search that returns fewer objects
+  per call than asked for.
+- Small, slow or strict tokens: few sessions, one use per key, no random
+  generator, no AES-ECB, fixed PIN lengths, little room for keys.
+- Requests of the tests that were not valid, such as a missing mechanism
+  parameter or a wrong `CK_BBOOL` size.
+
+Now skipped, or no longer skipped:
+
+- Skipped: tests that need a missing `C_CreateObject`, `C_CopyObject`,
+  `C_DestroyObject`, `C_FindObjectsInit`, `C_SetAttributeValue` or another
+  optional function. Reports name each missing function once.
+- Skipped: `CKR_KEY_SIZE_RANGE` only for a size that the module does not
+  offer. Otherwise it is an xfail.
+- No longer an xfail: password-based key tests no longer ask for a key length
+  that the mechanism fixes, so many now check the key.
+- Skipped on a write-protected token: tests that need token objects, a
+  read/write session, a PIN change or `C_InitToken`. `doctor` and the reports
+  say so.
+- Skipped: tests that need `C_DigestKey`, `C_SignRecover` or `C_VerifyRecover`
+  on a module without it.
+- ML-DSA vectors with only `mu` use `CKM_ML_DSA_EXTERNAL_MU`, or are skipped
+  if it is not offered. Before, an empty message was signed.
+- No longer skipped: 135 NIST ML-DSA rows with only `mu`.
+- ML-DSA and RSA key generation signatures are verified on the host. If the
+  host cannot, a note says so.
+- Skipped: an operation whose capability flag is not advertised. This moves
+  many cases from xfail to skip, for example AES key wrap vectors.
+- Skipped: interface entries outside the selected function table.
+- Skipped: cases that compared nothing. This includes known-answer signing
+  for ECDSA and EdDSA.
+- Skipped: wrong-PIN tests on a token with a PIN reader
+  (`CKF_PROTECTED_AUTHENTICATION_PATH`), and login tests that need
+  `CKF_LOGIN_REQUIRED` on a token without it.
+- Skipped: tests of a random generator that the token does not have.
+- No longer skipped: `C_OpenSession` and `C_GenerateRandom` with a NULL
+  pointer, for a module that exports only its function list. A crash that was
+  always there can now show up.
+- Skipped: missing and malformed parameter tests of SHA-3 and SHAKE key
+  derivation, which take no parameter.
+- No longer skipped: cipher tests with AES-CBC on a token without AES-ECB, or
+  with a key-size range that no AES key fits; tests whose key import is
+  refused, which now generate a key; login tests that stopped early; ECDSA
+  key generation without `CKM_ECDSA_SHA256`.
+
+Which tests run:
+
+- 19 lifecycle checks and three finalize-with-threads checks now run without
+  `--destructive`.
+- Some login tests now need `--destructive`: unknown or unusual user names,
+  a NULL PIN, and two empty user name tests.
+- The tests never guess the SO PIN from the user PIN. Without `--so-pin` or
+  `P11TEST_SO_PIN`, or with an empty one, SO tests skip and the run says so.
+- A default run sends one wrong user PIN. See "Wrong PINs that a run sends"
+  in `docs/commands.md`.
+- Totals rise: a skipped file is now counted once per case.
+
+### Changed reports and exit codes
+
+- A crash or early exit of the module is one crash in every isolation mode.
+- With `--isolation none`, a crash or `exit` now gives exit code 1 and a new
+  `results.json`. The command uses two processes; debuggers must follow them.
+- With `--isolation file` or `--stop-on-failure`, tests that did not run
+  after a crash are named in `unfinished_tests`.
+- With `--isolation auto`, a test that crashes or hangs in its file is always
+  `crashed` or `timeout`. `isolation_outcome` says what it did alone.
+- A resumed run keeps the names and counts of crashes. It exits 1 after a
+  crash, also when the crash does not happen again.
+- A crash or hang outside every test is counted.
+- A process killed from outside (`SIGKILL`, `SIGTERM`, often for lack of
+  memory) is `probe_incomplete`, not a crash of the module. It is still a
+  failure.
+- A module that exits while it is loaded or unloaded is `crashed`, with a
+  `results.json`.
+- A hang after the last test ends after twice `--timeout`, at least 60
+  seconds.
+- A test process that cannot finish a probe says where it stopped: a call that
+  did not return, a process that did not end, or a setup (`probe_incomplete`).
+- A module still busy with gigabytes of data at the time limit is
+  `probe_incomplete`, not hung. It is still a failure.
+- A crash that needs earlier calls in the same process is now found in the
+  HKDF vectors. A file at its crash limit runs the rest test by test when the
+  crashes do not repeat alone.
+- A module that refuses in one file what it accepted in another fails. This is
+  settled when all files are done, so it is the same with any number of
+  workers and in merged shards. `--stop-on-failure` does not stop for it.
+- Accepted wrong-key and forbidden starts now have a classification, so
+  `--expected-failures` can list them.
+- A module that silently changes a requested attribute is blamed for the
+  function that made the object, not for the one that used it.
+- Refused key imports are counted in `provisioning.json`. Vector tests do not
+  send the same refused import for every vector.
+- Reports say which comparison a multi-part, X.509, inventory or digest smoke
+  test made.
+- A refused resume names the moved test files. The console says how many
+  files or tests never started.
+- Reports name the data commit that a run really used. `test` warns about
+  data of another commit than the pinned one.
+- `differential` refuses results resumed from an older state file. Run again
+  without `--resume`.
 
 ### Added
 
-- Provider Behavior Profile: `pkcs11-check profile` runs a small,
-  read-only selection of measurements on a configured test module, and
-  `pkcs11-check-report profile` reads the saved evidence offline into a
-  profile that separates what was measured from what was only
-  advertised or not measured. See `docs/profile.md`.
-- The profile now explains a digest that was not attempted. When the
-  slot's mechanism list was read successfully and does not contain the
-  mechanism, the report says it is not advertised, the inventory check
-  completed, the digest was not attempted and runtime support is
-  unknown. A failed or inconsistent mechanism list is still an error.
-- New conformance checks for output buffers, key policy and object
-  lifetime. A provider that passed before can now get new failures or
-  expected failures from them:
-  - HMAC `C_Sign` and `C_SignFinal` with an output buffer that is too
-    small.
-  - `C_CopyObject` keeps the usage flags, `CKA_ALLOWED_MECHANISMS`,
-    `CKA_WRAP_TEMPLATE` and `CKA_UNWRAP_TEMPLATE` of the source key,
-    checked by reading them back and by using the copy.
-  - One attribute given twice with different values, in `C_CreateObject`
-    and in `C_UnwrapKey` with a key that has `CKA_UNWRAP_TEMPLATE`.
-  - `C_DeriveKey` with an HKDF base key, a second key to concatenate, or
-    an HKDF salt key that has `CKA_DERIVE` set to false. Using such a
-    salt key is only an expected failure, because the standard does not
-    name it.
-  - The handle of a session key, used from another session after the
-    session that created the key was closed.
-- Vector-case sharding no longer needs a calibration run:
-  `plan-shards` splits files that declare independent vector cases (HMAC
-  and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
-  workers using case counts, with `--vector-layout` to choose the
-  placement.
-- `merge-shards --case-junit` writes a case-level JUnit file for a
-  planned merge.
-- Reviewing known classified cases: `--expected-failures` checks a short
-  reviewed list against a run or planned merge without changing any raw
-  outcome, and `--fail-on-now-passing` fails when a listed case now
-  passes. See `docs/commands.md`.
-- `merge-shards --record-vector-checks` and `--preserve-vector-checks`
-  keep the exact vector cases that were checked, so a later plan with a
-  different worker count or layout must still check each of them.
-- `pkcs11-check-report checks` shows what the digest tests really checked:
-  the right bytes, the length, or only that there was output. With
-  `--before` it lists tests that still pass but check less than before.
-- `test`, `profile` and `doctor` select the token with a PKCS#11 URI:
-  `--uri 'pkcs11:token=Lab%20A;serial=000731'`. Every process confirms that
-  it still has the same token before it uses it. `info --show-uri` prints a
-  URI for each token. See "Selecting a token" in `docs/commands.md`.
-- Profile files can be planned into shards (`plan-shards
-  --profile-target`). These shards are whole-file, read-only and use no
-  credentials.
+Commands and options:
 
-- New checks that every output reported with `CKR_OK` was really written:
-  the members of the library, slot, token, session and mechanism information
-  structures (every advertised mechanism), slot, mechanism and interface
-  lists, session and object handles, search counts including the empty
-  result, output lengths of size queries and real calls, object size,
-  operation state length and `C_GenerateRandom`.
+- `pkcs11-check profile` measures selected behavior of a module.
+  `pkcs11-check-report profile` reads the saved evidence offline. See
+  `docs/profile.md`.
+- The profile report says when a digest was not attempted because the
+  mechanism is not listed.
+- `pkcs11-check-report checks` shows what the digest tests really checked.
+  `--before` lists tests that check less than before.
+- `--uri` selects the token with a PKCS#11 URI in `test`, `profile` and
+  `doctor`. `info --show-uri` prints the URI of each token.
+- `test --worker-config FILE --workers N` shares the test files among several
+  independent tokens of one module. `results.json` names the token of each
+  file, and `lost_targets` when a token was lost.
+- `--expected-failures` compares a reviewed list with a run, without changing
+  outcomes. `--fail-on-now-passing` fails when a listed case passes.
 
-### Changed
+Planned sharding:
 
-These can move verdicts in an existing report.
+- Vector files are split by case count, without a calibration run. This
+  includes Wycheproof DSA and ECDSA. `--whole-files` turns splitting off.
+- A plan that splits DSA or ECDSA uses schema 3. Older versions refuse it.
+- `merge-shards --case-junit` writes a case-level JUnit file.
+- `merge-shards --record-vector-checks` and `--preserve-vector-checks` keep
+  the checked vector cases across different plans.
+- `plan-shards --profile-target` plans read-only profile files.
+- `plan-shards` says why it does not use a `--duration-history` file, and
+  `merge-shards --require-vectors` says how many split cases it does not
+  cover.
 
-- An output the module leaves alone, or only ORs into, after `CKR_OK` now
-  fails. SoftHSM 2.6.1 does this to `CK_MECHANISM_INFO.flags` for six
-  mechanisms.
-- A list count or output length that contradicts the count or length query,
-  or a fixed output length that differs between identical calls, now fails.
-- Session and slot information, and mechanism key sizes that a verdict rests
-  on, are read from non-zero buffers, so a member the module never wrote no
-  longer reads as 0. The mechanism key-size case now checks every advertised
-  mechanism instead of only the first.
-- An operation whose capability flag the module does not advertise is now
-  skipped instead of reported as an expected failure. On SoftHSM2, 3600
-  ACVP AES key-wrap cases (1800 wrap and 1800 unwrap) moved from expected
-  failure to skip, because SoftHSM2 advertises neither the encrypt nor the
-  decrypt flag for that mechanism.
-- On SoftHSM2, the AES key-wrap flag check moved from pass to expected
-  failure for the same reason.
-- A `CKM_HKDF_DATA` case that gives the salt as a key is now skipped
-  instead of reported as an expected failure when the module answers
-  `CKR_MECHANISM_PARAM_INVALID`: it does not support that form of salt.
-- An interface entry outside the selected function table is skipped
-  instead of passing. On SoftHSM2, 36 such entries moved from pass to
-  skip.
-- In the digest and signature output-buffer checks, a refused multipart
-  update used to let the case pass, and a refused digest or sign start
-  used to be a skip. Both are now an expected failure that names the
-  refused call and its return code.
-- Three init and discovery cases (a second library load, token
-  information, and the function list) now perform and check the
-  operation they name instead of passing without observing anything.
-- 19 existing checks now run without `--destructive`: initialization
-  arguments, re-initialization, mutex callbacks, interface negotiation,
-  and whether a session object disappears with its session. Three new
-  checks for finalizing while application threads are alive also run by
-  default. These checks do not leave objects on the token.
-  `--destructive` is still needed for tests that change PINs, initialize
-  a token or log in as the security officer, and for some that store
-  objects. Other tests can store objects too, and try to remove them.
-- ACVP and known-answer cases need stricter evidence: a case passes only
-  with an explicit verdict or an actual comparison against the expected
-  result. Cases that only ran the operation, or had no vectors to check,
-  are skipped or reported as not checked. Known-answer signing cases moved
-  from pass to skip on every provider tried: ECDSA, which has no vectors
-  in this check, and, where the module offers them, ECDSA with a hash and
-  EdDSA, which sign their inputs but have no reference comparison.
+Compatibility:
+
+- Old paths of a moved test file still work in disabled-tests lists, `test`,
+  `list-tests`, `compare-results` and `evidence-compare`. A shard plan or
+  `--resume` state from before a move is refused.
+- `testcases/test_sha3.py` is now `testcases/digest/test_sha3.py`.
+
+New checks. A module that passed before can fail or xfail them:
+
+- Every output reported with `CKR_OK` is really written.
+- Short output buffers, also for HMAC signing and multi-part AES.
+- `C_CopyObject` keeps the usage restrictions of the source key.
+- One attribute given twice with different values.
+- `CKA_DERIVE=FALSE` on the keys used in a derivation.
+- A session key handle after its session is closed.
+- Reference values for MD2, MD5, RIPEMD and GOST digests.
+- MACs that are too short or too long.
+- Nothing remains active after a cancel or a rejected DSA verification.
+- Empty AES-GCM and ChaCha20-Poly1305 messages.
+- Threads with their own sessions, and application mutex callbacks.
+- Secret keys created with no or a false `CKA_VALUE_LEN`.
+- RSA padding errors that `C_UnwrapKey` reveals.
+- ML-KEM seeds and vectors; bad post-quantum key imports.
+- Attributes of KEM keys. HSS leaf use.
+- Bad EC points, huge derive lengths, deeply nested templates.
+- Access to private objects, trusted keys, exact label search.
+- Changed ciphertext, tag or AAD in `C_DecryptMessage`.
+- The user PIN that `C_InitPIN` has just set works.
+- Generated IVs and nonces, also for message and wrap functions.
+- SP 800-108 additional derived keys and the segment-sum length.
+- AES key wrap zero padding of secret and private keys.
+- `C_SignEncryptUpdate` and `C_DecryptVerifyUpdate`.
+- Reused XMSS keys, the requested RSA public exponent, the random generator
+  after `C_SeedRandom`, `C_SetOperationState`, and X3DH and X2RATCHET cases.
+- Calls that OpenSSL and NSS make: the last multi-part call with room for one
+  block, the key length in TLS 1.2 key derivation, and AEAD message init
+  without a parameter. Notes that start with "Client compatibility" say which
+  client cannot go on.
+- Search by each attribute with a second, similar object. Key and signature
+  sizes of generated AES and post-quantum keys.
+- Imported and unwrapped keys with `CKA_ENCRYPT` or `CKA_DECRYPT` false, and
+  the public key data of certificates.
+- Two live keys with the same handle.
 
 ### Fixed
 
-- A run that was interrupted, ended with an error, stopped at a failure
-  or left out a file on `--resume` could still report
-  `"incomplete": false`. It is now incomplete in every report format,
-  and `unfinished_units` in `results.json` says how many files or tests
-  have no final result.
-- The check that the suite recovers from a lost initialization stopped
-  with a Python error on a module that answers success with no slots
-  after `C_Finalize`, as NSS does. It is now an expected failure that
-  names the answer; the standard asks for
-  `CKR_CRYPTOKI_NOT_INITIALIZED`.
-- The re-initialize and session-object checks ignored a failed
-  `C_Finalize` or `C_CloseSession`, and accepted a session opened before
-  `C_Finalize` as still valid. Each is now reported.
-- With `--slot` above 0, tests that run in a child process used the first
-  token: they logged in there with the selected token's PIN and spent its
-  PIN attempts. They now use the selected token, so results for these tests
-  can change.
-- The check that a session object disappears with its session deleted
-  every object the module's search returned. It now deletes only
-  the object it created.
-- A session handle that contains the byte `0xFF`, such as 255, is accepted.
-  The suite used to stop the test with "`C_OpenSession` returned CKR_OK
-  without a confirmed handle", so a correct module that counts its
-  sessions up lost the test that opened its 255th session. A handle that
-  the module did not write, or wrote only in part, is still refused.
-- The mutex callback checks no longer report a module for ignoring a
-  failure it was never told about: one that never calls the callback is
-  skipped, and success after a Python exception in our own callback
-  counts as correct. A wrong answer from `C_Finalize` with a reserved
-  pointer is no longer attributed to `C_Initialize`.
-- With `--destructive`, the check that finalizes while threads are alive
-  could run on a separately provisioned token instead of the module under
-  test. It now always uses the module under test.
-- `pkcs11-check-report` did not say so when a run broke off after some
-  tests had finished. It now prints a warning and marks the report as
-  incomplete when the log has a harness error or a test session that
-  did not finish or did not end normally. A `results.json` from an
-  isolated run that recovered from a provider crash still counts as
-  complete.
-- A module whose `C_GetMechanismInfo` does not write its flags correctly
-  no longer loses tests. SoftHSM 2.6.1 only adds its flags to what was in
-  the caller's structure for six AES and DES3 mechanisms. The suite could not
-  confirm these flags and silently left out 70 tests of the encrypt,
-  multipart, parameter and termination checks. It now uses the flags the module certainly
-  set, runs the tests, and still reports the unreliable answer.
-- `plan-shards` refused such a module with "mechanism sampler error". It now
-  prints a warning that names the mechanisms and makes the plan.
-- A flag check that is skipped because the flags are unknown says so,
-  instead of "not advertised".
-- A crash while no test was running, for example in the final
-  `C_Finalize` of a test file, was lost when the other tests passed, and
-  the run could exit 0. It is now counted as a crash of that file.
-- `--isolation none` reported every clean run as incomplete and exited 1,
-  with one invented harness error in JSON output. The records of the
-  capability probe that runs first were counted as extra test sessions.
-- `pkcs11-check-report` could present a run as finished although its own
-  test session was missing. A recorded harness error now counts: the
-  report is refused when it holds no test evidence, and `profile` marks
-  its source as incomplete.
-- The disposable Profile treated a refused read of the generated EC
-  public point as a successful key generation. It now records the
-  refusal and the module's return code.
-- Planned merges now refuse results, outcome and diagnostic files that
-  repeat a key or hold a non-finite number. A partial merge names and
-  leaves out a shard whose worker used a different module or whose
-  recorded test list conflicts with the plan, and keeps the findings of
-  the other shards.
-- Planned merges credit a vector case only when its setup, call and
-  teardown come from the same session and run; otherwise the merge is
-  refused.
-- `fetch-data` can reopen its downloaded archive on Windows, where the
-  temporary file could not be reopened before.
-- `fetch-data --status --output json` lists every metadata field that
-  differs from the pinned data, and a cache receipt that repeats a source
-  or field is no longer trusted as current.
-- Planning no longer keeps large parsed vector files in memory just to
-  decide which cases a worker can run.
-- A cold whole-file plan that would give one worker every ordinary file,
-  while the others get only the heavy files, now spreads the ordinary
-  files across workers. `plan-shards` prints the layout it used.
-- Multipart tests now record whether they compared encryption or
-  decryption, and the X.509 attribute test records which fields came from
-  the certificate template, so reports no longer imply a comparison that
-  was not made.
-- Inventory smoke tests now state which local rule they applied, and the
-  digest smoke test records which hashes it tried and which returned
-  output.
+- The PIN could appear in a traceback in the terminal and the reports.
+- A stopped or killed run could leave a test process that held the token.
+  SIGTERM and SIGHUP now stop a run like Ctrl-C.
+- A path or message that is not UTF-8 lost all reports.
+- A closed or full standard output stopped the remaining tests.
+- A process that the module leaves behind turned finished work into a timeout.
+- A module that changes the working directory, or `-m` with a bare file name,
+  loaded or wrote the wrong file.
+- A write-protected token gave a setup error in almost every test.
+- A return-code trace that a test switched on now ends with that test.
+- Mechanisms of a crashed or hung process were called "never invoked". They
+  are now `unknown`, and `coverage.json` names the lost processes.
+- `pkcs11-check-report profile` names the tests that a crash or timeout ended.
+- `doctor` and `info` name the call or the field that is wrong.
+- HKDF vectors run in one process and are much faster.
+- Runs with many expected failures are faster. Two files with about 1000 of
+  them needed 13 and 25 seconds of CPU instead of 90 and 177.
+- With `--slot` above 0, child processes used the first token and could spend
+  its PIN attempts.
+- Tests could delete or change objects of the user if the module's search
+  ignored the template.
+- A module that reports mechanism flags unreliably silently lost tests.
+- A wrong key size in the mechanism information switched off cipher tests.
+- ChaCha20 and Salsa20 AEAD tests gave the nonce length in bytes. PKCS#11
+  asks for bits. Their results can change.
+- Under `pytest -n`, a finding with a named constant could end the run.
+- With `--isolation auto`, tests after a crash in a class target did not run.
+- With `--isolation auto` or `file`, disabled tests of class targets ran.
+- `--isolation none` reported every clean run as incomplete.
+- `pkcs11-check-report` could present a broken-off run as complete.
+- A full disk could leave a truncated report file. The old file is now kept.
+- `info` keeps the rows it has received when a later query crashes or hangs.
+- The package no longer lets `cryptography` load the OpenSSL legacy provider
+  into a library that the module may share. It sets
+  `CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1` unless you set it.
+- Several lifecycle and mutex checks blamed a module for answers it may give,
+  or ignored a failed `C_Finalize` or `C_CloseSession`.
+- A module with no slots after `C_Finalize` stopped a check with a Python
+  error. It is now an xfail.
+- `fetch-data` works on Windows when it reopens its download.
+  `fetch-data --status --output json` lists every differing field.
+- On Windows, a result file held open by another program no longer ends a
+  run.
+- Skip messages name `pkcs11-check fetch-data`, not a missing script.
+- Planned merges refuse damaged or mixed shard evidence. Shard planning uses
+  less memory and spreads small files better.
+- `typer>=0.19`, `pydantic-settings>=2.2` and `pytest>=8.2.1` are now
+  required. Lower versions did not work.
+- `pkcs11-check`, `--help` and `--version` start faster.
+
+### Platforms
+
+- Pull requests now also check a 32-bit Linux process and native Windows on
+  ARM64, with a subset of the tests.
 
 ### Migration
 
-- Versions 0.3.6 to 0.3.17 were never published on PyPI. If you upgrade
-  from a published release, you come from 0.3.5, so read the entries
-  for those versions as part of this upgrade.
-- Totals rise. File-level skips are now counted once per case, so a
-  run reports more skipped cases than before for the same module.
+- Totals rise. File-level skips are counted once per case.
+- Five duplicate login tests were removed. Remove their IDs from your lists.
+- Make new shard plans and start new runs after the upgrade.
+- Compared with 0.3.x, many verdicts move because tests now read return
+  codes. Check "Changed verdicts" before you call a move a regression.
+- Correct wrong settings, and check for the six isolation variables above.
+- If your CI runs `compare-results`, review the first comparison and then take
+  a new baseline.
+- To run all login tests, add `--destructive` on a disposable token, and set
+  the SO PIN.
 
 ### Known limitations
 
-- The profile budget caps dispatch and waiting for workers. It does not
-  cap startup, preflight, cleanup or reporting, so a run can exceed it.
-- Profile shards are whole-file, read-only and credential-free. They do
-  not split a file and do not log in.
-- A digest explanation is a claim recorded by the test run, not signed
-  evidence. A report without it keeps its original reason.
+- The profile budget does not cap startup, preflight, cleanup or reporting.
+- Profile shards are whole-file, read-only and use no credentials.
+- A digest explanation in a profile report is recorded by the run, not signed.
 - With many workers on a cold plan, the placement can be uneven.
-- A crash and its confirmation attempt are counted separately, so the
-  merged total can exceed the number of tests.
-- Full runs were compared with 0.3.5 on SoftHSM2 2.7.0, Kryoptic, NSS
-  3.129, openCryptoki 3.27 and FreeHSM: every case 0.3.5 recorded is
-  still recorded. Other modules, and real hardware, were not tried.
+- A crash and its confirmation run are counted separately.
+- On a token with one session, tests that need two at once are skipped.
+- An early 0.4.0 build was compared with 0.3.5 by full runs on a few software
+  modules: no test case was lost, except one that crashed the module in both.
+  Later changes were not compared this way, and real hardware was not tried.
+- Without a PIN, a few tests that run in a process of their own report an
+  xfail, not a skip.
 
 ## [0.3.17] - 2026-12-16
 

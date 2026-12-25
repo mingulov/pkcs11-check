@@ -256,7 +256,7 @@ If a test still ends at a clean refusal that it did not judge, one rule does
 `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
-that the module accepted earlier in the same test. Do not add codes to that rule to
+that the module accepted earlier in the run. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
 A module may lack a function as a whole, or only for some objects or sessions. A call that
