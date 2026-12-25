@@ -21,6 +21,9 @@ from pkcs11_check.core._report_records import (
     _COMPLIANCE_NOTE_FIELDS as _COMPLIANCE_NOTE_FIELDS,
 )
 from pkcs11_check.core._report_records import (
+    _LOGICAL_SKIP_REASONS as _LOGICAL_SKIP_REASONS,
+)
+from pkcs11_check.core._report_records import (
     _LOGICAL_TEST_OUTCOMES as _LOGICAL_TEST_OUTCOMES,
 )
 from pkcs11_check.core._report_records import (
@@ -2287,6 +2290,13 @@ def _assemble_none_units(
             owner_file = "<collection>"
         executions_by_file.setdefault(owner_file, []).append(execution)
 
+    skip_reasons_by_file: dict[str, dict[str, int]] = {}
+    for nodeid, reason in (detail.get(_LOGICAL_SKIP_REASONS) or {}).items():
+        if not isinstance(reason, str):
+            continue  # the count of a skipped file, whose own unit follows below
+        its_reasons = skip_reasons_by_file.setdefault(_none_file_group_key(nodeid), {})
+        its_reasons[reason] = its_reasons.get(reason, 0) + 1
+
     summary: dict[str, int] = _empty_counts()
     units: list[dict[str, Any]] = []
     # D1a carrier visibility (tier-2 B1): the explained-set is every
@@ -2351,6 +2361,8 @@ def _assemble_none_units(
         tests = by_file.get(target, [])
         if tests:
             unit["tests"] = tests
+        if target in skip_reasons_by_file:
+            unit["skip_reasons"] = skip_reasons_by_file[target]
         compliance_notes = compliance_notes_by_file.get(target, [])
         if compliance_notes:
             unit["compliance_notes"] = compliance_notes
