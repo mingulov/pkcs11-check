@@ -272,6 +272,8 @@ No longer a failure:
   bytes that it needs.
 - A module that asks for an OAEP decryption buffer of the size of the modulus,
   and an imported ML-DSA key without a seed that shows an empty `CKA_SEED`.
+- A module that requires t for `CKM_SHA512_T_KEY_DERIVATION`. The generic
+  derive tests leave it to the tests of SHA-512/t.
 
 Now skipped, or no longer skipped:
 
@@ -517,7 +519,8 @@ New checks. A module that passed before can fail or xfail them:
 - The one-time passwords of RFC 4226 for HOTP, and the pointers in the result
   of HOTP, SecurID and ACTI.
 - `CKM_SHA512_T`, its HMAC and its key derivation, compared with FIPS 180-4.
-  The digest must refuse values of t that are not allowed.
+  All three must refuse t = 0, 384 and 512, and the derivation a call without
+  t.
 - Keys derived with the `ECB_ENCRYPT_DATA` and `CBC_ENCRYPT_DATA` mechanisms
   of DES, DES3, ARIA, Camellia and SEED, compared with published ciphertext.
 - The results of `CKM_TLS_MASTER_KEY_DERIVE_DH`, `CKM_MD2_KEY_DERIVATION`,
@@ -552,6 +555,8 @@ New checks. A module that passed before can fail or xfail them:
 - HKDF vectors run in one process and are much faster.
 - Runs with many expected failures are faster. Two files with about 1000 of
   them needed 13 and 25 seconds of CPU instead of 90 and 177.
+- The AES-XTS probe with equal key halves gave no data unit number, so a
+  module could refuse it before it looked at the keys.
 - With `--slot` above 0, child processes used the first token and could spend
   its PIN attempts.
 - The destructive tests with a NULL PIN sent a fixed PIN as the old one. They
