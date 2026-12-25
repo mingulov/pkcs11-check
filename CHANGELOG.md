@@ -405,6 +405,8 @@ New checks. A module that passed before can fail or xfail them:
 - With `--isolation auto` or `file`, disabled tests of class targets ran.
 - `--isolation none` reported every clean run as incomplete.
 - `pkcs11-check-report` could present a broken-off run as complete.
+- A failure that no test classified stands in the conformance report with the
+  message of the error. Before, it was only a file and a line.
 - `pkcs11-check-report` without `--results-json` said "passed 0/0" and too few
   crashes. It now says "passed unknown". An output folder that it cannot write
   to, or a provider name that is a path, is an error with exit code 2.
