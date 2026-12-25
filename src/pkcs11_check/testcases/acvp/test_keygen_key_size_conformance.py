@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKR_KEY_SIZE_RANGE,
 )
+from pkcs11_check.testcases._well_formed import require_ec_pair, require_rsa_pair
 
 # Standard NIST P-curves ordered by field-bit size (ascending).
 # Used to pick the smallest curve whose field bits exceed the advertised max.
@@ -147,6 +148,8 @@ class TestKeygenKeySizeConformance:
             destroy_quietly(rs.raw, rs.sh, pub_key)
             destroy_quietly(rs.raw, rs.sh, priv_key)
 
+        if caught is not None and caught.rv != CKR_KEY_SIZE_RANGE:
+            require_rsa_pair(rs, caught.rv, min(adv_max, 2048), {})  # is it the size at all?
         classify_over_max_keygen(caught, label=label)
 
     def test_ec_keygen_enforces_advertised_max(self, p11_module_session: Any) -> None:
@@ -194,4 +197,7 @@ class TestKeygenKeySizeConformance:
             destroy_quietly(rs.raw, rs.sh, pub_key)
             destroy_quietly(rs.raw, rs.sh, priv_key)
 
+        allowed = [name for bits, name in _NIST_P_CURVES if info["min_key_size"] <= bits <= adv_max]
+        if caught is not None and caught.rv != CKR_KEY_SIZE_RANGE and allowed:
+            require_ec_pair(rs, caught.rv, allowed[-1])
         classify_over_max_keygen(caught, label=label)

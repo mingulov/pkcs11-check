@@ -137,6 +137,7 @@ from pkcs11_check.testcases._so_login import (
     skip_if_so_pin_rejected,
     so_session,
 )
+from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -513,7 +514,8 @@ def _create_access_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
     raise
 
 
-def _skip_or_xfail_always_auth_keygen_reject(exc: CkrAssertionError) -> None:
+def _skip_or_xfail_always_auth_keygen_reject(rs: Any, exc: CkrAssertionError) -> None:
+    require_rsa_pair(rs, exc.rv, 2048, {CKA_SIGN: True, CKA_TOKEN: False})
     if is_known_error(exc, _ALWAYS_AUTH_TEMPLATE_REJECT_RVS):
         pytest.skip(f"Module does not support CKA_ALWAYS_AUTHENTICATE=True: {exc}")
     xfail_if_known_ckr(
@@ -1914,7 +1916,7 @@ class TestAlwaysAuthenticate:
                 },
             )
         except CkrAssertionError as e:
-            _skip_or_xfail_always_auth_keygen_reject(e)
+            _skip_or_xfail_always_auth_keygen_reject(rs, e)
 
         try:
             try:
@@ -2052,7 +2054,7 @@ class TestAlwaysAuthenticate:
                 },
             )
         except CkrAssertionError as e:
-            _skip_or_xfail_always_auth_keygen_reject(e)
+            _skip_or_xfail_always_auth_keygen_reject(rs, e)
 
         try:
             try:

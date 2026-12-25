@@ -44,7 +44,7 @@ from .known_state import (
     session_state,
     unusual,
 )
-from .metadata_std import MECHANISM_NAMES
+from .metadata_std import ATTR_NAMES, KEY_TYPE_NAMES, MECHANISM_NAMES, OBJECT_CLASS_NAMES
 from .pack import (
     PackedMechanism,
     TemplateArg,
@@ -692,6 +692,10 @@ _KEY_KIND = (CKA_KEY_TYPE, CKA_EC_PARAMS, CKA_PARAMETER_SET)
 _USUAL_NAME_LIMITS = (0, 20, 32, 64)
 
 
+#: How the note begins that names the attributes of a refused key generation.
+ASKED_FOR = "asked for "
+
+
 def _describe_value(attr: int, given: Any, is_key: bool) -> object:
     """``given`` in one form, however it was written: a name of a number is that number."""
     if isinstance(given, ctypes.Structure | ctypes.Array | bytearray):
@@ -736,6 +740,35 @@ def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
             for attr, given in attrs.items()
         )
     )
+
+
+def _attribute_text(attr: int, given: Any) -> str:
+    """``attr`` with its value, or only its name if the value may be a secret or is long."""
+    name = ATTR_NAMES.get(attr, f"0x{attr:08x}")
+    if isinstance(given, bool):
+        return f"{name}={str(given).upper()}"
+    if isinstance(given, int):
+        names = {int(CKA_CLASS): OBJECT_CLASS_NAMES, int(CKA_KEY_TYPE): KEY_TYPE_NAMES}
+        return f"{name}={names.get(attr, {}).get(int(given), int(given))}"
+    if isinstance(given, bytes) and attr == CKA_PUBLIC_EXPONENT:
+        return f"{name}={int.from_bytes(given)}"
+    if isinstance(given, bytes) and attr == CKA_EC_PARAMS and len(given) <= 32:
+        return f"{name}={given.hex()}"
+    return name
+
+
+def _expect_made(rv: int, templates: Mapping[str, Mapping[Any, Any] | None], **about: Any) -> None:
+    """`expect_rv` for a key generation. The error gets a note with the attributes asked for."""
+    try:
+        expect_rv(rv, CKR_OK, **about)
+    except CkrAssertionError as exc:
+        parts = [
+            side + ", ".join(_attribute_text(int(attr), given) for attr, given in attrs.items())
+            for side, attrs in templates.items()
+            if attrs
+        ]
+        exc.add_note(ASKED_FOR + "; ".join(parts))
+        raise
 
 
 def describe_import(session: int, attrs: Mapping[Any, Any]) -> tuple[object, ...]:
@@ -978,7 +1011,7 @@ def gen_secret_key(
     key = CK_OBJECT_HANDLE(0) if handle is None else handle
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
     asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
-    expect_rv(rv, CKR_OK, context=context, request=asked, details=details)
+    _expect_made(rv, {"": attrs}, context=context, request=asked, details=details)
     made = None if CKA_PRIME_BITS in attrs else CKO_SECRET_KEY  # or domain parameters
     _note_key(
         "C_GenerateKey",
@@ -1052,7 +1085,15 @@ def gen_keypair(
         for base in (pub_base, priv_base)
     ]
     asked = describe_request(*fixed, public_attrs, private_attrs)
-    expect_rv(rv, CKR_OK, request=("C_GenerateKeyPair", int(mechanism), asked))
+    numbers = {
+        attr: int.from_bytes(given, sys.byteorder) if attr == CKA_MODULUS_BITS else given
+        for attr, given in fixed[0].items()
+    }
+    both: dict[str, Mapping[Any, Any]] = {
+        "public key: ": numbers | dict(public_attrs or {}),
+        "private key: ": fixed[1] | dict(private_attrs or {}),
+    }
+    _expect_made(rv, both, request=("C_GenerateKeyPair", int(mechanism), asked))
     _note_key(
         "C_GenerateKeyPair",
         pub_handle.value,

@@ -90,7 +90,10 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_SIGNATURE_INVALID,
@@ -133,6 +136,13 @@ _WEAK_PARAM_REJECT_RVS = (
     CKR_DATA_LEN_RANGE,
     CKR_ARGUMENTS_BAD,
     CKR_TEMPLATE_INCONSISTENT,
+)
+
+#: Answers about the key of the test, and not about its parameters.
+_ABOUT_THE_KEY_RVS = (
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
 )
 
 # A refused key pair is not judged in the tests below: the mechanism is listed and the
@@ -202,6 +212,16 @@ class TestGcmTagSize:
                 rv_on_reject = getattr(exc, "rv", None)
                 if rv_on_reject is None:
                     raise
+                if rv_on_reject in _ABOUT_THE_KEY_RVS:
+                    # The answer is about the key, so it says nothing about the tag length.
+                    xfail_as(
+                        "not_operational",
+                        kind="crypto",
+                        label="AES-GCM encryption with a new AES-256 key",
+                        operation=getattr(exc, "operation", None),
+                        mechanism="CKM_AES_GCM",
+                        actual=rv_on_reject,
+                    )
 
             if ct is not None:
                 # Measure the tag the module actually produced. encrypt_single does

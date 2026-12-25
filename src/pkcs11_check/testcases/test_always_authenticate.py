@@ -76,6 +76,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases.conftest import fail_for_a_vendor_code, is_known_error
 
 pytestmark = [pytest.mark.access]
@@ -110,6 +111,7 @@ def _try_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         )
     except CkrAssertionError as exc:
         if is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv):
+            require_rsa_pair(rs, exc.rv, 2048, {CKA_SIGN: True})
             xfail_as(
                 "not_operational",
                 kind="metadata",
@@ -125,7 +127,8 @@ def _try_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 },
                 summary=(
                     "CKM_RSA_PKCS_KEY_PAIR_GEN is advertised, but the provider "
-                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation"
+                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation; "
+                    "it makes the same pair without that attribute"
                 ),
             )
         fail_as(
@@ -295,7 +298,7 @@ class TestAlwaysAuthenticateEnforcement:
 
         keypair = _try_gen_always_auth_keypair(rs)
         if keypair is None:
-            pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+            pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
         try:
@@ -354,7 +357,7 @@ class TestAlwaysAuthenticateEnforcement:
 
         keypair = _try_gen_always_auth_keypair(rs)
         if keypair is None:
-            pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+            pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
         try:
@@ -406,7 +409,7 @@ class TestAlwaysAuthenticateEnforcement:
 
         keypair = _try_gen_always_auth_keypair(rs)
         if keypair is None:
-            pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+            pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
         def attempt_sign() -> tuple[str, int]:
@@ -1175,6 +1178,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                         "delta; left alive"
                     ),
                 )
+            require_rsa_pair(rs, exc.rv, 2048, {CKA_SIGN: True})
             xfail_as(
                 "not_operational",
                 kind="metadata",
@@ -1190,7 +1194,8 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 },
                 summary=(
                     "CKM_RSA_PKCS_KEY_PAIR_GEN is advertised, but the provider "
-                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation"
+                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation; "
+                    "it makes the same pair without that attribute"
                 ),
             )
         fail_as(
@@ -1887,7 +1892,7 @@ def _qc10b_setup_keypair_or_skip(rs: Any) -> tuple[int, int]:
     """Generate one QC10b always-auth keypair; skip when unsupported."""
     keypair = _qc10b_gen_always_auth_keypair(rs)
     if keypair is None:
-        pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+        pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
     return keypair
 
 

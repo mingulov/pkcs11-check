@@ -1186,7 +1186,10 @@ def gen_rsa_keypair_or_xfail(
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
                 actual=exc.rv,
-                summary=(f"advertised RSA keypair generation rejected setup: {ckr_name(exc.rv)}"),
+                summary=(
+                    f"advertised RSA keypair generation rejected setup: {ckr_name(exc.rv)}"
+                    f"{asked_for(exc)}"
+                ),
             )
         raise
     except AssertionError as exc:
@@ -1257,7 +1260,10 @@ def gen_ec_keypair_or_xfail(
                 mechanism="CKM_EC_KEY_PAIR_GEN",
                 expected=CKR_OK,
                 actual=exc.rv,
-                summary=(f"advertised EC keypair generation rejected setup: {ckr_name(exc.rv)}"),
+                summary=(
+                    f"advertised EC keypair generation rejected setup: {ckr_name(exc.rv)}"
+                    f"{asked_for(exc)}"
+                ),
             )
         raise
     except AssertionError as exc:
@@ -1460,6 +1466,14 @@ def _matched_ckr_name(exc: BaseException, known_ckrs: Any) -> str | None:
     return ckr_name(exc.rv)
 
 
+def asked_for(exc: BaseException) -> str:
+    """The attributes of a refused key generation, as an addition to a text, or nothing."""
+    from pkcs11_check.raw.recipes import ASKED_FOR
+
+    notes = [note for note in getattr(exc, "__notes__", ()) if note.startswith(ASKED_FOR)]
+    return f" ({notes[0]})" if notes else ""
+
+
 def xfail_if_known_ckr(
     exc: Exception,
     known_ckrs: set[Any] | tuple[Any, ...] | frozenset[Any],
@@ -1488,7 +1502,7 @@ def xfail_if_known_ckr(
             "not_operational",
             label=msg,
             actual=rv if rv is not None else matched,
-            summary=f"{msg}: {matched}",
+            summary=f"{msg}: {matched}{asked_for(exc)}",
         )
         return  # classify() raises XFailed; defensive
     raise  # Not a known CKR -- propagate as real failure

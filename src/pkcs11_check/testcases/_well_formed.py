@@ -25,7 +25,13 @@ from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.known_state import session_state
-from pkcs11_check.raw.recipes import create_object, describe_request, destroy_quietly
+from pkcs11_check.raw.recipes import (
+    create_object,
+    describe_request,
+    destroy_quietly,
+    gen_ec_keypair,
+    gen_rsa_keypair,
+)
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -127,6 +133,8 @@ RSA_PUBLIC_KEY = {
 
 #: The answer to each control request of this process.
 _answers: dict[tuple[object, ...], int] = {}
+#: What a refused control request asked for.
+_asked: dict[tuple[object, ...], str] = {}
 #: CKF_RNG by slot, None if the module did not write it.
 _generator_flag: dict[int, bool | None] = {}
 
@@ -134,6 +142,7 @@ _generator_flag: dict[int, bool | None] = {}
 def reset_well_formed_cache() -> None:
     """Test hook: forget what was learned about the module."""
     _answers.clear()
+    _asked.clear()
     _generator_flag.clear()
 
 
@@ -172,8 +181,8 @@ def judge_valid_request(rv: int, what: str, function: str) -> None:
         inherit_mechanism=False,
         expected=CKR_OK,
         actual=rv,
-        summary=f"{what} is refused too, with {ckr_name(rv)}: the refusal of the bad request "
-        "shows nothing (vacuous reject)",
+        summary=f"{what} is refused too, with {ckr_name(rv)}: the refusal of the request "
+        "under test shows nothing",
     )
 
 
@@ -245,6 +254,54 @@ def require_import(
 
     answer = _answer((*request, negotiated), send)
     judge_valid_request(answer, f"import of a well-formed {what}", "C_CreateObject")
+
+
+def _require_pair(
+    where: Any, rv: int, what: str, key: tuple[object, ...], make: Callable[[Any], tuple[int, int]]
+) -> None:
+    """After C_GenerateKeyPair refused a request with ``rv``: it must do what ``make`` asks."""
+    if not _is_refusal(rv) or rv == CKR_GENERAL_ERROR:
+        return
+
+    def send() -> int:
+        rs = _session(where)
+        try:
+            pair = make(rs)
+        except CkrAssertionError as exc:
+            _asked[key] = "".join(getattr(exc, "__notes__", ())[:1])
+            return exc.rv
+        for handle in pair:
+            destroy_quietly(rs.raw, rs.sh, handle)
+        return int(CKR_OK)
+
+    answer = _answer(key, send)
+    judge_valid_request(answer, f"{what} ({_asked.get(key)})", "C_GenerateKeyPair")
+
+
+def require_rsa_pair(where: Any, rv: int, bits: int, private: Mapping[Any, Any]) -> None:
+    """After C_GenerateKeyPair refused an RSA key pair with ``rv``: it must make this one.
+
+    ``private`` and ``bits`` are those of the refused request without what is under test.
+    A module that refuses this pair as well has not refused what is under test.
+    """
+    _require_pair(
+        where,
+        rv,
+        f"an ordinary RSA key pair of {bits} bits",
+        ("C_GenerateKeyPair", bits, describe_request(private)),
+        lambda rs: gen_rsa_keypair(rs.raw, rs.sh, bits, private_attrs=private),
+    )
+
+
+def require_ec_pair(where: Any, rv: int, curve: str) -> None:
+    """The same for an EC key pair on ``curve``."""
+    _require_pair(
+        where,
+        rv,
+        f"an ordinary EC key pair on {curve}",
+        ("C_GenerateKeyPair", curve),
+        lambda rs: gen_ec_keypair(rs.raw, rs.sh, encode_named_curve_parameters(curve)),
+    )
 
 
 def skip_if_not_offered(rs: Any, rv: int, mechanism: int) -> None:

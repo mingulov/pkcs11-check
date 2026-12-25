@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
+from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -1427,6 +1428,8 @@ class TestSessionEdgeRegressions:
             # rather than passing CKR_OK (0) which would mis-route to accepted_invalid.
             if not hasattr(exc, "rv"):
                 raise
+            if exc.rv not in (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID):
+                require_rsa_pair(rs, exc.rv, 2048, {})  # else the size was not the reason
             classify_negative_rv(
                 exc.rv,
                 (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID),
