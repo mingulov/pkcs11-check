@@ -39,8 +39,9 @@ def crash_calls_command(
     total = len(journal_files(journal_dir))
     if not total:
         _error(
-            f"no journals in {folder}. A run writes them with "
-            "PKCS11_CHECK_RV_TRACE_JOURNAL_DIR=<folder>; report.jsonl is no journal."
+            f"no journals in {folder}. A run with --isolation auto, file or test writes them "
+            "with PKCS11_CHECK_RV_TRACE_JOURNAL_DIR=<folder>, one with none does not; "
+            "report.jsonl is no journal."
         )
         raise typer.Exit(code=2)
     unreadable: list[str] = []

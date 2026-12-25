@@ -661,12 +661,12 @@ class TestKeyWithoutPermission:
         schemes = [scheme for each in families for scheme in signer.listed(each, flag)]
         if not schemes:
             pytest.skip(f"the token lists no {family} mechanism with {mechanism_flag_name(flag)}")
-        private, public = signer.pair_that_must_not_sign(family)
-        key = private if attribute == CKA_SIGN else public
+        pair = signer.pair_that_must_not_sign(family)
+        key = pair.sign if attribute == CKA_SIGN else pair.verify
         for scheme in schemes:
             packed = scheme.packed()
             if function == verify_signature.START:
-                given = bytes([1]) * (64 if family == "ECDSA" else 256)
+                given = bytes([1]) * pair.size
                 rv = verify_signature.start(rs.raw, rs.sh, packed, key, given)
             else:
                 rv = start_message(rs.raw, rs.sh, function, packed, key)

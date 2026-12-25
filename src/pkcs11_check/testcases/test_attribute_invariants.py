@@ -43,12 +43,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    import_secret_key,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, import_secret_key, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -73,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     require_operational_aes_keygen,

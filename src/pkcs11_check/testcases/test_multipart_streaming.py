@@ -20,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
-    gen_aes_key,
     sign_single,
     verify_single,
 )
@@ -67,6 +66,7 @@ from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._typed_key import typed_key_fault
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -350,7 +350,7 @@ class TestMultipartSign:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "SHA256_RSA_PKCS", "sign")
-            assert len(sig) == 256
+            assert len(sig) == rsa_len()
             try:
                 verified = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
             except AssertionError as exc:

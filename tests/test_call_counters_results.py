@@ -1609,7 +1609,7 @@ def test_none_path_seeds_run_id_and_restores(
             mechanisms=[],
         )
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         seen["run"] = os.environ.get(RUN_ID_ENV)
         Path(args[args.index("--report-log") + 1]).write_text(
             '{"$report_type":"SessionStart"}\n{"$report_type":"SessionFinish","exitstatus":0}\n',

@@ -8,6 +8,8 @@ its own provider configuration::
     uri = "pkcs11:token=Testing"        # or: slot = 0
     env = { SOFTHSM2_CONF = "/lab/one.conf" }
     pin_env = "LAB_A_PIN"               # the variable that holds the PIN, never the PIN
+    other_slot = 1                      # or a URI: a second token for the tests that use two
+    other_pin_env = "LAB_A2_PIN"
 
 This module makes no provider call. No message repeats a selector, a path or a value
 from ``env``.
@@ -23,13 +25,25 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.pkcs11_uri import URIError, format_pkcs11_uri, parse_pkcs11_uri
+from pkcs11_check.core.second_token import canonical_selector
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 #: Variables of the tool, of pytest and of Python. A worker configures its provider only:
 #: anything else could change which tests run or how a result is judged on one target.
 _RESERVED = ("P11TEST_", "PKCS11_CHECK_", "PYTEST_", "PYTHON", "COVERAGE_")
-_KEYS = {"id", "slot", "uri", "env", "pin_env", "so_pin_env", "independent"}
+_KEYS = {
+    "id",
+    "slot",
+    "uri",
+    "env",
+    "pin_env",
+    "so_pin_env",
+    "independent",
+    "other_slot",
+    "other_pin_env",
+    "other_so_pin_env",
+}
 
 
 class WorkerConfigError(ValueError):
@@ -48,6 +62,10 @@ class WorkerTarget:
     so_pin_env: str | None = None
     #: The operator's word that this target is separate although it cannot be told apart.
     independent: bool = False
+    #: A second token for the tests that use two slots, see `core.second_token`.
+    other_slot: str | None = field(default=None, repr=False)
+    other_pin_env: str | None = None
+    other_so_pin_env: str | None = None
 
 
 def _text(value: Any, where: str) -> str:
@@ -111,14 +129,25 @@ def _target(record: Any, position: int) -> WorkerTarget:
         raise WorkerConfigError(f"{where}: independent must be true or false")
     pins = {
         key: _env_name(record[key], f"{where}: {key}") if key in record else None
-        for key in ("pin_env", "so_pin_env")
+        for key in ("pin_env", "so_pin_env", "other_pin_env", "other_so_pin_env")
     }
+    other_slot = None
+    if "other_slot" in record:
+        try:
+            other_slot = canonical_selector(record["other_slot"])
+        except ValueError as exc:
+            raise WorkerConfigError(f"{where}: other_slot: {exc}") from None
+    elif pins["other_pin_env"] or pins["other_so_pin_env"]:
+        raise WorkerConfigError(
+            f"{where}: other_pin_env and other_so_pin_env need other_slot, the token they are for"
+        )
     return WorkerTarget(
         id=name,
         slot=slot,
         uri=uri,
         env=_environment(record.get("env", {}), where),
         independent=independent,
+        other_slot=other_slot,
         **pins,
     )
 

@@ -92,6 +92,9 @@ from pkcs11_check._plugin_report_attach import (
     _record_accepted_writes as _record_accepted_writes,
 )
 from pkcs11_check._plugin_report_attach import (
+    _record_red_zones as _record_red_zones,
+)
+from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -438,6 +441,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     matters for `--isolation none`, where pytest.main() runs inside the CLI process: a
     self-exit there would skip results.json assembly and produce no output at all.
     """
+    device_gone.note_time_limit(settings.timeout)
     if not os.environ.get(UNIT_CHILD_ENV):
         if settings.method == "thread" and settings.timeout > 0:
             child_progress.note_timeout_exit(settings.timeout)
@@ -451,6 +455,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
 
 
 def pytest_timeout_cancel_timer(item: Any) -> bool | None:
+    device_gone.note_time_limit(None)
     timer = getattr(item, "_pkcs11_check_timeout_timer", None)
     if timer is None:
         return None
@@ -1224,6 +1229,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         _name_missing_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)
+        _record_red_zones(report)
         report.sections = [(name, shorten(name, text)) for name, text in report.sections]
     if report.when == "setup" and report.failed:
         # Also with a session for a whole file: pytest tries that only for the first test.

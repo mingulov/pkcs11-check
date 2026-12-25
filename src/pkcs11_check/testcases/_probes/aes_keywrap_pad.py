@@ -17,7 +17,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 
 # CK_ULONG-width max: 2^64-1 on LP64, 2^32-1 on Win64 LLP64.

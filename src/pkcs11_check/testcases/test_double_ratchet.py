@@ -397,12 +397,6 @@ class TestX2RatchetDerive:
     # CKM_X2RATCHET_INITIALIZE
     # ------------------------------------------------------------------
 
-    def test_x2ratchet_initialize_mechanism_check(self, p11_raw_session: Any) -> None:
-        """CKM_X2RATCHET_INITIALIZE is probed in the mechanism list."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("X2RATCHET_INITIALIZE"):
-            pytest.skip("CKM_X2RATCHET_INITIALIZE not supported")
-
     def test_x2ratchet_initialize_derive_generic_secret(
         self, p11_raw_session: Any, request: pytest.FixtureRequest
     ) -> None:
@@ -775,12 +769,6 @@ class TestX2RatchetDerive:
     # CKM_X2RATCHET_RESPOND
     # ------------------------------------------------------------------
 
-    def test_x2ratchet_respond_mechanism_check(self, p11_raw_session: Any) -> None:
-        """CKM_X2RATCHET_RESPOND is probed in the mechanism list."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("X2RATCHET_RESPOND"):
-            pytest.skip("CKM_X2RATCHET_RESPOND not supported")
-
     def test_x2ratchet_respond_derive_generic_secret(
         self, p11_raw_session: Any, request: pytest.FixtureRequest
     ) -> None:
@@ -1061,12 +1049,6 @@ class TestX2RatchetEncrypt:
     # CKM_X2RATCHET_ENCRYPT
     # ------------------------------------------------------------------
 
-    def test_x2ratchet_encrypt_mechanism_check(self, p11_raw_session: Any) -> None:
-        """CKM_X2RATCHET_ENCRYPT is probed in the mechanism list."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("X2RATCHET_ENCRYPT"):
-            pytest.skip("CKM_X2RATCHET_ENCRYPT not supported")
-
     def test_x2ratchet_encrypt_basic(self, p11_raw_session: Any) -> None:
         """Encrypt a short message with CKM_X2RATCHET_ENCRYPT.
 
@@ -1167,12 +1149,6 @@ class TestX2RatchetEncrypt:
     # ------------------------------------------------------------------
     # CKM_X2RATCHET_DECRYPT
     # ------------------------------------------------------------------
-
-    def test_x2ratchet_decrypt_mechanism_check(self, p11_raw_session: Any) -> None:
-        """CKM_X2RATCHET_DECRYPT is probed in the mechanism list."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("X2RATCHET_DECRYPT"):
-            pytest.skip("CKM_X2RATCHET_DECRYPT not supported")
 
     def test_x2ratchet_decrypt_basic(self, p11_raw_session: Any) -> None:
         """A stub ciphertext with a GENERIC_SECRET key must not be decrypted.

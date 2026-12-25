@@ -237,6 +237,28 @@ jobs:
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
           uv run python scripts/check_smoke_results.py "$smoke"
+      - name: NSS slot 0 (mechanisms and functions that no other job has)
+        # Slot 0 needs no login. It has CDMF, MD2, the DES, RC2 and SEED MACs,
+        # C_GetOperationState and the combined digest and cipher functions.
+        env:
+          P11TEST_DISABLED_TESTS_FILE: .github/nss-smoke/slot0-deselected.txt
+        run: |
+          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          tests=src/pkcs11_check/testcases
+          results="$(mktemp -d)/results.json"
+          uv run pkcs11-check test \
+            "$tests"/test_mech_{digest,encrypt,sign,derive,state,lifecycle}.py \
+            "$tests"/test_{des,dual_function}.py \
+            "$tests"/ckr/test_ckr_{dual,state}.py \
+            "$tests"/security/test_operation_state_uaf.py \
+            --module "$MOD" \
+            --slot 0 \
+            --timeout 60 \
+            --isolation auto \
+            --output json --output-file "$results" || exit $?
+          uv run python scripts/check_smoke_results.py "$results"
+          uv run python scripts/check_run_floor.py "$results" 280
+
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
@@ -549,6 +571,83 @@ jobs:
             --output json --output-file "$results" || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
+
+  provider-released:
+    # Two modules that their projects publish ready to run, each on four tokens at once.
+    # Haskoki (Apache-2.0) has about 80 old and rare mechanisms that no other job has; each
+    # token is a store of its own. BouncyHSM (BSD-3-Clause) is a server with a small client
+    # module: its four tokens are slots of ONE server, and its cryptography is BouncyCastle.
+    # It adds SALSA20, HSS, GOST R 34.11 and RIPEMD-128, among others.
+    # NOT run here: every other test file. These files reach all the mechanisms that the
+    # modules add; the vector files add none.
+    # Nothing of the modules is published here.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    permissions:
+      contents: read
+    # Has the ASP.NET Core 10 runtime that the BouncyHSM server needs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      P11TEST_SO_PIN: "12345678"
+      SHARED_TESTS: >-
+        client_calls mech_attribute mech_digest mech_encrypt mech_flags mech_keygen
+        mech_lifecycle mech_message mech_multipart mech_sign mech_state mech_wrap salsa20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Get the released modules
+        run: |
+          VERSION=0.9.0.0 \
+          SHA256=3575a8c9c392768abe4663d38e90c8ebda8f92598a6e2757a6f27dc5f6d2b146 \
+            bash .github/haskoki/fetch.sh "$HOME/haskoki"
+          VERSION=2.4.0 \
+          SHA256=24317bae53ed3963b0479afb2af1f5f98c58be844232bd07f6a11cffbfca6310 \
+            bash .github/bouncyhsm/fetch.sh "$HOME/bouncyhsm"
+      - name: Haskoki on four tokens in RAM
+        env:
+          MORE_TESTS: >-
+            aes_modes authenticated_wrap blowfish camellia des mech_derive
+            operation_termination pbe seed ssl3 tls12
+        run: |
+          results="$RUNNER_TEMP/haskoki/results.json"
+          files=()
+          for name in $SHARED_TESTS $MORE_TESTS; do
+            files+=("src/pkcs11_check/testcases/test_$name.py")
+          done
+          status=0
+          bash .github/haskoki/with-tokens.sh "$HOME/haskoki" 4 \
+            uv run pkcs11-check test "${files[@]}" \
+            --module "$HOME/haskoki/lib/libhaskoki.so" \
+            --pin 1234 \
+            --timeout 120 \
+            --isolation auto \
+            --output json --output-file "$results" || status=$?
+          uv run python scripts/check_gate_results.py "$results" \
+            --exit-code "$status" --min-total 7900 --min-passed 3700
+      - name: BouncyHSM on four slots of one server
+        if: ${{ !cancelled() }}
+        env:
+          MORE_TESTS: >-
+            gost stateful_sigs
+        run: |
+          results="$RUNNER_TEMP/bouncyhsm/results.json"
+          files=()
+          for name in $SHARED_TESTS $MORE_TESTS; do
+            files+=("src/pkcs11_check/testcases/test_$name.py")
+          done
+          status=0
+          bash .github/bouncyhsm/with-tokens.sh "$HOME/bouncyhsm" 4 \
+            uv run pkcs11-check test "${files[@]}" \
+            --module "$HOME/bouncyhsm/native/Linux-x64/BouncyHsm.Pkcs11Lib.so" \
+            --pin 1234 \
+            --timeout 120 \
+            --isolation auto \
+            --output json --output-file "$results" || status=$?
+          uv run python scripts/check_gate_results.py "$results" \
+            --exit-code "$status" --min-total 3900 --min-passed 1480
 
   windows-arm64:
     # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type

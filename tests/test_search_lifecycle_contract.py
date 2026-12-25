@@ -72,6 +72,8 @@ from pkcs11_check.testcases._ec_export import ConventionalECPoint
 from pkcs11_check.testcases._exact_search import observe_exact_search
 from tests._skip_assert import assert_xfails
 
+pytestmark = pytest.mark.usefixtures("usual_sizes")
+
 _OK = int(CKR_OK)
 _HANDLE_INVALID = int(CKR_SESSION_HANDLE_INVALID)
 _SESSION_CLOSED = int(CKR_SESSION_CLOSED)

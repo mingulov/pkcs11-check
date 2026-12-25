@@ -2558,6 +2558,8 @@ def read_attributes(
 
     # Allocate buffers (skip unavailable attributes)
     buffers: list[Any] = []
+    # For `red_zones`, which cannot tell the size of a buffer from its address.
+    setattr(tmpl, "_buffers", buffers)
     # One recorded fill decision per attribute (fw#113): the comparisons
     # below must agree with what actually happened here, never re-derive it.
     filled_flags: list[bool] = []

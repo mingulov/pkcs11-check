@@ -3,7 +3,7 @@
 Ports the f-string child-script bodies from testcases/test_sign_recover.py into
 dispatchable probe functions.  C_SignRecover / C_VerifyRecover are not exposed by the
 python-pkcs11 high-level API, so each probe drives the raw C-level calls directly:
-generate an RSA-2048 recovery keypair, then run sign-recover / verify-recover.
+generate an RSA recovery keypair, then run sign-recover / verify-recover.
 
 Output protocol lines (``KEYGEN_OK:...``, ``SIG_LEN:...``, ``SIG:...``, ``ORIGINAL:...``,
 ``RECOVERED:...``, ``RESULT:...``, ``NOTE:...``, ``CKR:...``, and ``OK:...``) are
@@ -15,7 +15,7 @@ All probes run at Level.LOGIN; the parent forwards the PIN via
 never embedded in the probe source or params.
 
 Dispatch on ``params.extra["probe"]``:
-  ``"sign_recover_produces_output"``   -- C_SignRecover produces a 256-byte signature.
+  ``"sign_recover_produces_output"``   -- C_SignRecover produces a signature as long as the modulus.
   ``"verify_recover_round_trip"``      -- C_SignRecover then C_VerifyRecover recovers data.
   ``"sign_recover_wrong_data_length"`` -- C_SignRecover with oversize data must be rejected.
 """
@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import RSA, ask_with_usable_size, rsa_len
 
 
 def _template_ptr(attrs: Any) -> Any:
@@ -56,14 +57,14 @@ def _byte_array(data: bytes) -> Any:
     return (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
 
 
-def _generate_keypair(raw: Any, sh: int) -> tuple[Any, Any] | None:
-    """Generate an RSA-2048 recovery keypair and report clean provider refusals."""
+def gen_recover_keypair(raw: Any, sh: int, bits: int) -> tuple[int, tuple[Any, Any]]:
+    """C_GenerateKeyPair for an RSA recovery keypair: its answer, and both handles."""
     byref = ctypes.byref
 
     pub_template = template(
         attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
         attr_ulong(CKA_KEY_TYPE, CKK_RSA),
-        attr_ulong(CKA_MODULUS_BITS, 2048),
+        attr_ulong(CKA_MODULUS_BITS, bits),
         attr_bool(CKA_TOKEN, False),
         attr_bool(CKA_VERIFY_RECOVER, True),
         attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
@@ -88,15 +89,21 @@ def _generate_keypair(raw: Any, sh: int) -> tuple[Any, Any] | None:
         byref(h_pub),
         byref(h_prv),
     )
-    if rv != CKR_OK:
+    return int(rv), (h_pub, h_prv)
+
+
+def _generate_keypair(raw: Any, sh: int) -> tuple[Any, Any] | None:
+    """Generate an RSA recovery keypair and report clean provider refusals."""
+    rv, pair = ask_with_usable_size(RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits))
+    if pair is None:
         print(f"CKR:GenerateKeyPair:0x{rv:08x}")
         return None
-    print(f"KEYGEN_OK:{h_pub.value}:{h_prv.value}")
-    return h_pub, h_prv
+    print(f"KEYGEN_OK:{pair[0].value}:{pair[1].value}")
+    return pair
 
 
 def _run_sign_recover_produces_output(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_SignRecover with RSA X.509 produces a 256-byte signature block."""
+    """C_SignRecover with RSA X.509 produces a signature block as long as the modulus."""
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
@@ -111,10 +118,10 @@ def _run_sign_recover_produces_output(ctx: ProbeContext, _extra: dict[str, Any])
 
     sr_mech = mech_simple(CKM_RSA_X_509)
 
-    # Use a representative full-length RSA-2048 modulus input (256 bytes).
+    # Use a representative input as long as the modulus.
     # Use PKCS#1 v1.5-style padding: 0x00 0x01 0xFF...FF 0x00 <data>
     data = b"Hello sign-recover"
-    pad_len = 256 - 3 - len(data)
+    pad_len = rsa_len() - 3 - len(data)
     padded = b"\x00\x01" + b"\xff" * pad_len + b"\x00" + data
     padded_buf = _byte_array(padded)
 
@@ -158,9 +165,9 @@ def _run_verify_recover_round_trip(ctx: ProbeContext, _extra: dict[str, Any]) ->
 
     sr_mech = mech_simple(CKM_RSA_X_509)
 
-    # Use a representative full-length RSA-2048 modulus input with PKCS#1 type-1 padding.
+    # Use a representative input as long as the modulus with PKCS#1 type-1 padding.
     data = b"Round-trip test data"
-    pad_len = 256 - 3 - len(data)
+    pad_len = rsa_len() - 3 - len(data)
     padded = b"\x00\x01" + b"\xff" * pad_len + b"\x00" + data
     padded_buf = _byte_array(padded)
     padded_hex = binascii.hexlify(padded).decode()
@@ -234,8 +241,8 @@ def _run_sign_recover_wrong_data_length(ctx: ProbeContext, _extra: dict[str, Any
         return
 
     # CKM_RSA_X_509 accepts input of length <= k bytes.  A genuine negative
-    # vector must therefore exceed the generated RSA-2048 modulus.
-    modulus_bytes = 2048 // 8
+    # vector must therefore exceed the generated modulus.
+    modulus_bytes = rsa_len()
     oversize_data = b"\xa5" * (modulus_bytes + 1)
     oversize_data_buf = _byte_array(oversize_data)
     sig_len = ctypes.c_ulong(modulus_bytes)
@@ -267,4 +274,4 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
-    probe_main(_main, level=Level.LOGIN)
+    probe_main(_main, level=Level.LOGIN, bad_arguments=False)

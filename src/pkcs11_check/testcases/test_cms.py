@@ -22,8 +22,6 @@ from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
-    gen_rsa_keypair,
     get_mechanism_info,
     sign_single,
 )
@@ -58,6 +56,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     is_known_error,
@@ -164,12 +164,6 @@ def _destroy_all(rs: Any, *handles: int) -> None:
 
 class TestCMSSig:
     """CKM_CMS_SIG tests - CMS signature mechanism (sign and sign-recover)."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Report whether CKM_CMS_SIG is supported; skip if not."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("CMS_SIG"):
-            pytest.skip("CKM_CMS_SIG not supported")
 
     def test_mechanism_info(self, p11_raw_session: Any) -> None:
         """CKM_CMS_SIG mechanism info should report sign/sign-recover flags."""

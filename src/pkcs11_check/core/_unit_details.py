@@ -843,6 +843,76 @@ def _merge_special_entries_into_detail(
     return merged
 
 
+def one_result_per_test(detail: Mapping[str, Any]) -> dict[str, Any]:
+    """Count a test whose process crashed or hung once: as that crash or hang.
+
+    Such a test can have other results: it had passed when the process died in its teardown, or
+    it ran again alone. They stay with the entry of the crash, as ``other_results``. A failure of
+    our own is no result of the test and stays an entry. ``detail`` is of one file or a part of it.
+    """
+    merged = _copy_detail(detail)
+
+    def name(nodeid: object) -> str:  # a file has more than one spelling
+        return str(nodeid).partition("::")[2]
+
+    def results_of(test: str) -> list[dict[str, Any]]:
+        return [
+            entry
+            for entry in merged["tests"]
+            if name(entry.get("nodeid")) == test
+            and entry.get("outcome") in merged["counts"]
+            and entry.get("evidence_type") != "harness"
+        ]
+
+    logical = merged.get(_LOGICAL_TEST_OUTCOMES, {})
+    skip_reasons = merged.get(_LOGICAL_SKIP_REASONS, {})
+    in_log = {name(nodeid): (nodeid, outcome) for nodeid, outcome in logical.items()}
+    dead = dict.fromkeys(
+        name(entry.get("nodeid"))
+        for entry in merged["tests"]
+        if entry.get("outcome") in _DEATHS and entry.get("evidence_type") != "harness"
+    )
+    for test in dead:
+        if not test or any(each.startswith((f"{test}::", f"{test}[")) for each in in_log):
+            continue  # the process of a file, class or function
+        entries = results_of(test)
+        # A crash says more than a hang.
+        kept = min(entries, key=lambda entry: _DEATHS.get(entry["outcome"], 2))
+        others = [entry for entry in entries if entry is not kept]
+        # Each death has a count of its own, and all that the log says has one together.
+        counted = [entry["outcome"] for entry in others if entry["outcome"] in _DEATHS]
+        nodeid, outcome = in_log.get(test, ("", ""))
+        if outcome and outcome not in {e["outcome"] for e in entries if e["outcome"] in _DEATHS}:
+            counted.append(outcome)
+            if outcome not in {entry["outcome"] for entry in others}:
+                others.append({"outcome": outcome})
+            if outcome == "skipped" and (reason := skip_reasons.pop(nodeid, None)) is not None:
+                reasons = merged.get("skip_reasons", {})
+                reasons[reason] = reasons.get(reason, 1) - 1
+                merged["skip_reasons"] = {text: n for text, n in reasons.items() if n > 0}
+        for other in counted:
+            merged["counts"][other] = max(merged["counts"][other] - 1, 0)
+        if others:
+            merged["tests"] = [
+                entry for entry in merged["tests"] if not any(entry is each for each in others)
+            ]
+            kept["other_results"] = [
+                {key: value for key, value in other.items() if key != "nodeid"} for other in others
+            ]
+            for other in others:
+                if text := str(other.get("longrepr") or ""):
+                    kept["longrepr"] = (
+                        f"{kept.get('longrepr', '')}\n\nThe test also "
+                        f"{_VERBS.get(other['outcome'], other['outcome'])}: "
+                        f"{text}"
+                    ).lstrip()
+    return merged
+
+
+_DEATHS = {"crashed": 0, "timeout": 1}
+_VERBS = {"crashed": "crashed", "timeout": "timed out", "error": "had an error"}
+
+
 def _overall_unit_status(file_results: list[FileRunResult]) -> str:
     seen = {result.status for result in file_results}
     for status in UNIT_STATUS_PRIORITY:

@@ -470,6 +470,18 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
             _partner[one], _partner[other] = other, one
 
 
+def mechanism_of(name: str, args: tuple[Any, ...]) -> int | None:
+    """The mechanism of the operation that this call goes on with, if that is known."""
+    does = DOES.get(name)
+    if does is None or not args:
+        return None
+    for start in does.starts:
+        running = _running.get((_number(args[0]), start))
+        if running is not None and isinstance(running.start[1], int):
+            return running.start[1]
+    return None
+
+
 def last_start(session: int) -> str | None:
     """The call that started the last operation of the session, if one was seen."""
     return _last_start.get(session)

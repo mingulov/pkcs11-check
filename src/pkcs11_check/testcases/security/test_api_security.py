@@ -48,8 +48,6 @@ from pkcs11_check.raw.recipes import (
     set_attributes,
     wrap_key,
 )
-from pkcs11_check.raw.recipes import gen_aes_key as _raw_gen_aes_key
-from pkcs11_check.raw.recipes import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -135,7 +133,10 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._many_objects import many_objects
+from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
     AES_CBC_WRAP,
@@ -1160,8 +1161,7 @@ _QC3B_LABEL_UPDATED = "qc3b-updated"
 #: RSA keypair whose private half carries CKA_ALWAYS_AUTHENTICATE=True,
 #: exercised with single-part SHA256-RSA-PKCS sign operations.
 _QC3B_RSA_BITS = 2048
-_QC3B_RSA_SIG_LEN = _QC3B_RSA_BITS // 8
-_QC3B_INJECTED_EXPONENT = bytes((0xC3 + i) % 256 for i in range(_QC3B_RSA_SIG_LEN))
+_QC3B_INJECTED_EXPONENT = bytes((0xC3 + i) % 256 for i in range(_QC3B_RSA_BITS // 8))
 _QC3B_REAUTH_SIGN_MSG = b"qc3b-reauth-probe"
 
 
@@ -1190,8 +1190,8 @@ def _reauth_sign_init(rs: Any, priv: int) -> int:
 def _reauth_sign_complete(rs: Any) -> tuple[int, bytes]:
     """C_Sign for the re-auth probe (F1 control: Sign after login, no re-Init)."""
     msg_buf = (ctypes.c_ubyte * len(_QC3B_REAUTH_SIGN_MSG))(*_QC3B_REAUTH_SIGN_MSG)
-    sig_buf = (ctypes.c_ubyte * _QC3B_RSA_SIG_LEN)()
-    sig_len = CK_ULONG(_QC3B_RSA_SIG_LEN)
+    sig_buf = (ctypes.c_ubyte * rsa_len())()
+    sig_len = CK_ULONG(rsa_len())
     rv_sign = int(
         rs.raw.C_Sign(rs.sh, msg_buf, len(_QC3B_REAUTH_SIGN_MSG), sig_buf, byref(sig_len))
     )
@@ -1391,7 +1391,7 @@ def _check_reauth_premise(
         _n = int.from_bytes(modulus, "big")
         if _n > 0:
             _modulus_bits = _n.bit_length()
-            _modulus_ok = 2000 <= _modulus_bits <= 2064
+            _modulus_ok = -48 <= _modulus_bits - 8 * rsa_len() <= 16
     if not _modulus_ok or not isinstance(exponent, bytes) or not exponent:
         xfail_as(
             "not_operational",
@@ -2709,7 +2709,7 @@ def _verify_always_auth_accept(
         _mod_ok = False
         if isinstance(modulus, bytes) and modulus:
             _n = int.from_bytes(modulus, "big")
-            if _n > 0 and 2000 <= _n.bit_length() <= 2064:
+            if _n > 0 and -48 <= _n.bit_length() - 8 * rsa_len() <= 16:
                 _mod_ok = True
         if not _mod_ok or not isinstance(exponent, bytes) or not exponent:
             xfail_as(

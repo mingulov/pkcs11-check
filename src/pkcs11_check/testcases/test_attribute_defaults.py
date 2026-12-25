@@ -85,8 +85,10 @@ from pkcs11_check.testcases._attribute_values import (
     require_bool_attr,
     token_default_property,
 )
+from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import KeyUse, discard_with
+from pkcs11_check.testcases._usable_sizes import EC, RSA, SIZES, expected_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -500,28 +502,42 @@ def _gen_minimal_pair(rs: Any, family: str) -> tuple[int, int]:
         mechanism = int(CKM_RSA_PKCS_KEY_PAIR_GEN)
         # CKA_PUBLIC_EXPONENT is a mechanically required generation input
         # (not a usage flag); every usage boolean stays omitted.
-        pub_base = [
-            attr_ulong(CKA_MODULUS_BITS, 2048),
-            attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
-        ]
-        pub_skip = {CKA_MODULUS_BITS, CKA_PUBLIC_EXPONENT}
+        kind, usual = RSA, SIZES[RSA][0]
+
+        def rsa_base(size: Any) -> list[Any]:
+            return [
+                attr_ulong(CKA_MODULUS_BITS, size),
+                attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
+            ]
+
+        public, pub_skip = rsa_base, {CKA_MODULUS_BITS, CKA_PUBLIC_EXPONENT}
     else:
         if not (rs.has_mechanism("EC_KEY_PAIR_GEN") or rs.has_mechanism("ECDSA_KEY_PAIR_GEN")):
             pytest.skip("EC_KEY_PAIR_GEN not supported by module")
         mechanism = int(CKM_EC_KEY_PAIR_GEN)
-        pub_base = [attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters("secp256r1"))]
-        pub_skip = {CKA_EC_PARAMS}
-    try:
+        kind, usual = EC, SIZES[EC][0]
+
+        def ec_base(size: Any) -> list[Any]:
+            return [attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters(size))]
+
+        public, pub_skip = ec_base, {CKA_EC_PARAMS}
+
+    def generate(size: Any) -> tuple[int, int]:
         return gen_keypair(
             rs.raw,
             rs.sh,
             mechanism,
-            pub_base=pub_base,
+            pub_base=public(size),
             priv_base=[],
             public_attrs={CKA_TOKEN: False},
             private_attrs={CKA_TOKEN: False},
             pub_skip=pub_skip,
         )
+
+    try:
+        discard = discard_with(rs.raw, rs.sh)
+        _size, pair = with_usable_size(kind, usual, generate, asked="minimal", discard=discard)
+        return pair
     except CkrAssertionError as exc:
         if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             C.xfail_as(
@@ -739,7 +755,8 @@ class TestOmittedUsageFlagDefaults:
                 C.raise_strongest(records)
                 return
 
-            curve_oid = encode_named_curve_parameters("secp256r1")
+            # The curve of the minimal pair above.
+            curve_oid = encode_named_curve_parameters(expected_size(EC, SIZES[EC][0]))
             try:
                 control_pub, control_priv = gen_keypair(
                     rs.raw,
@@ -773,7 +790,7 @@ class TestOmittedUsageFlagDefaults:
                 raise
 
             peer_point = (
-                ec.generate_private_key(ec.SECP256R1())
+                ec.generate_private_key(nist_curve().host)
                 .public_key()
                 .public_bytes(
                     serialization.Encoding.X962,
@@ -827,10 +844,11 @@ class TestOmittedUsageFlagDefaults:
                 label="CKA_VALUE:derive positive control output",
                 inherit_mechanism=False,
             )
+            secret_len = nist_curve().size
             if (
                 control_value is MISSING_ATTRIBUTE
                 or not isinstance(control_value, bytes)
-                or len(control_value) != 32
+                or len(control_value) != secret_len
             ):
                 actual_len: int | None = None
                 if control_value is not MISSING_ATTRIBUTE and isinstance(control_value, bytes):
@@ -843,7 +861,7 @@ class TestOmittedUsageFlagDefaults:
                         operation="C_GetAttributeValue",
                         inherit_mechanism=False,
                         detail=_qc7d_detail(CKA_VALUE, actual_len=actual_len),
-                        summary="ECDH control output is not a readable 32-byte secret",
+                        summary=f"ECDH control output is not a readable {secret_len}-byte secret",
                     )
                 )
 

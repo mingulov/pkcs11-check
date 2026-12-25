@@ -103,6 +103,32 @@ The same hostile-marker doctrine covers the sibling suites
 `test_ffi_alignment.py` for misaligned pointers): marked arms observe, never
 fail; unmarked crashes stay loud.
 
+## A module whose work another process does
+
+A module may only pass the calls on: to a daemon, over a network, or to a service
+that has the keys. If a call kills that process, the probe process lives on and
+gets an error code, which is just what a bad argument should give. So the probe
+runner asks after the calls of a probe with bad arguments
+(`_probes/_survival.py`):
+
+- it opens and closes a new session, which costs two calls per probe;
+- it looks at the answer to the `C_CloseSession` for the session from before,
+  which comes anyway. A service that was started again at once does not know it.
+
+If one of them fails, the module did not survive, and the result is a `crash`,
+whatever the test makes of the error code. This holds for the hostile-marked arms
+too: the memory of the caller is not in the other process, so a short buffer of
+the caller is no excuse for its death.
+
+A token with room for one session, a module that never closes a session, and a
+probe that ends its session itself are no crash. If the module lives but answered
+`CKR_DEVICE_ERROR`, `CKR_DEVICE_REMOVED` or `CKR_TOKEN_NOT_PRESENT`, the report has
+a note: an application may take a working device for a broken one.
+
+Not asked: probes that work without a session or call `C_Finalize` themselves,
+and tests that run in the process of pytest. A probe with valid calls only passes
+`bad_arguments=False` to `probe_main` and costs no more than before.
+
 ## Truncation-correctness probes are a different thing
 
 A probe that asks "does the module silently **truncate** 64→32 and produce wrong
@@ -119,6 +145,39 @@ When the oversized magnitude is a **scalar value** in a correctly-sized struct
 (`ulTagBits`, `sLen`, a `CKA_VALUE_LEN` value in an 8-byte buffer), no buffer is
 under-provisioned. The module must validate/reject; a crash is a real
 internal-arithmetic bug. Keep these as-is.
+
+## Every call is watched for writes beside a buffer
+
+The call layer (`raw/red_zones.py`) gives the module a copy of each output buffer, list, number and
+information structure, and of each value in `C_GetAttributeValue`. A zone of 256 bytes with a known
+pattern stands in front of the copy and another one behind it. After the call both zones are
+compared, and so are the bytes that the caller has behind the length that it declared. A write
+there fails the test that made the call, as `self_contradiction`, whatever its own result is. What
+only goes to the module (data, PINs, templates, mechanism parameters) must be the same after the
+call; if not, the test fails as `wrong_result`. Data and output may be the same memory. The
+locations in a mechanism parameter that the standard calls an output are in a table there.
+
+Tests need nothing for this, and it works in probe processes too. It makes no further call to the
+module, takes a few microseconds for each call, and has no switch: without it the module would write
+into the memory of the test process, and a later test would pay for that.
+
+Not looked at, and counted by `red_zones.left_out()`: a buffer that is smaller than the length that
+the test declares, memory that Python did not allocate (a honeypot, a bad pointer on purpose),
+memory of unknown size (a cast of a part of a structure keeps no reference to the whole), and
+buffers that overlap in part. An output of more than 1 MiB is not copied: only the bytes that the
+caller has behind it are compared. Of data of more than 1 MiB only the two ends are compared. The
+parameter of a vendor-defined mechanism is left alone, because only the vendor knows what is output.
+
+What it cannot see:
+
+- Reading behind a buffer.
+- A write that is farther away than a zone. A write farther behind may hit the memory of the
+  process, as before.
+- A write behind an output inside a mechanism parameter (an IV, a tag, key material), or behind a
+  value in an inner template. The module gets the caller's own memory there.
+- Sessions with `CKF_ASYNC_SESSION`. The module keeps the pointers until `C_AsyncComplete`, so it
+  gets the caller's own memory.
+- Probes that call the module with plain `ctypes` (`_probes/raw_session.py`).
 
 ## Checklist before writing "unsound"
 

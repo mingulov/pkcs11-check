@@ -904,10 +904,6 @@ def _ike1_extended_hmac_sha256_reference(
 class TestIKE2PRFPlusDerive:
     """CKM_IKE2_PRF_PLUS_DERIVE - IKEv2 PRF+ key derivation (RFC 7296)."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
-            pytest.skip("CKM_IKE2_PRF_PLUS_DERIVE not supported")
-
     def test_derive_generic_secret(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE2_PRF_PLUS_DERIVE"):
@@ -1184,10 +1180,6 @@ class TestIKE2PRFPlusDerive:
 
 class TestIKEPRFDerive:
     """CKM_IKE_PRF_DERIVE - IKEv2 PRF key derivation (SKEYSEED computation)."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("IKE_PRF_DERIVE"):
-            pytest.skip("CKM_IKE_PRF_DERIVE not supported")
 
     def test_derive_skeyseed(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1470,10 +1462,6 @@ class TestIKEPRFDerive:
 class TestIKE1PRFDerive:
     """CKM_IKE1_PRF_DERIVE - IKEv1 PRF key derivation (RFC 2409)."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("IKE1_PRF_DERIVE"):
-            pytest.skip("CKM_IKE1_PRF_DERIVE not supported")
-
     def test_derive_skeyid(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("IKE1_PRF_DERIVE"):
@@ -1672,10 +1660,6 @@ class TestIKE1PRFDerive:
 
 class TestIKE1ExtendedDerive:
     """CKM_IKE1_EXTENDED_DERIVE - IKEv1 extended key derivation (SKEYID_d/a/e)."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("IKE1_EXTENDED_DERIVE"):
-            pytest.skip("CKM_IKE1_EXTENDED_DERIVE not supported")
 
     def test_derive_skeyid_d(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session

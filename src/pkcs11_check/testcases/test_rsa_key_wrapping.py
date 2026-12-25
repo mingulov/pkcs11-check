@@ -15,11 +15,7 @@ import pytest
 from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_cbc_pad, mech_oaep
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.recipes import (
     wrap_key as wrap_key_recipe,
 )
@@ -52,7 +48,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import with_usable_oaep
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_policy_enforcement,
@@ -145,7 +143,7 @@ class TestRSAPKCSWrap:
                     summary="wrapped blob equals the raw key value -- key transport "
                     "leaked the key in cleartext",
                 )
-            assert len(wrapped) == 256  # 2048-bit RSA -> 256 bytes
+            assert len(wrapped) == rsa_len()
 
             try:
                 unwrapped = unwrap_key_for_mechanism_roundtrip(
@@ -330,23 +328,11 @@ class TestRSAOAEPWrap:
                 inherit_mechanism=False,
             )
 
-            oaep = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
-            wrapped = wrap_key_recipe(
-                rs.raw,
-                rs.sh,
-                pub,
-                aes_key,
-                CKM_RSA_PKCS_OAEP,
-                mech_param=oaep,
-            )
-            oaep2 = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
+            oaep, wrapped = with_usable_oaep(
+                lambda each: wrap_key_recipe(
+                    rs.raw, rs.sh, pub, aes_key, CKM_RSA_PKCS_OAEP, mech_param=each.packed
+                ),
+                asked="wrapping",
             )
             unwrapped = unwrap_key_for_mechanism_roundtrip(
                 rs,
@@ -361,7 +347,7 @@ class TestRSAOAEPWrap:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                 },
-                mech_param=oaep2,
+                mech_param=oaep.packed,
                 purpose="RSA-OAEP AES wrap/unwrap roundtrip",
             )
             try:

@@ -10,7 +10,7 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_ENCRYPTED_DATA_INVALID, CKR_OK
-from pkcs11_check.testcases import test_rsa_oaep
+from pkcs11_check.testcases import _oaep, test_rsa_oaep
 
 
 def test_oaep_hash_combo_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -52,7 +52,7 @@ def _decrypt_with_wrong_key(monkeypatch: pytest.MonkeyPatch, rv: int, output: by
     classification.clear()
     keys = iter([(1, 2), (3, 4)])
     monkeypatch.setattr(test_rsa_oaep, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: next(keys))
-    monkeypatch.setattr(test_rsa_oaep, "encrypt_single", lambda *_a, **_k: b"\x01" * 256)
+    monkeypatch.setattr(_oaep, "encrypt_single", lambda *_a, **_k: b"\x01" * 256)
     monkeypatch.setattr(test_rsa_oaep, "destroy_quietly", lambda *_a: None)
 
     def decrypt(_session: int, _data: Any, _size: int, out: Any, length: Any) -> int:

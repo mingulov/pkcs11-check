@@ -49,7 +49,7 @@ def _run(
 ) -> tuple[Any, Path]:
     """Run the shared-process path after the capability probe recorded its sessions."""
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         log = Path(args[args.index("--report-log") + 1])
         log.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
         if "--junit-xml" in args:
