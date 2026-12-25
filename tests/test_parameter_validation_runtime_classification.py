@@ -643,3 +643,20 @@ def test_ecdh_negative_vectors_reach_mechanism_exactly(
         else selected[: len(selected) // 2]
     )
     assert passed[0] == expected
+
+
+def test_xts_identical_keys_are_tried_with_the_data_unit_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the mandatory parameter a correct module refuses before it looks at the key."""
+    lengths: list[int] = []
+
+    def encrypt(*_args: Any, mech_param: Any) -> bytes:
+        lengths.append(mech_param.byref()._obj.ulParameterLen)
+        raise CkrAssertionError("rejected", int(CKR_ATTRIBUTE_VALUE_INVALID))
+
+    monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(pv, "import_secret_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(pv, "encrypt_single", encrypt)
+    pv.TestXtsKeyValidation().test_xts_identical_keys(_session())
+    assert lengths == [16]

@@ -14,7 +14,7 @@ Verdict:
 - Spec-correct rejection → ``pass``
 - Other clean rejection  → ``xfail`` / ``nonspec_reject`` / ``crypto``
 
-CKM_TLS12_KEY_AND_MAC_DERIVE is skipped: RFC 5869 §2.3 applies only to HKDF; the
+CKM_TLS12_KEY_AND_MAC_DERIVE has no such test: RFC 5869 §2.3 applies only to HKDF; the
 TLS 1.2 PRF uses a different construction, and no sound over-length probe exists for
 that mechanism without a validation module to calibrate it.
 """
@@ -184,41 +184,3 @@ class TestHKDFOutputCap:
             destroy_quietly(rs.raw, rs.sh, base_key)
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)
-
-
-# ---------------------------------------------------------------------------
-# TLS12 leg — skipped (not applicable)
-# ---------------------------------------------------------------------------
-
-
-class TestTLS12KeyMaterialOverLength:
-    """CKM_TLS12_KEY_AND_MAC_DERIVE over-length probe — skipped: not applicable.
-
-    RFC 5869 §2.3 restricts HKDF-Expand specifically; it does NOT govern the
-    TLS 1.2 PRF (which uses HMAC-SHA{256,384} directly, not HKDF-Expand).
-    No sound over-length probe analogous to the HKDF cap exists for
-    CKM_TLS12_KEY_AND_MAC_DERIVE: the ``ulKeySizeInBits`` fields in
-    ``CK_TLS12_KEY_MAT_PARAMS`` express independent key/IV sizes, not a single
-    cumulative output length governed by any standard cap formula.  Constructing
-    an "absurd" value probe without a validation module to verify accept-vs-reject
-    semantics risks false-accusing conformant implementations.
-
-    Status: intentionally not implemented.  If a sound, validated probe is
-    developed against a known-good TLS12-KDF module, it should be added here.
-    """
-
-    def test_tls12_key_and_mac_derive_over_length(
-        self,
-        p11_raw_session: Any,
-    ) -> None:
-        """TLS12 over-length probe not applicable — skip unconditionally."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("TLS12_KEY_AND_MAC_DERIVE"):
-            pytest.skip(
-                "CKM_TLS12_KEY_AND_MAC_DERIVE not advertised — TLS12 over-length check skipped"
-            )
-        pytest.skip(
-            "TLS12 over-length probe not implemented: RFC 5869 §2.3 cap applies only to "
-            "HKDF-Expand; no sound analogous probe exists for CKM_TLS12_KEY_AND_MAC_DERIVE "
-            "without a calibration module. See module docstring."
-        )

@@ -64,7 +64,7 @@ from pkcs11_check.testcases._usable_sizes import ML_DSA, key_size
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = [pytest.mark.pqc]
-# Availability checks do not require key generation. Gate each item below.
+# Each test skips for itself: there is no gate for the whole module.
 
 _MESSAGE = b"HashML-DSA pre-hash signature test message 2026"
 
@@ -172,10 +172,6 @@ class TestHashMLDSAGeneric:
     that specifies which hash algorithm to use.
     """
 
-    def test_mechanism_available(self, p11_module_session: Any) -> None:
-        """Check that CKM_HASH_ML_DSA is advertised by the module."""
-        _skip_if_no(p11_module_session, "HASH_ML_DSA")
-
     # Exercise the provider's hash-dispatch branch in the generic prehash path
     # across the SHA-2 sizes and the SHA-3 family, not just SHA-256.
     @pytest.mark.parametrize(
@@ -234,11 +230,6 @@ class TestHashMLDSAVariants:
     pContext=NULL, ulContextLen=0), so we call sign/verify without
     mechanism_param.
     """
-
-    @pytest.mark.parametrize("mech_attr", _VARIANT_NAMES)
-    def test_mechanism_available(self, p11_module_session: Any, mech_attr: str) -> None:
-        """Check that the hash-specific HASH_ML_DSA variant is advertised."""
-        _skip_if_no(p11_module_session, mech_attr)
 
     @pytest.mark.parametrize("mech_attr", _VARIANT_NAMES)
     def test_sign_verify_roundtrip(self, p11_module_session: Any, mech_attr: str) -> None:

@@ -593,12 +593,6 @@ class TestKMAC:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
-    def test_kmac_128_availability(self, p11_raw_session: Any) -> None:
-        require_mechanism_or_skip(p11_raw_session, "KMAC_128")
-
-    def test_kmac_256_availability(self, p11_raw_session: Any) -> None:
-        require_mechanism_or_skip(p11_raw_session, "KMAC_256")
-
     def test_kmac_128_sign_roundtrip(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         self._run_roundtrip(rs, "KMAC_128", 32)
@@ -722,11 +716,6 @@ class TestMLDSAExternalMU:
     instead of hashing the message on-token. The mu value is normally computed
     by FIPS 204 algorithms 7/8 and supplied directly to single-part sign/verify.
     """
-
-    def test_external_mu_availability(self, p11_raw_session: Any) -> None:
-        rs = p11_raw_session
-        if not rs.has_mechanism("ML_DSA_EXTERNAL_MU"):
-            pytest.skip("CKM_ML_DSA_EXTERNAL_MU not supported")
 
     def test_external_mu_sign_verify_with_dummy_mu(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session

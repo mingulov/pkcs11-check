@@ -35,6 +35,12 @@ Every successful TestPyPI run triggers the **PyPI gate** (`.github/workflows/pyp
    Resync the environment after the step-1 version bump (`uv sync --frozen`)
    before this run: the version-stamp test compares the source version against
    installed dist-info and fails on a stale venv by design.
+   Look at the age of the module pins of CI: `python scripts/check_module_versions.py`
+   prints, for each pinned module, the version in use and the newest one of its repository.
+   It fails nothing; decide which pins to move. A moved pin changes results, so its job
+   needs a new look at the left-out tests and the minimum counts. Where a pin names a
+   package build (NSS, SoftHSM2 for Windows), a newer version upstream can have no package
+   yet. Modules that come from the distribution of the runner are not listed.
 3. Push to `main` and wait for CI to go green. The release refuses to run otherwise.
 4. Dispatch **Release** with the version and `dry_run` left ticked. Read the job summary: it prints the commit, the tag it would create, and the exact release notes. Record that commit SHA: it is the rehearsed head.
 5. Dispatch again with `dry_run` unticked and `expected_sha` set to the rehearsed head. The workflow refuses to tag unless the dispatched commit still matches -- if `main` moved since rehearsal, re-rehearse from step 4 instead of releasing. Hold `main` still between the two dispatches (no merges).

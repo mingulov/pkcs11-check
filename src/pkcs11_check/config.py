@@ -16,6 +16,8 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
+from pkcs11_check.core.second_token import canonical_selector
+
 TOML_FILENAME = "pkcs11_check.toml"
 
 
@@ -97,6 +99,11 @@ class P11TestConfig(BaseSettings):
     # SO (Security Officer) PIN for CKU_SO tests (e.g. CKA_TRUSTED certificate
     # import). When unset, they skip: the user PIN is never tried as SO PIN.
     so_pin: SecretStr | None = None
+    # A second token of the module for the tests that use two slots at once: a position like
+    # ``slot``, or a PKCS#11 URI. Its PINs are its own: those above are never tried on it.
+    other_slot: str | None = None
+    other_pin: SecretStr | None = None
+    other_so_pin: SecretStr | None = None
     interface: str = "auto"
     timeout_operation: int = 30
     # Per-test timeout (pytest-timeout, signal method). Sized as a freeze/runaway
@@ -115,6 +122,11 @@ class P11TestConfig(BaseSettings):
     # window size N (last-N entries); None = full capture. See docs/rv-trace-design.md.
     rv_trace: bool = False
     rv_trace_compact: int | None = Field(default=None, ge=1)
+
+    # Tests with several threads or processes repeat their work for so long; 0: a few rounds.
+    stress_seconds: int = Field(default=0, ge=0)
+    # One test makes no call for so long and then looks whether anything is lost; 0: skipped.
+    idle_seconds: int = Field(default=0, ge=0)
 
     # How `test` isolates and repeats; see docs/file-isolation.md.
     isolation: Literal["auto", "file", "test", "none"] = "auto"
@@ -169,7 +181,12 @@ class P11TestConfig(BaseSettings):
             raise ValueError("this is a folder, not a file")
         return v
 
-    @field_validator("pin", mode="before")
+    @field_validator("other_slot", mode="before")
+    @classmethod
+    def _second_slot(cls, v: object) -> str | None:
+        return None if v is None or v == "" else canonical_selector(v)
+
+    @field_validator("pin", "other_pin", "other_so_pin", mode="before")
     @classmethod
     def _empty_pin_is_absent(cls, v: object) -> object:
         """An explicitly empty user PIN is absent (B7): fixtures, CLI drops,
@@ -186,7 +203,7 @@ class P11TestConfig(BaseSettings):
             return None if v == "" else v
         return v
 
-    @field_validator("pin", "so_pin")
+    @field_validator("pin", "so_pin", "other_pin", "other_so_pin")
     @classmethod
     def _pin_is_text(cls, v: SecretStr | None) -> SecretStr | None:
         """A PIN is a CK_UTF8CHAR array: say so once, not with an error in every test."""

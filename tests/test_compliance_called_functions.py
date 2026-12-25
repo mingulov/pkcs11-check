@@ -11,6 +11,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError
 from tests._plain_cli_runner import PIPED
 
 _NODE = "testcases/test_probe.py::test_digest"
@@ -100,6 +101,36 @@ def test_a_lost_process_leaves_the_other_functions_unknown(report: Any) -> None:
     assert _row(text, "C_Sign") == ["C_Sign", "UNKNOWN", "?", "?", "?", "?"]
 
 
+@pytest.mark.parametrize("status", ["crashed", "timeout", "incomplete"])
+@pytest.mark.parametrize("trace", [False, True])
+def test_a_run_that_lost_all_its_calls_is_not_guessed(
+    report: Any, monkeypatch: pytest.MonkeyPatch, status: str, trace: bool
+) -> None:
+    """A run without ``coverage``, as after a crash with ``--isolation none``."""
+    unit: dict[str, Any] = {"target": "testcases/test_probe.py", "status": status}
+    unit["counts"] = {"passed": 1, status: 1}
+    if status == "incomplete":
+        unit = {**unit, "status": "passed", "incomplete": True, "counts": {"passed": 1}}
+    real = json.dumps
+
+    def without_coverage(payload: Any, **options: Any) -> str:
+        if isinstance(payload, dict) and payload.pop("coverage", None) is not None:
+            payload["units"] = [unit]
+        return real(payload, **options)
+
+    monkeypatch.setattr("tests.test_compliance_called_functions.json.dumps", without_coverage)
+    data = json.loads(report("json", {"x": 1}, trace=trace))
+    assert "the results have no calls" in data["coverage_gap"]
+    states = {name: row["status"] for name, row in data["functions"].items()}
+    assert states.pop("C_Digest") == ("PASS" if trace else "UNKNOWN")
+    assert set(states.values()) == {"UNKNOWN"}
+    if not trace:
+        assert data["aggregate"]["functions_called"] is None
+        assert data["aggregate"]["functions_tested"] is None
+        text = report("summary", {"x": 1})
+        assert "Functions: unknown: the results have no calls" in " ".join(text.split())
+
+
 def test_a_run_that_called_nothing_has_a_real_zero(report: Any) -> None:
     empty = {"function_coverage": {"called_names": [], "called_counts": {}}}
     assert "Functions: 0/104 called\n" in report("summary", empty)
@@ -109,3 +140,32 @@ def test_without_results_the_functions_are_unknown(report: Any) -> None:
     text = report("summary", None)
     assert "Functions: unknown without --results" in text
     assert "0/104" not in text
+
+
+@pytest.mark.parametrize("error", [InfoQueryCrashError(-11), InfoQueryError("it went away")])
+def test_a_module_that_gives_no_answer_still_gets_its_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def ask(*_args: Any, **_options: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", ask)
+    (tmp_path / "module.so").touch()
+    (tmp_path / "results.json").write_text(
+        json.dumps({"kind": "test-run", "units": [], "coverage": _coverage()}), encoding="utf-8"
+    )
+    arguments = ["compliance-report", "-m", str(tmp_path / "module.so")]
+    result = PIPED.invoke(app, [*arguments, "--results", str(tmp_path / "results.json")])
+    assert result.exit_code == 3 and str(error) in result.stderr
+    data = json.loads(result.stdout)
+    assert str(error) in data["mechanisms_error"] and data["interface_version"] == "unknown"
+    assert set(data["mechanisms"].values()) == {"ERROR"}
+    assert data["aggregate"]["mechanisms_supported"] is None
+    assert data["aggregate"]["functions_called"] == 3
+
+
+@pytest.mark.parametrize("command", ["info", "compliance-report"])
+def test_an_error_is_not_in_the_output(tmp_path: Path, command: str) -> None:
+    result = PIPED.invoke(app, [command, "-m", str(tmp_path / "missing.so")])
+    assert result.exit_code == 3
+    assert result.stdout == "" and "Module not found" in result.stderr

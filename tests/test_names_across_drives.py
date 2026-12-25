@@ -82,7 +82,6 @@ def test_every_process_of_a_run_gets_it(
         f"{inside}/test_b.py",
     }
     results = json.loads((out / "results.json").read_text(encoding="utf-8"))
-    # A file that died in one process for all its tests has no list of them.
     told = [test["nodeid"] for unit in results["units"] for test in unit.get("tests", ())]
-    assert bool(told) == (granularity != "file")
+    assert told
     assert all(inside in name.replace("\\", "/") for name in told)

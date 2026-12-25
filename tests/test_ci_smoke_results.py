@@ -173,7 +173,13 @@ def test_functional_smoke_policy_is_gating(job: str) -> None:
         for s in jobs[job]["steps"]
         if "test_encrypt or test_sign or test_digest" in s.get("run", "")
     ]
-    (step,) = steps
+    # The NSS job runs the smoke twice: with the pinned version and the distribution's.
+    assert len(steps) == (2 if job == "smoke-nss-arm64" else 1)
+    for step in steps:
+        _check_smoke_step(jobs, job, step)
+
+
+def _check_smoke_step(jobs: dict[str, Any], job: str, step: dict[str, Any]) -> None:
     if job == "smoke-nss-arm64":
         nss_steps = jobs[job]["steps"]
         (info,) = [

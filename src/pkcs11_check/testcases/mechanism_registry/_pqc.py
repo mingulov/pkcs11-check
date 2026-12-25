@@ -138,6 +138,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_mech=CKM_ML_DSA_KEY_PAIR_GEN,
         key_sizes=_ML_DSA_SIZES,
         is_keypair=True,
+        input_constraint="mu",
         multi_part_supported=False,
         keygen_recipe=_ml_dsa,
         expected_flags=_SIG_VER,

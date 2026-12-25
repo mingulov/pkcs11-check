@@ -92,7 +92,7 @@ from pkcs11_check.raw import without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
-from pkcs11_check.testcases._probes import _progress
+from pkcs11_check.testcases._probes import _progress, _survival
 from pkcs11_check.testcases._probes._emit import (
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
@@ -941,6 +941,23 @@ def set_test_timeout(seconds: float | None, test_file: str | None = None) -> Non
     _test_started = _clock()
 
 
+def stress_time(asked: int) -> tuple[float, int]:
+    """The seconds for a probe that repeats its work for longer, and its limit as a probe.
+
+    ``asked`` is the setting ``stress_seconds``. At most half of the time of the test is used,
+    as the last round may be a slow one.
+    """
+    seconds, limit = float(asked), asked + 90.0
+    if _test_timeout:
+        seconds, limit = min(seconds, _test_timeout / 2), min(limit, _test_timeout * 0.9)
+    return seconds, math.ceil(limit)
+
+
+def time_limit_of_the_test() -> float | None:
+    """The seconds that the running test may take, if there is a limit."""
+    return _test_timeout
+
+
 def half_of_the_time_is_gone() -> bool:
     """Whether the running test used half of its time limit. Without a limit it never does."""
     if not _test_timeout or _test_started is None:
@@ -948,7 +965,7 @@ def half_of_the_time_is_gone() -> bool:
     return _clock() - _test_started > _test_timeout / 2
 
 
-def _time_for_probes() -> float | None:
+def time_for_probes() -> float | None:
     """What is left of the running test's time for its probes, or ``None`` without a limit."""
     if not _test_timeout:
         return None
@@ -969,7 +986,7 @@ def default_probe_timeout() -> int:
     never gets less than ``HUNG_PROBE_TIMEOUT_SECONDS`` (or the usual limit, if that is
     shorter): a shorter one would call a slow machine a hang.
     """
-    left = _time_for_probes()
+    left = time_for_probes()
     usual = _usual_probe_timeout()
     if left is None:
         return usual
@@ -1093,7 +1110,7 @@ def run_probe(
         return launch(timeout=timeout)
     full = default_probe_timeout()
     short = HUNG_PROBE_TIMEOUT_SECONDS
-    left = _time_for_probes()
+    left = time_for_probes()
     # A short launch may have to be repeated. If the test has no time for a repeat that is at
     # least as long, one launch with the full limit is the better use of it.
     why = ""
@@ -1447,6 +1464,7 @@ def _launch_probe(
             cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
+        out = _survival.judge(probe, out)
         return ProbeResult(
             returncode=rc,
             stdout=without_login.take_from_probe(

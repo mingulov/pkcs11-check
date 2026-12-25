@@ -2312,6 +2312,22 @@ def _classify_functions_from_observed_coverage(
     return result
 
 
+def _lost_its_calls(
+    payload: Mapping[str, Any] | None, test_counts: Mapping[str, Mapping[str, int]]
+) -> bool:
+    """Whether a process that ran tests ended early: it saves its calls only at its end."""
+    if _summary_owns_no_sidecars(payload) or not any(
+        _ckr_executed_count(counts) for counts in test_counts.values()
+    ):
+        return False
+    raw = (payload or {}).get("units")
+    units = [unit for unit in raw if isinstance(unit, Mapping)] if isinstance(raw, list) else []
+    summary = (payload or {}).get("summary")
+    return run_is_incomplete(summary if isinstance(summary, Mapping) else {}, units) or any(
+        unit.get("status") == "crashed" for unit in units
+    )
+
+
 def _classify_functions(
     test_counts: dict[str, dict[str, int]],
 ) -> dict[str, dict[str, Any]]:
@@ -2476,6 +2492,12 @@ def collect_compliance_module_probe(
     }
 
 
+def unknown_module_probe(error: str) -> dict[str, Any]:
+    """The probe of a module that gave no answer: what a run found is still reported."""
+    unknown = {name: "ERROR" for name in STANDARD_MECHANISMS}
+    return {"interface_version": "unknown", **_MechanismProbe(unknown, error).as_probe()}
+
+
 def generate_report(
     module_path: str,
     module: Any = None,
@@ -2583,6 +2605,8 @@ def generate_report(
         )
         coverage = _coverage_mapping_from_payload(selected_summary) if selected_summary else None
         gap = coverage_gap(coverage)
+        if coverage is None and _lost_its_calls(selected_summary, test_counts):
+            gap = "the results have no calls: a test process ended before it saved them"
         if observed_function_counts is not None:
             functions = _classify_functions_from_observed_coverage(
                 observed_function_counts, incomplete=bool(gap)
@@ -2590,6 +2614,8 @@ def generate_report(
             functions_called = sum(1 for row in functions.values() if row["calls"] or row["tests"])
             if any(row["status"] not in _WITHOUT_TESTS for row in functions.values()):
                 functions_tested = _count_tested(functions)
+        elif coverage is None and gap:
+            functions = _classify_functions_from_observed_coverage({}, incomplete=True)
         else:
             functions = _classify_functions(test_counts)
             functions_tested = _count_tested(functions)

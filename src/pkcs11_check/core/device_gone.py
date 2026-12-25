@@ -35,6 +35,7 @@ class _Device:
         self.in_a_run = False
         self.gone = False
         self.events: list[dict[str, Any]] = []
+        self.limit: float | None = None
 
 
 _device = _Device()
@@ -60,6 +61,21 @@ def end() -> list[dict[str, Any]]:
 def is_gone() -> bool:
     """Whether a whole wait was in vain and no session has opened since."""
     return _device.gone
+
+
+def note_time_limit(seconds: float | None) -> None:
+    """The test that starts now may take so long; None or 0 for no limit."""
+    _device.limit = time.monotonic() + seconds if seconds else None
+
+
+def longest_wait(usual: float) -> float:
+    """How long a test may wait for the device: at most half of the time that it has left.
+
+    A wait that the time limit cuts off would look like a test that hangs, one after the other.
+    """
+    if _device.limit is None:
+        return usual
+    return max(0.0, min(usual, (_device.limit - time.monotonic()) / 2))
 
 
 def note_wait_in_vain() -> None:
