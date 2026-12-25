@@ -378,21 +378,46 @@ def test_a_login_that_is_refused_alone_too_is_no_mix_up(rv: int) -> None:
     assert outcome == "xfailed" and "the second token cannot log in" in text
 
 
-def test_one_refused_login_is_recorded_and_the_file_goes_on() -> None:
-    class Once(TwoTokenModule):
-        refusals = 1
+class _RefusesTheFirstLogin(TwoTokenModule):
+    """No login to the second token beside the tested one, until there was one without it.
 
-        def C_Login(self, sh: int, *args: Any) -> int:  # noqa: N802
-            if self.sessions[sh].slot == SLOTS[1] and self.refusals:
-                self.refusals -= 1
-                return int(ck.CKR_DEVICE_ERROR)
-            return super().C_Login(sh, *args)
+    With ``passes`` only the very first call is refused.
+    """
 
+    passes = False
+    is_ready = False
+
+    def C_Login(self, sh: int, *args: Any) -> int:  # noqa: N802
+        second = self.sessions[sh].slot == SLOTS[1]
+        if second and not self.is_ready and self.is_beside():
+            self.is_ready = self.passes
+            return int(ck.CKR_DEVICE_ERROR)
+        rv = super().C_Login(sh, *args)
+        self.is_ready |= second and rv == ck.CKR_OK
+        return rv
+
+    def is_beside(self) -> bool:
+        info = ck.CK_SESSION_INFO()
+        first = next(each for each, it in self.sessions.items() if it.slot == SLOTS[0])
+        assert self.C_GetSessionInfo(first, ctypes.byref(info)) == ck.CKR_OK
+        return int(info.state) in (ck.CKS_RO_USER_FUNCTIONS, ck.CKS_RW_USER_FUNCTIONS)
+
+
+def test_a_login_that_works_only_after_one_without_the_other_token_is_a_failure() -> None:
     (case,) = (each for each in CASES if each[1] == "test_the_user_is_logged_in_to_both")
-    assert _run(Once(), case) == ("passed", "")
+    outcome, _ = _run(_RefusesTheFirstLogin(), case)
+    assert outcome == "failed"
+
+
+def test_one_refused_login_is_recorded_and_the_file_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_RefusesTheFirstLogin, "passes", True)
+    (case,) = (each for each in CASES if each[1] == "test_the_user_is_logged_in_to_both")
+    assert _run(_RefusesTheFirstLogin(), case) == ("passed", "")
     (record,) = classification.get_records()
     assert (record.reason, record.operation) == ("not_operational", "C_Login")
-    assert "worked when it was repeated" in str(record.summary)
+    assert "worked when repeated at once" in str(record.summary)
 
 
 def test_the_login_that_is_refused_beside_another_is_tried_once_for_the_file() -> None:

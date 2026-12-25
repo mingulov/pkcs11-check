@@ -631,28 +631,28 @@ class SecondSession:
         try:
             self._log_in()
         except RefusedError as refused:
-            if refused.rv in LIMITS or not self._logs_in_without(tested):
-                with preparing("log in"):
-                    raise
-            first = refused
-        else:
-            return side
-        if tested.is_logged_in() and self._logs_in_now():
-            record_as(
-                "not_operational",
-                label="two tokens at once",
-                operation=first.function,
-                inherit_mechanism=False,
-                expected=CKR_OK,
-                actual=first.rv,
-                summary=f"{first}, and the same login worked when it was repeated",
-            )
-        else:
-            self._refused_beside = first
+            if refused.rv not in LIMITS:
+                # At once: a login to this token alone may be what makes it work.
+                if self._logs_in_now():
+                    record_as(
+                        "not_operational",
+                        label="two tokens at once",
+                        operation=refused.function,
+                        inherit_mechanism=False,
+                        expected=CKR_OK,
+                        actual=refused.rv,
+                        summary=f"{refused}, and the same login worked when repeated at once",
+                    )
+                    return side
+                if self._logs_in_without(tested):
+                    self._refused_beside = refused
+                    return side
+            with preparing("log in"):
+                raise
         return side
 
     def _logs_in_now(self) -> bool:
-        """Whether the login works beside the tested token after all: one refusal may pass."""
+        """Whether the same login works now, with nothing changed: one refusal may pass."""
         try:
             self._log_in()
         except RefusedError:  # audit-ok: the first refusal is the one that is judged
