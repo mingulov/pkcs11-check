@@ -429,6 +429,8 @@ Commands and options:
   `P11TEST_OTHER_SO_PIN`. With `--destructive`, a test changes its user PIN
   and sets it back, and with its SO PIN another one initializes it, which
   erases it. `doctor` says when there is a slot for this.
+- `docs/commands.md` explains how to use several slots of one server as
+  workers.
 - `--expected-failures` compares a reviewed list with a run, without changing
   outcomes. `--fail-on-now-passing` fails when a listed case passes.
 - `pkcs11-check-report` writes `<provider>.fail.md` with every different text of
@@ -612,6 +614,9 @@ New checks. A module that passed before can fail or xfail them:
 
 - Pull requests now also check a 32-bit Linux process and native Windows on
   ARM64, with a subset of the tests.
+- Pull requests also run selected tests on the released Haskoki and BouncyHSM
+  modules, on four tokens each, and on slot 0 of NSS. They reach about 100
+  mechanisms that no job tested before.
 
 ### Migration
 
