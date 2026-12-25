@@ -6,6 +6,9 @@ refuse that one, which is right, and what they do with the first one stays unsee
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import io
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -14,12 +17,14 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases._probes import arithmetic_overflow
 from pkcs11_check.testcases.ckr import (
     test_ckr_kem,
     test_ckr_keygen,
     test_ckr_sign,
     test_ckr_verify,
 )
+from pkcs11_check.testcases.security import test_arithmetic_overflow
 
 KEYGEN = test_ckr_keygen.TestGenerateKeyPairErrors
 #: The function under test, the test, and the right answer to its one fault.
@@ -79,6 +84,16 @@ def _uses(answer: int, made_by: int) -> Callable[..., int]:
     return use
 
 
+def _outcome(test: Callable[[], None]) -> str:
+    try:
+        test()
+    except pytest.xfail.Exception:  # before the failure, which is its base class
+        return "xfail"
+    except pytest.fail.Exception:
+        return "fail"
+    return "pass"
+
+
 @pytest.fixture
 def verdict(monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
     """Run a test against a module that answers ``answer`` to its one fault."""
@@ -93,13 +108,7 @@ def verdict(monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
         call = _generates(int(answer)) if generates else _uses(int(answer), int(made_by))
         raw = SimpleNamespace(**{function: call, "C_DestroyObject": lambda *_a: int(ck.CKR_OK)})
         session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
-        try:
-            test(None, session, False)
-        except pytest.xfail.Exception:  # before the failure, which is its base class
-            return "xfail"
-        except pytest.fail.Exception:
-            return "fail"
-        return "pass"
+        return _outcome(lambda: test(None, session, False))
 
     return run
 
@@ -118,3 +127,77 @@ def test_the_right_answer_passes(verdict: Any, function: str, test: Any, right: 
 def test_an_accepted_fault_fails(verdict: Any, function: str, test: Any, right: int) -> None:
     assert verdict(function, test, ck.CKR_OK) == "fail"
     assert C.get_records()[-1].reason == "accepted_invalid"
+
+
+OBJECT = 7
+
+
+class Objects:
+    """Looks at the object and the attribute before the length, and answers ``answer`` to that."""
+
+    def __init__(self, answer: int) -> None:
+        self.answer, self.alive = int(answer), False
+
+    def C_CreateObject(self, _sh: int, _template: Any, count: int, new: Any) -> int:  # noqa: N802
+        if count == 1:  # the request of the test itself, with the bad length
+            return self.answer
+        new._obj.value, self.alive = OBJECT, True
+        return int(ck.CKR_OK)
+
+    def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
+        assert handle == OBJECT
+        self.alive = False
+        return int(ck.CKR_OK)
+
+    def C_GetAttributeValue(self, _sh: int, handle: int, _attr: Any, _n: int) -> int:  # noqa: N802
+        return self.answer if handle == OBJECT else int(ck.CKR_OBJECT_HANDLE_INVALID)
+
+    def C_SetAttributeValue(self, _sh: int, handle: int, attr: Any, _n: int) -> int:  # noqa: N802
+        if handle != OBJECT:
+            return int(ck.CKR_OBJECT_HANDLE_INVALID)
+        changes = attr[0].type == ck.CKA_LABEL
+        return self.answer if changes else int(ck.CKR_ATTRIBUTE_READ_ONLY)
+
+
+@pytest.mark.parametrize(
+    ("function", "answer", "expected"),
+    [
+        ("C_CreateObject", ck.CKR_ATTRIBUTE_VALUE_INVALID, "pass"),
+        ("C_CreateObject", ck.CKR_OK, "fail"),
+        ("C_SetAttributeValue", ck.CKR_ATTRIBUTE_VALUE_INVALID, "pass"),
+        ("C_SetAttributeValue", ck.CKR_OK, "fail"),
+        ("C_SetAttributeValue", ck.CKR_OBJECT_HANDLE_INVALID, "xfail"),
+        # The buffer is as long as the call says, so the module may well fill it.
+        ("C_GetAttributeValue", ck.CKR_OK, "pass"),
+        ("C_GetAttributeValue", ck.CKR_ARGUMENTS_BAD, "pass"),
+        ("C_GetAttributeValue", ck.CKR_OBJECT_HANDLE_INVALID, "xfail"),
+        ("C_GetAttributeValue", 0x1234, "fail"),
+    ],
+)
+def test_an_impossible_value_length_belongs_to_a_real_object(
+    monkeypatch: pytest.MonkeyPatch, function: str, answer: int, expected: str
+) -> None:
+    raw = Objects(answer)
+    buffer = (ctypes.c_ubyte * 8)()
+    region = SimpleNamespace(ptr=ctypes.cast(buffer, ctypes.c_void_p), honest=True)
+    monkeypatch.setattr(
+        arithmetic_overflow, "_demand_readable_or_hostile", lambda _n: (region, buffer)
+    )
+
+    def probe(_name: str, params: dict[str, Any], **_given: Any) -> SimpleNamespace:
+        ctx: Any = SimpleNamespace(raw=raw, sh=1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            arithmetic_overflow._main(ctx, params)
+        return SimpleNamespace(returncode=0, stdout=out.getvalue(), stderr="")
+
+    monkeypatch.setattr(test_arithmetic_overflow, "run_probe", probe)
+    monkeypatch.setattr(test_arithmetic_overflow, "pin_from_config", lambda _config: None)
+    cls = test_arithmetic_overflow.TestAttributeValueLenOverflow
+    assert (
+        _outcome(
+            lambda: cls().test_attribute_value_len_overflow(SimpleNamespace(module="m"), function)
+        )
+        == expected
+    )
+    assert not raw.alive
