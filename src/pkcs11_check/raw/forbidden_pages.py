@@ -190,7 +190,7 @@ class Pool:
         except OSError:
             # The module has locked them in memory, maybe because of a PIN. To free the memory
             # would end that as well.
-            ctypes.CDLL(None).munlock(ctypes.c_void_p(self._base + start), ctypes.c_size_t(size))
+            _libc().munlock(ctypes.c_void_p(self._base + start), ctypes.c_size_t(size))
             self._memory.madvise(mmap.MADV_DONTNEED, start, size)
 
 
@@ -211,8 +211,13 @@ def _new_memory(size: int) -> Any:
     return memory
 
 
+def _libc() -> ctypes.CDLL:
+    """The C library, not a module."""
+    return ctypes.CDLL(None, use_errno=True)
+
+
 def _mincore() -> Any:
-    function = ctypes.CDLL(None, use_errno=True).mincore
+    function = _libc().mincore
     function.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
     return function
 
