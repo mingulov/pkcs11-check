@@ -50,3 +50,9 @@ src/pkcs11_check/testcases/test_aes_kw_padding.py::TestAesKeyWrapPadding::test_w
 src/pkcs11_check/testcases/test_aes_kw_padding.py::TestAesKeyWrapPadding::test_wrap_private_key_of_unaligned_length
 src/pkcs11_check/testcases/test_aes_kw_padding.py::TestAesKeyWrapPadding::test_unwrap_padded_private_key
 src/pkcs11_check/testcases/test_token_flags.py::TestTokenInfo::test_open_session_is_counted
+src/pkcs11_check/testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_BASE_AND_KEY]
+src/pkcs11_check/testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_BASE_AND_DATA]
+src/pkcs11_check/testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_DATA_AND_BASE]
+src/pkcs11_check/testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_XOR_BASE_AND_DATA]
+src/pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_zeros_1byte_recovery
+src/pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_full_1byte_recovery
