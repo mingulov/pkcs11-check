@@ -43,7 +43,7 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes._emit import emit_harness_error
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: A slow module does fewer rounds; it must not look like one that hangs.
 _BUDGET_SECONDS = 30.0

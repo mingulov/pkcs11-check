@@ -613,9 +613,10 @@ class TestSameSessionInitRace:
 
 def _signing_key(rs: RawSession) -> tuple[int | None, int]:
     """A mechanism and key with which C_SignInit works alone, or ``(None, 0)``."""
-    from pkcs11_check.raw.recipes import gen_aes_key, sign_single
+    from pkcs11_check.raw.recipes import sign_single
     from pkcs11_check.raw.rv import CkrAssertionError
     from pkcs11_check.raw.types_std import CKA_SIGN, CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
     for name, mechanism, generator_name, generator in (
         ("SHA256_HMAC", CKM_SHA256_HMAC, "GENERIC_SECRET_KEY_GEN", CKM_GENERIC_SECRET_KEY_GEN),

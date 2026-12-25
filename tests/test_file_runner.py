@@ -8319,13 +8319,22 @@ def test_progressive_timeout_confirmation_keeps_nonpassing_outcome(
         "retry",
     ]
     assert {execution["target"] for execution in unit_report["executions"]} == {target}
-    assert unit_report["counts"][expected_outcome] == 1
-    # What the test does alone is a result of its own; the hang of the file stays a finding.
-    assert unit_report["counts"]["timeout"] == 1
     selected = {item["outcome"]: item for item in unit_report["tests"] if item["nodeid"] == culprit}
-    assert set(selected) == {"timeout", expected_outcome}
-    hang = selected["timeout"]
     verified = expected_outcome in {"crashed", "failed"}
+    counts = {key: number for key, number in unit_report["counts"].items() if number}
+    if verified:
+        # One test, one result: what it does alone stays with the hang, and a crash comes first.
+        dead = "crashed" if expected_outcome == "crashed" else "timeout"
+        assert counts == {"passed": 1, dead: 1}  # the other test passed
+        assert set(selected) == {dead}
+        others = {item["outcome"]: item for item in selected[dead]["other_results"]}
+        other = others["timeout" if dead == "crashed" else expected_outcome]
+        hang = other if dead == "crashed" else selected[dead]
+    else:
+        # An error of our own is no result of the test.
+        assert counts == {"passed": 1, "timeout": 1, expected_outcome: 1}
+        assert set(selected) == {"timeout", expected_outcome}
+        hang = selected["timeout"]
     how = expected_outcome if verified else "incomplete"
     assert hang["isolation_outcome"] == f"{how}-in-isolation"
     assert hang["returncode"] == confirmation_rc

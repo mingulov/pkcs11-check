@@ -38,6 +38,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_session_edge_cases as tse
 from tests._skip_assert import assert_xfails
 
+pytestmark = pytest.mark.usefixtures("usual_sizes")
+
 
 def _session(op_rv: int, *, close_rv: int = int(CKR_OK)) -> SimpleNamespace:
     def _op(*_a: object, **_k: object) -> int:

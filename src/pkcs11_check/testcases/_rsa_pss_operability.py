@@ -17,14 +17,10 @@ import hashlib
 from typing import Any
 
 from pkcs11_check.raw.pack import mech_pss
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_rsa_keypair,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKA_SIGN, CKA_TOKEN, CKA_VERIFY, CKM_RSA_PKCS_PSS
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,

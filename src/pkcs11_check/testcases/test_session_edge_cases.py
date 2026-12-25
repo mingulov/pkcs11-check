@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
@@ -767,7 +768,7 @@ class TestStaleSessionHandles:
         # Try to generate a key on the closed session
         from pkcs11_check.raw.pack import attr_ulong, template
 
-        tmpl = template(attr_ulong(CKA_VALUE_LEN, 16))
+        tmpl = template(attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8))
         mech = mech_simple(CKM_AES_KEY_GEN)
         key_h = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(test_sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))

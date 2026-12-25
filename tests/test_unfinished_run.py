@@ -45,7 +45,7 @@ def _run(
         report_config=IsolatedReportConfig(
             output, main, tmp_path / "report.jsonl", junit_path=junit
         ),
-        console=Console(file=io.StringIO()),
+        console=options.pop("console", None) or Console(file=io.StringIO()),
         **{
             "resume": False,
             "stop_on_failure": False,
@@ -199,6 +199,17 @@ def test_a_file_split_after_crashes_is_finished(tmp_path: Path) -> None:
     assert _unfinished(tmp_path) is None
 
 
+def test_the_line_says_how_the_tests_can_run(tmp_path: Path) -> None:
+    units = _units(tmp_path, "pass")
+    Path(units[0]).write_text(f"def test_a(): {CRASH}\ndef test_b(): pass\n", encoding="utf-8")
+    said = io.StringIO()
+    console = Console(file=said, width=1000)
+    _run(tmp_path, units, stop_on_failure=True, console=console)
+    assert "; --resume does not run them, a new run does" in said.getvalue()
+    _run(tmp_path, units, console=console)
+    assert "; use --isolation auto" in said.getvalue()
+
+
 def test_a_merge_adds_up_and_the_report_says_why(
     tmp_path: Path, interrupt_at: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -213,11 +224,17 @@ def test_a_merge_adds_up_and_the_report_says_why(
     assert merged["unfinished_units"] == 4 and merged["summary"]["incomplete"] is True
     assert merged["unfinished_tests"] == ["test_0.py::test_b", "test_9.py::test_b"]
 
+    payload["shards"] = {"plan": {"missing_nodeids": ["test_7.py::test_a", "test_7.py::test_b"]}}
+    (tmp_path / "results.json").write_text(json.dumps(payload), encoding="utf-8")
     report = ["--report-log", f"demo={tmp_path / 'report.jsonl'}"]
     report += ["--results-json", f"demo={tmp_path / 'results.json'}"]
     assert report_main([*report, "--out", str(tmp_path / "out")]) == 0
     text = "".join(path.read_text(encoding="utf-8") for path in (tmp_path / "out").glob("*.md"))
-    assert "INCOMPLETE COVERAGE: 2 test unit(s) have no result" in text
+    said = (
+        "INCOMPLETE COVERAGE: 1 test(s) without a final result and 1 test unit(s) without a "
+        "final result and 2 test(s) in missing shards"
+    )
+    assert said in text
 
 
 def test_the_junit_report_of_an_interrupted_run_has_an_error(

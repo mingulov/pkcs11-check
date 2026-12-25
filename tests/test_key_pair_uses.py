@@ -188,14 +188,14 @@ def test_without_a_stated_use_the_template_is_exact(module: _Module) -> None:
     gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN)
     module.sent.clear()
     with pytest.raises(pytest.xfail.Exception):
-        gen_rsa_keypair_or_xfail(module, 2048)
+        gen_rsa_keypair_or_xfail(module, 2048, exact=True)
     assert module.uses == [_BOTH]
 
 
 def test_a_module_that_refuses_both_keeps_its_verdict(module: _Module) -> None:
     module.answer = lambda _uses: int(CKR_TEMPLATE_INCONSISTENT)
     with pytest.raises(pytest.xfail.Exception, match="CKR_TEMPLATE_INCONSISTENT"):
-        gen_rsa_keypair_or_xfail(module, 2048, KeyUse.SIGN)
+        gen_rsa_keypair_or_xfail(module, 2048, KeyUse.SIGN, exact=True)
     assert module.uses == [_BOTH, {"sign"}]
     assert compliance.get_notes() == []
 
@@ -213,7 +213,7 @@ def test_the_refusal_of_both_can_still_be_judged_as_a_clean_one(module: _Module)
 def test_other_codes_are_no_reason_to_try_again(module: _Module, rv: int) -> None:
     module.answer = lambda _uses: int(rv)
     with pytest.raises(CkrAssertionError) as caught:
-        gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN)
+        gen_rsa_keypair(None, 1, 2048, KeyUse.SIGN, exact=True)
     assert caught.value.rv == rv
     assert len(module.sent) == 1
 

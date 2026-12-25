@@ -9,8 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import mech_oaep
@@ -19,18 +18,16 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
-    CKG_MGF1_SHA1,
     CKG_MGF1_SHA384,
     CKG_MGF1_SHA512,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA384,
     CKM_SHA512,
-    CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
@@ -43,7 +40,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import Oaep, oaep_decrypt, oaep_encrypt, with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -56,10 +55,6 @@ pytestmark = pytest.mark.crossverify
 
 _PUB_ATTRS: dict[int, Any] = {CKA_ENCRYPT: True, CKA_TOKEN: False}
 _PRIV_ATTRS: dict[int, Any] = {CKA_DECRYPT: True, CKA_TOKEN: False}
-
-
-def _oaep_sha1() -> Any:
-    return mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
 
 
 _RSA_OAEP_RUNTIME_REJECT_CKRS = (
@@ -94,13 +89,10 @@ class TestRSAOAEPRoundtrip:
             private_attrs=_PRIV_ATTRS,
         )
         plaintext = b"RSA-OAEP roundtrip"
-        oaep = _oaep_sha1()
         try:
             try:
-                ct = encrypt_single(
-                    rs.raw, rs.sh, pub, CKM_RSA_PKCS_OAEP, plaintext, mech_param=oaep
-                )
-                pt = decrypt_single(rs.raw, rs.sh, priv, CKM_RSA_PKCS_OAEP, ct, mech_param=oaep)
+                oaep, ct = oaep_encrypt(rs, pub, plaintext)
+                pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 roundtrip")
             assert_correct(
@@ -125,25 +117,10 @@ class TestRSAOAEPRoundtrip:
             private_attrs=_PRIV_ATTRS,
         )
         plaintext = b"OAEP randomness"
-        oaep = _oaep_sha1()
         try:
             try:
-                ct1 = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=oaep,
-                )
-                ct2 = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=oaep,
-                )
+                oaep, ct1 = oaep_encrypt(rs, pub, plaintext)
+                _, ct2 = oaep_encrypt(rs, pub, plaintext)
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 randomized")
             if ct1 == ct2:
@@ -157,14 +134,14 @@ class TestRSAOAEPRoundtrip:
                     "padding is not randomized",
                 )
             assert_correct(
-                actual=decrypt_single(rs.raw, rs.sh, priv, CKM_RSA_PKCS_OAEP, ct1, mech_param=oaep),
+                actual=oaep_decrypt(rs, priv, ct1, oaep),
                 expected=plaintext,
                 label="CKM_RSA_PKCS_OAEP:decrypt ct1 roundtrip",
                 operation="C_Decrypt",
                 mechanism="CKM_RSA_PKCS_OAEP",
             )
             assert_correct(
-                actual=decrypt_single(rs.raw, rs.sh, priv, CKM_RSA_PKCS_OAEP, ct2, mech_param=oaep),
+                actual=oaep_decrypt(rs, priv, ct2, oaep),
                 expected=plaintext,
                 label="CKM_RSA_PKCS_OAEP:decrypt ct2 roundtrip",
                 operation="C_Decrypt",
@@ -184,11 +161,10 @@ class TestRSAOAEPRoundtrip:
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
-        oaep = _oaep_sha1()
         try:
             try:
-                ct = encrypt_single(rs.raw, rs.sh, pub, CKM_RSA_PKCS_OAEP, b"", mech_param=oaep)
-                pt = decrypt_single(rs.raw, rs.sh, priv, CKM_RSA_PKCS_OAEP, ct, mech_param=oaep)
+                oaep, ct = oaep_encrypt(rs, pub, b"")
+                pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 empty-plaintext")
             assert_correct(
@@ -216,18 +192,10 @@ class TestRSAOAEPRoundtrip:
             private_attrs=_PRIV_ATTRS,
         )
         plaintext = b"\xab" * 190  # Safe under 214-byte limit
-        oaep = _oaep_sha1()
         try:
             try:
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=oaep,
-                )
-                pt = decrypt_single(rs.raw, rs.sh, priv, CKM_RSA_PKCS_OAEP, ct, mech_param=oaep)
+                oaep, ct = oaep_encrypt(rs, pub, plaintext)
+                pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 max-plaintext")
             assert_correct(
@@ -242,7 +210,7 @@ class TestRSAOAEPRoundtrip:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_oaep_ciphertext_size(self, p11_raw_session: Any) -> None:
-        """RSA-OAEP ciphertext is always modulus-length (256 bytes for 2048)."""
+        """RSA-OAEP ciphertext is always as long as the modulus."""
         rs = p11_raw_session
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
@@ -251,19 +219,11 @@ class TestRSAOAEPRoundtrip:
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
-        oaep = _oaep_sha1()
         try:
             try:
                 for pt_len in [1, 16, 100, 190]:
-                    ct = encrypt_single(
-                        rs.raw,
-                        rs.sh,
-                        pub,
-                        CKM_RSA_PKCS_OAEP,
-                        b"\x00" * pt_len,
-                        mech_param=oaep,
-                    )
-                    assert len(ct) == 256
+                    oaep, ct = oaep_encrypt(rs, pub, b"\x00" * pt_len)
+                    assert len(ct) == rsa_len()
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 ciphertext-size")
         finally:
@@ -289,27 +249,25 @@ class TestRSAOAEPCrossVerify:
             pub_crypto = self._export_rsa_pubkey(rs, pub)
             plaintext = b"OAEP cross-verify"
 
-            ct = pub_crypto.encrypt(
-                plaintext,
-                padding.OAEP(
-                    # Intentional PKCS#11 OAEP SHA-1 default compatibility coverage.
-                    mgf=padding.MGF1(algorithm=hashes.SHA1()),  # nosec B303
-                    algorithm=hashes.SHA1(),  # nosec B303
-                    label=None,
-                ),
-            )
-            oaep = _oaep_sha1()
-            rv = rs.raw.C_DecryptInit(rs.sh, oaep.byref(), priv)
-            if rv != CKR_OK:
+            def start(oaep: Oaep) -> None:
+                rv = rs.raw.C_DecryptInit(rs.sh, oaep.packed.byref(), priv)
+                expect_rv(rv, CKR_OK, operation="C_DecryptInit")
+
+            try:
+                oaep, _ = with_usable_oaep(start, asked="decryption", confirm=False)
+            except CkrAssertionError as exc:
                 classify(
                     "not_operational",
                     kind="crypto",
                     label="CKM_RSA_PKCS_OAEP:C_DecryptInit",
                     operation="C_DecryptInit",
                     mechanism="CKM_RSA_PKCS_OAEP",
-                    actual=rv,
-                    summary=f"OAEP param mismatch between module and cryptography: {ckr_name(rv)}",
+                    actual=exc.rv,
+                    summary="OAEP param mismatch between module and cryptography: "
+                    f"{ckr_name(exc.rv)}",
                 )
+                raise
+            ct = pub_crypto.encrypt(plaintext, oaep.padding)
             import ctypes
             from ctypes import byref
 
@@ -380,18 +338,10 @@ class TestRSAOAEPCrossVerify:
             public_attrs=_PUB_ATTRS,
             private_attrs=_PRIV_ATTRS,
         )
-        oaep = _oaep_sha1()
         try:
-            ct = encrypt_single(
-                rs.raw,
-                rs.sh,
-                pub1,
-                CKM_RSA_PKCS_OAEP,
-                b"wrong key test",
-                mech_param=oaep,
-            )
+            oaep, ct = oaep_encrypt(rs, pub1, b"wrong key test")
             # The key is a valid one, so only C_Decrypt can see that it is the wrong one.
-            rv = rs.raw.C_DecryptInit(rs.sh, oaep.byref(), priv2)
+            rv = rs.raw.C_DecryptInit(rs.sh, oaep.packed.byref(), priv2)
             judge_valid_start(rs, rv, "C_DecryptInit", CKM_RSA_PKCS_OAEP)
             import ctypes
             from ctypes import byref
@@ -399,8 +349,8 @@ class TestRSAOAEPCrossVerify:
             from pkcs11_check.raw.types_std import CK_ULONG
 
             in_buf = (ctypes.c_ubyte * len(ct))(*ct)
-            out_len = CK_ULONG(256)
-            out_buf = (ctypes.c_ubyte * 256)()
+            out_buf = (ctypes.c_ubyte * rsa_len())()
+            out_len = CK_ULONG(len(out_buf))
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), out_buf, byref(out_len))
             if rv != CKR_OK:
                 classify_refusal(

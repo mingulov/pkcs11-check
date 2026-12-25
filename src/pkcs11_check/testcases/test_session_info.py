@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -152,7 +153,7 @@ class TestSessionInfo:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
                 attr_bool(CKA_TOKEN, True),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)

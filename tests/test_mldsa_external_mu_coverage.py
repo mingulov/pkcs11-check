@@ -42,8 +42,8 @@ def test_external_mu_roundtrip_helper_uses_64_byte_mu(
     calls: list[tuple[Any, ...]] = []
     session = SimpleNamespace(raw=object(), sh=11)
 
-    def _gen_keypair(*_args: Any, **kwargs: Any) -> tuple[int, int]:
-        calls.append(("gen", kwargs["mechanism"]))
+    def _gen_keypair(_raw: Any, _sh: int, mechanism: int, *_args: Any) -> tuple[int, int]:
+        calls.append(("gen", mechanism))
         return 101, 202
 
     def _sign_single(_raw: Any, _sh: int, key: int, mechanism: int, mu: bytes) -> bytes:
@@ -61,7 +61,7 @@ def test_external_mu_roundtrip_helper_uses_64_byte_mu(
         calls.append(("verify", key, mechanism, len(mu), signature))
         return mu == tem._EXTERNAL_MU_SAMPLE
 
-    monkeypatch.setattr(tem, "gen_keypair", _gen_keypair)
+    monkeypatch.setattr(tem, "gen_pqc_keypair", _gen_keypair)
     monkeypatch.setattr(tem, "sign_single", _sign_single)
     monkeypatch.setattr(tem, "verify_single", _verify_single)
     monkeypatch.setattr(tem, "destroy_quietly", lambda *_args: None)

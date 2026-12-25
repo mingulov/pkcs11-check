@@ -14,15 +14,11 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 # isort: split
-from pkcs11_check.raw.recipes import (  # noqa: I001
-    RSAUsage,
-    destroy_quietly,
-    gen_rsa_keypair,
-    sign_single,
-)
+from pkcs11_check.raw.recipes import RSAUsage, destroy_quietly, sign_single
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
@@ -37,11 +33,11 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
     CKZ_DATA_SPECIFIED,
 )
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 _SCHEMA = 1
 _RSA_KEY_BITS = 2048
-_RSA_KEY_BYTES = _RSA_KEY_BITS // 8
 
 
 def _case_id(extra: dict[str, Any]) -> str:
@@ -291,13 +287,13 @@ def _run_decrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             )
             _emit_done(case, "malformed")
             return
-        if len(mod_bytes) != _RSA_KEY_BYTES or modulus_bits != _RSA_KEY_BITS:
+        if len(mod_bytes) != rsa_len() or modulus_bits != 8 * rsa_len():
             _emit_attribute(
                 case,
                 state="inconsistent",
                 value_len=len(mod_bytes),
                 modulus_bits=modulus_bits,
-                expected_bits=_RSA_KEY_BITS,
+                expected_bits=8 * rsa_len(),
             )
             _emit_done(case, "malformed")
             return

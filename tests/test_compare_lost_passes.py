@@ -366,3 +366,40 @@ def test_a_file_that_is_no_results_file_is_refused(
         result = PIPED.invoke(app, ["compare-results", *map(str, pair), "--output", "json"])
         assert result.exit_code == 2
         assert says in json.loads(result.stdout)["errors"][0]
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+@pytest.mark.parametrize(
+    ("tests", "lost"),
+    [
+        ({"test_a": "skipped", "test_b": "skipped"}, False),
+        ({"test_a": "skipped", "test_b": "passed"}, True),
+        ({"test_a": "skipped", "test_b": "xfailed"}, True),
+    ],
+)
+def test_a_file_that_is_absent_is_lost_only_if_a_test_of_it_ran(
+    tmp_path: Path, tests: dict[str, str], lost: bool, output: str
+) -> None:
+    """A planned shard leaves out the files whose tests all need an option that is not set."""
+    other = "src/pkcs11_check/testcases/test_rng.py"
+    base = _run(tmp_path / "base", {_FILE: tests, other: {"test_c": "passed"}})
+    current = _run(tmp_path / "current", {other: {"test_c": "passed"}})
+    arguments = ["compare-results", str(base), str(current), "--output", output]
+    result = PIPED.invoke(app, arguments)
+    assert result.exit_code == lost, result.output
+    if output == "json":
+        report = json.loads(result.stdout)
+        assert report["verdict"] == ("regressions" if lost else "no-regressions")
+        assert report["lost"] == ["test_digest.py"]  # absent, as before
+    else:
+        assert ("NO REGRESSIONS" in result.output) is not lost
+
+
+def test_a_file_that_says_nothing_about_its_tests_is_lost_if_it_is_absent(tmp_path: Path) -> None:
+    other = "src/pkcs11_check/testcases/test_rng.py"
+    base = _run(tmp_path / "base", {_FILE: {"test_a": "skipped"}, other: {"test_c": "passed"}})
+    data = json.loads(base.read_text(encoding="utf-8"))
+    del data["units"][0]["counts"]
+    base.write_text(json.dumps(data), encoding="utf-8")
+    current = _run(tmp_path / "current", {other: {"test_c": "passed"}})
+    assert PIPED.invoke(app, ["compare-results", str(base), str(current)]).exit_code == 1

@@ -22,8 +22,6 @@ from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
-    gen_rsa_keypair,
     get_mechanism_info,
     sign_single,
 )
@@ -58,6 +56,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     is_known_error,
