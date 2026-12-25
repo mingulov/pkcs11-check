@@ -144,6 +144,18 @@ def test_a_size_that_was_accepted_before_is_a_contradiction(accepted: int) -> No
     assert _records()[0][0] == "self_contradiction"
 
 
+@pytest.mark.parametrize("code", [MEMORY, int(ck.CKR_HOST_MEMORY)])
+def test_a_token_may_run_out_of_memory_later(code: int) -> None:
+    module = _Module(1 << 20, code)
+    _ask(module, 1 << 20)
+    module.most = 2000
+    with pytest.raises(pytest.xfail.Exception) as raised:
+        _ask(module, 65536)
+    text = str(raised.value)
+    assert "accepts 16 bytes; it accepted 1048576 bytes earlier in this run" in text
+    assert _records() == [("not_operational", "LOW")]
+
+
 def test_another_mechanism_may_have_another_limit() -> None:
     module = _Module(1 << 20)
     _ask(module, 65536)

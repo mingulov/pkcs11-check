@@ -249,9 +249,12 @@ def test_lone_wrap_flag(monkeypatch: pytest.MonkeyPatch, flag: int, function: st
         _run_lone_wrap_flag(monkeypatch, function, flags=flag)
 
 
-def test_unwrap_without_a_key_must_not_work(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("flag", "function"), _LONE_WRAP_FLAGS)
+def test_a_wrap_without_a_key_must_not_work(
+    monkeypatch: pytest.MonkeyPatch, flag: int, function: str
+) -> None:
     with pytest.raises(Failed):
-        _run_lone_wrap_flag(monkeypatch, "C_UnwrapKey", int(CKR_OK), flags=CKF_UNWRAP)
+        _run_lone_wrap_flag(monkeypatch, function, int(CKR_OK), int(CKR_OK), flags=flag)
 
 
 def test_a_wrap_round_trip_needs_no_probe(monkeypatch: pytest.MonkeyPatch) -> None:

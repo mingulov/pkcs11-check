@@ -466,8 +466,8 @@ def _assert_not_lie(
         classify_refusal(
             rv,
             label=f"{entry.mech_name}: {init_name} without a key",
-            # A key cannot be unwrapped without a key. The others may leave the check for later.
-            allow_ok=init_name != "C_UnwrapKey",
+            # An Init function may leave the check for later. These two do all of their work.
+            allow_ok=init_name not in ("C_WrapKey", "C_UnwrapKey"),
             operation=init_name,
             mechanism=entry.mech_name,
         )

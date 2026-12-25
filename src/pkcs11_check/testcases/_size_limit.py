@@ -4,7 +4,8 @@ The standard sets no length that a module must take in one call, and CKR_DATA_LE
 answer to data that is too long. Many hardware tokens take a few kilobytes. So a refusal for the
 length is an expected failure, but only if the same request with little data works in the same
 test: without that nothing shows that the length is the reason, and the refusal keeps its
-verdict. A module that took as much before, and refuses it now, contradicts itself.
+verdict. A module that took as much before, and refuses it now, contradicts itself. Only a lack
+of memory may come later: other objects can fill a token, so it stays an expected failure.
 
 The request with little data is sent only after a refusal, so a module without such a limit
 gets no additional calls.
@@ -35,12 +36,8 @@ from pkcs11_check.raw.types_std import (
     CKR_HOST_MEMORY,
 )
 
-_TOO_LONG = (
-    CKR_DATA_LEN_RANGE,
-    CKR_ENCRYPTED_DATA_LEN_RANGE,
-    CKR_DEVICE_MEMORY,
-    CKR_HOST_MEMORY,
-)
+_NO_MEMORY = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
+_TOO_LONG = (CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_LEN_RANGE, *_NO_MEMORY)
 #: C_GenerateRandom has no data, and no code for a length that it does not like.
 _TOO_MUCH_RANDOM = (CKR_ARGUMENTS_BAD, *_TOO_LONG)
 
@@ -70,7 +67,9 @@ def _is_about_the_length(function: str, rv: int) -> bool:
 
 
 def _fail_if_accepted_before(function: str, mechanism: int | None, size: int, rv: int) -> None:
-    """Fail if the module took as many bytes, or more, before."""
+    """Fail if the module took as many bytes, or more, before, unless its memory is full now."""
+    if rv in _NO_MEMORY:
+        return
     before = _accepted.get((function, mechanism), 0)
     if before < size and same_was_accepted(_kind(function, mechanism, size)):
         before = size
@@ -110,7 +109,12 @@ def judge_refused_length(
     except _NOT_SENT:
         return
     about = function if mechanism is None else f"{function} ({ckm_name(mechanism)})"
-    works = max(small, _accepted.get((function, mechanism), 0))
+    before = _accepted.get((function, mechanism), 0)
+    text = f"{about} refused {size} bytes in one call with {ckr_name(rv)}, but accepts"
+    if before >= size:
+        text += f" {small} bytes; it accepted {before} bytes earlier in this run"
+    else:
+        text += f" {max(small, before)} bytes: the module has a limit on the length"
     xfail_as(
         "not_operational",
         kind="lifecycle",
@@ -119,8 +123,7 @@ def judge_refused_length(
         mechanism=None if mechanism is None else ckm_name(mechanism),
         inherit_mechanism=mechanism is not None,
         actual=rv,
-        summary=f"{about} refused {size} bytes in one call with {ckr_name(rv)}, "
-        f"but accepts {works} bytes: the module has a limit on the length",
+        summary=text,
     )
 
 
