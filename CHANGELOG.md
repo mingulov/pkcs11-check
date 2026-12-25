@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.0] - TBD
+## [0.4.0] - 2026-12-26
 
 Provider Behavior Profile release. It adds a way to measure selected
 behavior of a module, several ways to split a run, and many new and
