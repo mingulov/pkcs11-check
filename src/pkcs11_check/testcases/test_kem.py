@@ -34,6 +34,7 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
 from pkcs11_check.raw.recipes import (
     RSAUsage,
+    cut_short,
     decapsulate_key,
     destroy_quietly,
     encapsulate_key,
@@ -1743,7 +1744,7 @@ class TestMLKEMNegative:
                 _encap_attrs(),
                 "negative-test setup encapsulate",
             )
-            short_ct = ct[:-1]
+            short_ct = cut_short(ct, len(ct) - 1)
             handle = CK_OBJECT_HANDLE(0)
             mech = mech_simple(CKM_ML_KEM)
             tmpl = template(

@@ -34,6 +34,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.pack_mechanisms import mech_string_data
 from pkcs11_check.raw.recipes import (
+    cut_short,
     derive_key,
     destroy_quietly,
     encrypt_single,
@@ -1516,7 +1517,7 @@ class TestMalformedWrappedBlob:
                     rs.raw,
                     rs.sh,
                     wrapping_key,
-                    wrapped[:-1],
+                    cut_short(wrapped, len(wrapped) - 1),
                     entry.mech_id,
                     attrs={
                         CKA_CLASS: CKO_SECRET_KEY,

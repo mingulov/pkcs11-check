@@ -38,6 +38,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import (
     copy_object,
+    cut_short,
     destroy_quietly,
     gen_keypair,
     gen_secret_key,
@@ -839,7 +840,7 @@ class TestDSARaw:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_DSA, digest)
             assert len(sig) > 1
 
-            truncated_sig = sig[:-1]
+            truncated_sig = cut_short(sig, len(sig) - 1)
             result = _dsa_invalid_verify_rejected_or_xfail(
                 rs,
                 pub,
@@ -1137,7 +1138,7 @@ class TestDSAPrehash:
 
             for wrong_sig, label, case_name in (
                 (
-                    sig[:-1],
+                    cut_short(sig, len(sig) - 1),
                     f"CKM_{mech_name_str} wrong-length signature",
                     "wrong-length",
                 ),

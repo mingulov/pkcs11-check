@@ -203,6 +203,19 @@ _REASONS = {
             "test_token_object_survives_session",
         ),
     ),
+    # The first of these changes the PIN of the second token; the second one initializes it.
+    "test_two_slots.py::TestAdministration": (
+        "token_init",
+        (
+            "test_a_new_pin_of_the_second_token_is_none_of_the_tested_one",
+            "test_a_new_second_token_leaves_the_tested_one_as_it_was",
+        ),
+    ),
+    # One wrong try of the user PIN of the second token, then a good login.
+    "test_two_slots.py::TestLogin": (
+        "pin",
+        ("test_a_wrong_pin_on_the_second_token_leaves_the_login_on_the_tested_one",),
+    ),
     "x509/test_attributes.py::TestTrustedCertificateImportSO": (
         "so_login",
         ("test_so_import_trusted_cert",),
