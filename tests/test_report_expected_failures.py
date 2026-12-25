@@ -59,11 +59,13 @@ def test_a_line_without_function_or_code_says_what_happened(tmp_path: Path) -> N
     groups = [
         _group(None, "CKR_DEVICE_ERROR", 2, summary="wrong tag"),
         _group("C_Sign", None, 1, summary="signature is\ntoo long", nodeids=[]),
+        _group(None, "CKR_HOST_MEMORY", 3, summary="got CKR_HOST_MEMORY", nodeids=[]),
     ]
     short, _full = _reports(tmp_path, groups)
     test = "tests/test_x.py::test_None_CKR_DEVICE_ERROR"
     assert f"- 2 x wrong tag: CKR_DEVICE_ERROR - {test}" in short
     assert "- 1 x C_Sign: signature is (+1 more line)" in short
+    assert "- 3 x got CKR_HOST_MEMORY" in short
 
 
 def test_long_list_is_shortened_and_the_other_file_has_all(tmp_path: Path) -> None:

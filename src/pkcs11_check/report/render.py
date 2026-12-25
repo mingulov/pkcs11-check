@@ -328,10 +328,9 @@ def _xfail_rows(groups: list[dict[str, Any]]) -> list[tuple[int, str]]:
     for g in groups:
         call = " ".join(str(g[key]) for key in ("operation", "mechanism") if g.get(key))
         code = str(g.get("actual_ckr") or "")
-        parts = [call, code]
-        if not (g.get("operation") and code):  # the text says what the fields do not
-            parts.insert(1, sanitize_line(str(g.get("summary") or "")))
-        text = ": ".join(part for part in parts if part)
+        # The text says what the fields do not.
+        said = "" if g.get("operation") and code else sanitize_line(str(g.get("summary") or ""))
+        text = ": ".join(part for part in (call, said, "" if code in said else code) if part)
         counts[text] += int(g.get("count", 0))
         if nodeids := g.get("nodeids"):
             tests.setdefault(text, str(nodeids[0]))
