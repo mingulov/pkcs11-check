@@ -24,7 +24,10 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _destroy(first: int, second: int) -> None:
     answers = iter((first, second))
-    raw = SimpleNamespace(C_DestroyObject=lambda *_a: next(answers))
+    raw = SimpleNamespace(
+        C_DestroyObject=lambda *_a: next(answers),
+        C_GetAttributeValue=lambda *_a: ck.CKR_OBJECT_HANDLE_INVALID,
+    )
     rs: Any = SimpleNamespace(raw=raw, sh=1)
     test_resource.TestUseAfterDestroy().test_double_destroy(rs)
 
