@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -38,6 +39,12 @@ pytestmark = pytest.mark.access
 
 def _assert_operation_subprocess_ok(result: ProbeResult, *, context: str) -> None:
     assert_subprocess_completed(result.returncode, result.stdout, result.stderr, context=context)
+    for line in result.stdout.splitlines():
+        if line.startswith("VENDOR_RV:"):
+            _marker, function, code = line.split(":")
+            classify_rv_validity_or_none(
+                int(code), label=context, operation=function, kind="lifecycle"
+            )
     assert "OK:" in result.stdout, (
         f"{context}: child subprocess did not emit an OK marker; "
         f"stdout: {result.stdout[-300:]}; stderr: {result.stderr[-300:]}"

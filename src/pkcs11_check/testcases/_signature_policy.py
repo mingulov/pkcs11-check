@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import NoReturn
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
@@ -25,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 # CK_RVs that mean the module CANNOT run C_Verify for this (mechanism, key) at
@@ -146,12 +149,36 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
             _fail_signature_before_delivery(exc, label, "C_VerifyUpdate")
         # An unknown or unowned phase must never be read as a clean rejection.
         raise exc
+    if isinstance(exc, CkrAssertionError):
+        classify_rv_validity_or_none(
+            exc.rv, label=label, operation=exc.operation or "C_Verify", kind="crypto"
+        )
     xfail_if_known_ckr(
         exc,
         NON_CLEAN_SIGNATURE_REJECT_RVS,
         f"{label}: signature verification rejected with non-clean CKR",
     )
     raise exc
+
+
+@contextmanager
+def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
+    """Judge a vendor-defined code that a call with ``what`` gets, a forgery or a change.
+
+    The module refused, but nobody except its vendor knows why: an expected failure. Every
+    other code goes on to the caller, see `classify_rv_validity_or_none`.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        classify_rv_validity_or_none(
+            exc.rv,
+            label=f"{mechanism}:{what}",
+            operation=exc.operation or "C_Verify",
+            kind="crypto",
+            mechanism=mechanism,
+        )
+        raise
 
 
 def require_rejected(

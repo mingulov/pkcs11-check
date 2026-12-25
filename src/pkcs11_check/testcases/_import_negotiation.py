@@ -457,7 +457,7 @@ def create_object_negotiated(
         except CkrAssertionError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _import_unavailable(on_unsupported)
-            if exc.rv not in (*IMPORT_STORAGE_SHAPE_REJECTS, *_NO_TOKEN_OBJECTS_HERE):
+            if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS and exc.rv not in _NO_TOKEN_OBJECTS_HERE:
                 raise
             # The learned winner stopped working: re-learn from canonical.
         else:

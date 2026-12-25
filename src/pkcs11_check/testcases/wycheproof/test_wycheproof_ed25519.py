@@ -29,7 +29,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
 )
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
-from pkcs11_check.testcases.conftest import is_known_error
+from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
@@ -135,7 +135,7 @@ def _select_eddsa_public_key_encoding_for_wycheproof(
             # Genuine capability absence: this Edwards curve is not supported. Skip stays.
             _UNSUPPORTED_CURVE_OIDS.add(oid)
             pytest.skip(f"Cannot import EdDSA public key: {exc}")
-        if is_known_error(exc, _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
+        if is_known_refusal(exc, _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
             # EDDSA is advertised (has_mechanism gate passed in the caller) and the
             # multi-encoding negotiated import is exhausted -> "advertised but not
             # operational" -> xfail per the classification model (not skip).
@@ -200,7 +200,7 @@ def test_ed25519_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str,
             # Genuine capability absence: Ed25519 not supported. Skip stays.
             _UNSUPPORTED_CURVE_OIDS.add(ed25519_oid)
             pytest.skip(f"Cannot import Ed25519 public key: {exc}")
-        if is_known_error(exc, _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
+        if is_known_refusal(exc, _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
             # EDDSA is advertised (has_mechanism gate passed above) and the
             # negotiated import is exhausted -> "advertised but not operational"
             # -> xfail per the classification model (not skip).
@@ -320,7 +320,7 @@ def test_ed448_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
             # Genuine capability absence: Ed448 not supported. Skip stays.
             _UNSUPPORTED_CURVE_OIDS.add(ed448_oid)
             pytest.skip(f"Cannot import Ed448 public key: {exc}")
-        if is_known_error(exc, _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
+        if is_known_refusal(exc, _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
             # EDDSA is advertised (has_mechanism gate passed above) and the
             # negotiated import is exhausted -> "advertised but not operational"
             # -> xfail per the classification model (not skip).

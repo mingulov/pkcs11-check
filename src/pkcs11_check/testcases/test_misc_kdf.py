@@ -3664,9 +3664,12 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
             if control_terminal is not None:
                 cfound = None
             else:
-                pytest.skip(
+                skip_refused(
+                    exc.rv,
                     f"{label}: control digest refused ({exc.operation} "
-                    f"{ckr_name(exc.rv)}); oracle untestable"
+                    f"{ckr_name(exc.rv)}); oracle untestable",
+                    label=label,
+                    operation=exc.operation,
                 )
         except _DigestLengthDefectError as exc:
             # Unconditional, as today: an impossible digest length on

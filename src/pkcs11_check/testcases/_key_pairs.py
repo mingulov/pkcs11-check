@@ -20,7 +20,7 @@ from typing import Any
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import RSAUsage
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -106,7 +106,7 @@ def _judge_refusal(exc: CkrAssertionError, mechanism: int) -> None:
     """Return if another template may be tried after ``exc``; raise otherwise."""
     from pkcs11_check.classification import fail_as
 
-    if exc.rv not in USES_REFUSED_RVS:
+    if exc.rv not in USES_REFUSED_RVS and not is_vendor_defined_ckr(exc.rv):
         raise exc
     if exc.accepted_before:
         fail_as(

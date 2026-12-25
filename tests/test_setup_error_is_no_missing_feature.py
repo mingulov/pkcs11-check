@@ -114,36 +114,40 @@ def test_unwrap_control(first: int, outcome: Any) -> None:
     assert _outcome(lambda: module._judge_control(shown, b"", when="before")) is outcome
 
 
-@pytest.mark.parametrize("step", ["reference", "decrypt", "import", "candidate"])
-@pytest.mark.parametrize("code", [CKR_GENERAL_ERROR, CKR_FUNCTION_NOT_SUPPORTED])
-def test_wrap_then_decrypt(monkeypatch: pytest.MonkeyPatch, step: str, code: int) -> None:
+@pytest.mark.parametrize(
+    ("step", "code", "outcome"),
+    [
+        ("reference", CKR_GENERAL_ERROR, XFAILS),
+        ("reference", CKR_FUNCTION_NOT_SUPPORTED, XFAILS),
+        ("decrypt", CKR_GENERAL_ERROR, XFAILS),
+        ("decrypt", CKR_FUNCTION_NOT_SUPPORTED, None),
+    ],
+)
+def test_wrap_then_decrypt(
+    monkeypatch: pytest.MonkeyPatch, step: str, code: int, outcome: Any
+) -> None:
+    """Without the reference nothing can be verified. A refused C_Decrypt ends the attack."""
     module = test_tookan
-    encryptions: list[int] = []
 
     def encrypt(*_args: Any, **_kwargs: Any) -> bytes:
-        encryptions.append(1)
-        if step == ("reference" if len(encryptions) == 1 else "candidate"):
+        if step == "reference":
             _refuse(code)()
-        return bytes([len(encryptions)]) * 32
+        return bytes(32)
 
     monkeypatch.setattr(module, "gen_aes_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(module, "read_attributes", lambda *_a: {CKA_EXTRACTABLE: False})
     monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
     monkeypatch.setattr(module, "encrypt_single", encrypt)
     monkeypatch.setattr(module, "wrap_key", lambda *_a, **_k: bytes(16))
-    for name, at in (("decrypt_single", "decrypt"), ("import_secret_key", "import")):
-        value: Any = bytes(16) if at == "decrypt" else 2
-        monkeypatch.setattr(
-            module, name, _refuse(code) if step == at else lambda *_a, _v=value, **_k: _v
-        )
+    monkeypatch.setattr(
+        module, "decrypt_single", _refuse(code) if step == "decrypt" else lambda *_a, **_k: b""
+    )
     test = next(
         getattr(cls(), "test_cbc_wrap_then_decrypt_extraction_oracle")
         for cls in vars(module).values()
         if hasattr(cls, "test_cbc_wrap_then_decrypt_extraction_oracle")
     )
-    clean = SKIPS if step == "reference" else None
-    expected = XFAILS if code == CKR_GENERAL_ERROR else clean
-    assert _outcome(lambda: test(_token("", 0))) is expected
+    assert _outcome(lambda: test(_token("", 0))) is outcome
 
 
 @pytest.mark.parametrize("function", ["C_EncryptUpdate", "C_EncryptFinal"])

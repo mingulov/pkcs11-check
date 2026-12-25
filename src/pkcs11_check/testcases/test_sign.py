@@ -482,6 +482,8 @@ class TestDSASignature:
         rs = p11_raw_session
         if not rs.has_mechanism("DSA_SHA256"):
             pytest.skip("CKM_DSA_SHA256 not supported")
+        skip_unless_mechanism(rs, "DSA_PARAMETER_GEN")
+        skip_unless_mechanism(rs, "DSA_KEY_PAIR_GEN")
 
         # Step 1: Generate DSA domain parameters
         dsa_tmpl = template(attr_ulong(CKA_PRIME_BITS, 2048))

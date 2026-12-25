@@ -27,7 +27,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     set_attributes,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -560,6 +561,13 @@ class TestCrossSessionModification:
                             label="CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)",
                             operation="C_SetAttributeValue",
                             summary=("Module treats CKA_VALUE as read-only after object creation"),
+                        )
+                    if isinstance(e, CkrAssertionError):
+                        classify_rv_validity_or_none(
+                            e.rv,
+                            label="CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)",
+                            operation="C_SetAttributeValue",
+                            kind="metadata",
                         )
                     raise
 

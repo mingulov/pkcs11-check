@@ -57,6 +57,7 @@ from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
@@ -895,6 +896,12 @@ class TestTokenAttributePromotion:
                         kind="policy",
                     )
                     return
+                classify_rv_validity_or_none(
+                    e.rv,
+                    label="CKA_TOKEN promotion",
+                    operation="C_SetAttributeValue",
+                    kind="policy",
+                )
                 raise
 
             # SetAttribute returned CKR_OK; verify the change actually

@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SIGNATURE_INVALID,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -270,7 +271,7 @@ def _fail_if_valid_signature_rejected(rv: int, *, operation: str) -> None:
 
 
 def _message_verify_rejection(rv: int, *, operation: str) -> bool:
-    if rv in NON_CLEAN_SIGNATURE_REJECT_RVS:
+    if lists_refusal(rv, NON_CLEAN_SIGNATURE_REJECT_RVS):
         xfail_as(
             "nonspec_reject",
             label=f"{operation}:wrong-signature",

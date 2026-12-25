@@ -49,6 +49,7 @@ from pkcs11_check.testcases.acvp.aes.base import _import_aes_key, _load_vectors
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
+    is_known_refusal,
     skip_unless_mechanism_flag,
 )
 
@@ -255,7 +256,8 @@ def test_acvp_aes_kw_unwrap(p11_module_session: Any, vec_id: str, vec: dict[str,
                 mech_param=mech,
             )
         except AssertionError as exc:
-            if isinstance(exc, CkrAssertionError) and is_known_error(exc, _UNWRAP_REJECT_RVS):
+            refused = is_known_refusal if test_passed else is_known_error
+            if isinstance(exc, CkrAssertionError) and refused(exc, _UNWRAP_REJECT_RVS):
                 if not test_passed:
                     xfail_vacuous_reject(
                         _wrap_operability(rs, "AES_KEY_WRAP", "decrypt"),
@@ -417,7 +419,8 @@ def test_acvp_aes_kwp_unwrap(p11_module_session: Any, vec_id: str, vec: dict[str
                 mech_param=mech,
             )
         except AssertionError as exc:
-            if isinstance(exc, CkrAssertionError) and is_known_error(exc, _UNWRAP_REJECT_RVS):
+            refused = is_known_refusal if test_passed else is_known_error
+            if isinstance(exc, CkrAssertionError) and refused(exc, _UNWRAP_REJECT_RVS):
                 if not test_passed:
                     xfail_vacuous_reject(
                         _wrap_operability(rs, "AES_KEY_WRAP_KWP", "decrypt"),

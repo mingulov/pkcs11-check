@@ -31,6 +31,7 @@ from pkcs11_check.raw.rv import (
     expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -287,7 +288,7 @@ def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
         mechanism=name,
         expected=CKR_OK,
         actual=rv,
-        summary=f"{label} was refused with {ckr_name(rv)}, so the test did not run",
+        summary=f"{label} was refused with {refusal_name(rv)}, so the test did not run",
     )
 
 

@@ -40,7 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SALSA20,
     CKM_SALSA20_KEY_GEN,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -266,7 +266,8 @@ class TestPoly1305:
             data = b"original message"
             tampered = b"tampered message"
             tag = sign_single(rs.raw, rs.sh, key, CKM_POLY1305, data)
-            result = verify_single(rs.raw, rs.sh, key, CKM_POLY1305, tampered, tag)
+            with vendor_code_xfails("a MAC over changed data", mechanism="CKM_POLY1305"):
+                result = verify_single(rs.raw, rs.sh, key, CKM_POLY1305, tampered, tag)
             require_rejected(
                 result,
                 what="a MAC over changed data",

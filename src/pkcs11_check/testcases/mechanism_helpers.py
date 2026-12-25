@@ -94,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
@@ -346,7 +347,7 @@ def _skip_if_keygen_mechanism_absent(rs: Any, keygen_mech: int, mech_name: str) 
 
 
 def _xfail_if_keygen_runtime_reject(rv: int, mech_name: str) -> None:
-    if rv not in _KEYGEN_RUNTIME_REJECT_RVS:
+    if not lists_refusal(rv, _KEYGEN_RUNTIME_REJECT_RVS):
         return
     from pkcs11_check.classification import classify
 
@@ -375,7 +376,7 @@ def _pbkdf2_keygen_mechanism() -> Any:
 def _xfail_if_keypair_runtime_reject(exc: CkrAssertionError, mech_name: str) -> None:
     from pkcs11_check.classification import classify
 
-    if exc.rv not in _KEYPAIR_RUNTIME_REJECT_RVS:
+    if not lists_refusal(exc.rv, _KEYPAIR_RUNTIME_REJECT_RVS):
         return
     classify(
         "not_operational",

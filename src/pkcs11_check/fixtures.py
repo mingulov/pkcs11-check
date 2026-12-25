@@ -70,6 +70,20 @@ def _apply_rv_trace(raw: RawPKCS11, p11_config: P11TestConfig) -> None:
     """
     if p11_config.rv_trace:
         raw.enable_rv_trace(maxlen=p11_config.rv_trace_compact)
+    else:
+        _end_own_rv_trace(raw, p11_config)
+
+
+def _end_own_rv_trace(raw: RawPKCS11, p11_config: P11TestConfig) -> None:
+    """Switch off a trace that a test enabled for itself.
+
+    ``raw`` lives as long as the process, so the trace would go on in every later test. The
+    session fixtures call this after the test too: a test that uses only ``p11_module`` has no
+    reset point of its own. The report of the test already has its trace by then.
+    """
+    disable = getattr(raw, "disable_rv_trace", None)
+    if disable is not None and not p11_config.rv_trace:
+        disable()
 
 
 def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any]) -> P11TestConfig:
@@ -521,6 +535,7 @@ def p11_session(p11_module: P11Module, p11_config: P11TestConfig) -> Generator[A
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
+        _end_own_rv_trace(raw, p11_config)
         _teardown_session(raw, sh, logged_in, fixture_name="p11_session")
         # This is a fresh function-scoped session: a reopen request raised by a
         # recipe here refers to THIS (now-closed) session, not the shared one, so
@@ -1062,6 +1077,7 @@ def _raw_session_lifetime(
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
+        _end_own_rv_trace(raw, p11_config)
         name = "p11_public_raw_session" if public_only else "p11_raw_session"
         _teardown_session(raw, sh, logged_in, fixture_name=name)
         # Fresh function-scoped session: discard any reopen request a recipe
@@ -1287,5 +1303,6 @@ def p11_module_session(
     try:
         yield session
     finally:
+        _end_own_rv_trace(raw, p11_config)
         if fast_reuse and getattr(request.node, MODULE_SESSION_CALL_FAILED_ATTR, False):
             holder.require_health_check()

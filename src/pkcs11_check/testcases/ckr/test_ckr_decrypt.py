@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
+    CKF_DECRYPT,
     CKG_MGF1_SHA1,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
@@ -49,6 +50,7 @@ from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -143,6 +145,7 @@ class TestDecryptDataErrors:
     ) -> None:
         """AES-ECB with non-block-aligned ciphertext -> CKR_ENCRYPTED_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_DECRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-ECB decrypt-length setup")
         try:
             mech = mech_simple(CKM_AES_ECB)
@@ -169,6 +172,7 @@ class TestDecryptDataErrors:
     def test_ecb_garbage_ciphertext(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """AES-ECB decrypt of garbage (block-aligned) - may return data or error."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_DECRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-ECB garbage setup")
         try:
             exp = CKR_DECRYPT["encrypted_data_invalid"]
@@ -190,6 +194,7 @@ class TestDecryptDataErrors:
     def test_rsa_ciphertext_wrong_length(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA-PKCS decrypt with wrong ciphertext length -> CKR_ENCRYPTED_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_DECRYPT))
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             exp = CKR_DECRYPT["rsa_ciphertext_wrong_length"]
@@ -212,8 +217,7 @@ class TestDecryptDataErrors:
     def test_cbc_pad_bad_padding(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """AES-CBC-PAD decrypt garbage -> CKR_ENCRYPTED_DATA_INVALID (bad padding)."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CBC_PAD"):
-            pytest.skip("AES_CBC_PAD not supported")
+        skip_unless_mechanism_flag(rs, CKM_AES_CBC_PAD, int(CKF_DECRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-CBC-PAD decrypt setup")
         try:
             mech = mech_bytes(CKM_AES_CBC_PAD, b"\x00" * 16)

@@ -79,7 +79,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     destroy_returned_handles,
-    is_known_error,
+    is_known_refusal,
     reject_or_classify,
 )
 
@@ -162,7 +162,7 @@ def _read_provider_attribute(
             mechanism=mechanism,
         )
     except AssertionError as exc:
-        if is_known_error(exc, error_rvs):
+        if is_known_refusal(exc, error_rvs):
             C.record_as(
                 "not_operational",
                 kind="metadata",
@@ -633,7 +633,7 @@ class TestWTLSPreMasterKeyGen:
                 if key.value != 0:
                     destroy_quietly(rs.raw, rs.sh, key.value)
         except AssertionError as exc:
-            if is_known_error(exc, _WTLS_ERROR_RVS):
+            if is_known_refusal(exc, _WTLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -706,7 +706,7 @@ class TestWTLSPreMasterKeyGen:
                 if key.value != 0:
                     destroy_quietly(rs.raw, rs.sh, key.value)
         except AssertionError as exc:
-            if is_known_error(exc, _WTLS_ERROR_RVS):
+            if is_known_refusal(exc, _WTLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -820,7 +820,7 @@ class TestWTLSPreMasterKeyGen:
                     destroy_quietly(rs.raw, rs.sh, key1.value)
             _raise_strongest(hard_results)
         except AssertionError as exc:
-            if is_known_error(exc, _WTLS_ERROR_RVS):
+            if is_known_refusal(exc, _WTLS_ERROR_RVS):
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -914,7 +914,7 @@ class TestWTLSMasterKeyDerive:
                     if derived != 0:
                         destroy_quietly(rs.raw, rs.sh, derived)
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -997,7 +997,7 @@ class TestWTLSMasterKeyDeriveDHECC:
                     if derived != 0:
                         destroy_quietly(rs.raw, rs.sh, derived)
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1100,7 +1100,7 @@ class TestWTLSKeyAndMacDerive:
                     destroy_returned_handles(rs, out.hMacSecret, out.hKey)
                 _raise_strongest(hard_results)
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1205,7 +1205,7 @@ class TestWTLSKeyAndMacDerive:
                     destroy_returned_handles(rs, out.hMacSecret, out.hKey)
                 _raise_strongest(hard_results)
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1399,7 +1399,7 @@ class TestWTLSKeyAndMacDerive:
                         )
                     )
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1477,7 +1477,7 @@ class TestWTLSPRF:
                     mechanism="CKM_WTLS_PRF",
                 )
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1539,7 +1539,7 @@ class TestWTLSPRF:
                 )
                 assert val1 != val2, "WTLS PRF seed change did not affect derived output"
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1575,7 +1575,7 @@ class TestWTLSPRF:
                 )
                 assert val1 != val2, "WTLS PRF label change did not affect derived output"
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1634,7 +1634,7 @@ class TestWTLSPRF:
                     mechanism="CKM_WTLS_PRF",
                 )
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",
@@ -1678,7 +1678,7 @@ class TestWTLSPRF:
                     mechanism="CKM_WTLS_PRF",
                 )
             except AssertionError as exc:
-                if is_known_error(exc, _WTLS_ERROR_RVS):
+                if is_known_refusal(exc, _WTLS_ERROR_RVS):
                     classify(
                         "not_operational",
                         kind="crypto",

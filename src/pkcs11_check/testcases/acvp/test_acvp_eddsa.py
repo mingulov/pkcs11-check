@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._eddsa_public_key import (
     import_eddsa_public_key_with_supported_encoding,
     select_eddsa_public_key_encoding,
@@ -274,9 +275,10 @@ class TestEdDsaKeyVer:
                     attrs={CKA_VERIFY: True},
                 )
             except AssertionError as e:
-                if is_known_error(e, _KEYVER_IMPORT_REJECT_RVS):
-                    if not vec["expected_pass"]:
+                if not vec["expected_pass"]:
+                    if is_known_error(e, _KEYVER_IMPORT_REJECT_RVS):
                         return
+                else:
                     xfail_if_known_ckr(
                         e,
                         _KEYVER_IMPORT_REJECT_RVS,
@@ -323,6 +325,14 @@ class TestEdDsaKeyVer:
                         summary=f"{vec_id}: imported valid EdDSA key is unusable for C_Verify",
                         source=vec.get("_source"),
                         vector_id=vec.get("_vector_id"),
+                    )
+                if isinstance(exc, CkrAssertionError):
+                    classify_rv_validity_or_none(
+                        exc.rv,
+                        label=f"{vec_id}:EDDSA:verify",
+                        operation=exc.operation or "C_Verify",
+                        kind="crypto",
+                        mechanism="CKM_EDDSA",
                     )
                 raise
 

@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKF_ENCRYPT,
     CKM_AES_ECB,
     CKM_SHA256,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -37,6 +38,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     classify_refusal,
     gen_aes_key_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.security
@@ -72,6 +74,7 @@ class TestCKRDataErrors:
     def test_ckr_data_len_range_ecb(self, p11_raw_session: Any) -> None:
         """Non-block-aligned data in AES-ECB triggers CKR_DATA_LEN_RANGE."""
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_ECB, int(CKF_ENCRYPT))
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_AES_ECB)

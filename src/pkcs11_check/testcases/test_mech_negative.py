@@ -89,6 +89,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
+from pkcs11_check.testcases._import_negotiation import _ImportRefusals
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
@@ -121,10 +122,8 @@ pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.negative]
 
 _P256_OID: bytes = encode_named_curve_parameters("secp256r1")
 _SECRET_KEY_RECIPE_STYLES = frozenset({"symmetric", "fixed_length", "generic"})
-_WRONG_KEY_SETUP_REJECTS = (
-    *IMPORT_STORAGE_SHAPE_REJECTS,
-    CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
+_WRONG_KEY_SETUP_REJECTS = _ImportRefusals(
+    (*IMPORT_STORAGE_SHAPE_REJECTS, CKR_KEY_SIZE_RANGE, CKR_KEY_TYPE_INCONSISTENT)
 )
 _NO_SPECIFIC_WRAP_PERMISSION_RVS: tuple[int, ...] = ()
 _MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)

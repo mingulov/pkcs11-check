@@ -36,7 +36,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     gen_aes_key as _raw_gen_aes_key,
 )
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -79,6 +79,8 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
@@ -142,7 +144,7 @@ def _skip_unless_mechanism(rs: Any, name: str) -> None:
 
 
 def _xfail_if_aes_keygen_rv(rv: int, context: str) -> None:
-    if rv in AES_KEYGEN_RUNTIME_REJECT_RVS:
+    if lists_refusal(rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
         classify(
             "not_operational",
             label=context,
@@ -520,6 +522,13 @@ class TestROTokenObjectMutation:
                     if "C_SetAttributeValue succeeded" in str(e):
                         raise
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
+                        if isinstance(e, CkrAssertionError):
+                            classify_rv_validity_or_none(
+                                e.rv,
+                                label="change of a token object in a read-only session",
+                                operation="C_SetAttributeValue",
+                                kind="policy",
+                            )
                         raise
             finally:
                 close_session_quietly(rs.raw, ro_sh)
