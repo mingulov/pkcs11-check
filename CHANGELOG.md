@@ -162,7 +162,11 @@ Now a failure:
 - An error for a genuine published signature, after the module verified as much
   with the same mechanism. Wrong signatures are judged as before.
 - A generated secret key with constant bytes. This is a critical finding too.
-- A signature buffer of the size that the module asked for, and then refuses.
+- A signature buffer of the size that the module asked for, and then refuses,
+  whatever error it gives. This includes `C_SignFinal`.
+- A key that says it wants a login for each use, and signs without it.
+- A wrong KEM secret on a token that never shows the value of a key. It was an
+  expected failure.
 - An AES-GCM tag that is shorter than requested.
 - An output of more than 4 GiB that is missing or wrong at its end. A digest or
   HMAC of more than 512 MiB from a module that keeps the length in 32 bits.
@@ -237,6 +241,13 @@ No longer a failure:
   per call than asked for.
 - Small, slow or strict tokens: few sessions, one use per key, no random
   generator, no AES-ECB, fixed PIN lengths, little room for keys.
+- Tokens that make every IV themselves, never show the value of a key, or want a
+  login for each use of a private key. The tests then use what the token allows.
+  The login takes the PIN that has just worked, and stops for good after one
+  refusal.
+- A length above the exact one with `CKR_BUFFER_TOO_SMALL`, up to 1024 bytes. A
+  shorter one is still a failure.
+- A second `C_AsyncComplete` that gives the same result again.
 - Requests of the tests that were not valid, such as a missing mechanism
   parameter or a wrong `CK_BBOOL` size.
 - Requests that were incomplete or wrong in tests of unwrapped, derived and
