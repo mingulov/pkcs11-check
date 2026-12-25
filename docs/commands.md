@@ -98,6 +98,45 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 **If a token is lost during the run.** After a file that did not pass, and once more at the end, a worker confirms that its token is still there. A lost token gets no more files; the other workers run them. The last worker goes on, as a run on one token does. The run then fails and is marked incomplete, and `lost_targets` in `results.json` gives the reason and the files that ran since the token was last confirmed: findings in them can come from the missing token and not from the module. A merge keeps this, and the report shows it first. A file that gives its token a new label or serial number looks like a lost token too; use `--workers 1` for such tests.
 
+### Several slots on one server
+
+Some modules are a client of a server that has many slots. One server is enough for several workers: make one slot for each worker, give every token its own label, and name the tokens by label. A slot number can change when the server starts again, a label does not.
+
+```toml
+[[worker]]
+id = "slot1"
+uri = "pkcs11:token=pkcs11-check-1"
+
+[[worker]]
+id = "slot2"
+uri = "pkcs11:token=pkcs11-check-2"
+```
+
+All workers then use the same server at the same time. Before you rely on the results, know this:
+
+- **Compare once with one worker.** A test that passes alone and fails with four workers has met a limit of the server, or a value that all slots share.
+- **A server that dies takes all slots with it.** Stop the run then: the failures after that point say nothing about the module.
+- **A request that never ends keeps costing time.** The test ends at its `--timeout`, but the server can go on computing and slow down the other slots. A timeout in another file can come from this. Repeat that file on a fresh server before you call it a finding.
+- **Keep the store in memory** if the server can do that. The tests make and delete many objects.
+
+The repository has two scripts for local runs and for its own CI. They make the tokens in memory, write the worker list, run the command and delete everything afterwards. Both need Linux.
+
+```bash
+# BouncyHSM: one server, four slots. Needs the ASP.NET Core 10 runtime (dotnet).
+export VERSION=2.4.0 SHA256=24317bae53ed3963b0479afb2af1f5f98c58be844232bd07f6a11cffbfca6310
+bash .github/bouncyhsm/fetch.sh ~/bouncyhsm
+P11TEST_SO_PIN=12345678 bash .github/bouncyhsm/with-tokens.sh ~/bouncyhsm 4 \
+  uv run pkcs11-check test --module ~/bouncyhsm/native/Linux-x64/BouncyHsm.Pkcs11Lib.so --pin 1234
+
+# Haskoki: four tokens, each with a store of its own.
+export VERSION=0.9.0.0 SHA256=3575a8c9c392768abe4663d38e90c8ebda8f92598a6e2757a6f27dc5f6d2b146
+bash .github/haskoki/fetch.sh ~/haskoki
+P11TEST_SO_PIN=12345678 bash .github/haskoki/with-tokens.sh ~/haskoki 4 \
+  uv run pkcs11-check test --module ~/haskoki/lib/libhaskoki.so --pin 1234
+```
+
+`BOUNCYHSM_LOG=FILE` keeps the log of the server. If the server ends before the tests, the script stops them, prints that log and returns 3.
+
 ### Shared or network HSMs
 
 Run against a **dedicated, disposable test token or partition**. Use one

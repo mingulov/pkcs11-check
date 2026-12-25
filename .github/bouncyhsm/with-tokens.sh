@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start one BouncyHSM server with several slots, then run a pkcs11-check command on them.
 # Usage: with-tokens.sh DIR COUNT COMMAND...
-# DIR is the unpacked release. Needs the ASP.NET Core 10 runtime: `dotnet` on PATH, or the
+# DIR is the folder that fetch.sh filled. Needs the ASP.NET Core 10 runtime: `dotnet` on PATH, or the
 # program that DOTNET names. Adds --worker-config and --workers COUNT to the command: every
 # worker gets a slot of its own, and all slots belong to the same server.
 # BOUNCYHSM_LOG=FILE keeps the log of the server. If the server ends before the command,

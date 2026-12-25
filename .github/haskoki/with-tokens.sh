@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make fresh Haskoki tokens in RAM, then run a pkcs11-check command on them.
 # Usage: with-tokens.sh DIR COUNT COMMAND...
-# DIR is the unpacked release. Adds --worker-config and --workers COUNT to the command.
+# DIR is the folder that fetch.sh filled. Adds --worker-config and --workers COUNT to the command.
 set -euo pipefail
 
 dir="$(cd "$1" && pwd)"

@@ -550,6 +550,77 @@ jobs:
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
 
+  provider-released:
+    # Two modules that their projects publish ready to run, each on four tokens at once
+    # and one after the other. Haskoki (Apache-2.0) has many old and rare mechanisms; each
+    # token is a store of its own. BouncyHSM (BSD-3-Clause) is a server with a small client
+    # module: its four tokens are slots of ONE server, and its cryptography is BouncyCastle.
+    # Haskoki runs every test, BouncyHSM every test except the big vector files.
+    # Nothing of them is published here.
+    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    permissions:
+      contents: read
+    # Has the ASP.NET Core 10 runtime that the BouncyHSM server needs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - module: haskoki
+            version: 0.9.0.0
+            sha256: 3575a8c9c392768abe4663d38e90c8ebda8f92598a6e2757a6f27dc5f6d2b146
+            file: lib/libhaskoki.so
+            marker: ""
+            min-total: 100000
+            min-passed: 80000
+          - module: bouncyhsm
+            version: 2.4.0
+            sha256: 24317bae53ed3963b0479afb2af1f5f98c58be844232bd07f6a11cffbfca6310
+            file: native/Linux-x64/BouncyHsm.Pkcs11Lib.so
+            marker: "not (wycheproof or acvp or cctv)"
+            min-total: 11000
+            min-passed: 5000
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Get the released module
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: bash ".github/${{ matrix.module }}/fetch.sh" "$HOME/module"
+      # Written by the provider-freehsm job.
+      - name: Cache the test data
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/share/pkcs11-check/data
+          key: testdata-all-${{ hashFiles('src/pkcs11_check/testcases/data/sources.toml') }}
+      - name: Fetch the pinned test data
+        run: uv run pkcs11-check fetch-data all
+      - name: Run the tests on four tokens in RAM
+        env:
+          P11TEST_SO_PIN: "12345678"
+          P11TEST_DISABLED_TESTS_FILE: .github/${{ matrix.module }}/left-out-tests.txt
+        run: |
+          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
+          grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
+          results="$RUNNER_TEMP/released/results.json"
+          status=0
+          bash ".github/${{ matrix.module }}/with-tokens.sh" "$HOME/module" 4 \
+            uv run pkcs11-check test \
+            --module "$HOME/module/${{ matrix.file }}" \
+            --pin 1234 \
+            --timeout 180 \
+            --isolation auto \
+            --marker "${{ matrix.marker }}" \
+            --output json --output-file "$results" || status=$?
+          uv run python scripts/check_gate_results.py "$results" \
+            --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
+
   windows-arm64:
     # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type
     # from the headers of Python and of the module. The provider is NSS softoken from
