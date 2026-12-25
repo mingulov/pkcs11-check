@@ -26,6 +26,7 @@ from pkcs11_check.raw.recipes import import_ec_public_key, sign_single, verify_s
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _signature_policy as signature_policy
 from pkcs11_check.testcases import _well_formed as well_formed
+from pkcs11_check.testcases import test_access_control as access_control
 from pkcs11_check.testcases import test_aead as aead
 from pkcs11_check.testcases import test_attribute_enforcement as enforcement
 from pkcs11_check.testcases import test_attribute_fuzz as attribute_fuzz
@@ -35,6 +36,7 @@ from pkcs11_check.testcases import test_oaep_parameter_fidelity as oaep
 from pkcs11_check.testcases import test_object_visibility as visibility
 from pkcs11_check.testcases import test_pin as pin
 from pkcs11_check.testcases import test_pss_parameter_fidelity as pss
+from pkcs11_check.testcases import test_ro_session_restrictions as read_only
 from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object
 from pkcs11_check.testcases.security import test_api_security as api_security
 from tests._scripted_objects import ObjectStore, through_the_call_layer, ulong
@@ -256,6 +258,11 @@ _FORBIDDEN_CHANGES: list[Callable[[Any], None]] = [
     _ESCALATION.test_sensitive_cannot_be_set_false,
     _COPY.test_copy_cannot_escalate_extractable,
     _COPY.test_copy_cannot_downgrade_sensitive,
+    access_control.TestModifiableAttribute().test_modifiable_false_blocks_set_attribute,
+]
+_READ_ONLY_SESSION: list[Callable[[Any], None]] = [
+    read_only.TestROTokenObjectMutation().test_set_attribute_token_object_in_ro_fails,
+    read_only.TestROTokenObjectMutation().test_copy_token_object_in_ro_as_token_fails,
 ]
 #: The module may refuse these.
 _OPTIONAL_CHANGES: list[Callable[[Any], None]] = [
@@ -282,6 +289,16 @@ def _with_keys(module: Module, monkeypatch: pytest.MonkeyPatch) -> Any:
         _open_rw_session=gives(1),
         close_session_quietly=gives(None),
     )
+    replace(monkeypatch, access_control, _require_aes_keygen=gives(None), gen_aes_key=make_key)
+    replace(
+        monkeypatch,
+        read_only,
+        skip_if_token_write_protected=gives(None),
+        _gen_ro_setup_aes_key=make_key,
+        raw_open_session=gives(1),
+        close_session_quietly=gives(None),
+        _find_ours=gives([5]),
+    )
     return _session(module)
 
 
@@ -295,7 +312,7 @@ def _with_keys(module: Module, monkeypatch: pytest.MonkeyPatch) -> Any:
         (UNDEFINED, "fail"),
     ],
 )
-@pytest.mark.parametrize("test", [*_FORBIDDEN_CHANGES, *_OPTIONAL_CHANGES])
+@pytest.mark.parametrize("test", [*_FORBIDDEN_CHANGES, *_READ_ONLY_SESSION, *_OPTIONAL_CHANGES])
 def test_a_change_that_is_refused(
     module: Module,
     with_keys: Any,
@@ -303,18 +320,20 @@ def test_a_change_that_is_refused(
     code: int,
     wanted: str,
 ) -> None:
+    if test in _READ_ONLY_SESSION and wanted == "pass":
+        code = int(ck.CKR_SESSION_READ_ONLY)
     module.change = code
     if test is _OPTIONAL_CHANGES[1] and wanted == "pass":
         wanted = "xfail"  # it records that data objects cannot be changed
     assert outcome(lambda: test(with_keys)) == wanted
 
 
-@pytest.mark.parametrize("test", _FORBIDDEN_CHANGES)
+@pytest.mark.parametrize("test", [*_FORBIDDEN_CHANGES, *_READ_ONLY_SESSION])
 def test_a_forbidden_change_that_is_made(with_keys: Any, test: Callable[[Any], None]) -> None:
     assert outcome(lambda: test(with_keys)) == "fail"
 
 
-@pytest.mark.parametrize("test", _FORBIDDEN_CHANGES[2:])
+@pytest.mark.parametrize("test", _FORBIDDEN_CHANGES[2:4])
 def test_an_error_after_a_forbidden_copy_is_no_refusal(
     module: Module, with_keys: Any, test: Callable[[Any], None]
 ) -> None:

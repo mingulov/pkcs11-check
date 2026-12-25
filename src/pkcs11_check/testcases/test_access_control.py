@@ -113,7 +113,7 @@ from pkcs11_check.testcases._further_session import (
     open_in_place,
     own_session_replaced,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, xfail_poor_code
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -484,9 +484,11 @@ class TestModifiableAttribute:
                     },
                 ):
                     return
+                label = "change of a CKA_MODIFIABLE=False key"
+                xfail_poor_code(e, label=label, kind="policy", inherit_mechanism=False)
                 classify_rv_validity_or_none(
                     e.rv,
-                    label="change of a CKA_MODIFIABLE=False key",
+                    label=label,
                     operation="C_SetAttributeValue",
                     kind="policy",
                 )

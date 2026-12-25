@@ -82,7 +82,11 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, require_verified
+from pkcs11_check.testcases._genuine_data import (
+    fail_if_called_invalid,
+    require_verified,
+    xfail_poor_code,
+)
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
@@ -522,10 +526,12 @@ class TestROTokenObjectMutation:
                     if "C_SetAttributeValue succeeded" in str(e):
                         raise
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
+                        what = "change of a token object in a read-only session"
+                        xfail_poor_code(e, label=what, kind="policy", inherit_mechanism=False)
                         if isinstance(e, CkrAssertionError):
                             classify_rv_validity_or_none(
                                 e.rv,
-                                label="change of a token object in a read-only session",
+                                label=what,
                                 operation="C_SetAttributeValue",
                                 kind="policy",
                             )
@@ -567,12 +573,14 @@ class TestROTokenObjectMutation:
                 except AssertionError as e:
                     if not isinstance(e, CkrAssertionError):
                         raise
+                    what = "copy of a token object to the token in a read-only session"
+                    xfail_poor_code(e, label=what, kind="policy", inherit_mechanism=False)
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS) and not is_clean_refusal(e):
                         raise
                     classify_negative_rv(
                         e.rv,
                         _RO_MUTATION_REJECT_RVS,
-                        label="copy of a token object to the token in a read-only session",
+                        label=what,
                         operation="C_CopyObject",
                         kind="policy",
                     )
