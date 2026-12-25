@@ -269,6 +269,10 @@ creates, copies, changes, destroys or searches objects is therefore known as an 
   Without `CKA_PRIVATE` the choice of the module is not known, and that is a case of its own.
   A copy has what it does not ask for from its source, and the source is part of the call. For a
   search it is the class in the template;
+- the curve (`CKA_EC_PARAMS`) or parameter set (`CKA_PARAMETER_SET`) of the key by name, from the
+  template or from what is known of the object. One that is missing or not known, such as a
+  malformed one, is compared with those of any name;
+- for a call about an object that exists: whether the module generated it;
 - the types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`
   (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
 
@@ -280,8 +284,14 @@ known only if the probe or its test says what it was, and a success there is not
 
 The end of the run compares the call with all files and tests, also with later ones: a function
 that is not there cannot appear. That changes only the test in which the refusal came, and not
-the later ones that remember it (`missing_call`). `function_is_missing` is for a step that a test can
-leave out. It needs the call too, and says in its note if nobody can compare it.
+the later ones that remember it (`missing_call`). `merge-shards` compares in the same way, and
+names both shards. If somebody enables a function during the run, for example an administrator
+who allows the import of keys, the tests before that fail with `self_contradiction`: the answers
+look the same as those of a faulty module. Run all tests again with the final settings then, and
+do not merge shards from before and after the change.
+
+`function_is_missing` is for a step that a test can leave out. It needs the call too, and says in
+its note if nobody can compare it.
 
 `skip_unless_create_object_supported` makes a trial import with an empty template. It is only
 for a test that sends something doubtful, such as an invalid template: that test cannot tell a
