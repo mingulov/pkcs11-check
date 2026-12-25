@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local_recover_mgf
 from pkcs11_check.testcases._operability import not_operational_reason
@@ -234,6 +235,7 @@ class TestPssParamMismatch:
             except AssertionError as exc:
                 if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
                     return  # v3.2, 6.1.10: hashAlg "must match the hash algorithm"
+                xfail_poor_code(exc, label=label, mechanism="CKM_SHA256_RSA_PKCS_PSS")
                 _xfail_pss_param_refused(exc, label)
             # Module signed despite the mismatch: recover the actual param used.
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)

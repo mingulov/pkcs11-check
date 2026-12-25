@@ -23,12 +23,16 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.raw import known_state, operations, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import import_ec_public_key, sign_single
+from pkcs11_check.testcases import _eddsa_public_key as eddsa
+from pkcs11_check.testcases import _signature_policy as signature_policy
 from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import test_aead as aead
 from pkcs11_check.testcases import test_attribute_fuzz as attribute_fuzz
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv
 from pkcs11_check.testcases import test_hash_pqc_generic_contract as contract
+from pkcs11_check.testcases import test_oaep_parameter_fidelity as oaep
 from pkcs11_check.testcases import test_pin as pin
+from pkcs11_check.testcases import test_pss_parameter_fidelity as pss
 from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object
 from tests._scripted_objects import ObjectStore, through_the_call_layer
 from tests.test_unnamed_refusals import UNDEFINED, VENDOR, outcome
@@ -268,3 +272,83 @@ def test_a_wrong_pin(monkeypatch: pytest.MonkeyPatch, name: str, code: int, want
     rs = SimpleNamespace(raw=object(), sh=1, slot_id=0)
     (owner,) = {each for each in vars(pin).values() if hasattr(each, name)}
     assert outcome(lambda: getattr(owner(), name)(rs, None)) == wanted
+
+
+def _refused(code: int) -> rv.CkrAssertionError:
+    return rv.CkrAssertionError("refused", code, "C_Verify")
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"), [(ERROR, "xfail"), (UNDEFINED, "fail"), (int(ck.CKR_DEVICE_ERROR), "fail")]
+)
+def test_a_signature_over_other_data(code: int, wanted: str) -> None:
+    def verify() -> None:
+        with signature_policy.vendor_code_xfails("a changed MAC", mechanism="CKM_AES_MAC"):
+            raise _refused(code)
+
+    assert outcome(verify) == wanted
+
+
+@pytest.mark.parametrize(
+    ("answers", "wanted"),
+    [
+        ({"raw": True, "der": ERROR}, {"raw": True, "der": None}),
+        ({"raw": ERROR, "der": True}, {"raw": None, "der": True}),
+        ({"raw": ERROR, "der": ERROR}, ERROR),
+        ({"raw": True, "der": UNDEFINED}, UNDEFINED),
+    ],
+)
+def test_the_form_of_a_public_key(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any], wanted: Any
+) -> None:
+    def verify(*_args: Any, profile: Any, **_options: Any) -> bool:
+        answer = answers[profile.point_encoding]
+        if answer is not True:
+            raise _refused(answer)
+        return True
+
+    monkeypatch.setattr(eddsa, "_try_verify_with_profile", verify)
+    asked: Any = {"ec_params": b"", "public_key": b"", "message": b"", "signature": b""}
+    if isinstance(wanted, dict):
+        assert eddsa.probe_eddsa_public_key_encodings(None, 1, **asked) == wanted
+        return
+    with pytest.raises(rv.CkrAssertionError) as caught:
+        eddsa.probe_eddsa_public_key_encodings(None, 1, **asked)
+    assert caught.value.rv == wanted
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [(ERROR, "xfail"), (int(ck.CKR_MECHANISM_PARAM_INVALID), "pass"), (UNDEFINED, "fail")],
+)
+def test_parameters_that_contradict_each_other(
+    monkeypatch: pytest.MonkeyPatch, code: int, wanted: str
+) -> None:
+    def refuse(*_args: Any, **_options: Any) -> bytes:
+        raise _refused(code)
+
+    session: Any = SimpleNamespace(raw=None, sh=1, has_mechanism=gives(True))
+    monkeypatch.setattr(pss, "_gen_pss_keypair", gives((1, 2)))
+    monkeypatch.setattr(pss, "sign_single", refuse)
+    monkeypatch.setattr(pss, "destroy_quietly", gives(None))
+    assert outcome(lambda: pss.TestPssParamMismatch().test_pss_hash_mismatch(session)) == wanted
+    monkeypatch.setattr(oaep, "_import_known_keypair", gives((None, 1, 2)))
+    monkeypatch.setattr(oaep, "encrypt_single", refuse)
+    monkeypatch.setattr(oaep, "destroy_quietly", gives(None))
+    test = oaep.TestOaepParamMismatch().test_oaep_source_param_self_contradiction
+    assert outcome(lambda: test(session, None)) == wanted
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [(ERROR, "xfail"), (int(ck.CKR_KEY_SIZE_RANGE), "pass"), (UNDEFINED, "fail")],
+)
+def test_an_rsa_key_of_no_bits(monkeypatch: pytest.MonkeyPatch, code: int, wanted: str) -> None:
+    def refuse(*_args: Any) -> None:
+        raise rv.CkrAssertionError("refused", code, "C_GenerateKeyPair")
+
+    monkeypatch.setattr(attribute_fuzz, "gen_rsa_keypair", refuse)
+    monkeypatch.setattr(attribute_fuzz, "skip_if_not_offered", gives(None))
+    session: Any = SimpleNamespace(raw=None, sh=1)
+    test = attribute_fuzz.TestMalformedAttributes().test_value_len_zero_on_rsa
+    assert outcome(lambda: test(session)) == wanted

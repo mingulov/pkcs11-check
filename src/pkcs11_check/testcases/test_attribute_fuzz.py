@@ -196,7 +196,13 @@ class TestMalformedAttributes:
                 assert isinstance(e, CkrAssertionError)
                 skip_if_not_offered(rs, e.rv, CKM_RSA_PKCS_KEY_PAIR_GEN)  # Correct rejection
             else:
-                raise
+                reject_or_classify(
+                    e,
+                    _BAD_KEY_SIZE,
+                    label="C_GenerateKeyPair:RSA key size 0",
+                    operation="C_GenerateKeyPair",
+                    kind="crypto",
+                )
 
     @pytest.mark.allocation_amplifying
     @pytest.mark.slow

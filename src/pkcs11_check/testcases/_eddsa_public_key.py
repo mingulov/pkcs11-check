@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -166,6 +167,14 @@ def _judge_vendor_code(refusals: list[AssertionError]) -> None:
             )
 
 
+def _is_poor_refusal(exc: AssertionError) -> bool:
+    """Whether one form of the point, or of the parameter, got CKR_GENERAL_ERROR.
+
+    A module may read only one of the forms. That is no fault as long as another one works.
+    """
+    return isinstance(exc, CkrAssertionError) and exc.rv == CKR_GENERAL_ERROR
+
+
 def probe_eddsa_public_key_encodings(
     raw: Any,
     session: int,
@@ -194,12 +203,14 @@ def probe_eddsa_public_key_encodings(
                 signature=signature,
             )
         except AssertionError as exc:
-            if not _is_profile_reject(exc):
+            if not _is_profile_reject(exc) and not _is_poor_refusal(exc):
                 raise
             refusals.append(exc)
             continue
         result[profile.point_encoding] = bool(result[profile.point_encoding]) or verified
     if all(answer is None for answer in result.values()):
+        for refusal in filter(_is_poor_refusal, refusals):
+            raise refusal
         _judge_vendor_code(refusals)
     return result
 
@@ -239,7 +250,7 @@ def select_eddsa_public_key_profile(
                 signature=signature,
             )
         except AssertionError as exc:
-            if not _is_profile_reject(exc):
+            if not _is_profile_reject(exc) and not _is_poor_refusal(exc):
                 raise
             refusals.append(exc)
             continue

@@ -63,6 +63,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._generated_key import generated_instead
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._well_formed import require_import
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
@@ -794,6 +795,7 @@ class TestWrapKeyErrors:
                 attrs={CKA_WRAP: True, CKA_EXTRACTABLE: True},
             )
         except CkrAssertionError as exc:
+            xfail_poor_code(exc, label="C_CreateObject: AES key of 64 bits")
             if exc.rv not in (
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,

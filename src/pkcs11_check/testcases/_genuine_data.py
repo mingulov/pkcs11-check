@@ -14,13 +14,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from pkcs11_check.classification import fail_as, record_as
+from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_DATA_INVALID,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_GENERAL_ERROR,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_WRAPPED_KEY_INVALID,
@@ -77,6 +78,18 @@ def may_be_refused(exc: BaseException) -> None:
     """
     if isinstance(exc, CkrAssertionError):
         exc.wanted_ok = False
+
+
+def xfail_poor_code(exc: BaseException, *, label: str, **fields: Any) -> None:
+    """An expected failure if a request that has to be refused got CKR_GENERAL_ERROR.
+
+    The refusal is right and only the code is poor. Every other code goes on to the caller.
+    """
+    if isinstance(exc, CkrAssertionError) and exc.rv == CKR_GENERAL_ERROR:
+        may_be_refused(exc)
+        fields = {"operation": exc.called or exc.operation, **fields}
+        summary = f"{label}: refused with CKR_GENERAL_ERROR, which does not say why"
+        xfail_as("nonspec_reject", label=label, actual=exc.rv, summary=summary, **fields)
 
 
 def verdict_text(exc: CkrAssertionError) -> str:

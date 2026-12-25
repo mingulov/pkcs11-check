@@ -29,7 +29,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, may_be_refused
+from pkcs11_check.testcases._genuine_data import (
+    fail_if_called_invalid,
+    may_be_refused,
+    xfail_poor_code,
+)
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 # CK_RVs that mean the module CANNOT run C_Verify for this (mechanism, key) at
@@ -226,15 +230,16 @@ def signature_rejected_or_xfail(
 
 @contextmanager
 def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
-    """Judge a vendor-defined code that a call with ``what`` gets, a forgery or a change.
+    """Judge a code that gives no reason, for a call with ``what``, a forgery or a change.
 
-    The module refused, but nobody except its vendor knows why: an expected failure. Every
+    The module refused with a vendor-defined code or CKR_GENERAL_ERROR: expected failure. Every
     other code goes on to the caller, see `classify_rv_validity_or_none`.
     """
     try:
         yield
     except CkrAssertionError as exc:
         exc.had_wrong_data()
+        xfail_poor_code(exc, label=f"{mechanism}:{what}", kind="crypto", mechanism=mechanism)
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{mechanism}:{what}",
