@@ -527,8 +527,9 @@ def _senders() -> set[str]:
                     func = call.func
                     called = func.attr if isinstance(func, ast.Attribute) else None
                     called = func.id if isinstance(func, ast.Name) else called
-                    if called in ("ask", "need") and isinstance(call.args[0], ast.Constant):
-                        called = call.args[0].value  # `Side` takes the name of the function
+                    first = call.args[0] if call.args else None
+                    if called in ("ask", "need") and isinstance(first, ast.Constant):
+                        called = first.value  # `Side` takes the name of the function
                     if called in calls:
                         found.add(f"{path.relative_to(root).as_posix()}::{node.name}")
     return found
