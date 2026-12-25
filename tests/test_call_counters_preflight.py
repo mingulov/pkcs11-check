@@ -1199,7 +1199,7 @@ class TestCensusEngagement:
             kwargs["output_path"].write_text("{}", encoding="utf-8")
             return _ok_manifest()
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             seen["pytest_dir_env"] = os.environ.get("PKCS11_CHECK_COUNTERS_DIR")
             seen["pytest_evidence_env"] = os.environ.get(PREFLIGHT_EVIDENCE_ENV)
             seen["pytest_run_env"] = os.environ.get(RUN_ID_ENV)

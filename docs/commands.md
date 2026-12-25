@@ -189,6 +189,12 @@ Without a configured SO PIN: none.
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
+**A good PIN that is refused later.** If the token accepted the PIN and then answers
+`CKR_PIN_INCORRECT` or `CKR_PIN_LOCKED` to the login before a test, no other test logs in, with any
+`--isolation` and on any worker: each login would be one more wrong try. The run ends with exit code
+2 and says which test met it, as [after a changed PIN](#what---destructive-changes-on-a-token). The
+tests that send a wrong PIN on purpose do not count for this.
+
 **PIN reader.** Some tokens take the PIN only at their own reader. They set
 `CKF_PROTECTED_AUTHENTICATION_PATH` and refuse a PIN in the call. `pkcs11-check` cannot log in
 there: a login without a PIN would make the token wait for a person, so it is never tried.
@@ -576,7 +582,7 @@ uv run pkcs11-check compare-results base.json curr.json --output json # machine-
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
-previously-exercised target, an increase in the failure or crash/timeout count, an
+previously-exercised target (a file with only skipped tests is none), an increase in the failure or crash/timeout count, an
 unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
 no `results.json` ends with exit 2.
 
@@ -625,9 +631,9 @@ The report lists the standard mechanisms and functions, and says which of them t
 uv run pkcs11-check test --module /path/to/module.so --rv-trace --output json --output-file results.json
 ```
 
-`UNKNOWN` is a function without a recorded call in a run that lost some of its records. Without `--results` nothing is known about the functions.
+`UNKNOWN` is a function without a recorded call in a run that lost some of its records. If the run lost all of them, for example after a crash with `--isolation none`, every function is `UNKNOWN`: the report does not guess from the names of the test files. Without `--results` nothing is known about the functions.
 
-When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
+When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. If it did not load or crashed, `interface_version` is `unknown`. Errors go to stderr, so stdout is only the report. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
 
 ## Deterministic-test verdict comparison
 

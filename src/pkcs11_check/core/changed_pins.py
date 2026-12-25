@@ -6,6 +6,9 @@ test process writes down what the PIN is before it changes it, and removes that 
 is back. If the text is still there when the process has ended, the run starts no other process
 and ends with this text.
 
+The same holds if the token refuses the PIN of the common login after it had accepted it
+(``refused``): something else has changed the PIN or locked it.
+
 The command chooses the name of a private folder for its run. The first text makes the folder,
 so most runs have none. Only the user of the run can read it. The text may name the PIN that this
 program made. It never contains one that the user gave.
@@ -22,9 +25,12 @@ from pathlib import Path
 from pkcs11_check.core.provider_workers import WORKER_ENV
 
 FOLDER_ENV = "PKCS11_CHECK_PIN_FOLDER"
+#: Set by the command if its own login before the tests was good.
+ACCEPTED_ENV = "PKCS11_CHECK_PIN_ACCEPTED"
 
 _STOP = "stop"  # no worker name: those are the names of the texts, with a suffix
 _stopped: str | None = None
+_accepted = False
 
 
 def _file(env: Mapping[str, str]) -> Path | None:
@@ -57,11 +63,32 @@ def give_up(text: str) -> None:
     _stopped = text
 
 
+def accepted() -> None:
+    """The common login was good with the configured PIN."""
+    global _accepted
+    _accepted = True
+
+
+def refused(answer: str, test: str | None) -> None:
+    """The token said ``answer`` about the PIN of the common login.
+
+    Before a good login the PIN may just be a wrong one of the user. The command has looked at
+    that, so nothing is decided here.
+    """
+    if _stopped is None and (_accepted or os.environ.get(ACCEPTED_ENV) == "1"):
+        give_up(
+            f"The token refuses the configured PIN now: C_Login returned {answer}"
+            f"{f' before {test}' if test else ''}. It had accepted this PIN before in this run. "
+            "The run stops, because each further login could be a wrong try, and a few of them "
+            "lock a token. Look at the token before the next run"
+        )
+
+
 def why_stopped() -> str | None:
     """The reason for pytest. The command says the whole text at the end, and only there."""
     if _stopped is None or _file(os.environ) is None:
         return _stopped
-    return "a PIN of the token is not the configured one; the end of the run says more"
+    return "the token does not take the configured PIN; the end of the run says more"
 
 
 # --- in the process that starts the test processes ---
@@ -95,13 +122,16 @@ def left(folder: Path) -> list[str]:
 
 
 __all__ = [
+    "ACCEPTED_ENV",
     "FOLDER_ENV",
+    "accepted",
     "clear",
     "give_up",
     "left",
     "new_folder",
     "note",
     "process_ended",
+    "refused",
     "run_is_over",
     "why_stopped",
 ]

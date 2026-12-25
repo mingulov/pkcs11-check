@@ -337,9 +337,9 @@ def test_worker_happy_path_completed(tmp_path, tiny_root, qe3_so, monkeypatch) -
 @pytest.mark.timeout(180)
 def test_worker_segv_close_teardown_not_invalid_evidence(tmp_path, qe3_so, monkeypatch) -> None:
     """Tier-2 R6 C1: SIGSEGV in C_CloseSession after a passing call
-    publishes incomplete=False with record counts (passed=2
-    crashed=1) diverging from the node ledger (passed=1 crashed=1).
-    That legitimate shape must terminalize incomplete exit 1 with the
+    publishes incomplete=False with one count for each test, although
+    the records of the test have two outcomes (passed, crashed).
+    That shape must terminalize incomplete exit 1 with the
     culprit crashed -- never invalid_evidence exit 2."""
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
     root = tmp_path / "root"
