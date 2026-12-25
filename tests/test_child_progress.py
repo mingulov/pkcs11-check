@@ -434,3 +434,18 @@ def test_a_file_that_cannot_be_deleted_does_not_say_cut_off(
 
     assert report.read_text(encoding="utf-8") == "{}\n"
     assert not progress.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="this system cannot refuse a link")
+def test_a_link_under_the_name_of_the_file_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other, link = tmp_path / "other", tmp_path / "report.jsonl.progress"
+    other.write_text("not ours", encoding="utf-8")
+    link.symlink_to(other)
+    monkeypatch.setattr(child_progress, "_progress", child_progress._Progress())
+    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(link))
+    child_progress.begin()
+    child_progress.note_test("test_a.py::test_one")
+    child_progress.end()
+    assert other.read_text(encoding="utf-8") == "not ours"
