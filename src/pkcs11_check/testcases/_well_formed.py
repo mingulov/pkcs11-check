@@ -269,14 +269,18 @@ _INIT_FLAGS = {
 
 @contextmanager
 def remembered_request(
-    session: Any, *what: object, templates: tuple[Mapping[Any, Any] | None, ...] = ()
+    session: Any,
+    *what: object,
+    templates: tuple[Mapping[Any, Any] | None, ...] = (),
+    is_error: Callable[[int], bool] = gives_no_reason,
 ) -> Iterator[None]:
     """Remember that the module accepted the request inside, and mark an error of the same one.
 
     The recipes do this for the whole request. ``what`` and ``templates`` add what the test
     calls the same, for an error that gives no reason. Whoever records it as "not operational"
     then records a contradiction. Nothing is said about a session of which not all is known, or
-    an object with a label or ID.
+    an object with a label or ID. ``is_error`` tells which answers count, for a caller that
+    knows of a good reason for some of them.
     """
     state = session_state(session) if isinstance(session, int) else None
     named = any(int(attr) in (CKA_LABEL, CKA_ID) for each in templates for attr in each or {})
@@ -284,7 +288,7 @@ def remembered_request(
     try:
         yield
     except CkrAssertionError as exc:
-        if gives_no_reason(exc.rv) and state and not named:
+        if is_error(exc.rv) and state and not named:
             exc.set_contradicts(kind)
         raise
     if state and not named and kind not in ever_accepted:

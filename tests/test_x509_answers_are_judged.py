@@ -199,14 +199,24 @@ def test_the_answer_is_named_and_not_called_a_clean_refusal(rv: int) -> None:
     assert f"{ckr_name(rv)} ({rv:#x})" in summary
 
 
+@pytest.mark.parametrize(
+    ("rv", "verdict"),
+    [
+        (int(CKR_DEVICE_ERROR), "fail"),
+        (int(CKR_GENERAL_ERROR), "fail"),
+        # Either can mean that the module has this certificate already, under another label.
+        (int(CKR_FUNCTION_FAILED), "xfail"),
+        (0x80000001, "xfail"),
+    ],
+)
 def test_an_error_for_a_certificate_that_was_stored_before(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, rv: int, verdict: str
 ) -> None:
     """An expected failure the first time, but not for a certificate that the module has stored.
 
     Each call of the test makes a new label, so the certificate is the same whatever its label.
     """
-    answers = [int(CKR_DEVICE_ERROR)]
+    answers = [rv]
 
     def create(_sh: int, _template: Any, _count: int, handle: Any) -> int:
         handle._obj.value = 9
@@ -226,9 +236,10 @@ def test_an_error_for_a_certificate_that_was_stored_before(
     assert run() == "xfail"
     answers.append(int(CKR_OK))
     run()
-    answers.append(int(CKR_DEVICE_ERROR))
-    assert run() == "fail"
-    assert "accepted the same request" in str(classification.get_records()[-1].summary)
+    answers.append(rv)
+    assert run() == verdict
+    contradicts = "accepted the same request" in str(classification.get_records()[-1].summary)
+    assert contradicts is (verdict == "fail")
 
 
 def test_parity_goes_on_after_a_certificate_that_is_too_large(
