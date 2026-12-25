@@ -867,6 +867,24 @@ def test_unsealed_mldsa_import_readable_exact() -> None:
     _assert_no_terminal_records()
 
 
+def test_an_imported_key_without_a_seed_may_show_an_empty_one() -> None:
+    fake = _MatrixFake({int(CKA_SEED): ("len_only", 0)}, claim=b"\x00")
+    _unsealed(_rs(fake), "mldsa", "import", "unsealed")
+    _assert_no_terminal_records()
+
+
+@pytest.mark.parametrize(
+    ("creation", "seed"), [("gen", ("len_only", 0)), ("import", ("len_only", 32))]
+)
+def test_a_seed_that_must_exist_or_has_a_length_is_not_empty(creation: str, seed: Behavior) -> None:
+    """Generation makes a seed; and a length without written bytes is no value."""
+    fake = _MatrixFake({int(CKA_VALUE): ("generated", 64), int(CKA_SEED): seed}, claim=b"\x00")
+    if creation == "import":
+        fake = _MatrixFake({int(CKA_SEED): seed}, claim=b"\x00")
+    with pytest.raises(Failed):
+        _unsealed(_rs(fake), "mldsa", creation, "unsealed")
+
+
 # --- fw#95: minimal (BN_num_bytes) integer encodings ---------------------------
 
 
@@ -1259,8 +1277,18 @@ def test_montgomery_gen_no_curve_skips() -> None:
     assert_skips(_sealed, _rs(fake), "montgomery", "gen", "both", match="X448")
 
 
+def test_pqc_gen_uses_another_parameter_set() -> None:
+    fake = _MatrixFake(
+        {int(CKA_VALUE): "sensitive", int(CKA_SEED): "sensitive"},
+        gen_script=[int(CKR_MECHANISM_PARAM_INVALID), _OK],
+    )
+    _sealed(_rs(fake), "mlkem", "gen", "both")
+    _assert_sealed_summary("mlkem")
+    _assert_no_terminal_records()
+
+
 def test_pqc_gen_param_unsupported_skips() -> None:
-    fake = _MatrixFake(gen_script=[int(CKR_MECHANISM_PARAM_INVALID)])
+    fake = _MatrixFake(gen_script=[int(CKR_MECHANISM_PARAM_INVALID)] * 3)
     assert_skips(_sealed, _rs(fake), "mlkem", "gen", "both", match="parameter set")
 
 

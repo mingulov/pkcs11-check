@@ -93,7 +93,8 @@ class MechConfig:
         input_constraint: "block_aligned", "any", "digest_only", "none",
             "prehash" (caller hashes input first, e.g. PSS sign),
             "raw_block" (input must be exactly one raw block, e.g. X.509),
-            "x931" (digest || trailer-ID via _x931, e.g. X9.31 sign)
+            "x931" (digest || trailer-ID via _x931, e.g. X9.31 sign),
+            "mu" (the 64-byte message representative of ML-DSA)
         multi_part_supported: False for AEAD (GCM/CCM), raw ECDSA, etc.
         param_required: True if C_*Init needs non-NULL mechanism params
         auth_tag_included: True for GCM/CCM (ciphertext includes auth tag)

@@ -316,6 +316,14 @@ def test_an_edwards_curve_has_two_forms() -> None:
     assert not same_curve(oid, name + b"x")
 
 
+@pytest.mark.parametrize(("oid", "name"), [("x25519", b"curve25519"), ("x448", b"curve448")])
+def test_a_montgomery_curve_has_two_forms(oid: str, name: bytes) -> None:
+    other = {"x25519": "x448", "x448": "x25519"}[oid]
+    given = bytes([0x13, len(name)]) + name
+    assert same_curve(encode_named_curve_parameters(oid), given)
+    assert not same_curve(encode_named_curve_parameters(other), given)
+
+
 @pytest.mark.parametrize(
     ("given", "outcome"),
     [

@@ -140,6 +140,8 @@ def _effective(**overrides):
         "rv_trace": False,
         "rv_trace_compact": None,
         "max_sessions": 1,
+        "stress_seconds": 0,
+        "idle_seconds": 0,
         "skip_unsupported": True,
         "timeout_operation": 30,
     }
@@ -442,6 +444,16 @@ def test_admit_happy_path_and_refusals(tmp_path) -> None:
             resource_id="runner-a",
             runtime_equivalence_sha256=HEX_B,
             effective=_effective(key_inject="unwrap"),
+            env={},
+        )
+    with pytest.raises(se.ShardAdmissionError, match="stress_seconds"):
+        se.admit_shard_binding(
+            plan_path=tmp_path / "plan",
+            shard_index=0,
+            attempt_id="attempt-1",
+            resource_id="runner-a",
+            runtime_equivalence_sha256=HEX_B,
+            effective=_effective(stress_seconds=60),
             env={},
         )
 

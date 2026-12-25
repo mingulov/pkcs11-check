@@ -2066,7 +2066,7 @@ def test_malformed_cell_inventory_is_pinned() -> None:
         "missing_modulus",
         "missing_exponent",
     )
-    assert mod.ML_KEM_768_CT_LEN == 1088
+    assert mod.ml_kem_ciphertext_len() == 1088
     assert mod.ML_KEM_768_SECRET_LEN == 32
 
 
@@ -4613,7 +4613,12 @@ def test_qc4b_genkey_control_refused_voids(family: str, malformation: str) -> No
     assert_xfails(_qc4b_genkey, _rs_genkey(fake), family, malformation)
     record = _assert_xfail_record("not_operational")
     assert record.actual_ckr == ckr_name(_FUNCTION_FAILED), record.summary
-    assert len(fake.genkey_templates) == 1, "void must precede the malformed attempt"
+    # The control has another size at the second call. The first size works after all at the
+    # third, so its refusal was a fault and counts.
+    assert len(fake.genkey_templates) == 3
+    attempt = _attempt_label("genkey", family, malformation)
+    labels = [template[int(CKA_LABEL)] for template in fake.genkey_templates]
+    assert attempt not in labels, "void must precede the malformed attempt"
     _assert_nothing_leaked(fake)
 
 

@@ -1338,9 +1338,6 @@ def test_inventory_only_support_does_not_authorize_key_generation(family: str) -
         return name == inventory
 
     session = SimpleNamespace(has_mechanism=has_mechanism)
-    tests.test_mechanism_available(session, inventory)
-    assert checks == [inventory]
-    checks.clear()
     with pytest.raises(pytest.skip.Exception, match=generator):
         tests.test_sign_verify_roundtrip(session, inventory)
     assert checks == [inventory, generator]

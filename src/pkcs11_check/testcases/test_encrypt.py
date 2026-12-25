@@ -11,12 +11,12 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import mech_bytes, mech_oaep
+from pkcs11_check.raw import recipes
+from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
     input_random_bytes,
     read_attributes,
 )
@@ -27,17 +27,16 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKF_DECRYPT,
     CKF_ENCRYPT,
-    CKG_MGF1_SHA1,
     CKK_AES,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
     CKM_RSA_PKCS,
-    CKM_RSA_PKCS_OAEP,
-    CKM_SHA_1,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import oaep_decrypt, oaep_encrypt
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     gen_rsa_keypair_or_xfail,
@@ -61,8 +60,11 @@ def _gen_aes_key_or_xfail(
     bits: int = _AES_SETUP_KEY_BITS,
     attrs: Mapping[Any, Any] | None = None,
     purpose: str = "setup",
+    exact: bool = False,
 ) -> int:
     try:
+        if exact:
+            return recipes.gen_aes_key(rs.raw, rs.sh, bits, attrs=attrs)
         return gen_aes_key(rs.raw, rs.sh, bits, attrs=attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
@@ -169,7 +171,7 @@ class TestAESEncryption:
         """Generate AES keys of all standard sizes."""
         rs = p11_raw_session
         _require_aes_keygen(rs)
-        key = _gen_aes_key_or_xfail(rs, bits=key_bits, purpose="key-size coverage")
+        key = _gen_aes_key_or_xfail(rs, bits=key_bits, purpose="key-size coverage", exact=True)
         try:
             assert key is not None
             attrs = read_attributes(rs.raw, rs.sh, key, [CKA_KEY_TYPE])
@@ -304,28 +306,9 @@ class TestRSAEncryption:
         )
         try:
             plaintext = b"OAEP roundtrip test"
-            oaep = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
             try:
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=oaep,
-                )
-                pt = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    priv,
-                    CKM_RSA_PKCS_OAEP,
-                    ct,
-                    mech_param=oaep,
-                )
+                oaep, ct = oaep_encrypt(rs, pub, plaintext)
+                pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
                 xfail_if_op_not_operational(exc, "CKM_RSA_PKCS_OAEP")
             assert pt == plaintext
@@ -346,28 +329,9 @@ class TestRSAEncryption:
         )
         try:
             plaintext = b"randomness test"
-            oaep = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
             try:
-                ct1 = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=oaep,
-                )
-                ct2 = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=oaep,
-                )
+                _, ct1 = oaep_encrypt(rs, pub, plaintext)
+                _, ct2 = oaep_encrypt(rs, pub, plaintext)
             except AssertionError as exc:
                 xfail_if_op_not_operational(exc, "CKM_RSA_PKCS_OAEP")
             # Equal ciphertexts = broken OAEP randomization: a crypto finding

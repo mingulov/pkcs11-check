@@ -541,10 +541,6 @@ def _encapsulate_aes_key(rs: Any, public_key: int, attrs: dict[int, Any]) -> tup
 class TestMLKEMKeyGeneration:
     """ML-KEM key pair generation tests."""
 
-    def test_ml_kem_available(self, p11_module_session: Any) -> None:
-        """Check that ML_KEM mechanism is available."""
-        _skip_if_no_ml_kem(p11_module_session)
-
     def test_ml_kem_keypair_gen(self, p11_module_session: Any) -> None:
         """Generate an ML-KEM key pair."""
         rs = p11_module_session

@@ -7,14 +7,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.recipes import (
     decapsulate_key,
     decrypt_single,
     destroy_quietly,
     encapsulate_key,
     encrypt_single,
-    gen_keypair,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -23,7 +21,6 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCAPSULATE,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
-    CKA_PARAMETER_SET,
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKK_AES,
@@ -35,21 +32,20 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import valid_key_inside
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.kem]
 
 
 def _ml_kem_keypair(rs: RawSession) -> tuple[int, int]:
-    """Generate an ML-KEM-768 keypair. Returns (pub, priv)."""
-    return gen_keypair(
+    """Generate an ML-KEM keypair, of ML-KEM-768 if possible. Returns (pub, priv)."""
+    return gen_pqc_keypair(
         rs.raw,
         rs.sh,
         CKM_ML_KEM_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768)],
-        priv_base=[],
-        public_attrs={CKA_TOKEN: False, CKA_ENCAPSULATE: True},
-        private_attrs={CKA_TOKEN: False, CKA_DECAPSULATE: True},
-        pub_skip={CKA_PARAMETER_SET},
+        CKP_ML_KEM_768,
+        {CKA_TOKEN: False, CKA_ENCAPSULATE: True},
+        {CKA_TOKEN: False, CKA_DECAPSULATE: True},
     )
 
 

@@ -84,7 +84,14 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._stateful_known_answer import (
+    SCHEMES,
+    VERIFY_FUNCTIONS,
+    check_published_signature,
+    require_hss_signature,
+)
 from pkcs11_check.testcases.conftest import negative_rv_record, skip_if_token_write_protected
+from pkcs11_check.testcases.mechanism_vectors import load_vectors
 
 pytestmark = [pytest.mark.pqc]
 
@@ -679,10 +686,6 @@ def _record_exhaustion_result(
 class TestHSSKeyGeneration:
     """CKM_HSS_KEY_PAIR_GEN - HSS key generation (RFC 8554)."""
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_HSS_KEY_PAIR_GEN is advertised by the module."""
-        _skip_if_no(p11_raw_session, "HSS_KEY_PAIR_GEN")
-
     def test_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an HSS key pair."""
         rs = p11_raw_session
@@ -780,12 +783,43 @@ class TestHSSKeyGeneration:
             _destroy_pair(rs, pub, priv)
 
 
+_PUBLISHED = load_vectors("stateful_signatures.json")
+
+
+class TestPublishedSignatures:
+    """CKM_HSS, CKM_XMSS and CKM_XMSSMT with a signature from outside.
+
+    The two of HSS are the test cases of RFC 8554, appendix F: keys with two levels. The others
+    are from the reference code that comes with RFC 8391.
+    """
+
+    @pytest.mark.parametrize("function", VERIFY_FUNCTIONS)
+    @pytest.mark.parametrize("message", ["genuine", "changed"])
+    @pytest.mark.parametrize("vector", _PUBLISHED, ids=[v["id"] for v in _PUBLISHED])
+    def test_published_signature(
+        self, p11_raw_session: Any, vector: dict[str, Any], message: str, function: str
+    ) -> None:
+        """The signature is accepted for its message, and for no other one."""
+        signed = bytes.fromhex(vector["message_hex"])
+        if message == "changed":
+            signed = signed[:-1] + bytes([signed[-1] ^ 1])
+        check_published_signature(
+            p11_raw_session,
+            function,
+            scheme=SCHEMES[vector["scheme"]],
+            parameter_set=vector.get("parameter_set"),
+            public_key=bytes.fromhex(vector["public_key_hex"]),
+            message=signed,
+            signature=bytes.fromhex(vector["signature_hex"]),
+            genuine=message == "genuine",
+            label=f"{vector['id']}, {message} message",
+            source=vector["source"].partition(" (")[0],
+            vector_id=vector["id"],
+        )
+
+
 class TestHSSSignVerify:
     """CKM_HSS - HSS sign/verify (RFC 8554)."""
-
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_HSS is advertised by the module."""
-        _skip_if_no(p11_raw_session, "HSS")
 
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """HSS sign + verify round-trip (single signature)."""
@@ -799,6 +833,7 @@ class TestHSSSignVerify:
                 name="HSS",
                 mechanism="CKM_HSS",
             )
+            require_hss_signature(rs, pub, _MESSAGE, sig)
             _require_valid_verification(
                 _try_verify(rs, pub, CKM_HSS, _MESSAGE, sig, name="HSS"),
                 name="HSS",
@@ -1029,10 +1064,6 @@ class TestHSSState:
 class TestXMSSKeyGeneration:
     """CKM_XMSS_KEY_PAIR_GEN - XMSS key generation (RFC 8391)."""
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSS_KEY_PAIR_GEN is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSS_KEY_PAIR_GEN")
-
     def test_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an XMSS key pair."""
         rs = p11_raw_session
@@ -1133,10 +1164,6 @@ class TestXMSSKeyGeneration:
 class TestXMSSSignVerify:
     """CKM_XMSS - XMSS sign/verify (RFC 8391)."""
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSS is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSS")
-
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """XMSS sign + verify round-trip (single signature)."""
         rs = p11_raw_session
@@ -1185,10 +1212,6 @@ class TestXMSSSignVerify:
 
 class TestXMSSMTKeyGeneration:
     """CKM_XMSSMT_KEY_PAIR_GEN - XMSS^MT key generation (RFC 8391)."""
-
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSSMT_KEY_PAIR_GEN is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSSMT_KEY_PAIR_GEN")
 
     def test_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an XMSS^MT key pair."""
@@ -1289,10 +1312,6 @@ class TestXMSSMTKeyGeneration:
 
 class TestXMSSMTSignVerify:
     """CKM_XMSSMT - XMSS^MT sign/verify (RFC 8391)."""
-
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSSMT is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSSMT")
 
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """XMSS^MT sign + verify round-trip (single signature)."""

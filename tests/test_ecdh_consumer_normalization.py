@@ -154,7 +154,7 @@ def test_generic_derive_passes_raw_sec1_and_queries_entry_flags(
     derive_public_data: list[bytes] = []
     destroyed: list[int] = []
 
-    monkeypatch.setattr(derive_case, "gen_ec_keypair", lambda *_args, **_kwargs: next(generated))
+    monkeypatch.setattr(derive_case, "gen_nist_keypair", lambda *_args, **_kwargs: next(generated))
     monkeypatch.setattr(
         derive_case,
         "mech_ecdh",
@@ -187,7 +187,7 @@ def test_generic_derive_preserves_exact_raw_uncompressed_point(
     generated = iter([(11, 12), (13, 14)])
     derive_public_data: list[bytes] = []
 
-    monkeypatch.setattr(derive_case, "gen_ec_keypair", lambda *_args, **_kwargs: next(generated))
+    monkeypatch.setattr(derive_case, "gen_nist_keypair", lambda *_args, **_kwargs: next(generated))
     monkeypatch.setattr(
         derive_case,
         "mech_ecdh",
@@ -211,7 +211,7 @@ def test_generic_derive_missing_point_xfails_before_derive_and_cleans_up(
     derive_calls: list[object] = []
     destroyed: list[int] = []
 
-    monkeypatch.setattr(derive_case, "gen_ec_keypair", lambda *_args, **_kwargs: next(generated))
+    monkeypatch.setattr(derive_case, "gen_nist_keypair", lambda *_args, **_kwargs: next(generated))
     monkeypatch.setattr(
         derive_case,
         "derive_key",
@@ -244,7 +244,7 @@ def test_lifecycle_uses_raw_point_for_downstream_aes_roundtrip(
     destroyed: list[int] = []
 
     monkeypatch.setattr(
-        lifecycle_case, "gen_ec_keypair_or_xfail", lambda *_args, **_kwargs: next(generated)
+        lifecycle_case, "gen_nist_keypair_or_xfail", lambda *_args, **_kwargs: next(generated)
     )
     monkeypatch.setattr(
         lifecycle_case,
@@ -277,6 +277,7 @@ def test_lifecycle_uses_raw_point_for_downstream_aes_roundtrip(
     assert destroyed == [11, 12, 13, 14, 21]
 
 
+@pytest.mark.usefixtures("usual_sizes")
 def test_nested_template_matching_and_violation_reach_policy_checks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -347,7 +348,7 @@ def test_public_session_uses_raw_point_before_exact_policy_classification(
     derive_public_data: list[bytes] = []
     cleanup: list[str] = []
 
-    monkeypatch.setattr(public_case, "gen_ec_keypair", lambda *_args, **_kwargs: (11, 12))
+    monkeypatch.setattr(public_case, "gen_nist_keypair", lambda *_args, **_kwargs: (11, 12))
     monkeypatch.setattr(
         public_case,
         "_establish_public_session",
@@ -954,7 +955,7 @@ def test_public_ecdh_runtime_reaches_private_readback_before_policy(
 
     monkeypatch.setattr(_ec_export, "read_attributes", _reader)
     monkeypatch.setattr(public_case, "read_attributes", _reader)
-    monkeypatch.setattr(public_case, "gen_ec_keypair", lambda *_a, **_k: (11, 12))
+    monkeypatch.setattr(public_case, "gen_nist_keypair", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(public_case, "_establish_public_session", lambda *_a, **_k: (99, b"1234"))
     monkeypatch.setattr(public_case, "derive_key", lambda *_a, **_k: 23)
     monkeypatch.setattr(

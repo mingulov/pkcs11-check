@@ -444,6 +444,7 @@ _probes/token_admin.py::_setup_burn_session
 _probes/token_admin.py::race
 _probes/v30_session.py::_cancel_after_digest_init
 _so_login.py::so_session
+_two_tokens.py::log_in
 ckr/test_ckr_session.py::test_already_logged_in
 ckr/test_ckr_session.py::test_wrong_pin
 security/test_crypto_weakness.py::test_pin_timing_side_channel
@@ -478,6 +479,11 @@ test_so_pin.py::test_set_pin_changes_pin
 test_so_pin.py::test_so_empty_pin_must_not_fail_open
 test_so_pin.py::test_so_login_wrong_pin
 test_so_pin.py::test_user_and_so_cannot_coexist
+test_two_slots.py::_give_pin
+test_two_slots.py::_works_without
+test_two_slots.py::test_a_new_pin_of_the_second_token_is_none_of_the_tested_one
+test_two_slots.py::test_a_new_second_token_leaves_the_tested_one_as_it_was
+test_two_slots.py::test_a_wrong_pin_on_the_second_token_leaves_the_login_on_the_tested_one
 test_v30_session.py::_login_with_empty_name
 test_v30_session.py::_raw_login
 test_v30_session.py::_raw_login_user
@@ -521,6 +527,9 @@ def _senders() -> set[str]:
                     func = call.func
                     called = func.attr if isinstance(func, ast.Attribute) else None
                     called = func.id if isinstance(func, ast.Name) else called
+                    first = call.args[0] if call.args else None
+                    if called in ("ask", "need") and isinstance(first, ast.Constant):
+                        called = first.value  # `Side` takes the name of the function
                     if called in calls:
                         found.add(f"{path.relative_to(root).as_posix()}::{node.name}")
     return found

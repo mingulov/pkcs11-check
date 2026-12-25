@@ -22,12 +22,10 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple, mech_ulong, template, template_ptr_count
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_data
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_ec_keypair,
     import_secret_key,
     pack_attrs,
 )
@@ -57,7 +55,9 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._probes._emit import emit_provider_finding, emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
@@ -101,15 +101,14 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
     raw, sh = ctx.raw, ctx.sh
     assert sh is not None
     if which == "ECDH1_DERIVE":
-        pub, priv = gen_ec_keypair(
+        pub, priv = gen_nist_keypair(
             raw,
             sh,
-            encode_named_curve_parameters("secp256r1"),
             public_attrs={CKA_VERIFY: False, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: False, CKA_DERIVE: True, CKA_TOKEN: False},
         )
         handles += [pub, priv]
-        peer = ec.generate_private_key(ec.SECP256R1()).public_key()
+        peer = ec.generate_private_key(nist_curve().host).public_key()
         point = peer.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
         return mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point), priv
 

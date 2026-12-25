@@ -26,13 +26,14 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_without_function
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign_recover]
 
 
 def _rsa_x509_keypair(rs: RawSession) -> tuple[int, int]:
-    """Generate a 2048-bit RSA keypair with sign-recover/verify-recover attributes."""
+    """Generate an RSA keypair with sign-recover/verify-recover attributes."""
     return gen_rsa_keypair_or_xfail(
         rs,
         2048,
@@ -60,11 +61,9 @@ class TestSignRecover:
             pytest.skip("CKM_RSA_X_509 not supported")
         pub, priv = _rsa_x509_keypair(rs)
         try:
-            # Pad data to 256 bytes for raw RSA (modulus size for 2048-bit key).
+            # Pad data to the length of the modulus for raw RSA.
             # Layout: 0x00 0x01 || PS (0xff bytes) || 0x00 || M
-            # PS length = 256 - 2 - 1 - len(M) = 256 - 2 - 1 - 16 = 237
-            data = b"\x00\x01" + b"\xff" * 237 + b"\x00" + b"SignRecover data"
-            assert len(data) == 256
+            data = b"\x00\x01" + (b"\x00" + b"SignRecover data").rjust(rsa_len() - 2, b"\xff")
             try:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             except NotImplementedError:
@@ -72,7 +71,7 @@ class TestSignRecover:
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key="CKM_RSA_X_509:sign-recover"):
                     return
-            assert len(sig) == 256, f"Unexpected signature length: {len(sig)}"
+            assert len(sig) == rsa_len(), f"Unexpected signature length: {len(sig)}"
 
             try:
                 ok, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
@@ -101,8 +100,7 @@ class TestSignRecover:
         pub, priv = _rsa_x509_keypair(rs)
         try:
             # Build a valid PKCS#1 raw-RSA padded block (same layout as roundtrip test)
-            data = b"\x00\x01" + b"\xff" * 237 + b"\x00" + b"SignRecover data"
-            assert len(data) == 256
+            data = b"\x00\x01" + (b"\x00" + b"SignRecover data").rjust(rsa_len() - 2, b"\xff")
             try:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             except NotImplementedError:

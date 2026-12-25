@@ -374,7 +374,7 @@ class TestMechanismFlagsConsistency:
 
         if info["max_key_size"] >= 32:
             bits = min(int(info["max_key_size"]) * 8, 256)
-            key = gen_aes_key_or_xfail(rs, bits, purpose="key-size-range max probe")
+            key = gen_aes_key_or_xfail(rs, bits, purpose="key-size-range max probe", exact=True)
             assert key != 0
             destroy_quietly(rs.raw, rs.sh, key)
 

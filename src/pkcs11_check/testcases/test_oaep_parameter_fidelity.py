@@ -216,7 +216,8 @@ class TestOaepParameterFidelity:
                     CKM_RSA_PKCS_OAEP,
                     ct,
                     mech_param=mech_param,
-                    output_size_hint=len(_PLAINTEXT) + 8,
+                    # A module may ask for room for the longest plaintext (section 5.2).
+                    output_size_hint=len(ct),
                 )
             except CkrAssertionError as exc:
                 if is_known_error(exc, _OAEP_REFUSED):
