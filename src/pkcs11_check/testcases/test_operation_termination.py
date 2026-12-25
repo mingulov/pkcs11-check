@@ -44,6 +44,7 @@ from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
+    cut_short,
     decrypt_single,
     destroy_quietly,
     encrypt_multipart,
@@ -162,9 +163,9 @@ def _bad_sig_variants(good_sig: bytes, wrong_value_sig: bytes) -> list[tuple[str
     """Malformations that should each be REJECTED -- and, per spec, each terminate
     the operation. Different non-compliant providers fail on different ones."""
     return [
-        ("too-short", good_sig[:-1]),
+        ("too-short", cut_short(good_sig, len(good_sig) - 1)),
         ("too-long", good_sig + b"\x00\x00"),
-        ("empty", b""),
+        ("empty", cut_short(good_sig, 0)),
         ("all-zero", bytes(len(good_sig))),
         ("wrong-value", wrong_value_sig),
     ]

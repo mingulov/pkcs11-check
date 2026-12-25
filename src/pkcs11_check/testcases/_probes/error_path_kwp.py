@@ -38,8 +38,10 @@ from pkcs11_check.raw import types_std
 from pkcs11_check.raw.pack import template
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
+    cut_short,
     destroy_quietly,
     pack_attrs,
+    to_ubyte_buf,
 )
 from pkcs11_check.raw.recipes import wrap_key as wrap_key_recipe
 from pkcs11_check.raw.rv import ckr_name
@@ -93,6 +95,8 @@ CONTROL_REFUSED_PREFIX = "CONTROL_REFUSED:"
 
 def _apply_corruption(wrapped_blob: bytes, corruption_type: str) -> bytes:
     """Apply a named corruption to the wrapped blob (mirrors _CORRUPTION_CODE)."""
+    if corruption_type == "truncate":
+        return cut_short(wrapped_blob, len(wrapped_blob) - 8)
     blob = bytearray(wrapped_blob)
 
     if corruption_type == "aiv":
@@ -104,8 +108,6 @@ def _apply_corruption(wrapped_blob: bytes, corruption_type: str) -> bytes:
     elif corruption_type == "length":
         for i in range(4, min(8, len(blob))):
             blob[i] ^= 0xFF
-    elif corruption_type == "truncate":
-        blob = blob[:-8]
     elif corruption_type == "extend":
         blob = blob + bytearray(os.urandom(8))
     elif corruption_type == "random":
@@ -143,7 +145,7 @@ def _do_unwrap(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) -> int:
     mech.pParameter = None
     mech.ulParameterLen = 0
 
-    data_buf = (ctypes.c_ubyte * len(blob))(*blob)
+    data_buf = to_ubyte_buf(blob)
     new_key = CK_OBJECT_HANDLE(0)
     rv = raw.C_UnwrapKey(
         sh,
@@ -171,7 +173,7 @@ def _do_decrypt(raw: Any, sh: int, wrap_key: int, corrupted: bytes, ckm: int, ck
     if rv != 0:
         print(f"decrypt_init_rv={rv}")
     else:
-        data_buf = (ctypes.c_ubyte * len(corrupted))(*corrupted)
+        data_buf = to_ubyte_buf(corrupted)
         minimal_len = max(0, len(corrupted) - 8)
         guard_sentinel = b"PKCS11CHK"
         out_buf = (ctypes.c_ubyte * (minimal_len + len(guard_sentinel)))()
@@ -224,7 +226,7 @@ def _decrypt_unchanged(raw: Any, sh: int, wrap_key: int, blob: bytes, ckm: int) 
             )
     if rv != CKR_OK:
         return f"C_DecryptInit refuses the unchanged wrapped key too: {ckr_name(rv)}"
-    data_buf = (ctypes.c_ubyte * len(blob))(*blob)
+    data_buf = to_ubyte_buf(blob)
     room = len(blob) + 64
     out_len = CK_ULONG(room)
     out_buf = (ctypes.c_ubyte * room)()

@@ -45,12 +45,13 @@ from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     RSAUsage,
+    cut_short,
     destroy_quietly,
     get_mechanism_info,
     sign_recover_single,
     verify_recover_single,
 )
-from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr, refusal_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import (
     CKF_SIGN_RECOVER,
     CKF_VERIFY_RECOVER,
@@ -647,7 +648,14 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            bad_sig = bytes(rsa_len() - 1)
+            try:
+                data = b"\x00" + b"\xff" * (rsa_len() - 2)
+                genuine = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
+            except CkrAssertionError:  # audit-ok: setup only; C_SignRecover has its own tests
+                genuine = b""
+            if len(genuine) != rsa_len():
+                genuine = bytes(rsa_len())
+            bad_sig = cut_short(genuine, len(genuine) - 1)
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, bad_sig)
             if valid is True or recovered != b"":
