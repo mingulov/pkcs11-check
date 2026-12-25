@@ -17,7 +17,9 @@ Probes covered (dispatch keys):
   ``get_interface_list_guard``         -- C_GetInterfaceList must not write past a one-entry buffer.
   ``find_objects_max_count_one_guard`` -- C_FindObjects must honor ulMaxObjectCount=1.
   ``get_attribute_value_guard``        -- C_GetAttributeValue must not write past a one-byte buffer
-                                          and must be retryable at the size-query length.
+                                          and must be retryable at the size-query length: a label.
+  ``get_modulus_guard``                -- The same for the modulus of an RSA key.
+  ``get_ec_point_guard``               -- The same for the point of an EC key.
   ``aes_cbc_pad_decrypt_buffer_too_small``        -- C_Decrypt (AES-CBC-PAD) 1-byte output
                                                      guard + size-query retry.
   ``aes_cbc_pad_decrypt_update_buffer_too_small`` -- C_DecryptUpdate (AES-CBC-PAD) undersized
@@ -73,6 +75,7 @@ Launch with ``coverage="session"`` and ``pin=pin_from_config(p11_config)``.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import hmac
@@ -98,8 +101,16 @@ from pkcs11_check.raw.pack import (
     mech_ulong,
     template,
 )
-from pkcs11_check.raw.recipes import import_secret_key, to_ubyte_buf
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.recipes import (
+    RSAUsage,
+    destroy_quietly,
+    gen_aes_key,
+    gen_ec_keypair,
+    gen_rsa_keypair,
+    import_secret_key,
+    to_ubyte_buf,
+)
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ATTRIBUTE_PTR,
@@ -123,6 +134,7 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_MODULUS,
     CKA_MODULUS_BITS,
     CKA_SIGN,
     CKA_TOKEN,
@@ -171,6 +183,10 @@ from pkcs11_check.testcases._probes.session import (
     mechanism_advertised,
     probe_main,
 )
+
+_P256 = encode_named_curve_parameters("secp256r1")
+#: More than this is no length of a label, a modulus or a point.
+_MOST_ATTRIBUTE_BYTES = 1 << 16
 
 
 def _template_ptr(attrs: TemplateArg) -> Any:
@@ -710,93 +726,139 @@ def _find_objects_max_count_one_guard(ctx: ProbeContext) -> None:
             raw.C_DestroyObject(sh, handle_value)
 
 
-def _get_attribute_value_guard(ctx: ProbeContext) -> None:
-    """C_GetAttributeValue must not write past an undersized attribute buffer."""
-    raw = ctx.raw
-    sh = ctx.sh
-    label = b"p11chk-attribute-required-size"
-    application = b"pkcs11-check"
+def labelled_object(ctx: ProbeContext, label: bytes) -> int | None:
+    """An object with ``label``: a data object, or a key if the module takes no data objects.
+
+    Without one the refusal of the data object is printed, for the parent.
+    """
+    raw, sh = ctx.raw, ctx.sh
+    assert sh is not None
     obj = CK_OBJECT_HANDLE(0)
     create_tmpl = template(
         attr_ulong(CKA_CLASS, CKO_DATA),
         attr_bool(CKA_TOKEN, False),
         attr_bytes(CKA_LABEL, label),
-        attr_bytes(CKA_APPLICATION, application),
+        attr_bytes(CKA_APPLICATION, b"pkcs11-check"),
         attr_bytes(CKA_VALUE, b"attribute-size-guard"),
     )
+    refused = raw.C_CreateObject(sh, _template_ptr(create_tmpl), create_tmpl.count, byref(obj))
+    if refused == CKR_OK:
+        return int(obj.value)
+    named = {CKA_LABEL: label, CKA_TOKEN: False}
+    ways: tuple[tuple[int, Callable[[], tuple[int, ...]]], ...] = (
+        (CKM_AES_KEY_GEN, lambda: (gen_aes_key(raw, sh, 256, attrs=named),)),
+        (
+            CKM_RSA_PKCS_KEY_PAIR_GEN,
+            lambda: gen_rsa_keypair(raw, sh, 2048, usage=RSAUsage.SIGN, public_attrs=named),
+        ),
+        (CKM_EC_KEY_PAIR_GEN, lambda: gen_ec_keypair(raw, sh, _P256, public_attrs=named)),
+    )
+    for mechanism, make in ways:
+        if not is_undefined_ckr(refused) and mechanism_advertised(ctx, mechanism):
+            with contextlib.suppress(CkrAssertionError):
+                handle, *others = make()
+                for other in others:
+                    destroy_quietly(raw, sh, other)
+                return handle
+    print(f"SETUP_REFUSED:C_CreateObject:0x{refused:08x}")
+    return None
 
+
+def _get_attribute_value_guard(ctx: ProbeContext) -> None:
+    """The label of an object, a text that the module got from its caller."""
+    label = b"p11chk-attribute-required-size"
+    assert ctx.sh is not None
+    handle = labelled_object(ctx, label)
+    if handle is not None:
+        try:
+            _guard_one_attribute(ctx, handle, CKA_LABEL, label)
+        finally:
+            destroy_quietly(ctx.raw, ctx.sh, handle)
+
+
+def _get_modulus_guard(ctx: ProbeContext) -> None:
+    """The modulus of a generated key, a big number."""
+    assert ctx.sh is not None
+    pair = gen_rsa_keypair(ctx.raw, ctx.sh, 2048, usage=RSAUsage.SIGN)
     try:
-        rv = raw.C_CreateObject(
-            sh,
-            _template_ptr(create_tmpl),
-            create_tmpl.count,
-            byref(obj),
-        )
-        if rv != CKR_OK:
-            print(f"SETUP_REFUSED:C_CreateObject:0x{rv:08x}")
-        else:
-            query_attr = CK_ATTRIBUTE()
-            query_attr.type = CKA_LABEL
-            query_attr.pValue = None
-            query_attr.ulValueLen = 0
-            rv = raw.C_GetAttributeValue(sh, obj.value, byref(query_attr), 1)
-            if rv != CKR_OK:
-                print(f"SETUP_REFUSED:C_GetAttributeValue:0x{rv:08x}")
-            elif query_attr.ulValueLen != len(label):
-                print(
-                    "SETUP_XFAIL:C_GetAttributeValue size query reported "
-                    f"{query_attr.ulValueLen} byte(s), expected {len(label)}"
-                )
-            else:
-                guard = 0xB6
-                guard_size = 32
-
-                class AttributeProbe(ctypes.Structure):
-                    _fields_ = [
-                        ("data", ctypes.c_ubyte * 1),
-                        ("guard", ctypes.c_ubyte * guard_size),
-                    ]
-
-                probe = AttributeProbe()
-                for idx in range(guard_size):
-                    probe.guard[idx] = guard
-
-                attr = CK_ATTRIBUTE()
-                attr.type = CKA_LABEL
-                attr.pValue = ctypes.cast(probe.data, ctypes.c_void_p)
-                attr.ulValueLen = 1
-                print(f"NEEDED:{query_attr.ulValueLen}")
-                rv = raw.C_GetAttributeValue(sh, obj.value, byref(attr), 1)
-                print(f"CKR:0x{rv:08x}")
-                print(f"LEN:{attr.ulValueLen}")
-                overwritten = sum(1 for byte in probe.guard if byte != guard)
-                print(f"OVERWRITTEN:{overwritten}")
-                print(f"RETURNED_COUNT:{attr.ulValueLen}")
-                print(f"GUARD_OVERWRITTEN:{overwritten}")
-                print(f"SIZE_SENTINEL_CORRECT:{int(attr.ulValueLen == CK_UNAVAILABLE_INFORMATION)}")
-
-                retry_len = query_attr.ulValueLen
-                retry_buf = (ctypes.c_ubyte * retry_len)()
-                retry_attr = CK_ATTRIBUTE()
-                retry_attr.type = CKA_LABEL
-                retry_attr.pValue = ctypes.cast(retry_buf, ctypes.c_void_p)
-                retry_attr.ulValueLen = retry_len
-                retry_rv = raw.C_GetAttributeValue(sh, obj.value, byref(retry_attr), 1)
-                print(f"RETRY_CKR:0x{retry_rv:08x}")
-                print(f"RETRY_LEN:{retry_attr.ulValueLen}")
-                retry_value = bytes(retry_buf[: retry_attr.ulValueLen])
-                print(f"RETRY_MATCH:{int(retry_value == label)}")
-                print(f"RETRY_LENGTH:{retry_attr.ulValueLen}")
-                retry_correct = (
-                    retry_rv == CKR_OK
-                    and retry_attr.ulValueLen == len(label)
-                    and retry_value == label
-                )
-                print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
-                print("OK")
+        _guard_one_attribute(ctx, pair[0], CKA_MODULUS, None)
     finally:
-        if obj.value:
-            raw.C_DestroyObject(sh, obj.value)
+        for key in pair:
+            destroy_quietly(ctx.raw, ctx.sh, key)
+
+
+def _get_ec_point_guard(ctx: ProbeContext) -> None:
+    """The point of a generated key, which a module may encode when it is asked."""
+    assert ctx.sh is not None
+    pair = gen_ec_keypair(ctx.raw, ctx.sh, _P256)
+    try:
+        _guard_one_attribute(ctx, pair[0], CKA_EC_POINT, None)
+    finally:
+        for key in pair:
+            destroy_quietly(ctx.raw, ctx.sh, key)
+
+
+def _read_attribute(ctx: ProbeContext, handle: int, attribute: int, room: Any) -> tuple[int, int]:
+    """Read into ``room``, all of it, or ask for the length without it. The code and length."""
+    asked = CK_ATTRIBUTE()
+    asked.type = attribute
+    asked.pValue = None if room is None else ctypes.cast(room, ctypes.c_void_p)
+    asked.ulValueLen = 0 if room is None else len(room)
+    rv = ctx.raw.C_GetAttributeValue(ctx.sh, handle, ctypes.pointer(asked), 1)
+    return int(rv), int(asked.ulValueLen)
+
+
+def _guard_one_attribute(
+    ctx: ProbeContext, handle: int, attribute: int, expected: bytes | None
+) -> None:
+    """C_GetAttributeValue must not write past an undersized attribute buffer.
+
+    Without an ``expected`` value the one that the module gives with enough room counts.
+    """
+    rv, needed = _read_attribute(ctx, handle, attribute, None)
+    if rv != CKR_OK:
+        print(f"SETUP_REFUSED:C_GetAttributeValue:0x{rv:08x}")
+        return
+    if expected is not None and needed != len(expected):
+        print(
+            "SETUP_XFAIL:C_GetAttributeValue size query reported "
+            f"{needed} byte(s), expected {len(expected)}"
+        )
+        return
+    if not 1 < needed <= _MOST_ATTRIBUTE_BYTES:
+        print(f"SETUP_XFAIL:C_GetAttributeValue size query reported {needed} byte(s)")
+        return
+    if expected is None:
+        room = (ctypes.c_ubyte * needed)()
+        rv, length = _read_attribute(ctx, handle, attribute, room)
+        if rv != CKR_OK:
+            print(f"SETUP_REFUSED:C_GetAttributeValue:0x{rv:08x}")
+            return
+        expected = bytes(room[:length])
+
+    guard = 0xB6
+    # Large enough for the whole value: a module that writes it all must not end the probe.
+    guarded = (ctypes.c_ubyte * (max(needed, 32) + 32))(*([guard] * (max(needed, 32) + 32)))
+    small = (ctypes.c_ubyte * 1).from_buffer(guarded)
+    print(f"NEEDED:{needed}")
+    rv, length = _read_attribute(ctx, handle, attribute, small)
+    print(f"CKR:0x{rv:08x}")
+    print(f"LEN:{length}")
+    overwritten = sum(1 for byte in guarded[1:] if byte != guard)
+    print(f"OVERWRITTEN:{overwritten}")
+    print(f"RETURNED_COUNT:{length}")
+    print(f"GUARD_OVERWRITTEN:{overwritten}")
+    print(f"SIZE_SENTINEL_CORRECT:{int(length == CK_UNAVAILABLE_INFORMATION)}")
+
+    retry = (ctypes.c_ubyte * needed)()
+    retry_rv, retry_length = _read_attribute(ctx, handle, attribute, retry)
+    print(f"RETRY_CKR:0x{retry_rv:08x}")
+    print(f"RETRY_LEN:{retry_length}")
+    match = bytes(retry[:retry_length]) == expected
+    print(f"RETRY_MATCH:{int(match)}")
+    print(f"RETRY_LENGTH:{retry_length}")
+    print(f"RETRY_OUTPUT_CORRECT:{int(retry_rv == CKR_OK and match)}")
+    print("OK")
 
 
 def _hmac_buffer_too_small(ctx: ProbeContext, *, general: bool, multipart: bool) -> None:
@@ -1474,7 +1536,7 @@ def _ecdh_aes_wrap_compressed_public_key_buffer_too_small(ctx: ProbeContext) -> 
     """ECDH-AES C_WrapKey with compressed EC public key must size safely."""
     raw = ctx.raw
     sh = ctx.sh
-    curve_oid = encode_named_curve_parameters("secp256r1")
+    curve_oid = _P256
     pub_attrs = template(
         attr_bytes(CKA_EC_PARAMS, curve_oid),
         attr_bool(CKA_VERIFY, True),
@@ -1789,6 +1851,8 @@ _PROBES: dict[str, Callable[[ProbeContext], None]] = {
     "get_interface_list_guard": _get_interface_list_guard,
     "find_objects_max_count_one_guard": _find_objects_max_count_one_guard,
     "get_attribute_value_guard": _get_attribute_value_guard,
+    "get_modulus_guard": _get_modulus_guard,
+    "get_ec_point_guard": _get_ec_point_guard,
     "aes_cbc_pad_decrypt_buffer_too_small": _aes_cbc_pad_decrypt_buffer_too_small,
     "aes_cbc_pad_decrypt_update_buffer_too_small": _aes_cbc_pad_decrypt_update_buffer_too_small,
     "aes_cbc_pad_encrypt_final_buffer_too_small": _aes_cbc_pad_encrypt_final_buffer_too_small,
