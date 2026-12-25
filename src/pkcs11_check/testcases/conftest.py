@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 from pkcs11_check import classification as _classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
-from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
@@ -459,33 +459,15 @@ def skip_unless_mechanism_flag(
     if rs.has_mechanism_flag(mechanism, flag):
         return
     from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-    from pkcs11_check.raw.types_std import (
-        CKF_DECRYPT,
-        CKF_ENCRYPT,
-        CKF_GENERATE_KEY_PAIR,
-        CKF_SIGN,
-        CKF_UNWRAP,
-        CKF_VERIFY,
-        CKF_WRAP,
-    )
 
     name = (
         MECHANISM_NAMES.get(int(mechanism), str(mechanism))
         if isinstance(mechanism, int)
         else mechanism
     )
-    flag_names = {
-        int(CKF_VERIFY): "CKF_VERIFY",
-        int(CKF_SIGN): "CKF_SIGN",
-        int(CKF_ENCRYPT): "CKF_ENCRYPT",
-        int(CKF_GENERATE_KEY_PAIR): "CKF_GENERATE_KEY_PAIR",
-        int(CKF_DECRYPT): "CKF_DECRYPT",
-        int(CKF_WRAP): "CKF_WRAP",
-        int(CKF_UNWRAP): "CKF_UNWRAP",
-    }
     if on_missing_flag is not None and isinstance(mechanism, int):
         on_missing_flag(name, int(mechanism), flag)
-    pytest.skip(f"Mechanism {name} lacks required capability {flag_names.get(flag, hex(flag))}")
+    pytest.skip(f"Mechanism {name} lacks required capability {mechanism_flag_name(flag)}")
 
 
 def resolve_mechanism_or_skip(name: str) -> CKM:

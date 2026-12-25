@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from pkcs11_check._plugin_selection import _build_one_stacked_string
 from pkcs11_check.raw import pack_mechanisms
-from pkcs11_check.raw.api import constant_name, sub_param_name
+from pkcs11_check.raw.api import constant_name, mechanism_flag_name, sub_param_name
 from pkcs11_check.raw.types_std import (
     CKD_SHA256_KDF,
+    CKF_DERIVE,
     CKM_AES_GCM,
     CKM_PKCS5_PBKD2,
     CKM_SHA256,
     CKP_PKCS5_PBKD2_HMAC_SHA1,
     CKP_PKCS5_PBKD2_HMAC_SHA256,
 )
+from pkcs11_check.testcases.conftest import skip_unless_mechanism_flag
 
 
 def test_integer_params_render_as_numbers_not_ckm() -> None:
@@ -85,3 +88,16 @@ def test_every_packed_parameter_that_names_a_mechanism_is_shown_as_one() -> None
             assert not shown.endswith(f"={sha256}]"), name
         else:
             assert shown.endswith(f"={sha256}]"), name
+
+
+def test_a_missing_mechanism_flag_is_named_in_the_skip() -> None:
+    rs = SimpleNamespace(has_mechanism_flag=lambda *_args: False)
+    with pytest.raises(pytest.skip.Exception, match="lacks required capability CKF_DERIVE$"):
+        skip_unless_mechanism_flag(rs, "CKM_ECDH1_DERIVE", int(CKF_DERIVE))
+
+
+def test_the_flags_of_a_mechanism_have_names_of_their_own_family() -> None:
+    # CKF_RW_SESSION is 2 and CKF_LOGIN_REQUIRED is 4 too.
+    assert mechanism_flag_name(0x2) == "CKF_MESSAGE_ENCRYPT"
+    assert mechanism_flag_name(0x4) == "CKF_MESSAGE_DECRYPT"
+    assert mechanism_flag_name(0x08000000) == "0x08000000"

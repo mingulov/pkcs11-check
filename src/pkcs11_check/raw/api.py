@@ -92,6 +92,38 @@ def constant_name(value: int, prefix: str = "") -> str:
     return str(obj) if obj is not None else f"0x{value:08x}"
 
 
+#: The flags of C_GetMechanismInfo. Other CKF_* families have the same numbers.
+_MECHANISM_FLAG_NAMES: dict[int, str] = {
+    0x00000001: "CKF_HW",
+    0x00000002: "CKF_MESSAGE_ENCRYPT",
+    0x00000004: "CKF_MESSAGE_DECRYPT",
+    0x00000008: "CKF_MESSAGE_SIGN",
+    0x00000010: "CKF_MESSAGE_VERIFY",
+    0x00000020: "CKF_MULTI_MESSAGE",
+    0x00000040: "CKF_FIND_OBJECTS",
+    0x00000100: "CKF_ENCRYPT",
+    0x00000200: "CKF_DECRYPT",
+    0x00000400: "CKF_DIGEST",
+    0x00000800: "CKF_SIGN",
+    0x00001000: "CKF_SIGN_RECOVER",
+    0x00002000: "CKF_VERIFY",
+    0x00004000: "CKF_VERIFY_RECOVER",
+    0x00008000: "CKF_GENERATE",
+    0x00010000: "CKF_GENERATE_KEY_PAIR",
+    0x00020000: "CKF_WRAP",
+    0x00040000: "CKF_UNWRAP",
+    0x00080000: "CKF_DERIVE",
+    0x10000000: "CKF_ENCAPSULATE",
+    0x20000000: "CKF_DECAPSULATE",
+    0x80000000: "CKF_EXTENSION",
+}
+
+
+def mechanism_flag_name(flag: int) -> str:
+    """Return the CKF_* name of one flag of C_GetMechanismInfo, or hex if unknown."""
+    return _MECHANISM_FLAG_NAMES.get(int(flag), f"0x{int(flag):08x}")
+
+
 _SUB_PARAM_PREFIXES: dict[str, str] = {"mgf": "CKG_", "kdf": "CKD_", "kdfMechanism": "CKD_"}
 
 

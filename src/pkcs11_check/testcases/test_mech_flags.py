@@ -27,6 +27,7 @@ from _pytest.outcomes import Skipped, XFailed
 from pkcs11_check.classification import classify, fail_as, raise_strongest, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.pack import mech_simple, template
 from pkcs11_check.raw.recipes import destroy_quietly, pack_attrs
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -89,34 +90,6 @@ _LIE_RVCS: frozenset[int] = frozenset(
 
 _KeyRole = Literal["encrypt", "decrypt", "sign", "verify", "wrap"]
 
-# Mechanism-flag names for readable failure messages.
-# These are the standard CKF_* flags returned by C_GetMechanismInfo.
-_MECH_FLAG_NAMES: dict[int, str] = {
-    0x00000001: "CKF_HW",
-    0x00000002: "CKF_MESSAGE_ENCRYPT",
-    0x00000004: "CKF_MESSAGE_DECRYPT",
-    0x00000008: "CKF_MESSAGE_SIGN",
-    0x00000010: "CKF_MESSAGE_VERIFY",
-    0x00000020: "CKF_MULTI_MESSAGE",
-    0x00000040: "CKF_FIND_OBJECTS",
-    0x00000100: "CKF_ENCRYPT",
-    0x00000200: "CKF_DECRYPT",
-    0x00000400: "CKF_DIGEST",
-    0x00000800: "CKF_SIGN",
-    0x00001000: "CKF_SIGN_RECOVER",
-    0x00002000: "CKF_VERIFY",
-    0x00004000: "CKF_VERIFY_RECOVER",
-    0x00008000: "CKF_GENERATE",
-    0x00010000: "CKF_GENERATE_KEY_PAIR",
-    0x00020000: "CKF_WRAP",
-    0x00040000: "CKF_UNWRAP",
-    0x00080000: "CKF_DERIVE",
-    0x10000000: "CKF_ENCAPSULATE",
-    0x20000000: "CKF_DECAPSULATE",
-    0x80000000: "CKF_EXTENSION",
-}
-
-
 #: Functions that newer tables or many modules leave out, by the flag that promises them.
 _FLAG_FUNCTIONS: dict[int, tuple[str, ...]] = {
     int(CKF_SIGN_RECOVER): ("C_SignRecoverInit", "C_SignRecover"),
@@ -136,7 +109,7 @@ def _flag_names(mask: int) -> list[str]:
     bit = 1
     while bit <= mask:
         if mask & bit:
-            names.append(_MECH_FLAG_NAMES.get(bit, f"0x{bit:08x}"))
+            names.append(mechanism_flag_name(bit))
         bit <<= 1
     return names
 
@@ -695,7 +668,7 @@ class TestMechFlagBehavioralConformance:
         key_role: _KeyRole,
     ) -> None:
         entry = mech_any_entry
-        flag_name = _MECH_FLAG_NAMES[flag]
+        flag_name = mechanism_flag_name(flag)
         _require_flag(entry, flag, flag_name)
         final_name = init_name.removesuffix("Init") + "Final"
         rv = _probe_init_with_key(p11_module_session, init_name, entry.mech_id)
@@ -732,7 +705,7 @@ class TestMechFlagBehavioralConformance:
         rv = _wrap_probe(
             rs, function, mech_simple(entry.mech_id), 0, 0, _target_unwrap_attrs(entry), bytes(32)
         )
-        _assert_not_lie(rs, entry, _MECH_FLAG_NAMES[offered], function, rv, key_role="wrap")
+        _assert_not_lie(rs, entry, mechanism_flag_name(offered), function, rv, key_role="wrap")
 
     def test_functions_of_the_flags_exist(self, p11_module_session: RawSession) -> None:
         """A flag promises functions, so the function table must have them."""
@@ -749,7 +722,7 @@ class TestMechFlagBehavioralConformance:
                 records.append(
                     record_as(
                         "not_operational",
-                        label=f"{_MECH_FLAG_NAMES[flag]} without {', '.join(missing)}",
+                        label=f"{mechanism_flag_name(flag)} without {', '.join(missing)}",
                         operation=missing[0],
                         inherit_mechanism=False,
                         detail={"mechanisms": offered, "missing": missing},

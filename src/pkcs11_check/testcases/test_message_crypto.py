@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -133,22 +134,13 @@ def _require_message_functions(rs: Any, *functions: str) -> None:
             )
 
 
-_MESSAGE_FLAG_NAMES = {
-    int(CKF_MESSAGE_ENCRYPT): "CKF_MESSAGE_ENCRYPT",
-    int(CKF_MESSAGE_DECRYPT): "CKF_MESSAGE_DECRYPT",
-    int(CKF_MESSAGE_SIGN): "CKF_MESSAGE_SIGN",
-    int(CKF_MESSAGE_VERIFY): "CKF_MESSAGE_VERIFY",
-    int(CKF_MULTI_MESSAGE): "CKF_MULTI_MESSAGE",
-}
-
-
 def _require_message_flags(
     rs: Any, mechanism: str, required_flags: tuple[int, ...], context: str
 ) -> None:
     """Skip before setup when an advertised mechanism lacks a required v3 flag."""
     for flag in required_flags:
         if not rs.has_mechanism_flag(mechanism, flag):
-            name = _MESSAGE_FLAG_NAMES.get(flag, f"0x{flag:x}")
+            name = mechanism_flag_name(flag)
             pytest.skip(f"{mechanism} does not advertise {name} for {context}")
 
 
