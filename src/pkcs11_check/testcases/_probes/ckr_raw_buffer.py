@@ -162,6 +162,7 @@ from pkcs11_check.testcases._ec_export import (
     decode_provider_ec_point,
 )
 from pkcs11_check.testcases._generated_key import probe_readable_instead
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
@@ -1070,7 +1071,7 @@ def _aes_cbc_pad_decrypt_update_buffer_too_small(ctx: ProbeContext) -> None:
                             print(f"FINAL_OK:{int(final_rv == CKR_OK)}")
                         elif rv == CKR_BUFFER_TOO_SMALL:
                             print(f"NEEDED:{update_len.value}")
-                            retry_usable = 1 < update_len.value <= enc_len.value
+                            retry_usable = 1 < update_len.value <= enc_len.value + MAX_QUERY_EXCESS
                             print(f"RETRY_USABLE:{int(retry_usable)}")
                             if retry_usable:
                                 retry_buf = (ctypes.c_ubyte * update_len.value)()
@@ -1208,7 +1209,7 @@ def _aes_cbc_pad_encrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                         print(f"MATCH:{int(decrypted == plaintext)}")
                     elif rv == CKR_BUFFER_TOO_SMALL:
                         print(f"NEEDED:{final_len.value}")
-                        retry_usable = 1 < final_len.value <= 64
+                        retry_usable = 1 < final_len.value <= 64 + MAX_QUERY_EXCESS
                         print(f"RETRY_USABLE:{int(retry_usable)}")
                         if retry_usable:
                             retry_buf = (ctypes.c_ubyte * final_len.value)()
@@ -1328,7 +1329,7 @@ def _aes_cbc_pad_decrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                                 print(f"MATCH:{int(combined == plaintext)}")
                             elif rv == CKR_BUFFER_TOO_SMALL:
                                 print(f"NEEDED:{final_len.value}")
-                                retry_usable = 1 < final_len.value <= 64
+                                retry_usable = 1 < final_len.value <= 64 + MAX_QUERY_EXCESS
                                 print(f"RETRY_USABLE:{int(retry_usable)}")
                                 if retry_usable:
                                     retry_buf = (ctypes.c_ubyte * final_len.value)()

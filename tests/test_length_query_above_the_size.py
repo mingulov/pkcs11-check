@@ -1,6 +1,7 @@
-"""PKCS#11 v3.2 section 5.2: a length query may name somewhat more than the output needs.
+"""PKCS#11 v3.2 section 5.2: a module may name somewhat more than the output needs.
 
-It must not name less, and once a buffer is given the reported length is exact.
+That holds for a length query and for ``CKR_BUFFER_TOO_SMALL``, which comes with "at least the
+number of bytes needed". Neither may name less, and ``CKR_OK`` for a buffer is exact.
 """
 
 from __future__ import annotations
@@ -25,10 +26,12 @@ from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer
         (24, 24, 24, None),
         (40, 24, 24, None),
         (24, 40, 40, pytest.fail.Exception),  # the query named too little
-        (40, 40, 24, pytest.fail.Exception),  # with a buffer the length is exact
+        (40, 40, 24, None),
+        (24, 40, 24, None),
         (40, 24, 40, pytest.fail.Exception),
         (24, 1, 24, pytest.fail.Exception),
         (24 + 100_000, 24, 24, pytest.xfail.Exception),
+        (24, 24 + 100_000, 24, pytest.xfail.Exception),
     ],
 )
 @pytest.mark.parametrize(
@@ -100,8 +103,8 @@ def test_a_consistent_but_wrong_length_of_the_wrapped_key_fails(
     [
         (32, 32, None),
         (48, 32, None),
-        (31, 32, AssertionError),
-        (0, 32, AssertionError),
+        (31, 32, pytest.fail.Exception),
+        (0, 32, pytest.fail.Exception),
         (48, 48, (AssertionError, pytest.fail.Exception)),
         (1_000_000, 32, pytest.xfail.Exception),
     ],
@@ -130,4 +133,133 @@ def test_digest_final(
             run(session)
     # A length is no return code, so it must not be shown as one.
     shown = [(r.actual_ckr, r.expected_ckr) for r in get_records() if r.reason != "crash"]
-    assert shown == ([("1000000 bytes", ["32 bytes"])] if query == 1_000_000 else [])
+    wrong = {31: "at least 32 bytes", 0: "at least 32 bytes", 1_000_000: "32 bytes"}.get(query)
+    assert shown == ([(f"{query} bytes", [wrong])] if wrong else [])
+
+
+_NAMED = [
+    (32, None),
+    (48, None),  # some tokens know the exact length only at the end
+    (31, pytest.fail.Exception),
+    (1, pytest.fail.Exception),
+    (1_000_000, pytest.xfail.Exception),
+]
+
+
+@pytest.mark.parametrize(("named", "verdict"), _NAMED)
+@pytest.mark.parametrize(
+    ("test", "message"),
+    [
+        (
+            "test_digest_final_buffer_too_small_then_correct",
+            b"buffer-edge-case-test-vector",
+        ),
+        (
+            "test_digest_final_preserves_state_across_multiple_retries",
+            b"retry-state-preservation",
+        ),
+    ],
+)
+def test_digest_final_with_a_small_buffer(
+    monkeypatch: pytest.MonkeyPatch, test: str, message: bytes, named: int, verdict: Any
+) -> None:
+    def digest_final(_sh: int, out: Any, length: Any) -> int:
+        if length._obj.value < 32:
+            length._obj.value = named
+            return int(CKR_BUFFER_TOO_SMALL)
+        length._obj.value = 32
+        ctypes.memmove(out, hashlib.sha256(message).digest(), 32)
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(
+        C_DigestInit=lambda *_a: 0, C_DigestUpdate=lambda *_a: 0, C_DigestFinal=digest_final
+    )
+    monkeypatch.setattr(buffers, "skip_unless_mechanism_flag", lambda *_a: None)
+    session = SimpleNamespace(raw=raw, sh=CK_ULONG(1), has_mechanism=lambda _n: True)
+    run = getattr(buffers.TestOutputBufferEdgeCases(), test)
+    if verdict is None:
+        run(session)
+    else:
+        with pytest.raises(verdict):
+            run(session)
+
+
+@pytest.mark.parametrize(
+    ("probe", "test", "needed", "retried"),
+    [
+        ("digest", "TestBufferTooSmall.test_digest_buffer_too_small", 32, 32),
+        ("encrypt", "TestBufferTooSmall.test_encrypt_buffer_too_small", 16, None),
+        ("sign", "TestBufferTooSmall.test_sign_buffer_too_small", 256, 256),
+        (
+            "decrypt",
+            "TestDecryptBufferTooSmallGuards."
+            "test_aes_cbc_pad_decrypt_buffer_too_small_preserves_guard_and_retries",
+            14,
+            14,
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("above", "verdict"),
+    [
+        (0, None),
+        (16, None),
+        (-1, pytest.fail.Exception),
+        (100_000, pytest.xfail.Exception),
+    ],
+)
+def test_the_raw_probes(
+    monkeypatch: pytest.MonkeyPatch,
+    probe: str,
+    test: str,
+    needed: int,
+    retried: int | None,
+    above: int,
+    verdict: Any,
+) -> None:
+    """The count that comes with CKR_BUFFER_TOO_SMALL; the retry gives the exact length."""
+    printed = [
+        f"CKR:{int(CKR_BUFFER_TOO_SMALL):#010x}",
+        f"INITIAL_COUNT:{needed}",
+        f"RETURNED_COUNT:{needed + above}",
+        "GUARD_OVERWRITTEN:0",
+    ]
+    if retried is not None:
+        printed += ["RETRY_CKR:0x00000000", f"RETRY_LENGTH:{retried}", "RETRY_OUTPUT_CORRECT:1"]
+    output = "\n".join([*printed, "OK", ""])
+    monkeypatch.setattr(raw_buffer, "_run_probe", lambda *_a, **_k: (0, output, ""))
+    name, method = test.split(".")
+    run = getattr(getattr(raw_buffer, name)(), method)
+    if verdict is None:
+        run(None)
+    else:
+        with pytest.raises(verdict):
+            run(None)
+
+
+@pytest.mark.parametrize(
+    ("named", "retried", "verdict"),
+    [
+        (16, 16, None),
+        (48, 16, None),
+        (16, 32, pytest.fail.Exception),
+        (100_000, 16, pytest.xfail.Exception),
+    ],
+)
+@pytest.mark.parametrize("step", ["encrypt_final", "decrypt_final"])
+def test_the_end_of_an_operation(
+    monkeypatch: pytest.MonkeyPatch, step: str, named: int, retried: int, verdict: Any
+) -> None:
+    output = (
+        f"CKR:{int(CKR_BUFFER_TOO_SMALL):#010x}\nRETURNED_COUNT:{named}\nGUARD_OVERWRITTEN:0\n"
+        f"NEEDED:{named}\nRETRY_USABLE:1\nRETRY_CKR:0x00000000\nRETRY_LENGTH:{retried}\n"
+        "RETRY_OUTPUT_CORRECT:1\nOK\n"
+    )
+    monkeypatch.setattr(raw_buffer, "_run_probe", lambda *_a, **_k: (0, output, ""))
+    test = f"test_aes_cbc_pad_{step}_buffer_too_small_preserves_guard_and_retries"
+    run = getattr(raw_buffer.TestDecryptBufferTooSmallGuards(), test)
+    if verdict is None:
+        run(None)
+    else:
+        with pytest.raises(verdict):
+            run(None)
