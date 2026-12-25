@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import get_notes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import _left_keys as left_keys
 from pkcs11_check.testcases import test_ssl3 as ssl3
@@ -138,7 +139,10 @@ def test_a_field_that_does_not_count(
 
 def test_a_value_that_the_module_keeps_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(unused, "told_attribute", gives(None))
+    before = len(get_notes())
     assert _run(Module(MIXES_IN), _FIELDS.test_input_handle, "hkdf-salt-key") == "pass"
+    (told,) = get_notes()[before:]
+    assert "does not show the values of the derived keys" in str(told)
 
 
 @pytest.mark.parametrize("mechanism", unused.KEY_MATERIAL)

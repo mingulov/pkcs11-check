@@ -120,7 +120,7 @@ class _Judge:
 
     def _count(self, step: dict[str, Any]) -> bool:
         """Whether the length is the one of all attributes; an error may leave it unknown."""
-        right = step["length"] == len(INNER) * step["entry"]
+        right = bool(step["length"] == len(INNER) * step["entry"])
         if not right and (step["rv"] == CKR_OK or step["length"] != UNKNOWN):
             what = f"the length {step['length']} for {len(INNER)} entries"
             self.tell("wrong_result", step, what)

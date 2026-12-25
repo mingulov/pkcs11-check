@@ -46,12 +46,17 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_NOT_PRESENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
@@ -78,6 +83,18 @@ pytestmark = pytest.mark.security
 _BAD_KEY_SIZE = frozenset({CKR_KEY_SIZE_RANGE, CKR_OPERATION_NOT_VALIDATED})
 
 
+#: These say that the module or the session is gone, so they are no refusal of a template.
+_NOT_ABOUT_THE_REQUEST = frozenset(
+    {
+        CKR_CRYPTOKI_NOT_INITIALIZED,
+        CKR_DEVICE_REMOVED,
+        CKR_SESSION_CLOSED,
+        CKR_SESSION_HANDLE_INVALID,
+        CKR_TOKEN_NOT_PRESENT,
+    }
+)
+
+
 def _is_key_size_error(e: BaseException) -> bool:
     return is_known_error(e, KEY_SIZE_ERRORS)
 
@@ -95,6 +112,8 @@ def _judge_refusal(
     expected failure. The refusal counts only if the module takes ``template``, which has
     no defect.
     """
+    if refusal.rv in _NOT_ABOUT_THE_REQUEST:
+        raise refusal
     reject_or_classify(
         refusal,
         {*TEMPLATE_ERRORS, *more},
@@ -195,6 +214,8 @@ class TestMalformedAttributes:
             if _is_key_size_error(e) or is_known_error(e, _BAD_KEY_SIZE):
                 assert isinstance(e, CkrAssertionError)
                 skip_if_not_offered(rs, e.rv, CKM_RSA_PKCS_KEY_PAIR_GEN)  # Correct rejection
+            elif is_known_error(e, _NOT_ABOUT_THE_REQUEST):
+                raise
             else:
                 reject_or_classify(
                     e,

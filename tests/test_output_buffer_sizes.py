@@ -141,6 +141,7 @@ class Digests(Module):
     """A digest; the faults show only if the buffer is large."""
 
     limit_code = int(ck.CKR_ARGUMENTS_BAD)
+    large_calls = 0
 
     def C_DigestInit(self, *_args: Any) -> int:
         return 0
@@ -148,6 +149,7 @@ class Digests(Module):
     def C_Digest(self, _s: int, data: Any, size: int, out: Any, length: Any) -> int:
         result = hashlib.sha256(ctypes.string_at(data, size)).digest()
         declared = length._obj.value
+        self.large_calls += declared > 1 << 20
         fault = self.fault if declared > 1 << 20 else ""
         if fault == LIMIT:
             return self.limit_code
@@ -178,6 +180,20 @@ def _judge_large(module: Any, which: str, capsys: pytest.CaptureFixture[str]) ->
 )
 def test_a_buffer_of_64_mib(capsys: pytest.CaptureFixture[str], fault: str, wanted: str) -> None:
     assert _judge_large(Digests(fault), "digest", capsys) == wanted
+
+
+@pytest.mark.parametrize(("slow_from", "calls"), [(-1.0, 1), (1e9, 3)])
+def test_a_module_that_is_slow_with_the_large_buffer_gets_one_call(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    slow_from: float,
+    calls: int,
+) -> None:
+    """It may send the whole buffer to another machine."""
+    monkeypatch.setattr(large_output_buffer, "_SLOW_CALL_SECONDS", slow_from)
+    module = Digests()
+    assert _judge_large(module, "digest", capsys) == "pass"
+    assert module.large_calls == calls
 
 
 def test_what_is_changed_behind_the_result_is_told(capsys: pytest.CaptureFixture[str]) -> None:

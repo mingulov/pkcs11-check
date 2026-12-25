@@ -230,10 +230,22 @@ def test_a_bad_template(module: Module, test: Callable[[Any], None]) -> None:
 
 
 @pytest.mark.parametrize("test", _BAD_TEMPLATES)
-def test_a_bad_template_that_is_refused_with_an_undefined_code(
-    module: Module, test: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "code",
+    [
+        UNDEFINED,
+        # The session or the module is gone: that is no refusal of the template.
+        int(ck.CKR_SESSION_HANDLE_INVALID),
+        int(ck.CKR_SESSION_CLOSED),
+        int(ck.CKR_CRYPTOKI_NOT_INITIALIZED),
+        int(ck.CKR_DEVICE_REMOVED),
+        int(ck.CKR_TOKEN_NOT_PRESENT),
+    ],
+)
+def test_a_bad_template_that_is_not_judged_by_the_answer(
+    module: Module, test: Callable[[Any], None], code: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(module, "C_CreateObject", gives(UNDEFINED))
+    monkeypatch.setattr(module, "C_CreateObject", gives(code))
     assert outcome(lambda: test(_session(module))) == "fail"
 
 
@@ -446,7 +458,12 @@ def test_parameters_that_contradict_each_other(
 
 @pytest.mark.parametrize(
     ("code", "wanted"),
-    [(ERROR, "xfail"), (int(ck.CKR_KEY_SIZE_RANGE), "pass"), (UNDEFINED, "fail")],
+    [
+        (ERROR, "xfail"),
+        (int(ck.CKR_KEY_SIZE_RANGE), "pass"),
+        (UNDEFINED, "fail"),
+        (int(ck.CKR_SESSION_HANDLE_INVALID), "fail"),
+    ],
 )
 def test_an_rsa_key_of_no_bits(monkeypatch: pytest.MonkeyPatch, code: int, wanted: str) -> None:
     def refuse(*_args: Any) -> None:

@@ -83,6 +83,11 @@ def ask_for_interfaces(function: Any) -> None:
         print(f"INTERFACE:{request}:0x{int(rv):08x}:{answer}", flush=True)
 
 
+def places_to_try(needed: int) -> list[int]:
+    """No place, one too few and some too many."""
+    return list(dict.fromkeys((0, needed - 1, needed + _MORE)))
+
+
 def ask_for_lists(function: Any) -> None:
     print("ASK:no list", flush=True)
     count = CK_ULONG(0)
@@ -92,7 +97,7 @@ def ask_for_lists(function: Any) -> None:
     if rv != CKR_OK or not 0 < needed <= _MOST:
         return
     size = ctypes.sizeof(CK_INTERFACE)
-    for places in dict.fromkeys((0, needed - 1, needed + _MORE)):
+    for places in places_to_try(needed):
         print(f"ASK:{places} places", flush=True)
         room = (CK_INTERFACE * (needed + _MORE))()
         ctypes.memset(room, _UNTOUCHED, ctypes.sizeof(room))

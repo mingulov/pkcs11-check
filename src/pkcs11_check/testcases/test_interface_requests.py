@@ -12,9 +12,10 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL, CKR_FUNCTION_NOT_SUPPORTED, CKR_OK
-from pkcs11_check.testcases._probes.interface_requests import REQUESTS
+from pkcs11_check.testcases._probes.interface_requests import REQUESTS, places_to_try
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
@@ -44,6 +45,12 @@ def _answers(p11_config: Any, which: str, function: str) -> str:
     if not result.stdout.startswith("ABSENT") and not asked:
         fail_as("probe_incomplete", label=function, summary=f"{function}: the probe asked nothing")
     return result.stdout
+
+
+def _require_all(function: str, answers: int, asked: int) -> None:
+    if answers != asked:
+        summary = f"{function}: the probe has {answers} answers to {asked} requests"
+        fail_as("probe_incomplete", label=function, summary=summary)
 
 
 def _fail(function: str, problems: list[str]) -> NoReturn:
@@ -78,13 +85,14 @@ def judge_interfaces(output: str) -> None:
     """The verdict on the lines ``INTERFACE:`` of the probe."""
     function = "C_GetInterface"
     problems = []
+    codes: dict[str, int] = {}
     for line in output.splitlines():
         if line == "ABSENT":
             pytest.skip(f"{function} is not exported by this module")
         if not line.startswith("INTERFACE:"):
             continue
         request, code, *answer = line.removeprefix("INTERFACE:").split(":")
-        rv = int(code, 16)
+        rv = codes[request] = int(code, 16)
         problem = None
         if rv == CKR_OK:
             problem = _wrong_interface(request, answer)
@@ -94,13 +102,21 @@ def judge_interfaces(output: str) -> None:
             problems.append(f"request for {request}: {problem}")
     if problems:
         _fail(function, problems)
+    _require_all(function, len(codes), len(REQUESTS))
+    if CKR_OK not in codes.values():
+        note(
+            f"{function} is exported and refuses every request, also the one for any interface "
+            f"({refusal_name(codes['anything'])})",
+            ComplianceLevel.NOT_RECOMMENDED,
+            test_id=function,
+        )
 
 
 def judge_lists(output: str) -> None:
     """The verdict on the lines ``COUNT:`` and ``LIST:`` of the probe."""
     function = "C_GetInterfaceList"
     problems, poor = [], []
-    needed = 0
+    needed = lists = 0
     for line in output.splitlines():
         kind, *fields = line.split(":")
         if line == "ABSENT":
@@ -110,6 +126,7 @@ def judge_lists(output: str) -> None:
             _judge_count(function, rv, needed)
         if kind != "LIST":
             continue
+        lists += 1
         places, rv = int(fields[0]), int(fields[1], 16)
         number, written, empty = (int(each) for each in fields[2:])
         what = f"list with {places} places for {needed} interfaces"
@@ -126,6 +143,7 @@ def judge_lists(output: str) -> None:
             problems.append(f"{what}: {empty} entries without a name or a function list")
     if problems:
         _fail(function, problems)
+    _require_all(function, lists, len(places_to_try(needed)))
     if poor:
         xfail_as(
             "nonspec_reject",

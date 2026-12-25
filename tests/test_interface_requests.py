@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import get_notes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import test_interface_requests as requests
 from pkcs11_check.testcases._probes import interface_requests as probe
@@ -119,6 +120,35 @@ def test_a_module_that_offers_only_240_and_gives_no_pointer(
     assert _interfaces(Module(V240, fault="null"), capsys) == "fail"
     assert "request for version 3.0" in str(C.get_records()[-1].summary)
     assert "request for version 2.40" not in str(C.get_records()[-1].summary)
+
+
+def test_a_module_that_refuses_every_request(capsys: pytest.CaptureFixture[str]) -> None:
+    before = len(get_notes())
+    assert _interfaces(Module(V30), capsys) == "pass"
+    assert len(get_notes()) == before
+    assert _interfaces(Module(), capsys) == "pass"
+    (told,) = get_notes()[before:]
+    assert "refuses every request" in str(told)
+
+
+@pytest.mark.parametrize(
+    ("ask", "judge", "function", "mark"),
+    [
+        (probe.ask_for_interfaces, requests.judge_interfaces, "get_interface", "INTERFACE:"),
+        (probe.ask_for_lists, requests.judge_lists, "get_list", "LIST:"),
+    ],
+)
+@pytest.mark.parametrize("lost", ["the last", "all"])
+def test_an_answer_that_is_missing(
+    capsys: pytest.CaptureFixture[str], ask: Any, judge: Any, function: str, mark: str, lost: str
+) -> None:
+    ask(getattr(Module(V30, V240), function))
+    lines = capsys.readouterr().out.splitlines()
+    places = [number for number, line in enumerate(lines) if line.startswith(mark)]
+    for number in reversed(places[-1:] if lost == "the last" else places):
+        del lines[number]
+    assert outcome(lambda: judge("\n".join(lines))) == "fail"
+    assert C.get_records()[-1].reason == "probe_incomplete"
 
 
 def test_an_undefined_code(capsys: pytest.CaptureFixture[str]) -> None:

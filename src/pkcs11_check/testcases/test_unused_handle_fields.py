@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import (
     mech_hkdf,
@@ -204,7 +205,13 @@ def judge_same_result(
             fail_as("self_contradiction", kind="metadata", actual=exc.rv, summary=summary, **fields)
         xfail_as("not_operational", kind="crypto", actual=exc.rv, summary=summary, **fields)
     if None in usual or None in other:
-        return  # the module does not tell the values of its keys
+        note(
+            f"{label}: the module does not show the values of the derived keys, so it is not "
+            f"known whether {field} changes them",
+            ComplianceLevel.STANDARD,
+            test_id="C_DeriveKey",
+        )
+        return
     if usual != other:
         fail_as(
             "wrong_result",

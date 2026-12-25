@@ -11,7 +11,7 @@ first and then with untouched memory of 64 MiB, declared with its real size.
   SAME:0|1          -- whether both results are the same (always 1 for a randomized one)
   BEHIND:<n>        -- how many bytes behind the result are not zero any more
   PAGES:<n>/<all>   -- how many pages of the buffer are in memory now, if the host tells it
-  SECONDS:<small>/<large> -- the shortest of three calls with each buffer
+  SECONDS:<small>/<large> -- the shortest of up to three calls with each buffer
 """
 
 from __future__ import annotations
@@ -50,6 +50,8 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 LARGE = 64 << 20
 _SMALL = 1024
 _ROUNDS = 3
+#: A module on another machine may send the whole buffer: one such call is enough then.
+_SLOW_CALL_SECONDS = 3.0
 _CHUNK = 1 << 20
 
 #: Makes the call with an output of so many bytes: the code and the length afterwards.
@@ -207,7 +209,7 @@ def measure(which: str, ctx: ProbeContext) -> None:
             rv, length = call(view, LARGE)
             large_seconds.append(time.perf_counter() - begun)
             if number and rv == CKR_OK:
-                continue
+                continue  # judged after the first call
             print(f"TARGET_RV:0x{rv:08x}", flush=True)
             if rv != CKR_OK:
                 return
@@ -218,6 +220,8 @@ def measure(which: str, ctx: ProbeContext) -> None:
             same = not same_each_time or memory[: len(result)] == result
             print(f"SAME:{int(same)}")
             print(f"BEHIND:{_not_zero_behind(memory, min(length, LARGE))}", flush=True)
+            if large_seconds[0] > _SLOW_CALL_SECONDS:
+                break
         print(f"SECONDS:{min(small_seconds):.6f}/{min(large_seconds):.6f}")
     except _RefusedError:
         return
