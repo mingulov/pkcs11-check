@@ -28,7 +28,8 @@ Settings and the start of a run:
   ends the run with exit code 2.
 - With `--destructive`, the SO PIN is tried once too, if you give one and a
   selected file uses it. A wrong or locked SO PIN then ends the run with exit
-  code 2, not with skipped tests. Other runs never send it.
+  code 2, not with skipped tests. Without `--destructive`, three tests still
+  send it in a state in which the token must refuse the login.
 - `--module` with a bare file name loads that file in every process.
 
 Runs without a user PIN, on a token that requires a login:
@@ -107,6 +108,7 @@ Now a failure:
   the wrong key that returns `CKR_OK`.
 - An accepted Ed25519 edge case that satisfies no verification equation.
 - Changed data refused with an undefined code.
+- A device or general error for the import of a certificate.
 - An IV used twice under one key, or changed fixed IV bits.
 - A wrong PIN that logs in. A login state that does not match the answer of
   the login call.
@@ -205,6 +207,9 @@ Now skipped, or no longer skipped:
   (`CKF_PROTECTED_AUTHENTICATION_PATH`), and login tests that need
   `CKF_LOGIN_REQUIRED` on a token without it.
 - Skipped: tests of a random generator that the token does not have.
+- No longer skipped: `C_OpenSession` and `C_GenerateRandom` with a NULL
+  pointer, for a module that exports only its function list. A crash that was
+  always there can now show up.
 - Skipped: missing and malformed parameter tests of SHA-3 and SHAKE key
   derivation, which take no parameter.
 - No longer skipped: cipher tests with AES-CBC on a token without AES-ECB, or
@@ -255,6 +260,8 @@ Which tests run:
   workers and in merged shards. `--stop-on-failure` does not stop for it.
 - Accepted wrong-key and forbidden starts now have a classification, so
   `--expected-failures` can list them.
+- A module that silently changes a requested attribute is blamed for the
+  function that made the object, not for the one that used it.
 - Refused key imports are counted in `provisioning.json`. Vector tests do not
   send the same refused import for every vector.
 - Reports say which comparison a multi-part, X.509, inventory or digest smoke
