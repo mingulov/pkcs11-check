@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
 import subprocess
 import sys
 import textwrap
@@ -398,6 +400,25 @@ def test_so_it_is_in_one_process(tmp_path: Path, logins: list[str]) -> None:
     assert len(texts) == 1
     postprocess_jsonl_to_unified(out / "report.jsonl", out / "results.json")
     _says_so(out, "later")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs links and the rights of POSIX")
+@pytest.mark.parametrize("mode", [0o600, 0o644, 0o640])
+def test_the_new_log_has_the_rights_of_the_old_one_and_follows_no_link(
+    tmp_path: Path, logins: list[str], mode: int
+) -> None:
+    """A log can be in the common temporary folder, where others could prepare a link."""
+    out = tmp_path / "out"
+    _run_plain(out, *logins)
+    log, other = out / "report.jsonl", tmp_path / "other"
+    log.chmod(mode)
+    other.write_text("not ours", encoding="utf-8")
+    (out / "report.jsonl.settled").symlink_to(other)
+    names = sorted(path.name for path in out.iterdir())
+    assert len(history.settle_log(log)) == 1
+    assert other.read_text(encoding="utf-8") == "not ours"
+    assert not log.is_symlink() and stat.S_IMODE(log.stat().st_mode) == mode
+    assert sorted(path.name for path in out.iterdir()) == names
 
 
 def _record(outcome: str, when: str = "call", **more: Any) -> dict[str, Any]:
