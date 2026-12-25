@@ -1,0 +1,253 @@
+"""Memory for the arguments of a call, next to pages that nobody may touch.
+
+A module that reads behind a buffer mostly gets away with it: there is some other memory, and
+the test passes. Here a buffer ends directly in front of a page that has never been used, or it
+starts directly behind one. After the call the kernel tells which pages are in use now
+(``mincore``), so a wrong read is found like a wrong write. It does not matter who did it: the
+module, a thread of the module, or a system call that got the address.
+
+These pages are not closed with ``mprotect``. The module would then get a signal, and our handler
+would have to run in the middle of it: in Python that can wait forever, for the GIL or for a lock
+that the module holds. Without a handler a real crash also ends as it always does.
+
+A region that was given back stays under watch until its turn comes again. Its content is gone,
+as if the application had freed it. So a module that keeps a pointer and uses it in a later call
+is found too, and the tag of the region says where it got the pointer.
+
+What is not seen:
+
+- How far behind the buffer a read was, only that it was in the page there. Of a write, the
+  bytes that are not zero show the place.
+- An access to the rest of the buffer's own page: in front of a buffer at the end, behind one at
+  the start. Place it with a known pattern on that side to find writes there.
+- Which call did it, if threads make calls at the same time.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import mmap
+import os
+import sys
+from collections.abc import Iterable
+from contextlib import suppress
+from functools import cache
+from itertools import chain, groupby
+from typing import Any, Literal, NamedTuple
+
+PAGE = mmap.PAGESIZE
+_PAGEMAP = "/proc/self/pagemap"
+
+
+class Region(NamedTuple):
+    """Memory that a module got for one argument."""
+
+    #: What the caller wants to know when something is found. None if nobody had it yet.
+    tag: object
+    address: int
+    size: int
+    slot: int
+
+
+class Hit(NamedTuple):
+    """Memory that was touched although nobody may do that."""
+
+    region: Region
+    where: Literal["behind", "in front of", "after the call"]
+    #: None if the system does not tell. Then it was read, or zeros were written.
+    access: Literal["read", "write"] | None
+    #: The nearest and the farthest changed byte. The first byte next to the buffer is 1, and
+    #: after the call it is the first byte of the buffer. None if that is not known.
+    first: int | None
+    last: int | None
+
+
+class Pool:
+    """Regions for the calls of one thread. They take turns, so that each is watched for long.
+
+    ``slots`` regions for up to ``room`` bytes each. The memory stays until the process ends: a
+    module may still look there, and that must not become a crash that we have made.
+    """
+
+    def __init__(self, slots: int = 64, room: int = PAGE) -> None:
+        inner = -(-room // PAGE)
+        self.room = inner * PAGE
+        self._slots = slots
+        # In front, the buffer, behind, and one between two regions: so a page that was touched
+        # behind one and a page in front of the next are not in a row.
+        self._span = inner + 3
+        pages = slots * self._span
+        self._memory: Any = _new_memory(pages * PAGE)
+        self._base = ctypes.addressof(ctypes.c_char.from_buffer(self._memory))
+        self._touched = (ctypes.c_ubyte * pages)()
+        self._mincore = _mincore()
+        self._regions = [Region(None, 0, 0, slot) for slot in range(slots)]
+        self._open: set[int] = set()
+        self._next = 0
+        # One byte for each page, as mincore has it.
+        self._watched = int.from_bytes(b"\1" * pages, "little")
+        own = int.from_bytes(b"\1" * inner, "little")
+        self._own = [own << 8 * (slot * self._span + 1) for slot in range(slots)]
+
+    def place(
+        self, data: bytes, tag: object = None, side: Literal["end", "start"] = "end"
+    ) -> Region | None:
+        """A copy of ``data`` with a watched page directly at this side of it.
+
+        At the end the address has the alignment of the size, so structures and arrays of
+        numbers are aligned. None if it is too large, or if no region is free.
+        """
+        size = len(data)
+        if size > self.room:
+            return None
+        for slot in chain(range(self._next, self._slots), range(self._next)):
+            if slot not in self._open:
+                break
+        else:
+            return None
+        self._next = (slot + 1) % self._slots
+        start = (slot * self._span + 1) * PAGE
+        if side == "end" or not size:
+            start += self.room - size
+        self._memory[start : start + size] = data
+        region = Region(tag, self._base + start, size, slot)
+        self._regions[slot] = region
+        self._open.add(slot)
+        self._watched ^= self._own[slot]
+        return region
+
+    def content(self, region: Region) -> bytes:
+        """What is in the region now. Only before it is given back."""
+        self._check_open(region)
+        start = region.address - self._base
+        return bytes(self._memory[start : start + region.size])
+
+    def take_hits(self) -> list[Hit]:
+        """What has been touched since the last look. One system call, for all regions."""
+        if self._mincore(self._base, len(self._memory), self._touched):
+            raise OSError(ctypes.get_errno(), "mincore")
+        found = int.from_bytes(self._touched, "little") & self._watched
+        if not found:
+            return []
+        pages = [
+            page for page, one in enumerate(found.to_bytes(len(self._touched), "little")) if one
+        ]
+        hits = [self._hit(first, last) for first, last in _runs(pages)]
+        # Nobody reads all of it: the module has locked the whole process in memory (mlockall).
+        return [] if found == self._watched else hits
+
+    def give_back(self, regions: Iterable[Region]) -> list[Hit]:
+        """End of a call: take the hits, then forget the content and watch these regions too."""
+        regions = list(regions)
+        for region in regions:
+            self._check_open(region)
+        hits = self.take_hits()
+        for first, last in _runs(sorted(region.slot for region in regions)):
+            self._forget(first * self._span, (last + 1) * self._span - 1)
+        for region in regions:
+            self._open.remove(region.slot)
+            self._watched ^= self._own[region.slot]
+        return hits
+
+    def _check_open(self, region: Region) -> None:
+        if region.slot not in self._open or self._regions[region.slot] is not region:
+            raise ValueError("this region was given back")
+
+    def _hit(self, first: int, last: int) -> Hit:
+        """Pages in a row are one access. It belongs to the buffer of this call next to them."""
+        slot, page = divmod(first, self._span)
+        end_slot, end_page = divmod(last, self._span)
+        where: Literal["behind", "in front of", "after the call"] = "after the call"
+        if page >= self._span - 2 and slot in self._open:
+            where = "behind"
+        elif end_page == 0 and end_slot in self._open:
+            slot, where = end_slot, "in front of"
+        region = self._regions[slot]
+        written = [_was_written(self._base // PAGE + page) for page in range(first, last + 1)]
+        content = self._memory[first * PAGE : (last + 1) * PAGE]
+        self._forget(first, last)
+        if not content.strip(b"\0"):
+            access: Literal["read", "write"] | None = "write" if any(written) else "read"
+            return Hit(region, where, None if None in written else access, None, None)
+        # Both counted from the first byte of the buffer, which is 1.
+        zero = first * PAGE - (region.address - self._base) + 1
+        low = zero + len(content) - len(content.lstrip(b"\0"))
+        high = zero + len(content.rstrip(b"\0")) - 1
+        if where == "behind":
+            low, high = low - region.size, high - region.size
+        elif where == "in front of":
+            low, high = 1 - high, 1 - low
+        return Hit(region, where, "write", low, high)
+
+    def _forget(self, first: int, last: int) -> None:
+        """These pages are as if they had never been used."""
+        start, size = first * PAGE, (last + 1 - first) * PAGE
+        try:
+            self._memory.madvise(mmap.MADV_DONTNEED, start, size)
+        except OSError:
+            # The module has locked them in memory, maybe because of a PIN. To free the memory
+            # would end that as well.
+            ctypes.CDLL(None).munlock(ctypes.c_void_p(self._base + start), ctypes.c_size_t(size))
+            self._memory.madvise(mmap.MADV_DONTNEED, start, size)
+
+
+def _runs(numbers: list[int]) -> list[tuple[int, int]]:
+    """The first and last of each group of numbers without a gap."""
+    groups = groupby(enumerate(numbers), lambda each: each[1] - each[0])
+    runs = [[number for _, number in group] for _, group in groups]
+    return [(run[0], run[-1]) for run in runs]
+
+
+def _new_memory(size: int) -> Any:
+    memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    # One reference too many, so that it is never unmapped.
+    ctypes.pythonapi.Py_IncRef(ctypes.py_object(memory))
+    # Or one access could bring 512 pages. A kernel without huge pages refuses the request.
+    with suppress(OSError):
+        memory.madvise(mmap.MADV_NOHUGEPAGE)
+    return memory
+
+
+def _mincore() -> Any:
+    function = ctypes.CDLL(None, use_errno=True).mincore
+    function.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+    return function
+
+
+def _was_written(page: int) -> bool | None:
+    """Whether this page of the process is its own. One that was only read is the common zero page.
+
+    None if there is no /proc.
+    """
+    try:
+        with open(_PAGEMAP, "rb", buffering=0) as entries:
+            entry = os.pread(entries.fileno(), 8, page * 8)
+    except OSError:
+        return None
+    return bool(int.from_bytes(entry, sys.byteorder) >> 56 & 1) if len(entry) == 8 else None
+
+
+@cache
+def why_not() -> str:
+    """Why there can be no such regions here, or "" if there can."""
+    if sys.platform != "linux":
+        return f"not tried on {sys.platform}"
+    try:
+        pool = Pool(slots=2)
+        region = pool.place(b"x")
+        quiet = pool.take_hits()
+        assert region is not None
+        ctypes.string_at(region.address + 1, 1)
+        behind = pool.give_back([region])
+        ctypes.string_at(region.address, 1)
+        late = pool.take_hits()
+        found = [quiet, behind, late, pool.take_hits()]
+    except (OSError, AttributeError) as error:
+        return f"not possible here: {error}"
+    if [[hit.where for hit in hits] for hits in found] != [[], ["behind"], ["after the call"], []]:
+        return "this kernel does not tell which pages are in use"
+    return ""
+
+
+def available() -> bool:
+    return not why_not()
