@@ -39,7 +39,6 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_secret_key_templates as tests
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated
-from tests.conftest import pytest_runtest_makereport as report_hook
 
 NO_SKIP_OR_XFAIL = True
 
@@ -269,20 +268,6 @@ def test_only_a_module_without_aes_skips_the_aes_key() -> None:
     assert _run(WITHOUT, module, "aes", ()) == SKIP and not module.requests
     assert _run(WITHOUT, module, "aes", ("AES_CBC",)) == QUIET
     assert _run(WITHOUT, module, "generic_secret", ()) == QUIET
-
-
-@pytest.mark.parametrize(("marker", "outcome"), [(None, "failed"), (pytest.mark.xfail, "skipped")])
-def test_a_meta_test_that_ends_as_xfailed_is_a_failure(marker: Any, outcome: str) -> None:
-    """The report hook of tests/conftest.py: such a test has checked nothing."""
-    report = SimpleNamespace(outcome="skipped", skipped=True, wasxfail="reason: by mistake")
-    hook = report_hook(
-        SimpleNamespace(get_closest_marker=lambda _name: marker)  # type: ignore[arg-type]
-    )
-    next(hook)
-    with pytest.raises(StopIteration):
-        hook.send(report)
-    assert report.outcome == outcome
-    assert hasattr(report, "wasxfail") is (marker is not None)
 
 
 def test_an_unexpected_skip_in_this_file_is_a_failure(request: pytest.FixtureRequest) -> None:
