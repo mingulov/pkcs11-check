@@ -56,6 +56,8 @@ Mode summary:
   hangs: on Linux and macOS the per-test `--timeout` cannot interrupt a call that stays inside it,
   and no limit applies while the module is closed or unloaded, so the run may not end. A second
   Ctrl+C ends it. Set your own time limit around the command, or use another isolation mode.
+  If the reports cannot be written after the tests, for example on a full disk, the command names
+  the file with the records of the tests and leaves it there; `pkcs11-check-report` reads it.
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with
@@ -72,8 +74,10 @@ same file to per-test isolation immediately for the rest of the current run.
 With `--isolation auto` a test that was active when its file crashed or hung runs once more alone.
 What the file did is always reported for that test, as `crashed` or `timeout`. When the test does
 something else alone, `isolation_outcome` in the JSON report says what, for example
-`passed-in-isolation`. A passed or failed result that the test has alone is counted too, so the
-total can be higher than the number of tests. A resumed run reports the same results as the first one.
+`passed-in-isolation`. Such a test counts once, as `crashed` or `timeout`, so the total is the number
+of tests. A crash alone counts before a hang in the file. The results that do not count, such as
+`passed` alone or a call that passed before its teardown crashed, are in `other_results` of the
+same entry. A resumed run reports the same results as the first one.
 Once an escalated file reaches the configured per-file crash budget, the runner
 marks the remaining test units from that file as `crash_limited` and moves on.
 The budget is for tests that also die when they run alone. A file that reaches it with fewer such
@@ -304,6 +308,8 @@ result, and:
 - `unfinished_tests` in the JSON report has their names, and `unfinished_units` counts them;
 - `summary.incomplete` is `true`;
 - the JUnit report has an `<error type="incomplete">` with the names.
+
+Without isolation the last line of the run gives the reason and this number.
 
 If the tests of the file cannot be collected, their number is unknown. The file then counts as
 one unfinished unit. The exit code stays that of the crash or timeout. A resumed run does not run
