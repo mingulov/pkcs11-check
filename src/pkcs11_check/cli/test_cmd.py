@@ -4232,6 +4232,7 @@ def _run_planned_shard(
             diag_rows: list[dict[str, Any]] = []
             counts_adj_extra: dict[str, int] = {}
             published_projection: dict[str, int] = {}
+            node_counts: dict[str, int] = {}  # one for each test, and the other findings
             multi_segment_evidence = False
             skip_overlay_total = 0
             if detail is not None:
@@ -5217,6 +5218,9 @@ def _run_planned_shard(
                 accounted_counts: dict[str, int] = {}
                 for outcome in accounted.values():
                     accounted_counts[outcome] = accounted_counts.get(outcome, 0) + 1
+                for part in (accounted_counts, diag_counts, unit_death_counts):
+                    for outcome_name, number in part.items():
+                        node_counts[outcome_name] = node_counts.get(outcome_name, 0) + number
                 for outcome_name in (
                     set(counts) | set(diag_counts) | set(accounted_counts) | set(unit_death_counts)
                 ):
@@ -5302,16 +5306,12 @@ def _run_planned_shard(
             }
             # Published-summary validation (tier-2 R5 B3): whenever a
             # parseable summary exists, its numeric fields must be true
-            # ints; malformed numerics are invalid evidence. Per-outcome
-            # counts are RECORD counts in the legacy summary (a
-            # superseded real record and its synthetic abrupt-exit
-            # record are both counted), while the ledger above is
-            # NODE counts -- so the summary is reconciled against its
-            # own record projection (pre-normalization builder counts,
-            # captured above) plus its internal total, NOT the node
-            # ledger (tier-2 R6 C1: a segv-in-teardown shape legitimately
-            # publishes passed=2 crashed=1 incomplete=False against a
-            # passed=1 crashed=1 node ledger). A mismatch is invalid
+            # ints; malformed numerics are invalid evidence. The summary
+            # counts each test once, as the node ledger above does, also
+            # one that passed and then crashed in its teardown. What it
+            # counts for a file or a class is not in the ledger: then it
+            # is reconciled against the projection of the records
+            # (captured above). A mismatch with both is invalid
             # evidence only for a summary claiming completeness
             # (incomplete is False); an already-incomplete summary
             # stays incomplete (exit 1). The node ledger itself is
@@ -5344,6 +5344,11 @@ def _run_planned_shard(
                         continue
                     if type(_oval) is int:
                         _adj_summary[_okey] = _oval
+                if _pub_numerics_ok and all(
+                    _adj_summary.get(_okey, 0) == node_counts.get(_okey, 0)
+                    for _okey in {*_adj_summary, *node_counts}
+                ):
+                    published_projection = node_counts
                 _pub_projection_ok = _pub_numerics_ok and all(
                     _adj_summary.get(_okey, 0) == published_projection.get(_okey, 0)
                     for _okey in set(_adj_summary) | set(published_projection)
