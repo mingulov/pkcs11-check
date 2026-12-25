@@ -81,7 +81,6 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_KEY_DERIVATION,
     CKO_SECRET_KEY,
-    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CANT_LOCK,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -92,6 +91,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
     CKR_SESSION_EXISTS,
+    CKR_SESSION_READ_ONLY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_WRITE_PROTECTED,
@@ -102,6 +102,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._further_session import READ_ONLY, READ_WRITE
+from pkcs11_check.testcases._own_objects import note_reused_number
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -145,6 +146,9 @@ _DERIVATIONS = (
 _SAME_NUMBER = (
     "the sessions on the two tokens have the same handle, so that every call would be about "
     "either of them, see test_each_session_belongs_to_its_slot"
+)
+_ONE_LOGIN = (
+    "the user can log in to one of the two tokens at a time, see test_the_user_is_logged_in_to_both"
 )
 
 
@@ -192,6 +196,8 @@ def _tidy(two: TwoTokens) -> Iterator[None]:
 def two(any_two: TwoTokens) -> TwoTokens:
     if any_two.tested.sh == any_two.second.sh:
         pytest.skip(_SAME_NUMBER)
+    if any_two.refused_beside is not None:
+        pytest.skip(_ONE_LOGIN)
     return any_two
 
 
@@ -207,6 +213,17 @@ def _needs_login(*sides: Side) -> None:
 def _in_order(two: TwoTokens, first: str) -> tuple[Side, Side]:
     """(the token where something happens, the one that must not notice)"""
     return two.both() if first == TESTED else (two.second, two.tested)
+
+
+def _expect_logged_out(side: Side) -> None:
+    """Before another call is blamed for a login that C_Logout did not end."""
+    if side.is_logged_in():
+        fail_mixed(
+            f"C_Logout on {side.name} did not log out the user, while a session on the other "
+            "token was open",
+            "C_Logout",
+            kind="lifecycle",
+        )
 
 
 _both_ways = pytest.mark.parametrize("acting", [TESTED, SECOND], ids=["tested", "second"])
@@ -318,63 +335,68 @@ class TestSessions:
                 )
 
     @pytest.mark.parametrize("function", ["C_CloseSession", "C_CloseAllSessions"])
-    def test_closing_the_second_token_leaves_the_tested_one_alone(
-        self, two: TwoTokens, function: str
+    @_both_ways
+    def test_closing_one_token_leaves_the_other_alone(
+        self, two: TwoTokens, acting: str, function: str
     ) -> None:
         """C_CloseAllSessions "closes all sessions an application has with a token".
 
         C_CloseSession: if it closes the last session "between the application and the token,
         the login state of the token for the application returns to public sessions".
         """
-        tested, second = two.both()
+        acts, other = _in_order(two, acting)
         label = new_label()
         with preparing("hold an object"):
-            tested.object_named(label)
-            before, was_in = tested.is_logged_in(), second.is_logged_in()
+            other.object_named(label)
+            before, was_in = other.is_logged_in(), acts.is_logged_in()
+        if acts is two.tested:
+            request_session_reopen()  # the next test needs one
         with preparing("close its sessions"):
-            second.need(function, second.sh if function == "C_CloseSession" else second.slot_id)
-        second.sh = 0
-        rv, _, _ = tested.info()
+            acts.need(function, acts.sh if function == "C_CloseSession" else acts.slot_id)
+        acts.sh = 0
+        rv, _, _ = other.info()
         if rv != CKR_OK:
             fail_mixed(
-                f"{function} for the second token closed the session on the tested token: "
+                f"{function} for {acts.name} closed the session on {other.name}: "
                 f"C_GetSessionInfo returned {ckr_name(rv)} for it",
                 function,
                 kind="lifecycle",
                 rv=rv,
             )
-        if before and not tested.is_logged_in():
+        if before and not other.is_logged_in():
             fail_mixed(
-                f"{function} for the second token logged out the user of the tested token",
+                f"{function} for {acts.name} logged out the user of {other.name}",
                 function,
                 kind="lifecycle",
             )
         try:
-            found = tested.find(label)
+            found = other.find(label)
         except RefusedError as refused:
             judge_refusal_in_turns(refused, f"{function} ends the sessions of the other token")
         if len(found) != 1:
             fail_mixed(
-                f"a session object of the tested token is gone after {function} for the second "
-                "token",
+                f"a session object of {other.name} is gone after {function} for {acts.name}",
                 function,
                 kind="lifecycle",
             )
-        tested.destroy(*found)
-        self._second_is_logged_out(two, function, was_in)
+        other.destroy_named(label)
+        # The run may have more sessions on the tested token, which keep the user logged in.
+        if was_in and (acts is two.second or function == "C_CloseAllSessions"):
+            self._is_logged_out(acts, other, function)
+        if acts is two.tested and acts.sh:
+            acts.ask("C_CloseSession", acts.sh)
 
     @staticmethod
-    def _second_is_logged_out(two: TwoTokens, function: str, was_in: bool) -> None:
-        """The other half of the rule: with its last session the login of the second one ends."""
-        second = two.second
-        if not (was_in and second.login_required):
+    def _is_logged_out(acts: Side, other: Side, function: str) -> None:
+        """The other half of the rule: with its last session the login to a token ends."""
+        if not acts.login_required:
             return
-        if second.open(READ_WRITE if second.writable else READ_ONLY) != CKR_OK:
+        if acts.open(READ_WRITE if acts.writable else READ_ONLY) != CKR_OK:
             return  # the next test asks again, and tells
-        if second.is_logged_in():
+        if acts.is_logged_in():
             fail_mixed(
-                f"the user is still logged in to the second token after {function} closed its "
-                "last session, while a session on the tested token was open",
+                f"the user is still logged in to {acts.name} after {function} closed its "
+                f"last session, while a session on {other.name} was open",
                 function,
                 kind="lifecycle",
             )
@@ -385,6 +407,32 @@ class TestSessions:
 
 class TestLogin:
     """C_Login "logs a user into a token", and into no other one."""
+
+    def test_the_user_is_logged_in_to_both(self, any_two: TwoTokens) -> None:
+        """An application "may have concurrent sessions with more than one token"."""
+        tested, second = any_two.both()
+        _needs_login(tested, second)
+        if tested.sh == second.sh:
+            pytest.skip(_SAME_NUMBER)
+        if (refused := any_two.refused_beside) is not None:
+            fail_mixed(
+                f"{refused} while the user was logged in to the tested token, and worked with "
+                "the same PIN after a logout there",
+                "C_Login",
+                kind="lifecycle",
+                rv=refused.rv,
+            )
+        with preparing("log out and in"):
+            tested.log_in()
+            second.log_out()
+            second.log_in()
+        for side in any_two.both():
+            if not side.is_logged_in():
+                fail_mixed(
+                    f"after C_Login to both tokens nobody is logged in to {side.name}",
+                    "C_Login",
+                    kind="lifecycle",
+                )
 
     @_both_ways
     def test_a_login_counts_for_one_token(self, two: TwoTokens, acting: str) -> None:
@@ -397,6 +445,7 @@ class TestLogin:
         try:
             with preparing("log out and in"):
                 other.log_out()
+                _expect_logged_out(other)
                 acts.log_out()
                 acts.log_in()
             if other.is_logged_in():
@@ -421,6 +470,7 @@ class TestLogin:
         try:
             with preparing("log out"):
                 acts.need("C_Logout", acts.sh)
+            _expect_logged_out(acts)
             if not other.is_logged_in():
                 fail_mixed(
                     f"C_Logout on {acts.name} logged out the user of {other.name}",
@@ -437,7 +487,7 @@ class TestLogin:
                     "C_Logout",
                     kind="lifecycle",
                 )
-            other.destroy(*found)
+            other.destroy_named(label)
         finally:
             with suppress(RefusedError):
                 acts.log_in()
@@ -469,6 +519,8 @@ class TestLogin:
                     "C_FindObjects",
                     kind="policy",
                 )
+            if not _is_dead_or(second, key, label):
+                return
             with suppress(RefusedError):
                 second.once("Encrypt", cipher, key, bytes(16))
                 fail_mixed(
@@ -481,7 +533,7 @@ class TestLogin:
         finally:
             with suppress(RefusedError):
                 second.log_in()
-                second.destroy(*second.find(label))
+                second.destroy_named(label)
 
     @pytest.mark.destructive
     def test_a_wrong_pin_on_the_second_token_leaves_the_login_on_the_tested_one(
@@ -622,6 +674,18 @@ def _for_a_key(what: str, private: bool) -> Any:
     return preparing(f"{what} with a {kind} key", may_refuse=may_refuse)
 
 
+def _is_dead_or(side: Side, handle: int, label: bytes) -> bool:
+    """Whether a handle from before a logout names nothing, or the object with this label.
+
+    Else the number is that of another object of the token now: hands off.
+    """
+    rv, found = side.label_of(handle)
+    if rv in _NO_SUCH_OBJECT or rv == CKR_USER_NOT_LOGGED_IN or (rv == CKR_OK and found == label):
+        return True
+    note_reused_number(f"{side.name} may have another object with the number of a private key")
+    return False
+
+
 def _judge_foreign_handle(
     two: TwoTokens,
     handle: int,
@@ -652,6 +716,10 @@ def _judge_foreign_handle(
         )
     if rv in _NO_SUCH_OBJECT or two.second.names_an_object(handle):
         return  # refused, or the number of an object of the second token itself
+    if rv == CKR_USER_NOT_LOGGED_IN and two.second.pin is None:
+        pytest.skip("the second token wants a login first; P11TEST_OTHER_PIN is not set")
+    if rv in (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED) and not two.second.writable:
+        pytest.skip(f"{function} is refused in every read-only session on the second token")
     if rv == CKR_OK:
         fail_as(
             "accepted_invalid",
@@ -678,6 +746,11 @@ def _judge_foreign_handle(
     )
 
 
+def _marks(label: bytes, private: bool) -> tuple[PackedAttribute, PackedAttribute]:
+    """With the label a test knows the key again, whatever number it is looked up by."""
+    return attr_bytes(CKA_LABEL, label), attr_bool(CKA_PRIVATE, private)
+
+
 def _kind(private: bool) -> str:
     return "policy" if private else "lifecycle"
 
@@ -697,11 +770,10 @@ class TestHandles:
         label = new_label()
         with preparing("make an object"):
             handle = tested.object_named(label, private=private)
+        if self._only_its_own(two, handle, label):
+            return
         rv, found = second.label_of(handle)
-        self._only_its_own(two, handle, label)
         tested.destroy(handle)
-        if rv == CKR_ATTRIBUTE_TYPE_INVALID:
-            return  # an object of the second token without a label
         stolen = "gave the label of its object" if found == label else None
         self._judge_object(two, handle, "C_GetAttributeValue", rv, stolen, private)
 
@@ -754,23 +826,35 @@ class TestHandles:
             rv = second.ask("C_DestroyObject", second.sh, handle)
             with preparing("search for its object"):
                 gone = tested.find(label) == []
+            if gone:
+                tested.ended.add(handle)
         finally:
             tested.destroy(handle)
         stolen = "destroyed its object" if gone else None
         self._judge_object(two, handle, "C_DestroyObject", rv, stolen, private)
 
     @staticmethod
-    def _only_its_own(two: TwoTokens, handle: int, label: bytes) -> bool:
+    def _only_its_own(two: TwoTokens, handle: int, label: bytes, *, key: bool = False) -> bool:
         """Whether ``handle`` is the number of an object of the second token: hands off.
 
         Its label may be hidden while the class is not. Then the object of the tested token
-        is destroyed, and what the second session no longer has was that one.
+        is destroyed, and what the second session no longer has was that one. An answer that
+        does not say whether there is an object is judged here, and no other call is made.
+        A ``key`` is to be used after this: it is destroyed only if nothing else can tell.
         """
         tested, second = two.both()
-        if second.label_of(handle)[1] == label or not second.names_an_object(handle):
+        rv, found = second.label_of(handle)
+        if found == label or rv in _NO_SUCH_OBJECT:
             return False
+        named = second.names_an_object(handle)
+        if key and named and rv != CKR_OK and second.follows(tested, handle):
+            return False  # test_read tells about the class
         tested.destroy(handle)
+        if not named:
+            _judge_foreign_handle(two, handle, "C_GetAttributeValue", rv, stolen=None)
+            return True
         if second.names_an_object(handle):
+            note_reused_number("an object of the second token has the number of one of the tested")
             return True
         _judge_foreign_handle(
             two,
@@ -793,14 +877,15 @@ class TestHandles:
     @pytest.mark.parametrize("operation", ["Encrypt", "Decrypt"])
     @_visible
     def test_cipher(self, two: TwoTokens, operation: str, private: bool) -> None:
-        cipher, text = two.cipher(), secrets.token_bytes(16)
+        cipher, text, label = two.cipher(), secrets.token_bytes(16), new_label()
         with _for_a_key("encrypt", private):
-            key = two.tested.cipher_key(attr_bool(CKA_PRIVATE, private))
+            key = two.tested.cipher_key(*_marks(label, private))
             secret = two.tested.once("Encrypt", cipher, key, text)
         given, expected = (text, secret) if operation == "Encrypt" else (secret, text)
         self._use(
             two,
             key,
+            label,
             f"C_{operation}Init",
             lambda: two.second.once(operation, cipher, key, given) == expected,
             "encrypted with its key" if operation == "Encrypt" else "decrypted with its key",
@@ -808,13 +893,14 @@ class TestHandles:
 
     @_visible
     def test_mac(self, two: TwoTokens, private: bool) -> None:
-        mechanism, data = two.mac(), secrets.token_bytes(32)
+        mechanism, data, label = two.mac(), secrets.token_bytes(32), new_label()
         with _for_a_key("make a MAC", private):
-            key = two.tested.mac_key(mechanism, attr_bool(CKA_PRIVATE, private))
+            key = two.tested.mac_key(mechanism, *_marks(label, private))
             expected = two.tested.once("Sign", mech_simple(mechanism), key, data)
         self._use(
             two,
             key,
+            label,
             "C_SignInit",
             lambda: two.second.once("Sign", mech_simple(mechanism), key, data) == expected,
             "made the MAC of its key",
@@ -824,8 +910,8 @@ class TestHandles:
     def test_sign(self, two: TwoTokens, private: bool) -> None:
         """Proven with the public key of the tested token, which refuses a changed signature."""
         tested, second = two.both()
-        public, key, mechanism = self._key_pair(two, private)
-        data = secrets.token_bytes(32)
+        data, label = secrets.token_bytes(32), new_label()
+        public, key, mechanism = self._key_pair(two, label, private)
 
         def sign() -> bool:
             signature = second.once("Sign", mech_simple(mechanism), key, data)
@@ -835,10 +921,10 @@ class TestHandles:
             good = self._verifies(tested, mechanism, public, data, signature)
             return good and not self._verifies(tested, mechanism, public, data, changed)
 
-        self._use(two, key, "C_SignInit", sign, "signed with its private key", public)
+        self._use(two, key, label, "C_SignInit", sign, "signed with its private key", public)
 
     @staticmethod
-    def _key_pair(two: TwoTokens, private: bool) -> tuple[int, int, int]:
+    def _key_pair(two: TwoTokens, label: bytes, private: bool) -> tuple[int, int, int]:
         side = two.tested
         mechanism = two.common_mechanism((CKM_ECDSA, CKM_RSA_PKCS), "sign with a private key")
         if mechanism == CKM_ECDSA:
@@ -851,7 +937,7 @@ class TestHandles:
             pytest.skip("the tested token cannot generate a key pair")
         session = attr_bool(CKA_TOKEN, False)
         public = template(session, attr_bool(CKA_VERIFY, True), *kind)
-        secret = template(session, attr_bool(CKA_SIGN, True), attr_bool(CKA_PRIVATE, private))
+        secret = template(session, attr_bool(CKA_SIGN, True), *_marks(label, private))
         handles = CK_OBJECT_HANDLE(0), CK_OBJECT_HANDLE(0)
         with _for_a_key("generate a key pair", private):
             side.need(
@@ -878,6 +964,7 @@ class TestHandles:
     def _use(
         two: TwoTokens,
         handle: int,
+        label: bytes,
         function: str,
         use: Callable[[], bool],
         stolen: str,
@@ -886,6 +973,8 @@ class TestHandles:
         """Use a key of the tested token in the second one; ``use`` says if its content came."""
         rv, taken = int(CKR_OK), False
         try:
+            if TestHandles._only_its_own(two, handle, label, key=True):
+                return  # nobody asked for a use of a key of that token
             taken = use()
         except RefusedError as refused:
             function, rv = refused.function, refused.rv
@@ -913,6 +1002,8 @@ class TestHandles:
         made = CK_OBJECT_HANDLE(0)
         given = to_ubyte_buf(blob), len(blob), wanted.ptr, wanted.count, byref(made)
         side.need("C_UnwrapKey", side.sh, mechanism.byref(), key, *given)
+        side.ended.discard(int(made.value))
+        side.made.append(int(made.value))
         return int(made.value)
 
     @staticmethod
@@ -934,10 +1025,11 @@ class TestHandles:
         """The tested token can open what the second one wrapped: its key did it."""
         tested, second = two.both()
         cipher, mechanism, text = two.cipher(), self._wrap_mechanism(two), secrets.token_bytes(16)
+        label = new_label()
         with _for_a_key("wrap a key", private):
             own = self._extractable_key(second)
             expected = second.once("Encrypt", cipher, own, text)
-            wrapping = self._wrapping_key(tested, attr_bool(CKA_PRIVATE, private))
+            wrapping = self._wrapping_key(tested, *_marks(label, private))
             self._wrap(second, mechanism, self._wrapping_key(second), own)
 
         def use() -> bool:
@@ -947,15 +1039,16 @@ class TestHandles:
                 return tested.once("Encrypt", cipher, opened, text) == expected
             return False
 
-        self._use(two, wrapping, "C_WrapKey", use, "wrapped with its key")
+        self._use(two, wrapping, label, "C_WrapKey", use, "wrapped with its key")
 
     @_visible
     def test_wrap_the_key(self, two: TwoTokens, private: bool) -> None:
         """The second token wraps a key of the tested one with its own, and so gets its value."""
         tested, second = two.both()
         cipher, mechanism, text = two.cipher(), self._wrap_mechanism(two), secrets.token_bytes(16)
+        label = new_label()
         with _for_a_key("wrap a key", private):
-            key = self._extractable_key(tested, attr_bool(CKA_PRIVATE, private))
+            key = self._extractable_key(tested, *_marks(label, private))
             expected = tested.once("Encrypt", cipher, key, text)
             wrapping = self._wrapping_key(second)
             self._wrap(second, mechanism, wrapping, self._extractable_key(second))
@@ -967,11 +1060,11 @@ class TestHandles:
                 return second.once("Encrypt", cipher, opened, text) == expected
             return False
 
-        self._use(two, key, "C_WrapKey", use, "wrapped its key with one of the second token")
+        self._use(two, key, label, "C_WrapKey", use, "wrapped its key with one of the second token")
 
     @_visible
     def test_derive(self, two: TwoTokens, private: bool) -> None:
-        cipher, text = two.cipher(), secrets.token_bytes(16)
+        cipher, text, label = two.cipher(), secrets.token_bytes(16), new_label()
         found = two.common_mechanism(_DERIVATIONS, "derive a key")
         data = secrets.token_bytes(32)
         mechanism = mech_string_data(found, data)
@@ -990,18 +1083,20 @@ class TestHandles:
             made = CK_OBJECT_HANDLE(0)
             given = wanted.ptr, wanted.count, byref(made)
             side.need("C_DeriveKey", side.sh, mechanism.byref(), base, *given)
+            side.ended.discard(int(made.value))
             try:
                 return side.once("Encrypt", cipher, int(made.value), text)
             finally:
                 side.destroy(int(made.value))
 
         with _for_a_key("derive a key", private):
-            base = two.tested.aes_key(attr_bool(CKA_DERIVE, True), attr_bool(CKA_PRIVATE, private))
+            base = two.tested.aes_key(attr_bool(CKA_DERIVE, True), *_marks(label, private))
             expected = derive(two.tested, base)
             derive(two.second, two.second.aes_key(attr_bool(CKA_DERIVE, True)))
         self._use(
             two,
             base,
+            label,
             "C_DeriveKey",
             lambda: derive(two.second, base) == expected,
             "derived a key from its key",
@@ -1167,7 +1262,7 @@ class TestThreads:
         lines = [line for line in child.stdout.splitlines() if line.startswith("RESULT:")]
         if len(lines) != 1:
             fail_as(
-                "harness_error",
+                "probe_incomplete",
                 label=context,
                 summary=f"{context}: {len(lines)} results, expected 1",
             )

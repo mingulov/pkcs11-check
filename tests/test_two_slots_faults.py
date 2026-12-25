@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -18,8 +19,15 @@ from pkcs11_check.core.second_token import HOW_TO_GIVE, SECOND_TOKEN_ENV
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import test_two_slots as tests
-from pkcs11_check.testcases._two_tokens import SECOND, TESTED, SecondSession, TwoTokens
-from tests._two_token_module import MECHANISMS, PINS, SLOTS, SO_PINS, TwoTokenModule
+from pkcs11_check.testcases._two_tokens import SECOND, TESTED, SecondSession, Side, TwoTokens
+from tests._two_token_module import (
+    MECHANISMS,
+    PINS,
+    SLOTS,
+    SO_PINS,
+    TwoTokenModule,
+    _Object,
+)
 
 CONFIG = SimpleNamespace(
     pin=SecretStr(PINS[70].decode()),
@@ -93,6 +101,8 @@ def _run(module: Any, case: Case, config: Any = CONFIG) -> tuple[str, str]:
                 given["p11_config"] = config
             if two.tested.sh == two.second.sh and name != "test_each_session_belongs_to_its_slot":
                 return "skipped", tests._SAME_NUMBER
+            if two.refused_beside and name != "test_the_user_is_logged_in_to_both":
+                return "skipped", tests._ONE_LOGIN
             getattr(cls(), name)(*(two,), **given)
     except (Failed, XFailed, Skipped) as error:
         return {Failed: "failed", XFailed: "xfailed", Skipped: "skipped"}[type(error)], str(error)
@@ -126,13 +136,33 @@ FAULTS = {
         "HIGH",
     ),
     "C_CloseAllSessions closes everything": (
-        "test_closing_the_second_token_leaves_the_tested_one_alone",
+        "test_closing_one_token_leaves_the_other_alone",
         "C_CloseAllSessions for the second token closed the session on the tested token",
         "HIGH",
     ),
     "closing one token logs out both": (
-        "test_closing_the_second_token_leaves_the_tested_one_alone",
+        "test_closing_one_token_leaves_the_other_alone",
         "C_CloseSession for the second token logged out the user of the tested token",
+        "HIGH",
+    ),
+    "closing the tested token ends the other sessions": (
+        "test_closing_one_token_leaves_the_other_alone",
+        "C_CloseSession for the tested token closed the session on the second token",
+        "HIGH",
+    ),
+    "one login at a time": (
+        "test_the_user_is_logged_in_to_both",
+        "CKR_USER_ANOTHER_ALREADY_LOGGED_IN while the user was logged in to the tested token",
+        "HIGH",
+    ),
+    "C_Logout does nothing": (
+        "test_a_logout_counts_for_one_token",
+        "C_Logout on the second token did not log out the user",
+        "HIGH",
+    ),
+    "C_Logout does nothing on the other token": (
+        "test_a_login_counts_for_one_token",
+        "C_Logout on the second token did not log out the user",
         "HIGH",
     ),
     "same session handles": (
@@ -230,6 +260,144 @@ def test_a_common_table_of_handles_is_found_in_every_use(
     assert record.severity == ("CRITICAL" if private or is_key else "HIGH")
 
 
+@pytest.mark.parametrize("can_change", [True, False])
+def test_a_key_that_hides_its_label_is_used_only_if_it_is_the_one_of_the_tested_token(
+    can_change: bool,
+) -> None:
+    """A change of the key, seen in the second session, tells it from a key of that token."""
+
+    class Hides(TwoTokenModule):
+        def C_GetAttributeValue(self, sh: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+            if int(wanted[0].type) == ck.CKA_LABEL and self.sessions[sh].slot == SLOTS[1]:
+                return int(ck.CKR_GENERAL_ERROR)
+            return super().C_GetAttributeValue(sh, handle, wanted, n)
+
+        def C_SetAttributeValue(self, sh: int, *args: Any) -> int:  # noqa: N802
+            if not can_change:
+                return int(ck.CKR_ATTRIBUTE_READ_ONLY)
+            return super().C_SetAttributeValue(sh, *args)
+
+    (case,) = (c for c in CASES if c[1] == "test_mac" and dict(c[2])["private"])
+    outcome, text = _run(Hides("one table of handles"), case)
+    assert outcome == "failed"
+    assert ("made the MAC of its key" if can_change else "gave the class of its object") in text
+
+
+class _KeyOfTheUser(TwoTokenModule):
+    """Correct. The user of the second token has a private key under every number there."""
+
+    touched: tuple[str, ...] = ()
+
+    def _visible(self, sh: int, handle: int) -> Any:
+        found = super()._visible(sh, handle)
+        slot = self.sessions[sh].slot
+        if found is not None or slot == SLOTS[0] or int(handle) % 2 or self.who[slot] is None:
+            return found
+        caller = sys._getframe(1).f_code.co_name
+        if caller != "C_GetAttributeValue":
+            self.touched += (caller,)
+        attributes = {int(ck.CKA_LABEL): b"the user's", int(ck.CKA_VALUE): b"U" * 32}
+        return _Object(slot, None, True, attributes)
+
+    def C_DestroyObject(self, sh: int, handle: int) -> int:  # noqa: N802
+        self._visible(sh, handle)
+        return super().C_DestroyObject(sh, handle)
+
+
+@pytest.mark.parametrize("case", CASES, ids=_name)
+def test_a_key_of_the_user_with_the_same_number_is_not_used(case: Case) -> None:
+    module = _KeyOfTheUser()
+    assert _run(module, case) == ("passed", "")
+    assert module.touched == ()
+
+
+def test_a_refusal_that_tells_nothing_ends_the_use_of_a_foreign_handle() -> None:
+    class Broken(TwoTokenModule):
+        def _visible(self, sh: int, handle: int) -> Any:
+            found = super()._visible(sh, handle)
+            if found is None and self.sessions[sh].slot == SLOTS[1]:
+                assert sys._getframe(1).f_code.co_name == "C_GetAttributeValue"
+            return found
+
+        def C_GetAttributeValue(self, sh: int, handle: int, *args: Any) -> int:  # noqa: N802
+            known = super()._visible(sh, handle)
+            rv = super().C_GetAttributeValue(sh, handle, *args)
+            return rv if known else int(ck.CKR_DEVICE_ERROR)
+
+    for case in CASES:
+        if case[0] is tests.TestHandles:
+            outcome, text = _run(Broken(), case)
+            assert outcome == "xfailed" and "CKR_DEVICE_ERROR" in text, case
+
+
+def test_nobody_is_blamed_for_the_rules_of_a_session_without_a_login_or_a_write() -> None:
+    """The same answer comes for every object, so that it says nothing about the handle."""
+
+    class LoginFirst(TwoTokenModule):
+        def _first(self, name: str, sh: int, *args: Any) -> int:
+            if self.who[self.sessions[sh].slot] is None:
+                return int(ck.CKR_USER_NOT_LOGGED_IN)
+            return int(getattr(TwoTokenModule, name)(self, sh, *args))
+
+    class ReadOnly(TwoTokenModule):
+        def _first(self, name: str, sh: int, *args: Any) -> int:
+            if self.sessions[sh].slot == SLOTS[1]:
+                return int(ck.CKR_SESSION_READ_ONLY)
+            return int(getattr(TwoTokenModule, name)(self, sh, *args))
+
+    def every(cls: type, *names: str) -> None:
+        for name in names:
+            setattr(cls, name, lambda self, *args, name=name: self._first(name, *args))
+
+    every(LoginFirst, "C_GetAttributeValue", "C_CreateObject", "C_GenerateKey", "C_EncryptInit")
+    every(ReadOnly, "C_SetAttributeValue", "C_CopyObject")
+    no_pin = SimpleNamespace(**{**vars(CONFIG), "other_pin": None, "other_so_pin": None})
+    for case in CASES:
+        for module, config in ((LoginFirst(), no_pin), (ReadOnly(protected=71), CONFIG)):
+            assert _run(module, case, config)[0] in ("passed", "skipped"), case
+
+
+@pytest.mark.parametrize("rv", [ck.CKR_SESSION_COUNT, ck.CKR_FUNCTION_FAILED])
+def test_a_login_that_is_refused_alone_too_is_no_mix_up(rv: int) -> None:
+    class Never(TwoTokenModule):
+        def C_Login(self, sh: int, *args: Any) -> int:  # noqa: N802
+            second = self.sessions[sh].slot == SLOTS[1]
+            return int(rv) if second else super().C_Login(sh, *args)
+
+    (case,) = (each for each in CASES if each[1] == "test_the_user_is_logged_in_to_both")
+    outcome, text = _run(Never(), case)
+    assert outcome == "xfailed" and "the second token cannot log in" in text
+
+
+def test_the_login_that_is_refused_beside_another_is_tried_once_for_the_file() -> None:
+    module = TwoTokenModule("one login at a time")
+    with _two(module) as (two, of_file):
+        assert two.refused_beside is not None and two.tested.is_logged_in()
+        before = len(module.logins)
+        rs = SimpleNamespace(
+            raw=module, sh=two.tested.sh, slot_id=SLOTS[0], mechanisms=(), _mechanism_ids=()
+        )
+        assert of_file.session.beside(rs, CONFIG).refused_beside is two.refused_beside
+        assert len(module.logins) == before
+
+
+@pytest.mark.parametrize("theirs", [False, True])
+def test_only_objects_with_the_label_of_the_test_are_destroyed(theirs: bool) -> None:
+    class Ignores(TwoTokenModule):
+        def C_FindObjectsInit(self, sh: int, _wanted: Any, _count: int) -> int:  # noqa: N802
+            return int(self._start(sh, "search", list(self.objects)))
+
+    module = Ignores()
+    with _two(module) as (two, _):
+        mine, other = b"mine", b"somebody's"
+        two.tested.object_named(mine)
+        if theirs:
+            two.tested.object_named(other)
+        two.tested.destroy_named(mine)
+    left = [each.attributes[int(ck.CKA_LABEL)] for each in module.objects.values()]
+    assert left == ([other] if theirs else [])
+
+
 def test_an_object_of_the_second_token_with_the_same_number_is_left_alone() -> None:
     class Same(TwoTokenModule):
         """Both tokens count their objects from one, and the second one has them all."""
@@ -304,7 +472,7 @@ def test_a_refused_pin_is_sent_once() -> None:
     second = SecondSession(module, CONFIG, SLOTS[0])
     for _ in range(3):
         with pytest.raises(RuntimeError, match="refuses P11TEST_OTHER_PIN"):
-            second.ready()
+            second.ready(Side(module, SLOTS[0], 0, TESTED))
     assert module.logins == [(71, 1, PINS[71])]
 
 
