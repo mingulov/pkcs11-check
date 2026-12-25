@@ -123,6 +123,8 @@ class CkrAssertionError(AssertionError):
     unless_worked: Work | None = None
     #: The call opened or checked data that nobody has shown to be good, see `raw.operations`.
     may_be_wrong: bool = False
+    #: The output buffer had the size that the module had just asked for.
+    own_size: int | None = None
     #: What the module did before, if `contradicts`.
     did_before: str = "the module accepted the same request earlier in this run"
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
@@ -183,6 +185,14 @@ class CkrAssertionError(AssertionError):
         self.did_before = DID_AS_MUCH
         self._contradicts = did_as_much(work)
         self.unless_worked = None if self._contradicts else work
+
+    def only_the_size_was_wrong(self, works_with: int) -> None:
+        """The same request worked with a buffer of ``works_with`` bytes."""
+        self._contradicts, self.unless_contradicts, self.unless_worked = True, (), None
+        self.did_before = (
+            f"the module had just asked for a buffer of {self.own_size} bytes, and it signed "
+            f"into one of {works_with} bytes"
+        )
 
     def had_wrong_data(self) -> None:
         """The data were changed on purpose: what worked with good data says nothing here."""

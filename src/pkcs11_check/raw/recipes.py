@@ -148,10 +148,13 @@ from .types_std import (
     CKM,
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
+    CKM_ECDSA,
+    CKM_EDDSA,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -608,7 +611,11 @@ def _two_call_output(
         out_len = CK_ULONG(size)
         rv = fn(*args, out_buf, byref(out_len))
     _note_output_result(session, call_fn, rv)
-    expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+    try:
+        expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+    except CkrAssertionError as exc:
+        exc.own_size = size
+        raise
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
         # provider output. Surface it typed (with both lengths) instead
@@ -1645,12 +1652,45 @@ def sign_single(
             len(data),
             output_size_hint=output_size_hint,
         )
-    except BaseException:
+    except BaseException as exc:
         _cancel_operation(raw, session, int(CKF_SIGN))
+        if isinstance(exc, CkrAssertionError) and exc.rv == CKR_ARGUMENTS_BAD:
+            _look_for_a_refused_size(raw, session, key, mech, data, exc)
         raise
     if _KEY_OBSERVER is not None:
         _KEY_OBSERVER.signed(int(key), signature)
     return signature
+
+
+#: The lengths of the signatures that depend on the curve alone.
+_SIGNATURE_LENGTHS = {int(CKM_EDDSA): (64, 114), int(CKM_ECDSA): (64, 96, 132)}
+
+
+def _look_for_a_refused_size(
+    raw: RawPKCS11,
+    session: int,
+    key: int,
+    mech: PackedMechanism,
+    data: bytes,
+    refused: CkrAssertionError,
+) -> None:
+    """Find out whether C_Sign refused a buffer only because of its size.
+
+    ``CKR_ARGUMENTS_BAD`` does not say what is wrong. If the same request works with a buffer
+    of the real length, the module contradicts its answer to the query for the length.
+    """
+    if refused.own_size is None:
+        return
+    for length in _SIGNATURE_LENGTHS.get(int(mech.ck.mechanism), ()):
+        if length == refused.own_size:
+            continue
+        if raw.C_SignInit(session, mech.byref(), key) != CKR_OK:
+            return
+        out, out_len = (ctypes.c_ubyte * length)(), CK_ULONG(length)
+        if raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len)) == CKR_OK:
+            refused.only_the_size_was_wrong(length)
+            return
+        _cancel_operation(raw, session, int(CKF_SIGN))
 
 
 def decrypt_single(
