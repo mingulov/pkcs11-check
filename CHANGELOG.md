@@ -157,6 +157,7 @@ Now a failure:
   critical finding.
 - A generated secret key with constant bytes. This is a critical finding too.
 - A signature buffer of the size that the module asked for, and then refuses.
+- An AES-GCM tag that is shorter than requested.
 - A derived key of another length or type than requested, also for the
   concatenation and XOR mechanisms.
 - An attribute that cannot be read any more after a write.
@@ -232,6 +233,8 @@ No longer a failure:
 - A key import, a copy or a change that a token refuses for a size limit or a
   policy, also with `CKR_OPERATION_NOT_VALIDATED` or `CKR_ACTION_PROHIBITED`.
 - `CKR_TOKEN_RESOURCE_EXCEEDED` from a token without room for more objects.
+- AES-GCM with a tag of 0 bits, which PKCS#11 allows. The text says that the
+  output has no authentication.
 - A token that limits the length of one request, or that is slow.
 
 Now skipped, or no longer skipped:
