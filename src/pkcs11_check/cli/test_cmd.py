@@ -5167,6 +5167,7 @@ def _run_planned_shard(
             # above, so no complete receipt can bypass it. Completion
             # additionally requires incomplete to be explicitly False.
             _published_summary_incomplete = True
+            _published_problems = False
             try:
                 _published = json.loads(results_path.read_text(encoding="utf-8"))
                 _pub_summary = _published.get("summary") if isinstance(_published, dict) else None
@@ -5229,6 +5230,9 @@ def _run_planned_shard(
                 _published_summary_incomplete = not (
                     _pub_summary.get("incomplete") is False and _pub_counts_ok
                 )
+                _published_problems = any(
+                    _adj_summary.get(_okey) for _okey in ("failed", "error", "crashed", "timeout")
+                )
             # --- verdict ---
             if invalid_evidence:
                 return _terminal(
@@ -5262,13 +5266,16 @@ def _run_planned_shard(
                 outcome not in {"passed", "skipped", "xfailed", "xpassed"}
                 for outcome in accounted.values()
             )
-            if (
+            results_complete = (
                 not unaccounted
                 and not detail_incomplete
-                and cleanup_evidence == "verified"
                 and all(v is not None for v in artifacts.values())
-                and not (runner_rc == 1 and not findings)
                 and not _published_summary_incomplete
+            )
+            if (
+                results_complete
+                and cleanup_evidence == "verified"
+                and not (runner_rc == 1 and not findings)
             ):
                 code = 1 if findings else 0
                 return _terminal(
@@ -5289,11 +5296,18 @@ def _run_planned_shard(
                 if cleanup_evidence == "failed" and not unaccounted and not detail_incomplete
                 else "incomplete_evidence"
             )
-            # "complete" evidence is reserved for the completed state:
-            # an incomplete row claiming every completed-shape field
+            # An incomplete row claiming every completed-shape field
             # would contradict itself at the receipt constructor
             # (tier-2 B3). Prefix truthfully bounds salvageable evidence.
             evidence_name = "prefix" if accounted else "none"
+            if (
+                results_complete
+                and cleanup_evidence == "unknown"
+                and (findings or _published_problems)
+            ):
+                # The module ended the last process of a target, so nobody saw its cleanup.
+                # Every test has its result all the same, and the merge needs to know that.
+                reason, evidence_name = "cleanup_unknown", "complete"
             code = 1
             return _terminal(
                 reason=reason,

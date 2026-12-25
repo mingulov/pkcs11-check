@@ -2542,7 +2542,11 @@ def merge_planned_shard_dirs(
                 shards_block = {}
                 merged["shards"] = shards_block
             shards_block["plan"] = plan_block
-            incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
+            incomplete = bool(missing_ids) or any(
+                d["state"] == "incomplete"
+                and not (d["included"] and by_shard[d["shard_id"]][1].every_test_has_a_result)
+                for d in dispositions
+            )
             if plan.vector_files:
                 from pkcs11_check.core.vector_receipts import (
                     vector_requirement,

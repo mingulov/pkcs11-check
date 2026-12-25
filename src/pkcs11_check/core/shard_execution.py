@@ -254,6 +254,11 @@ class ShardReceiptV2:
             and _terminal_consistent(self.worker_exit_code, self.public_exit_class, "completed")
         )
 
+    @property
+    def every_test_has_a_result(self) -> bool:
+        """Also of a shard that is not completed because a crash hid the cleanup."""
+        return self.completion_evidence == "complete" and self.unaccounted_count == 0
+
     def identity_tuple(self) -> tuple[Any, ...]:
         return (
             self.plan_id,

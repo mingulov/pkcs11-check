@@ -1047,6 +1047,37 @@ def test_worker_abrupt_session_crashed_outcome(tmp_path, qe3_so, monkeypatch) ->
 
 
 @pytest.mark.timeout(180)
+@pytest.mark.parametrize("name", ["test_a_crash", "test_z_crash"])
+def test_a_shard_with_a_crash_has_all_results(tmp_path, qe3_so, monkeypatch, name) -> None:
+    """Also if the crash was in the last process of the file, so that nobody saw its cleanup."""
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    root = tmp_path / "root"
+    root.mkdir()
+    crash = f"def {name}(p11_raw_session):\n    import os\n    os.abort()\n"
+    good = "def test_ok(p11_raw_session):\n    pass\n"
+    parts = [crash, good] if name == "test_a_crash" else [good, crash]
+    (root / "test_it.py").write_text("\n\n".join(parts), encoding="utf-8")
+    nodes = tuple(sorted((f"test_it.py::{name}", "test_it.py::test_ok")))
+    _build_plan(
+        tmp_path,
+        qe3_so,
+        root,
+        nodes=nodes,
+        affinity_groups=(("test_it.py", nodes),),
+        isolation="test",
+    )
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so, isolation="test")
+    assert result.exit_code == 1, result.output
+    receipt = _receipt(attempt_dir)
+    assert _outcomes_map(attempt_dir) == {
+        f"test_it.py::{name}": "crashed",
+        "test_it.py::test_ok": "passed",
+    }
+    assert (receipt.state, receipt.terminal_reason) == ("incomplete", "cleanup_unknown")
+    assert receipt.every_test_has_a_result
+
+
+@pytest.mark.timeout(180)
 def test_worker_session_healthy_completed_cleanup_verified(tmp_path, qe3_so, monkeypatch) -> None:
     """A module-loading test earns the FW2 complete cleanup label."""
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
