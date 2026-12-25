@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core._file_replace import UNENCODABLE
+from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
 )
@@ -645,10 +646,10 @@ def main(argv: list[str] | None = None) -> int:
                 gap = None
             if lost := payload.get("lost_targets"):
                 payload["summary"] = {**(payload.get("summary") or {}), "lost_targets": lost}
-            unfinished = payload.get("unfinished_units")
-            if isinstance(unfinished, int) and unfinished > 0:
+            # The banner itself names the files at the crash limit.
+            if missing := missing_results({**payload, "summary": {}}):
                 payload["summary"] = {
-                    "incomplete_cause": f"{unfinished} test unit(s) have no result",
+                    "incomplete_cause": " and ".join(missing),
                     **(payload.get("summary") or {}),
                 }
         summary = payloads.get(provider, {}).get("summary") or {}

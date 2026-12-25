@@ -245,14 +245,15 @@ def project_side_info(data: Mapping[str, Any]) -> ResultsSideInfo:
     return ResultsSideInfo(
         incomplete=run_is_incomplete(raw_summary, units),
         tool_version=_extract_tool_version(data),
-        missing=_missing_results(data),
+        missing=missing_results(data),
     )
 
 
-def _missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
+def missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
     """Count the tests of an incomplete run that have no result, by cause."""
-    tests = len(data.get("unfinished_tests") or ())
-    units = int(data.get("unfinished_units") or 0) - tests  # the number includes the tests
+    named, number = data.get("unfinished_tests"), data.get("unfinished_units")
+    tests = len(named) if isinstance(named, list) else 0
+    units = (number if isinstance(number, int) else 0) - tests  # the number includes the tests
     limited = int((data.get("summary") or {}).get("crash_limited") or 0)
     shards = data.get("shards")
     plan = shards.get("plan") if isinstance(shards, Mapping) else None

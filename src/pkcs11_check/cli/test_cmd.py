@@ -7819,7 +7819,11 @@ def test_command(
                 # JSONL, so only completed-unit findings upgrade; preserving
                 # in-flight evidence on abort paths is B1's failure-path
                 # preservation work, not this arm.
-                console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
+                console.print(
+                    "[yellow]Interrupted[/yellow] -- run incomplete. "
+                    "The same command with --resume goes on with it.",
+                    soft_wrap=True,
+                )
                 raise typer.Exit(code=_resume_exit_code(state_file, 2)) from None
             except StateFingerprintMismatchError as exc:
                 # R4-2: the runner refused a foreign state AFTER this run's
