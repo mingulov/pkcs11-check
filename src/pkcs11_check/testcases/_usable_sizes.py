@@ -195,7 +195,7 @@ def with_usable_size[Size, Made](
         try:
             made = make(size)
         except CkrAssertionError as exc:
-            if exc.rv not in SIZE_REFUSED_RVS or exc.seen_accepted:
+            if exc.rv not in SIZE_REFUSED_RVS or exc.contradicts:
                 raise
             refusals.append((size, exc))
             if size in _taken.get(kind, ()):
@@ -210,7 +210,8 @@ def with_usable_size[Size, Made](
                 raise refusal
             # To read it is to rely on it: an earlier file may have got that size.
             _ = refusal.accepted_before
-            answer = _Refused(int(refusal.rv), refusal.unless_before)
+            unless = (*refusal.unless_before, *refusal.unless_contradicts)
+            answer = _Refused(int(refusal.rv), unless)
             _refused.setdefault(kind, {})[other] = answer
         if size != usual:
             _say_so(kind, usual, size, new=bool(refusals))

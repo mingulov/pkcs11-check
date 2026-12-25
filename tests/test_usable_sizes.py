@@ -15,7 +15,15 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bool, mech_simple
-from pkcs11_check.raw.rv import ASSUMED_NEW, CkrAssertionError, expect_rv, share_requests
+from pkcs11_check.raw.rv import (
+    ASSUMED_NEW,
+    Asked,
+    CkrAssertionError,
+    expect_rv,
+    last_call,
+    note_accepted,
+    share_requests,
+)
 from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
@@ -415,6 +423,27 @@ def test_the_key_of_a_mechanism_test_has_a_size_of_the_token() -> None:
     assert generate(int(CKM_AES_KEY_GEN), mech, {}, 128, (128,)) == (CKR_KEY_SIZE_RANGE, 0)
     assert generate(0, mech, {}, 256, every) == (CKR_KEY_SIZE_RANGE, 0)
     assert token.asked[3:] == [128, 256]
+
+
+def test_a_key_of_another_size_does_not_make_the_refusal_a_fault() -> None:
+    """The call layer sees only that this generator has worked before."""
+    token = _AesOnly(128)
+    asked = Asked("C_GenerateKey", int(CKM_AES_KEY_GEN))
+    note_accepted(asked)  # by a test that wants 128 bits and nothing else
+
+    def ask(bits: int) -> tuple[int, int]:
+        rv, key = int(CKR_OK) if bits == token.bits else token.rv, 7
+        last_call.seen = (asked, rv)
+        return rv, key
+
+    assert sizes.ask_with_usable_size(AES, 256, ask) == (CKR_OK, 7)
+
+    def make(bits: int) -> int:
+        expect_rv(ask(bits)[0], CKR_OK)
+        return 7
+
+    sizes.reset_usable_sizes()
+    assert with_usable_size(AES, 256, make) == (128, 7)
 
 
 def test_another_value_of_an_attribute_is_another_request() -> None:
