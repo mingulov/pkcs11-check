@@ -82,7 +82,7 @@ def _run_gcm_tag(
     pv.TestGcmTagSize().test_gcm_weak_tag_size(_session(), tag_case)
 
 
-# --- invalid category (tag_bits=0): accept depends on PRODUCED tag length --
+# --- invalid category (tag_bits=256): accept depends on PRODUCED tag length --
 # A bare acceptance does not prove the module emitted a 0-byte (unauthenticated)
 # tag — encrypt_single does an adaptive size query, so the probe measures the
 # produced tag.  Only a genuinely 0-byte tag is a crypto break (fail); a lenient
@@ -90,26 +90,65 @@ def _run_gcm_tag(
 
 
 def test_gcm_tag_invalid_accept_zero_tag_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Accepted 0-bit request that yields a 0-byte (unauthenticated) tag must fail."""
+    """An accepted 256-bit request that yields no tag at all must fail."""
     with pytest.raises(Failed):
-        _run_gcm_tag(monkeypatch, (0, "invalid"), accepted=True, tag_len=0)
+        _run_gcm_tag(monkeypatch, (256, "invalid"), accepted=True, tag_len=0)
 
 
 def test_gcm_tag_invalid_accept_real_tag_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accepted out-of-range request that still yields a real tag is honest_deviation."""
     with pytest.raises(pytest.xfail.Exception):
-        _run_gcm_tag(monkeypatch, (0, "invalid"), accepted=True, tag_len=16)
+        _run_gcm_tag(monkeypatch, (256, "invalid"), accepted=True, tag_len=16)
 
 
 def test_gcm_tag_invalid_expected_reject_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     """An expected-code rejection of a structurally-invalid tag is a pass."""
-    _run_gcm_tag(monkeypatch, (0, "invalid"), accepted=False, rv=_EXPECTED)
+    _run_gcm_tag(monkeypatch, (256, "invalid"), accepted=False, rv=_EXPECTED)
 
 
 def test_gcm_tag_invalid_other_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A non-spec-code rejection of a structurally-invalid tag is an xfail."""
     with pytest.raises(pytest.xfail.Exception):
-        _run_gcm_tag(monkeypatch, (0, "invalid"), accepted=False, rv=_OTHER)
+        _run_gcm_tag(monkeypatch, (256, "invalid"), accepted=False, rv=_OTHER)
+
+
+# --- no tag: PKCS#11 allows any length from 0 to 128 bits -------------------
+
+
+def _category(tag_bits: int) -> str:
+    cases = [case.values[0] for case in pv._GCM_TAG_CASES]
+    return dict(cases)[tag_bits]  # type: ignore[arg-type]
+
+
+def test_gcm_without_a_tag_is_allowed_but_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The standard allows 0 bits, so a module that does it is no failure."""
+    with pytest.raises(pytest.xfail.Exception, match="no authentication"):
+        _run_gcm_tag(monkeypatch, (0, _category(0)), accepted=True, tag_len=0)
+
+
+@pytest.mark.parametrize("rv", [_EXPECTED, _OTHER])
+def test_gcm_without_a_tag_may_be_refused(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    if rv == _EXPECTED:
+        _run_gcm_tag(monkeypatch, (0, _category(0)), accepted=False, rv=rv)
+        return
+    with pytest.raises(pytest.xfail.Exception):
+        _run_gcm_tag(monkeypatch, (0, _category(0)), accepted=False, rv=rv)
+
+
+# --- the tag has the length that the caller asked for -----------------------
+
+
+@pytest.mark.parametrize(("tag_bits", "tag_len"), [(8, 0), (64, 4), (96, 16), (128, 0), (128, 12)])
+def test_gcm_tag_of_another_length_fails(
+    monkeypatch: pytest.MonkeyPatch, tag_bits: int, tag_len: int
+) -> None:
+    with pytest.raises(Failed, match=f"{tag_len}-byte tag"):
+        _run_gcm_tag(monkeypatch, (tag_bits, _category(tag_bits)), accepted=True, tag_len=tag_len)
+
+
+def test_gcm_full_tag_instead_of_a_weak_one_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="16-byte tag"):
+        _run_gcm_tag(monkeypatch, (32, _category(32)), accepted=True, tag_len=16)
 
 
 # --- weak category (tag_bits=32): accept → xfail, reject → pass/xfail ---
@@ -118,7 +157,7 @@ def test_gcm_tag_invalid_other_reject_xfails(monkeypatch: pytest.MonkeyPatch) ->
 def test_gcm_tag_accept_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """Weak-tag acceptance (32 bits) is honest_deviation xfail, not a hard fail."""
     with pytest.raises(pytest.xfail.Exception):
-        _run_gcm_tag(monkeypatch, (32, "weak"), accepted=True)
+        _run_gcm_tag(monkeypatch, (32, "weak"), accepted=True, tag_len=4)
 
 
 def test_gcm_tag_expected_passes(monkeypatch: pytest.MonkeyPatch) -> None:

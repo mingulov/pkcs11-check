@@ -42,6 +42,7 @@ from pkcs11_check.raw.recipes import (
     pack_attrs,
     read_attributes,
     to_ubyte_buf,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -103,6 +104,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfail
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._hidden_secret import HiddenSecret, hides_values, look_at, new_secret
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -304,9 +306,17 @@ def _check_bytes_attribute(
     mechanism: str,
     kind: str = "crypto",
 ) -> C.Classification | None:
-    """Return one structured mismatch for a present byte-valued output."""
+    """Return one structured mismatch for a present byte-valued output, or a hidden one."""
     if value is MISSING_ATTRIBUTE:
         return None
+    if isinstance(value, HiddenSecret):
+        return _check_equal_attribute(
+            MISSING_ATTRIBUTE if value.length is None else value.length,
+            expected=expected_len,
+            label=f"{label}: CKA_VALUE_LEN of a hidden value",
+            mechanism=mechanism,
+            kind=kind,
+        )
     if not isinstance(value, bytes):
         return _record_attribute_mismatch(
             label=label,
@@ -394,6 +404,77 @@ def _encap_attrs(
     return attrs
 
 
+def _read_secret(rs: Any, handle: int, what: str, *, compared: bool = True) -> Any:
+    """The value of a shared secret, or what `look_at` finds if the token hides such values.
+
+    A secret that is not ``compared`` shows its length only.
+    """
+    if hides_values():
+        if compared:
+            return look_at(rs, handle)
+        length = told_attribute(rs.raw, rs.sh, handle, CKA_VALUE_LEN)
+        return HiddenSecret(length, b"", lambda value: value)
+    return _read_attr_or_record(
+        rs.raw,
+        rs.sh,
+        handle,
+        CKA_VALUE,
+        label=f"CKM_ML_KEM:{what} CKA_VALUE readback",
+        mechanism="CKM_ML_KEM",
+    )
+
+
+def _can_be_compared(secret: Any) -> bool:
+    """Whether ``secret`` is hidden, or a value of the right length."""
+    if isinstance(secret, HiddenSecret):
+        return True
+    return isinstance(secret, bytes) and len(secret) == _ML_KEM_SHARED_SECRET_BYTES
+
+
+def _with_host(found: bytes | HiddenSecret, secret: bytes) -> tuple[bytes, bytes]:
+    """What the token showed of a secret, and what it shows if that is ``secret``."""
+    if isinstance(found, HiddenSecret):
+        return found.output, found.expected(secret)
+    return found, secret
+
+
+def _encapsulate(
+    rs: Any, public_key: int, mechanism: int, attrs: Mapping[int, Any], params: Any = None
+) -> tuple[int, bytes]:
+    """`encapsulate_key`, with a template that the token takes."""
+
+    def make(template: Mapping[int, Any]) -> tuple[int, bytes]:
+        return encapsulate_key(
+            rs.raw, rs.sh, public_key, mechanism, attrs=dict(template), mech_param=params
+        )
+
+    return new_secret(attrs, make)[0]
+
+
+def _decapsulate(
+    rs: Any,
+    private_key: int,
+    mechanism: int,
+    ciphertext: bytes,
+    attrs: Mapping[int, Any],
+    params: Any = None,
+) -> int:
+    """`decapsulate_key`, with a template that the token takes."""
+
+    def make(template: Mapping[int, Any]) -> int:
+        return decapsulate_key(
+            rs.raw,
+            rs.sh,
+            private_key,
+            mechanism,
+            ciphertext,
+            attrs=dict(template),
+            mech_param=params,
+        )
+
+    return new_secret(attrs, make)[0]
+
+
 def _xfail_kem_operation_reject(exc: CkrAssertionError, operation: str) -> NoReturn:
     xfail_if_known_ckr(
         exc,
@@ -413,7 +494,7 @@ def _encapsulate_ml_kem_or_xfail(
     if not has_function(rs, "C_EncapsulateKey"):
         skip_without_function(rs, "C_EncapsulateKey", CKM_ML_KEM, CKF_ENCAPSULATE)
     try:
-        return encapsulate_key(rs.raw, rs.sh, public_key, CKM_ML_KEM, attrs=attrs)
+        return _encapsulate(rs, public_key, CKM_ML_KEM, attrs)
     except CkrAssertionError as exc:
         _xfail_kem_operation_reject(exc, operation)
 
@@ -428,7 +509,7 @@ def _decapsulate_ml_kem_or_xfail(
     if not has_function(rs, "C_DecapsulateKey"):
         skip_without_function(rs, "C_DecapsulateKey", CKM_ML_KEM, CKF_DECAPSULATE)
     try:
-        return decapsulate_key(rs.raw, rs.sh, private_key, CKM_ML_KEM, ciphertext, attrs=attrs)
+        return _decapsulate(rs, private_key, CKM_ML_KEM, ciphertext, attrs)
     except CkrAssertionError as exc:
         _xfail_kem_operation_reject(exc, operation)
 
@@ -446,7 +527,7 @@ def _encapsulate_aes_key(rs: Any, public_key: int, attrs: dict[int, Any]) -> tup
     if not has_function(rs, "C_EncapsulateKey"):
         skip_without_function(rs, "C_EncapsulateKey", CKM_ML_KEM, CKF_ENCAPSULATE)
     try:
-        return encapsulate_key(rs.raw, rs.sh, public_key, CKM_ML_KEM, attrs=attrs)
+        return _encapsulate(rs, public_key, CKM_ML_KEM, attrs)
     except CkrAssertionError as exc:
         classify_refusal(
             exc.rv,
@@ -775,22 +856,8 @@ class TestMLKEMEncapsulateDecapsulate:
                 "decapsulate",
             )
             # Both sides must produce the same shared secret
-            encap_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                encap_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:encapsulated shared-secret CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
-            decap_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                decap_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:decapsulated shared-secret CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
+            encap_value = _read_secret(rs, encap_handle, "encapsulated shared-secret")
+            decap_value = _read_secret(rs, decap_handle, "decapsulated shared-secret")
             mismatch = _check_bytes_attribute(
                 encap_value,
                 expected_len=_ML_KEM_SHARED_SECRET_BYTES,
@@ -891,31 +958,10 @@ class TestMLKEMEncapsulateDecapsulate:
             )
 
             try:
-                wrong_handle = decapsulate_key(
-                    rs.raw,
-                    rs.sh,
-                    priv_b,
-                    CKM_ML_KEM,
-                    ct,
-                    attrs=_encap_attrs(),
-                )
+                wrong_handle = _decapsulate(rs, priv_b, CKM_ML_KEM, ct, _encap_attrs())
                 # If it succeeds, the secrets must differ (ML-KEM implicit rejection)
-                encap_val = _read_attr_or_record(
-                    rs.raw,
-                    rs.sh,
-                    encap_handle,
-                    CKA_VALUE,
-                    label="CKM_ML_KEM:correct shared-secret CKA_VALUE readback",
-                    mechanism="CKM_ML_KEM",
-                )
-                wrong_val = _read_attr_or_record(
-                    rs.raw,
-                    rs.sh,
-                    wrong_handle,
-                    CKA_VALUE,
-                    label="CKM_ML_KEM:wrong-key shared-secret CKA_VALUE readback",
-                    mechanism="CKM_ML_KEM",
-                )
+                encap_val = _read_secret(rs, encap_handle, "correct shared-secret")
+                wrong_val = _read_secret(rs, wrong_handle, "wrong-key shared-secret")
                 mismatch = _check_bytes_attribute(
                     encap_val,
                     expected_len=_ML_KEM_SHARED_SECRET_BYTES,
@@ -935,10 +981,8 @@ class TestMLKEMEncapsulateDecapsulate:
                 if (
                     encap_val is not MISSING_ATTRIBUTE
                     and wrong_val is not MISSING_ATTRIBUTE
-                    and isinstance(encap_val, bytes)
-                    and len(encap_val) == _ML_KEM_SHARED_SECRET_BYTES
-                    and isinstance(wrong_val, bytes)
-                    and len(wrong_val) == _ML_KEM_SHARED_SECRET_BYTES
+                    and _can_be_compared(encap_val)
+                    and _can_be_compared(wrong_val)
                     and encap_val == wrong_val
                 ):
                     hard_results.append(
@@ -988,17 +1032,6 @@ def _skip_without_ml_kem_on_the_host() -> NoReturn:
     pytest.skip("the Python package cryptography has no ML-KEM on this host")
 
 
-def _read_shared_secret(rs: Any, handle: int, what: str) -> Any:
-    return _read_attr_or_record(
-        rs.raw,
-        rs.sh,
-        handle,
-        CKA_VALUE,
-        label=f"CKM_ML_KEM:{what} CKA_VALUE readback",
-        mechanism="CKM_ML_KEM",
-    )
-
-
 @pytest.mark.v32
 @pytest.mark.kat
 class TestMLKEMWithAnotherImplementation:
@@ -1046,11 +1079,12 @@ class TestMLKEMWithAnotherImplementation:
             opened = _decapsulate_ml_kem_or_xfail(
                 rs, priv, ciphertext, _encap_attrs(), "decapsulate"
             )
-            found = _read_shared_secret(rs, opened, "secret from a ciphertext of the host")
+            found = _read_secret(rs, opened, "secret from a ciphertext of the host")
             if found is not MISSING_ATTRIBUTE:
+                actual, expected = _with_host(found, secret)
                 assert_correct(
-                    actual=found,
-                    expected=secret,
+                    actual=actual,
+                    expected=expected,
                     label="ML-KEM-768 secret from a ciphertext of another implementation",
                     operation="C_DecapsulateKey",
                     mechanism="CKM_ML_KEM",
@@ -1061,9 +1095,7 @@ class TestMLKEMWithAnotherImplementation:
             # moves one coefficient by q/16, and the message inside stays readable up to q/4.
             wrong = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
             try:
-                changed = decapsulate_key(
-                    rs.raw, rs.sh, priv, CKM_ML_KEM, wrong, attrs=_encap_attrs()
-                )
+                changed = _decapsulate(rs, priv, CKM_ML_KEM, wrong, _encap_attrs())
             except CkrAssertionError as exc:
                 reject_or_classify(
                     exc,
@@ -1074,8 +1106,8 @@ class TestMLKEMWithAnotherImplementation:
                     mechanism="CKM_ML_KEM",
                 )
                 return
-            other = _read_shared_secret(rs, changed, "secret from a changed ciphertext")
-            if other is not MISSING_ATTRIBUTE and other == secret:
+            other = _read_secret(rs, changed, "secret from a changed ciphertext")
+            if other is not MISSING_ATTRIBUTE and len(set(_with_host(other, secret))) == 1:
                 classify(
                     "accepted_invalid",
                     kind="crypto",
@@ -1131,11 +1163,12 @@ class TestMLKEMWithAnotherImplementation:
                 mechanism="CKM_ML_KEM",
                 final_comparison=False,
             )
-            sent = _read_shared_secret(rs, shared, "encapsulated secret")
+            sent = _read_secret(rs, shared, "encapsulated secret")
             if sent is not MISSING_ATTRIBUTE:
+                actual, expected = _with_host(sent, host_key.decapsulate(ciphertext))
                 assert_correct(
-                    actual=sent,
-                    expected=host_key.decapsulate(ciphertext),
+                    actual=actual,
+                    expected=expected,
                     label=label,
                     operation="C_EncapsulateKey",
                     mechanism="CKM_ML_KEM",
@@ -1254,14 +1287,7 @@ class TestMLKEMKeyDerivation:
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
-            value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                aes_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:encapsulated AES-128 key CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
+            value = _read_secret(rs, aes_handle, "encapsulated AES-128 key", compared=False)
             mismatch = _check_bytes_attribute(
                 value,
                 expected_len=16,
@@ -1319,14 +1345,7 @@ class TestMLKEMKeyDerivation:
             )
             if mismatch is not None:
                 hard_results.append(mismatch)
-            value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                aes_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:encapsulated AES-256 key CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
+            value = _read_secret(rs, aes_handle, "encapsulated AES-256 key", compared=False)
             mismatch = _check_bytes_attribute(
                 value,
                 expected_len=32,
@@ -1390,22 +1409,8 @@ class TestMLKEMDecapsulation:
 
             # Verification
             hard_results: list[C.Classification] = []
-            enc_val = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                encap_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:encapsulated AES CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
-            dec_val = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                decap_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:decapsulated AES CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
+            enc_val = _read_secret(rs, encap_handle, "encapsulated AES")
+            dec_val = _read_secret(rs, decap_handle, "decapsulated AES")
             mismatch = _check_bytes_attribute(
                 enc_val,
                 expected_len=aes_len,
@@ -1469,14 +1474,7 @@ class TestMLKEMDecapsulation:
             )
 
             hard_results: list[C.Classification] = []
-            dec_val = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
-                decap_handle,
-                CKA_VALUE,
-                label="CKM_ML_KEM:decapsulated generic-secret CKA_VALUE readback",
-                mechanism="CKM_ML_KEM",
-            )
+            dec_val = _read_secret(rs, decap_handle, "decapsulated generic-secret", compared=False)
             mismatch = _check_bytes_attribute(
                 dec_val,
                 expected_len=32,
@@ -2197,15 +2195,13 @@ def _offers(rs: Any, kem: Any, flag: int) -> bool:
 
 
 def _compare_secret(rs: Any, key: int, expected: bytes, kem: Any, operation: str) -> None:
-    value = read_value_if_given(rs, key, label=f"CKM_{kem.name} secret", secret=True)
-    if value is None:
-        pytest.skip(
-            "not compared with another implementation: "
-            "the module does not tell the value of the new key"
-        )
+    value: bytes | HiddenSecret | None = None
+    if not hides_values():
+        value = read_value_if_given(rs, key, label=f"CKM_{kem.name} secret", secret=True)
+    actual, wanted = _with_host(look_at(rs, key) if value is None else value, expected)
     assert_correct(
-        actual=value,
-        expected=expected,
+        actual=actual,
+        expected=wanted,
         label=f"CKM_{kem.name}: secret of {operation} and of another implementation",
         operation=operation,
         mechanism=f"CKM_{kem.name}",
@@ -2227,13 +2223,8 @@ class TestClassicalKEMWithAnotherImplementation:
         public = shared = 0
         try:
             public = kem.import_public(rs, host_key)
-            shared, ciphertext = encapsulate_key(
-                rs.raw,
-                rs.sh,
-                public,
-                kem.mechanism,
-                attrs=_encap_attrs(CKK_GENERIC_SECRET),
-                mech_param=kem.params(),
+            shared, ciphertext = _encapsulate(
+                rs, public, kem.mechanism, _encap_attrs(CKK_GENERIC_SECRET), kem.params()
             )
             try:
                 expected = kem.open(host_key, ciphertext)
@@ -2264,14 +2255,8 @@ class TestClassicalKEMWithAnotherImplementation:
             secret, ciphertext = kem.seal(kem.read_public(rs, public))
             try:
                 opened, _ = negotiate_request(
-                    lambda attrs: decapsulate_key(
-                        rs.raw,
-                        rs.sh,
-                        private,
-                        kem.mechanism,
-                        ciphertext,
-                        attrs=attrs,
-                        mech_param=kem.params(),
+                    lambda attrs: _decapsulate(
+                        rs, private, kem.mechanism, ciphertext, attrs, kem.params()
                     ),
                     [_encap_attrs(CKK_GENERIC_SECRET, length) for length in kem.opened_lengths],
                     label=f"CKM_{kem.name} decapsulate",
@@ -2315,15 +2300,17 @@ def test_encapsulate_into_a_buffer_that_is_too_small(p11_module_session: Any) ->
     """
     rs = p11_module_session
     name, mechanism, params, (public, private) = _any_kem(rs)
-    attrs = _encap_attrs(CKK_GENERIC_SECRET)
     handles = [public, private]
     try:
-        key, ciphertext = encapsulate_key(
-            rs.raw, rs.sh, public, mechanism, attrs=attrs, mech_param=params()
+        (key, ciphertext), attrs = new_secret(
+            _encap_attrs(CKK_GENERIC_SECRET),
+            lambda taken: encapsulate_key(
+                rs.raw, rs.sh, public, mechanism, attrs=dict(taken), mech_param=params()
+            ),
         )
         handles.append(key)
         size = len(ciphertext)
-        packed = template(*pack_attrs(attrs))
+        packed = template(*pack_attrs(dict(attrs)))
         out = (ctypes.c_ubyte * _ROOM)(*[_UNTOUCHED] * _ROOM)
         length, handle = CK_ULONG(size - 1), CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_EncapsulateKey(

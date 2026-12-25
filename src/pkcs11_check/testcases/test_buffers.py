@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -50,10 +51,10 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._named_length import judge_named_length
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import (
-    MAX_QUERY_EXCESS,
     assert_correct,
     classify_negative_rv,
     gen_rsa_keypair_or_xfail,
@@ -65,6 +66,14 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.boundary
 
 _CIPHER_CALLS = ("C_Encrypt", "C_Decrypt")
+
+
+def _judge_length_after_a_small_buffer(
+    named: int, needed: int, operation: str, mechanism: str
+) -> None:
+    judge_named_length(
+        named, needed, after="after CKR_BUFFER_TOO_SMALL", operation=operation, mechanism=mechanism
+    )
 
 
 def _gen_aes_buffer_key(rs: Any) -> tuple[BlockCipher, int]:
@@ -132,11 +141,13 @@ class TestEncryptBufferSizes:
         rs = p11_raw_session
         cipher, key = _gen_aes_buffer_key(rs)
         try:
-            pt = b"Z" * 1600
-            ct = cipher.encrypt(rs, key, pt)
-            assert len(ct) == 1600
-            dt = cipher.decrypt(rs, key, ct)
-            assert dt == pt
+
+            def roundtrip(size: int) -> None:
+                ct = cipher.encrypt(rs, key, b"Z" * size)
+                assert len(ct) == size
+                assert cipher.decrypt(rs, key, ct) == b"Z" * size
+
+            large_request(roundtrip, 1600, *_CIPHER_CALLS, mechanism=cipher.mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -469,17 +480,13 @@ class TestOutputBufferEdgeCases:
         )
 
         # First Final: undersized buffer should return BUFFER_TOO_SMALL
-        # with required size written to pulSize.  State must be preserved.
+        # with a size that is enough in pulSize.  State must be preserved.
         small_buf = (ctypes.c_ubyte * 8)()
         small_len = CK_ULONG(8)
         rv = int(rs.raw.C_DigestFinal(rs.sh, small_buf, byref(small_len)))
         assert rv == CKR_BUFFER_TOO_SMALL, (
             f"C_DigestFinal with 8-byte buffer for SHA256 returned 0x{rv:08x}, "
             f"expected CKR_BUFFER_TOO_SMALL"
-        )
-        assert small_len.value == 32, (
-            f"After CKR_BUFFER_TOO_SMALL, pulSize must equal required size; "
-            f"got {small_len.value}, expected 32"
         )
 
         # Retry with correct size — state must be preserved per spec.
@@ -493,6 +500,7 @@ class TestOutputBufferEdgeCases:
         )
         assert out_len.value == 32
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
+        _judge_length_after_a_small_buffer(small_len.value, 32, "C_DigestFinal", "CKM_SHA256")
 
     def test_digest_final_preserves_state_across_multiple_retries(
         self, p11_raw_session: Any
@@ -523,6 +531,7 @@ class TestOutputBufferEdgeCases:
         )
 
         # Three retries with progressively-larger but still-too-small buffers
+        named = []
         for attempt_size in (1, 8, 16):
             buf = (ctypes.c_ubyte * attempt_size)()
             buf_len = CK_ULONG(attempt_size)
@@ -530,9 +539,7 @@ class TestOutputBufferEdgeCases:
             assert rv == CKR_BUFFER_TOO_SMALL, (
                 f"Retry #{attempt_size}: expected CKR_BUFFER_TOO_SMALL, got 0x{rv:08x}"
             )
-            assert buf_len.value == 32, (
-                f"Retry #{attempt_size}: pulSize must be 32, got {buf_len.value}"
-            )
+            named.append(buf_len.value)
 
         # Final attempt with correct size: state must still be intact
         out_buf = (ctypes.c_ubyte * 32)()
@@ -543,6 +550,8 @@ class TestOutputBufferEdgeCases:
             f"state was not preserved"
         )
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
+        for length in named:
+            _judge_length_after_a_small_buffer(length, 32, "C_DigestFinal", "CKM_SHA256")
 
     def test_digest_final_probe_null_buffer_returns_size(self, p11_raw_session: Any) -> None:
         """C_DigestFinal(NULL pBuffer, &pulSize) must populate pulSize.
@@ -576,9 +585,6 @@ class TestOutputBufferEdgeCases:
         assert rv == CKR_OK, (
             f"C_DigestFinal(NULL, &size) returned 0x{rv:08x}; spec says CKR_OK with size populated"
         )
-        assert probe_len.value >= 32, (
-            f"Probe must populate pulSize with at least 32 (SHA256 output); got {probe_len.value}"
-        )
 
         # State must still be intact: a follow-up Final with real buffer succeeds.
         out_buf = (ctypes.c_ubyte * 32)()
@@ -589,18 +595,13 @@ class TestOutputBufferEdgeCases:
         )
         assert out_len.value == 32, f"C_DigestFinal reported {out_len.value} bytes for SHA256"
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
-        if probe_len.value > 32 + MAX_QUERY_EXCESS:
-            xfail_as(
-                "honest_deviation",
-                kind="metadata",
-                label="C_DigestFinal length query",
-                operation="C_DigestFinal",
-                mechanism="CKM_SHA256",
-                actual=f"{probe_len.value} bytes",
-                expected="32 bytes",
-                summary=f"C_DigestFinal(NULL) returned {probe_len.value}, far above the 32 "
-                "bytes that the output needs",
-            )
+        judge_named_length(
+            probe_len.value,
+            32,
+            after="for a query",
+            operation="C_DigestFinal",
+            mechanism="CKM_SHA256",
+        )
 
     def test_digest_final_with_oversize_buffer_writes_actual_size(
         self, p11_raw_session: Any
@@ -647,20 +648,23 @@ class TestOutputBufferEdgeCases:
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
-            mech = mech_simple(CKM_SHA256_RSA_PKCS)
-            _require_buffer_stage(
-                int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv)),
-                operation="C_SignInit",
-                mechanism="CKM_SHA256_RSA_PKCS",
-            )
-
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            _require_buffer_stage(
-                int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg))),
-                operation="C_SignUpdate",
-                mechanism="CKM_SHA256_RSA_PKCS",
-            )
+
+            def start() -> int:
+                mech = mech_simple(CKM_SHA256_RSA_PKCS)
+                _require_buffer_stage(
+                    int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv)),
+                    operation="C_SignInit",
+                    mechanism="CKM_SHA256_RSA_PKCS",
+                )
+                key_login.log_in(rs.raw, rs.sh, priv)
+                return int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg)))
+
+            rv = start()
+            if key_login.wanted(rs.raw, rs.sh, priv, rv):
+                rv = start()
+            _require_buffer_stage(rv, operation="C_SignUpdate", mechanism="CKM_SHA256_RSA_PKCS")
 
             # Too-small buffer
             small_buf = (ctypes.c_ubyte * 16)()
@@ -669,9 +673,6 @@ class TestOutputBufferEdgeCases:
             assert rv == CKR_BUFFER_TOO_SMALL, (
                 f"C_SignFinal with 16-byte buffer for RSA-2048 returned 0x{rv:08x}, "
                 f"expected CKR_BUFFER_TOO_SMALL"
-            )
-            assert small_len.value == 256, (
-                f"After CKR_BUFFER_TOO_SMALL, pulSize must be 256 (RSA-2048); got {small_len.value}"
             )
 
             # Retry with correct size
@@ -683,6 +684,9 @@ class TestOutputBufferEdgeCases:
                 f"signature state was not preserved across BUFFER_TOO_SMALL"
             )
             assert sig_len.value == 256
+            _judge_length_after_a_small_buffer(
+                small_len.value, 256, "C_SignFinal", "CKM_SHA256_RSA_PKCS"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

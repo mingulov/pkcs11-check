@@ -45,7 +45,7 @@ def test_slhdsa_valid_sigver_runtime_reject_has_valid_signature_xfail_reason(
     monkeypatch.setattr(test_acvp_slhdsa, "verify_single", _device_error)
     monkeypatch.setattr(test_acvp_slhdsa, "destroy_quietly", lambda *_args: None)
 
-    with pytest.raises(pytest.xfail.Exception, match="valid SLH-DSA signature"):
+    with pytest.raises(pytest.xfail.Exception, match="refused a genuine signature"):
         test_acvp_slhdsa.test_slhdsa_sigver(
             _session(), "sigVer-SLH-DSA-SHA2-128f-tc2", vec, VectorCase()
         )

@@ -19,12 +19,11 @@ Dispatch on ``extra["probe"]`` (one child body each):
   ``"double_encrypt_init"``    -> two ``C_EncryptInit`` (first CKR_OK, print second rv)
   ``"encrypt_then_sign_init"`` -> ``C_EncryptInit`` then ``C_SignInit`` (print sign rv)
   ``"double_digest_init"``     -> two ``C_DigestInit`` (first CKR_OK, print second rv)
-  ``"double_sign_init"``       -> two ``C_SignInit`` (or first_init_failed suffix)
+  ``"double_sign_init"``       -> two ``C_SignInit`` (first CKR_OK, print second rv)
   ``"double_decrypt_init"``    -> two ``C_DecryptInit`` (first CKR_OK, print second rv)
 
 Output protocol (for ``assert_ckr_subprocess_ok`` + the parent ``_classify_state_ckr``):
   ``CKR:0x{rv:08x}``                   -- return value of the second *Init call
-  ``CKR:0x{rv:08x}:first_init_failed`` -- double_sign_init when the first fails
   ``OK``                               -- probe reached its expected point
   ``SETUP_REFUSED:C_GenerateKey:0x<rv>`` -- shared AES keygen refused with valid
                                        -- inputs (target untested, issue #28)
@@ -44,20 +43,24 @@ from ctypes import byref, cast
 from typing import Any
 
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
-from pkcs11_check.raw.recipes import get_mechanism_list
+from pkcs11_check.raw.recipes import gen_secret_key, get_mechanism_list
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
+    CKA_KEY_TYPE,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE_LEN,
-    CKM_AES_ECB,
+    CKK_GENERIC_SECRET,
+    CKM_AES_CMAC,
     CKM_AES_KEY_GEN,
+    CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA256,
     CKM_SHA256_HMAC,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
@@ -107,14 +110,12 @@ def _encrypt_then_sign_init(ctx: ProbeContext, key_handle: int) -> None:
     rv1 = ctx.raw.C_EncryptInit(ctx.sh, mech.byref(), key_handle)
     expect_rv(rv1, CKR_OK)
 
-    # Now try SignInit - should be OPERATION_ACTIVE
-    sign_mech = mech_simple(CKM_SHA256_HMAC)
+    sign_mech = mech_simple(CKM_AES_CMAC)  # it fits the key, so only the state is unusual
     rv2 = ctx.raw.C_SignInit(ctx.sh, sign_mech.byref(), key_handle)
     print(f"CKR:0x{rv2:08x}")
     # OPERATION_ACTIVE, OK (dual-crypto), MECHANISM_INVALID (no CMAC support),
     # KEY_FUNCTION_NOT_PERMITTED, or other init errors - all acceptable
     # The key test: did NOT segfault.
-    print("OK")
     print("OK")
 
 
@@ -133,15 +134,19 @@ def _double_digest_init(ctx: ProbeContext, _key_handle: int) -> None:
 
 
 def _double_sign_init(ctx: ProbeContext, key_handle: int) -> None:
-    mech = mech_simple(CKM_AES_ECB)  # AES_ECB (for testing state)
-    # Use key_handle from preamble (AES key with SIGN=True)
+    mech = mech_simple(CKM_AES_CMAC)
     rv1 = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key_handle)
-    # First init may fail if AES-ECB not valid for sign - that's OK
-    if rv1 == CKR_OK:
-        rv2 = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key_handle)
-        print(f"CKR:0x{rv2:08x}")
-    else:
-        print(f"CKR:0x{rv1:08x}:first_init_failed")
+    if rv1 == CKR_MECHANISM_INVALID:  # the token need not offer it: HMAC with a key for it
+        assert ctx.sh is not None
+        attrs = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_VALUE_LEN: 32, CKA_SIGN: True}
+        key_handle = gen_secret_key(
+            ctx.raw, ctx.sh, CKM_GENERIC_SECRET_KEY_GEN, {**attrs, CKA_TOKEN: False}
+        )
+        mech = mech_simple(CKM_SHA256_HMAC)
+        rv1 = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key_handle)
+    expect_rv(rv1, CKR_OK)
+    rv2 = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key_handle)
+    print(f"CKR:0x{rv2:08x}")
     print("OK")
 
 

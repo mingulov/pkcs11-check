@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 from pkcs11_check import classification as _classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
-from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
@@ -103,7 +103,7 @@ from pkcs11_check.testcases._error_tuples import (
     NO_ROOM_RVS,
     lists_refusal,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -463,33 +463,15 @@ def skip_unless_mechanism_flag(
     if rs.has_mechanism_flag(mechanism, flag):
         return
     from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-    from pkcs11_check.raw.types_std import (
-        CKF_DECRYPT,
-        CKF_ENCRYPT,
-        CKF_GENERATE_KEY_PAIR,
-        CKF_SIGN,
-        CKF_UNWRAP,
-        CKF_VERIFY,
-        CKF_WRAP,
-    )
 
     name = (
         MECHANISM_NAMES.get(int(mechanism), str(mechanism))
         if isinstance(mechanism, int)
         else mechanism
     )
-    flag_names = {
-        int(CKF_VERIFY): "CKF_VERIFY",
-        int(CKF_SIGN): "CKF_SIGN",
-        int(CKF_ENCRYPT): "CKF_ENCRYPT",
-        int(CKF_GENERATE_KEY_PAIR): "CKF_GENERATE_KEY_PAIR",
-        int(CKF_DECRYPT): "CKF_DECRYPT",
-        int(CKF_WRAP): "CKF_WRAP",
-        int(CKF_UNWRAP): "CKF_UNWRAP",
-    }
     if on_missing_flag is not None and isinstance(mechanism, int):
         on_missing_flag(name, int(mechanism), flag)
-    pytest.skip(f"Mechanism {name} lacks required capability {flag_names.get(flag, hex(flag))}")
+    pytest.skip(f"Mechanism {name} lacks required capability {mechanism_flag_name(flag)}")
 
 
 def resolve_mechanism_or_skip(name: str) -> CKM:
@@ -869,6 +851,7 @@ def unwrap_key_for_mechanism_roundtrip(
     mech_param: Any | None = None,
     value_len: int | None = None,
     purpose: str = "mechanism unwrap roundtrip",
+    holds_valid_key: bool = True,
 ) -> int:
     """Unwrap for mechanism-level crypto checks, negotiating the accepted template.
 
@@ -882,6 +865,9 @@ def unwrap_key_for_mechanism_roundtrip(
     variant drops those policy attributes. Provider-general: a module that accepts the
     policy attrs succeeds on variant 0 and never retries; no provider identity is
     consulted. (Probed 2026-06-09.)
+
+    A module that calls the wrapped key invalid gives a wrong result. ``holds_valid_key=False``
+    is for a changed wrapped key, or one with other parameters: the caller judges those.
     """
     from pkcs11_check.raw.recipes import unwrap_key
     from pkcs11_check.testcases._negotiation import negotiate_request, value_len_variant_allowed
@@ -909,7 +895,9 @@ def unwrap_key_for_mechanism_roundtrip(
             mech_param=mech_param,
         )
 
-    result, _idx = negotiate_request(attempt, variants, label=purpose)
+    judged = valid_key_inside(purpose) if holds_valid_key else nullcontext()
+    with judged:
+        result, _idx = negotiate_request(attempt, variants, label=purpose)
     return result
 
 
@@ -1753,10 +1741,6 @@ def fail_for_a_vendor_code(rv: int, expected: int, *, label: str, operation: str
             f"{ckr_name(int(expected))} to go on",
         )
 
-
-#: A length query "may somewhat exceed" the size of the output "but should not exceed it by a
-#: large amount" (PKCS#11 v3.2 section 5.2). The standard gives no number; this is ours.
-MAX_QUERY_EXCESS = 1024
 
 # Errors of the module itself: none of them says anything about the request.
 _MODULE_FAULT_RVS = (

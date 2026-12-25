@@ -86,6 +86,7 @@ def test_run_oracle_reports_a_clean_rejection_without_dying_in_teardown(
         op_fn="C_Encrypt",
         mech=CK_MECHANISM(),
         key=2,
+        value=None,
     )
 
     out = capsys.readouterr().out
@@ -108,6 +109,7 @@ def test_run_oracle_attributes_typed_dispatch_errors_to_the_harness(
             op_fn="C_Encrypt",
             mech=CK_MECHANISM(),
             key=2,
+            value=None,
         )
 
     out = capsys.readouterr().out

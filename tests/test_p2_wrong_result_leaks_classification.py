@@ -81,10 +81,8 @@ def _patch_xeddsa(monkeypatch: pytest.MonkeyPatch, *, verify_result: Any) -> Non
 
 def test_xeddsa_self_roundtrip_false_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_xeddsa(monkeypatch, verify_result=False)
-    # Self-roundtrip failure surfaces as a hard assertion failure (not xfail).
-    with pytest.raises(AssertionError, match="own signature did not verify") as ei:
+    with pytest.raises(Failed, match="called the signature from C_Sign"):
         tee.TestXEdDSA().test_xeddsa_sign_verify(_RawSession())
-    assert not isinstance(ei.value, (XFailed, Failed))
 
 
 def test_xeddsa_verify_clean_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:

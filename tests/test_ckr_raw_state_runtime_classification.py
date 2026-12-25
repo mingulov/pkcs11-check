@@ -73,13 +73,11 @@ def test_cross_operation_passes_and_retains_child_ckr(monkeypatch: pytest.Monkey
     assert retained[0]["probe"] == "encrypt_then_sign_init"
 
 
-def test_cross_operation_first_init_failed_records_no_ckr(
+def test_cross_operation_without_a_code_records_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No state-conflict outcome exists when the first init failed: pass, retain nothing."""
-    monkeypatch.setattr(
-        trs, "_run_probe", lambda *_a, **_k: (0, "CKR:0x00000007:first_init_failed\nOK", "")
-    )
+    """No state-conflict outcome exists when the child printed no code: retain nothing."""
+    monkeypatch.setattr(trs, "_run_probe", lambda *_a, **_k: (0, "OK", ""))
     monkeypatch.setattr(trs, "_assert_probe_completed", lambda *_a, **_k: None)
     trs.TestOperationActive().test_encrypt_then_sign_init(_cfg())
     assert drain_process_observations() == []

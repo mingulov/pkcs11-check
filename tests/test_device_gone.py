@@ -104,6 +104,12 @@ def test_a_device_that_came_back_gets_the_whole_wait_again(
     assert token.use() == WHOLE_WAIT
 
 
+@pytest.mark.parametrize(("limit", "wait"), [(180.0, 20.0), (10.0, 5.0), (-1.0, 0.0), (None, 20.0)])
+def test_the_wait_is_a_part_of_the_time_limit(file: Path, limit: float | None, wait: float) -> None:
+    device_gone.note_time_limit(limit)
+    assert device_gone.longest_wait(20.0) == pytest.approx(wait, abs=0.5)
+
+
 def test_one_try_still_reconnects(token: _Token, file: Path) -> None:
     token.use()
     token.rv = None
@@ -275,3 +281,27 @@ def test_a_whole_run_waits_once_for_each_token(tmp_path: Path, workers: int) -> 
     assert f"{failed} tests could not open a session" in text
     assert ("worker w0: the device" in text) is bool(workers)
     assert "did not answer again" in text
+
+
+@pytest.mark.timeout(300)
+def test_a_short_time_limit_does_not_make_a_lost_device_look_like_a_hang(tmp_path: Path) -> None:
+    """With the real wait, in the command: its limit is shorter than the usual wait."""
+    text = _SUITE.replace("SCOPE", "function")
+    for usual in ("sleep", "_RECONNECT_MAX_ATTEMPTS"):
+        text = "\n".join(line for line in text.splitlines() if f'"{usual}"' not in line)
+    (tmp_path / "test_a.py").write_text(text, encoding="utf-8")
+    shown = io.StringIO()
+    code = file_runner.run_isolated_pytest_units(
+        [str(tmp_path / "test_a.py")],
+        ["--tb=short", "-p", "no:cacheprovider", "--timeout=8"],
+        timeout=60,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=None,
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=shown, width=1000),
+    )
+    assert code == 1
+    assert "3 tests could not open a session" in shown.getvalue()
+    assert "TIMEOUT" not in shown.getvalue().upper().replace("--TIMEOUT", "")

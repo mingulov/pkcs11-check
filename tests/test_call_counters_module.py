@@ -603,14 +603,14 @@ class TestModuleFirstMerge:
 
 
 class TestProbeModuleThreading:
-    def test_counting_cdll_threads_module(self) -> None:
+    def test_counting_proxy_threads_module(self) -> None:
         from unittest.mock import MagicMock
 
         from pkcs11_check.testcases._probes import raw_session
 
         func = MagicMock(return_value=0)
         stub = SimpleNamespace(C_Login=func)
-        wrapped = raw_session.counting_cdll(stub, module=_MOD_A)  # type: ignore[arg-type]
+        wrapped = raw_session._CountingCDLL(stub, module=_MOD_A)  # type: ignore[arg-type]
         wrapped.C_Login(None)
         snap = call_counters.serialize_current()
         assert snap["total_calls"] == 1

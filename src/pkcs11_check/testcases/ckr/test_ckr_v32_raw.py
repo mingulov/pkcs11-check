@@ -23,11 +23,15 @@ import pytest
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     pin_from_config,
@@ -56,11 +60,44 @@ _SKIP_TOKENS_BY_FUNCTION["C_WrapKeyAuthenticated"] = frozenset(
     {"no_v32", "no_v32_funcs", "no_sha256"}
 )
 
-# The probes give key handle 0, so more than one thing is wrong with the request, and "any of
-# the applicable error codes may be returned" (PKCS#11 v3.2, "More on relative priorities of
-# Cryptoki errors").
-_WRONG_MECHANISM_OR_KEY = (CKR_MECHANISM_INVALID, CKR_KEY_HANDLE_INVALID)
-_WRONG_MECHANISM_OR_UNWRAPPING_KEY = (*_WRONG_MECHANISM_OR_KEY, CKR_UNWRAPPING_KEY_HANDLE_INVALID)
+# The codes for the one fault of a request: a mechanism that is not for the function, or a NULL
+# pointer. No key fits a mechanism that takes none. A NULL mechanism may also be an invalid one.
+_NULL = (CKR_ARGUMENTS_BAD,)
+_NULL_MECHANISM = (CKR_ARGUMENTS_BAD, CKR_MECHANISM_INVALID)
+_EXPECTED_RVS: dict[str, dict[str, tuple[int, ...]]] = {
+    "C_VerifySignatureInit": {"C_VerifySignatureInit": (CKR_MECHANISM_INVALID,)},
+    "C_VerifySignature": {"C_VerifySignature": (CKR_OPERATION_NOT_INITIALIZED,)},
+    "C_EncapsulateKey": {"C_EncapsulateKey": (CKR_MECHANISM_INVALID, CKR_KEY_TYPE_INCONSISTENT)},
+    "C_EncapsulateKey_NULLs": {
+        "C_EncapsulateKey.pMechanism": _NULL_MECHANISM,
+        "C_EncapsulateKey.pulCiphertextLen": _NULL,
+    },
+    "C_DecapsulateKey": {
+        "C_DecapsulateKey": (CKR_MECHANISM_INVALID, CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT)
+    },
+    "C_DecapsulateKey_NULLs": {
+        "C_DecapsulateKey.pMechanism": _NULL_MECHANISM,
+        "C_DecapsulateKey.phKey": _NULL,
+        "C_DecapsulateKey.pCiphertext": _NULL,
+    },
+    "C_AsyncGetID": {"C_AsyncGetID": (CKR_OPERATION_NOT_INITIALIZED,)},
+    # No function has that name, and so none with that name performs an operation.
+    "C_AsyncGetID_empty_selector": {
+        "C_AsyncGetID.empty_selector": (CKR_ARGUMENTS_BAD, CKR_OPERATION_NOT_INITIALIZED)
+    },
+    "C_WrapKeyAuthenticated": {
+        "C_WrapKeyAuthenticated": (CKR_MECHANISM_INVALID, CKR_WRAPPING_KEY_TYPE_INCONSISTENT)
+    },
+}
+# Without a key the probe gives handle 0. Then more than one thing is wrong with the request, and
+# "any of the applicable error codes may be returned" (PKCS#11 v3.2, "More on relative priorities
+# of Cryptoki errors"). The mechanism may be one that the token does not offer.
+_WITHOUT_KEY = (
+    CKR_MECHANISM_INVALID,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
+)
 
 
 def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
@@ -75,42 +112,15 @@ def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
 
 
 def _check(rc: int, out: str, err: str, func: str) -> None:
-    expected_phases = {
-        "C_VerifySignatureInit": ("C_VerifySignatureInit",),
-        "C_VerifySignature": ("C_VerifySignature",),
-        "C_EncapsulateKey": ("C_EncapsulateKey",),
-        "C_EncapsulateKey_NULLs": (
-            "C_EncapsulateKey.pMechanism",
-            "C_EncapsulateKey.pulCiphertextLen",
-        ),
-        "C_DecapsulateKey": ("C_DecapsulateKey",),
-        "C_DecapsulateKey_NULLs": (
-            "C_DecapsulateKey.pMechanism",
-            "C_DecapsulateKey.phKey",
-            "C_DecapsulateKey.pCiphertext",
-        ),
-        "C_AsyncGetID": ("C_AsyncGetID",),
-        "C_AsyncGetID_empty_selector": ("C_AsyncGetID.empty_selector",),
-        "C_WrapKeyAuthenticated": ("C_WrapKeyAuthenticated",),
-    }.get(func, (func,))
-    # CKR_FUNCTION_NOT_SUPPORTED is NOT listed here. It is the spec-defined way to say a
+    # CKR_FUNCTION_NOT_SUPPORTED is in no row. It is the spec-defined way to say a
     # v3.2 function is unimplemented -- capability absence, so _check_protocol turns it
     # into a *skip* carrying the declining function's identity. Listing it as an expected
     # RV would turn "the module does not implement this at all" into a silent pass, which
     # both inflates PASS counts and erases the observation from the report.
-    expected_rvs = {
-        "C_VerifySignatureInit": _WRONG_MECHANISM_OR_KEY,
-        "C_VerifySignature": (CKR_OPERATION_NOT_INITIALIZED,),
-        "C_EncapsulateKey": _WRONG_MECHANISM_OR_KEY,
-        "C_EncapsulateKey_NULLs": (CKR_ARGUMENTS_BAD, *_WRONG_MECHANISM_OR_KEY),
-        "C_DecapsulateKey": _WRONG_MECHANISM_OR_UNWRAPPING_KEY,
-        "C_DecapsulateKey_NULLs": (CKR_ARGUMENTS_BAD, *_WRONG_MECHANISM_OR_UNWRAPPING_KEY),
-        "C_AsyncGetID": (CKR_OPERATION_NOT_INITIALIZED,),
-        # No function has that name, and so none with that name performs an operation.
-        "C_AsyncGetID_empty_selector": (CKR_ARGUMENTS_BAD, CKR_OPERATION_NOT_INITIALIZED),
-        "C_WrapKeyAuthenticated": (*_WRONG_MECHANISM_OR_KEY, CKR_WRAPPING_KEY_HANDLE_INVALID),
-    }.get(func, (CKR_ARGUMENTS_BAD,))
-    return _check_protocol(rc, out, err, func, expected_phases, expected_rvs)
+    expected = _EXPECTED_RVS.get(func, {func: (CKR_ARGUMENTS_BAD,)})
+    if not used_a_real_key(out):
+        expected = {phase: (*fit, *_WITHOUT_KEY) for phase, fit in expected.items()}
+    return _check_protocol(rc, out, err, func, tuple(expected), expected)
 
 
 def _check_protocol(
@@ -119,7 +129,7 @@ def _check_protocol(
     err: str,
     func: str,
     expected_phases: tuple[str, ...],
-    expected_rvs: tuple[Any, ...],
+    expected_rvs: tuple[Any, ...] | dict[str, tuple[int, ...]],
 ) -> None:
     """Validate every phase-labelled provider result before process disposition."""
     check_protocol(rc, out, err, func, expected_phases, expected_rvs, _SKIP_TOKENS_BY_FUNCTION)
@@ -145,7 +155,7 @@ class TestEncapsulateKeyErrors:
     """v3.2 C_EncapsulateKey via raw calls."""
 
     def test_encapsulate_wrong_mechanism(self, p11_config: Any) -> None:
-        """C_EncapsulateKey with AES mechanism -> error."""
+        """C_EncapsulateKey with the mechanism that makes key pairs -> error."""
         rc, out, err = _run_probe(p11_config, "encapsulate_wrong_mechanism")
         _check(rc, out, err, "C_EncapsulateKey")
 
@@ -160,7 +170,7 @@ class TestDecapsulateKeyErrors:
     """v3.2 C_DecapsulateKey via raw calls."""
 
     def test_decapsulate_wrong_mechanism(self, p11_config: Any) -> None:
-        """C_DecapsulateKey with AES mechanism -> error."""
+        """C_DecapsulateKey with the mechanism that makes key pairs -> error."""
         rc, out, err = _run_probe(p11_config, "decapsulate_wrong_mechanism")
         _check(rc, out, err, "C_DecapsulateKey")
 

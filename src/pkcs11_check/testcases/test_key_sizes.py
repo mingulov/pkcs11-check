@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
@@ -213,7 +214,7 @@ class TestRSAKeySizes:
             data = f"RSA-{key_bits} sign test".encode()
             sig = _sign_or_xfail(rs, priv, data)
             assert len(sig) == key_bits // 8
-            assert _verify_or_xfail(rs, pub, data, sig)
+            require_verified(_verify_or_xfail(rs, pub, data, sig), mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

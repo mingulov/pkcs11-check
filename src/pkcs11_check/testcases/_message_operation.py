@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from pkcs11_check.classification import record_as
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.operations import last_start
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import _cancel_operation, request_session_reopen
@@ -69,6 +70,7 @@ def start_message(
             request_session_reopen()
     if rv == CKR_OK:
         _ended.pop(session, None)
+        key_login.log_in(raw, session, key)
     return rv
 
 

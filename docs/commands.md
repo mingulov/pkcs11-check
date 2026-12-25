@@ -181,13 +181,19 @@ that counts them). With `--isolation test` the empty user name goes out three ti
 once, so up to 69. A good login follows each try, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
-With a configured SO PIN, up to 4 wrong SO tries: the wrong SO PIN test (1, followed by a
-good SO login) and three crash probes with NULL arguments (3, only on a module that counts
-them; a good SO login follows each one). One of them, `C_InitToken` with a NULL label, sends
-the fixed SO PIN `1234`. Without a configured SO PIN: none.
+With a configured SO PIN, up to 3 wrong SO tries: the wrong SO PIN test (1, followed by a
+good SO login) and two crash probes with a NULL PIN, one for the login and one for
+`C_InitToken` (2, only on a module that counts them; a good SO login follows each one).
+Without a configured SO PIN: none.
 
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
+
+**A good PIN that is refused later.** If the token accepted the PIN and then answers
+`CKR_PIN_INCORRECT` or `CKR_PIN_LOCKED` to the login before a test, no other test logs in, with any
+`--isolation` and on any worker: each login would be one more wrong try. The run ends with exit code
+2 and says which test met it, as [after a changed PIN](#what---destructive-changes-on-a-token). The
+tests that send a wrong PIN on purpose do not count for this.
 
 **PIN reader.** Some tokens take the PIN only at their own reader. They set
 `CKF_PROTECTED_AUTHENTICATION_PATH` and refuse a PIN in the call. `pkcs11-check` cannot log in
@@ -234,9 +240,11 @@ prints a PIN that you gave. A planned shard gets the receipt state `incomplete` 
 in the folder `pkcs11-check-pins-*` in the directory for temporary files; only your user can read it.
 
 Five tests call `C_InitPIN`, `C_SetPIN` or `C_InitToken` with a NULL argument on your token. A
-correct module refuses them. A module that accepts one can change a PIN or erase the token. A
-login with the configured PINs follows each call, and the run stops in the same way if the token
-refuses them; nobody knows the new PIN then.
+correct module refuses them. A module that accepts one can change a PIN or erase the token. The
+probes of `C_InitPIN` and `C_InitToken` send the configured SO PIN, so that such a module really
+gets to the NULL argument. If it accepts that, the security officer sets the configured user PIN
+again; objects that were erased are lost. A login with the configured PINs follows each call, and
+the run stops in the same way if the token refuses them; nobody knows the new PIN then.
 
 Tests that initialize a token or lock a PIN on purpose need a throwaway token of their own, with
 all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CMD` and
@@ -574,7 +582,7 @@ uv run pkcs11-check compare-results base.json curr.json --output json # machine-
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
-previously-exercised target, an increase in the failure or crash/timeout count, an
+previously-exercised target (a file with only skipped tests is none), an increase in the failure or crash/timeout count, an
 unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
 no `results.json` ends with exit 2.
 
@@ -623,9 +631,9 @@ The report lists the standard mechanisms and functions, and says which of them t
 uv run pkcs11-check test --module /path/to/module.so --rv-trace --output json --output-file results.json
 ```
 
-`UNKNOWN` is a function without a recorded call in a run that lost some of its records. Without `--results` nothing is known about the functions.
+`UNKNOWN` is a function without a recorded call in a run that lost some of its records. If the run lost all of them, for example after a crash with `--isolation none`, every function is `UNKNOWN`: the report does not guess from the names of the test files. Without `--results` nothing is known about the functions.
 
-When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
+When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. If it did not load or crashed, `interface_version` is `unknown`. Errors go to stderr, so stdout is only the report. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
 
 ## Deterministic-test verdict comparison
 

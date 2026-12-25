@@ -604,7 +604,7 @@ def test_wycheproof_rsa_pss_valid_parameter_rejects_are_xfail(rv: int) -> None:
     """Advertised RSA-PSS valid-vector parameter rejects are findings, not failures."""
     exc = CkrAssertionError("Unexpected CK_RV", int(rv))
 
-    with pytest.raises(pytest.xfail.Exception, match="advertised RSA-PSS parameters"):
+    with pytest.raises(pytest.xfail.Exception, match="refused a genuine signature"):
         test_wycheproof_rsa_pss._xfail_if_rsa_pss_runtime_reject(
             exc,
             "rsa_pss_2048_sha256_mgf1sha1_20_test.json:tc1-valid",
@@ -708,7 +708,7 @@ def test_wycheproof_ecdsa_valid_runtime_rejects_are_xfail(rv: int) -> None:
     """
     exc = CkrAssertionError("Unexpected CK_RV", int(rv))
 
-    with pytest.raises(pytest.xfail.Exception, match="advertised ECDSA verify"):
+    with pytest.raises(pytest.xfail.Exception, match="refused a genuine signature"):
         test_wycheproof_ecdsa._xfail_if_ecdsa_runtime_reject(
             exc,
             "ecdsa_secp521r1_shake256_test.json:tc1-valid",
@@ -720,7 +720,7 @@ def test_wycheproof_dsa_valid_runtime_rejects_are_xfail(rv: int) -> None:
     """Advertised Wycheproof DSA verify runtime rejects are findings."""
     exc = CkrAssertionError("Unexpected CK_RV", int(rv))
 
-    with pytest.raises(pytest.xfail.Exception, match="advertised DSA verify"):
+    with pytest.raises(pytest.xfail.Exception, match="refused a genuine signature"):
         test_wycheproof_dsa._xfail_if_dsa_runtime_reject(
             exc,
             "dsa_2048_224_sha224_test.json:tc2-valid",

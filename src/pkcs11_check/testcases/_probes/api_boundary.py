@@ -17,7 +17,7 @@ Object-handle boundary (extra: ``func_name``, ``handle``):
 
 NULL mechanism *Init (extra: ``func_name``):
   ``"null_mechanism_init"`` -- C_DigestInit / C_EncryptInit / C_DecryptInit /
-                               C_SignInit / C_VerifyInit
+                               C_SignInit / C_VerifyInit, with a key that fits
 
 Mechanism pParameter=NULL, ulParameterLen>0 (extra: ``func_name``, ``key``, ``bits``):
   ``"mechanism_param_null"`` -- C_EncryptInit / C_DecryptInit / C_SignInit /
@@ -39,6 +39,7 @@ Standalone boundary probes:
 
 Output protocol (byte-identical to originals):
   ``rv:<integer>``        -- C_* return value (most probes)
+  ``NO_KEY:C_GenerateKey:<code>`` -- the token made no key, so the call has handle 0
   ``init_rv:<integer>``   -- Init call return value (zero-length probes)
   ``rv:<integer>``        -- operation return value (zero-length probes)
 """
@@ -63,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
+    CKA_LABEL,
     CKA_MODULUS_BITS,
     CKA_PUBLIC_EXPONENT,
     CKA_SIGN,
@@ -78,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
 )
+from pkcs11_check.testcases._probe_key import probe_aes_key
 from pkcs11_check.testcases._probes._emit import refusals_go_to_the_parent
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
@@ -147,7 +150,7 @@ def _run_object_handle(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     elif func_name == "C_SetAttributeValue":
         val = ctypes.c_ubyte(0)
         attr = CK_ATTRIBUTE()
-        attr.type = CKA_TOKEN
+        attr.type = CKA_LABEL  # every other attribute may be read-only, a second fault
         attr.pValue = ctypes.cast(ctypes.pointer(val), ctypes.c_void_p)
         attr.ulValueLen = 1
         rv = raw.C_SetAttributeValue(sh, handle, ctypes.pointer(attr), 1)
@@ -168,10 +171,18 @@ def _run_object_handle(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 
+_INIT_USES = {
+    "C_EncryptInit": CKA_ENCRYPT,
+    "C_DecryptInit": CKA_DECRYPT,
+    "C_SignInit": CKA_SIGN,
+    "C_VerifyInit": CKA_VERIFY,
+}
+
+
 def _run_null_mechanism_init(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """C_DigestInit / C_Encrypt|Decrypt|Sign|VerifyInit with NULL mechanism pointer.
 
-    Prints ``rv:<int>`` unconditionally.
+    Prints ``rv:<int>`` unless there was a fault while the key was made.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
@@ -181,17 +192,10 @@ def _run_null_mechanism_init(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     if func_name == "C_DigestInit":
         rv = raw.C_DigestInit(sh, None)
         print(f"rv={int(rv)}")
-    elif func_name == "C_EncryptInit":
-        rv = raw.C_EncryptInit(sh, None, 0)
-        print(f"rv={int(rv)}")
-    elif func_name == "C_DecryptInit":
-        rv = raw.C_DecryptInit(sh, None, 0)
-        print(f"rv={int(rv)}")
-    elif func_name == "C_SignInit":
-        rv = raw.C_SignInit(sh, None, 0)
-        print(f"rv={int(rv)}")
-    elif func_name == "C_VerifyInit":
-        rv = raw.C_VerifyInit(sh, None, 0)
+    elif func_name in _INIT_USES:
+        if (key := probe_aes_key(ctx, _INIT_USES[func_name])) is None:
+            return
+        rv = getattr(raw, func_name)(sh, None, key)
         print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary null_mechanism_init: unknown func_name {func_name!r}")
@@ -278,11 +282,13 @@ def _run_null_template(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         mech.mechanism = CKM_AES_KEY_GEN
         mech.pParameter = None
         mech.ulParameterLen = 0
-        key = CK_OBJECT_HANDLE(0)
-        rv = raw.C_GenerateKey(sh, ctypes.byref(mech), None, 5, ctypes.byref(key))
+        new = CK_OBJECT_HANDLE(0)
+        rv = raw.C_GenerateKey(sh, ctypes.byref(mech), None, 5, ctypes.byref(new))
         print(f"rv={int(rv)}")
     elif func_name == "C_SetAttributeValue":
-        rv = raw.C_SetAttributeValue(sh, 0, None, 5)
+        if (key := probe_aes_key(ctx, CKA_ENCRYPT)) is None:  # an object that can be changed
+            return
+        rv = raw.C_SetAttributeValue(sh, key, None, 5)
         print(f"rv={int(rv)}")
     else:
         raise ValueError(f"api_boundary null_template: unknown func_name {func_name!r}")

@@ -6,15 +6,13 @@ Consumer: ``test_ckr_v30_raw._check_protocol`` and
 skip-token tables; the v3.0/v3.2 expectation tables in ``_check`` stay
 per-file — 6 vs 9 funcs — and are NOT unified).
 
-The two per-file engines were byte-identical except one docstring line and
-a behavior-preserving loop hoisting (``expected_ints``/``expected_names``
-hoisted out of the per-result loop; ``ckr_name`` is a pure lookup). This
-module keeps the hoisted spelling.
+The two per-file engines were byte-identical except one docstring line.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -39,8 +37,11 @@ from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKE
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
 
+#: What a probe calls for the key of its request. A fault there ends the probe.
+_MAKES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
 _SETUP_RE = re.compile(
-    r"^(C_Initialize|C_GetSlotList|C_OpenSession|C_Login) rejected with "
+    r"^(C_Initialize|C_GetSlotList|C_OpenSession|C_Login|C_GenerateKey|C_GenerateKeyPair) "
+    r"rejected with "
     r"(CKR_[A-Z0-9_]+|0x[0-9a-f]{8,16})$"
 )
 _STANDARD_RVS_BY_NAME: dict[str, int] = {name: rv for rv, name in RV_NAMES.items()}
@@ -67,10 +68,13 @@ def check_protocol(
     err: str,
     func: str,
     expected_phases: tuple[str, ...],
-    expected_rvs: tuple[Any, ...],
+    expected_rvs: tuple[Any, ...] | Mapping[str, tuple[Any, ...]],
     skip_tokens_by_function: dict[str, frozenset[str]],
 ) -> None:
-    """Validate every phase-labelled provider result before process disposition."""
+    """Validate every phase-labelled provider result before process disposition.
+
+    ``expected_rvs`` are the right codes for every phase, or a table with those of each one.
+    """
     result_re = re.compile(r"^RESULT:([A-Za-z0-9_.-]+):CKR:0x([0-9a-f]{8,16})$")
     results: list[tuple[str, int]] = []
     setup: list[str] = []
@@ -110,12 +114,13 @@ def check_protocol(
                 protocol_error = protocol_error or "malformed_setup"
             setup.append(payload)
         elif line.startswith("SETUP_REFUSED:"):
-            # The child ended with an error, because a call at its start answered no CK_RV.
+            # A call at the start of the child answered no CK_RV, or its key could not be made.
             refused = parse_setup_refused_payload(line.removeprefix("SETUP_REFUSED:"))
-            if refused is None or _is_defined_ckr(refused[1]):
+            defined = refused is not None and _is_defined_ckr(refused[1])
+            if refused is None or (defined and refused[0] not in _MAKES_KEY):
                 protocol_error = protocol_error or "invalid_setup_marker"
             else:
-                undefined_start = True
+                undefined_start = not defined
                 setup.append(f"{refused[0]} rejected with 0x{refused[1]:08x}")
         elif line.startswith("SKIP:"):
             if terminal_seen:
@@ -217,11 +222,11 @@ def check_protocol(
     # interrupted before later phases or the optional completion line; the
     # shared process disposition below preserves them alongside a crash/harness record.
     if protocol_error in (None, "missing_terminal_marker") and results:
-        expected_ints = {int(code) for code in expected_rvs}
-        expected_names = [ckr_name(int(code)) for code in expected_rvs]
         for phase, rv in results:
-            if rv in expected_ints:
+            fit = expected_rvs[phase] if isinstance(expected_rvs, Mapping) else expected_rvs
+            if rv in {int(code) for code in fit}:
                 continue
+            expected_names = [ckr_name(int(code)) for code in fit]
             if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
                 # Capability absence at the function level: the module exposes the entry
                 # point but declines the function outright. Orthogonal to mechanism

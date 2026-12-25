@@ -2020,33 +2020,6 @@ def test_ffi_null_unwrap_probe_xfails_setup_before_child(
         )
 
 
-def test_ffi_null_kem_probe_xfails_setup_before_child(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """NULL KEM ciphertext probes should preflight setup key generation."""
-    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), slot=None)
-
-    def _xfail_setup(*_args: object, **_kwargs: object) -> int:
-        pytest.xfail("AES setup unavailable")
-
-    def _child_should_not_run(*_args: object, **_kwargs: object) -> ProbeResult:
-        pytest.fail("child spawned before setup preflight")
-
-    monkeypatch.setattr(
-        test_ffi_null_pointer,
-        "gen_aes_key_or_xfail",
-        _xfail_setup,
-        raising=False,
-    )
-    monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _child_should_not_run)
-
-    with pytest.raises(pytest.xfail.Exception, match="AES setup unavailable"):
-        test_ffi_null_pointer.TestNullKemApi().test_decapsulate_key_null_ciphertext(
-            _RawSession(),
-            cfg,
-        )
-
-
 def test_ffi_null_pin_scripts_use_utf8char_pointers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

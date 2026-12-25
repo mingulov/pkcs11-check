@@ -99,6 +99,7 @@ from pkcs11_check.testcases._ec_export import (
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
@@ -1857,6 +1858,9 @@ def _qc10a_run_positive_leg(
             identities=identities,
             label=label,
             operation=operation,
+        )
+        fail_if_code_calls_invalid(
+            rv, operation, label=label, holds_valid_key=True, inherit_mechanism=False
         )
         C.xfail_as(
             "not_operational",

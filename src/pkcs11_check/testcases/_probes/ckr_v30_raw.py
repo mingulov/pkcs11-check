@@ -27,6 +27,8 @@ Output protocol:
   ``SKIP:no_v3_funcs``         -- module lacks ``C_MessageEncryptInit``
   ``SKIP:no_EncryptMessage``   -- module lacks ``C_EncryptMessage``
   ``SKIP:no_SessionCancel``    -- module lacks ``C_SessionCancel``
+  ``NO_KEY:<function>:0x{rv:08x}`` -- the token made no key: the call has key handle 0
+  ``SETUP_REFUSED:<function>:0x{rv:08x}`` -- a fault while the key was made; nothing follows
   ``RESULT:<phase>:CKR:0x{rv:08x}`` -- return value of the tested v3.0 call
   ``OK:<phase>``                    -- probe reached its expected point
 
@@ -47,9 +49,14 @@ from typing import Any
 
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.types_std import (
+    CKA_DECRYPT,
+    CKA_ENCRYPT,
+    CKA_SIGN,
+    CKA_VERIFY,
     CKM_AES_ECB,
     CKM_SHA256,
 )
+from pkcs11_check.testcases._probe_key import probe_aes_key
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
@@ -75,8 +82,10 @@ def _message_encrypt_mech_invalid(ctx: ProbeContext) -> None:
         # unadvertised mechanisms), so skip instead of passing.
         print("SKIP:no_sha256", flush=True)
         return
+    if (key := probe_aes_key(ctx, CKA_ENCRYPT)) is None:
+        return
     mech = mech_simple(CKM_SHA256)  # CKM_SHA256 - not an encrypt mechanism
-    rv = ctx.raw.C_MessageEncryptInit(ctx.sh, mech.byref(), 0)
+    rv = ctx.raw.C_MessageEncryptInit(ctx.sh, mech.byref(), key)
     _emit_result("C_MessageEncryptInit", rv)
     _emit_complete("C_MessageEncryptInit")
 
@@ -103,24 +112,30 @@ def _message_decrypt_mech_invalid(ctx: ProbeContext) -> None:
         # makes the rejection expectation vacuous -> skip.
         print("SKIP:no_sha256", flush=True)
         return
+    if (key := probe_aes_key(ctx, CKA_DECRYPT)) is None:
+        return
     mech = mech_simple(CKM_SHA256)  # SHA256
-    rv = ctx.raw.C_MessageDecryptInit(ctx.sh, mech.byref(), 0)
+    rv = ctx.raw.C_MessageDecryptInit(ctx.sh, mech.byref(), key)
     _emit_result("C_MessageDecryptInit", rv)
     _emit_complete("C_MessageDecryptInit")
 
 
 def _message_sign_mech_invalid(ctx: ProbeContext) -> None:
     """C_MessageSignInit with an encrypt mechanism -> must reject (not CKR_OK)."""
+    if (key := probe_aes_key(ctx, CKA_SIGN)) is None:
+        return
     mech = mech_simple(CKM_AES_ECB)  # AES_ECB - not a sign mechanism
-    rv = ctx.raw.C_MessageSignInit(ctx.sh, mech.byref(), 0)
+    rv = ctx.raw.C_MessageSignInit(ctx.sh, mech.byref(), key)
     _emit_result("C_MessageSignInit", rv)
     _emit_complete("C_MessageSignInit")
 
 
 def _message_verify_mech_invalid(ctx: ProbeContext) -> None:
     """C_MessageVerifyInit with an encrypt mechanism -> must reject (not CKR_OK)."""
+    if (key := probe_aes_key(ctx, CKA_VERIFY)) is None:
+        return
     mech = mech_simple(CKM_AES_ECB)  # AES_ECB
-    rv = ctx.raw.C_MessageVerifyInit(ctx.sh, mech.byref(), 0)
+    rv = ctx.raw.C_MessageVerifyInit(ctx.sh, mech.byref(), key)
     _emit_result("C_MessageVerifyInit", rv)
     _emit_complete("C_MessageVerifyInit")
 

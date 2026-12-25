@@ -190,6 +190,8 @@ _KEY_TYPE_INCONSISTENT = int(CKR_KEY_TYPE_INCONSISTENT)
 _TEMPLATE_INCOMPLETE = int(CKR_TEMPLATE_INCOMPLETE)
 _TEMPLATE_INCONSISTENT = int(CKR_TEMPLATE_INCONSISTENT)
 _VALUE_INVALID = int(CKR_ATTRIBUTE_VALUE_INVALID)
+#: What C_CreateObject and C_UnwrapKey may say about a class that does not fit the key type.
+_SWAP_CODES = ["CKR_ATTRIBUTE_VALUE_INVALID", "CKR_TEMPLATE_INCONSISTENT"]
 _DOMAIN_PARAMS_INVALID = int(CKR_DOMAIN_PARAMS_INVALID)
 _ARGUMENTS_BAD = int(CKR_ARGUMENTS_BAD)
 _ACTION_PROHIBITED = int(CKR_ACTION_PROHIBITED)
@@ -4379,6 +4381,46 @@ def test_qc4b_create_swap_incomplete_xfails_unadjudicated() -> None:
     assert_xfails(_qc4b_create, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
     assert "does not say what is wrong" in (record.summary or ""), record.summary
+    assert (record.detail or {}).get("expected_rvs") == _SWAP_CODES, record.detail
+    _assert_cleaned_up(fake)
+
+
+@pytest.mark.parametrize("run", [_qc4b_create, _qc4b_unwrap])
+@pytest.mark.parametrize(
+    "malformation", ["swap_secret_class_asym_type", "swap_asym_class_secret_type"]
+)
+def test_a_class_that_does_not_fit_the_key_type_may_be_an_invalid_value(
+    run: Callable[[SimpleNamespace, str, str], None], malformation: str
+) -> None:
+    """No text names a code for C_CreateObject and C_UnwrapKey: both codes of section 4.1 fit."""
+    script = [None, _VALUE_INVALID]
+    fake = (
+        _PolicyFake(create_script=script)
+        if run is _qc4b_create
+        else _PolicyFake(unwrap_script=script)
+    )
+    run(_rs(fake), "rsa", malformation)
+    _assert_terminal_pass()
+    record = _terminal_record()
+    assert record.reason == "sanctioned_refusal", record.summary
+    assert record.actual_ckr == ckr_name(_VALUE_INVALID), record.summary
+    _assert_cleaned_up(fake)
+
+
+def test_a_missing_attribute_is_not_an_invalid_value() -> None:
+    """An attribute that is not in the template has no value that could be invalid."""
+    fake = _PolicyFake(create_script=[None, _VALUE_INVALID])
+    assert_xfails(_qc4b_create, _rs(fake), "rsa", "missing_modulus")
+    record = _assert_xfail_record("honest_deviation")
+    assert (record.detail or {}).get("expected_rvs") == ["CKR_TEMPLATE_INCOMPLETE"], record.detail
+    _assert_cleaned_up(fake)
+
+
+def test_a_key_pair_with_a_wrong_class_has_one_right_code() -> None:
+    """C_GenerateKeyPair names CKR_TEMPLATE_INCONSISTENT for a class that does not fit."""
+    fake = _PolicyFake(keypair_script=[None, _VALUE_INVALID])
+    assert_xfails(_qc4b_generate, _rs(fake), "rsa", "swap_secret_class_asym_type")
+    record = _assert_xfail_record("honest_deviation")
     assert (record.detail or {}).get("expected_rvs") == ["CKR_TEMPLATE_INCONSISTENT"], record.detail
     _assert_cleaned_up(fake)
 
@@ -5547,7 +5589,7 @@ def test_qc4b_unwrap_swap_domain_params_xfails_unadjudicated() -> None:
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
     assert "does not say what is wrong" in (record.summary or ""), record.summary
-    assert (record.detail or {}).get("expected_rvs") == ["CKR_TEMPLATE_INCONSISTENT"], record.detail
+    assert (record.detail or {}).get("expected_rvs") == _SWAP_CODES, record.detail
     _assert_cleaned_up(fake)
 
 

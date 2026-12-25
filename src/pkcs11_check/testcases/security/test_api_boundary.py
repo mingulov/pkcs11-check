@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_PIN_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases._changed_pin import run_null_pin_probe
+from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
@@ -78,13 +79,9 @@ pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
 #: The new value for C_SetAttributeValue is one that a module may refuse for itself.
 _OBJECT_RVS = (CKR_OBJECT_HANDLE_INVALID, CKR_ATTRIBUTE_READ_ONLY)
-#: These calls have key handle 0. The tests in ckr/ judge which code fits a bad key handle.
-_MECHANISM_RVS = (
-    CKR_KEY_HANDLE_INVALID,
-    CKR_OBJECT_HANDLE_INVALID,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-)
+#: For a call that has key handle 0, because the token makes no key for it.
+_HANDLE_RVS = (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID)
+_MECHANISM_RVS = (CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID)
 _NULL_MECHANISM_RVS = (*_MECHANISM_RVS, CKR_OPERATION_CANCEL_FAILED, CKR_OPERATION_NOT_INITIALIZED)
 _TEMPLATE_RVS = (
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -206,7 +203,8 @@ class TestNullMechanismInit:
     """Probe C_*Init functions with NULL mechanism pointer.
 
     Since PKCS#11 v3.0 a NULL mechanism ends an active operation; there is none here. The
-    module may do nothing or refuse the call -- never crash.
+    module may do nothing or refuse the call -- never crash. The key is a good one, see
+    `_probe_key`.
     """
 
     _INIT_FUNCTIONS = [
@@ -236,9 +234,14 @@ class TestNullMechanismInit:
         )
         context = f"{func_name}(mechanism=NULL)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        handle = () if used_a_real_key(result.stdout) else _HANDLE_RVS
         # Since v3.0 a NULL mechanism ends an active operation, so CKR_OK is right.
         judge_bad_argument(
-            result.stdout, func_name, _NULL_MECHANISM_RVS, context=context, may_accept=True
+            result.stdout,
+            func_name,
+            (*_NULL_MECHANISM_RVS, *handle),
+            context=context,
+            may_accept=True,
         )
 
 
@@ -296,7 +299,7 @@ class TestMechanismParamNullWithLength:
         judge_bad_argument(
             result.stdout,
             func_name.removesuffix("Init") if started else func_name,
-            _MECHANISM_RVS if key == "none" else (CKR_MECHANISM_PARAM_INVALID,),
+            (*_HANDLE_RVS, *_MECHANISM_RVS) if key == "none" else (CKR_MECHANISM_PARAM_INVALID,),
             context=context,
         )
 
@@ -340,9 +343,9 @@ class TestNullTemplateNonzeroCount:
         )
         context = f"{func_name}(template=NULL, count=5)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        rv = judge_bad_argument(
-            result.stdout, func_name, (*_TEMPLATE_RVS, *_OBJECT_RVS), context=context
-        )
+        handle = () if used_a_real_key(result.stdout) else (CKR_OBJECT_HANDLE_INVALID,)
+        fit = (*_TEMPLATE_RVS, CKR_ATTRIBUTE_READ_ONLY, *handle)
+        rv = judge_bad_argument(result.stdout, func_name, fit, context=context)
         if func_name == "C_GenerateKey":
             require_aes_generation(p11_raw_session, rv)
 

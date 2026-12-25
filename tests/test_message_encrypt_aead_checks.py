@@ -545,3 +545,167 @@ def test_a_cancel_that_is_refused(
     )
     assert seen == outcome
     assert not module.active
+
+
+class _OwnIv(Module):
+    """Takes no IV of the client for an encryption, and makes one with CKG_GENERATE."""
+
+    #: "message", or "init" if C_MessageEncryptInit looks at the generator already.
+    looks_at = "message"
+    #: Whether the refusal of a message ends the operation.
+    refusal_ends_it = False
+    reports_iv = True
+
+    def __init__(self, case: giv.AeadCase) -> None:
+        super().__init__(case)
+        self.refusals = 0
+        self.made = 0
+
+    def _own_iv(self, way: str, param: Any) -> int:
+        """Look at the parameters of an encryption, and make the IV."""
+        if way != "Encrypt":
+            return int(ck.CKR_OK)
+        gcm = self.case is giv.GCM
+        kind = ck.CK_GCM_MESSAGE_PARAMS if gcm else ck.CK_CCM_MESSAGE_PARAMS
+        fields = ctypes.cast(param, ctypes.POINTER(kind)).contents
+        if (fields.ivGenerator if gcm else fields.nonceGenerator) != ck.CKG_GENERATE:
+            self.refusals += 1
+            return int(ck.CKR_MECHANISM_PARAM_INVALID)
+        self.made += 1
+        self.iv = bytes([0x77] * 11 + [self.made])
+        if self.reports_iv:
+            ctypes.memmove(self._fields(param)[0], self.iv, 12)
+        return int(ck.CKR_OK)
+
+    def _init(self, way: str, mech: Any) -> int:
+        if mech is not None and self.looks_at == "init":
+            param = ctypes.cast(mech, ck.CK_MECHANISM_PTR).contents.pParameter
+            if rv := self._own_iv(way, param):
+                return rv
+        return super()._init(way, mech)
+
+    def _message(self, way: str, *args: Any) -> int:
+        if way in self.active and (rv := self._own_iv(way, args[0])):
+            if self.refusal_ends_it:
+                self.active.pop(way)
+            return rv
+        return super()._message(way, *args)
+
+    def _begin(self, way: str, param: Any, *args: Any) -> int:
+        return self._own_iv(way, param) or super()._begin(way, param, *args)
+
+
+_OWN_IV_CHANGES: dict[str, dict[str, Any]] = {
+    "as the standard says": {},
+    "the init looks": {"looks_at": "init"},
+    "a refusal ends the operation": {"refusal_ends_it": True},
+    "the key is hidden": {"key_visible": False},
+}
+
+
+@CASES
+@pytest.mark.parametrize("change", list(_OWN_IV_CHANGES))
+def test_a_module_that_makes_every_iv_passes(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, change: str
+) -> None:
+    """The client learns this once, and then uses CKG_GENERATE for all encryptions."""
+    refusals = 0
+    for test, args in _all_checks(case):
+        module = _OwnIv(case)
+        for name, value in _OWN_IV_CHANGES[change].items():
+            setattr(module, name, value)
+        assert _run(monkeypatch, module, test, *args) == ("pass", []), test.__name__
+        assert not module.active, f"{test.__name__} left an operation"
+        refusals += module.refusals
+    assert refusals == 1
+    (told,) = compliance.get_notes()
+    assert "CKG_GENERATE" in told.description
+
+
+def test_a_module_that_takes_the_iv_gets_no_second_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It took the IV of the client, so a refusal of the next message has another reason."""
+
+    class RefusesTheSecond(Module):
+        def _message(self, way: str, *args: Any) -> int:
+            if self.done == 1:
+                self.asked = getattr(self, "asked", 0) + 1
+                return int(ck.CKR_MECHANISM_PARAM_INVALID)
+            return super()._message(way, *args)
+
+    module = RefusesTheSecond(giv.GCM)
+    test = tests.test_second_message_of_an_operation
+    outcome, records = _run(monkeypatch, module, test, giv.GCM, tests.ENCRYPT)
+    assert (outcome, module.asked) == ("xfail", 1)
+    assert "second encrypted message" in records[0].label
+    assert not compliance.get_notes()
+
+
+@CASES
+def test_a_module_that_also_refuses_to_make_the_iv_keeps_its_verdict(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
+) -> None:
+    class RefusesAll(Module):
+        def _message(self, way: str, *args: Any) -> int:
+            return int(ck.CKR_MECHANISM_PARAM_INVALID)
+
+    outcome, (record,) = _run(
+        monkeypatch,
+        RefusesAll(case),
+        tests.test_second_message_of_an_operation,
+        case,
+        tests.ENCRYPT,
+    )
+    assert (outcome, record.reason) == ("xfail", "not_operational")
+    assert not compliance.get_notes()
+
+
+@CASES
+@pytest.mark.parametrize("key_visible", [True, False])
+@pytest.mark.parametrize("fault", ["no iv", "wrong second message", "wrong later part"])
+def test_faults_with_an_iv_of_the_module_are_found(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, fault: str, key_visible: bool
+) -> None:
+    class Faulty(_OwnIv):
+        reports_iv = fault != "no iv"
+
+        def output(self, data: bytes, *, in_parts: bool) -> bytes:
+            wrong = in_parts if fault == "wrong later part" else self.done > 0
+            if fault == "no iv" or not wrong or "Encrypt" not in self.active:
+                return data
+            return data[:-1] + bytes([data[-1] ^ 1])
+
+        def _work(self, way: str, param: Any, *args: Any, **options: Any) -> bytes | None:
+            if way == "Encrypt" and not self.reports_iv:
+                given = ctypes.string_at(self._fields(param)[0], 12)
+                ctypes.memmove(self._fields(param)[0], self.iv, 12)
+                result = super()._work(way, param, *args, **options)
+                ctypes.memmove(self._fields(param)[0], given, 12)
+                return result
+            return super()._work(way, param, *args, **options)
+
+    module = Faulty(case)
+    module.key_visible = key_visible
+    test = tests.test_second_message_of_an_operation
+    if fault == "wrong later part":
+        test = tests.test_message_in_parts
+    outcome, records = _run(monkeypatch, module, test, case, tests.ENCRYPT)
+    assert outcome == "fail"
+    assert records[0].kind == "crypto"
+
+
+def test_a_message_that_nobody_can_judge_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key is hidden, the IV is the module's, and the module decrypts no messages."""
+    module = _OwnIv(giv.GCM)
+    monkeypatch.setattr(giv, "make_key", lambda _rs, _case: (7, None))
+    monkeypatch.setattr(tests, "destroy_quietly", lambda *_args: None)
+    rs: Any = SimpleNamespace(
+        raw=module,
+        sh=1,
+        slot_id=0,
+        has_mechanism_flag=lambda _name, flag: flag == int(ck.CKF_MESSAGE_ENCRYPT),
+    )
+    with pytest.raises(pytest.skip.Exception, match="not judged"):
+        tests.test_second_message_of_an_operation(rs, giv.GCM, tests.ENCRYPT)
+    assert not module.active

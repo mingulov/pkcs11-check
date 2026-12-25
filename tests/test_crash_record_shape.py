@@ -141,7 +141,10 @@ def test_abrupt_exit_is_crash_evidence():
     assert rec["reason"] == "crash"
     assert rec["outcome"] == "fail"
     assert rec["severity"] == "HIGH"
-    assert "terminated itself" in str(rec["summary"])
+    # Of a file nothing says that a test was running; the module can also be closing.
+    assert "the module ended the process (exit code 3), in a call or while it" in rec["summary"]
+    of_test = cc(returncode=3, target="x/test_y.py::test_a", observation=obs)
+    assert "terminated itself from inside the call" in str(of_test["summary"])
     assert rec["actual_ckr"] is None
     assert rec["expected_ckr"] is None
 
