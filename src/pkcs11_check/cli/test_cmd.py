@@ -2752,6 +2752,8 @@ def _add_late_end(
         )
     if junit_file is not None:
         write_junit_from_results_payload(Path(junit_file), payload)
+        if summary.get("incomplete"):
+            append_junit_incomplete_case(Path(junit_file), f"the test process {what}")
     return any(summary.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
 
 
@@ -3150,6 +3152,8 @@ def _assemble_json_artifacts_from_jsonl(
         write_junit_from_results_payload(junit_path, {**results_payload, "coverage": coverage_data})
         if not_run:
             append_junit_incomplete_case(junit_path, stopped_text(not_run))
+        elif incomplete:
+            append_junit_incomplete_case(junit_path, "the test process did not end normally")
     announce_run_limits(results_payload.get("units", ()), coverage_data)
     return results_payload
 

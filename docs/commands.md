@@ -302,7 +302,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 | Option | Meaning |
 |---|---|
 | `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
-| `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
+| `--junit-file PATH` | Also write JUnit XML, with a case for each test; needs `--output json`. With `--output junit`, an isolated run has one case for each file or test that had a process of its own |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 
 `pkcs11-check fetch-data --checksums` downloads the sources and prints their SHA-256. Every option of a command is listed by its `--help`.

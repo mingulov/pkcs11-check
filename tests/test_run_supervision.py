@@ -163,6 +163,17 @@ def test_junit_and_terminal_output_do_not_look_good_either(tmp_path: Path) -> No
     assert "INCOMPLETE" in done.stderr and "test_second" in done.stderr
 
 
+@pytest.mark.parametrize(("body", "incomplete"), [(EXIT_0, 1), (CLEAN, 0)])
+def test_both_junit_reports_say_that_a_run_is_incomplete(
+    tmp_path: Path, body: str, incomplete: int
+) -> None:
+    _run(tmp_path, body, "-o", "junit", "--output-file", "a.xml")
+    _run(tmp_path, body, "-o", "json", "--output-file", "r.json", "--junit-file", "b.xml")
+    for name in ("a.xml", "b.xml"):
+        report = (tmp_path / name).read_text(encoding="utf-8")
+        assert report.count('type="incomplete"') == incomplete, name
+
+
 def test_usage_error_keeps_the_earlier_result(tmp_path: Path) -> None:
     assert _json(tmp_path, CLEAN)[0] == 0
     before = (tmp_path / "out" / "results.json").read_bytes()
@@ -236,7 +247,8 @@ def test_another_exit_code_without_the_module_is_an_incomplete_run(
     assert (unit["incomplete"], unit["harness_error"], unit["returncode"]) == (True, True, code)
     log = (tmp_path / "out" / "report.jsonl").read_text(encoding="utf-8")
     assert log.count('"HarnessError"') == 1
-    assert 'errors="1"' in (tmp_path / "out" / "j.xml").read_text(encoding="utf-8")
+    junit = (tmp_path / "out" / "j.xml").read_text(encoding="utf-8")
+    assert junit.count('type="incomplete"') == 1
 
 
 def test_another_exit_code_after_the_tests_is_in_the_junit_output(tmp_path: Path) -> None:
