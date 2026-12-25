@@ -476,9 +476,13 @@ New checks. A module that passed before can fail or xfail them:
 - Every output reported with `CKR_OK` is really written.
 - Short output buffers, also for HMAC signing and multi-part AES.
 - `C_CopyObject` keeps the usage restrictions of the source key.
-- One attribute given twice with different values.
+- One attribute given twice with different values, now also `CKA_TOKEN`,
+  `CKA_PRIVATE` and `CKA_CLASS`. Accepting it is a deviation; an object that
+  then contradicts itself is a failure.
 - `CKA_DERIVE=FALSE` on the keys used in a derivation.
-- A session key handle after its session is closed.
+- Old handles of objects that ended with a destroy, a logout, a closed session
+  or another process, also inside a mechanism parameter or a saved operation.
+  None may reach a newer object.
 - Reference values for MD2, MD5, RIPEMD and GOST digests.
 - MACs that are too short or too long.
 - Nothing remains active after a cancel or a rejected DSA verification.
@@ -509,7 +513,7 @@ New checks. A module that passed before can fail or xfail them:
   sizes of generated AES and post-quantum keys.
 - Imported and unwrapped keys with `CKA_ENCRYPT` or `CKA_DECRYPT` false, and
   the public key data of certificates.
-- Two live keys with the same handle.
+- Two live objects with the same handle, also after others were destroyed.
 - Asynchronous sessions of PKCS#11 v3.2: results, short buffers, closing a
   session with a pending operation, `C_AsyncGetID` and `C_AsyncJoin`.
 - Message signatures and `C_VerifySignature` with every signature family, also
@@ -531,6 +535,8 @@ New checks. A module that passed before can fail or xfail them:
   of DES, DES3, ARIA, Camellia and SEED, compared with published ciphertext.
 - The results of `CKM_TLS_MASTER_KEY_DERIVE_DH`, `CKM_MD2_KEY_DERIVATION`,
   `CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS` and `CKM_ML_DSA_EXTERNAL_MU_GEN`.
+- A new session must not continue an operation of a closed one. After a logout
+  only a wrong result fails.
 
 ### Fixed
 
