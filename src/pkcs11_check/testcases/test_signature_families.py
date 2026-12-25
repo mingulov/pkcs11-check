@@ -19,6 +19,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw import key_login
+from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -67,14 +68,6 @@ pytestmark = [pytest.mark.sign, pytest.mark.full]
 
 _each_family = pytest.mark.parametrize("family", list(FAMILIES))
 
-_FLAG_NAMES = {
-    int(CKF_SIGN): "CKF_SIGN",
-    int(CKF_VERIFY): "CKF_VERIFY",
-    int(CKF_MESSAGE_SIGN): "CKF_MESSAGE_SIGN",
-    int(CKF_MESSAGE_VERIFY): "CKF_MESSAGE_VERIFY",
-    int(CKF_MULTI_MESSAGE): "CKF_MULTI_MESSAGE",
-}
-
 
 @pytest.fixture(scope="module")
 def _kept_keys() -> Signer:
@@ -107,7 +100,7 @@ def _offered(signer: Signer, families: tuple[str, ...], *flags: int) -> list[Sch
     """The mechanisms of ``families`` with all ``flags``, or a skip that says what is missing."""
     found = [scheme for family in families for scheme in signer.listed(family, *flags)]
     if not found:
-        wanted = " and ".join(_FLAG_NAMES[int(flag)] for flag in flags)
+        wanted = " and ".join(mechanism_flag_name(flag) for flag in flags)
         if len(families) > 1:
             pytest.skip(f"the token lists no usual signature mechanism with {wanted}")
         names = ", ".join(each.name for each in FAMILIES[families[0]])
@@ -469,7 +462,7 @@ class TestMessageOperationLife:
         init, one, final, flag = _MESSAGE[direction]
         scheme, send = self._begin(signer, direction)
         rv = int(rs.raw.C_SessionCancel(rs.sh, int(flag)))
-        cancelled = f"C_SessionCancel({_FLAG_NAMES[int(flag)]})"
+        cancelled = f"C_SessionCancel({mechanism_flag_name(flag)})"
         if rv != CKR_OK:
             end_message(rs.raw, rs.sh, final)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
@@ -667,7 +660,7 @@ class TestKeyWithoutPermission:
         families = ("ECDSA",) if family == "ECDSA" else ("RSA_PKCS", "RSA_PSS")
         schemes = [scheme for each in families for scheme in signer.listed(each, flag)]
         if not schemes:
-            pytest.skip(f"the token lists no {family} mechanism with {_FLAG_NAMES[int(flag)]}")
+            pytest.skip(f"the token lists no {family} mechanism with {mechanism_flag_name(flag)}")
         private, public = signer.pair_that_must_not_sign(family)
         key = private if attribute == CKA_SIGN else public
         for scheme in schemes:

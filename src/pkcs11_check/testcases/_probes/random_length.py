@@ -1,9 +1,11 @@
 """Probe: C_GenerateRandom / C_SeedRandom with oversized (untrusted) lengths.
 
 Untrusted-caller probe: a length larger than the provided buffer must not cause a
-memory-safety failure.  The demand-zero honeypot backs the claimed length so a crash is
-unconditionally real (docs/probe-soundness.md).  Output protocol is preserved verbatim
-for the parent classifier in security/test_random_length_truncation.py.
+memory-safety failure.  Memory backs the claimed length so a crash is unconditionally real
+(docs/probe-soundness.md): the demand-zero honeypot for the seed, which is only read, and
+`honeypot.output_region` for the random data, so that a module that gives all of them does not
+take gigabytes.  Output protocol is preserved verbatim for the parent classifier in
+security/test_random_length_truncation.py.
 
 Dispatch on ``params.extra["which"]``:
   ``"generate"`` — C_GenerateRandom oversized-length probe (prints GENRAND_RV + UNDERFILL)
@@ -16,7 +18,6 @@ Required extra keys:
 
 from __future__ import annotations
 
-import ctypes
 from typing import Any
 
 from pkcs11_check.raw.types_std import CKR_OK
@@ -25,41 +26,42 @@ from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
     demand_zero_buffer,
+    output_region,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # 1 MiB past offset 0 — safely beyond any (int)/(word32) truncation of 0x100000008 (=8).
 _PROBE_OFFSET = 1 << 20
+#: So many bytes are looked at there and at the end.
+_SAMPLE_SIZE = 64
 
 
 def _run_generate_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """C_GenerateRandom oversized-length probe.
 
-    Prints ``GENRAND_RV:0x%08x`` unconditionally, then ``UNDERFILL:%d`` (1 if the
-    buffer past the 32-bit truncation offset is still zero, 0 if filled) when
-    ``rv == CKR_OK``.
+    Prints ``GENRAND_RV:0x%08x`` unconditionally, then ``UNDERFILL:%d`` when
+    ``rv == CKR_OK``: 1 if the module wrote nothing past the 32-bit truncation offset or
+    nothing to a part of the last bytes, else 0.
     """
     length = int(extra["length"])
     try:
-        buf = demand_zero_buffer()
+        region = output_region(length)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
+    # A truncating module casts the length to 32 bits (low bits = 8), writes 8 bytes, and
+    # returns OK, so what stands at these places stays.  A fully-honoring module fills them.
+    looked_at = (_PROBE_OFFSET, length - _SAMPLE_SIZE)
+    for start in looked_at:
+        region.mark_unwritten(start, _SAMPLE_SIZE)
 
     note_large_request("C_GenerateRandom")
-    rv = ctx.raw.C_GenerateRandom(ctx.sh, buf, length)
+    rv = ctx.raw.C_GenerateRandom(ctx.sh, region.view, length)
     print(f"GENRAND_RV:0x{rv:08x}")
 
     if rv == CKR_OK:
-        # Read 64 bytes at _PROBE_OFFSET via pointer arithmetic.  A truncating module
-        # casts the length to 32 bits (low bits = 8), writes 8 bytes, and returns OK
-        # — bytes at 1 MiB offset remain demand-zero.  A fully-honoring module fills
-        # them with random data.
-        addr = ctypes.cast(buf, ctypes.c_void_p).value
-        assert addr is not None  # demand_zero_buffer always returns a non-NULL mapping
-        sample = bytes((ctypes.c_ubyte * 64).from_address(addr + _PROBE_OFFSET))
-        underfill = 1 if sample == b"\x00" * 64 else 0
-        print(f"UNDERFILL:{underfill:d}")
+        unwritten = [region.first_unwritten(start, _SAMPLE_SIZE) for start in looked_at]
+        print(f"UNDERFILL:{any(at is not None for at in unwritten):d}")
 
 
 def _run_seed_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:

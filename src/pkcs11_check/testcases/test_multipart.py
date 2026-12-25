@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -195,7 +196,9 @@ class TestMultiPartSign:
         def sign_and_verify(size: int) -> None:
             sig = _sign_or_xfail(rs, priv, b"Y" * size)
             assert len(sig) == 256
-            assert _verify_or_xfail(rs, pub, b"Y" * size, sig) is True
+            require_verified(
+                _verify_or_xfail(rs, pub, b"Y" * size, sig), mechanism=CKM_SHA256_RSA_PKCS
+            )
 
         try:
             large_request(
@@ -212,7 +215,7 @@ class TestMultiPartSign:
         data = b"X"
         try:
             sig = _sign_or_xfail(rs, priv, data)
-            assert _verify_or_xfail(rs, pub, data, sig) is True
+            require_verified(_verify_or_xfail(rs, pub, data, sig), mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -224,7 +227,7 @@ class TestMultiPartSign:
         data = b""
         try:
             sig = _sign_or_xfail(rs, priv, data)
-            assert _verify_or_xfail(rs, pub, data, sig) is True
+            require_verified(_verify_or_xfail(rs, pub, data, sig), mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

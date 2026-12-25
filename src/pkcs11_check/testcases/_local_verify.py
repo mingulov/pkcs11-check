@@ -33,7 +33,7 @@ from pkcs11_check.testcases._signature_policy import (
     MODULE_VERIFY_UNUSABLE_RVS as _MODULE_VERIFY_UNUSABLE_RVS,
 )
 from pkcs11_check.testcases._signature_policy import (
-    signature_rejected_or_xfail,
+    judge_refused_genuine,
 )
 
 
@@ -451,8 +451,8 @@ def verify_roundtrip(
        - rv in :data:`_MODULE_VERIFY_UNUSABLE_RVS` -> ``return`` (pass): the module
          cannot verify here, so its real result stands; the verify-capability
          finding belongs to a separate test.
-       - otherwise -> :func:`signature_rejected_or_xfail` (-> xfail for
-         OPERATION_ACTIVE / PARAM_INVALID / etc.) and ``return``. NEVER re-raise.
+       - otherwise -> :func:`judge_refused_genuine`: xfail for OPERATION_ACTIVE /
+         PARAM_INVALID / etc., unless the module did the same before.
     4. module C_Verify returns False (and *local* accepted) -> fail
        ``self_contradiction`` (kind=crypto): the module rejected a signature the
        local oracle accepts as valid.
@@ -489,8 +489,7 @@ def verify_roundtrip(
     except CkrAssertionError as exc:
         if getattr(exc, "rv", None) in _MODULE_VERIFY_UNUSABLE_RVS:
             return
-        signature_rejected_or_xfail(exc, label)
-        return
+        judge_refused_genuine(exc, label)
 
     if not mod_ok:
         fail_as(

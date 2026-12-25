@@ -31,7 +31,6 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_OK,
-    CKR_PIN_EXPIRED,
     CKR_PIN_INCORRECT,
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
@@ -42,13 +41,18 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
-    CKR_USER_PIN_NOT_INITIALIZED,
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._login_state import skip_at_pin_reader
+from pkcs11_check.testcases._probes._good_logins import PIN_REFUSED
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
-from pkcs11_check.testcases._so_login import note_so_pin_refused, resolve_so_pin, so_session
+from pkcs11_check.testcases._so_login import (
+    note_so_pin_refused,
+    resolve_so_pin,
+    so_session,
+    xfail_without_officer,
+)
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 from pkcs11_check.testcases.security.conftest import printed_number
@@ -96,16 +100,6 @@ _NOT_CHANGED = (
     CKR_TOKEN_NOT_INITIALIZED,
     CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
-)
-
-#: Answers to a login that say something about the PIN, not about the module.
-PIN_REFUSED = (
-    CKR_PIN_EXPIRED,
-    CKR_PIN_INCORRECT,
-    CKR_PIN_INVALID,
-    CKR_PIN_LEN_RANGE,
-    CKR_PIN_LOCKED,
-    CKR_USER_PIN_NOT_INITIALIZED,
 )
 
 WAY_OUT = (
@@ -356,6 +350,8 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
 
     A module can count such a call as a wrong try, or accept it and change a PIN. The logins
     reset the counter, and show the second. ``so``: the call is one of the security officer.
+    If the probe could not log in as that one and the module did not come to the NULL argument,
+    it is a skip, or an expected failure for a token without a security officer.
     """
     user = pin_from_config(p11_config)
     if user is None:  # a PIN reader may also ask somebody for the PIN
@@ -367,7 +363,7 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
         f"destructive test called a PIN function with a NULL argument. {WAY_OUT}."
     )
 
-    def run(which: str) -> ProbeResult:
+    def run(which: str, so_pin: bytes | None) -> ProbeResult:
         return run_probe(
             "ffi_null_pointer",
             {"module_path": str(p11_config.module), "slot_id": p11_config.slot, "which": which},
@@ -376,19 +372,23 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
             interface=getattr(p11_config, "interface", "auto"),
         )
 
-    result = run(which)
+    result = run(which, so_pin)
     logins = result.stdout
-    if printed_number(logins, "logins_done") is None:
-        logins = run("good_logins").stdout  # it ended in the call
-    accepted = printed_number(result.stdout, "rv") == CKR_OK and which != "login_null_pin"
+    officer_rv = printed_number(logins, "officer_login")
+    refused = officer_rv in PIN_REFUSED  # before the call: the PIN is not sent again
+    if printed_number(logins, "logins_done") is None:  # it ended in the call
+        logins = run("good_logins", None if refused else so_pin).stdout
+    rv = printed_number(result.stdout, "rv")
+    accepted = rv == CKR_OK and which != "login_null_pin"
     user_rv = printed_number(logins, "user_login_after")
     so_rv = printed_number(logins, "so_login_after")
-    if so_rv in PIN_REFUSED and not accepted:
+    if refused or (so_rv in PIN_REFUSED and not accepted):
         note_so_pin_refused()  # it may be configured wrong: no test of this process repeats it
     lost = [
-        f"C_Login of the {role} returned {ckr_name(rv)}"
-        for role, rv, sure in (("user", user_rv, True), ("security officer", so_rv, accepted))
-        if rv is not None and ((rv in PIN_REFUSED and sure) or (accepted and rv != CKR_OK))
+        f"C_Login of the {role} returned {ckr_name(answer)}"
+        for role, answer, sure in (("user", user_rv, True), ("security officer", so_rv, accepted))
+        if answer is not None
+        and ((answer in PIN_REFUSED and sure) or (accepted and answer != CKR_OK))
     ]
     if lost:
         changed_pins.give_up(
@@ -398,6 +398,12 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
         )
     else:
         changed_pins.clear()
+    if result.returncode == 0 and rv in (None, CKR_USER_NOT_LOGGED_IN, CKR_PIN_INCORRECT):
+        if printed_number(result.stdout, "pin_reader") == 1:
+            pytest.skip("the token takes the SO PIN at its own reader")
+        if refused:
+            pytest.skip("the token refuses the configured SO PIN")
+        xfail_without_officer(officer_rv)
     return result
 
 

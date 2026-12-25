@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -310,8 +311,9 @@ class TestRSAFuzz:
         pub, priv = _gen_fuzz_rsa_keypair(rs)
         try:
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS, "SHA256_RSA_PKCS", data)
-            assert (
-                _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS, "SHA256_RSA_PKCS", data, sig) is True
+            require_verified(
+                _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS, "SHA256_RSA_PKCS", data, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -382,7 +384,9 @@ class TestECDSAFuzz:
         )
         try:
             sig = _sign_or_xfail(rs, priv, CKM_ECDSA, "ECDSA", data)
-            assert _verify_or_xfail(rs, pub, CKM_ECDSA, "ECDSA", data, sig) is True
+            require_verified(
+                _verify_or_xfail(rs, pub, CKM_ECDSA, "ECDSA", data, sig), mechanism=CKM_ECDSA
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

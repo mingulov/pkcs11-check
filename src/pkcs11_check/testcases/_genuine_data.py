@@ -10,15 +10,19 @@ place with that rule.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from pkcs11_check.classification import fail_as, record_as
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_DATA_INVALID,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
     CKR_WRAPPED_KEY_INVALID,
 )
 
@@ -30,8 +34,13 @@ _DECRYPT = frozenset(
 _UNWRAP = frozenset({"C_UnwrapKey", "C_UnwrapKeyAuthenticated", "C_DecapsulateKey"})
 _VERIFY = frozenset(
     {"C_Verify", "C_VerifyFinal", "C_VerifyRecover", "C_VerifyMessage", "C_VerifyMessageNext"}
+    # The start of this one already gets the signature.
+    | {"C_VerifySignatureInit", "C_VerifySignatureUpdate"}
     | {"C_VerifySignature", "C_VerifySignatureFinal"}
 )
+#: A genuine signature has the length that the key and the parameters ask for. A module that
+#: does not take the key, the hash or the length of the salt has codes about those.
+_BAD_SIGNATURE = frozenset({CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE})
 _BAD_CIPHERTEXT = frozenset({CKR_ENCRYPTED_DATA_INVALID, CKR_AEAD_DECRYPT_FAILED})
 #: The same from a decryption. From C_UnwrapKey and its relatives these two may also mean that
 #: the bytes inside are no key of the type in the template.
@@ -50,7 +59,7 @@ def calls_data_invalid(exc: BaseException, *, holds_valid_key: bool = False) -> 
         return False
     function = exc.called or exc.operation
     if function in _VERIFY:
-        return exc.rv == CKR_SIGNATURE_INVALID
+        return exc.rv in _BAD_SIGNATURE
     if function in _DECRYPT:
         return exc.rv in _BAD_CIPHERTEXT | _OR_NO_SUCH_KEY
     if function in _UNWRAP:
@@ -105,9 +114,53 @@ def fail_if_called_invalid(
     fail_as("wrong_result", **{**_fields(exc, label=label), **fields})
 
 
+@contextmanager
+def valid_key_inside(label: str, **fields: Any) -> Iterator[None]:
+    """`fail_if_called_invalid` for a block that opens a genuine and valid key.
+
+    For a test that does not judge a refusal itself. Any other error goes on as it was.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        fail_if_called_invalid(exc, label=label, holds_valid_key=True, **fields)
+        raise
+
+
 def fail_if_code_calls_invalid(
     rv: int, function: str, *, label: str, holds_valid_key: bool = False, **fields: Any
 ) -> None:
     """`fail_if_called_invalid` for the plain code that ``function`` returned."""
     exc = CkrAssertionError(f"{function} returned {ckr_name(rv)}", int(rv), function)
     fail_if_called_invalid(exc, label=label, holds_valid_key=holds_valid_key, **fields)
+
+
+def require_verified(
+    verified: object,
+    *,
+    mechanism: int,
+    label: str | None = None,
+    operation: str = "C_Verify",
+    made_by: str = "C_Sign of this module",
+    **fields: Any,
+) -> None:
+    """Fail if the module called a genuine signature or MAC invalid.
+
+    ``verified`` is the answer of `verify_single` and the like. It is False only for the two
+    codes about the signature, every other code is an error there. ``made_by`` tells the reader
+    whose signature it was: of a module that refuses its own, either function may be wrong.
+    """
+    if verified:
+        return
+    name = ckm_name(int(mechanism))
+    label = label or name
+    judged: dict[str, Any] = {
+        "kind": "crypto",
+        "label": label,
+        "operation": operation,
+        "mechanism": name,
+        "expected": "CKR_OK",
+        "actual": "CKR_SIGNATURE_INVALID or CKR_SIGNATURE_LEN_RANGE",
+        "summary": f"{label}: {operation} called the signature from {made_by} invalid",
+    }
+    fail_as("wrong_result", **{**judged, **fields})

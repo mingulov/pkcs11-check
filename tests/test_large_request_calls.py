@@ -30,6 +30,7 @@ REGIONS = {
     "_demand_readable_or_hostile",
     "_honest_template_or_hostile",
     "_demand_zero_pair",
+    "output_region",
 }
 
 

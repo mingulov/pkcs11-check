@@ -124,6 +124,7 @@ from pkcs11_check.testcases._copy_mutability import (
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._ec_export import parse_raw_dss_or_classify
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
@@ -790,7 +791,7 @@ class TestDSARaw:
             assert len(sig) > 0
 
             result = verify_single(rs.raw, rs.sh, pub, CKM_DSA, digest, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1109,7 +1110,7 @@ class TestDSAPrehash:
                 sig,
                 f"CKM_{mech_name_str} multipart verify",
             )
-            assert result is True
+            require_verified(result, mechanism=mechanism, operation="C_VerifyFinal")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1201,7 +1202,7 @@ class TestDSAPrehash:
             assert len(sig) > 0
 
             result = _dsa_verify_or_xfail(rs, pub, mechanism, data, sig, f"CKM_{mech_name_str}")
-            assert result is True
+            require_verified(result, mechanism=mechanism)
             _check_dsa_on_the_host(rs, pub, mech_name_str, data, sig)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1322,7 +1323,7 @@ class TestDSAPrehash:
             assert len(sig) > 0
 
             result = _dsa_verify_or_xfail(rs, pub, mechanism, data, sig, f"CKM_{mech_name_str}")
-            assert result is True
+            require_verified(result, mechanism=mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1351,7 +1352,7 @@ class TestDSAPrehash:
             assert len(sig) > 0
 
             result = _dsa_verify_or_xfail(rs, pub, mechanism, data, sig, f"CKM_{mech_name_str}")
-            assert result is True
+            require_verified(result, mechanism=mechanism)
 
         try:
             large_request(sign_and_verify, 10240, "C_Sign", "C_Verify", mechanism=mechanism)
@@ -1576,7 +1577,7 @@ class TestDSAParameterGen:
                         data,
                         sig,
                     )
-                assert result is True
+                require_verified(result, mechanism=CKM_DSA_SHA256)
             finally:
                 destroy_quietly(rs.raw, rs.sh, pub)
                 destroy_quietly(rs.raw, rs.sh, priv)

@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SEED_MAC_GENERAL,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error
 
 pytestmark = pytest.mark.full
@@ -414,7 +415,9 @@ class TestSEEDMAC:
         try:
             mac = _sign_or_xfail(rs.raw, rs.sh, key, CKM_SEED_MAC, data)
             assert len(mac) > 0
-            assert verify_single(rs.raw, rs.sh, key, CKM_SEED_MAC, data, mac)
+            require_verified(
+                verify_single(rs.raw, rs.sh, key, CKM_SEED_MAC, data, mac), mechanism=CKM_SEED_MAC
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -442,14 +445,17 @@ class TestSEEDMAC:
                 mech_param=mech_ulong(CKM_SEED_MAC_GENERAL, mac_len),
             )
             assert len(mac) == mac_len
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SEED_MAC_GENERAL,
-                data,
-                mac,
-                mech_param=mech_ulong(CKM_SEED_MAC_GENERAL, mac_len),
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_SEED_MAC_GENERAL,
+                    data,
+                    mac,
+                    mech_param=mech_ulong(CKM_SEED_MAC_GENERAL, mac_len),
+                ),
+                mechanism=CKM_SEED_MAC_GENERAL,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
