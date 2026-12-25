@@ -234,7 +234,7 @@ def test_the_parent_believes_no_other_opened_ciphertext(case: str, change: dict[
     ("rv", "outcome"),
     [(CKR_DEVICE_ERROR, "xfail"), (0x7777, "fail"), (CKR_KEY_FUNCTION_NOT_PERMITTED, "")],
 )
-@pytest.mark.parametrize("use", ["signature", "tag", "hash"])
+@pytest.mark.parametrize("use", ["signature", "tag", "hash", "ciphertext"])
 def test_a_module_that_makes_no_genuine_value_is_on_record(
     monkeypatch: pytest.MonkeyPatch, use: str, rv: int, outcome: str
 ) -> None:
@@ -254,6 +254,17 @@ def test_a_module_that_makes_no_genuine_value_is_on_record(
         assert made == bytes(64)
     elif use == "tag":
         assert aead._cut_tag(rs, 1, CKM_AES_GCM, None, 4) == b"\xaa" * 4  # type: ignore[arg-type]
+    elif use == "ciphertext":
+        pair = sized(RSA, 2048, (1, 2))
+        monkeypatch.setattr(test_ckr_decrypt, "encrypt_single", refuse)
+        monkeypatch.setattr(test_ckr_decrypt, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: pair)
+        for silent in ("skip_unless_mechanism_flag", "judge_valid_start", "destroy_quietly"):
+            monkeypatch.setattr(test_ckr_decrypt, silent, lambda *_a, **_k: None)
+        rs.raw = SimpleNamespace(
+            C_DecryptInit=lambda *_a: int(CKR_OK),
+            C_Decrypt=lambda *_a: int(CKR_ENCRYPTED_DATA_LEN_RANGE),
+        )
+        test_ckr_decrypt.TestDecryptDataErrors().test_rsa_ciphertext_wrong_length(rs, False)
     else:
         hashed = _oaep.oaep_for(rs, sized(RSA, 2048, 1)).packed.params.hashAlg
         assert hashed == CKM_SHA_1
