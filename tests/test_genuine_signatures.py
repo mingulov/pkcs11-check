@@ -275,6 +275,8 @@ def _judged(judge: Any, code: int, function: str = "C_Verify", **how: Any) -> An
         (_LIMITS[0], "C_VerifyInit", False, ("xfail", "not_operational")),
         (_LIMITS[1], "C_VerifyInit", False, ("xfail", "not_operational")),
         (_LIMITS[0], "C_VerifyInit", True, ("fail", "self_contradiction")),
+        (int(ck.CKR_OPERATION_NOT_VALIDATED), "C_Verify", False, ("xfail", "not_operational")),
+        (int(ck.CKR_CURVE_NOT_SUPPORTED), "C_Verify", False, ("xfail", "not_operational")),
         (_DEVICE, "C_Verify", False, ("xfail", "not_operational")),
         (_DEVICE, "C_Verify", True, ("fail", "self_contradiction")),
         (0x80000105, "C_Verify", False, ("xfail", "not_operational")),

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import Any, NoReturn
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, refusal_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_refusal, refusal_name
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -139,11 +139,11 @@ def judge_refused_genuine(
 ) -> NoReturn:
     """Judge the refusal of a genuine signature or MAC, while ``exc`` is handled.
 
-    To call it invalid is a wrong result, with ``summary`` as the text. Another code of
-    ``refusals`` is an expected failure, unless the module did the same before: `record_as`
-    knows that, and only has to be told that the signature is good. The module cannot be asked
-    about a vector, and only a test that calls this knows. For a wrong signature, or one that
-    the module may refuse, there is `signature_rejected_or_xfail`.
+    To call it invalid is a wrong result, with ``summary`` as the text. A clean refusal, or
+    another code of ``refusals``, is an expected failure, unless the module did the same before:
+    `record_as` knows that, and only has to be told that the signature is good. The module cannot
+    be asked about a vector, and only a test that calls this knows. For a wrong signature, or one
+    that the module may refuse, there is `signature_rejected_or_xfail`.
     """
     if not isinstance(exc, CkrAssertionError):
         raise exc
@@ -153,7 +153,7 @@ def judge_refused_genuine(
     if exc.rv in SIGNATURE_REJECT_RVS and exc.operation in ("C_VerifyInit", "C_VerifyUpdate"):
         _fail_signature_before_delivery(exc, label, exc.operation)
     exc.may_be_wrong = False
-    if lists_refusal(exc.rv, set(refusals)):
+    if is_refusal(exc.rv) or lists_refusal(exc.rv, set(refusals)):
         function = exc.called or exc.operation or "C_Verify"
         xfail_as(
             "not_operational",
