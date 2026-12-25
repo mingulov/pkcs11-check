@@ -184,6 +184,9 @@ Now a failure:
 - An asynchronous call that reports success without a result.
 - A vector case blocked by an operation that the module left active and
   cannot cancel. The case then runs again on a new session.
+- A bad argument that ends the process behind a module, such as a daemon. It
+  counted as a refusal. Each probe with bad arguments makes two more calls for
+  this.
 
 Now an expected failure (xfail):
 
@@ -405,6 +408,7 @@ Which tests run:
   data of another commit than the pinned one.
 - `differential` refuses results resumed from an older state file. Run again
   without `--resume`.
+- A note gives the median and the slowest of 100 `C_GetSessionInfo` calls.
 
 ### Added
 
@@ -431,6 +435,8 @@ Commands and options:
   erases it. `doctor` says when there is a slot for this.
 - `docs/commands.md` explains how to use several slots of one server as
   workers.
+- The settings `stress_seconds` and `idle_seconds` repeat the tests with
+  threads and processes for longer, and let one test wait without calls.
 - `--expected-failures` compares a reviewed list with a run, without changing
   outcomes. `--fail-on-now-passing` fails when a listed case passes.
 - `pkcs11-check-report` writes `<provider>.fail.md` with every different text of
@@ -470,6 +476,9 @@ New checks. A module that passed before can fail or xfail them:
 - Nothing remains active after a cancel or a rejected DSA verification.
 - Empty AES-GCM and ChaCha20-Poly1305 messages.
 - Threads with their own sessions, and application mutex callbacks.
+- Threads that destroy objects and close sessions while other threads work.
+- Ten processes that use one token at the same time, with logins, token
+  objects and a killed process.
 - Secret keys created with no or a false `CKA_VALUE_LEN`.
 - RSA padding errors that `C_UnwrapKey` reveals.
 - ML-KEM seeds and vectors; bad post-quantum key imports.
