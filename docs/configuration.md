@@ -113,7 +113,7 @@ See [file-isolation.md](file-isolation.md) for what they do.
 |---|---|---|---|---|
 | `isolation` | `P11TEST_ISOLATION` | `auto` | CLI > env > TOML | `auto`, `file`, `test`, or `none`. |
 | `resume` | `P11TEST_RESUME` | `false` | CLI > env > TOML | Continue the run in the state file. The flag can only switch it on. |
-| `stop_on_failure` | `P11TEST_STOP_ON_FAILURE` | `false` | CLI > env > TOML | Stop after the first failed unit. The flag can only switch it on. |
+| `stop_on_failure` | `P11TEST_STOP_ON_FAILURE` | `false` | CLI > env > TOML | Stop after the first failed unit; with `isolation = "none"` after the first failed test. The flag can only switch it on. |
 | `state_file` | `P11TEST_STATE_FILE` | `.pkcs11-check-isolation-state.json` | CLI > env > TOML | Where a run keeps what `--resume` needs. |
 | `policy_file` | `P11TEST_POLICY_FILE` | `.pkcs11-check-isolation-policy.json` | CLI > env > TOML | Where `auto` keeps which files crashed. |
 | `max_crashes_per_file` | `P11TEST_MAX_CRASHES_PER_FILE` | `10` | CLI > env > TOML | With `auto` or `test`: skip the rest of a file after this many crashes; `0` is no limit. |

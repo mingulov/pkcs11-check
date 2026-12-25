@@ -167,7 +167,8 @@ uv run pkcs11-check test \
 
 The stop boundary is an **isolation unit**, which need not be one test.
 In file mode the tests after the failure in the same file still run; in
-test mode the next item need not run. A unit holding only passes and
+test mode the next item need not run. With `--isolation none` the run
+stops after the first failing test. A unit holding only passes and
 XFAILs reports status `passed`, so keep those XFAILs in review.
 
 For the complete finding list, leave early stopping off. After a fresh

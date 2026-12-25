@@ -35,6 +35,7 @@ from pkcs11_check.cli._choices import (
     slow_selection_conflict,
 )
 from pkcs11_check.cli._expected import Review, request_review
+from pkcs11_check.cli._first_failure import StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -2967,6 +2968,7 @@ def _assemble_json_artifacts_from_jsonl(
     on_summary_saved: Callable[[], None] | None = None,
     review: Review | None = None,
     death: Mapping[str, Any] | None = None,
+    not_run: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
@@ -2980,7 +2982,8 @@ def _assemble_json_artifacts_from_jsonl(
     pre-run bytes -- dangling pre-run links recreated with the created
     target removed (NX1) -- and re-raises (LX2): the hook fires only
     after the stream commits, so the sidecar is never dropped on that
-    path. ``death`` is the entry of a test whose process crashed or hung.
+    path. ``death`` is the entry of a test whose process crashed or hung, and ``not_run``
+    names the tests after a failure that stopped the run.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3065,9 +3068,13 @@ def _assemble_json_artifacts_from_jsonl(
             results_payload["summary"]["incomplete"] = True
         if death is not None:
             _add_death(results_payload, death)
+        if not_run:
+            results_payload["summary"]["incomplete"] = True
+            results_payload["unfinished_units"] = len(not_run)
+            results_payload["unfinished_tests"] = list(not_run)
         if review is not None:
             review.attach(results_payload, jsonl_p)
-        if incomplete or death is not None or review is not None:
+        if incomplete or death is not None or not_run or review is not None:
             write_whole_text(
                 unified_path, json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n"
             )
@@ -3133,6 +3140,8 @@ def _assemble_json_artifacts_from_jsonl(
     )
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, {**results_payload, "coverage": coverage_data})
+        if not_run:
+            append_junit_incomplete_case(junit_path, stopped_text(not_run))
     announce_run_limits(results_payload.get("units", ()), coverage_data)
     return results_payload
 
@@ -5525,7 +5534,7 @@ def test_command(
     stop_on_failure: bool = typer.Option(
         False,
         "--stop-on-failure",
-        help="Stop isolated mode at the first failing/crashing unit",
+        help="Stop at the first failing or crashing unit; without isolation at the first test",
         rich_help_panel="Isolation",
     ),
     state_file: Path = typer.Option(
@@ -7847,11 +7856,18 @@ def test_command(
             os.environ[PROGRESS_ENV] = str(progress_file_for(jsonl_path))
             in_supervised_pytest = True
         os.environ[DEVICE_GONE_ENV] = device_gone.ONE_PROCESS
-        exit_code = pytest.main(args)
+        first_failure = StopAtFirstFailure()
+        if stop_on_failure:
+            exit_code = pytest.main(args, plugins=[first_failure])
+        else:
+            exit_code = pytest.main(args)
         in_supervised_pytest = False
+        not_run = list(first_failure.left) if exit_code == pytest.ExitCode.TESTS_FAILED else []
         os.environ.pop(PROGRESS_ENV, None)
         os.environ.pop(DEVICE_GONE_ENV, None)
         device_gone.print_losses(console, [("", device_gone.seen())])
+        if not_run:
+            console.print(f"[red]INCOMPLETE[/red] {stopped_text(not_run)}")
         earlier_reports.put_back()
         if disabled_nodeids:
             _print_none_baseline_actual(baseline_fingerprint, disabled_nodeids)
@@ -7919,6 +7935,7 @@ def test_command(
                 # the quality.json/JUnit secondaries can fail.
                 on_summary_saved=_on_summary_saved,
                 review=review,
+                not_run=not_run,
             )
             # HX1: the assembly replaced the canonical summary -- the new
             # manifest belongs (non-JSON none-paths restore in the finally).
@@ -7952,6 +7969,8 @@ def test_command(
             announce_run_limits([detail], coverage)
             if output == "junit":  # a report of an incomplete run gets it when it is written
                 append_junit_run_limits(junit_path, [detail], coverage)
+                if not_run and evidence_complete:
+                    append_junit_incomplete_case(junit_path, stopped_text(not_run))
             if (
                 not evidence_complete
                 and output == "junit"
