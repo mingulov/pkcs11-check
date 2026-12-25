@@ -33,23 +33,20 @@ _NO_SIGNED_KEYS = bytes(4)
 
 
 def _load() -> list[Any]:
-    return [
-        pytest.param(
-            {
+    result = []
+    for algorithm in ("LMS-sigVer-1.0", "LMS-sigVer-SP800-208"):
+        for vector in load_acvp_vectors(algorithm):
+            tc_id = vector["input"]["tcId"]
+            case = {
                 "public_key": _ONE_LEVEL + bytes.fromhex(vector["group"]["publicKey"]),
                 "message": bytes.fromhex(vector["input"]["message"]),
                 "signature": _NO_SIGNED_KEYS + bytes.fromhex(vector["input"]["signature"]),
-                "genuine": require_explicit_test_passed(
-                    algorithm, vector["input"]["tcId"], vector["expected"]
-                ),
+                "genuine": require_explicit_test_passed(algorithm, tc_id, vector["expected"]),
                 "source": vector["_source"],
                 "vector_id": vector["_vector_id"],
-            },
-            id=f"{algorithm}-tc{vector['input']['tcId']}",
-        )
-        for algorithm in ("LMS-sigVer-1.0", "LMS-sigVer-SP800-208")
-        for vector in load_acvp_vectors(algorithm)
-    ]
+            }
+            result.append(pytest.param(case, id=f"{algorithm}-tc{tc_id}"))
+    return result
 
 
 class TestLmsSigVer:
