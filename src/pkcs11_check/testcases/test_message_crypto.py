@@ -43,8 +43,8 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
