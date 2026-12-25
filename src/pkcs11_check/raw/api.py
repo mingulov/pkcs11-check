@@ -7,6 +7,8 @@ import json
 import os
 import sys
 from collections import Counter, defaultdict, deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import byref, c_void_p, cast
 from pathlib import Path
 from typing import Any
@@ -643,6 +645,8 @@ class RawPKCS11:
     # Class-default module id for the same partial doubles: calls through a
     # handle that never bound an id count under the "" unknown module.
     _module_id: str = ""
+    # Whether an answer counts as evidence about the tested token, see without_evidence().
+    _is_evidence: bool = True
     # The API that produced this handle's function table: "C_GetInterface" or
     # "C_GetFunctionList" (None for handles built from a bare pointer).
     function_table_source: str | None = None
@@ -1073,6 +1077,21 @@ class RawPKCS11:
             raise AttributeError(f"{name} not available in this module")
         return self._invoke(name, func, args, mech_id, mech_params, tracing)
 
+    @contextmanager
+    def without_evidence(self) -> Iterator[None]:
+        """Calls here say nothing about what the tested token can do.
+
+        What a module accepted and refused is remembered by handle and by function, for one
+        token. The answers of a second one would mix with it: its handles may have the same
+        numbers, and it may refuse what the tested one accepts. The calls are counted and
+        traced as ever, but the caller has to judge each answer by itself.
+        """
+        before, self._is_evidence = self._is_evidence, False
+        try:
+            yield
+        finally:
+            self._is_evidence = before
+
     def _invoke(
         self,
         name: str,
@@ -1122,12 +1141,14 @@ class RawPKCS11:
         )
         record_call(name, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         # Before the call: C_DestroyObject ends what is known about its key.
-        asked = _asked(name, args, counter_mech_id)
-        work = operations.work_of(name, args) if name in operations.DOES else None
+        observed = self._is_evidence
+        asked = _asked(name, args, counter_mech_id) if observed else None
+        work = operations.work_of(name, args) if observed and name in operations.DOES else None
         result = int(func(*args))
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
+        if asked is not None and result == _CKR_OK_INT:
             note_works(name)
             # Only its recipes know which object C_CreateObject made.
             if name != "C_CreateObject" and not _asks_for_a_length(name, args):
@@ -1135,11 +1156,11 @@ class RawPKCS11:
             _follow(name, args)
             if work is not None:
                 note_worked(work)
-        if work is not None or name in operations.CHANGES:
+        if asked is not None and (work is not None or name in operations.CHANGES):
             operations.follow(name, args, asked, work, result)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
-        last_call.seen, last_call.work = (asked, result), work
+        last_call.seen, last_call.work = None if asked is None else (asked, result), work
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:
@@ -1160,7 +1181,9 @@ class RawPKCS11:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
-        if without_login.is_watching():
+        if asked is None:
+            pass
+        elif without_login.is_watching():
             without_login.seen(self, name, args, result)
         elif name == "C_GenerateRandom" and result == CKR_OK:
             without_login.random_worked(args)
