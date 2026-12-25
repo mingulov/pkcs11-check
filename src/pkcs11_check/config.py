@@ -124,7 +124,8 @@ class P11TestConfig(BaseSettings):
     rv_trace_compact: int | None = Field(default=None, ge=1)
 
     # The buffers of each call stand next to pages that nobody may touch, where the system can tell
-    # whether somebody did. See "Reads beside a buffer" in docs/probe-soundness.md.
+    # whether somebody did, and outputs have a pattern in them before the call. See "Reads beside a
+    # buffer" in docs/probe-soundness.md.
     watch_memory: bool = True
 
     # Tests with several threads or processes repeat their work for so long; 0: a few rounds.

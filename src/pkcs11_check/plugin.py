@@ -703,8 +703,8 @@ def _watch_memory(config: pytest.Config) -> None:
         wanted = load_selection_config().watch_memory
     except ConfigurationError:
         return  # the fixture with the settings says what is wrong
-    red_zones.watch_pages(wanted)
-    config.add_cleanup(lambda: red_zones.watch_pages(False))
+    red_zones.watch_memory(wanted)
+    config.add_cleanup(lambda: red_zones.watch_memory(False))
 
 
 def pytest_configure(config: pytest.Config) -> None:

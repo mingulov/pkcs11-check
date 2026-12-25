@@ -761,26 +761,48 @@ def _record_red_zones(report: Any) -> None:
         "wrote": ("self_contradiction", "policy"),
         "read": ("self_contradiction", "metadata"),
         "changed": ("wrong_result", "metadata"),
+        "not written": ("self_contradiction", "metadata"),
+    }
+    expected = {
+        "read": "only the declared bytes are read",
+        "not written": "all of the reported output is written",
     }
     for finding in red_zones.take_findings():
         reason, kind = verdicts[finding.how]
+        if finding.how == "not written" and _has_said_it(finding):
+            continue
         reads = finding.how == "read"
         classification.record_as(
             reason,
             kind=kind,
-            label=f"{finding.function}: {'read next to ' if reads else ''}{finding.where}",
+            label=f"{finding.function}:output-not-written"
+            if finding.how == "not written"
+            else f"{finding.function}: {'read next to ' if reads else ''}{finding.where}",
             operation=finding.function,
             mechanism=finding.mechanism,
             inherit_mechanism=False,
-            expected="only the declared bytes are read"
-            if reads
-            else "only the output of the call is written",
+            expected=expected.get(finding.how, "only the output of the call is written"),
             actual=ckr_name(finding.rv),
             spec_ref=None if reads else "PKCS#11 v3.2 Sec.5.2",
             summary=finding.text,
         )
     if getattr(report, "when", None) == "teardown":
         red_zones.end_of_test()
+
+
+def _has_said_it(finding: Any) -> bool:
+    """Whether the test itself failed because of this output. Then what is known goes there."""
+    from pkcs11_check import classification
+
+    for record in classification.get_records():
+        if (
+            record.outcome == "fail"
+            and record.operation == finding.function
+            and record.mechanism in (None, finding.mechanism)
+        ):
+            record.detail = {**(record.detail or {}), "output": finding.text}
+            return True
+    return False
 
 
 def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:

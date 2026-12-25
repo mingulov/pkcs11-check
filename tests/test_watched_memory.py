@@ -45,7 +45,7 @@ def _fresh() -> Iterator[None]:
     resets = (C.clear, known_state.forget_everything, red_zones.forget_everything)
     for reset in resets:
         reset()
-    red_zones.watch_pages()
+    red_zones.watch_memory()
     yield
     for reset in resets:
         reset()
@@ -91,8 +91,9 @@ def _read_all(address: int, size: int, more: _Read) -> bytes:
 def _digest(more: _Read) -> bytes:
     seen = []
 
-    def digest(_session: int, data: Any, size: int, _out: Any, out_len: Any) -> int:
+    def digest(_session: int, data: Any, size: int, out: Any, out_len: Any) -> int:
         seen.append(_read_all(_address(data), size, more))
+        ctypes.memset(out, 0xA5, 32)
         out_len[0] = 32
         return OK
 
@@ -794,7 +795,7 @@ _OTHER_LENGTHS = {
 
 @pytest.mark.parametrize("wanted", [True, False])
 def test_the_setting_decides(wanted: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    red_zones.watch_pages(not wanted)
+    red_zones.watch_memory(not wanted)
     monkeypatch.setenv("P11TEST_WATCH_MEMORY", str(int(wanted)))
     ends: list[Callable[[], object]] = []
     plugin._watch_memory(SimpleNamespace(add_cleanup=ends.append))  # type: ignore[arg-type]
@@ -805,7 +806,7 @@ def test_the_setting_decides(wanted: bool, monkeypatch: pytest.MonkeyPatch) -> N
 
 @pytest.mark.parametrize("wanted", [True, False])
 def test_a_probe_does_the_same(wanted: bool) -> None:
-    red_zones.watch_pages(wanted)
+    red_zones.watch_memory(wanted)
     result = run_probe("_echo", {"module_path": "m.so", "variable": red_zones.WATCH_ENV})
     assert result.returncode == 0, result.stderr
     assert f"ECHO_VARIABLE:{wanted and not why_not}" in result.stdout
@@ -833,3 +834,200 @@ def test_a_read_is_less_severe_than_a_write_and_keeps_the_result() -> None:
     assert (read.outcome, read.severity) == ("fail", "HIGH")
     assert (write.outcome, write.severity) == ("fail", "CRITICAL")
     assert read.operation == "C_Digest" and "read next to argument 2" in read.label
+
+
+# -- output that was not written ----------------------------------------------------------
+
+
+def _writes(count: int, reported: int, rv: int = OK, fill: bool = False) -> Any:
+    """C_Digest that writes ``count`` bytes, and reports another number."""
+
+    def digest(_session: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
+        if fill:
+            ctypes.memset(out, 0xA5, out_len[0])
+        ctypes.memmove(out, bytes(range(1, count + 1)), count)
+        out_len[0] = reported
+        return rv
+
+    return _module(C_Digest=digest)
+
+
+def _digest_into(raw: Any, declared: int = 32, room: int = 32) -> bytes:
+    out, length = _bytes(b"\xee" * room), CK_ULONG(declared)
+    raw.C_Digest(SESSION, _bytes(b"abc"), 3, out, ctypes.byref(length))
+    return bytes(out)
+
+
+_WHERE = "argument 4 (CK_BYTE_PTR)"
+
+
+@pytest.mark.parametrize(
+    ("written", "reported", "says"),
+    [
+        (0, 32, f"reported 32 bytes of output in {_WHERE} and wrote none of them"),
+        (0, 4, "reported 4 bytes of output"),
+        (16, 32, "and wrote not the last 16 of them"),
+        (24, 32, "and wrote not the last 8 of them"),
+        (0, 0, ""),
+        (32, 32, ""),
+        (20, 20, ""),
+        (3, 3, ""),
+    ],
+)
+def test_output_that_is_missing_is_found(written: int, reported: int, says: str) -> None:
+    out = _digest_into(_writes(written, reported))
+    # As if there were no pattern: the test compares it with what it had there itself.
+    assert out == bytes(range(1, written + 1)) + b"\xee" * (32 - written)
+    findings = red_zones.take_findings()
+    assert [each.how for each in findings] == (["not written"] if says else [])
+    assert not says or says in findings[0].text
+
+
+@pytest.mark.parametrize(
+    ("written", "reported", "rv"),
+    [
+        (0, 32, ck.CKR_FUNCTION_FAILED),
+        (7, 32, ck.CKR_DATA_INVALID),
+        (0, 64, ck.CKR_BUFFER_TOO_SMALL),
+        (0, 64, ck.CKR_OK),  # the length is wrong, and every test looks at that
+    ],
+)
+def test_after_an_error_nothing_has_to_be_there(written: int, reported: int, rv: int) -> None:
+    out = _digest_into(_writes(written, reported, int(rv)))
+    assert out == bytes(range(1, written + 1)) + b"\xee" * (32 - written)
+    assert not red_zones.take_findings()
+
+
+def test_a_module_may_use_the_rest_of_the_buffer() -> None:
+    """The caller sees that too, also behind the declared length."""
+    out = _digest_into(_writes(32, 32, fill=True), declared=64, room=80)
+    assert out == bytes(range(1, 33)) + b"\xa5" * 32 + b"\xee" * 16
+    assert not red_zones.take_findings()
+
+
+def test_data_in_the_output_buffer_is_not_overwritten() -> None:
+    """ "It is OK if pData and pEncryptedData point to the same location." """
+    seen = []
+
+    def digest(_session: int, data: Any, size: int, _out: Any, out_len: Any) -> int:
+        seen.append(ctypes.string_at(data, size))
+        out_len[0] = 32
+        return OK
+
+    memory, length = _bytes(b"d" * 32), CK_ULONG(32)
+    _module(C_Digest=digest).C_Digest(SESSION, memory, 32, memory, ctypes.byref(length))
+    assert seen == [b"d" * 32] == [bytes(memory)]
+    assert not red_zones.take_findings()
+
+
+def test_each_call_has_another_pattern() -> None:
+    seen = set()
+
+    def random(_session: int, out: Any, size: int) -> int:
+        seen.add(ctypes.string_at(out, size))
+        ctypes.memset(out, 0xA5, size)
+        return OK
+
+    raw, sizes = _module(C_GenerateRandom=random), [32] * 100 + [1 << 16, (1 << 17) + 5]
+    for size in sizes:
+        assert raw.C_GenerateRandom(SESSION, _bytes(bytes(size)), size) == OK
+    assert len(seen) == len(sizes) and not red_zones.take_findings()
+    red_zones.end_of_test()
+    before = set(seen)
+    raw.C_GenerateRandom(SESSION, _bytes(bytes(32)), 32)
+    assert seen == before, "it is the same when a test is repeated"
+
+
+def test_the_length_may_be_the_one_that_was_asked_for() -> None:
+    def random(_session: int, _out: Any, _size: int) -> int:
+        return OK
+
+    raw = _module(C_GenerateRandom=random)
+    raw.C_GenerateRandom(SESSION, _bytes(bytes(24)), 24)
+    (finding,) = red_zones.take_findings()
+    assert "reported 24 bytes of output in argument 2 (CK_BYTE_PTR)" in finding.text
+
+
+@pytest.mark.parametrize("written", [1, 2])
+def test_found_objects_are_written(written: int) -> None:
+    def find(_session: int, handles: Any, _most: int, count: Any) -> int:
+        for i in range(written):
+            handles[i] = 5 + i
+        count[0] = 2
+        return OK
+
+    handles, count = (CK_ULONG * 10)(), CK_ULONG()
+    _module(C_FindObjects=find).C_FindObjects(SESSION, handles, 10, ctypes.byref(count))
+    assert list(handles)[:3] == [5, 5 + 1 if written == 2 else 0, 0]
+    if ctypes.sizeof(CK_ULONG) == 8:
+        assert len(red_zones.take_findings()) == 2 - written
+
+
+def _read_values(write: Callable[[Any], None], *rows: tuple[int, int], rv: int = OK) -> list[bytes]:
+    def get(_session: int, _object: int, given: Any, _count: int) -> int:
+        write(given)
+        return rv
+
+    buffers = [_bytes(b"\xee" * size) for _, size in rows]
+    given = (CK_ATTRIBUTE * len(rows))()
+    for row, (kind, size), buffer in zip(given, rows, buffers, strict=True):
+        row.type, row.pValue, row.ulValueLen = kind, ctypes.addressof(buffer), size
+    given._buffers = buffers
+    _module(C_GetAttributeValue=get).C_GetAttributeValue(SESSION, 1, given, len(rows))
+    return [bytes(each) for each in buffers]
+
+
+def test_the_value_of_an_attribute_is_written() -> None:
+    def write(given: Any) -> None:
+        ctypes.memmove(given[0].pValue, b"label", 5)
+        given[0].ulValueLen = 5
+        given[2].ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
+
+    values = _read_values(
+        write, (ck.CKA_LABEL, 20), (ck.CKA_ID, 20), (ck.CKA_VALUE, 20), (ck.CKA_TOKEN, 1)
+    )
+    assert values == [b"label" + b"\xee" * 15, b"\xee" * 20, b"\xee" * 20, b"\xee"]
+    (finding,) = red_zones.take_findings()
+    assert "reported 20 bytes of output in the buffer for CKA_ID and wrote none" in finding.text
+    _read_values(lambda _given: None, (ck.CKA_ID, 20), rv=int(ck.CKR_OBJECT_HANDLE_INVALID))
+    assert not red_zones.take_findings()
+
+
+@pytest.mark.parametrize("kind", [ck.CKA_WRAP_TEMPLATE, ck.CKA_VENDOR_DEFINED | 7])
+def test_a_value_that_may_be_input_stays_as_it_is(kind: int) -> None:
+    seen = []
+
+    def write(given: Any) -> None:
+        seen.append(ctypes.string_at(given[0].pValue, 24))
+
+    assert _read_values(write, (kind, 24)) == [b"\xee" * 24] == seen
+    assert not red_zones.take_findings()
+
+
+def test_a_fault_that_the_test_has_seen_is_one_finding() -> None:
+    record = {"operation": "C_Digest", "actual": "CKR_OK", "label": "C_Digest:output-not-written"}
+    C.record_as("self_contradiction", kind="metadata", **record)
+    _digest_into(_writes(0, 32))
+    _record_red_zones(SimpleNamespace(when="call", outcome="failed"))
+    (only,) = C.get_records()
+    assert only.detail is not None and "wrote none of them" in only.detail["output"]
+    C.clear()
+    _digest_into(_writes(0, 32))
+    red_zones.end_of_test()
+    _digest_into(_writes(0, 32))
+    _record_red_zones(SimpleNamespace(when="call", outcome="passed"))
+    (only,) = C.get_records()
+    assert (only.outcome, only.severity, only.label) == ("fail", "HIGH", record["label"])
+
+
+def test_without_the_setting_nothing_is_filled() -> None:
+    red_zones.watch_memory(False)
+    seen = []
+
+    def digest(_session: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
+        seen.append(ctypes.string_at(out, 32))
+        out_len[0] = 32
+        return OK
+
+    assert _digest_into(_module(C_Digest=digest)) == b"\xee" * 32 == seen[0]
+    assert not red_zones.take_findings()

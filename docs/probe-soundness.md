@@ -223,3 +223,21 @@ What it cannot see:
 - Everything that is left alone above: lies about a length, asynchronous sessions, parameters of
   vendors, plain `ctypes` calls.
 - If threads make calls at the same time, a thread of the module that reads for another call.
+
+## Output that was reported and not written
+
+A module that returns `CKR_OK` with a length and leaves the buffer as it was hands old data to the
+application. Zeros or the result of an earlier call can even look right. So, with `watch_memory`, an
+output buffer and each value in `C_GetAttributeValue` has a pattern in it before the call, another
+one each time. "That cryptographic output is placed there, and CKR_OK is returned" (section 5.2), so
+the pattern may not be in the reported output. If its last eight bytes, or all of four bytes or
+more, still have the pattern, the test fails as `self_contradiction`. If the test has failed because
+of the same call already, for example the check of `test_output_fields_written.py`, the text goes to
+that finding instead of a second one.
+
+The test sees its own bytes again wherever the module wrote nothing, and after an error too. A module
+may use the whole buffer for its work. Left as they are: a buffer that also has data for the call,
+outputs of less than four bytes or more than 1 MiB, inner templates, and attributes of vendors. If a
+module leaves out fewer than eight bytes at the end, the test gets the pattern there and there is no
+finding of this kind. Single numbers and structures have no pattern: what they must have is for the
+tests to say.
