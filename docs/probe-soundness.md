@@ -127,3 +127,12 @@ internal-arithmetic bug. Keep these as-is.
 - [ ] Do I have a *specific* argument that the module behaved correctly?
 
 If you cannot check all three, it is a finding. Report it.
+
+## Reads beside a buffer: pages that nobody may touch
+
+`raw/forbidden_pages.py` has memory for the arguments of a call, in which a buffer ends directly in
+front of a page that has never been used, or starts directly behind one. After the call the kernel
+tells (`mincore`) whether that page is in use now. A read beside the buffer is found that way, and
+so is a pointer that the module kept and used after the call. No signal handler is installed, so a
+crash of the module ends exactly as without this. How far behind the buffer a read was is not
+known, only that it was in the next page. It works on Linux; elsewhere `available()` is false.

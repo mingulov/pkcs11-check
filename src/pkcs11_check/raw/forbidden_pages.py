@@ -81,7 +81,10 @@ class Pool:
         self._base = ctypes.addressof(ctypes.c_char.from_buffer(self._memory))
         self._touched = (ctypes.c_ubyte * pages)()
         self._mincore = _mincore()
-        self._regions = [Region(None, 0, 0, slot) for slot in range(slots)]
+        self._regions = [
+            Region(None, self._base + (slot * self._span + 1) * PAGE, self.room, slot)
+            for slot in range(slots)
+        ]
         self._open: set[int] = set()
         self._next = 0
         # One byte for each page, as mincore has it.

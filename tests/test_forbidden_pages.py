@@ -274,6 +274,14 @@ def test_a_long_read_is_one_fault_of_the_buffer_where_it_began(libc: Any) -> Non
 
 
 @linux
+def test_a_wild_write_into_memory_of_nobody_is_found(libc: Any) -> None:
+    pool = Pool(slots=2)
+    first = _place(pool, bytes(PAGE), "data")
+    libc.memset(first.address + 4 * PAGE + 9, 1, 2)
+    assert _short(pool.take_hits()) == [(None, "after the call", "write", 10, 11)]
+
+
+@linux
 def test_a_system_call_that_reads_too_far_is_found(libc: Any) -> None:
     """With a page that is closed it would fail with EFAULT, and nobody would know why."""
     pool = Pool(slots=2)
