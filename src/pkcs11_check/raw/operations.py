@@ -21,7 +21,7 @@ import ctypes
 import hashlib
 from typing import Any, NamedTuple
 
-from . import known_state
+from . import key_login, known_state
 from .known_state import asks_for_login, is_known_key
 from .rv import NO_REASON_RVS, Asked, Work, last_call, this_test
 from .types_std import CKR_BUFFER_TOO_SMALL, CKR_OK
@@ -96,9 +96,15 @@ STARTS = frozenset(start for does in DOES.values() for start in does.starts)
 #: These can end every operation of a session, or replace it.
 _ENDS_ALL = frozenset({"C_CloseSession", "C_SessionCancel", "C_SetOperationState"})
 
+_CHANGE_A_PIN = frozenset({"C_InitPIN", "C_InitToken", "C_SetPIN"})
+
 #: The calls that `follow` needs to see.
 CHANGES = (
-    STARTS | _ENDS_ALL | DOES.keys() | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair"}
+    STARTS
+    | _ENDS_ALL
+    | DOES.keys()
+    | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair"}
+    | _CHANGE_A_PIN
 )
 
 
@@ -456,6 +462,8 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
             _running.pop(key, None)
     elif name in ("C_CloseAllSessions", "C_Finalize"):
         _running.clear()
+    elif name in _CHANGE_A_PIN:
+        key_login.pin_changed()
     elif rv == _OK and name == "C_GenerateKeyPair" and len(args) > 7:
         one, other = (_of_key(_number(getattr(args[n], "_obj", None))) for n in (6, 7))
         if one is not None and other is not None:

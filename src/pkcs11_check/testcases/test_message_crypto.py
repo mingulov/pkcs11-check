@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
@@ -43,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -189,6 +191,14 @@ def _handle_message_rv(rv: int, context: str, *, advertised: bool = False) -> No
     )
 
 
+def _key_wants_login(rs: Any, key: int, rv: int) -> bool:
+    """The first use of ``key`` got ``rv``: whether to start again, with a login of the key."""
+    if not key_login.wanted(rs.raw, rs.sh, key, rv):
+        return False
+    end_message(rs.raw, rs.sh, "C_MessageSignFinal")
+    return True
+
+
 def _message_sign(
     rs: Any,
     key: int,
@@ -204,10 +214,13 @@ def _message_sign(
     rv = rs.raw.C_MessageSignInit(rs.sh, packed.byref(), key)
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_MessageSignInit", advertised=True)
+    key_login.log_in(rs.raw, rs.sh, key)
 
     in_buf = to_ubyte_buf(data)
     sig_len = CK_ULONG(0)
     rv = rs.raw.C_SignMessage(rs.sh, None, 0, in_buf, len(data), None, byref(sig_len))
+    if _key_wants_login(rs, key, rv):
+        return _message_sign(rs, key, mechanism, data)
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_SignMessage (size)", advertised=True)
     sig_buf = (ctypes.c_ubyte * sig_len.value)()
@@ -328,20 +341,27 @@ def _message_sign_multipart(
         _handle_message_rv(rv, "C_MessageSignInit", advertised=True)
     if not parts:
         raise ValueError("multipart message signing requires at least one part")
+    key_login.log_in(rs.raw, rs.sh, key)
 
     rv = rs.raw.C_SignMessageBegin(rs.sh, None, 0)
+    if _key_wants_login(rs, key, rv):
+        return _message_sign_multipart(rs, key, mechanism, parts)
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_SignMessageBegin", advertised=True)
 
     for part in parts[:-1]:
         in_buf = to_ubyte_buf(part)
         rv = rs.raw.C_SignMessageNext(rs.sh, None, 0, in_buf, len(part), None, None)
+        if _key_wants_login(rs, key, rv):
+            return _message_sign_multipart(rs, key, mechanism, parts)
         if rv != CKR_OK:
             _handle_message_rv(rv, "C_SignMessageNext", advertised=True)
 
     final_buf = to_ubyte_buf(parts[-1])
     sig_len = CK_ULONG(0)
     rv = rs.raw.C_SignMessageNext(rs.sh, None, 0, final_buf, len(parts[-1]), None, byref(sig_len))
+    if _key_wants_login(rs, key, rv):
+        return _message_sign_multipart(rs, key, mechanism, parts)
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_SignMessageNext (size)", advertised=True)
     sig_buf = (ctypes.c_ubyte * sig_len.value)()

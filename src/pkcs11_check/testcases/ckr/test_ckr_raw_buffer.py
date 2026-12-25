@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
@@ -56,7 +57,6 @@ from pkcs11_check.testcases.ckr._subprocess import (
     setup_refused_record,
 )
 from pkcs11_check.testcases.conftest import (
-    MAX_QUERY_EXCESS,
     skip_unless_mechanism_flag,
 )
 
@@ -697,6 +697,9 @@ class BufferProbeSchema:
     count_mode: CountMode = "none"
     count_min: int | None = None
     count_max: int | None = None
+    #: PKCS#11 v3.2 section 5.2 holds: CKR_BUFFER_TOO_SMALL comes with "at least the number of
+    #: bytes needed". Without this it has to name the exact number, as for lists and attributes.
+    at_least: bool = False
 
 
 def _collect_buffer_measurement(
@@ -745,6 +748,16 @@ def _collect_buffer_measurement(
             return None
         values[name] = parsed
         return parsed
+
+    def far_above(what: str, named: int, needed: int) -> None:
+        if named - needed > MAX_QUERY_EXCESS:
+            add(
+                "honest_deviation",
+                kind="metadata",
+                summary=(
+                    f"{context}: {what} {named}, far above the {needed} bytes that the output needs"
+                ),
+            )
 
     ckr = parse("CKR", required="CKR" in schema.required_fields)
     overwritten = parse("GUARD_OVERWRITTEN", required="GUARD_OVERWRITTEN" in schema.required_fields)
@@ -795,35 +808,34 @@ def _collect_buffer_measurement(
             and expected_returned is not None
             and returned != expected_returned
         ):
-            add(
-                "self_contradiction",
-                kind="metadata",
-                summary=(
-                    f"{context}: {'the answer' if ckr is None else ckr_name(ckr)} came with "
-                    f"the count {returned}, expected {expected_returned}"
-                ),
-            )
-    elif schema.count_mode == "query" and count_is_observable:
-        # The query may name more than the output needs; with a buffer the length is exact.
-        if initial is not None and returned is not None and returned > initial:
-            add(
-                "self_contradiction",
-                kind="metadata",
-                summary=(
-                    f"{context}: the length query returned {initial}, "
-                    f"but the output needs {returned}"
-                ),
-            )
-        elif initial is not None and returned is not None:
-            if initial - returned > MAX_QUERY_EXCESS:
+            too_small = schema.at_least and ckr == int(CKR_BUFFER_TOO_SMALL)
+            if not too_small or returned < expected_returned:
+                least = "at least " if too_small else ""
                 add(
-                    "honest_deviation",
+                    "self_contradiction",
                     kind="metadata",
                     summary=(
-                        f"{context}: the length query returned {initial}, far above the "
-                        f"{returned} bytes that the output needs"
+                        f"{context}: {'the answer' if ckr is None else ckr_name(ckr)} came with "
+                        f"the count {returned}, expected {least}{expected_returned}"
                     ),
                 )
+            else:
+                far_above("CKR_BUFFER_TOO_SMALL came with", returned, expected_returned)
+    elif schema.count_mode == "query" and count_is_observable:
+        # Both may name more than the output needs, which the retry tells. Without a retry the
+        # answer to the small buffer is the only measure.
+        retried = parse("RETRY_LENGTH") if fields.get("RETRY_CKR") is not None else None
+        needs = returned if retried is None else retried
+        if initial is not None and needs is not None and needs > initial:
+            add(
+                "self_contradiction",
+                kind="metadata",
+                summary=(
+                    f"{context}: the length query returned {initial}, but the output needs {needs}"
+                ),
+            )
+        elif initial is not None and needs is not None:
+            far_above("the length query returned", initial, needs)
     elif schema.count_mode == "range" and count_is_observable and returned is not None:
         lower = schema.count_min if schema.count_min is not None else schema.expected_count
         upper = schema.count_max
@@ -974,6 +986,16 @@ def _collect_buffer_measurement(
     retry_reference = (
         values.get(schema.retry_length_reference) if schema.retry_length_reference else initial
     )
+    if (
+        schema.at_least
+        and schema.retry_length_reference is not None
+        and retry_length is not None
+        and retry_reference is not None
+        and 0 < retry_length <= retry_reference
+    ):
+        # The retry with this capacity worked, and its output is compared elsewhere.
+        far_above("CKR_BUFFER_TOO_SMALL came with the length", retry_reference, retry_length)
+        retry_reference = retry_length
     if retry_length is not None and (
         retry_length <= 0 or retry_reference is not None and retry_length != retry_reference
     ):
@@ -1091,6 +1113,7 @@ def classify_buffer_measurement(
     success_effect_fields: tuple[str, ...] = (),
     retry_usable: bool = False,
     retry_length_reference: str | None = None,
+    at_least: bool = False,
 ) -> Classification | None:
     """Classify a buffer probe using its explicit, per-probe protocol schema."""
     schema = BufferProbeSchema(
@@ -1107,6 +1130,7 @@ def classify_buffer_measurement(
         count_mode=count_mode,
         count_min=count_min,
         count_max=count_max,
+        at_least=at_least,
     )
     failures = _collect_buffer_measurement(
         fields, schema=schema, context=context, validate_required=True
@@ -1172,6 +1196,7 @@ def _check_buffer_probe(
     success_effect_fields: tuple[str, ...] = (),
     retry_usable: bool = False,
     retry_length_reference: str | None = None,
+    at_least: bool = False,
 ) -> None:
     """Apply provider effects before process precedence for one buffer probe."""
     process_complete = (
@@ -1272,6 +1297,7 @@ def _check_buffer_probe(
         count_mode=count_mode,
         count_min=count_min,
         count_max=count_max,
+        at_least=at_least,
     )
     # A non-normal process disposition is authoritative.  We still collect complete
     # fields already emitted by the child, but never fabricate missing-field harness
@@ -1487,6 +1513,7 @@ class TestBufferTooSmall:
             probe="digest_buffer_too_small",
             expected_count=32,
             count_mode="exact",
+            at_least=True,
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1501,6 +1528,7 @@ class TestBufferTooSmall:
             context="C_Encrypt undersized buffer",
             expected_count=16,
             count_mode="exact",
+            at_least=True,
         )
 
     def test_sign_buffer_too_small(self, p11_config: Any) -> None:
@@ -1513,6 +1541,7 @@ class TestBufferTooSmall:
             context="C_Sign undersized buffer",
             expected_count=256,
             count_mode="exact",
+            at_least=True,
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1654,9 +1683,8 @@ class TestDecryptBufferTooSmallGuards:
             err,
             context="C_Decrypt AES-CBC-PAD undersized output buffer guard",
             expected_count=len(b"cbc-pad-output"),
-            count_mode="range",
-            count_min=len(b"cbc-pad-output"),
-            count_max=16,
+            count_mode="exact",
+            at_least=True,
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1683,6 +1711,7 @@ class TestDecryptBufferTooSmallGuards:
                 "OUTPUT_LENGTH_WITHIN_DECLARED",
             ),
             retry_length_reference="NEEDED",
+            at_least=True,
         )
 
     def test_aes_cbc_pad_encrypt_final_buffer_too_small_preserves_guard_and_retries(
@@ -1705,6 +1734,7 @@ class TestDecryptBufferTooSmallGuards:
                 "OUTPUT_LENGTH_WITHIN_DECLARED",
             ),
             retry_length_reference="NEEDED",
+            at_least=True,
         )
 
     def test_aes_cbc_pad_decrypt_final_buffer_too_small_preserves_guard_and_retries(
@@ -1727,6 +1757,7 @@ class TestDecryptBufferTooSmallGuards:
                 "OUTPUT_LENGTH_WITHIN_DECLARED",
             ),
             retry_length_reference="NEEDED",
+            at_least=True,
         )
 
 
@@ -1744,6 +1775,7 @@ class TestByteOutputBufferTooSmallGuards:
             require_initial_count=True,
             count_mode="query",
             retry_length_reference="RETURNED_COUNT",
+            at_least=True,
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1774,6 +1806,7 @@ class TestByteOutputBufferTooSmallGuards:
             require_initial_count=True,
             count_mode="query",
             retry_length_reference="RETURNED_COUNT",
+            at_least=True,
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )
@@ -1790,6 +1823,7 @@ class TestByteOutputBufferTooSmallGuards:
             require_initial_count=True,
             count_mode="query",
             retry_length_reference="RETURNED_COUNT",
+            at_least=True,
             require_retry=True,
             retry_effect_fields=("RETRY_OUTPUT_CORRECT",),
         )

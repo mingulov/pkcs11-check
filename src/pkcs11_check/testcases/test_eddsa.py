@@ -48,6 +48,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._ec_export import RawECPointFamily, read_raw_ec_point_or_xfail
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -99,6 +100,13 @@ def _verify_eddsa_params(rs: Any, pub: int, data: bytes, sig: bytes, mech_param:
 def _sign_eddsa(rs: Any, priv: int, data: bytes) -> bytes:
     """Sign RFC8410 pure data with CKM_EDDSA and explicit NULL params."""
     return _sign_eddsa_params(rs, priv, data, mech_simple(CKM_EDDSA))
+
+
+def _sign_of_length(rs: Any, priv: int, size: int) -> bytes:
+    """Sign ``size`` bytes. A module may have a limit on that."""
+    return large_request(
+        lambda length: _sign_eddsa(rs, priv, b"a" * length), size, "C_Sign", mechanism=CKM_EDDSA
+    )
 
 
 def _verify_eddsa(rs: Any, pub: int, data: bytes, sig: bytes) -> bool:
@@ -281,9 +289,8 @@ class TestEdDSASignVerify:
         """Ed25519 signatures are always exactly 64 bytes."""
         rs = p11_raw_session
         _, priv = ed25519_keypair
-        for data in [b"", b"x", b"a" * 1000]:
-            sig = _sign_eddsa(rs, priv, data)
-            assert len(sig) == 64
+        for size in (0, 1, 1000):
+            assert len(_sign_of_length(rs, priv, size)) == 64
 
     def test_different_data_different_signatures(
         self, p11_raw_session: Any, ed25519_keypair: tuple[int, int]
@@ -464,9 +471,8 @@ class TestEd448:
         """Ed448 signatures are always exactly 114 bytes."""
         rs = p11_raw_session
         _, priv = ed448_keypair
-        for data in [b"", b"x", b"a" * 1000]:
-            sig = _sign_eddsa(rs, priv, data)
-            assert len(sig) == 114
+        for size in (0, 1, 1000):
+            assert len(_sign_of_length(rs, priv, size)) == 114
 
 
 # ---------------------------------------------------------------------------
