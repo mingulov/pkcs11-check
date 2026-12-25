@@ -117,6 +117,7 @@ All workers then use the same server at the same time. Before you rely on the re
 - **Compare once with one worker.** A test that passes alone and fails with four workers has met a limit of the server, or a value that all slots share.
 - **A server that dies takes all slots with it.** Stop the run then: the failures after that point say nothing about the module.
 - **A request that never ends keeps costing time.** The test ends at its `--timeout`, but the server can go on computing and slow down the other slots. A timeout in another file can come from this. Repeat that file on a fresh server before you call it a finding.
+- **Some tests use new random keys in each run.** A test that differs once can depend on such a value and not on the number of slots. Repeat it with one worker too.
 - **Keep the store in memory** if the server can do that. The tests make and delete many objects.
 
 The repository has two scripts for local runs and for its own CI. They make the tokens in memory, write the worker list, run the command and delete everything afterwards. Both need Linux.

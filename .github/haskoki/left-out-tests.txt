@@ -1,4 +1,0 @@
-# Not run in this job for now.
-src/pkcs11_check/testcases/ckr/test_ckr_object.py::TestCreateObjectErrors::test_missing_key_type
-src/pkcs11_check/testcases/test_ike.py::TestIKEPRFDerive::test_derive_aes128
-src/pkcs11_check/testcases/test_otp.py::TestHOTP::test_hotp_generate_otp
