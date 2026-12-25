@@ -986,12 +986,16 @@ def _collect_buffer_measurement(
     retry_reference = (
         values.get(schema.retry_length_reference) if schema.retry_length_reference else initial
     )
-    named = schema.retry_length_reference is not None and schema.at_least
-    if retry_length is not None and retry_length > 0 and named and retry_reference is not None:
+    if (
+        schema.at_least
+        and schema.retry_length_reference is not None
+        and retry_length is not None
+        and retry_reference is not None
+        and 0 < retry_length <= retry_reference
+    ):
         # The retry with this capacity worked, and its output is compared elsewhere.
-        if retry_length <= retry_reference:
-            far_above("CKR_BUFFER_TOO_SMALL came with the length", retry_reference, retry_length)
-            retry_reference = retry_length
+        far_above("CKR_BUFFER_TOO_SMALL came with the length", retry_reference, retry_length)
+        retry_reference = retry_length
     if retry_length is not None and (
         retry_length <= 0 or retry_reference is not None and retry_length != retry_reference
     ):
