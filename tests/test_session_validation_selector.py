@@ -125,5 +125,6 @@ def test_bits_that_no_validation_names_are_an_expected_failure(
     _named(monkeypatch, objects)
     with pytest.raises(pytest.xfail.Exception, match="no CKO_VALIDATION object"):
         _invoke([], bits=bits)
-    (record,) = classification.get_records()
-    assert (record.reason, record.kind) == ("honest_deviation", "metadata")
+    records = classification.get_records()
+    assert len(records) == 1 + objects.count({})  # an object without its flag is named too
+    assert {(each.reason, each.kind) for each in records} == {("honest_deviation", "metadata")}

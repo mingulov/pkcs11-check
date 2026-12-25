@@ -95,6 +95,13 @@ def sample_cert_der() -> bytes:
     return cert.public_bytes(serialization.Encoding.DER)
 
 
+def _copies_of(rs: Any, der: bytes, attrs: dict[int, Any]) -> list[int]:
+    """The certificates with ``attrs`` whose content is ``der``, whatever else a search gives."""
+    wanted = template_from_dict({CKA_CLASS: CKO_CERTIFICATE, **attrs})
+    found = find_objects_exhaustive(rs.raw, rs.sh, wanted)
+    return [h for h in found if read_or_none(rs.raw, rs.sh, h, CKA_VALUE) == der]
+
+
 class TestCertificateLifecycle:
     """Verify certificate object persistence and modifiability."""
 
@@ -171,19 +178,13 @@ class TestCertificateLifecycle:
         finally:
             close_session_quietly(rs.raw, writer)
 
-        certificate: dict[int, Any] = {CKA_CLASS: CKO_CERTIFICATE}
-        ours: list[int] = []
         # A module may choose its own label, so its other certificates are looked at last.
-        for wanted in ({**certificate, CKA_LABEL: label}, certificate):
-            found = find_objects_exhaustive(rs.raw, rs.sh, template_from_dict(wanted))
-            ours = [
-                h for h in found if read_or_none(rs.raw, rs.sh, h, CKA_VALUE) == sample_cert_der
-            ]
-            if ours:
-                break
-        for h in ours:
-            destroy_quietly(rs.raw, rs.sh, h)
-        if not ours:
+        copies = _copies_of(rs, sample_cert_der, {CKA_LABEL: label}) or _copies_of(
+            rs, sample_cert_der, {}
+        )
+        for copy in copies:
+            destroy_quietly(rs.raw, rs.sh, copy)
+        if not copies:
             C.fail_as(
                 "self_contradiction",
                 kind="lifecycle",

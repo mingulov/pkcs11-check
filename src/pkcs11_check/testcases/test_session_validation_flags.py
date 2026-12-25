@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKS_LAST_VALIDATION_OK,
 )
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 
 pytestmark = [pytest.mark.needs_function("C_GetSessionValidationFlags")]
 
@@ -42,10 +43,14 @@ def _named_flags(rs: Any) -> int:
     named = 0
     objects = template(attr_ulong(CKA_CLASS, CKO_VALIDATION))
     for handle in find_objects_exhaustive(rs.raw, rs.sh, objects):
-        value = read_attributes(rs.raw, rs.sh, handle, [CKA_VALIDATION_FLAG]).get(
-            CKA_VALIDATION_FLAG
+        value = attr_or_record(
+            read_attributes(rs.raw, rs.sh, handle, [CKA_VALIDATION_FLAG]),
+            CKA_VALIDATION_FLAG,
+            label="CKO_VALIDATION:CKA_VALIDATION_FLAG",
+            inherit_mechanism=False,
         )
-        named |= value if isinstance(value, int) else 0
+        if value is not MISSING_ATTRIBUTE and isinstance(value, int):
+            named |= value
     return named
 
 
