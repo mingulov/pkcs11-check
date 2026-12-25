@@ -14,7 +14,9 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.types_std import CKM_EDDSA
 from pkcs11_check.testcases._eddsa_public_key import probe_eddsa_public_key_encodings
+from pkcs11_check.testcases._genuine_data import require_verified
 
 pytestmark = pytest.mark.kat
 REQUIRED_MECHANISMS = ["EDDSA"]
@@ -59,6 +61,8 @@ def test_eddsa_public_key_encoding_support(p11_raw_session: Any) -> None:
         return
 
     if support["der"]:
+        # A module that takes the raw bytes for a DER value has read another key. What it then
+        # says about the signature is no verdict about this one.
         classify(
             "not_operational",
             kind="crypto",
@@ -71,6 +75,17 @@ def test_eddsa_public_key_encoding_support(p11_raw_session: Any) -> None:
             ),
         )
 
+    if False in support.values():
+        require_verified(
+            False,
+            mechanism=CKM_EDDSA,
+            label="EDDSA:public-key-encoding",
+            summary=(
+                "C_Verify called the genuine signature of the RFC 8032 Ed25519 vector invalid, "
+                "with every form of CKA_EC_POINT that C_CreateObject took"
+            ),
+        )
+
     classify(
         "not_operational",
         kind="crypto",
@@ -78,6 +93,7 @@ def test_eddsa_public_key_encoding_support(p11_raw_session: Any) -> None:
         operation="C_Verify",
         mechanism="EDDSA",
         summary=(
-            "EdDSA cannot verify the RFC 8032 Ed25519 vector with raw or DER-wrapped CKA_EC_POINT"
+            "The module refused the key or the mechanism for the RFC 8032 Ed25519 vector, with "
+            "raw and with DER-wrapped CKA_EC_POINT"
         ),
     )

@@ -14,8 +14,10 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import _eddsa_public_key as eddsa_keys
 from pkcs11_check.testcases import _genuine_data as genuine
 from pkcs11_check.testcases import _genuine_step as genuine_step
+from pkcs11_check.testcases import test_eddsa_public_key_encoding as eddsa_encoding
 from pkcs11_check.testcases._operability import Operability, OperabilityResult
 from pkcs11_check.testcases.acvp import test_acvp_rsa as acvp_rsa
 from pkcs11_check.testcases.wycheproof import test_wycheproof as wycheproof
@@ -243,3 +245,64 @@ def test_the_error_of_a_valid_vector(module: Any, code: int, wanted: str) -> Non
     ended, reason = verdict(call)
     assert ended == wanted
     assert (reason == "wrong_result") is (wanted == "fail")
+
+
+# --- The forms of an EdDSA key ---------------------------------------------------------------
+
+_REFUSED = int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+
+
+def _forms(monkeypatch: pytest.MonkeyPatch, **answers: Any) -> None:
+    """``answers`` has True, False or a code for the raw and for the DER form of the key."""
+
+    def verify(*_args: Any, profile: Any, **_kwargs: Any) -> bool:
+        answer = answers[profile.point_encoding]
+        if isinstance(answer, bool):
+            return answer
+        return bool(refusing(answer, "C_CreateObject")())
+
+    replace(monkeypatch, eddsa_keys, _try_verify_with_profile=verify, _PROFILE_CACHE={})
+
+
+@pytest.mark.parametrize(
+    ("raw", "der", "wanted"),
+    [
+        (True, _REFUSED, ("pass", None)),
+        (True, False, ("pass", None)),
+        (False, _REFUSED, _WRONG),
+        (_REFUSED, False, _WRONG),
+        (False, False, _WRONG),
+        # The module reads the bare bytes as a DER value, and so another key.
+        (False, True, ("xfail", "not_operational")),
+        (_REFUSED, True, ("xfail", "not_operational")),
+        (_REFUSED, _REFUSED, ("xfail", "not_operational")),
+    ],
+)
+def test_the_forms_of_an_eddsa_key(
+    monkeypatch: pytest.MonkeyPatch, raw: Any, der: Any, wanted: tuple[str, str | None]
+) -> None:
+    _forms(monkeypatch, raw=raw, der=der)
+    call = lambda: eddsa_encoding.test_eddsa_public_key_encoding_support(_RS)  # noqa: E731
+    assert verdict(call) == wanted
+
+
+_GIVEN: dict[str, Any] = dict(ec_params=b"", public_key=b"", message=b"", signature=b"")
+
+
+@pytest.mark.parametrize(
+    ("raw", "der", "form"),
+    [(False, _REFUSED, "raw"), (_REFUSED, False, "der"), (False, False, "raw")],
+)
+def test_a_refused_form_does_not_hide_the_verdict_about_another(
+    monkeypatch: pytest.MonkeyPatch, raw: Any, der: Any, form: str
+) -> None:
+    """The vectors then go to C_Verify, and the genuine ones fail."""
+    _forms(monkeypatch, raw=raw, der=der)
+    assert eddsa_keys.select_eddsa_public_key_encoding(object(), 1, **_GIVEN) == form
+
+
+def test_a_module_that_refuses_every_form_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    _forms(monkeypatch, raw=_REFUSED, der=_REFUSED)
+    with pytest.raises(AssertionError) as refused:
+        eddsa_keys.select_eddsa_public_key_encoding(object(), 1, **_GIVEN)
+    assert getattr(refused.value, "rv", None) == _REFUSED
