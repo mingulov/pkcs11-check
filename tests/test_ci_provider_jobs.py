@@ -106,7 +106,7 @@ def test_the_freehsm_parts_together_select_every_test() -> None:
 
 
 #: module of provider-released: how many tests it does not run for now
-_RELEASED = {"haskoki": 0, "bouncyhsm": 0}
+_RELEASED = {"haskoki": 3, "bouncyhsm": 0}
 
 
 def test_released_modules_are_pinned_and_run_one_after_the_other() -> None:

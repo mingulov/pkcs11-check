@@ -237,6 +237,28 @@ jobs:
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
           uv run python scripts/check_smoke_results.py "$smoke"
+      - name: NSS slot 0 (mechanisms and functions that no other job has)
+        # Slot 0 needs no login. It has CDMF, MD2, the DES, RC2 and SEED MACs,
+        # C_GetOperationState and the combined digest and cipher functions.
+        env:
+          P11TEST_DISABLED_TESTS_FILE: .github/nss-smoke/slot0-deselected.txt
+        run: |
+          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          tests=src/pkcs11_check/testcases
+          results="$(mktemp -d)/results.json"
+          uv run pkcs11-check test \
+            "$tests"/test_mech_{digest,encrypt,sign,derive,state,lifecycle}.py \
+            "$tests"/test_{des,dual_function}.py \
+            "$tests"/ckr/test_ckr_{dual,state}.py \
+            "$tests"/security/test_operation_state_uaf.py \
+            --module "$MOD" \
+            --slot 0 \
+            --timeout 60 \
+            --isolation auto \
+            --output json --output-file "$results" || exit $?
+          uv run python scripts/check_smoke_results.py "$results"
+          uv run python scripts/check_run_floor.py "$results" 280
+
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
