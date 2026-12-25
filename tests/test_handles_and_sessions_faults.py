@@ -446,6 +446,17 @@ def test_the_number_may_be_that_of_an_object_without_a_label(
     assert any(each is users for each in module.objects.values())
 
 
+def test_a_slow_module_with_many_objects_is_not_asked_for_every_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = HandleModule()
+    rs = _session(module)
+    _own_objects.OwnObjects(rs).make((DATA,))
+    assert _own_objects.is_of_nobody(module, rs.sh, 9999, int(ck.CKR_OK), b"")
+    monkeypatch.setattr(_own_objects, "_MOST_SECONDS", -1.0)
+    assert not _own_objects.is_of_nobody(module, rs.sh, 9999, int(ck.CKR_OK), b"")
+
+
 def test_a_hardware_feature_is_not_in_a_search_for_everything() -> None:
     class Clock(HandleModule):
         def C_GetAttributeValue(self, sh: int, handle: int, *args: Any) -> int:  # noqa: N802

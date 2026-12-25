@@ -94,6 +94,28 @@ def test_an_object_that_hides_only_whether_it_is_of_the_token_is_not_counted(kin
     assert 5 in token.objects
 
 
+def test_other_objects_cost_one_call_each_and_a_slow_module_ends_the_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _token()
+    certificate = {int(CKA_CLASS): ulong(int(CKO_CERTIFICATE)), int(CKA_TOKEN): b"\1"}
+    token.objects |= {number: certificate | {_LABEL: b"x"} for number in range(10, 310)}
+    calls: list[int] = []
+    read = token.C_GetAttributeValue
+
+    def counted(session: int, handle: int, *args: Any) -> int:
+        calls.append(handle)
+        return read(session, handle, *args)
+
+    monkeypatch.setattr(token, "C_GetAttributeValue", counted)
+    assert _remove(token) == 0
+    assert sum(handle >= 10 for handle in calls) == 300
+    calls.clear()
+    monkeypatch.setattr(remove_tagged_objects, "_MOST_SECONDS", -1.0)
+    assert _remove(token) == 0
+    assert not any(handle >= 10 for handle in calls)
+
+
 @pytest.mark.parametrize("shown", [True, False])
 def test_half_an_object_counts_as_left_and_is_not_touched(shown: bool) -> None:
     """A damaged object may say that it is none of the token, or say nothing at all."""

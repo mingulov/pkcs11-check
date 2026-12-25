@@ -414,6 +414,29 @@ def test_only_a_process_of_which_a_call_returned_is_slow(
         assert "did not finish to load" in classification.get_records()[-1].summary
 
 
+@pytest.mark.parametrize(
+    ("seconds", "verdict"), [(0.4, "skip"), (21.0, "crash")], ids=["slow", "hangs"]
+)
+def test_a_slow_first_call_is_told_apart_from_a_hang(seconds: float, verdict: str) -> None:
+    """C_Initialize may need longer than the limit, though the library was loaded in time."""
+    token = _Token()
+
+    class Late(_Process):
+        def hear(self, until: float) -> dict[str, Any]:
+            if self.answers[0] == {"value": "loaded"}:
+                return self.answers.pop(0)
+            time.sleep(max(0.0, until - time.monotonic()))
+            return {"late": "C_Initialize", "seconds": seconds, "longest": 0.0}
+
+    found = probe.run_case(
+        "login-together", lambda: Late(token), number=3, rounds=1, seconds=1, limit=0.5
+    )
+    token.modules.clear()
+    assert _verdict("login-together", found) == verdict, found
+    if verdict == "skip":
+        assert found["too_slow"] > 0.9
+
+
 def test_a_worker_in_a_call_tells_what_the_calls_before_took() -> None:
     told: list[dict[str, Any]] = []
     raw = SimpleNamespace(_call=lambda name: told.append(current.told()) or time.sleep(0.01))

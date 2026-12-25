@@ -8,6 +8,7 @@ ciphertext that only one key makes.
 from __future__ import annotations
 
 import ctypes
+import time
 import secrets
 from collections.abc import Callable, Container, Iterable, Iterator
 from ctypes import byref
@@ -86,6 +87,8 @@ _LABEL_NOT_TOLD = (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_SENSITIVE, CKR_BUFF
 _NOT_SEARCHED = [bytes(CK_ULONG(each)) for each in (CKO_HW_FEATURE, CKO_MECHANISM, CKO_PROFILE)]
 #: More objects than this are not asked for their labels.
 _MOST_OBJECTS = 4096
+#: Nor for longer than this.
+_MOST_SECONDS = 5.0
 
 
 def new_label() -> bytes:
@@ -273,7 +276,8 @@ def is_of_nobody(raw: Any, session: int, handle: int, rv: int, label: bytes) -> 
 
     An object without a label, or one that hides it, may be one of the user. A search for all
     objects finds it then. The label is compared and not the number: a module may give every
-    object a new handle in each search.
+    object a new handle in each search. On a slow module with many objects the time ends the
+    search, and then nobody can tell.
     """
     if not hides_the_label(rv, label):
         return False
@@ -285,7 +289,11 @@ def is_of_nobody(raw: Any, session: int, handle: int, rv: int, label: bytes) -> 
         return False
     if len(found) >= _MOST_OBJECTS:
         return False
-    return not any(hides_the_label(*label_of(raw, session, each)) for each in found)
+    end = time.monotonic() + _MOST_SECONDS
+    for each in found:
+        if time.monotonic() > end or hides_the_label(*label_of(raw, session, each)):
+            return False
+    return True
 
 
 def named(raw: Any, session: int, label: bytes, *more: PackedAttribute) -> list[int]:

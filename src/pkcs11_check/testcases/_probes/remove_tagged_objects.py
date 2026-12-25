@@ -10,20 +10,39 @@ so it is one that somebody did not finish or did not wholly destroy.
 
 from __future__ import annotations
 
+import ctypes
+import time
 from typing import Any
 
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 from pkcs11_check.raw.recipes import destroy_quietly, find_objects
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
     CKA_ID,
     CKA_LABEL,
     CKA_TOKEN,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+
+#: With these the length of each attribute tells whether it was given.
+_TELLS_WHICH = (
+    CKR_OK,
+    CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
+)
+#: So long, and at so many objects, the child looks for damaged ones.
+_MOST_SECONDS = 20.0
+_MOST_OBJECTS = 4096
 
 
 def remove(raw: Any, session: int, tag: bytes) -> int:
@@ -44,20 +63,34 @@ def remove(raw: Any, session: int, tag: bytes) -> int:
         destroy_quietly(raw, session, handle)
     known = find_objects(raw, session, wanted)
     left = len(look()[0]) + unknown if ours else unknown
-    others = [each for each in find_objects(raw, session) if each not in known]
-    return left + sum(_is_half_an_object(raw, session, each) for each in others)
+    end = time.monotonic() + _MOST_SECONDS
+    for each in find_objects(raw, session, max_count=_MOST_OBJECTS):
+        if time.monotonic() > end:
+            break  # ours are gone already, and this only looks for damaged ones
+        left += each not in known and _is_half_an_object(raw, session, each)
+    return left
 
 
 def _is_half_an_object(raw: Any, session: int, handle: int) -> bool:
-    """A secret key that is none of the token and has no name, or an object that tells nothing."""
-    kind, token, *names = (
-        read_or_none(raw, session, handle, each)
-        for each in (CKA_CLASS, CKA_TOKEN, CKA_LABEL, CKA_ID)
+    """A secret key that is none of the token and has no name, or an object that tells nothing.
+
+    One call for each object: a token may have many, and a module may be slow.
+    """
+    kind, token = CK_ULONG(0), ctypes.c_ubyte(0)
+    asked = (CK_ATTRIBUTE * 4)(
+        CK_ATTRIBUTE(CKA_CLASS, ctypes.addressof(kind), ctypes.sizeof(kind)),
+        CK_ATTRIBUTE(CKA_TOKEN, ctypes.addressof(token), 1),
+        CK_ATTRIBUTE(CKA_LABEL, None, 0),
+        CK_ATTRIBUTE(CKA_ID, None, 0),
     )
-    if any(names):
+    if raw.C_GetAttributeValue(session, handle, asked, 4) not in _TELLS_WHICH:
+        return True
+    tells = [each.ulValueLen != CK_UNAVAILABLE_INFORMATION for each in asked]
+    if any(there and each.ulValueLen for there, each in zip(tells[2:], asked[2:], strict=True)):
         return False
-    is_secret_key = kind == bytes(CK_ULONG(int(CKO_SECRET_KEY)))
-    return token == b"\0" if is_secret_key else kind is None and token is None
+    if tells[0] and kind.value == CKO_SECRET_KEY:
+        return tells[1] and not token.value
+    return not any(tells[:2])
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:

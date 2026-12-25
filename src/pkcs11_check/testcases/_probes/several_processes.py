@@ -136,6 +136,7 @@ class Group:
         #: Nothing is known about the first process, so it gets half of the time for a call.
         self._hangs_after = max(_HANGS_AFTER_SECONDS, self._limit / 2)
         self._longest_call = 0.0
+        self._loaded_in: float | None = None  # seconds of the first process
         self.members: list[Process] = []
         self.found: dict[str, Any] = {
             "processes": 0,
@@ -148,7 +149,10 @@ class Group:
     def spawn(self, number: int) -> list[Process]:
         new = [self._start() for _ in range(number)]
         self.members += new
+        begun = time.monotonic()
         self.hear(new, "loaded")
+        if self._loaded_in is None:
+            self._loaded_in = time.monotonic() - begun
         return new
 
     def hear(self, asked: list[Process], what: str) -> list[Answer]:
@@ -254,17 +258,22 @@ class Group:
         return 0
 
     def _is_slow_alone(self) -> bool:
-        """Whether the time was too short for the first process, although its calls return.
+        """Whether the time was too short for the first process, although nothing hangs.
 
-        A process that never came back from a call may hang, also while the library loads.
+        A call returned, or the library was loaded and the first call has not run long enough for
+        a hang. A library that does not even load may hang.
         """
         found = self.found
         if found["ended"] or found["wrong"] or any(hangs for _, _, hangs in found["late"]):
             return False
-        if not found["late"] or not self._longest_call:
+        if not found["late"]:
+            return False
+        in_a_call = self._loaded_in is not None and any(name for _, name, _ in found["late"])
+        if not self._longest_call and not in_a_call:
             return False
         found["late"] = []
-        found["too_slow"] = max(_ALL_CALLS * self._longest_call, 2 * self._limit)
+        needed = _ALL_CALLS * self._longest_call + (self._loaded_in or 0.0)
+        found["too_slow"] = max(needed, 2 * self._limit)
         return True
 
     def begin(
