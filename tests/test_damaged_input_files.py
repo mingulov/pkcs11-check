@@ -76,6 +76,8 @@ def test_prior_results_with_other_content(tmp_path: Path, units: object) -> None
 def test_a_journal_folder_that_is_missing_or_empty(tmp_path: Path) -> None:
     assert "not a folder" in _one_line_error(["crash-calls", str(tmp_path / "no")])
     assert "no journals" in _one_line_error(["crash-calls", str(tmp_path)])
+    (tmp_path / "report.jsonl").write_text('{"$report_type": "SessionStart"}\n', encoding="utf-8")
+    assert "report.jsonl is no journal" in _one_line_error(["crash-calls", str(tmp_path)])
 
 
 def test_journals_without_and_with_a_call_that_did_not_return(tmp_path: Path) -> None:

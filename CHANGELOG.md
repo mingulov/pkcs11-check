@@ -63,7 +63,8 @@ Exit codes:
 - `compliance-report` no longer says "0 supported" when it could not ask: the
   count is `null`, and it exits 2 for a missing slot, 3 for a refusal.
 - Damaged input files end with one line and exit 2, not with a traceback. So
-  do `test --resume` with a broken state file, `crash-calls` without journals,
+  do `test --resume` with a broken state file, `crash-calls` on a folder
+  without journals (a `report.jsonl` is none),
   `list -c` with an unknown category and an unreadable `--module-issues` file.
 - `merge-shards` without `--plan` exits 1 if `report.jsonl` lacks results that
   `results.json` counts.
