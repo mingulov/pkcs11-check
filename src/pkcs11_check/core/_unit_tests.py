@@ -137,20 +137,34 @@ def session_cut_off(state: FileRunState, state_file: Path, unit: str, returncode
 def tests_with_a_result(state: FileRunState, state_file: Path, unit: str) -> set[str]:
     """Return the tests of the unit's file that started or have a result of their own.
 
-    A test counts as soon as it has started, as in a shard receipt.
+    A test counts as soon as it has started, as in a shard receipt, but not if the run was
+    interrupted while it was running.
     """
     file_key = _unit_file_key(unit)
     found: set[str] = set()
+    ended: set[str] = set()
+    interrupted: set[str] = set()
     for result in state.results:
         if _unit_file_key(result.target) != file_key:
             continue
         found.add(name_in_file(result.target))
-        found.update(
-            name_in_file(str(record.get("nodeid", "")))
-            for record in _records_of(state, state_file, result.target)
-            if is_started_test(record)
-        )
-    return found
+        running = ""
+        for record in _records_of(state, state_file, result.target):
+            if not is_started_test(record):
+                continue
+            name = name_in_file(str(record.get("nodeid", "")))
+            found.add(name)
+            if record.get("$report_type") != "TestReport":
+                running = name  # when its process ended
+            elif record.get("when") != "setup" or record.get("outcome") != "passed":
+                ended.add(name)
+        dead = state.dead_tests.get(result.target, {}).get("tests", ())
+        if result.cut_off and running not in {
+            *ended,
+            *(name_in_file(str(entry.get("nodeid", ""))) for entry in dead),
+        }:
+            interrupted.add(running)
+    return found - (interrupted - ended)
 
 
 def _deaths(

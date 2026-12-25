@@ -407,3 +407,36 @@ def test_damaged_remembered_tests_are_left_out(tmp_path: Path, damaged: Any) -> 
     state = load_run_state(path)
     assert state is not None
     assert all(saved == {"tests": [], "counts": {}} for saved in state.dead_tests.values())
+
+
+def test_the_test_that_an_interrupt_cut_off_is_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C while the rest of a crashed file runs: each test has a result or is in the list."""
+    third = f"{_again('three')} or __import__('os')._exit(9)"
+    _write(tmp_path, "test_a.py", one="pass", two=CRASH, three=third, four="pass")
+    real, processes = file_runner._run_outer_tee, []
+
+    def interrupted_in_the_third_process(*args: Any, **kwargs: Any) -> Any:
+        processes.append(1)
+        result = real(*args, **kwargs)  # the file, test_two alone, the rest of the file
+        if len(processes) == 3:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", interrupted_in_the_third_process)
+    items: list[Any] = []
+    file_runner.discover_auto_isolation_units(
+        [str(tmp_path / "suite")], tmp_path, pytest_args=_ARGS, collected_out=items
+    )
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, "mixed", collected_items=items)
+    monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    for resumed in (False, True):
+        if resumed:
+            _run(tmp_path, "mixed", resume=True, collected_items=items)
+        results = _results(tmp_path)
+        assert _ran(tmp_path) == ["one", "two", "two", "three"]
+        assert (results["summary"]["passed"], results["summary"]["crashed"]) == (1, 1)
+        left = [name.partition("::")[2] for name in results["unfinished_tests"]]
+        assert sorted(left) == ["test_four", "test_three"]
