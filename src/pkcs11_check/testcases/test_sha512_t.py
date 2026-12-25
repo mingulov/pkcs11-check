@@ -51,7 +51,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._sha512_t import hmac_sha512_t, sha512_t
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -167,15 +167,16 @@ class TestHmac:
             )
             if not verifies:
                 return
-            changed = expected[:-1] + bytes([expected[-1] ^ 1])
-            for value in (expected, changed):
+            accepted = verify_single(
+                rs.raw, rs.sh, key, CKM_SHA512_T_HMAC, _MESSAGE, expected, mech_param=mech
+            )
+            require_verified(accepted, mechanism=CKM_SHA512_T_HMAC)
+            changed, what = expected[:-1] + bytes([expected[-1] ^ 1]), "a MAC with another last bit"
+            with vendor_code_xfails(what, mechanism=name):
                 accepted = verify_single(
-                    rs.raw, rs.sh, key, CKM_SHA512_T_HMAC, _MESSAGE, value, mech_param=mech
+                    rs.raw, rs.sh, key, CKM_SHA512_T_HMAC, _MESSAGE, changed, mech_param=mech
                 )
-                if value == expected:
-                    require_verified(accepted, mechanism=CKM_SHA512_T_HMAC)
-                else:
-                    require_rejected(accepted, what="a MAC with another last bit", mechanism=name)
+            require_rejected(accepted, what=what, mechanism=name)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

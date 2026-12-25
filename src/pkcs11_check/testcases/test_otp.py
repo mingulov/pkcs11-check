@@ -395,7 +395,10 @@ def _check_verify(
 def _ignores_the_counter(rs: Any, key: int) -> bool:
     """The key works with its own counter, which moves with every password."""
     told = read_attributes(rs.raw, rs.sh, key, [CKA_OTP_COUNTER_REQUIREMENT])
-    return bool(told.get(CKA_OTP_COUNTER_REQUIREMENT) == CK_OTP_PARAM_IGNORED)
+    return (
+        CKA_OTP_COUNTER_REQUIREMENT in told
+        and told[CKA_OTP_COUNTER_REQUIREMENT] == CK_OTP_PARAM_IGNORED
+    )
 
 
 def _sign_and_verify(rs: Any, key_type: int, keygen: int, mechanism: int) -> None:
@@ -453,7 +456,9 @@ def _import_hotp_key(rs: Any, usage: int) -> tuple[int, int]:
     except BaseException:
         destroy_quietly(rs.raw, rs.sh, key)
         raise
-    return key, int(told.get(CKA_OTP_LENGTH, 6))
+    if CKA_OTP_LENGTH in told:
+        return key, int(told[CKA_OTP_LENGTH])
+    return key, 6
 
 
 def _bytes_pointer(data: bytes | None, keepalive: list[Any]) -> tuple[Any, int]:

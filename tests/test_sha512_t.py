@@ -116,6 +116,8 @@ class _Module(ObjectStore):
         right = string_at(mac, length) == self._mac(string_at(data, size))
         if self.fault == "accepts any MAC" or (right and self.fault != "refuses any MAC"):
             return OK
+        if self.fault == "vendor code":
+            return int(ck.CKR_VENDOR_DEFINED) + 5
         return int(ck.CKR_SIGNATURE_INVALID)
 
     def C_DeriveKey(  # noqa: N802
@@ -168,6 +170,11 @@ def test_a_wrong_verdict_of_c_verify_fails(fault: str, reason: str) -> None:
         _value("hmac", fault)
     (record,) = C.get_records()
     assert (record.reason, record.kind, record.operation) == (reason, "crypto", "C_Verify")
+
+
+def test_a_vendor_code_for_a_changed_mac_is_an_expected_failure() -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _value("hmac", "vendor code")
 
 
 @pytest.mark.parametrize("kind", ["hmac", "derivation"])

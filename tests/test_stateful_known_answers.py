@@ -23,6 +23,9 @@ _OF_HSS = [vector for vector in stateful._PUBLISHED if vector["scheme"] == "HSS"
 VECTOR = _OF_HSS[0]
 
 
+VENDOR = int(ck.CKR_VENDOR_DEFINED) + 5
+
+
 @pytest.fixture(autouse=True)
 def _fresh() -> Iterator[None]:
     C.clear()
@@ -58,7 +61,8 @@ class _Module(ObjectStore):
             right = True
         if self.fault == "refuses all":
             right = False
-        return int(ck.CKR_OK if right else ck.CKR_SIGNATURE_INVALID)
+        refusal = VENDOR if self.fault == "vendor code" else int(ck.CKR_SIGNATURE_INVALID)
+        return int(ck.CKR_OK) if right else refusal
 
     def C_VerifyInit(self, session: int, mechanism: Any, key: int) -> int:  # noqa: N802
         return self._start(key)
@@ -105,6 +109,12 @@ def test_a_wrong_verdict_fails(fault: str, message: str, reason: str, function: 
         _ask(fault, message, function)
     (record,) = C.get_records()
     assert (record.reason, record.kind, record.operation) == (reason, "crypto", function)
+
+
+@pytest.mark.parametrize("function", VERIFY_FUNCTIONS)
+def test_a_vendor_code_for_a_changed_message_is_an_expected_failure(function: str) -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _ask("vendor code", "changed", function)
 
 
 @pytest.mark.parametrize("function", VERIFY_FUNCTIONS)

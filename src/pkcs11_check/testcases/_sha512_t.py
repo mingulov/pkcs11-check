@@ -5,7 +5,7 @@ from __future__ import annotations
 from itertools import count, islice
 from math import isqrt
 
-_MASK = 2**64 - 1
+_WORDS = 1 << 64  # the sums are taken modulo this number
 _BLOCK = 128
 
 
@@ -23,12 +23,12 @@ def _cube_root(number: int) -> int:
 
 
 # FIPS 180-4, 4.2.3 and 5.3.5: the first 64 bits of the fractions of cube and square roots.
-_K = [_cube_root(prime << 192) & _MASK for prime in _primes(80)]
-_SHA512_START = [isqrt(prime << 128) & _MASK for prime in _primes(8)]
+_K = [_cube_root(prime << 192) % _WORDS for prime in _primes(80)]
+_SHA512_START = [isqrt(prime << 128) % _WORDS for prime in _primes(8)]
 
 
 def _rotate(word: int, by: int) -> int:
-    return (word >> by | word << (64 - by)) & _MASK
+    return (word >> by | word << (64 - by)) % _WORDS
 
 
 def _digest(start: list[int], message: bytes) -> bytes:
@@ -41,15 +41,24 @@ def _digest(start: list[int], message: bytes) -> bytes:
         for i in range(16, 80):
             s0 = _rotate(w[i - 15], 1) ^ _rotate(w[i - 15], 8) ^ w[i - 15] >> 7
             s1 = _rotate(w[i - 2], 19) ^ _rotate(w[i - 2], 61) ^ w[i - 2] >> 6
-            w.append((w[i - 16] + s0 + w[i - 7] + s1) & _MASK)
+            w.append((w[i - 16] + s0 + w[i - 7] + s1) % _WORDS)
         a, b, c, d, e, f, g, h = state
         for word, constant in zip(w, _K, strict=True):
             s1 = _rotate(e, 14) ^ _rotate(e, 18) ^ _rotate(e, 41)
             first = h + s1 + (e & f ^ ~e & g) + constant + word
             s0 = _rotate(a, 28) ^ _rotate(a, 34) ^ _rotate(a, 39)
             second = s0 + (a & b ^ a & c ^ b & c)
-            a, b, c, d, e, f, g, h = (first + second) & _MASK, a, b, c, (d + first) & _MASK, e, f, g
-        state = [(old + new) & _MASK for old, new in zip(state, (a, b, c, d, e, f, g, h))]
+            a, b, c, d, e, f, g, h = (
+                (first + second) % _WORDS,
+                a,
+                b,
+                c,
+                (d + first) % _WORDS,
+                e,
+                f,
+                g,
+            )
+        state = [(old + new) % _WORDS for old, new in zip(state, (a, b, c, d, e, f, g, h))]
     return b"".join(word.to_bytes(8, "big") for word in state)
 
 

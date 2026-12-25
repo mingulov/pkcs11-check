@@ -8,6 +8,7 @@ a template must not give them again; the parameter set of the other two is an at
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any, NamedTuple
 
 from pkcs11_check.classification import fail_as, set_mechanism
@@ -41,6 +42,7 @@ from pkcs11_check.testcases._signature_policy import (
     judge_refused_genuine,
     require_rejected,
     signature_rejected_or_xfail,
+    vendor_code_xfails,
 )
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -118,16 +120,17 @@ def check_published_signature(
                     judge_refused_genuine(exc, label, source=source, vector_id=vector_id)
                 verified = signature_rejected_or_xfail(exc, label)
         else:
-            verified = _verify_signature_first(
-                rs,
-                scheme,
-                key,
-                message,
-                signature,
-                genuine=genuine,
-                label=label,
-                vector_id=vector_id,
-            )
+            with nullcontext() if genuine else vendor_code_xfails(label, mechanism=scheme.name):
+                verified = _verify_signature_first(
+                    rs,
+                    scheme,
+                    key,
+                    message,
+                    signature,
+                    genuine=genuine,
+                    label=label,
+                    vector_id=vector_id,
+                )
         if genuine:
             require_verified(
                 verified,
