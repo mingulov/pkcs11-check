@@ -877,7 +877,7 @@ def test_matrix_skips_when_mechanism_unavailable() -> None:
 
 
 def test_source_gen_refusal_xfails_not_operational() -> None:
-    """A refused sealed-source setup cannot prove the check of the protection."""
+    """A refused sealed-source setup cannot show that the source is protected."""
     fake = _ByteKdfFake(gen_script=[_CLEAN_REJECT])
     assert_xfails(_single, _rs(fake), _SINGLE_MECHS[2], "both", "matching")
     _assert_xfail_record("not_operational")
@@ -1325,7 +1325,7 @@ def test_child_history_hidden_skips_histories_visibly() -> None:
 
 
 def test_source_seal_read_failure_xfails_premise() -> None:
-    """A refused source read voids the check of the protection."""
+    """A refused source read leaves open whether the source is protected."""
     fake = _ByteKdfFake(source_raise_rv=_CLEAN_REJECT)
     assert_xfails(_single, _rs(fake), _SINGLE_MECHS[0], "both", "matching")
     _assert_xfail_record("not_operational")

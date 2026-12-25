@@ -3451,7 +3451,7 @@ def test_qc4a_unwrap_included_success_xfails_on_absent_peer_list(use: str) -> No
 
 
 def test_qc4a_unwrap_blob_premise_refused_voids() -> None:
-    """Without a wrappable making of the wrapped key the unwrap leg voids as setup."""
+    """Without a wrapped key the unwrap leg voids as setup."""
     fake = _PolicyFake(wrap_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4a_unwrap, _rs(fake), "included", "classic")
     record = _assert_xfail_record("not_operational")

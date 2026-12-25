@@ -1289,7 +1289,7 @@ def _check_reauth_premise(
             actual=rv_init,
             summary=(
                 f"{label}: control Init refused with {ckr_name(rv_init)}; "
-                "control unproved, leg void"
+                "control unproved, this check is not possible"
             ),
         )
     rv_login = _context_specific_login(rs.raw, rs.sh, pin)
@@ -1303,7 +1303,7 @@ def _check_reauth_premise(
             actual=rv_login,
             summary=(
                 f"{label}: context-specific login unsupported ({ckr_name(rv_login)}); "
-                "control void, leg void"
+                "this check is not possible"
             ),
         )
     classify_rv_validity_or_none(
@@ -1319,7 +1319,7 @@ def _check_reauth_premise(
             actual=rv_login,
             summary=(
                 f"{label}: context-specific login refused with {ckr_name(rv_login)}; "
-                "control void, leg void"
+                "this check is not possible"
             ),
         )
     rv_sign, sig = _reauth_sign_complete(rs)
@@ -1341,7 +1341,7 @@ def _check_reauth_premise(
             actual=rv_sign,
             summary=(
                 f"{label}: control sign refused with {ckr_name(rv_sign)} after context "
-                "login; control unproved, leg void"
+                "login; control unproved, this check is not possible"
             ),
         )
     pub_attrs = read_qc3_attributes(
@@ -1373,7 +1373,8 @@ def _check_reauth_premise(
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: control pubkey unreadable; control signature unverifiable, leg void"
+                f"{label}: control pubkey unreadable; control signature "
+                "unverifiable, this check is not possible"
             ),
         )
     # F12/N3: decode the RSA modulus as an unsigned int; validate NUMERIC
@@ -1399,7 +1400,8 @@ def _check_reauth_premise(
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: control pubkey malformed; control signature unverifiable, leg void"
+                f"{label}: control pubkey malformed; control signature "
+                "unverifiable, this check is not possible"
             ),
         )
     # G1/N1: oracle CONSTRUCTION (public-key metadata) is a separate step
@@ -1430,7 +1432,7 @@ def _check_reauth_premise(
                 f"{label}: control pubkey metadata unusable for verification "
                 f"(exponent_len={_oracle_exp_len}, modulus_len={_oracle_mod_len}, "
                 f"modulus_bits={_modulus_bits}, usable_oracle=False); "
-                "control signature unverifiable, leg void"
+                "control signature unverifiable, this check is not possible"
             ),
             detail={
                 "exponent_len": _oracle_exp_len,
@@ -1474,7 +1476,7 @@ def _check_reauth_premise(
                 inherit_mechanism=False,
                 summary=(
                     f"{label}: second sign without fresh re-auth completed "
-                    "(re-auth not single-use); bypass unattributable, leg void"
+                    "(re-auth not single-use); bypass unattributable, this check is not possible"
                 ),
             )
         classify_rv_validity_or_none(
@@ -1496,7 +1498,7 @@ def _check_reauth_premise(
                 actual=rv_reuse,
                 summary=(
                     f"{label}: second sign refused with non-auth {ckr_name(rv_reuse)}; "
-                    "single-use unproved, leg void"
+                    "single-use unproved, this check is not possible"
                 ),
             )
 
@@ -1882,7 +1884,7 @@ def _check_table_premise(
                 actual=exc.rv,
                 summary=(
                     f"{label}: source {short} use refused with {ckr_name(exc.rv)}; "
-                    "widening leg void"
+                    "this check is not possible"
                 ),
             )
         # G4: the premise operability output is functional evidence; validate it.
@@ -1923,7 +1925,7 @@ def _check_table_premise(
                 actual=exc.rv,
                 summary=(
                     f"{label}: excluded mechanism refused pre-change with non-policy "
-                    f"{ckr_name(exc.rv)}; restriction unproved, widening leg void"
+                    f"{ckr_name(exc.rv)}; restriction unproved, this check is not possible"
                 ),
             )
         # G4: a completion the oracle rejects proves a mechanism defect
@@ -1938,7 +1940,7 @@ def _check_table_premise(
             inherit_mechanism=False,
             summary=(
                 f"{label}: excluded mechanism already completes pre-change; "
-                "restriction not effective, widening leg void"
+                "restriction not effective, this check is not possible"
             ),
         )
     if probe == "allowed_mechanisms_narrow":
@@ -1962,7 +1964,7 @@ def _check_table_premise(
                 actual=exc.rv,
                 summary=(
                     f"{label}: excluded mechanism refused pre-change with "
-                    f"{ckr_name(exc.rv)}; narrowing leg void"
+                    f"{ckr_name(exc.rv)}; this check is not possible"
                 ),
             )
         # G4: only an oracle-matching CBC success establishes the control; a
@@ -2281,7 +2283,7 @@ def _check_set_sealing_premise(
                 actual=exc.rv,
                 summary=(
                     f"{label}: source wrap refused pre-change with non-sealing "
-                    f"{ckr_name(exc.rv)}; sealed-ness unproved, escalation leg void"
+                    f"{ckr_name(exc.rv)}; sealed-ness unproved, this check is not possible"
                 ),
             )
         # F6b: provider-independent oracle (local KW unwrap under the known
@@ -2311,7 +2313,7 @@ def _check_set_sealing_premise(
             spec_ref=spec_ref,
             summary=(
                 f"{label}: source wrap completed pre-change but exposure unvalidated "
-                f"({result.evidence.get('stage')}); escalation leg void"
+                f"({result.evidence.get('stage')}); this check is not possible"
             ),
             detail={"disposition": "unproved-effect", **result.evidence},
         )
@@ -3594,7 +3596,9 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             inherit_mechanism=False,
             actual=exc.rv,
-            summary=(f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; re-auth leg void"),
+            summary=(
+                f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; this check is not possible"
+            ),
         )
     retain_handles = False
     try:
@@ -3617,7 +3621,8 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
                 summary=(
-                    f"{label}: CKA_ALWAYS_AUTHENTICATE setup readback unavailable; re-auth leg void"
+                    f"{label}: CKA_ALWAYS_AUTHENTICATE setup readback "
+                    "unavailable; this check is not possible"
                 ),
             )
         flag = validate_qc3_shape(
@@ -3636,7 +3641,7 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
                 inherit_mechanism=False,
                 summary=(
                     f"{label}: source does not persist CKA_ALWAYS_AUTHENTICATE=True "
-                    f"(reads back {flag!r}); re-auth leg void"
+                    f"(reads back {flag!r}); this check is not possible"
                 ),
             )
         retain_handles = True
@@ -3687,7 +3692,9 @@ def _import_exponent_source(rs: Any, *, label: str) -> tuple[int, int]:
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             inherit_mechanism=False,
             actual=exc.rv,
-            summary=(f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; exponent leg void"),
+            summary=(
+                f"{label}: RSA keygen refused with {ckr_name(exc.rv)}; this check is not possible"
+            ),
         )
 
 
@@ -3702,7 +3709,9 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         if probe == "always_authenticate":
             _skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
             if get_pin_bytes(p11_config) is None:
-                pytest.skip("Requires PIN to test context-specific re-auth (re-auth leg void)")
+                pytest.skip(
+                    "Requires PIN to test context-specific re-auth (this check is not possible)"
+                )
             src_pub, src = _import_reauth_source(rs, label=label)
         else:
             src_pub, src = _import_exponent_source(rs, label=label)
@@ -3786,7 +3795,9 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
         if probe == "always_authenticate":
             _skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
             if get_pin_bytes(p11_config) is None:
-                pytest.skip("Requires PIN to test context-specific re-auth (re-auth leg void)")
+                pytest.skip(
+                    "Requires PIN to test context-specific re-auth (this check is not possible)"
+                )
             src_pub, src = _import_reauth_source(rs, label=label)
         else:
             src_pub, src = _import_exponent_source(rs, label=label)
