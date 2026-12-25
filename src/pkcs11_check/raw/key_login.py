@@ -68,10 +68,12 @@ def forget_everything() -> None:
         each.clear()
 
 
-def wanted(raw: Any, session: int, key: int, rv: int) -> bool:
+def wanted(raw: Any, session: int, key: int, rv: int, *, by_default: bool = False) -> bool:
     """Whether ``rv``, the answer to a use of ``key``, means that the key wants a login.
 
     Then the operation has ended. Start it again and call `log_in` after its C_*Init.
+    ``by_default`` says that the caller made the key without a recipe, and without a word about
+    the attribute.
     """
     if rv != CKR_USER_NOT_LOGGED_IN:
         return False
@@ -80,7 +82,7 @@ def wanted(raw: Any, session: int, key: int, rv: int) -> bool:
         slot is None
         or slot not in _pins
         or known_state.logins.get(slot) != CKU_USER
-        or not known_state.made_with_default_login(key)
+        or not (by_default or known_state.made_with_default_login(key))
         or not _reads_true(raw, session, key)
     ):
         return False

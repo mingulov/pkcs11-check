@@ -84,6 +84,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.der import decode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
@@ -153,6 +154,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_STATE_UNSAVEABLE,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._ec_export import (
@@ -461,13 +463,19 @@ def _sign_buffer_too_small(ctx: ProbeContext) -> None:
             for index in range(len(probe.guard)):
                 probe.guard[index] = 0xB2
             out_len = ctypes.c_ulong(1)
-            rv = raw.C_Sign(
-                sh,
-                data,
-                32,
-                cast(probe.data, ctypes.POINTER(ctypes.c_ubyte)),
-                ctypes.byref(out_len),
-            )
+            short = cast(probe.data, ctypes.POINTER(ctypes.c_ubyte))
+            rv = raw.C_Sign(sh, data, 32, short, ctypes.byref(out_len))
+            if sh is not None and key_login.wanted(raw, sh, priv.value, rv, by_default=True):
+                rv = raw.C_SignInit(sh, sign_mech.byref(), priv.value)
+                if rv != CKR_OK:
+                    print(f"SETUP_REFUSED:C_SignInit:0x{rv:08x}")
+                    return
+                key_login.log_in(raw, sh, priv.value)
+                out_len.value = 1
+                rv = raw.C_Sign(sh, data, 32, short, ctypes.byref(out_len))
+                if rv == CKR_USER_NOT_LOGGED_IN:  # it did not take the login
+                    print(f"SETUP_REFUSED:C_Sign:0x{rv:08x}")
+                    return
             print(f"CKR:0x{rv:08x}")
             print("INITIAL_COUNT:256")
             print(f"RETURNED_COUNT:{out_len.value}")

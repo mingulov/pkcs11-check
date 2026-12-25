@@ -32,6 +32,8 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_message_crypto, test_signature_families
 from pkcs11_check.testcases._async_operation import Session
 from pkcs11_check.testcases._message_operation import start_message
+from pkcs11_check.testcases._probes import ckr_raw_buffer
+from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases._signature_schemes import Scheme, SigningKey
 from pkcs11_check.testcases.security import test_padding_oracle
 from pkcs11_check.testcases.test_async_sessions import Operation
@@ -432,6 +434,38 @@ def test_signatures_of_many_messages(in_parts: bool) -> None:
     assert tests._started_with_login(signer, scheme, rv)
     assert sign(signer.rs, b"a message of two parts", 64)[-2:] == (ck.CKR_OK, _RESULT)
     assert not tests._started_with_login(signer, scheme, ck.CKR_OK)
+
+
+@pytest.mark.parametrize("faults", [(), ("default",), ("default", "refuses the login")])
+def test_a_probe_with_a_buffer_that_is_too_small(
+    faults: tuple[str, ...], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The probe makes its key without a recipe, and CKR_BUFFER_TOO_SMALL keeps the operation."""
+
+    class _Small(_Token):
+        def C_Sign(self, _sh: int, _data: Any, _size: int, out: Any, length: Any) -> int:
+            if (rv := self._may_go_on()) != ck.CKR_OK:
+                return rv
+            room, length._obj.value = length._obj.value, 256
+            if room < 256:
+                return ck.CKR_BUFFER_TOO_SMALL
+            self.active = None
+            return ck.CKR_OK
+
+    token = _Small(*faults)
+    login_user(token.raw, token.sh, ck.CKU_USER, _PIN)
+    ctx = ProbeContext(token.raw, token.sh, 5, cleanup=lambda: None, module_path="")
+    ckr_raw_buffer._sign_buffer_too_small(ctx)
+    lines = capsys.readouterr().out.splitlines()
+    if "refuses the login" in faults:  # then nothing is known about the buffer
+        assert lines == [f"SETUP_REFUSED:C_Sign:0x{ck.CKR_USER_NOT_LOGGED_IN:08x}"]
+    else:
+        assert f"CKR:0x{ck.CKR_BUFFER_TOO_SMALL:08x}" in lines
+        assert f"RETRY_CKR:0x{ck.CKR_OK:08x}" in lines
+    assert token.calls.count("C_SignInit") == 1 + bool(faults)
+    assert token.calls.count("C_GetAttributeValue") == bool(faults)
+    assert token.logins[1:] == [_AGAIN] * bool(faults)
+    assert _PIN.decode() not in str(lines)
 
 
 class _Signer:
