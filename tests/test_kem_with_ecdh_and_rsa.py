@@ -260,7 +260,7 @@ def test_mechanism_without_the_flags_is_not_called(name: str) -> None:
 
 
 def test_module_that_hides_the_value_is_not_compared() -> None:
-    assert_skips(_both, _KemToken("hides_values"), match="not compared with another implement")
+    assert_skips(_both, _KemToken("hides_values"), match="not compared: the token has none of")
 
 
 @pytest.mark.parametrize(
