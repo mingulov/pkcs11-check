@@ -43,7 +43,7 @@ def _without_empty_files(values: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in values.items() if value != "" or name not in _FILES}
 
 
-class _Environment(EnvSettingsSource):
+class Environment(EnvSettingsSource):
     def __call__(self) -> dict[str, Any]:
         return _without_empty_files(super().__call__())
 
@@ -75,39 +75,6 @@ class _TomlFile(TomlConfigSettingsSource):
                 f"{TOML_FILENAME} is not valid TOML{at}; each line is `key = value`, "
                 "with a text value in quotes"
             ) from None
-
-
-class SelectionConfig(BaseSettings):
-    """Test-selection settings for commands that do not need a module (e.g. list-tests).
-
-    P11TestConfig requires ``module``, so a collection-only command cannot build it just to
-    read which tests are disabled. Same env prefix and TOML file, so a single
-    ``P11TEST_DISABLED_TESTS_FILE`` or ``disabled_tests_file`` key drives both (GH #6).
-    """
-
-    model_config = SettingsConfigDict(
-        env_prefix="P11TEST_",
-        toml_file=TOML_FILENAME,
-        extra="ignore",
-    )
-
-    disabled_tests_file: Path | None = None
-
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        # Same source order as P11TestConfig, so the TOML key is honoured here too.
-        return (
-            init_settings,
-            _Environment(settings_cls),
-            _TomlFile(settings_cls),
-        )
 
 
 class P11TestConfig(BaseSettings):
@@ -198,6 +165,8 @@ class P11TestConfig(BaseSettings):
     def _names_a_file(cls, v: Path) -> Path:
         if not v.name:
             raise ValueError("this is not the name of a file")
+        if v.is_dir():
+            raise ValueError("this is a folder, not a file")
         return v
 
     @field_validator("pin", mode="before")
@@ -253,6 +222,6 @@ class P11TestConfig(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         return (
             init_settings,
-            _Environment(settings_cls),
+            Environment(settings_cls),
             _TomlFile(settings_cls),
         )

@@ -102,6 +102,8 @@ def _errors(output: str) -> list[str]:
         (f'[pkcs11_check]\npin = "{_SECRET}"\n', "line 1 is not a setting"),
         (f'slot = 0\n{_SECRET} = "pin"\n', "line 2 is not a setting"),
         (f'"{_SECRET}" = "pin"\n', "line 1 is not a setting"),
+        ('state_file = "x"\nst = 1\n', "line 2 is not a setting"),
+        (f'slot = 0\n[ "{_SECRET}".x ]\ny = 1\n', "line 2 is not a setting"),
         (b'\xef\xbb\xbfpin = "' + _SECRET.encode() + b'"\n', "byte order mark"),
         (b'pin = "' + _SECRET.encode() + b'\xe9"\n', "not a UTF-8 text file"),
         (f'pin = "{_SECRET}"\n'.encode("utf-16"), "not a UTF-8 text file"),
@@ -292,6 +294,24 @@ def test_a_folder_is_no_state_file(provider: _Provider, monkeypatch: pytest.Monk
     assert "P11TEST_STATE_FILE: this is not the name of a file" in _errors(result.output)[0]
 
 
+@pytest.mark.parametrize("command", ["test", "list-tests"])
+@pytest.mark.parametrize("empty_variable", [False, True])
+def test_a_folder_that_exists_is_no_state_file(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, command: str, empty_variable: bool
+) -> None:
+    """An empty variable does not count, so the mistake is then the one of the settings file."""
+    Path("runs").mkdir()
+    if empty_variable:
+        monkeypatch.setenv("P11TEST_STATE_FILE", "")
+        _toml('state_file = "runs"\n')
+    else:
+        monkeypatch.setenv("P11TEST_STATE_FILE", "runs")
+    where = "pkcs11_check.toml: state_file" if empty_variable else "P11TEST_STATE_FILE"
+    called = _call(command) if command == "test" else PlainCliRunner().invoke(app, [command])
+    assert called.exit_code == 2
+    assert _errors(called.output) == [f"Error: {where}: this is a folder, not a file"]
+
+
 @pytest.mark.parametrize(
     ("variable", "value", "says"),
     [
@@ -333,7 +353,9 @@ def test_what_only_steers_the_run_does_not_make_it_another_one() -> None:
     assert names <= _POLICY_IGNORED_ENV_KEYS
 
 
-@pytest.mark.parametrize("content", [f'pin = "{_SECRET}\n', f'{_SECRET} = "pin"\n', "pinn = 1\n"])
+@pytest.mark.parametrize(
+    "content", [f'pin = "{_SECRET}\n', f'{_SECRET} = "pin"\n', "pinn = 1\n", 'isolation = "x"\n']
+)
 def test_a_listing_refuses_a_broken_file_as_a_run_does(
     provider: _Provider, monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
