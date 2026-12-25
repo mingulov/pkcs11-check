@@ -1742,7 +1742,8 @@ def classify_refusal(
     """Judge a call that had to be refused, where the exact code is not the question.
 
     Every standard code that can be about the request passes. ``CKR_OK``, an undefined code
-    and an error of the module itself go to :func:`classify_negative_rv`.
+    and an error of the module itself go to :func:`classify_negative_rv`. ``CKR_FUNCTION_FAILED``
+    passes as well: correct modules use it when a lower layer only says "failed".
 
     A vendor code may mean "busy", so it does not prove that the module saw a wrong signature
     or a missing permission. It is recorded as an expected failure, and the test goes on to its

@@ -300,9 +300,14 @@ Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_E
 module accepted the same request in this run, also in another file, each of the four is a
 failure. The data in a mechanism parameter, such as an IV, are not compared, so a vendor-defined
 code for such a request stays an expected failure: it may mean an IV that was used before.
+An import may be refused because an equal object, or one with the same label or ID, is still
+there. For an object that is always the same, only `CKR_DEVICE_ERROR` and `CKR_GENERAL_ERROR`
+count (`is_device_or_general_error` in `testcases/_well_formed.py`).
 Before the module accepted the request, a standard code of these is a failure too if no test
 judges it, because it may be a fault of the module. A vendor-defined code is an expected failure
-then, which names the code (`is_refusal`). A test with its own list of codes decides by itself.
+then, which names the code (`is_refusal`), if the function makes a key, starts an operation or
+imports an object. From a function that only goes on, such as `C_Encrypt`, `C_Sign` or `C_Digest`,
+it is a failure. A test with its own list of codes decides by itself.
 `skip_refused` never skips for one of the four.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
@@ -315,10 +320,13 @@ result nor proves one. Call
 wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
 This does not hold for `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` and `CKR_USER_ALREADY_LOGGED_IN`:
 they are no refusals but answers of a protocol, and a client needs exactly that code to go on.
+Call `fail_for_a_vendor_code` (`testcases/conftest.py`) before the test judges the other codes.
 
 `classify_refusal` (`testcases/conftest.py`) records a vendor-defined code as an expected failure
 and lets the test go on, because the code does not show that the module saw the wrong key, the
-missing permission or the bad padding. Only where every refusal is right, such as for a weak key,
+missing permission or the bad padding. `CKR_FUNCTION_FAILED` still counts as a refusal of a bad
+request there, although it gives no reason either: it is a standard code that every function may
+return, and correct modules use it when a lower layer only says "failed". Only where every refusal is right, such as for a weak key,
 pass `any_reason=True`: the test passes with a note that names the code. Read a value that must
 stay closed with `read_closed` (`testcases/_closed_value.py`): a vendor-defined code is an expected
 failure there, and a value that comes back stays the finding of the test.
