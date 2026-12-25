@@ -108,11 +108,10 @@ def test_module_exit_0_replaces_an_earlier_good_result(tmp_path: Path) -> None:
     code, payload = _json(tmp_path, EXIT_0)
     summary = payload["summary"]
     assert code == 1
-    assert (summary["passed"], summary["failed"], summary["incomplete"]) == (1, 1, True)
+    assert (summary["passed"], summary["crashed"], summary["incomplete"]) == (1, 1, True)
     ((test,),) = [unit["tests"] for unit in payload["units"]]
     assert test["nodeid"].endswith("test_a.py::test_second")
-    log = (tmp_path / "out" / "report.jsonl").read_text(encoding="utf-8")
-    assert '"reason": "crash"' in log or '\\"reason\\": \\"crash\\"' in log
+    assert "ended itself with exit code 0" in test["longrepr"]
     assert _leftovers(tmp_path) == []
 
 
@@ -176,20 +175,39 @@ def test_usage_error_keeps_the_earlier_result(tmp_path: Path) -> None:
 def test_every_exit_code_of_the_module_is_a_crash(tmp_path: Path, code: int) -> None:
     status, payload = _json(tmp_path, EXIT_0.replace("_exit(0)", f"_exit({code})"))
     summary = payload["summary"]
-    assert (status, summary["failed"], summary["error"]) == (1, 1, 0)
+    assert (status, summary["crashed"], summary["error"]) == (1, 1, 0)
     ((test,),) = [unit["tests"] for unit in payload["units"]]
     assert test["nodeid"].endswith("::test_second")
+    assert f"ended itself with exit code {code}" in test["longrepr"]
 
 
-@pytest.mark.parametrize(("code", "status"), [(1, 1), (3, 2), (5, 1)])
-def test_another_exit_code_after_the_tests_is_an_incomplete_run(
-    tmp_path: Path, code: int, status: int
+@pytest.mark.parametrize("code", [1, 3, 5, 7])
+def test_another_exit_code_after_the_tests_is_a_crash_of_the_module(
+    tmp_path: Path, code: int
 ) -> None:
-    """The same answer as with isolation."""
+    """The same answer as with isolation, also for the exit codes that this command uses."""
     body = f"import atexit\ndef test_second(): atexit.register(os._exit, {code})\n"
     got, payload = _json(tmp_path, body, "--junit-file", "out/j.xml")
     summary = payload["summary"]
-    assert (got, summary["passed"], summary["error"]) == (status, 2, 1)
+    assert (got, summary["passed"], summary["crashed"], summary["error"]) == (1, 2, 1, 0)
+    assert summary["incomplete"] is False
+    assert f"exit code {code}" in (tmp_path / "out" / "j.xml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("code", "status"), [(1, 1), (3, 2), (5, 1)])
+def test_another_exit_code_without_the_module_is_an_incomplete_run(
+    tmp_path: Path, code: int, status: int
+) -> None:
+    body = "import atexit, os\ndef test_only(): atexit.register(os._exit, CODE)\n"
+    command, env = _command(tmp_path, "", "-o", "json", "--output-file", "out/results.json")
+    (tmp_path / "test_a.py").write_text(body.replace("CODE", str(code)), encoding="utf-8")
+    command += ["--junit-file", "out/j.xml"]
+    done = subprocess.run(
+        command, cwd=tmp_path, env=env, capture_output=True, timeout=240, check=False
+    )
+    payload = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    summary = payload["summary"]
+    assert (done.returncode, summary["passed"], summary["error"]) == (status, 1, 1)
     assert summary["incomplete"] is True
     (unit,) = payload["units"]
     assert (unit["incomplete"], unit["harness_error"], unit["returncode"]) == (True, True, code)
@@ -212,7 +230,7 @@ def test_another_exit_code_after_the_tests_is_in_the_junit_output(tmp_path: Path
 def test_exit_1_is_no_timeout_before_the_limit(tmp_path: Path, mark: str) -> None:
     body = f"import pytest\n{mark}def test_second():\n    time.sleep(1.5)\n    os._exit(1)\n"
     summary = _json(tmp_path, body, "--timeout", "1")[1]["summary"]
-    assert (summary["failed"], summary["timeout"]) == (1, 0)
+    assert (summary["crashed"], summary["timeout"]) == (1, 0)
 
 
 def test_the_exit_of_the_timeout_plugin_is_a_timeout(tmp_path: Path) -> None:
@@ -296,7 +314,7 @@ def test_the_end_of_the_module_is_a_crash_on_a_full_disk_too(tmp_path: Path, end
     code, payload = _json(tmp_path, f"def test_second():\n    {FULL}\n    {end}\n")
     summary = payload["summary"]
     assert (code, summary["passed"], summary["error"]) == (1, 1, 0)
-    assert summary["failed"] + summary["crashed"] == 1
+    assert summary["crashed"] == 1
     ((test,),) = [unit["tests"] for unit in payload["units"]]
     assert test["nodeid"].endswith("::test_second")
 

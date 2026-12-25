@@ -113,6 +113,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
 from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
+    module_was_loaded,
     progress_file_for,
     running_test,
     settle,
@@ -181,7 +182,6 @@ from pkcs11_check.core.file_runner import (
     extract_quality_report_evidence_from_jsonl,
     extract_quality_report_records_from_jsonl,
     load_run_state,
-    module_exit_record,
     postprocess_jsonl_to_unified,
     run_isolated_pytest_units,
     save_run_state,
@@ -203,6 +203,10 @@ from pkcs11_check.core.preflight import (
     asking_for_token_flags,
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
+)
+from pkcs11_check.core.process_observation import (
+    SUBPROCESS_ABRUPT_EXIT_MARKER,
+    build_process_observation,
 )
 from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.core.report_log import (
@@ -2681,25 +2685,27 @@ def _add_late_end(
     output: str,
     output_file: str | None,
     junit_file: str | None,
+    module_loaded: bool,
 ) -> bool:
     """Add to finished reports that the process then crashed or changed its exit code.
 
-    A crash is one of the module. For another exit code the answer is the one of a run with
-    isolation: pytest had ended normally, so nothing shows whose exit handler it was, and the
-    run is incomplete. Return whether the reports have a finding on the module.
+    pytest had ended normally, so only code that runs while the process ends can have done
+    that: a crash of the module, also with an exit code, if the process had loaded it. Return
+    whether the reports have a finding on the module.
     """
+    crashed = module_loaded or is_crash_returncode(returncode)
     if output == "junit":
         append_junit_incomplete_case(
             Path(output_file or "pkcs11-check-results.xml"), f"the test process {what}"
         )
     if output != "json":
-        return is_crash_returncode(returncode)
+        return crashed
     results = Path(output_file or "pkcs11-check-results.json")
     payload = json.loads(results.read_text(encoding="utf-8"))
     summary = payload["summary"]
     log = _early_jsonl_path(output_file)
     has_log = not _early_jsonl_collides(output_file) and log.exists()
-    if is_crash_returncode(returncode):
+    if crashed:
         _add_death(payload, _death(str(module), "crashed", returncode, what))
     else:
         units = payload["units"]
@@ -2746,11 +2752,24 @@ def _add_death(payload: dict[str, Any], death: Mapping[str, Any]) -> None:
             unit["status"] = "failed"
     elif unit.get("status") != "timeout":
         unit.update(status=kind, returncode=abs(death["returncode"]))
+        if kind == "crashed" and not is_crash_returncode(death["returncode"]):
+            unit.setdefault("executions", []).append(_exit_of_the_module(unit, death))
     counts = unit.setdefault("counts", _empty_counts())
     counts[kind] = counts.get(kind, 0) + 1
     unit.setdefault("tests", []).append(dict(death))
     for key in (kind, "total"):
         payload["summary"][key] = payload["summary"].get(key, 0) + 1
+
+
+def _exit_of_the_module(unit: Mapping[str, Any], death: Mapping[str, Any]) -> dict[str, object]:
+    """The record of a process that the module ended with an exit code."""
+    return build_process_observation(
+        str(unit["target"]),
+        "unit",
+        0,
+        death["returncode"],
+        stderr=SUBPROCESS_ABRUPT_EXIT_MARKER,
+    )
 
 
 def _write_incomplete_none_junit(
@@ -2809,7 +2828,15 @@ def _finish_cut_off_run(
         code = 2 if returncode in {2, 3, 4} else 1
         if returncode is not None and facts.get("reported"):
             try:
-                found = _add_late_end(module, returncode, what, output, output_file, junit_file)
+                found = _add_late_end(
+                    module,
+                    returncode,
+                    what,
+                    output,
+                    output_file,
+                    junit_file,
+                    facts.get("module_loaded") is True,
+                )
             except (OSError, ValueError) as exc:
                 console.print(f"[red]Error:[/red] the reports do not show this: {exc}")
                 return 1
@@ -2826,17 +2853,19 @@ def _finish_cut_off_run(
         settle(log)
     test = None if raised else _identify_crash_culprit(log)[0]
     death: dict[str, Any] | None = None
-    record: dict[str, Any] | None = None
     if returncode is None:
         pass
-    elif crashed or hung:
+    elif (
+        crashed
+        or hung
+        or not raised
+        and _module_terminated_process(
+            returncode=returncode, session_exitstatus=None, stdout="", stderr="", jsonl_path=log
+        )
+    ):
         kind = "timeout" if hung else "crashed"
         code = _TIMEOUT_RETURN_CODE if hung else returncode
         death = _death(test or str(module), kind, code, what)
-    elif not raised and _module_terminated_process(
-        returncode=returncode, session_exitstatus=None, stdout="", stderr="", jsonl_path=log
-    ):
-        record = module_exit_record(test or str(module), returncode, f"The test process {what}.")
     if hung:
         what = "timed out"
     console.print(
@@ -2852,10 +2881,7 @@ def _finish_cut_off_run(
     temporary = [log, *facts.get("temporary", ())]
     try:
         with run_artifact_guard(*_none_guard_paths(output, output_file, junit_file)):
-            if record is not None:
-                with log.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(record) + "\n")
-            elif returncode is not None and death is None:
+            if returncode is not None and death is None:
                 _ensure_nonisolated_completion_record(
                     log, returncode=returncode, stdout="", stderr=f"The test process {what}."
                 )
@@ -7912,7 +7938,9 @@ def test_command(
             ):
                 _write_incomplete_none_junit(junit_path, detail, int(exit_code))
         with suppress(OSError):  # the reports are complete, also if this note is not
-            _supervise.hand_off({**none_facts, "reported": True})
+            _supervise.hand_off(
+                {**none_facts, "reported": True, "module_loaded": module_was_loaded()}
+            )
         raw_exit_code = int(exit_code)
         public_exit_code = raw_exit_code if raw_exit_code in {0, 1} else 1
         if raw_exit_code in {2, 3, 4, 5}:

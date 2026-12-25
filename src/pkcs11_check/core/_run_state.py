@@ -415,7 +415,8 @@ def load_run_state(path: Path) -> FileRunState | None:
         FileRunResult(
             **(
                 {**item, "completion_verified": False}
-                if item.get("returncode") in {2, 3, 4}
+                # Codes of pytest itself, unless the module ended the process with one of them.
+                if item.get("returncode") in {2, 3, 4} and item.get("status") != "crashed"
                 else item
             )
         )

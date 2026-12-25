@@ -294,10 +294,10 @@ uv run pkcs11-check state --output json .pkcs11-check-isolation-state.json
 
 ### Tests without a final result
 
-A test process that ends early can leave tests that never started. With `--isolation file` or
-`--stop-on-failure` these are the tests after a crash or timeout. With every isolation mode they
-are also the tests after a module that ends the process with an exit code of its own. A test can
-also have run in a process whose report log was lost. The run says how many tests have no final
+A test process that ends early can leave tests that never started. With `--isolation file`,
+`--isolation none` or `--stop-on-failure` these are the tests after a crash or timeout. A module
+that ends the process with an exit code, in a call or while it is unloaded, counts as a crash with
+that code. A test can also have run in a process whose report log was lost. The run says how many tests have no final
 result, and:
 
 - `unfinished_tests` in the JSON report has their names, and `unfinished_units` counts them;

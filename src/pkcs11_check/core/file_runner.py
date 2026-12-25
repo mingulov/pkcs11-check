@@ -498,6 +498,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
+from pkcs11_check.core.crash_codes import is_crash_returncode
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_device_gone
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
@@ -512,7 +513,12 @@ from pkcs11_check.core.recovery import (
     probe_provider_liveness_detailed,
     run_recover_cmd,
 )
-from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
+from pkcs11_check.core.report_log import (
+    QualityReportEvidence,
+    SessionCompletionTracker,
+    iter_report_log_records,
+    parse_report_log_line,
+)
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.provenance import mixed_data_sets, note_data_used
@@ -667,6 +673,28 @@ def _module_terminated_process(
             or (returncode not in _PYTEST_EXIT_CODES and _stream_has_test_reports(jsonl_path))
         )
     )
+
+
+def _module_exited_after_the_tests(
+    *, returncode: int, stdout: str, stderr: str, jsonl_path: Path
+) -> bool:
+    """Whether the process ended with another code than pytest wanted, with the module in it.
+
+    pytest had finished, so only code that runs while the process ends can have changed the
+    code, for example the unloading of the module. An error in Python leaves a traceback, and a
+    refused final ``C_Finalize`` changes the code to 1 and has a record of its own.
+    """
+    if returncode < 0 or any(_PYTHON_TRACEBACK_MARKER in text for text in (stdout, stderr)):
+        return False
+    completion = SessionCompletionTracker()
+    loaded = finalize_failed = False
+    for record in iter_report_log_records(jsonl_path, on_invalid=completion.invalidate):
+        completion.observe(record)
+        kind = record.get("$report_type")
+        loaded |= kind in ("CoverageReport", "TeardownFinalize")
+        finalize_failed |= kind == "TeardownFinalize" and record.get("outcome") != "ok"
+    wanted = completion.single_exitstatus
+    return loaded and wanted not in (None, returncode) and not finalize_failed
 
 
 def module_exit_record(nodeid: str, returncode: int, diagnostic: str) -> dict[str, Any]:
@@ -2054,10 +2082,15 @@ def _append_process_observation(
     state.process_observations.append(entry)
 
 
+def _termination(observation: Mapping[str, object]) -> Mapping[str, object]:
+    """How the observed process ended."""
+    termination = observation.get("termination")
+    return termination if isinstance(termination, Mapping) else {}
+
+
 def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     """Whether a process observation already carries a timeout verdict."""
-    termination = observation.get("termination")
-    return isinstance(termination, Mapping) and termination.get("kind") == "timeout"
+    return _termination(observation).get("kind") == "timeout"
 
 
 #: Where the report logs of the test processes are during a run. Nobody else can write there:
@@ -2159,6 +2192,51 @@ def _device_gone_file(folder: str, worker: str) -> Path:
     return Path(folder, f"device-gone-{worker}")
 
 
+def _finished_with(log: Path, returncode: int) -> bool:
+    """Whether the last session in the log finished with this code: the usual case, and quick."""
+    last = b""
+    with contextlib.suppress(OSError), log.open("rb") as lines:
+        for line in lines:
+            if b'"SessionFinish"' in line:
+                last = line
+    record = parse_report_log_line(last) or {}
+    return record.get("$report_type") == "SessionFinish" and record.get("exitstatus") == returncode
+
+
+def _module_ended_the_process(returncode: int, stdout: str, stderr: str, log: Path) -> bool:
+    """Whether the module certainly ended the process with an exit code.
+
+    The process then says itself that it had begun to load the module, or pytest had finished.
+    With less evidence the attempt stays incomplete (see ``_cache_attempt_report``).
+    """
+    if is_crash_returncode(returncode) or _finished_with(log, returncode):
+        return False
+    completion = SessionCompletionTracker()
+    for record in iter_report_log_records(log, on_invalid=completion.invalidate):
+        completion.observe(record)
+    if completion.single_exitstatus is not None:
+        return _module_exited_after_the_tests(
+            returncode=returncode, stdout=stdout, stderr=stderr, jsonl_path=log
+        )
+    return _stream_has_module_load(log) and _module_terminated_process(
+        returncode=returncode,
+        session_exitstatus=None,
+        stdout=stdout,
+        stderr=stderr,
+        jsonl_path=log,
+    )
+
+
+def _status_of_process(state: FileRunState, unit: str, returncode: int) -> str:
+    """The status of the unit's last process: a module that ends it crashed, with any code."""
+    for process in reversed(state.process_observations):
+        if process.get("target") == unit:
+            if _termination(process).get("kind") == "abrupt_exit":
+                return "crashed"
+            break
+    return _status_from_returncode(returncode)
+
+
 def _run_outer_tee(
     cmd: list[str],
     *,
@@ -2249,6 +2327,17 @@ def _run_outer_tee(
         has_evidence = timeout_evidence is not None and timeout_evidence()
         if has_evidence:
             observation = build_process_observation(target, role, 0, returncode, timed_out=True)
+    elif report_path is not None and _module_ended_the_process(
+        returncode, captured_stdout, captured_stderr, report_path
+    ):
+        observation = {
+            **observation,
+            "termination": {**_termination(observation), "kind": "abrupt_exit"},
+        }
+        # The reports show this text, and an exit alone leaves no other trace.
+        captured_stderr = (
+            f"The module ended the test process with exit code {returncode}.\n{captured_stderr}"
+        )
     _append_process_observation(
         state,
         observation,
@@ -4307,7 +4396,7 @@ def _run_isolated_pytest_units_impl(
                         timeout_evidence=lambda: _stream_has_timeout_expired(unit_jsonl_path),
                         **outer_tee_kwargs,
                     )
-                    status = _status_from_returncode(returncode)
+                    status = _status_of_process(state, unit, returncode)
                     if authenticated_profile:
                         stop_profile_user = (
                             unit_jsonl_path is None
@@ -4482,7 +4571,7 @@ def _run_isolated_pytest_units_impl(
                                             ),
                                             **outer_tee_kwargs,
                                         )
-                                        confirm_status = _status_from_returncode(confirm_rc)
+                                        confirm_status = _status_of_process(state, unit, confirm_rc)
                                         ensure_failed_collection_report(
                                             confirm_jsonl_path,
                                             target=culprit,
@@ -4693,7 +4782,7 @@ def _run_isolated_pytest_units_impl(
                                         ),
                                         **outer_tee_kwargs,
                                     )
-                                    retry_status = _status_from_returncode(retry_rc)
+                                    retry_status = _status_of_process(state, unit, retry_rc)
                                     ensure_failed_collection_report(
                                         retry_jsonl_path,
                                         target=unit,
@@ -5154,7 +5243,7 @@ def _run_isolated_pytest_units_impl(
                                             ),
                                             **outer_tee_kwargs,
                                         )
-                                        confirm_status = _status_from_returncode(confirm_rc)
+                                        confirm_status = _status_of_process(state, unit, confirm_rc)
                                         ensure_failed_collection_report(
                                             confirm_jsonl_path,
                                             target=culprit,
@@ -5351,7 +5440,7 @@ def _run_isolated_pytest_units_impl(
                                         ),
                                         **outer_tee_kwargs,
                                     )
-                                    retry_status = _status_from_returncode(retry_rc)
+                                    retry_status = _status_of_process(state, unit, retry_rc)
                                     ensure_failed_collection_report(
                                         retry_jsonl_path,
                                         target=unit,
