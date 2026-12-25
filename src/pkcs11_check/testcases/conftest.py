@@ -1678,6 +1678,26 @@ def classify_negative_rv(
         C.raise_for_record(record)
 
 
+def fail_for_a_vendor_code(rv: int, expected: int, *, label: str, operation: str) -> None:
+    """Fail if a vendor code came where a client needs exactly ``expected`` to go on.
+
+    CKR_NO_EVENT, CKR_USER_ALREADY_LOGGED_IN and CKR_BUFFER_TOO_SMALL are no refusals but
+    answers of a protocol. Call this before the test judges the other codes.
+    """
+    if is_vendor_defined_ckr(rv):
+        _classification.fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=label,
+            operation=operation,
+            inherit_mechanism=False,
+            expected=expected,
+            actual=rv,
+            summary=f"{label}: {operation} returned {refusal_name(rv)}, but a client needs "
+            f"{ckr_name(int(expected))} to go on",
+        )
+
+
 #: A length query "may somewhat exceed" the size of the output "but should not exceed it by a
 #: large amount" (PKCS#11 v3.2 section 5.2). The standard gives no number; this is ours.
 MAX_QUERY_EXCESS = 1024

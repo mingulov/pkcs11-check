@@ -76,7 +76,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
-from pkcs11_check.testcases.conftest import is_known_error
+from pkcs11_check.testcases.conftest import fail_for_a_vendor_code, is_known_error
 
 pytestmark = [pytest.mark.access]
 
@@ -1803,6 +1803,7 @@ def _qc10b_bts_stage_or_judge(rv: int, *, operation: str, mechanism: str, label:
                 "of CKR_BUFFER_TOO_SMALL"
             ),
         )
+    fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation=operation)
     if _qc10b_is_clean(rv):
         xfail_as(
             "not_operational",

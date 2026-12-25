@@ -11,15 +11,24 @@ import ast
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import known_state, rv
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import _login_state as login_state
 from pkcs11_check.testcases import _well_formed as well_formed
+from pkcs11_check.testcases import test_always_authenticate as always_authenticate
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv_ed25519
-from tests.test_unnamed_refusals import VENDOR, named, outcome
+from pkcs11_check.testcases import test_remaining_gaps as remaining_gaps
+from pkcs11_check.testcases import test_v30_session as v30_session
+from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases.security import test_ffi_length_boundary as ffi_length
+from pkcs11_check.testcases.security import test_getattr_buffer_read as getattr_buffer
+from pkcs11_check.testcases.security import test_recover_length_boundary as recover_length
+from tests.test_unnamed_refusals import UNDEFINED, VENDOR, named, outcome
 from tests.test_vendor_code_sites import gives, refusing, replace
 
 NO_SKIP_OR_XFAIL = True
@@ -40,6 +49,104 @@ def _fresh() -> Iterator[None]:
     known_state.logged_in(1, int(ck.CKU_USER))
     yield
     forget()
+
+
+# --- An answer that a client needs exactly ---------------------------------------------------
+
+
+def _no_event(_monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    rs = SimpleNamespace(raw=SimpleNamespace(C_WaitForSlotEvent=gives(code)))
+    remaining_gaps.TestWaitForSlotEvent().test_wait_for_slot_event_non_blocking(rs)
+
+
+def _second_login(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    monkeypatch.setattr(login_state, "require_state", gives(None))
+    login_state.judge_second_login(
+        SimpleNamespace(), code, int(ck.CKR_USER_ALREADY_LOGGED_IN), sh=1, label="second login"
+    )
+
+
+def _second_login_with_a_name(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    replace(
+        monkeypatch,
+        v30_session,
+        _pin_bytes=gives(b"1234"),
+        _raw_login=gives(int(ck.CKR_OK)),
+        _raw_login_user=gives(code),
+        _raw_logout=gives(int(ck.CKR_OK)),
+        open_in_place=gives(2),
+        close_session_quietly=gives(None),
+    )
+    raw = SimpleNamespace(available_function_names=lambda: frozenset({"C_LoginUser"}))
+    v30_session.TestLoginLogoutCycle().test_double_login_rejected(
+        SimpleNamespace(raw=raw, sh=1, slot_id=0), None
+    )
+
+
+def _small_attribute_buffer(_monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    rs = SimpleNamespace(raw=SimpleNamespace(C_GetAttributeValue=gives(code)), sh=1)
+    getattr_buffer._probe_undersized_getattr(rs, 7, int(ck.CKA_VALUE_LEN), 1, "CKA_VALUE_LEN")
+
+
+def _recover(monkeypatch: pytest.MonkeyPatch, code: int, test: str) -> None:
+    monkeypatch.setattr(
+        recover_length, "run_probe", gives(ProbeResult(0, f"INIT_RV:0\nCKR:{code}\n", ""))
+    )
+    rs = SimpleNamespace(has_mechanism=gives(True), has_mechanism_flag=gives(True))
+    config = SimpleNamespace(module="module", slot=0, pin=None)
+    getattr(recover_length.TestRecoverOutputLengthBoundary(), test)(rs, config)
+
+
+def _verify_recover(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    _recover(monkeypatch, code, "test_verify_recover_one_byte_output_preserves_guard")
+
+
+def _sign_recover(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    _recover(monkeypatch, code, "test_sign_recover_one_byte_output_preserves_guard")
+
+
+def _update(_monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    ffi_length.TestUpdateOutputGuard._classify_update_guard(
+        f"INIT_RV:0\nQUERY_RV:0\nFINAL_RV:{code}\n", "C_EncryptUpdate", "Encrypt"
+    )
+
+
+def _single_shot(_monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    ffi_length.TestSingleShotOutputGuard._classify_single_shot_guard(
+        f"INIT_RV:0\nTARGET_RV:{code}\n", "C_Encrypt", "Encrypt"
+    )
+
+
+def _always_authenticate(_monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    always_authenticate._qc10b_bts_stage_or_judge(
+        code, operation="C_Sign", mechanism="CKM_RSA_PKCS", label="tiny buffer"
+    )
+
+
+_EXACT = [
+    _no_event,
+    _second_login,
+    _second_login_with_a_name,
+    _small_attribute_buffer,
+    _verify_recover,
+    _sign_recover,
+    _update,
+    _single_shot,
+    _always_authenticate,
+]
+
+
+@pytest.mark.parametrize("ask", _EXACT)
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [(VENDOR, "fail"), (0x180000010, "fail"), (UNDEFINED, "fail"), (DEVICE, "xfail")],
+    ids=["vendor", "wide vendor", "undefined", "device error"],
+)
+def test_a_client_needs_exactly_this_answer(
+    monkeypatch: pytest.MonkeyPatch, ask: Any, code: int, wanted: str
+) -> None:
+    assert outcome(lambda: ask(monkeypatch, code)) == wanted
+    assert named(code) or code == UNDEFINED
 
 
 # --- An equal key that is still there --------------------------------------------------------
