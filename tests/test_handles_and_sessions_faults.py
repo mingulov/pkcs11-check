@@ -23,12 +23,13 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.testcases import (
     _block_cipher,
+    _own_objects,
     test_conflicting_attributes,
     test_object_handles,
     test_operations_after_close,
 )
 from pkcs11_check.testcases._own_objects import DATA
-from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule
+from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule, UserKeysModule
 
 CONFIG = SimpleNamespace(pin=SecretStr(PIN.decode()), module="fake", slot=0)
 HANDLES, CLOSED, TWICE = (
@@ -90,9 +91,9 @@ def _session(module: HandleModule) -> SimpleNamespace:
     )
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, mode: str, case: Case) -> tuple[str, str]:
-    """(outcome, text) of one test with a new module."""
-    module = HandleModule(mode)
+def _run(monkeypatch: pytest.MonkeyPatch, mode: str | HandleModule, case: Case) -> tuple[str, str]:
+    """(outcome, text) of one test with a new module, or with the given one."""
+    module = HandleModule(mode) if isinstance(mode, str) else mode
 
     def probe(_name: str, extra: dict[str, Any], **_: Any) -> SimpleNamespace:
         kind = ck.CKO_DATA if extra["kind"] == DATA else ck.CKO_SECRET_KEY
@@ -241,11 +242,12 @@ LEGAL = [
     "one session",
     "operations go on after C_Logout",
     "the saved state has the key",
+    "the saved state has the key, and no other is taken",
     "a dead object in another process",
 ]
 
 
-@pytest.mark.parametrize("tests", [HANDLES, CLOSED], ids=["handles", "closed"])
+@pytest.mark.parametrize("tests", [HANDLES, CLOSED, TWICE], ids=["handles", "closed", "twice"])
 @pytest.mark.parametrize("mode", LEGAL)
 def test_what_the_standard_allows_is_no_fault(
     monkeypatch: pytest.MonkeyPatch, mode: str, tests: ModuleType
@@ -275,3 +277,119 @@ def test_one_value_that_counts_everywhere_is_only_a_deviation(
     """The object is what it says, so nobody is misled: no failure."""
     others = _others(monkeypatch, f"duplicates: the {which} counts", TWICE, "xfailed")
     assert others == {}
+
+
+@pytest.mark.parametrize("mode", ["", "duplicates: the first counts"])
+@pytest.mark.parametrize("tests", [HANDLES, CLOSED, TWICE], ids=["handles", "closed", "twice"])
+def test_no_test_touches_a_key_of_the_user_that_has_the_number_of_a_dead_object(
+    monkeypatch: pytest.MonkeyPatch, tests: ModuleType, mode: str
+) -> None:
+    """A login gives the freed numbers to the private keys that it makes visible."""
+    for name, case in CASES[tests].items():
+        module = UserKeysModule(mode)
+        outcome, said = _run(monkeypatch, module, case)
+        assert outcome == ("xfailed" if mode and tests is TWICE else "passed"), (name, said)
+        assert not module.user_lost_something(), name
+
+
+def test_a_number_that_a_key_of_the_user_has_now_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = CASES[HANDLES][f"{_OLD}[logout]"]
+    assert _run(monkeypatch, UserKeysModule(), case) == ("passed", "")
+    assert any("not of this test has the number" in each.description for each in get_notes())
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [(ck.CKR_FUNCTION_FAILED, "passed"), (ck.CKR_DEVICE_ERROR, "xfailed"), (0x7777, "failed")],
+)
+@pytest.mark.parametrize("name", [f"{_OLD}[destroy]", "test_a_saved_operation[Sign]"])
+def test_a_handle_of_which_nothing_is_known_is_not_used(
+    monkeypatch: pytest.MonkeyPatch, name: str, rv: int, outcome: str
+) -> None:
+    """The answer to the question whose it is gets its verdict, and nothing else is called."""
+
+    class Unknown(HandleModule):
+        def C_GetAttributeValue(self, sh: int, handle: int, *args: Any) -> int:  # noqa: N802
+            found = super().C_GetAttributeValue(sh, handle, *args)
+            return found if handle in self.objects else int(rv)
+
+        def _find(self, handle: Any, use: str) -> Any:
+            number = int(getattr(handle, "value", None) or handle or 0)
+            assert use == "read" or number in self.objects, use
+            return super()._find(handle, use)
+
+    assert _run(monkeypatch, Unknown(), CASES[HANDLES][name])[0] == outcome
+
+
+class _HidesLabels(HandleModule):
+    hides_labels = True
+
+    def C_GetAttributeValue(self, sh: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+        if self.mode == "handles move" and len(self.dead) > 3 and handle in self.objects:
+            same = [
+                number
+                for number, each in self.objects.items()
+                if each.object_class == self.objects[handle].object_class
+            ]
+            handle = same[same.index(handle) - 1]
+        return super().C_GetAttributeValue(sh, handle, wanted, n)
+
+
+@pytest.mark.parametrize("tests", CASES, ids=lambda module: module.__name__.rsplit(".", 1)[-1])
+def test_a_module_that_shows_no_labels_is_not_blamed(
+    monkeypatch: pytest.MonkeyPatch, tests: ModuleType
+) -> None:
+    for name, case in CASES[tests].items():
+        module = _HidesLabels()
+        assert _run(monkeypatch, module, case) == ("passed", ""), name
+        assert not [each for each in module.objects.values() if each.session is None], name
+
+
+def test_a_private_key_that_shows_nothing_is_noted_as_not_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _run(monkeypatch, _HidesLabels(), CASES[HANDLES][_LIVE]) == ("passed", "")
+    (said,) = (each.description for each in get_notes() if "not compared" in each.description)
+    assert "private key" in said
+
+
+def test_handles_that_change_their_objects_are_found_without_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outcome, said = _run(monkeypatch, _HidesLabels("handles move"), CASES[HANDLES][_LIVE])
+    assert outcome == "failed" and ("the content of" in said or "another content" in said)
+
+
+@pytest.mark.parametrize("function", _FUNCTIONS)
+def test_an_answer_counts_also_where_the_token_gives_no_further_session(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    class OneSession(HandleModule):
+        def C_OpenSession(self, *args: Any) -> int:  # noqa: N802
+            return int(ck.CKR_SESSION_COUNT) if self.sessions else super().C_OpenSession(*args)
+
+    case = CASES[TWICE][f"{TWICE_TEST}[{function}-token]"]
+    assert _run(monkeypatch, OneSession("CKA_TOKEN twice"), case)[0] == "xfailed"
+    assert [each.reason for each in classification.get_records()] == ["honest_deviation"]
+    assert _run(monkeypatch, OneSession(), case) == ("passed", "")
+    assert any("no further session" in each.description for each in get_notes())
+
+
+@pytest.mark.parametrize("hides", [False, True])
+def test_only_an_object_with_the_label_is_named(hides: bool) -> None:
+    """A search that ignores its template also finds the objects of the user."""
+
+    class Ignores(HandleModule):
+        hides_labels = hides
+        ignores = False
+
+        def C_FindObjectsInit(self, sh: int, wanted: Any, n: int) -> int:  # noqa: N802
+            return super().C_FindObjectsInit(sh, wanted, 0 if self.ignores else n)
+
+    module = Ignores()
+    rs = _session(module)
+    objects = _own_objects.OwnObjects(rs)
+    mine, _ = objects.make((DATA, DATA))
+    assert _own_objects.named(module, rs.sh, mine.label) == [mine.handle]
+    module.ignores = True
+    assert _own_objects.named(module, rs.sh, mine.label) == ([] if hides else [mine.handle])

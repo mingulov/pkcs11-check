@@ -22,7 +22,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import fail_as
-from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.pack import (
     PackedMechanism,
@@ -35,10 +35,8 @@ from pkcs11_check.raw.pack_mechanisms import mech_hkdf
 from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
-    destroy_labeled,
     destroy_object,
     destroy_quietly,
-    find_objects,
     gen_ec_keypair,
     pack_attrs,
     to_ubyte_buf,
@@ -55,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_MODULUS,
     CKA_PRIVATE,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -68,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKM_HKDF_DERIVE,
     CKM_SHA256,
     CKO_SECRET_KEY,
+    CKR_KEY_NOT_NEEDED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKU_USER,
@@ -77,6 +77,7 @@ from pkcs11_check.testcases._further_session import READ_WRITE
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._own_objects import (
     DATA,
+    NO_OBJECT,
     P256,
     PAIR,
     SECRET,
@@ -85,9 +86,13 @@ from pkcs11_check.testcases._own_objects import (
     Own,
     OwnObjects,
     cipher_work,
+    hides_the_label,
+    is_free_or_ours,
     label_of,
     mac_work,
+    named,
     new_label,
+    note_reused_number,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -122,6 +127,70 @@ def _text(own: Own) -> str:
 # -- live objects --------------------------------------------------------------------------
 
 
+class _Names:
+    """Whether each handle still names its own object: by the label, or by what is in it."""
+
+    def __init__(self, rs: Any, work: KeyWork | None) -> None:
+        self.rs, self.work = rs, work
+        #: label -> what was in the object at first, for a module that does not show the label.
+        self.marks: dict[bytes, bytes] = {}
+
+    def _mark(self, own: Own) -> bytes | None:
+        """The value of a data object, a result of a secret key, or the value of a public key."""
+        raw, sh = self.rs.raw, self.rs.sh
+        if own.what == DATA:
+            return read_or_none(raw, sh, own.handle, CKA_VALUE)
+        if own.what == SECRET:
+            if self.work is None or self.work.start(raw, sh, own.handle) != CKR_OK:
+                return None
+            return self.work.finish(raw, sh)[1] or None
+        told = (read_or_none(raw, sh, own.handle, each) for each in (CKA_EC_POINT, CKA_MODULUS))
+        return next(filter(None, told), None)
+
+    def _without_label(self, own: Own, live: list[Own]) -> str | None:
+        """What is wrong with an object whose label the module does not show."""
+        if (mark := self._mark(own)) is None:
+            text = (
+                f"the module shows neither the label of a {own.what} nor anything else that tells "
+                "it from another one: its handle was not compared"
+            )
+            if all(each.description != text for each in get_notes()):
+                note(text, ComplianceLevel.STANDARD, reference=_SPEC)
+            return None
+        if own.what == DATA:
+            self.marks[own.label] = own.label  # this is its value too
+        same = [
+            each
+            for each in live
+            if each.what == own.what and each != own and self.marks.get(each.label) == mark
+        ]
+        if same:
+            return "has the content of " + _text(same[0])
+        if self.marks.setdefault(own.label, mark) != mark:
+            return "has another content than before"
+        return None
+
+    def check(self, live: list[Own], when: str) -> None:
+        labels = {own.label: own for own in live}
+        for own in live:
+            rv, label = label_of(self.rs.raw, self.rs.sh, own.handle)
+            if rv == CKR_OK and label == own.label:
+                continue
+            said: str | None = f"C_GetAttributeValue returned {ckr_name(rv)}"
+            if hides_the_label(rv, label):
+                said = self._without_label(own, live)
+            elif rv == CKR_OK:
+                other = labels.get(label)
+                said = "has the label of " + (_text(other) if other else "no object of this test")
+            if said is not None:
+                _fail(
+                    "handle of a live object",
+                    [f"{when}, {_text(own)} is not the object that was made with it: {said}"],
+                    "C_GetAttributeValue",
+                    kind="lifecycle",
+                )
+
+
 class TestLiveHandles:
     """A handle "identifies an object": two objects that exist cannot share one."""
 
@@ -138,7 +207,8 @@ class TestLiveHandles:
             live += self._made(live, objects.make(kinds))
         if len(live) < 2:
             pytest.skip(f"the token keeps only {len(live)} object(s): none can share its handle")
-        self._each_names_its_own(rs, live, "after they were made")
+        names = _Names(rs, objects.work)
+        names.check(live, "after they were made")
         for place, where in ((0, "start"), (len(live) // 2, "middle"), (-1, "end")):
             for _ in range(2):  # one place alone may get its own number back
                 if len(live) > 1:
@@ -147,7 +217,7 @@ class TestLiveHandles:
             objects.full = False
             made = objects.make((PAIR,)) if where == "middle" else []
             live += self._made(live, made or objects.make((SECRET, DATA)))
-            self._each_names_its_own(rs, live, f"after deletions at the {where} of the list")
+            names.check(live, f"after deletions at the {where} of the list")
 
     @staticmethod
     def _made(live: list[Own], made: list[Own]) -> list[Own]:
@@ -166,36 +236,24 @@ class TestLiveHandles:
                     )
         return made
 
-    @staticmethod
-    def _each_names_its_own(rs: Any, live: list[Own], when: str) -> None:
-        labels = {own.label: own for own in live}
-        for own in live:
-            rv, label = label_of(rs.raw, rs.sh, own.handle)
-            if rv == CKR_OK and label == own.label:
-                continue
-            said = f"C_GetAttributeValue returned {ckr_name(rv)}"
-            if rv == CKR_OK:
-                other = labels.get(label)
-                said = "has the label of " + (_text(other) if other else "no object of this test")
-            _fail(
-                "handle of a live object",
-                [f"{when}, {_text(own)} is not the object that was made with it: {said}"],
-                "C_GetAttributeValue",
-                kind="lifecycle",
-            )
-
 
 # -- old handles ---------------------------------------------------------------------------
 
 
 class _OldHandles:
-    """Uses the handles of dead objects while others live."""
+    """Uses the handles of dead objects. ``live`` are the new ones, ``old`` those from before.
 
-    def __init__(self, rs: Any, work: KeyWork | None, live: list[Own], ended: str) -> None:
+    `read` comes first: it tells whether a handle may be used for more.
+    """
+
+    def __init__(
+        self, rs: Any, work: KeyWork | None, old: list[Own], live: list[Own], ended: str
+    ) -> None:
         self.rs, self.work, self.ended = rs, work, ended
         self.live = live
         self.numbers = {own.handle for own in live}
-        self.labels = {own.label: own for own in live}
+        self.labels = {own.label: own for own in live if own.label}
+        self.others = {own.label for own in old if own.label}
         #: What worked with each old handle, and what that shows.
         self.worked: dict[Own, list[tuple[str, str]]] = {}
         self.first: str | None = None
@@ -206,13 +264,18 @@ class _OldHandles:
         """A new object has the number: every call is about that one now."""
         if own.handle not in self.numbers:
             return False
-        note(
-            f"handle number reused: a new object has the number of the {own.what} that ended "
-            f"with {self.ended}",
-            ComplianceLevel.STANDARD,
-            reference=_SPEC,
-        )
+        note_reused_number(f"a new object has the number of {self._which(own)}")
         return True
+
+    def _which(self, own: Own) -> str:
+        return f"the {own.what} that ended with {self.ended}"
+
+    def is_usable(self, own: Own) -> bool:
+        """Whether a call with the old handle can only be about nothing or an own object."""
+        labels = {*self.labels, *self.others}
+        return not self.is_reused(own) and is_free_or_ours(
+            self.rs.raw, self.rs.sh, own.handle, labels, self._which(own)
+        )
 
     def _answer(self, function: str, own: Own, rv: int, what: Callable[[], str]) -> None:
         if rv != CKR_OK:
@@ -226,11 +289,21 @@ class _OldHandles:
             return f"it reached {_text(new)}"
         if label == own.label:
             return "the dead object can still be read"
-        return "the label is of no object of this test"
+        return "it reached another object that was made before"
 
-    def read(self, own: Own) -> None:
+    def read(self, own: Own) -> bool:
+        """Read the label. False if the handle may be that of an object of somebody else."""
         rv, label = label_of(self.rs.raw, self.rs.sh, own.handle)
+        if hides_the_label(rv, label) or (
+            rv == CKR_OK and label not in self.labels and label not in self.others
+        ):
+            # A login or a search gave it to an object of the user, for example.
+            note_reused_number(
+                f"an object that is not of this test has the number of {self._which(own)}"
+            )
+            return False
         self._answer("C_GetAttributeValue", own, rv, lambda: self._whose(own, label))
+        return rv == CKR_OK or rv in NO_OBJECT
 
     def _made_by(self, result: bytes) -> Own | None:
         """The new key that makes the same result."""
@@ -355,6 +428,7 @@ class TestOldHandles:
         # The second secret key and data object take the places of the same kind in ``new``, if a
         # table is filled from its start; the others those of another kind.
         old = objects.make((DATA, SECRET, PAIR, SECRET, DATA))
+        before = old
         if how == "C_Logout":  # what the module calls public outlives it
             private = [read_or_none(rs.raw, rs.sh, own.handle, CKA_PRIVATE) for own in old]
             old = [own for own, told in zip(old, private, strict=True) if told == b"\x01"]
@@ -365,10 +439,9 @@ class TestOldHandles:
         new = objects.make((PAIR,))
         for _ in range(others):
             new += objects.make((SECRET, DATA))
-        after = _OldHandles(rs, objects.work, new, how)
-        dead = [own for own in old if not after.is_reused(own)]
+        after = _OldHandles(rs, objects.work, before, new, how)
+        dead = [own for own in old if not after.is_reused(own) and after.read(own)]
         for own in dead:
-            after.read(own)
             after.work_with(own)
         for own in dead:
             after.change(own)
@@ -376,12 +449,6 @@ class TestOldHandles:
 
 
 # -- another process ------------------------------------------------------------------------
-
-
-def _only(rs: Any, label: bytes) -> list[int]:
-    """The objects with this label, also from a module that ignores the template."""
-    found = find_objects(rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, label)))
-    return [each for each in found if read_or_none(rs.raw, rs.sh, each, CKA_LABEL) == label]
 
 
 class TestObjectReplacedByAnotherProcess:
@@ -404,7 +471,8 @@ class TestObjectReplacedByAnotherProcess:
             self._judge(rs, objects.work, old, labels)
         finally:
             for label in (old.label, *labels):
-                destroy_labeled(rs.raw, rs.sh, _only(rs, label), label)
+                for each in named(rs.raw, rs.sh, label):
+                    destroy_quietly(rs.raw, rs.sh, each)
 
     @staticmethod
     def _replace(p11_config: Any, old: Own, labels: list[bytes]) -> None:
@@ -454,13 +522,25 @@ class TestObjectReplacedByAnotherProcess:
     def _judge(rs: Any, work: KeyWork | None, old: Own, labels: list[bytes]) -> None:
         # Before a search, which may make the module read the token again.
         rv, label = label_of(rs.raw, rs.sh, old.handle)
+        ended = "C_DestroyObject in another process"
+        # The number can be that of an object of the user now.
+        theirs = hides_the_label(rv, label) or (
+            rv == CKR_OK and label != old.label and label not in labels
+        )
+        usable = rv in NO_OBJECT or (rv == CKR_OK and not theirs)
         started, result = -1, b""
-        if work is not None and old.what == SECRET:
+        if work is not None and old.what == SECRET and usable:
             started = work.start(rs.raw, rs.sh, old.handle)
             if started == CKR_OK:
                 started, result = work.finish(rs.raw, rs.sh)
-        new = [Own(each, name, old.what) for name in labels for each in _only(rs, name)]
-        after = _OldHandles(rs, work, new, "C_DestroyObject in another process")
+        if theirs:
+            note_reused_number(
+                f"an object that is not of this test has the number of the {old.what} that ended "
+                f"with {ended}"
+            )
+            return
+        new = [Own(each, name, old.what) for name in labels for each in named(rs.raw, rs.sh, name)]
+        after = _OldHandles(rs, work, [old], new, ended)
         if after.is_reused(old):
             return
         user = after._made_by(result) if started == CKR_OK else None
@@ -496,9 +576,10 @@ _DERIVED: dict[Any, Any] = {
 }
 
 
-def _raw_secret(rs: Any) -> list[int]:
+def _raw_secret(rs: Any) -> list[Own]:
     """A generic secret that can be derived from, and that has a value of its own."""
     attrs = {k: v for k, v in _DERIVED.items() if k != CKA_CLASS} | {CKA_DERIVE: True}
+    attrs[CKA_LABEL] = label = new_label()
     value = {CKA_CLASS: CKO_SECRET_KEY, CKA_VALUE: secrets.token_bytes(32)}
     key = secret_key_or_generate(
         rs,
@@ -507,18 +588,20 @@ def _raw_secret(rs: Any) -> list[int]:
         size=32,
         attrs=attrs,
     )
-    return [key]
+    return [Own(key, label, SECRET)]
 
 
-def _private_key(rs: Any) -> list[int]:
+def _private_key(rs: Any) -> list[Own]:
     """The private key, and then the public one, which has a handle too."""
-    public, private = gen_ec_keypair(rs.raw, rs.sh, P256, None, {CKA_DERIVE: True})
-    return [private, public]
+    label = new_label()
+    wanted = {CKA_DERIVE: True, CKA_LABEL: label}
+    public, private = gen_ec_keypair(rs.raw, rs.sh, P256, None, wanted)
+    return [Own(private, label, "private key"), Own(public, b"", "public key")]
 
 
-def _more(rs: Any, make_key: Callable[[Any], list[int]], count: int) -> list[list[int]]:
+def _more(rs: Any, make_key: Callable[[Any], list[Own]], count: int) -> list[list[Own]]:
     """``count`` keys, or fewer on a token that is full. It keeps room for one more object."""
-    made: list[list[int]] = []
+    made: list[list[Own]] = []
     for _ in range(count):
         try:
             made.append(make_key(rs))
@@ -526,7 +609,7 @@ def _more(rs: Any, make_key: Callable[[Any], list[int]], count: int) -> list[lis
             if full.rv not in NO_ROOM_RVS:
                 raise
             for each in made.pop() if made else ():
-                destroy_quietly(rs.raw, rs.sh, each)
+                destroy_quietly(rs.raw, rs.sh, each.handle)
             break
     if not made:
         pytest.skip("the token has no room for the objects of this test")
@@ -588,14 +671,15 @@ class TestOldHandlesInsideSomethingElse:
         first = _more(rs, make_key, 2)
         if len(first) < 2:
             pytest.skip("the token has no room for two keys and a derived one")
-        base, second = (each[0] for each in first)
+        base, old = (each[0] for each in first)
+        base_handle, second = base.handle, old.handle
         parameter = packer(rs)
         attrs = _DERIVED | ({CKA_VALUE_LEN: length} if length else {})
 
         def derive(key: int) -> int:
             packed = parameter(key)
             number = int(packed.ck.mechanism)
-            return derive_key(rs.raw, rs.sh, base, number, attrs, mech_param=packed)
+            return derive_key(rs.raw, rs.sh, base_handle, number, attrs, mech_param=packed)
 
         def value_with(key: int) -> bytes | None:
             derived = derive(key)
@@ -612,17 +696,17 @@ class TestOldHandlesInsideSomethingElse:
             pytest.skip(f"CKM_{mechanism} does not support a key in its parameter here")
         destroy_object(rs.raw, rs.sh, second)
         made = _more(rs, make_key, 6)
-        others = [each[0] for each in made]
+        others = [each[0].handle for each in made]
         what = f"the key in the parameter of CKM_{mechanism}"
-        new = [Own(handle, b"", "key") for each in made for handle in each]
-        after = _OldHandles(rs, None, new, "C_DestroyObject")
-        if after.is_reused(Own(second, b"", "key")):
+        new = [own for each in made for own in each]
+        after = _OldHandles(rs, None, [old], new, "C_DestroyObject")
+        if not after.is_usable(old):
             return
         packed, wanted = parameter(second), template(*pack_attrs(attrs))
         derived = CK_OBJECT_HANDLE(0)
         rv = int(
             rs.raw.C_DeriveKey(
-                rs.sh, packed.byref(), base, wanted.ptr, wanted.count, byref(derived)
+                rs.sh, packed.byref(), base_handle, wanted.ptr, wanted.count, byref(derived)
             )
         )
         label = f"old handle of {what}"
@@ -646,8 +730,8 @@ class TestOldHandlesInsideSomethingElse:
     def test_a_saved_operation(self, rs: Any, operation: str) -> None:
         """C_SetOperationState with the handle of a key that was destroyed since.
 
-        A state that has the key in it needs no handle, so a module may not look at it. The
-        result shows which key was used.
+        A state that has the key in it needs no handle, so a module may not look at it, or
+        refuse a key with CKR_KEY_NOT_NEEDED. The result shows which key was used.
         """
         work = mac_work(rs) if operation == "Sign" else cipher_work(rs)
         if work is None:
@@ -661,7 +745,10 @@ class TestOldHandlesInsideSomethingElse:
         parts.update()
         state = parts.save()
         expected = parts.rest()
-        if (rv := parts.restore(state, old.handle)) != CKR_OK:
+        rv = parts.restore(state, old.handle)
+        if rv == CKR_KEY_NOT_NEEDED:
+            rv = parts.restore(state, 0)
+        if rv != CKR_OK:
             skip_refused(
                 rv,
                 f"the module does not restore this operation: {ckr_name(rv)}",
@@ -683,8 +770,8 @@ class TestOldHandlesInsideSomethingElse:
         new: list[Own] = []
         for _ in range(6):
             new += objects.make((SECRET,))
-        after = _OldHandles(rs, work, new, "C_DestroyObject")
-        if after.is_reused(old):
+        after = _OldHandles(rs, work, [old], new, "C_DestroyObject")
+        if not after.is_usable(old):
             return
         rv = parts.restore(state, old.handle)
         label = "C_SetOperationState with the old handle of a key"
