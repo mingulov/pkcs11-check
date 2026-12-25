@@ -18,11 +18,15 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import known_state, rv
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _login_state as login_state
 from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import test_always_authenticate as always_authenticate
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv_ed25519
+from pkcs11_check.testcases import test_misc_kdf as misc_kdf
 from pkcs11_check.testcases import test_remaining_gaps as remaining_gaps
+from pkcs11_check.testcases import test_sensitivity as sensitivity
+from pkcs11_check.testcases import test_session_exhaustion as exhaustion
 from pkcs11_check.testcases import test_v30_session as v30_session
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.security import test_ffi_length_boundary as ffi_length
@@ -147,6 +151,75 @@ def test_a_client_needs_exactly_this_answer(
 ) -> None:
     assert outcome(lambda: ask(monkeypatch, code)) == wanted
     assert named(code) or code == UNDEFINED
+
+
+# --- No skip for an error without a reason ----------------------------------------------------
+
+
+def _capacity(monkeypatch: pytest.MonkeyPatch, code: int, opens: int) -> None:
+    handles = iter(range(10, 10 + opens))
+
+    def open_one(*_args: Any) -> int:
+        for handle in handles:
+            return handle
+        raise CkrAssertionError("C_OpenSession", code, "C_OpenSession")
+
+    policy = SimpleNamespace(ambient_total=1)
+    replace(
+        monkeypatch,
+        exhaustion,
+        _read_policy_or_skip=gives(policy),
+        raw_open_session=open_one,
+        _close_owned_sessions=gives(True),
+    )
+    rs = SimpleNamespace(raw=object(), slot_id=0)
+    exhaustion.TestAdvertisedSessionLimits().test_session_capacity_returns_after_close(rs)
+
+
+def _no_session_at_all(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    _capacity(monkeypatch, code, 0)
+
+
+def _an_error_after_two_sessions(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    _capacity(monkeypatch, code, 2)
+
+
+def _seal_check(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    monkeypatch.setattr(sensitivity, "read_attributes", refusing(code, "C_GetAttributeValue"))
+    sensitivity._skip_unless_sealed_unreadable(
+        SimpleNamespace(raw=object(), sh=1), 7, int(ck.CKA_VALUE), label="find", attr_name="value"
+    )
+
+
+def _label_of_a_derived_key(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    monkeypatch.setattr(misc_kdf, "read_attributes", refusing(code, "C_GetAttributeValue"))
+    rs = SimpleNamespace(raw=object(), sh=1)
+    misc_kdf._adopt_recovery_child(rs, 7, 6, label="recovery", leg="first")
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [_no_session_at_all, _an_error_after_two_sessions, _seal_check, _label_of_a_derived_key],
+)
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        *((int(code), "xfail") for code in sorted(rv.NO_REASON_RVS)),
+        (VENDOR, "xfail"),
+        (UNDEFINED, "fail"),
+        (int(ck.CKR_ACTION_PROHIBITED), "skip"),
+    ],
+)
+def test_an_error_without_a_reason_is_no_skip(
+    monkeypatch: pytest.MonkeyPatch, ask: Any, code: int, wanted: str
+) -> None:
+    assert outcome(lambda: ask(monkeypatch, code)) == wanted
+    assert named(code) or wanted != "xfail"
+
+
+@pytest.mark.parametrize("ask", [_no_session_at_all, _an_error_after_two_sessions])
+def test_no_memory_for_a_session_is_a_limit(monkeypatch: pytest.MonkeyPatch, ask: Any) -> None:
+    assert outcome(lambda: ask(monkeypatch, int(ck.CKR_DEVICE_MEMORY))) == "skip"
 
 
 # --- An equal key that is still there --------------------------------------------------------
