@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import compliance
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw import key_login, known_state
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
@@ -29,7 +29,11 @@ from pkcs11_check.raw.recipes import (
     sign_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases import test_message_crypto, test_signature_families
+from pkcs11_check.testcases import (
+    test_attribute_enforcement,
+    test_message_crypto,
+    test_signature_families,
+)
 from pkcs11_check.testcases._async_operation import Session
 from pkcs11_check.testcases._message_operation import start_message
 from pkcs11_check.testcases._probes import ckr_raw_buffer
@@ -38,6 +42,7 @@ from pkcs11_check.testcases._signature_schemes import Scheme, SigningKey
 from pkcs11_check.testcases.security import test_padding_oracle
 from pkcs11_check.testcases.test_async_sessions import Operation
 from tests._fake_token import decode_template
+from tests.test_genuine_data import outcome
 
 _PIN = b"4711-secret"
 _RESULT = b"result!!"
@@ -134,12 +139,13 @@ class _Token:
         return ck.CKR_OK
 
     def C_GetAttributeValue(self, _sh: int, handle: int, attrs: Any, _count: int) -> int:
-        asked = attrs._obj
+        asked = ctypes.cast(attrs, ctypes.POINTER(ck.CK_ATTRIBUTE))[0]
         value = self.objects[handle].get(int(asked.type))
         if value is None or "no attribute" in self.faults:
             asked.ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
             return ck.CKR_ATTRIBUTE_TYPE_INVALID
-        ctypes.memmove(asked.pValue, value, len(value))
+        if asked.pValue:
+            ctypes.memmove(asked.pValue, value, len(value))
         asked.ulValueLen = len(value)
         return ck.CKR_OK
 
@@ -466,6 +472,115 @@ def test_a_probe_with_a_buffer_that_is_too_small(
     assert token.calls.count("C_GetAttributeValue") == bool(faults)
     assert token.logins[1:] == [_AGAIN] * bool(faults)
     assert _PIN.decode() not in str(lines)
+
+
+class _Claims(_Token):
+    """The key of `test_always_authenticate_readable`. Faults, besides those of `_Token`:
+
+    "signs anyway" tells CKA_ALWAYS_AUTHENTICATE TRUE, but wants no login. "no such data"
+    answers C_Sign with CKR_DATA_INVALID, "no signature" with CKR_OK and no byte.
+    """
+
+    #: The answers to C_SignInit by mechanism, if not CKR_OK, and the mechanisms of the token.
+    refuses: dict[int, int]
+    offers = ("SHA256_RSA_PKCS", "RSA_PKCS")
+
+    def __init__(self, *faults: str) -> None:
+        self.refuses, self.started, self.cancelled = {}, [], 0
+        super().__init__("default", *faults)
+        login_user(self.raw, self.sh, ck.CKU_USER, _PIN)
+        self.calls.clear()
+
+    def C_SignInit(self, sh: int, mech: Any, key: int) -> int:
+        self.started.append(int(mech._obj.mechanism))
+        rv = self.refuses.get(self.started[-1], ck.CKR_OK)
+        return self._begin(sh, mech, key) if rv == ck.CKR_OK else rv
+
+    def C_Sign(self, _sh: int, _data: Any, _size: int, _out: Any, length: Any) -> int:
+        if "no such data" in self.faults:
+            return ck.CKR_DATA_INVALID  # and the operation stays, against the standard
+        if "signs anyway" not in self.faults and (rv := self._may_go_on()) != ck.CKR_OK:
+            return rv
+        length._obj.value = 0 if "no signature" in self.faults else 256
+        self.active = None
+        return ck.CKR_OK
+
+    def C_SessionCancel(self, _sh: int, flags: int) -> int:
+        assert flags == ck.CKF_SIGN
+        self.active = None
+        self.cancelled += 1
+        return ck.CKR_OK
+
+    def verdict(self) -> tuple[str, classification.Classification]:
+        """The outcome of the test with this token, and its only record."""
+        classification.clear()
+        rs = SimpleNamespace(
+            raw=self.raw,
+            sh=self.sh,
+            has_mechanism=lambda _name: True,
+            has_mechanism_flag=lambda name, flag: name in self.offers and flag == ck.CKF_SIGN,
+        )
+        test = test_attribute_enforcement.TestAlwaysAuthenticate()
+        ended = outcome(lambda: test.test_always_authenticate_readable(rs))
+        [record] = classification.get_records()
+        classification.clear()
+        assert self.active is None
+        assert self.objects == {}
+        assert self.logins == [(ck.CKU_USER, _PIN)]  # none for the use of the key
+        return ended, record
+
+
+def test_a_default_that_the_token_enforces_is_a_deviation() -> None:
+    token = _Claims()
+    ended, record = token.verdict()
+    assert (ended, record.reason, record.kind) == ("xfail", "honest_deviation", "policy")
+    assert record.operation == "C_GetAttributeValue"
+    assert "not checked" not in record.summary
+    assert token.started == [ck.CKM_SHA256_RSA_PKCS]
+    assert token.cancelled == 1
+
+
+def test_a_default_that_the_token_does_not_enforce_is_a_failure() -> None:
+    token = _Claims("signs anyway")
+    ended, record = token.verdict()
+    assert (ended, record.reason, record.kind) == ("fail", "self_contradiction", "policy")
+    assert (record.operation, record.mechanism) == ("C_Sign", "CKM_SHA256_RSA_PKCS")
+    assert (record.expected_ckr, record.actual_ckr) == (["CKR_USER_NOT_LOGGED_IN"], "CKR_OK")
+    assert "reports CKA_ALWAYS_AUTHENTICATE TRUE but signs without the login" in record.summary
+    assert token.calls.count("C_Sign") == 1
+
+
+def test_no_signature_without_the_login_is_a_wrong_result() -> None:
+    ended, record = _Claims("signs anyway", "no signature").verdict()
+    assert (ended, record.reason, record.kind) == ("fail", "wrong_result", "crypto")
+
+
+def test_another_answer_says_nothing_about_the_enforcement() -> None:
+    token = _Claims("no such data")
+    ended, record = token.verdict()
+    assert (ended, record.reason) == ("xfail", "honest_deviation")
+    assert "not checked: C_Sign (CKM_SHA256_RSA_PKCS) answered CKR_DATA_INVALID" in record.summary
+    assert token.cancelled == 1
+
+
+def test_a_mechanism_that_does_not_start_is_replaced() -> None:
+    token = _Claims("signs anyway")
+    token.refuses = {int(ck.CKM_SHA256_RSA_PKCS): ck.CKR_KEY_FUNCTION_NOT_PERMITTED}
+    ended, record = token.verdict()
+    assert (ended, record.mechanism) == ("fail", "CKM_RSA_PKCS")
+    token.refuses[int(ck.CKM_RSA_PKCS)] = ck.CKR_MECHANISM_INVALID
+    ended, record = token.verdict()
+    assert (ended, record.reason) == ("xfail", "honest_deviation")
+    assert "not checked: C_SignInit (CKM_RSA_PKCS) answered CKR_MECHANISM_INVALID" in record.summary
+
+
+def test_a_token_without_a_mechanism_for_the_key() -> None:
+    token = _Claims("signs anyway")
+    token.offers = ()
+    ended, record = token.verdict()
+    assert (ended, record.reason) == ("xfail", "honest_deviation")
+    assert "not checked: the token lists no" in record.summary
+    assert token.started == []
 
 
 class _Signer:

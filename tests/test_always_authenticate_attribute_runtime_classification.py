@@ -179,25 +179,19 @@ def test_present_incorrect_always_auth_readback_is_hard_failure(
     assert destroyed == [11, 22]
 
 
-@pytest.mark.parametrize("value", [False, True])
-def test_a_token_that_sets_the_attribute_by_itself(
-    monkeypatch: pytest.MonkeyPatch, value: bool
-) -> None:
-    """Against the default, but the key tells it, so that a client can log in for each use."""
+def test_the_default_false_costs_no_further_call(monkeypatch: pytest.MonkeyPatch) -> None:
     replace(
         monkeypatch,
         tae,
         gen_rsa_keypair_or_xfail=gives((11, 22)),
-        read_attributes=gives({CKA_ALWAYS_AUTHENTICATE: value}),
+        read_attributes=gives({CKA_ALWAYS_AUTHENTICATE: False}),
         destroy_quietly=gives(None),
     )
+    # Any call of the module, and any question for a flag, would be an AttributeError.
     rs = SimpleNamespace(raw=SimpleNamespace(), sh=1, has_mechanism=gives(True))
     ended = outcome(lambda: tae.TestAlwaysAuthenticate().test_always_authenticate_readable(rs))
-    assert ended == ("xfail" if value else "pass")
-    if value:
-        rec = _record()
-        assert rec.reason == "honest_deviation"
-        assert "CKA_ALWAYS_AUTHENTICATE default" in rec.label
+    assert ended == "pass"
+    assert classification.get_records() == []
 
 
 def test_plain_readback_exception_propagates_after_cleanup(
