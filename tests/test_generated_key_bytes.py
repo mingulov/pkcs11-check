@@ -114,6 +114,7 @@ def test_a_value_that_is_not_shown_is_a_skip_after_one_key() -> None:
     with pytest.raises(pytest.skip.Exception, match="not shown.*CKR_ATTRIBUTE_SENSITIVE.*not ch"):
         _check(module)
     assert module.made == 1 and not module.objects
+    assert [record.outcome for record in C.get_records()] == ["pass"]
 
 
 @pytest.mark.parametrize(

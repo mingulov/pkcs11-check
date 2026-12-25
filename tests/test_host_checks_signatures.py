@@ -12,7 +12,6 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check import compliance
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_BASE,
@@ -32,10 +31,8 @@ _DATA = b"some data"
 @pytest.fixture(autouse=True)
 def _fresh() -> Iterator[None]:
     C.clear()
-    compliance.clear_notes()
     yield
     C.clear()
-    compliance.clear_notes()
 
 
 @pytest.fixture(scope="module")
@@ -111,7 +108,7 @@ def test_a_weak_signature_must_be_right(
 
 @pytest.mark.parametrize(
     ("signed", "shown", "outcome"),
-    [(b"sample", True, "pass"), (b"other data", True, "fail"), (b"other data", False, "note")],
+    [(b"sample", True, "pass"), (b"other data", True, "fail"), (b"other data", False, "deviation")],
 )
 def test_a_dsa_signature_must_be_right(
     monkeypatch: pytest.MonkeyPatch, signed: bytes, shown: bool, outcome: str
@@ -129,7 +126,8 @@ def test_a_dsa_signature_must_be_right(
             module._check_dsa_on_the_host(session, 1, "DSA_SHA256", signed, signature)
         return
     module._check_dsa_on_the_host(session, 1, "DSA_SHA256", signed, signature)
-    assert len(compliance.get_notes()) == (outcome == "note")
+    reasons = [record.reason for record in C.get_records()]
+    assert reasons == (["honest_deviation"] if outcome == "deviation" else [])
 
 
 def test_every_dsa_digest_has_a_host_function() -> None:
@@ -141,6 +139,11 @@ def test_every_dsa_digest_has_a_host_function() -> None:
 @pytest.mark.parametrize(("r", "s"), [(0, 1), (1, 0), (23, 1), (1, 23)])
 def test_a_dsa_signature_out_of_range_is_refused(r: int, s: int) -> None:
     assert not test_dsa_complete._is_dsa_signature(47, 23, 2, 4, b"\x01", bytes([r, s]))
+
+
+@pytest.mark.parametrize(("p", "q"), [(0, 23), (47, 24)])
+def test_a_dsa_domain_that_is_none_is_no_error(p: int, q: int) -> None:
+    assert not test_dsa_complete._is_dsa_signature(p, q, 2, 4, b"\x01", b"\x02\x02")
 
 
 def test_a_changed_message_signature_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:

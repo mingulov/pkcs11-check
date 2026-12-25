@@ -276,7 +276,6 @@ def _read_value(rs: RawSession, key: int, name: str) -> tuple[bytes, str]:
         mechanism=name,
         inherit_mechanism=False,
         sensitive_is_conformant=True,
-        optional_if_absent=True,
     )
     if value is MISSING_ATTRIBUTE:
         return b"", "no value" if refusal is None else refusal_name(refusal.ckr)

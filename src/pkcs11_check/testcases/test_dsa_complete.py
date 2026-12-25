@@ -748,28 +748,24 @@ def _is_dsa_signature(p: int, q: int, g: int, y: int, digest: bytes, sig: bytes)
         return False
     extra_bits = max(0, 8 * len(digest) - q.bit_length())
     z = int.from_bytes(digest, "big") >> extra_bits
-    w = pow(s, -1, q)
-    return pow(g, z * w % q, p) * pow(y, r * w % q, p) % p % q == r
+    try:
+        w = pow(s, -1, q)
+        return pow(g, z * w % q, p) * pow(y, r * w % q, p) % p % q == r
+    except ValueError:  # p is zero, or q is no prime
+        return False
 
 
 def _check_dsa_on_the_host(rs: Any, pub: int, name: str, data: bytes, sig: bytes) -> None:
     """Let the host verify a signature that the module verified itself."""
     parts = (CKA_PRIME, CKA_SUBPRIME, CKA_BASE, CKA_VALUE)
     read = read_attributes(rs.raw, rs.sh, pub, list(parts))
-    values = [
-        attr_or_record(
-            read,
-            part,
-            label=f"{name} public key",
-            inherit_mechanism=False,
-            optional_if_absent=True,
-        )
-        for part in parts
-    ]
-    if not all(isinstance(value, bytes) and value for value in values):
-        note(f"{name}: the module does not show the public key", ComplianceLevel.STANDARD)
-        return
-    p, q, g, y = (int.from_bytes(value, "big") for value in values)
+    numbers: list[int] = []
+    for part in parts:
+        value = attr_or_record(read, part, label=f"{name} public key", inherit_mechanism=False)
+        if value is MISSING_ATTRIBUTE:
+            return
+        numbers.append(int.from_bytes(value, "big"))
+    p, q, g, y = numbers
     digest = hashlib.new(name.removeprefix("DSA_").lower(), data).digest()
     if not _is_dsa_signature(p, q, g, y, digest, sig):
         fail_as(
