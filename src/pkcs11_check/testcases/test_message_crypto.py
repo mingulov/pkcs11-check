@@ -22,6 +22,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKF_DECRYPT,
     CKF_END_OF_MESSAGE,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
@@ -561,7 +562,22 @@ class TestMessageEncryptDecrypt:
             if rv != CKR_OK:
                 _handle_message_rv(rv, "C_MessageEncryptFinal")
 
-            assert out_len.value > 0
+            if not rs.has_mechanism_flag("AES_CBC", int(CKF_DECRYPT)):
+                pytest.skip("CKM_AES_CBC does not decrypt, so the ciphertext was not checked")
+            assert_correct(
+                actual=decrypt_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_CBC,
+                    bytes(out_buf[: out_len.value]),
+                    mech_param=packed,
+                ),
+                expected=plaintext,
+                label="AES_CBC:C_Decrypt of a message encrypted with Begin and Next",
+                operation="C_EncryptMessageNext",
+                mechanism="CKM_AES_CBC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

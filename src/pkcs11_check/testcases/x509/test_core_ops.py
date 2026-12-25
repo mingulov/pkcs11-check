@@ -274,7 +274,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """Read back the nonempty, supplied CKA_SUBJECT."""
+        """The supplied CKA_SUBJECT comes back unchanged."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -297,8 +297,14 @@ class TestCertificateExtractFields:
                 inherit_mechanism=False,
             )
             if subject is not MISSING_ATTRIBUTE:
-                assert isinstance(subject, bytes)
-                assert len(subject) > 0
+                assert_correct(
+                    actual=subject,
+                    expected=_build_cert_template(ca_cert_der)[CKA_SUBJECT],
+                    label="X509:CKA_SUBJECT matches the supplied value",
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                    kind="metadata",
+                )
         except CkrAssertionError as exc:
             if is_known_error(exc, {CKR_ATTRIBUTE_TYPE_INVALID}):
                 classify_positive_ckr(
@@ -316,7 +322,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """Read back the nonempty, supplied CKA_ISSUER."""
+        """The supplied CKA_ISSUER comes back unchanged."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -339,8 +345,14 @@ class TestCertificateExtractFields:
                 inherit_mechanism=False,
             )
             if issuer is not MISSING_ATTRIBUTE:
-                assert isinstance(issuer, bytes)
-                assert len(issuer) > 0
+                assert_correct(
+                    actual=issuer,
+                    expected=_build_cert_template(ca_cert_der)[CKA_ISSUER],
+                    label="X509:CKA_ISSUER matches the supplied value",
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                    kind="metadata",
+                )
         except AssertionError as e:
             if is_known_error(e, {CKR_ATTRIBUTE_TYPE_INVALID}):
                 pytest.skip("Supplied CKA_ISSUER unavailable on readback")
@@ -354,7 +366,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """Read back the nonempty, supplied CKA_SERIAL_NUMBER."""
+        """The supplied CKA_SERIAL_NUMBER comes back unchanged."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -377,8 +389,14 @@ class TestCertificateExtractFields:
                 inherit_mechanism=False,
             )
             if serial is not MISSING_ATTRIBUTE:
-                assert isinstance(serial, bytes)
-                assert len(serial) > 0
+                assert_correct(
+                    actual=serial,
+                    expected=_build_cert_template(ca_cert_der)[CKA_SERIAL_NUMBER],
+                    label="X509:CKA_SERIAL_NUMBER matches the supplied value",
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                    kind="metadata",
+                )
         except AssertionError as e:
             if is_known_error(e, {CKR_ATTRIBUTE_TYPE_INVALID}):
                 pytest.skip("Supplied CKA_SERIAL_NUMBER unavailable on readback")

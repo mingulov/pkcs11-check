@@ -1,5 +1,6 @@
 """Key Encapsulation Mechanism (KEM) tests - ML-KEM (CRYSTALS-Kyber / FIPS 203).
 
+PKCS#11 v3.2 also allows ECDH and RSA with these functions; those are at the end of the file.
 All tests require PKCS#11 v3.2 interface (C_EncapsulateKey / C_DecapsulateKey).
 Auto-skips on v3.1 and earlier.
 Uses the raw PKCS#11 API via pkcs11_check.raw.
@@ -14,24 +15,31 @@ from typing import Any, NoReturn
 
 import pytest
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives.asymmetric import mlkem
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, mlkem, padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.raw.der import decode_ec_point
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     attr_bytes,
     attr_ulong,
     mech_simple,
     template,
     template_ptr_count,
 )
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     decapsulate_key,
     destroy_quietly,
     encapsulate_key,
     gen_keypair,
     import_pqc_public_key,
+    pack_attrs,
     read_attributes,
     to_ubyte_buf,
 )
@@ -50,16 +58,25 @@ from pkcs11_check.raw.types_std import (
     CKA_NEVER_EXTRACTABLE,
     CKA_PARAMETER_SET,
     CKA_SENSITIVE,
+    CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKA_VERIFY,
+    CKD_NULL,
     CKF_DECAPSULATE,
     CKF_ENCAPSULATE,
+    CKG_MGF1_SHA1,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKK_ML_KEM,
+    CKM,
+    CKM_ECDH1_DERIVE,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
+    CKM_RSA_PKCS,
+    CKM_RSA_PKCS_OAEP,
+    CKM_SHA_1,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
@@ -83,13 +100,23 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfail
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._local_verify import read_value_if_given
+from pkcs11_check.testcases._negotiation import negotiate_request
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
     classify_negative_rv,
     classify_refusal,
+    fail_for_a_vendor_code,
+    gen_ec_keypair_or_xfail,
+    gen_rsa_keypair_or_xfail,
     has_function,
+    import_ec_public_key_negotiated,
+    import_rsa_public_key_negotiated,
     reject_or_classify,
     skip_without_function,
     xfail_if_known_ckr,
@@ -2049,3 +2076,294 @@ class TestMLKEMNegative:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+class _EcdhKem:
+    """CKM_ECDH1_DERIVE (section 6.3.17): the ciphertext is the public key of a new key pair."""
+
+    name = "ECDH1_DERIVE"
+    mechanism: CKM = CKM_ECDH1_DERIVE
+    #: Values of CKA_VALUE_LEN for the opened key, in the order to try.
+    opened_lengths: tuple[int | None, ...] = (32,)
+    _curve = ec.SECP256R1()
+    _curve_name = encode_named_curve_parameters("secp256r1")
+
+    def params(self) -> PackedMechanism:
+        packed = mech_ecdh(self.mechanism, kdf=CKD_NULL, public_data=b"")
+        packed.params.pPublicData = None  # "must be set to NULL and 0"
+        return packed
+
+    def host_key(self) -> ec.EllipticCurvePrivateKey:
+        return ec.generate_private_key(self._curve)
+
+    @staticmethod
+    def _raw(key: ec.EllipticCurvePrivateKey) -> bytes:
+        return key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+
+    def import_public(self, rs: Any, key: ec.EllipticCurvePrivateKey) -> int:
+        point = self._raw(key)
+        return import_ec_public_key_negotiated(
+            rs,
+            ec_params=self._curve_name,
+            ec_point=bytes([0x04, len(point)]) + point,
+            attrs={CKA_ENCAPSULATE: True},
+            purpose="public key to encapsulate for",
+        )
+
+    def generate(self, rs: Any) -> tuple[int, int]:
+        return gen_ec_keypair_or_xfail(
+            rs,
+            self._curve_name,
+            public_attrs={CKA_TOKEN: False, CKA_VERIFY: False, CKA_ENCAPSULATE: True},
+            private_attrs={CKA_TOKEN: False, CKA_SIGN: False, CKA_DECAPSULATE: True},
+        )
+
+    def read_public(self, rs: Any, public: int) -> ec.EllipticCurvePublicKey:
+        point = read_conventional_ec_point_or_xfail(rs, public, self._curve, label="ECDH KEM key")
+        return point.public_key
+
+    def seal(self, public: ec.EllipticCurvePublicKey) -> tuple[bytes, bytes]:
+        """The secret and the ciphertext, a raw point: every token must take that form."""
+        key = self.host_key()
+        return key.exchange(ec.ECDH(), public), self._raw(key)
+
+    def open(self, key: ec.EllipticCurvePrivateKey, ciphertext: bytes) -> bytes:
+        if len(ciphertext) == 67:  # as a DER octet string, the other form of C_DeriveKey
+            ciphertext = decode_ec_point(ciphertext)
+        point = ec.EllipticCurvePublicKey.from_encoded_point(self._curve, ciphertext)
+        return key.exchange(ec.ECDH(), point)
+
+
+class _RsaKem:
+    """RSA (sections 6.1.6 and 6.1.8): the module makes a secret and encrypts it."""
+
+    #: As for C_UnwrapKey, the ciphertext gives the length, and a strict module refuses another.
+    opened_lengths: tuple[int | None, ...] = (None, 32)
+
+    def __init__(self, mechanism: CKM, name: str, scheme: Any) -> None:
+        self.mechanism, self.name, self._scheme = mechanism, name, scheme
+
+    def params(self) -> PackedMechanism:
+        if self.mechanism == CKM_RSA_PKCS:
+            return mech_simple(self.mechanism)
+        return mech_oaep(self.mechanism, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
+
+    def host_key(self) -> rsa.RSAPrivateKey:
+        return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def import_public(self, rs: Any, key: rsa.RSAPrivateKey) -> int:
+        numbers = key.public_key().public_numbers()
+        return import_rsa_public_key_negotiated(
+            rs,
+            n=numbers.n.to_bytes(256, "big"),
+            e=numbers.e.to_bytes(3, "big"),
+            attrs={CKA_ENCAPSULATE: True},
+            purpose="public key to encapsulate for",
+        )
+
+    def generate(self, rs: Any) -> tuple[int, int]:
+        return gen_rsa_keypair_or_xfail(
+            rs,
+            usage=RSAUsage(0),
+            public_attrs={CKA_TOKEN: False, CKA_ENCAPSULATE: True},
+            private_attrs={CKA_TOKEN: False, CKA_DECAPSULATE: True},
+        )
+
+    def read_public(self, rs: Any, public: int) -> rsa.RSAPublicKey:
+        return read_rsa_public_key_or_xfail(rs, public, label="RSA KEM key")
+
+    def seal(self, public: rsa.RSAPublicKey) -> tuple[bytes, bytes]:
+        secret = bytes(range(0x40, 0x60))
+        return secret, public.encrypt(secret, self._scheme)
+
+    def open(self, key: rsa.RSAPrivateKey, ciphertext: bytes) -> bytes:
+        return key.decrypt(ciphertext, self._scheme)
+
+
+# Every token with OAEP has SHA-1 for it, and it is safe there.
+_OAEP = padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)  # nosec B303
+_CLASSICAL_KEMS: tuple[Any, ...] = (
+    _EcdhKem(),
+    _RsaKem(CKM_RSA_PKCS, "RSA_PKCS", padding.PKCS1v15()),
+    _RsaKem(CKM_RSA_PKCS_OAEP, "RSA_PKCS_OAEP", _OAEP),
+)
+
+
+def _offers(rs: Any, kem: Any, flag: int) -> bool:
+    """These mechanisms are older than the two functions, so only the flag promises them."""
+    return bool(rs.has_mechanism_flag(kem.name, int(flag)))
+
+
+def _compare_secret(rs: Any, key: int, expected: bytes, kem: Any, operation: str) -> None:
+    value = read_value_if_given(rs, key, label=f"CKM_{kem.name} secret", secret=True)
+    if value is None:
+        pytest.skip(
+            "not compared with another implementation: "
+            "the module does not tell the value of the new key"
+        )
+    assert_correct(
+        actual=value,
+        expected=expected,
+        label=f"CKM_{kem.name}: secret of {operation} and of another implementation",
+        operation=operation,
+        mechanism=f"CKM_{kem.name}",
+    )
+
+
+@pytest.mark.v32
+@pytest.mark.kat
+@pytest.mark.parametrize("kem", _CLASSICAL_KEMS, ids=lambda kem: kem.name)
+class TestClassicalKEMWithAnotherImplementation:
+    """ECDH and RSA with the KEM functions, if C_GetMechanismInfo offers them."""
+
+    @pytest.mark.needs_function("C_EncapsulateKey")
+    def test_host_opens_a_ciphertext_of_the_module(self, p11_module_session: Any, kem: Any) -> None:
+        rs = p11_module_session
+        if not _offers(rs, kem, CKF_ENCAPSULATE):
+            pytest.skip(f"CKM_{kem.name} is not offered with CKF_ENCAPSULATE")
+        host_key = kem.host_key()
+        public = shared = 0
+        try:
+            public = kem.import_public(rs, host_key)
+            shared, ciphertext = encapsulate_key(
+                rs.raw,
+                rs.sh,
+                public,
+                kem.mechanism,
+                attrs=_encap_attrs(CKK_GENERIC_SECRET),
+                mech_param=kem.params(),
+            )
+            try:
+                expected = kem.open(host_key, ciphertext)
+            except ValueError as exc:
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=f"CKM_{kem.name}: ciphertext for another implementation",
+                    operation="C_EncapsulateKey",
+                    mechanism=f"CKM_{kem.name}",
+                    summary=f"another implementation cannot open the {len(ciphertext)} bytes that "
+                    f"C_EncapsulateKey made with CKM_{kem.name}: {exc}",
+                )
+            _compare_secret(rs, shared, expected, kem, "C_EncapsulateKey")
+        finally:
+            for handle in (public, shared):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
+
+    @pytest.mark.needs_function("C_DecapsulateKey")
+    def test_module_opens_a_ciphertext_of_the_host(self, p11_module_session: Any, kem: Any) -> None:
+        rs = p11_module_session
+        if not _offers(rs, kem, CKF_DECAPSULATE):
+            pytest.skip(f"CKM_{kem.name} is not offered with CKF_DECAPSULATE")
+        public, private = kem.generate(rs)
+        opened = 0
+        try:
+            secret, ciphertext = kem.seal(kem.read_public(rs, public))
+            try:
+                opened, _ = negotiate_request(
+                    lambda attrs: decapsulate_key(
+                        rs.raw,
+                        rs.sh,
+                        private,
+                        kem.mechanism,
+                        ciphertext,
+                        attrs=attrs,
+                        mech_param=kem.params(),
+                    ),
+                    [_encap_attrs(CKK_GENERIC_SECRET, length) for length in kem.opened_lengths],
+                    label=f"CKM_{kem.name} decapsulate",
+                )
+            except CkrAssertionError as exc:
+                fail_if_called_invalid(
+                    exc,
+                    label=f"CKM_{kem.name}: ciphertext of another implementation",
+                    holds_valid_key=True,
+                    mechanism=f"CKM_{kem.name}",
+                )
+                raise
+            _compare_secret(rs, opened, secret, kem, "C_DecapsulateKey")
+        finally:
+            for handle in (public, private, opened):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
+
+
+#: More than any ciphertext here, so a module that ignores the length does no harm.
+_ROOM = 4096
+_UNTOUCHED = 0xA5
+
+
+def _any_kem(rs: Any) -> tuple[str, CKM, Any, tuple[int, int]]:
+    """The name, mechanism, maker of parameters and a new key pair of a KEM of this token."""
+    if rs.has_mechanism("ML_KEM"):
+        return "CKM_ML_KEM", CKM_ML_KEM, lambda: None, _generate_ml_kem_keypair(rs)
+    for kem in _CLASSICAL_KEMS:
+        if _offers(rs, kem, CKF_ENCAPSULATE):
+            return f"CKM_{kem.name}", kem.mechanism, kem.params, kem.generate(rs)
+    pytest.skip("no mechanism is offered with CKF_ENCAPSULATE")
+
+
+@pytest.mark.v32
+@pytest.mark.needs_function("C_EncapsulateKey")
+def test_encapsulate_into_a_buffer_that_is_too_small(p11_module_session: Any) -> None:
+    """Section 5.18.8: CKR_BUFFER_TOO_SMALL, and the length that is needed.
+
+    A ciphertext that was cut off opens to another secret, or to none. The full size works first.
+    """
+    rs = p11_module_session
+    name, mechanism, params, (public, private) = _any_kem(rs)
+    attrs = _encap_attrs(CKK_GENERIC_SECRET)
+    handles = [public, private]
+    try:
+        key, ciphertext = encapsulate_key(
+            rs.raw, rs.sh, public, mechanism, attrs=attrs, mech_param=params()
+        )
+        handles.append(key)
+        size = len(ciphertext)
+        packed = template(*pack_attrs(attrs))
+        out = (ctypes.c_ubyte * _ROOM)(*[_UNTOUCHED] * _ROOM)
+        length, handle = CK_ULONG(size - 1), CK_OBJECT_HANDLE(0)
+        rv = rs.raw.C_EncapsulateKey(
+            rs.sh,
+            (params() or mech_simple(mechanism)).byref(),
+            public,
+            *template_ptr_count(packed),
+            out,
+            byref(length),
+            byref(handle),
+        )
+        if handle.value:
+            handles.append(handle.value)
+    finally:
+        for each in handles:
+            destroy_quietly(rs.raw, rs.sh, each)
+    _judge_short_buffer(int(rv), size, length.value, bytes(out), name)
+
+
+def _judge_short_buffer(rv: int, size: int, told: int, out: bytes, name: str) -> None:
+    """``size`` bytes were needed, and one less was offered."""
+    label = f"C_EncapsulateKey with a buffer of {size - 1} bytes for {size}"
+    fields: dict[str, Any] = {
+        "label": label,
+        "operation": "C_EncapsulateKey",
+        "mechanism": name,
+        "expected": CKR_BUFFER_TOO_SMALL,
+        "actual": rv,
+    }
+    if any(byte != _UNTOUCHED for byte in out[size - 1 :]):
+        fail_as("self_contradiction", kind="policy", summary=f"{label}: wrote past it", **fields)
+    if rv == CKR_OK:
+        summary = f"{label}: answered CKR_OK, so the caller sends a ciphertext that was cut off"
+        fail_as("accepted_invalid", summary=summary, **fields)
+    if rv == CKR_BUFFER_TOO_SMALL:
+        if told < size:
+            summary = f"{label}: answered CKR_BUFFER_TOO_SMALL, but asks for {told} bytes"
+            fail_as("self_contradiction", kind="metadata", summary=summary, **fields)
+        return
+    fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation="C_EncapsulateKey")
+    classify_negative_rv(
+        rv, (CKR_BUFFER_TOO_SMALL,), label=label, operation="C_EncapsulateKey", mechanism=name
+    )

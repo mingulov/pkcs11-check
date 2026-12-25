@@ -24,19 +24,18 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
-    CKA_CERTIFICATE_TYPE,
     CKA_CLASS,
     CKA_ISSUER,
     CKA_SERIAL_NUMBER,
     CKA_SUBJECT,
     CKA_VALUE,
-    CKC_X_509,
-    CKO_CERTIFICATE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.x509.conftest import (
+    classify_positive_ckr,
     get_unique_limbo_certs,
     get_unique_limbo_crls,
+    import_cert_raw,
     load_limbo_testcases,
     skip_unless_cert_storage,
 )
@@ -52,6 +51,7 @@ _CERT_CAP = 1000  # Enough diversity for crash-probing; full set is ~30K.
 _all_cases = load_limbo_testcases()
 _all_certs = get_unique_limbo_certs(_all_cases)[:_CERT_CAP]
 _all_crls = get_unique_limbo_crls(_all_cases)
+_ACCEPTED_TRIES = 20
 
 
 def _accept_clean_crash_probe_rejection(exc: CkrAssertionError, operation: str) -> None:
@@ -65,6 +65,33 @@ def _accept_clean_crash_probe_rejection(exc: CkrAssertionError, operation: str) 
         operation=operation,
         actual=exc.rv,
         summary=f"{operation} returned undefined CK_RV {exc.rv:#x}",
+    )
+
+
+def test_stress_has_an_accepted_certificate(p11_module_session: Any, limbo_available: Any) -> None:
+    """The module stores one of the certificates of this file at least.
+
+    Each import below passes when it is refused, so if all are refused, nothing after
+    C_CreateObject has been tried, and somebody has to say so.
+    """
+    rs = p11_module_session
+    skip_unless_cert_storage(rs)
+    refusal: CkrAssertionError | None = None
+    tries = _all_certs[:: max(1, len(_all_certs) // _ACCEPTED_TRIES)][:_ACCEPTED_TRIES]
+    for _tc_id, der_bytes in tries:
+        try:
+            h = import_cert_raw(rs, der_bytes)
+        except CkrAssertionError as exc:
+            refusal = exc
+            continue
+        destroy_quietly(rs.raw, rs.sh, h)
+        return
+    assert refusal is not None  # the data has certificates
+    classify_positive_ckr(
+        refusal,
+        label="X.509 Limbo crash probe: stored certificates",
+        summary=f"the module refused all {len(tries)} Limbo certificates that were tried, so "
+        "reading and parsing of stored certificates was not tested",
     )
 
 
@@ -88,15 +115,7 @@ def test_exhaustive_cert_import_no_crash(
     rs = p11_module_session
     skip_unless_cert_storage(rs)
     try:
-        h = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_CERTIFICATE,
-                CKA_CERTIFICATE_TYPE: CKC_X_509,
-                CKA_VALUE: der_bytes,
-            },
-        )
+        h = import_cert_raw(rs, der_bytes)
     except CkrAssertionError as exc:
         _accept_clean_crash_probe_rejection(exc, "C_CreateObject")
         return  # audit-ok: malformed input; clean rejection ok (isolation catches crashes)
