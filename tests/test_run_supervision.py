@@ -435,6 +435,40 @@ def test_ctrl_c_is_an_interruption_and_no_crash(tmp_path: Path, answer: str) -> 
     assert summary["incomplete"] is True
 
 
+@posix
+def test_the_second_ctrl_c_ends_a_call_that_hangs(tmp_path: Path) -> None:
+    """Python cannot react to the first one while a call of the module does not return."""
+    hang = "signal.signal(signal.SIGINT, signal.SIG_IGN)"  # as good as a call in C
+    body = f"def test_second():\n    {hang}\n    Path('ready').touch()\n    time.sleep(200)\n"
+    command, env = _command(tmp_path, body, "-o", "json", "--output-file", "out/results.json")
+    process = subprocess.Popen(
+        command,
+        cwd=tmp_path,
+        env=env,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )
+    try:
+        deadline = time.monotonic() + 200
+        while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for wait in (0.1, 1.2):  # the second one so soon is the first, sent twice
+            os.killpg(process.pid, signal.SIGINT)
+            time.sleep(wait)
+            assert process.poll() is None
+        os.killpg(process.pid, signal.SIGINT)
+        said = process.communicate(timeout=100)[1].decode("utf-8", "replace")
+    finally:
+        process.kill()
+    assert process.returncode == 2
+    assert said.count("Press Ctrl+C again") == 1 and "test_a.py::test_second; the" in said
+    payload = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    summary = payload["summary"]
+    assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
+    assert summary["incomplete"] is True
+
+
 _ENDS = {
     "clean": "pass",
     "exit": "os._exit(0)",
