@@ -22,7 +22,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from tests._scripted_objects import through_the_call_layer
-from tests.test_request_history import _load, _run, _verdicts
+from tests.test_request_history import CRASH, _load, _run, _verdicts
 
 VENDOR = 0x80000010
 _NO_REASON = [int(ck.CKR_DEVICE_ERROR), int(ck.CKR_GENERAL_ERROR), int(ck.CKR_FUNCTION_FAILED)]
@@ -320,7 +320,10 @@ def test_another_file_had_as_much(tmp_path: Path, units: list[str], workers: int
     _check(out)
     notes = map(json.loads, (out / "report.jsonl").read_text(encoding="utf-8").splitlines())
     lines = [note for note in notes if rv.MOST_DATA in note]
-    assert sorted(note["size"] for note in lines) == [100, 1000], "one for each file and kind"
+    # The first test that did more than those before, so that the tests of a file have an order.
+    first = {(note["nodeid"].rpartition("::")[2], note["size"]) for note in lines}
+    assert first == {("test_small", 5), ("test_large", 100), ("test_later", 1000)}
+    assert all(note["place"] for note in lines)
 
 
 def test_another_shard_had_as_much(tmp_path: Path, units: list[str]) -> None:
@@ -387,3 +390,50 @@ def test_a_key_that_asks_for_a_login_each_time() -> None:
     module.fails, module.code = "C_Sign", _NO_REASON[0]
     assert _work(raw, "C_Sign", 40, key=8) == "xfail"
     assert _work(raw, "C_Sign", 40, key=7) == "fail"
+
+
+_ONE_FILE = """
+    def test_before(): digest(100)
+    def test_middle(): MIDDLE
+    def test_after(): digest(100, 0x30)
+    def test_more(): digest(101, 0x30)
+    """
+
+
+@pytest.mark.parametrize("how", ["file", "each test", "crash"])
+def test_one_file_in_several_processes(tmp_path: Path, how: str) -> None:
+    """The verdict is the one of a run that gives the file one process."""
+    middle = CRASH if how == "crash" else "pass"
+    body = textwrap.dedent(_ONE_FILE).replace("MIDDLE", middle)
+    path = tmp_path / "test_one.py"
+    path.write_text(_HEAD + body, encoding="utf-8")
+    names = ("before", "middle", "after", "more")
+    units = [f"{path}::test_{name}" for name in names] if how == "each test" else [str(path)]
+    out = tmp_path / "out"
+    _run(out, units)
+    found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
+    assert [found[f"test_one.py::test_{name}"] for name in names] == [
+        "passed",
+        "crashed" if how == "crash" else "passed",
+        "failed",
+        "xfailed",
+    ]
+
+
+def test_a_test_with_ever_more_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It fills no report. What is left out comes at the end of the process, for other files."""
+    records: list[dict[str, Any]] = []
+    rv.share_requests(records.append)
+    raw = _raw(Module())
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_a.py::test_loop (call)")
+    for size in range(1, 200):
+        rv.note_worked(rv.Work(("C_Digest", "a start"), size))
+    _digest(5)(raw)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_a.py::test_last (call)")
+    lines = [each for each in records if rv.MOST_DATA in each]
+    assert [each["size"] for each in lines if each["size"] > 5][-1] < 199
+    rv.share_most_data()
+    last = [each for each in records if rv.MOST_DATA in each][len(lines) :]
+    assert [(each["size"], each["nodeid"], each["place"]) for each in last] == [
+        (199, "test_a.py::test_loop", None)
+    ]

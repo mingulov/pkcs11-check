@@ -236,6 +236,12 @@ worked_in: dict[str, str] = {}
 
 #: The most data that worked in each kind of operation in this process, and the test.
 most_data: dict[Kind, tuple[int, str]] = {}
+#: A test that sends more and more data gets so many lines for each kind of operation.
+_MOST_LINES = 32
+#: The last test that raised `most_data`, and how often for each kind.
+_raised: list[Any] = ["", {}]
+#: The kinds whose most data are not in the report log.
+_unwritten: set[Kind] = set()
 #: What `CkrAssertionError.did_before` says of an operation.
 DID_AS_MUCH = "the module did the same operation with as much data earlier in this run"
 
@@ -294,7 +300,7 @@ class _RequestLog:
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
     def add(self, field: str, what: str, size: int | None = None, **more: Any) -> None:
-        test = _this_test()
+        test = this_test()
         record: dict[str, Any] = {"$report_type": REQUEST_REPORT, "nodeid": test, field: what}
         record |= self._worker
         if size is not None:
@@ -310,7 +316,7 @@ class _RequestLog:
             self._write(record)
 
 
-def _this_test() -> str:
+def this_test() -> str:
     return os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
 
 
@@ -328,7 +334,7 @@ OBJECT_REFUSED = "object_refused"
 WORKS = "works"
 #: A skip assumes that this function works in no test at all.
 ASSUMED_MISSING = "assumed_missing"
-#: The most data in ``size`` that worked in a kind of operation, once at the end of a process.
+#: More data, in ``size``, than worked in a kind of operation before in this process.
 MOST_DATA = "most_data"
 #: A verdict assumes that no earlier file did this operation with ``size`` or more data.
 ASSUMED_LIMIT = "assumed_limit"
@@ -357,25 +363,43 @@ def note_request(field: str, *kinds: tuple[object, ...]) -> None:
 def note_works(function: str) -> None:
     """Note that ``function`` returned CKR_OK, so the module has it."""
     if function not in worked_in:
-        worked_in[function] = _this_test()
+        worked_in[function] = this_test()
         if _request_log is not None:
             _request_log.add(WORKS, function)
 
 
 def note_worked(work: Work) -> None:
-    """Note that the module did ``work``. It is written at the end, by `share_most_data`."""
+    """Note that the module did ``work``, if it is more than before.
+
+    It is written at once, with the test and its place in the file. The tests of one file may
+    run in several processes, and one that dies later must not take this with it.
+    """
     known = most_data.get(work.kind)
-    if known is None or known[0] < work.size:
-        most_data[work.kind] = work.size, _this_test()
+    if known is not None and known[0] >= work.size:
+        return
+    test = this_test()
+    most_data[work.kind] = work.size, test
+    if _request_log is None:
+        return
+    times = _raised[1].get(work.kind, 0) + 1 if _raised[0] == test else 1
+    if _raised[0] != test:
+        _raised[0], _raised[1] = test, {}
+    _raised[1][work.kind] = times
+    if times <= _MOST_LINES:
+        _unwritten.discard(work.kind)
+        _request_log.add(MOST_DATA, request_digest(work.kind), work.size)
+    else:
+        _unwritten.add(work.kind)
 
 
 def share_most_data() -> None:
-    """Write what the process learned by `note_worked`, one line for each kind."""
+    """Write at the end of the process what `note_worked` left out."""
     if _request_log is not None:
-        for kind, (size, test) in most_data.items():
-            # The place in the file would be that of the last test. Only other files need this.
-            digest = request_digest(kind)
-            _request_log.add(MOST_DATA, digest, size, nodeid=test, place=None)
+        for kind in _unwritten:
+            size, test = most_data[kind]
+            # The place would be that of the last test, so this is for other files only.
+            _request_log.add(MOST_DATA, request_digest(kind), size, nodeid=test, place=None)
+        _unwritten.clear()
 
 
 def did_as_much(work: Work) -> bool:
@@ -691,4 +715,5 @@ __all__ = [
     "most_data",
     "note_worked",
     "share_most_data",
+    "this_test",
 ]
