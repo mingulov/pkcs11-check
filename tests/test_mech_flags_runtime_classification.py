@@ -29,6 +29,9 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
+    CKF_UNWRAP,
+    CKF_WRAP,
+    CKK_AES,
     CKM_AES_ECB,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -180,7 +183,7 @@ def test_message_flags(monkeypatch: pytest.MonkeyPatch, case: tuple[int, str, An
     assert _run_message(monkeypatch, case, refused).final_calls == 0
     assert _run_message(monkeypatch, case, int(CKR_OK)).final_calls == 1
     assert _run_message(monkeypatch, case, stub, int(CKR_OK)).final_calls == 1
-    with pytest.raises(pytest.xfail.Exception, match=f"no {case[1]}"):
+    with pytest.raises(pytest.skip.Exception, match=f"{case[1]} is missing"):
         _run_message(monkeypatch, case)
     with pytest.raises(pytest.skip.Exception, match="not advertised"):
         _run_message(monkeypatch, case, flags=0)
@@ -202,3 +205,57 @@ def test_missing_message_functions_are_reported_once(flag: int) -> None:
         tmf.TestMechFlagBehavioralConformance().test_functions_of_the_flags_exist(session)
     (record,) = classification.get_records()
     assert (record.reason, record.operation) == ("not_operational", functions[1])
+
+
+_LONE_WRAP_FLAGS = [(CKF_WRAP, "C_WrapKey"), (CKF_UNWRAP, "C_UnwrapKey")]
+
+
+def _run_lone_wrap_flag(
+    monkeypatch: pytest.MonkeyPatch, function: str, *rvs: int, flags: int, key_type: Any = CKK_AES
+) -> list[int]:
+    """Run the test on a module that answers ``rvs`` in turn; return the keys that it got."""
+    answers = iter(rvs)
+    used: list[int] = []
+
+    def wrap(_sh: int, _mechanism: Any, key: int, *_rest: Any) -> int:
+        used.append(key)
+        return int(next(answers))
+
+    monkeypatch.setattr(tmf, "gen_symmetric_key", lambda *_a, **_k: 11)
+    monkeypatch.setattr(tmf, "_build_target_aes_key", lambda *_a: 12)
+    monkeypatch.setattr(tmf, "_make_wrap_mech_param", lambda _entry: None)
+    monkeypatch.setattr(tmf, "destroy_quietly", lambda *_a: None)
+    entry = _entry(SimpleNamespace(key_type=key_type, input_constraint=None))
+    entry.flags = int(flags)
+    raw = SimpleNamespace(**({function: wrap} if rvs else {}))
+    tmf.TestMechFlagBehavioralConformance().test_lone_wrap_flag_callable(
+        SimpleNamespace(raw=raw, sh=1), entry
+    )
+    return used
+
+
+@pytest.mark.parametrize(("flag", "function"), _LONE_WRAP_FLAGS)
+def test_lone_wrap_flag(monkeypatch: pytest.MonkeyPatch, flag: int, function: str) -> None:
+    refused, stub = int(CKR_KEY_HANDLE_INVALID), int(CKR_MECHANISM_INVALID)
+    assert _run_lone_wrap_flag(monkeypatch, function, refused, flags=flag) == [0]
+    # A wrap asks for the length first.
+    retry = _run_lone_wrap_flag(monkeypatch, function, stub, int(CKR_OK), int(CKR_OK), flags=flag)
+    assert set(retry) == {0, 11}
+    with pytest.raises(Failed, match="with a valid key"):
+        _run_lone_wrap_flag(monkeypatch, function, stub, stub, flags=flag)
+    with pytest.raises(pytest.xfail.Exception, match="no valid key"):
+        _run_lone_wrap_flag(monkeypatch, function, stub, flags=flag, key_type=None)
+    with pytest.raises(pytest.xfail.Exception, match=f"no {function}"):
+        _run_lone_wrap_flag(monkeypatch, function, flags=flag)
+
+
+def test_unwrap_without_a_key_must_not_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(Failed):
+        _run_lone_wrap_flag(monkeypatch, "C_UnwrapKey", int(CKR_OK), flags=CKF_UNWRAP)
+
+
+def test_a_wrap_round_trip_needs_no_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(pytest.skip.Exception, match="wraps and unwraps"):
+        _run_lone_wrap_flag(monkeypatch, "C_WrapKey", flags=CKF_WRAP | CKF_UNWRAP)
+    with pytest.raises(pytest.skip.Exception, match="not advertised"):
+        _run_lone_wrap_flag(monkeypatch, "C_WrapKey", flags=0)
