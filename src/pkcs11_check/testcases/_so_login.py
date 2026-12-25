@@ -241,6 +241,19 @@ def _session_of_the_test(rs: Any, *, rw: bool) -> int:
     pytest.skip("no further session for the security officer login")
 
 
+def xfail_without_officer(rv: int | None) -> None:
+    """Expected failure if the answer to an SO login says that the token has no such user."""
+    if rv == CKR_USER_TYPE_INVALID:
+        xfail_as(
+            "not_operational",
+            label="security officer login",
+            operation="C_Login",
+            actual=rv,
+            mechanism=None,
+            inherit_mechanism=False,
+        )
+
+
 @contextmanager
 def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
     """Open a session and authenticate as CKU_SO; logout + close on exit.
@@ -279,15 +292,7 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
         skip_if_so_pin_rejected(rv, explicit=explicit)
         if rv in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_ANOTHER_ALREADY_LOGGED_IN):
             pytest.skip("Another user already logged in on this token")
-        if rv == CKR_USER_TYPE_INVALID:
-            xfail_as(
-                "not_operational",
-                label="security officer login",
-                operation="C_Login",
-                actual=rv,
-                mechanism=None,
-                inherit_mechanism=False,
-            )
+        xfail_without_officer(rv)
         expect_rv(rv, CKR_OK)
         yield sh
     finally:

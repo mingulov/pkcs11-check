@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -41,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -133,22 +135,13 @@ def _require_message_functions(rs: Any, *functions: str) -> None:
             )
 
 
-_MESSAGE_FLAG_NAMES = {
-    int(CKF_MESSAGE_ENCRYPT): "CKF_MESSAGE_ENCRYPT",
-    int(CKF_MESSAGE_DECRYPT): "CKF_MESSAGE_DECRYPT",
-    int(CKF_MESSAGE_SIGN): "CKF_MESSAGE_SIGN",
-    int(CKF_MESSAGE_VERIFY): "CKF_MESSAGE_VERIFY",
-    int(CKF_MULTI_MESSAGE): "CKF_MULTI_MESSAGE",
-}
-
-
 def _require_message_flags(
     rs: Any, mechanism: str, required_flags: tuple[int, ...], context: str
 ) -> None:
     """Skip before setup when an advertised mechanism lacks a required v3 flag."""
     for flag in required_flags:
         if not rs.has_mechanism_flag(mechanism, flag):
-            name = _MESSAGE_FLAG_NAMES.get(flag, f"0x{flag:x}")
+            name = mechanism_flag_name(flag)
             pytest.skip(f"{mechanism} does not advertise {name} for {context}")
 
 
@@ -760,7 +753,7 @@ class TestMessageSignVerify:
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             result = _message_verify(rs, pub, CKM_SHA256_RSA_PKCS, data, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SHA256_RSA_PKCS, operation="C_VerifyMessage")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -867,7 +860,11 @@ class TestMessageSignVerify:
         parts = [b"part one ", b"part two ", b"part three"]
         try:
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
-            assert _message_verify_multipart(rs, pub, CKM_SHA256_RSA_PKCS, parts, signature) is True
+            require_verified(
+                _message_verify_multipart(rs, pub, CKM_SHA256_RSA_PKCS, parts, signature),
+                mechanism=CKM_SHA256_RSA_PKCS,
+                operation="C_VerifyMessageNext",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

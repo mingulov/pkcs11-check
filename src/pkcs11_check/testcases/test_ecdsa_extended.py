@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA224,
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
@@ -80,7 +81,7 @@ class TestECDSAPrehash:
             assert len(signature) > 0
 
             result = verify_single(rs.raw, rs.sh, pub, mech, data, signature)
-            assert result is True
+            require_verified(result, mechanism=mech)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

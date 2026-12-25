@@ -55,11 +55,12 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     require_ml_dsa_signature,
 )
-from pkcs11_check.testcases._signature_policy import require_rejected
+from pkcs11_check.testcases._signature_policy import judge_refused_genuine, require_rejected
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -245,15 +246,19 @@ def test_mldsa_context(vec_id: str, vec: dict[str, Any], p11_module_session: Any
         try:
             verified = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, msg, sig, mech_param=ctx_param)
         except CkrAssertionError as verify_exc:
-            reject_or_classify(
+            judge_refused_genuine(
                 verify_exc,
-                (),
-                label=f"ML-DSA context KAT verify [{vec_id}]",
-                kind="lifecycle",
+                f"ML-DSA context KAT verify [{vec_id}]",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
             )
-            verified = False
-        assert verified, (
-            f"valid ML-DSA signature failed to verify under its context (len={len(ctx)}) [{vec_id}]"
+        require_verified(
+            verified,
+            mechanism=CKM_ML_DSA,
+            label=f"ML-DSA context KAT verify [{vec_id}]",
+            made_by=f"the vector, with its context of {len(ctx)} bytes,",
+            source=vec.get("_source"),
+            vector_id=vec.get("_vector_id"),
         )
 
         # Context binding: that signature must NOT verify under the empty/default

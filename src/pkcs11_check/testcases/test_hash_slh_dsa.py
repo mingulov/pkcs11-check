@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
@@ -165,7 +166,7 @@ class TestHashSLHDSAGeneric:
             result = verify_single(
                 rs.raw, rs.sh, pub, CKM_HASH_SLH_DSA, digest, sig, mech_param=mech_param
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_HASH_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -205,7 +206,7 @@ class TestHashSLHDSAGeneric:
             result = verify_single(
                 rs.raw, rs.sh, pub, CKM_HASH_SLH_DSA, digest, sig, mech_param=mech_param
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_HASH_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -242,7 +243,7 @@ class TestHashSLHDSAVariants:
                 raise
             assert isinstance(sig, bytes) and len(sig) > 0
             result = verify_single(rs.raw, rs.sh, pub, mech, _MESSAGE, sig)
-            assert result is True
+            require_verified(result, mechanism=mech)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -303,7 +304,7 @@ class TestHashSLHDSAVariants:
                 raise
             assert isinstance(sig, bytes) and len(sig) > 0
             result = verify_single(rs.raw, rs.sh, pub, mech, b"", sig)
-            assert result is True
+            require_verified(result, mechanism=mech)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

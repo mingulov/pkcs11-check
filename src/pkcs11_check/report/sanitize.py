@@ -73,16 +73,36 @@ def finding_text(rec: Mapping[str, Any]) -> str:
     return sanitize_line(summary)
 
 
+def _first_difference(one: str, other: str) -> int | None:
+    """Return the offset of the first byte in which two hex strings differ, if both have it."""
+    for index, (left, right) in enumerate(zip(one.lower(), other.lower(), strict=False)):
+        if left != right:
+            return index // 2
+    return None
+
+
 def truncate_hex(text: str, limit: int = 64) -> str:
     """Replace every hex run longer than ``limit`` chars with a prefix + byte count.
 
     A run of N hex digits encodes N // 2 bytes; the marker reports that count so the
-    reader knows the size without the full blob.
+    reader knows the size without the full blob. If the shown part of two runs is the same
+    but the rest is not ("got" and "expected"), each marker shows where they differ.
     """
+    runs = _HEX_RUN.findall(text)
 
     def _shorten(match: re.Match[str]) -> str:
         run = match.group(0)
-        return f"{run[:limit]}...({len(run) // 2} bytes)"
+        differs = [
+            place
+            for other in runs
+            if run[:limit].lower() == other[:limit].lower()
+            and (place := _first_difference(run, other)) is not None
+        ]
+        size = f"{len(run) // 2} bytes"
+        if differs:
+            first = min(differs)
+            size += f", first difference at offset {first}: {run[2 * first : 2 * first + 8]}"
+        return f"{run[:limit]}...({size})"
 
     return _HEX_RUN.sub(_shorten, text)
 

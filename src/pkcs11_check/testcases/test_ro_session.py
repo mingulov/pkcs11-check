@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -126,7 +127,7 @@ class TestROSessionOperations:
                 keys = find_objects(rs.raw, ro_sh, tmpl)
                 if keys:
                     result = verify_single(rs.raw, ro_sh, keys[0], CKM_SHA256_RSA_PKCS, data, sig)
-                    assert result is True
+                    require_verified(result, mechanism=CKM_SHA256_RSA_PKCS)
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:

@@ -1,15 +1,9 @@
-"""Regression tests for PC-3 remainder: tpm2 SHA-1 RSA-PSS "valid sig
-rejected" must classify as ``xfail`` (advertised but not operational)
-when the provider cannot itself produce a verifying signature for the
-same (mech, hash, mgf, sLen) combo.
+"""The RSA-PSS probe judges only refused invalid vectors, never a genuine signature.
 
-A `verified=False` return from ``C_Verify`` carries no exception, so
-the existing ``xfail_if_known_ckr`` path does not apply. The
-``_pss_combo_operability`` self-roundtrip probe answers the only
-question that distinguishes "real provider bug" from "advertised but
-not operational" in this shape: can the provider sign+verify a fresh
-message with the same PSS params? If not, the combo is xfail; if yes,
-the rejection of the known-valid vector is a real ``fail``.
+A module that called every genuine signature of a (mech, hash, mgf, sLen) combination invalid
+used to get expected failures if it could not verify its own signature either. That is no
+unsupported combination, which has codes of its own (CKR_MECHANISM_PARAM_INVALID), but a wrong
+answer.
 
 The probe's three-state internals (keygen staging -> INCONCLUSIVE; sign/
 verify refusal or verify-False -> NOT_OPERATIONAL; roundtrip -> OPERATIONAL;
@@ -58,8 +52,8 @@ def _wire_probe(
 _NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
 
 
-def test_rsa_pss_valid_rejected_xfails_when_combo_not_operational(monkeypatch: Any) -> None:
-    """End-to-end: valid-vector rejected + roundtrip-fails => xfail, not fail."""
+def test_rsa_pss_valid_rejected_fails_when_combo_not_operational(monkeypatch: Any) -> None:
+    """End-to-end: valid-vector rejected + roundtrip-fails => still a fail."""
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _n: True)
     monkeypatch.setattr(twrp, "import_rsa_public_key_negotiated", lambda *_a, **_kw: 99)
     # The wycheproof verify of the test vector -> False (provider rejects).
@@ -83,7 +77,7 @@ def test_rsa_pss_valid_rejected_xfails_when_combo_not_operational(monkeypatch: A
         "_sLen": 20,
         "_group": {"publicKey": {"modulus": "00" * 256, "publicExponent": "010001"}},
     }
-    with pytest.raises(pytest.xfail.Exception):
+    with pytest.raises(pytest.fail.Exception):
         twrp.test_rsa_pss(rs, "rsa_pss_2048_sha1_mgf1_20_params:tc1-valid", vec)
 
 
@@ -154,7 +148,7 @@ def test_plain_assertion_from_probe_propagates_not_xfail(monkeypatch: Any) -> No
     vec = {
         "msg": "00",
         "sig": "00",
-        "result": "valid",
+        "result": "invalid",
         "_mechanism": 0x0D,
         "_hash_mech": 0x0220,
         "_mgf": 1,
@@ -165,4 +159,4 @@ def test_plain_assertion_from_probe_propagates_not_xfail(monkeypatch: Any) -> No
     # the "CKR_FUNCTION_FAILED" substring match fires and pytest.xfail() is
     # raised instead — that is the bug this test pins against.
     with pytest.raises(AssertionError, match="CKR_FUNCTION_FAILED not expected here"):
-        twrp.test_rsa_pss(rs, "rsa_pss_2048_sha1_mgf1_20_probe_bug:tc1-valid", vec)
+        twrp.test_rsa_pss(rs, "rsa_pss_2048_sha1_mgf1_20_probe_bug:tc1-invalid", vec)

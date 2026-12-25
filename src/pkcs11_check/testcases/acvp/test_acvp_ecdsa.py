@@ -54,7 +54,10 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._local_verify import ecdsa_local, verify_roundtrip
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_public_key
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.acvp._duplicates import (
     mark_duplicate_pkcs11_inputs,
     skip_duplicate_pkcs11_input,
@@ -416,6 +419,10 @@ def test_acvp_ecdsa_sigver(
         try:
             verified = verify_single(rs.raw, rs.sh, pub_key, mech_int, vec["msg"], vec["sig"])
         except AssertionError as exc:
+            if vec["expected_pass"]:
+                judge_refused_genuine(
+                    exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                )
             verified = signature_rejected_or_xfail(exc, vec_id)
         if not vec["expected_pass"] and verified:
             fail_as(
