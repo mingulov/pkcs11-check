@@ -63,7 +63,7 @@ def test_health_first_line_content() -> None:
     assert "HIGH 14)" in line
     assert "crash 7" in line
     assert "xfail 50" in line
-    assert "unclassified 11 (migration backlog)" in line
+    assert "unclassified 11 (no reason code)" in line
 
 
 def test_health_counts_tests_as_the_results_do() -> None:
@@ -101,7 +101,7 @@ def test_health_includes_harness_error_when_nonzero() -> None:
     header states it is not part of the provider fail total."""
     groups = [*GROUPS, _g("harness_error", "fail", "HIGH", 4)]
     line = health_lines({"passed": 100, "total": 200}, None, groups)[1]
-    assert "harness-error 4 (not provider failures)" in line
+    assert "errors of pkcs11-check 4 (not of the module)" in line
     assert "fail 16 (CRITICAL 2" in line
 
 

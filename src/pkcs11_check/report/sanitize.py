@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
+from typing import Any
 
 _HEX_RUN = re.compile(r"[0-9a-fA-F]{65,}")
 _RV_TRACE_RE = re.compile(r"P11_RV_TRACE_JSON:(.+)$", re.MULTILINE)
@@ -22,6 +24,53 @@ _TEARDOWN_FNS = frozenset({"C_Finalize", "C_CloseSession", "C_CloseAllSessions",
 # source ASCII; matched together with any surrounding whitespace.
 _DASH_RE = re.compile(rf"\s*[{chr(0x2014)}{chr(0x2013)}]\s*")
 _VECTOR_SUFFIX_RE = re.compile(r";\s*vector:\s*(.+)$", re.DOTALL)
+
+
+# What a text consists of, for :func:`text_pattern`. The first three are always values.
+_PART_RE = re.compile(
+    r"""
+    (?P<value> \bb'(?:\\.|[^'\\])*' | \bb"(?:\\.|[^"\\])*" | \b[0-9a-fA-F]{16,}\b )
+    | (?P<code> 0x[0-9a-fA-F]{8}\b )
+    | (?P<name> [A-Za-z_]\w*(?:[-/.]\w+)* )
+    | (?P<number> 0x[0-9a-fA-F]+ | \d+(?:\.\d+)* )
+    """,
+    re.VERBOSE,
+)
+_CASE_RE = re.compile(r"^tc\d+")
+_LIST_RE = re.compile(r"\#(?:,\s*\#)+")
+# "file.py:12: in test_x", the start of a traceback.
+_PLACE_RE = re.compile(r".+:\d+: in \S+$")
+
+
+def text_pattern(text: str) -> str:
+    """Return ``text`` without its values: texts with the same pattern say the same.
+
+    A number that stands alone is a value (a size, a handle, a place in a list), and so are
+    bytes, a long hex string and the number of a test case (``tc12``). A number in a name is
+    not: ``AES-128`` and ``SHA3_256`` stay. A hex number of eight digits stays too, because a
+    return code without a name is written like that.
+    """
+
+    def part(match: re.Match[str]) -> str:
+        if match["code"]:
+            return match[0]
+        return _CASE_RE.sub("tc#", match[0]) if match["name"] else "#"
+
+    return _LIST_RE.sub("#", _PART_RE.sub(part, text))
+
+
+def finding_text(rec: Mapping[str, Any]) -> str:
+    """Return the line that says what one finding is about."""
+    summary = str(rec.get("summary") or rec.get("label") or rec.get("reason") or "")
+    if rec.get("reason") == "crash":
+        return sanitize_line(summarize_crash(summary))
+    if rec.get("reason") == "unclassified":
+        # The message, then the traceback. Reports of older versions have only the traceback.
+        lines = summary.split("\n")
+        if _PLACE_RE.match(lines[0]):
+            lines = [line[1:].strip() for line in lines if line.startswith("E ")] or lines
+        summary = lines[0]
+    return sanitize_line(summary)
 
 
 def truncate_hex(text: str, limit: int = 64) -> str:

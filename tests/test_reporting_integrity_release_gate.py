@@ -510,6 +510,6 @@ def test_no_teardown_leak():
     # renderer, not re-deriving it).
     dirty_audit = build_quality_audit(quality_report_evidence=dirty_evidence)
     rendered = render_provider("dirty-fixture", [], quality=dirty_audit)
-    assert "unclassified occurrences: 2 across 2 logical testcase(s)" in rendered
-    assert "unclassified occurrences: --" not in rendered
-    assert "unclassified occurrences: 0" not in rendered
+    assert "unclassified records: 2 in 2 test(s)" in rendered
+    assert "unclassified records: --" not in rendered
+    assert "unclassified records: 0" not in rendered
