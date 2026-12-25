@@ -64,19 +64,14 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._probe_key import SECRET_KEY, probe_aes_key
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
-# NULL mechanism pointer: acceptable CKR codes for operation-init functions
-# with cancellation semantics per OASIS PKCS#11 v3.2.
+# NULL mechanism pointer: acceptable CKR codes.
 # CKR_ARGUMENTS_BAD -- NULL pointer is bad argument
 # CKR_MECHANISM_INVALID -- NULL interpreted as invalid mechanism (some modules)
 # CKR_MECHANISM_PARAM_INVALID -- NULL mechanism params interpreted as invalid
+_NULL_MECH = (CKR_ARGUMENTS_BAD, CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID)
+# The operation-init functions have cancellation semantics per OASIS PKCS#11 v3.2.
 # CKR_OK -- v3.0+ spec allows NULL mech to cancel an in-progress operation
-_NULL_MECH_OK = (
-    CKR_ARGUMENTS_BAD,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
-)
-
+_NULL_MECH_OK = (*_NULL_MECH, CKR_OK)
 
 # Only for a token that makes no key: the call has key handle 0 as well.
 _BAD_HANDLE = (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID, CKR_WRAPPING_KEY_HANDLE_INVALID)
@@ -136,7 +131,7 @@ def _wrap_key(ctx: ProbeContext) -> None:
         return
     out_len = ctypes.c_ulong(256)
     rv = ctx.raw.C_WrapKey(ctx.sh, null_pointer().pointer, key, key, None, ctypes.byref(out_len))
-    _judge_with_key(rv, key, CKR_ARGUMENTS_BAD, CKR_MECHANISM_INVALID)
+    _judge_with_key(rv, key, *_NULL_MECH)
 
 
 def _derive_key(ctx: ProbeContext) -> None:
@@ -148,7 +143,7 @@ def _derive_key(ctx: ProbeContext) -> None:
     rv = ctx.raw.C_DeriveKey(
         ctx.sh, null_pointer().pointer, key, secret.ptr, secret.count, ctypes.byref(new)
     )
-    _judge_with_key(rv, key, CKR_ARGUMENTS_BAD, CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID)
+    _judge_with_key(rv, key, *_NULL_MECH)
 
 
 _PROBES = {

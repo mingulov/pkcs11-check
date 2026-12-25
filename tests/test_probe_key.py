@@ -218,3 +218,13 @@ def test_only_a_missing_mechanism_may_be_an_invalid_one(verdict: Any) -> None:
     checked = (ckr_v32_raw, "encapsulate_null_pointers", _v32, "C_EncapsulateKey_NULLs")
     assert verdict(*checked, raw) == "xfail"
     assert [each.operation for each in C.get_records()] == ["C_EncapsulateKey.pulCiphertextLen"]
+
+
+@pytest.mark.parametrize(
+    ("probe", "name"), [(each[1], each[3]) for each in PROBES if each[0] is ckr_raw_args_bad]
+)
+def test_a_null_mechanism_is_judged_alike_for_every_function(
+    verdict: Any, probe: str, name: str
+) -> None:
+    raw = KeyFirst(ck.CKR_MECHANISM_PARAM_INVALID)
+    assert verdict(ckr_raw_args_bad, probe, _args, name, raw) == "pass"
