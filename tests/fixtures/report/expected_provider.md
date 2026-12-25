@@ -50,9 +50,17 @@ This report is produced by an automated suite and is not hand-verified: it can b
 
 ## deviations (xfail) (3)
 
-[1] not_operational -> CAPABILITY_AUDIT - e.g. C_Encrypt CKM_AES_GCM
-[1] nonspec_reject -> SPEC_REVIEW - e.g. C_Decrypt CKM_RSA_PKCS
-[1] honest_deviation -> INVESTIGATE - e.g. C_Sign CKM_RSA_PKCS_PSS
+[1] not_operational -> CAPABILITY_AUDIT
+
+- 1 x C_Encrypt CKM_AES_GCM: CKR_FUNCTION_FAILED - tests/test_mech_gcm.py::test_encrypt
+
+[1] nonspec_reject -> SPEC_REVIEW
+
+- 1 x C_Decrypt CKM_RSA_PKCS: CKR_DEVICE_ERROR - tests/test_ckr_decrypt.py::test_malformed
+
+[1] honest_deviation -> INVESTIGATE
+
+- 1 x C_Sign CKM_RSA_PKCS_PSS: CKR_ARGUMENTS_BAD - tests/test_mech_pss.py::test_distinct_hash
 
 ## appendix
 

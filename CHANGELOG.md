@@ -405,6 +405,9 @@ New checks. A module that passed before can fail or xfail them:
 - With `--isolation auto` or `file`, disabled tests of class targets ran.
 - `--isolation none` reported every clean run as incomplete.
 - `pkcs11-check-report` could present a broken-off run as complete.
+- The conformance report counts the expected failures by function, mechanism
+  and return code, with one test each. Before, it had one example for each kind.
+  The new file `<provider>.xfail.md` has all of them.
 - A failure that no test classified stands in the conformance report with the
   message of the error. Before, it was only a file and a line.
 - `pkcs11-check-report` without `--results-json` said "passed 0/0" and too few

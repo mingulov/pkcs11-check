@@ -9,12 +9,13 @@ Layout (health-first, noise-reduced):
   ``kind/reason``; every line runs through the sanitizer (long hex truncated,
   want-lists capped), with the finding's routing/soft-token tags surfaced
 * a capability-gap table (advertised-but-not-operational + not-supported counts)
-* a collapsed ``## deviations (xfail)`` section: one line per reason with routing
+* a ``## deviations (xfail)`` section: for each reason the most frequent functions, mechanisms
+  and return codes; :func:`render_xfails` makes the file with all of them
 * ``## appendix`` one-liners (sanctioned refusals, migration backlog)
 
-Even with thousands of findings the report stays near one screen because xfails and the
-migration-backlog count are folded to one line per reason while unclassified detail stays
-in the severity section; heavy detail still lives in the .jsonl.
+Even with thousands of findings the report stays short: the xfails are counted and cut, the
+migration-backlog count is one line, while unclassified detail stays in the severity
+section; heavy detail still lives in the .jsonl.
 """
 
 from __future__ import annotations
@@ -42,6 +43,9 @@ _MAX_OBSERVABILITY_TOP_ITEMS = 5
 _INVOKED_DETAIL_RE = re.compile(r"^(CKM_[A-Z0-9_]+)\[(.+)\]$")
 
 _XFAIL_REASONS = ("not_operational", "nonspec_reject", "honest_deviation", "undeclared_capability")
+
+# How many functions, mechanisms and codes each reason of an xfail shows in the main report.
+_SHOWN_XFAILS = 15
 
 # Severity sections in render order (real markdown headings, not box-drawing).
 _FAIL_SECTIONS: list[str] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
@@ -317,8 +321,29 @@ def _uncategorized_fail_section(groups: list[dict[str, Any]]) -> list[str]:
     return [f"## other severity - fail ({total})", "", *_render_fail_buckets(members)]
 
 
-def _xfail_section(groups: list[dict[str, Any]]) -> list[str]:
-    """Collapse ALL xfails to one count line per reason, with routing + a top example."""
+def _xfail_rows(groups: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """Count and text of each function, mechanism and return code, the most frequent first."""
+    counts: Counter[str] = Counter()
+    tests: dict[str, str] = {}
+    for g in groups:
+        call = " ".join(str(g[key]) for key in ("operation", "mechanism") if g.get(key))
+        code = str(g.get("actual_ckr") or "")
+        parts = [call, code]
+        if not (g.get("operation") and code):  # the text says what the fields do not
+            parts.insert(1, sanitize_line(str(g.get("summary") or "")))
+        text = ": ".join(part for part in parts if part)
+        counts[text] += int(g.get("count", 0))
+        if nodeids := g.get("nodeids"):
+            tests.setdefault(text, str(nodeids[0]))
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [(n, f"{text} - {tests[text]}" if text in tests else text) for text, n in ordered]
+
+
+def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
+    """List the xfails by reason, then by function, mechanism and return code.
+
+    With ``shorten_for``, the name of the provider, a long list names the file that has all.
+    """
     xfails = [g for g in groups if g.get("outcome") == "xfail"]
     if not xfails:
         return []
@@ -329,28 +354,40 @@ def _xfail_section(groups: list[dict[str, Any]]) -> list[str]:
     present = {str(g.get("reason") or "") for g in xfails}
     leftover = sorted(present - set(_XFAIL_REASONS))
     for reason in (*_XFAIL_REASONS, *leftover):
-        members = [g for g in xfails if g.get("reason") == reason]
+        members = [g for g in xfails if str(g.get("reason") or "") == reason]
         if not members:
             continue
         n = sum(int(g.get("count", 0)) for g in members)
         top = max(members, key=lambda g: int(g.get("count", 0)))
         routing = str(top.get("routing") or "")
-        op = top.get("operation") or ""
-        mech = top.get("mechanism") or ""
-        example = " ".join(p for p in (op, mech) if p) or sanitize_line(
-            str(top.get("summary") or "")
-        )
-        suffix = f" -> {routing}" if routing else ""
-        line = f"[{n}] {reason}{suffix} - e.g. {example}".rstrip()
+        line = f"[{n}] {reason}" + (f" -> {routing}" if routing else "")
         agg: Counter[str] = Counter()
         for member in members:
             for key, value in (member.get("param_breakdown") or {}).items():
                 agg[key] += int(value)
         if agg:
             line += f" | by param: {_top_params(dict(agg))}"
-        out.append(line)
-    out.append("")
+        rows = _xfail_rows(members)
+        shown = rows if shorten_for is None else rows[:_SHOWN_XFAILS]
+        out += [line, "", *(f"- {count} x {text}" for count, text in shown)]
+        if rest := rows[len(shown) :]:
+            records = sum(count for count, _text in rest)
+            out.append(
+                f"- {len(rest)} more with {records} records: see {xfail_file_name(shorten_for)}"
+            )
+        out.append("")
     return out
+
+
+def xfail_file_name(provider: str | None) -> str:
+    """The file with the complete list of the expected failures."""
+    return f"{provider}.xfail.md"
+
+
+def render_xfails(provider: str, groups: list[dict[str, Any]]) -> str:
+    """Render the complete list of the expected failures of one provider."""
+    lines = _xfail_section(groups, None) or ["no expected failures"]
+    return "\n".join([f"# {provider} - expected failures", "", *lines]).rstrip() + "\n"
 
 
 def _sanctioned_line(sanctioned_groups: list[dict[str, Any]], total: int) -> str:
@@ -657,7 +694,7 @@ def render_provider(
     out.append("")
 
     out.extend(_invoked_params_section(coverage))
-    out.extend(_xfail_section(groups))
+    out.extend(_xfail_section(groups, provider))
     out.extend(_classification_observability_section(quality))
     out.extend(_appendix(groups))
 
