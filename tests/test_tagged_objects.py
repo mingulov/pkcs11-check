@@ -85,6 +85,16 @@ def test_what_cannot_be_removed_or_told_apart_counts_as_left() -> None:
     assert _remove(token) == 4 and len(token.objects) == 4
 
 
+@pytest.mark.parametrize("shown", [True, False])
+def test_half_an_object_counts_as_left_and_is_not_touched(shown: bool) -> None:
+    """A damaged object may say that it is none of the token, or say nothing at all."""
+    token = _token()
+    damaged = {int(CKA_CLASS): ulong(int(CKO_SECRET_KEY)), int(CKA_TOKEN): b"\0"}
+    token.objects[5] = damaged | {_LABEL: b"", _ID: b""} if shown else {}
+    assert _remove(token) == 1
+    assert set(token.objects) == {2, 3, 5}
+
+
 @pytest.mark.parametrize(
     ("all_removed", "returned", "out", "notes"),
     [

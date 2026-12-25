@@ -3,7 +3,9 @@
 The labels of these objects begin with a tag that was made for one run of one test. Every secret
 key on the token is asked for its label and CKA_ID, and only one that shows the tag is destroyed.
 The child prints how many are still there, ``LEFT:n``. If a key refuses to show either,
-nobody knows whether it is one of them; it stays, and counts.
+nobody knows whether it is one of them; it stays, and counts. So does an object that is there
+without being a token object, and that shows neither: this process has made no session objects,
+so it is one that somebody did not finish or did not wholly destroy.
 """
 
 from __future__ import annotations
@@ -33,7 +35,13 @@ def remove(raw: Any, session: int, tag: bytes) -> int:
     ours, unknown = look()
     for handle in ours:
         destroy_quietly(raw, session, handle)
-    return len(look()[0]) + unknown if ours else unknown
+    left = len(look()[0]) + unknown if ours else unknown
+    for handle in find_objects(raw, session):
+        if read_or_none(raw, session, handle, CKA_TOKEN) != b"\1":
+            left += not any(
+                read_or_none(raw, session, handle, each) for each in (CKA_LABEL, CKA_ID)
+            )
+    return left
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
