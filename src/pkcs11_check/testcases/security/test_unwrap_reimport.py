@@ -651,6 +651,7 @@ class TestUnwrapTemplateBinding:
                     exc,
                     _WRAP_UNWRAP_OP_REJECT_RVS,
                     "CKM_AES_KEY_WRAP unwrap not operational (binding test)",
+                    holds_valid_key=True,
                 )
                 raise
 
