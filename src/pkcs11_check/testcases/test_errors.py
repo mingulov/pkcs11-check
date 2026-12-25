@@ -23,7 +23,6 @@ from pkcs11_check.raw.recipes import (
     destroy_object,
     destroy_quietly,
     digest_single,
-    encrypt_single,
     gen_aes_key,
     generate_random,
     input_random_bytes,
@@ -32,7 +31,6 @@ from pkcs11_check.raw.recipes import (
     verify_single,
 )
 from pkcs11_check.raw.rv import (
-    CkrAssertionError,
     ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
@@ -49,7 +47,6 @@ from pkcs11_check.raw.types_std import (
     CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_PAD,
-    CKM_AES_ECB,
     CKM_RSA_PKCS,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
@@ -74,6 +71,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._rsa_rejection import (
@@ -255,55 +253,6 @@ def _xfail_on_empty_input_reject(rv: int, *, label: str, operation: str, mechani
     )
 
 
-def _classify_accepted_invalid_size_key(rs: Any, handle: int) -> None:
-    """Usability probe for an invalid-size key the module accepted (F-11).
-
-    The caller established ``C_GenerateKey`` returned ``CKR_OK`` for a
-    1-byte AES key. Probe whether the handle actually encrypts: a
-    working 1-byte AES key is broken crypto (fail); a dangling handle
-    the module itself cannot use is a deviation (xfail).
-    """
-    try:
-        encrypt_single(
-            rs.raw,
-            rs.sh,
-            handle,
-            CKM_AES_ECB,
-            b"0123456789abcdef",
-        )
-    except CkrAssertionError as exc:
-        if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
-            classify(
-                "self_contradiction",
-                kind="metadata",
-                label="1-byte AES key accepted but unusable",
-                operation="C_Encrypt",
-                mechanism="AES_ECB",
-                actual=exc.rv,
-                summary="module accepted a 1-byte AES key, then answered the "
-                f"usability probe with undefined CK_RV {ckr_name(exc.rv)}",
-            )
-            return  # classify() raises; defensive
-        classify(
-            "honest_deviation",
-            label="1-byte AES key accepted but unusable",
-            operation="C_Encrypt",
-            mechanism="AES_ECB",
-            actual=exc.rv,
-            summary=f"module accepted a 1-byte AES key it cannot encrypt with: {ckr_name(exc.rv)}",
-        )
-        return  # classify() raises; defensive
-    classify(
-        "accepted_invalid",
-        kind="crypto",
-        label="1-byte AES key accepted and usable",
-        operation="C_Encrypt",
-        mechanism="AES_ECB",
-        actual="CKR_OK",
-        summary="module generated a 1-byte AES key that encrypts (broken crypto)",
-    )
-
-
 class TestInvalidOperations:
     def test_invalid_mechanism_param(self, p11_raw_session: Any) -> None:
         """Using wrong mechanism parameters should raise or produce garbage."""
@@ -378,19 +327,8 @@ class TestInvalidOperations:
             byref(key),
         )
         if rv == CKR_OK:
-            # The module accepted an invalid 1-byte AES key: probe whether
-            # the handle is actually usable instead of passing silently.
             try:
-                if not rs.has_mechanism("AES_ECB"):
-                    classify(
-                        "honest_deviation",
-                        label="1-byte AES key accepted; usability untestable",
-                        operation="C_GenerateKey",
-                        mechanism="AES_KEY_GEN",
-                        actual=rv,
-                        summary="module accepted a 1-byte AES key; no AES_ECB to probe it with",
-                    )
-                _classify_accepted_invalid_size_key(rs, key.value)
+                judge_accepted_aes_size(rs, key.value, 1)
             finally:
                 destroy_quietly(rs.raw, rs.sh, key.value)
         else:
