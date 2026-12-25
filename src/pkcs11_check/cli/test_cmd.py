@@ -107,6 +107,7 @@ from pkcs11_check.core._run_units import (
     _nodeid_spellings,
     _reports_line,
 )
+from pkcs11_check.core._unit_details import _LOGICAL_TEST_OUTCOMES, one_result_per_test
 from pkcs11_check.core._unit_discovery import files_with_tests
 from pkcs11_check.core._unit_tests import restore_deaths
 from pkcs11_check.core.call_counters import (
@@ -2768,8 +2769,14 @@ def _add_late_end(
     return any(summary.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
 
 
-def _add_death(payload: dict[str, Any], death: Mapping[str, Any]) -> None:
-    """Add the crash, hang or other early end of a run's only process to its results."""
+def _add_death(
+    payload: dict[str, Any], death: Mapping[str, Any], outcomes: Mapping[str, str] | None = None
+) -> None:
+    """Add the crash, hang or other early end of a run's only process to its results.
+
+    ``outcomes`` are the results in the report log: a test that had passed when the process died
+    in its teardown has one result, the crash.
+    """
     kind = death["outcome"]
     target = str(death["nodeid"]).split("::", 1)[0]
     unit = next((unit for unit in payload["units"] if unit.get("target") == target), None)
@@ -2783,11 +2790,24 @@ def _add_death(payload: dict[str, Any], death: Mapping[str, Any]) -> None:
         unit.update(status=kind, returncode=abs(death["returncode"]))
         if kind == "crashed" and not is_crash_returncode(death["returncode"]):
             unit.setdefault("executions", []).append(_exit_of_the_module(unit, death))
-    counts = unit.setdefault("counts", _empty_counts())
-    counts[kind] = counts.get(kind, 0) + 1
-    unit.setdefault("tests", []).append(dict(death))
-    for key in (kind, "total"):
-        payload["summary"][key] = payload["summary"].get(key, 0) + 1
+    before = unit.setdefault("counts", _empty_counts())
+    detail = one_result_per_test(
+        {
+            "counts": {**before, kind: before.get(kind, 0) + 1},
+            "tests": [*unit.get("tests", ()), death],
+            _LOGICAL_TEST_OUTCOMES: {
+                nodeid: outcome
+                for nodeid, outcome in (outcomes or {}).items()
+                if nodeid == death["nodeid"]
+            },
+        }
+    )
+    unit.update(counts=detail["counts"], tests=detail["tests"])
+    for key, count in detail["counts"].items():
+        payload["summary"][key] = payload["summary"].get(key, 0) + count - before.get(key, 0)
+        payload["summary"]["total"] = (
+            payload["summary"].get("total", 0) + count - before.get(key, 0)
+        )
 
 
 def _exit_of_the_module(unit: Mapping[str, Any], death: Mapping[str, Any]) -> dict[str, object]:
@@ -2949,7 +2969,9 @@ def _finish_cut_off_run(
             else:
                 detail = _scan_none_report_records(log)[0]
                 if death is not None:
-                    detail = _merge_special_entries_into_detail(detail, [death])
+                    detail = one_result_per_test(
+                        _merge_special_entries_into_detail(detail, [death])
+                    )
                 payload = {"summary": detail["counts"], "units": [detail]}
                 if output == "junit":
                     counts = detail["counts"]
@@ -3107,7 +3129,8 @@ def _assemble_json_artifacts_from_jsonl(
                     unit["incomplete"] = True
             results_payload["summary"]["incomplete"] = True
         if death is not None:
-            _add_death(results_payload, death)
+            outcomes = _scan_none_report_records(jsonl_p)[0].get(_LOGICAL_TEST_OUTCOMES)
+            _add_death(results_payload, death, outcomes)
         if not_run:
             results_payload["summary"]["incomplete"] = True
             results_payload["unfinished_units"] = len(not_run)

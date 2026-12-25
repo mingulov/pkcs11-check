@@ -175,7 +175,10 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
         code = test.get("returncode")
         crashed_alone = kind == "crashed" and type(code) is int and is_crash_returncode(code)
         name = str(test.get("nodeid", "")).strip() or target
-        found.append(finding(name, code if crashed_alone else returncode))
+        one = finding(name, code if crashed_alone else returncode)
+        if test.get("isolation_outcome") == "passed-in-isolation":
+            one["summary"] = f"{one['summary']}; the test passed when it ran alone"
+        found.append(one)
     return found + [finding(target, returncode) for _ in range(unnamed)]
 
 

@@ -307,7 +307,8 @@ def test_a_crash_that_does_not_come_back_after_a_kill_stays_a_finding(
         _run(tmp_path, granularity, resume=True)  # ends with exit code 1
         assert _ran(tmp_path) == ["one", "one"]
         summary = _results(tmp_path)["summary"]
-        assert (summary["passed"], summary["crashed"]) == (1, 1)
+        # In a file nothing says which test the lost process had; alone it was this one.
+        assert (summary["passed"], summary["crashed"]) == (int(granularity == "mixed"), 1)
         assert _results(tmp_path)["units"][0]["status"] == "crashed"
 
 

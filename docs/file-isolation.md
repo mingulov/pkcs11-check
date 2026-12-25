@@ -74,8 +74,10 @@ same file to per-test isolation immediately for the rest of the current run.
 With `--isolation auto` a test that was active when its file crashed or hung runs once more alone.
 What the file did is always reported for that test, as `crashed` or `timeout`. When the test does
 something else alone, `isolation_outcome` in the JSON report says what, for example
-`passed-in-isolation`. A passed or failed result that the test has alone is counted too, so the
-total can be higher than the number of tests. A resumed run reports the same results as the first one.
+`passed-in-isolation`. Such a test counts once, as `crashed` or `timeout`, so the total is the number
+of tests. A crash alone counts before a hang in the file. The results that do not count, such as
+`passed` alone or a call that passed before its teardown crashed, are in `other_results` of the
+same entry. A resumed run reports the same results as the first one.
 Once an escalated file reaches the configured per-file crash budget, the runner
 marks the remaining test units from that file as `crash_limited` and moves on.
 The budget is for tests that also die when they run alone. A file that reaches it with fewer such
