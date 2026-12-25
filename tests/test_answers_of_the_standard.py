@@ -262,7 +262,7 @@ def test_an_attribute_is_never_named_as_a_return_code() -> None:
         f"{path.relative_to(folder)}: {found}"
         for path in folder.rglob("*.py")
         for found in re.findall(
-            r"ckr_name\((?:int\()?(?:attr|cka|CKA)\w*\)", path.read_text("utf-8")
+            r"ckr_name\((?:int\()?(?:attr|cka|CKA)\w*\)", path.read_text(encoding="utf-8")
         )
     ]
     assert named == []

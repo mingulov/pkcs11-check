@@ -29,7 +29,12 @@ from pkcs11_check.raw.recipes import (
     get_mechanism_info,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_ENCRYPT,
@@ -244,17 +249,9 @@ def classify_boundary_outcome(
     )
 
 
-def _told(rs: Any, handle: int, attribute: int) -> Any:
-    """The value of an attribute, or None if the module does not tell it."""
-    try:
-        return told_attribute(rs.raw, rs.sh, handle, attribute)
-    except CkrAssertionError:
-        return None
-
-
 def _another_size(rs: Any, handle: int, attribute: int, asked: int, *, low: int) -> str | None:
     """What was made, if the key says another size than asked for and none below ``low``."""
-    told = _told(rs, handle, attribute)
+    told = told_attribute(rs.raw, rs.sh, handle, attribute)
     if not isinstance(told, int) or told == asked or told < low:
         return None
     unit = "bits" if attribute == CKA_MODULUS_BITS else "bytes"
@@ -266,15 +263,17 @@ def _des3_made_instead(rs: Any, handle: int, attrs: dict[Any, Any], asked: int) 
 
     A module that hides the value gets the request again for a key that it may show.
     """
-    value = _told(rs, handle, CKA_VALUE)
+    value = told_attribute(rs.raw, rs.sh, handle, CKA_VALUE)
     if not value:
         again = CK_OBJECT_HANDLE(0)
         try:
             shown = {**attrs, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
             gen_secret_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, shown, handle=again)
-            value = _told(rs, again.value, CKA_VALUE)
-        except CkrAssertionError:
-            pass
+            value = told_attribute(rs.raw, rs.sh, again.value, CKA_VALUE)
+        except CkrAssertionError as exc:
+            # The token may forbid a key that can be read; an undefined code is a fault.
+            if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
+                raise
         finally:
             destroy_quietly(rs.raw, rs.sh, again.value)
     if not value:
