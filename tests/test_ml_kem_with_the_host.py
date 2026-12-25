@@ -6,7 +6,9 @@ itself. These modules in software do that, and take no private key.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -181,6 +183,34 @@ def test_a_module_without_a_parameter_set(monkeypatch: pytest.MonkeyPatch) -> No
     _HOST_OPENS(token, "ML_KEM_768")
     with pytest.raises(pytest.skip.Exception, match="CKR_PARAMETER_SET_NOT_SUPPORTED"):
         _HOST_OPENS(token, "ML_KEM_1024")
+
+
+@pytest.mark.parametrize("name", ["ML_KEM_512", *_SETS])
+@pytest.mark.parametrize("right", [True, False])
+def test_the_ciphertext_size_is_that_of_the_requested_set(
+    monkeypatch: pytest.MonkeyPatch, name: str, right: bool
+) -> None:
+    sizes = {
+        int(ck.CKP_ML_KEM_512): 768,
+        int(ck.CKP_ML_KEM_768): 1088,
+        int(ck.CKP_ML_KEM_1024): 1568,
+    }
+
+    def generate(*_args: Any, pub_base: list[Any], **_kwargs: Any) -> tuple[int, int]:
+        (asked,) = (packed.attribute for packed in pub_base)
+        assert asked.type == ck.CKA_PARAMETER_SET
+        return int.from_bytes(ctypes.string_at(asked.pValue, asked.ulValueLen), sys.byteorder), 2
+
+    def encapsulate(_raw: Any, _sh: int, key: int, *_a: Any, **_k: Any) -> tuple[int, bytes]:
+        other = {768: 1088, 1088: 1568, 1568: 768}
+        return 3, bytes(sizes[key] if right else other[sizes[key]])
+
+    token = _kem(monkeypatch)
+    replace(monkeypatch, test_kem, gen_keypair=generate, encapsulate_key=encapsulate)
+    test = test_kem.TestMLKEMCiphertextSize().test_ciphertext_size
+    size = sizes[int(getattr(ck, f"CKP_{name}"))]
+    wanted = ("pass", None) if right else ("fail", "wrong_result")
+    assert verdict(lambda: test(token, name, size)) == wanted
 
 
 def test_a_host_without_ml_kem_is_named(monkeypatch: pytest.MonkeyPatch) -> None:

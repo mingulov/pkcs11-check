@@ -1118,6 +1118,46 @@ class TestMLKEMWithAnotherImplementation:
                     destroy_quietly(rs.raw, rs.sh, handle)
 
 
+def _check_ciphertext_size(rs: Any, param_set_name: str, expected_ct_len: int) -> None:
+    """A key pair of the named parameter set gives ciphertexts of its size."""
+    _skip_if_no_ml_kem(rs)
+    param_set = _PARAM_MAP[param_set_name]
+    try:
+        pub, priv = _generate_ml_kem_keypair(rs, param_set=param_set)
+    except CkrAssertionError as exc:
+        xfail_if_known_ckr(
+            exc,
+            KEYPAIR_RUNTIME_REJECT_RVS,
+            f"ML-KEM keypair (CKA_PARAMETER_SET={param_set_name}) not operational",
+        )
+        raise
+    shared = 0
+    hard_results: list[C.Classification] = []
+    try:
+        shared, ct = _encapsulate_ml_kem_or_xfail(
+            rs,
+            pub,
+            _encap_attrs(),
+            "encapsulate",
+        )
+        if not isinstance(ct, bytes) or len(ct) != expected_ct_len:
+            hard_results.append(
+                _record_output_mismatch(
+                    label=f"CKM_ML_KEM:{param_set_name} ciphertext",
+                    expected=repr(f"{expected_ct_len}-byte bytes"),
+                    actual=repr(ct),
+                    operation="C_EncapsulateKey",
+                    mechanism="CKM_ML_KEM",
+                )
+            )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, pub)
+        destroy_quietly(rs.raw, rs.sh, priv)
+        if shared:
+            destroy_quietly(rs.raw, rs.sh, shared)
+    C.raise_strongest(hard_results)
+
+
 @pytest.mark.v32
 @pytest.mark.kat
 @pytest.mark.needs_function("C_EncapsulateKey")
@@ -1139,49 +1179,7 @@ class TestMLKEMCiphertextSize:
         expected_ct_len: int,
     ) -> None:
         """Ciphertext size matches FIPS 203 for this ML-KEM parameter set."""
-        rs = p11_module_session
-        _skip_if_no_ml_kem(rs)
-        pub, priv = _generate_ml_kem_keypair(rs)
-        shared = 0
-        hard_results: list[C.Classification] = []
-        try:
-            shared, ct = _encapsulate_ml_kem_or_xfail(
-                rs,
-                pub,
-                _encap_attrs(),
-                "encapsulate",
-            )
-
-            if not isinstance(ct, bytes) or not ct:
-                hard_results.append(
-                    _record_output_mismatch(
-                        label="ML-KEM ciphertext size",
-                        expected="non-empty bytes",
-                        actual=repr(ct),
-                        operation="C_EncapsulateKey",
-                        mechanism="CKM_ML_KEM",
-                    )
-                )
-            elif len(ct) not in _ML_KEM_CIPHERTEXT_SIZES.values():
-                hard_results.append(
-                    C.record_as(
-                        "honest_deviation",
-                        kind="crypto",
-                        label="ML-KEM ciphertext size",
-                        operation="C_EncapsulateKey",
-                        mechanism="CKM_ML_KEM",
-                        summary=f"Unexpected ciphertext size {len(ct)} - may be non-standard",
-                        detail={"output": {"expected": "FIPS 203 size", "actual": repr(len(ct))}},
-                    )
-                )
-            elif len(ct) != expected_ct_len:
-                pytest.skip(f"Module uses different ML-KEM parameter set (ct_len={len(ct)})")
-        finally:
-            destroy_quietly(rs.raw, rs.sh, pub)
-            destroy_quietly(rs.raw, rs.sh, priv)
-            if shared:
-                destroy_quietly(rs.raw, rs.sh, shared)
-        C.raise_strongest(hard_results)
+        _check_ciphertext_size(p11_module_session, param_set, expected_ct_len)
 
 
 @pytest.mark.v32
@@ -1331,43 +1329,7 @@ class TestMLKEMKeyDerivation:
         expected_ct_len: int,
     ) -> None:
         """Requesting a specific ML-KEM parameter set produces the expected ciphertext size."""
-        rs = p11_module_session
-        _skip_if_no_ml_kem(rs)
-        param_set = _PARAM_MAP[param_set_name]
-        try:
-            pub, priv = _generate_ml_kem_keypair(rs, param_set=param_set)
-        except CkrAssertionError as exc:
-            xfail_if_known_ckr(
-                exc,
-                KEYPAIR_RUNTIME_REJECT_RVS,
-                f"ML-KEM keypair (CKA_PARAMETER_SET={param_set_name}) not operational",
-            )
-            raise
-        shared = 0
-        hard_results: list[C.Classification] = []
-        try:
-            shared, ct = _encapsulate_ml_kem_or_xfail(
-                rs,
-                pub,
-                _encap_attrs(),
-                "encapsulate",
-            )
-            if not isinstance(ct, bytes) or len(ct) != expected_ct_len:
-                hard_results.append(
-                    _record_output_mismatch(
-                        label=f"CKM_ML_KEM:{param_set_name} ciphertext",
-                        expected=repr(f"{expected_ct_len}-byte bytes"),
-                        actual=repr(ct),
-                        operation="C_EncapsulateKey",
-                        mechanism="CKM_ML_KEM",
-                    )
-                )
-        finally:
-            destroy_quietly(rs.raw, rs.sh, pub)
-            destroy_quietly(rs.raw, rs.sh, priv)
-            if shared:
-                destroy_quietly(rs.raw, rs.sh, shared)
-        C.raise_strongest(hard_results)
+        _check_ciphertext_size(p11_module_session, param_set_name, expected_ct_len)
 
 
 @pytest.mark.v32
