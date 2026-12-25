@@ -21,6 +21,9 @@ Settings and the start of a run:
   `P11TEST_MAX_CRASHES_PER_FILE`, and their keys in the file, now work. Before,
   nothing read them: check your environment.
 - An unknown `P11TEST_` variable gets a warning.
+- `--output` takes only `rich`, `json` and `junit`. Before, a misspelt value ran
+  everything, wrote no report and could exit 0. `--output-file` without `json`
+  or `junit` is refused for the same reason.
 - `--recover-cmd` with `--recover-mode off` is refused.
   With key injection, `--wrap-key-source configured` needs a label or a handle.
 - The user PIN (option, variable or file) is tried once before the run. A

@@ -28,7 +28,12 @@ from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.cli import _supervise
-from pkcs11_check.cli._choices import InterfaceChoice, absolute_path, slow_selection_conflict
+from pkcs11_check.cli._choices import (
+    InterfaceChoice,
+    ReportChoice,
+    absolute_path,
+    slow_selection_conflict,
+)
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -316,6 +321,19 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     except ValueError as exc:
         raise ConfigurationError(str(exc)) from None
     return command
+
+
+def _check_report_file(ctx: typer.Context | None, output: str, output_file: str | None) -> None:
+    """Refuse a report file that nothing would write: the run would end without a report."""
+    if output != "rich" or not output_file:
+        return
+    text = "--output-file needs a kind of report: add --output json or --output junit"
+    set_elsewhere = "output" in read_toml_settings() or any(
+        name.upper() == "P11TEST_OUTPUT" for name in os.environ
+    )
+    if set_elsewhere and not _is_on_the_command_line(ctx, "output"):
+        text += f" ({_where_set(ctx, 'output')} has no effect)"
+    raise ConfigurationError(text)
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -5366,10 +5384,12 @@ def test_command(
         help="Strict CKR compliance: spec deviations are test failures, not notes",
         rich_help_panel="Advanced",
     ),
-    output: str = typer.Option(
+    output: ReportChoice = typer.Option(
         "rich", "--output", "-o", "--format", help="Output: rich, json, junit"
     ),
-    output_file: str | None = typer.Option(None, "--output-file", help="Output file path"),
+    output_file: str | None = typer.Option(
+        None, "--output-file", help="Report file (requires --output json or junit)"
+    ),
     junit_file: str | None = typer.Option(
         None,
         "--junit-file",
@@ -5601,6 +5621,7 @@ def test_command(
     try:
         settings = load_config(module, **options)
         recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
+        _check_report_file(ctx, output, output_file)
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         # As for every other early end: a finding of the resumed run stays a finding.
