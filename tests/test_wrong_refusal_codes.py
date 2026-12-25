@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -78,7 +77,7 @@ class _Refuses(ObjectStore):
             self.objects[handle].pop(int(ck.CKA_SENSITIVE), None)
             super().C_GetAttributeValue(s, handle, template, count)
         if self.unavailable:
-            template[0].ulValueLen = ctypes.c_ulong(-1).value
+            template[0].ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
         return self.code
 
     def C_SetAttributeValue(self, s: int, handle: int, template: Any, count: int) -> int:  # noqa: N802

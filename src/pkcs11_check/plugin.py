@@ -442,8 +442,11 @@ def _end_with_runner() -> None:
 
 def _open_second_timer_output() -> None:
     global _second_timer_output
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        _second_timer_output = os.fdopen(os.dup(sys.__stderr__.fileno()), "w")  # type: ignore[union-attr]
+    if sys.__stderr__ is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        copy = os.dup(sys.__stderr__.fileno())
+        _second_timer_output = os.fdopen(copy, "w", encoding="utf-8")
 
 
 def _start_second_timer(seconds: float) -> None:

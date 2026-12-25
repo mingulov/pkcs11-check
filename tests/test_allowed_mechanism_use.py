@@ -58,7 +58,7 @@ class _Token:
     def encrypt(
         self, _raw: Any, _sh: int, key: int, mechanism: int, data: bytes, mech_param: Any = None
     ) -> bytes:
-        cipher = Cipher(algorithms.AES(self._use(key, mechanism)), modes.ECB()).encryptor()
+        cipher = Cipher(algorithms.AES(self._use(key, mechanism)), modes.ECB()).encryptor()  # nosec B305
         return self._output(cipher.update(data) + cipher.finalize())
 
     def sign(self, _raw: Any, _sh: int, key: int, mechanism: int, data: bytes) -> bytes:

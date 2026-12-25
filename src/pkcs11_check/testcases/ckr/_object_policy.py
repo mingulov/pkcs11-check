@@ -2187,7 +2187,7 @@ def _encrypt_use_or_skip(rs: Any) -> _DirectUse:
     other = CKM_AES_CBC if names[0] == "AES_ECB" else CKM_AES_ECB
     if len(names) == 1:
         other = CKM_AES_KEY_WRAP  # The list may name a mechanism that this key cannot use.
-    encryptor = Cipher(algorithms.AES(QC4_AES_BASE), modes.ECB()).encryptor()
+    encryptor = Cipher(algorithms.AES(QC4_AES_BASE), modes.ECB()).encryptor()  # nosec B305
     return _DirectUse(
         mechanism=cipher.mechanism,
         other=int(other),

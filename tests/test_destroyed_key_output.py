@@ -109,7 +109,7 @@ class _Module:
                 return int(CKR_ENCRYPTED_DATA_INVALID)
         if self.probe_name.endswith("GCM") and operation == "Decrypt":
             return int(CKR_AEAD_DECRYPT_FAILED)
-        cipher = Cipher(algorithms.AES(bytes(16)), modes.ECB())
+        cipher = Cipher(algorithms.AES(bytes(16)), modes.ECB())  # nosec B305
         context = cipher.encryptor() if operation == "Encrypt" else cipher.decryptor()
         return context.update(data)
 
