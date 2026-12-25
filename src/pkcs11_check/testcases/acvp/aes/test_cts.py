@@ -63,7 +63,7 @@ def test_acvp_aes_cbc_cs1_encrypt(
     p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 ) -> None:
     """AES-CBC-CS1 encryption from NIST ACVP vectors."""
-    skip_unless_cts_variant(p11_module_session, "1")
+    skip_unless_cts_variant(p11_module_session, "1", vec["pt"])
     run_cbc_cs_encrypt_test(p11_module_session, vec_id, vec)
 
 
@@ -74,7 +74,7 @@ def test_acvp_aes_cbc_cs1_decrypt(
     p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 ) -> None:
     """AES-CBC-CS1 decryption from NIST ACVP vectors."""
-    skip_unless_cts_variant(p11_module_session, "1")
+    skip_unless_cts_variant(p11_module_session, "1", vec["ct"])
     run_cbc_cs_decrypt_test(p11_module_session, vec_id, vec)
 
 
@@ -90,7 +90,7 @@ def test_acvp_aes_cbc_cs2_encrypt(
     p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 ) -> None:
     """AES-CBC-CS2 encryption from NIST ACVP vectors."""
-    skip_unless_cts_variant(p11_module_session, "2")
+    skip_unless_cts_variant(p11_module_session, "2", vec["pt"])
     run_cbc_cs_encrypt_test(p11_module_session, vec_id, vec)
 
 
@@ -101,7 +101,7 @@ def test_acvp_aes_cbc_cs2_decrypt(
     p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 ) -> None:
     """AES-CBC-CS2 decryption from NIST ACVP vectors."""
-    skip_unless_cts_variant(p11_module_session, "2")
+    skip_unless_cts_variant(p11_module_session, "2", vec["ct"])
     run_cbc_cs_decrypt_test(p11_module_session, vec_id, vec)
 
 
@@ -117,7 +117,7 @@ def test_acvp_aes_cbc_cs3_encrypt(
     p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 ) -> None:
     """AES-CBC-CS3 encryption from NIST ACVP vectors."""
-    skip_unless_cts_variant(p11_module_session, "3")
+    skip_unless_cts_variant(p11_module_session, "3", vec["pt"])
     run_cbc_cs_encrypt_test(p11_module_session, vec_id, vec)
 
 
@@ -128,5 +128,5 @@ def test_acvp_aes_cbc_cs3_decrypt(
     p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 ) -> None:
     """AES-CBC-CS3 decryption from NIST ACVP vectors."""
-    skip_unless_cts_variant(p11_module_session, "3")
+    skip_unless_cts_variant(p11_module_session, "3", vec["ct"])
     run_cbc_cs_decrypt_test(p11_module_session, vec_id, vec)
