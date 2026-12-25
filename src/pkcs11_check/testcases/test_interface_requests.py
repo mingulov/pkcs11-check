@@ -26,6 +26,7 @@ def _answers(p11_config: Any, which: str, function: str) -> str:
         "interface_requests",
         {"module_path": str(p11_config.module), "slot_id": None, "which": which},
         coverage="raw",
+        interface=getattr(p11_config, "interface", "auto"),
     )
     asked = [line for line in result.stdout.splitlines() if line.startswith("ASK:")]
     last = asked[-1].removeprefix("ASK:") if asked else "nothing"

@@ -181,7 +181,9 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     if state is None:
         return
     maps = Path("/proc/self/maps")
-    ranges = mapped_ranges(maps.read_text()) if maps.exists() else []
+    ranges = (
+        mapped_ranges(maps.read_text(encoding="utf-8", errors="replace")) if maps.exists() else []
+    )
     restore = _Restore(raw, slot)
     result = restore.run(state)
     if result is None:
