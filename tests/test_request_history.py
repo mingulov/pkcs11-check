@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -116,7 +117,7 @@ def _units(tmp_path: Path) -> list[str]:
 
 
 def _run(out: Path, units: list[str], workers: int = 0, **more: Any) -> tuple[int, str]:
-    out.mkdir(exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     (Path(units[0]).parent / "done").unlink(missing_ok=True)
     shown = io.StringIO()
     given: dict[str, Any] = {
@@ -387,6 +388,67 @@ def test_so_it_is_with_merged_shards(tmp_path: Path, logins: list[str], backward
         assert _run(out, [unit])[0] == 0
     merge_shard_dirs(outs[:: -1 if backwards else 1], tmp_path / "merged")
     _says_so(tmp_path / "merged", "later")
+    assert "(in shard shard1, this test was in shard shard0)" in _shown(tmp_path / "merged")
+
+
+_ONLY_SIMILAR = """
+import pytest
+from pkcs11_check.raw import rv
+def test_refused():
+    rv.note_request(rv.OBJECT_REFUSED, ("an object",))
+    pytest.xfail("no")
+"""
+_MISSING = """
+import pytest
+from pkcs11_check.raw import rv
+CALL = rv.ObjectCall("C_CopyObject", session=(-1, True, 1))
+def test_refused():
+    assert not rv.same_was_accepted(CALL)
+    pytest.skip("no")
+"""
+
+
+@pytest.mark.parametrize(
+    ("accepts", "refuses", "backwards"),
+    [
+        ("rv.note_kind_accepted(('worked',))", _REFUSES.replace('", "a thing"', '",'), False),
+        ("rv.note_object_call(CALL)", _MISSING, False),
+        ("rv.note_object_call(CALL)", _MISSING, True),
+        ("rv.note_request(rv.OBJECT_TAKEN, ('an object',))", _ONLY_SIMILAR, False),
+    ],
+    ids=["login", "function", "function-later", "similar"],
+)
+def test_the_other_shard_is_named(
+    tmp_path: Path, units: list[str], accepts: str, refuses: str, backwards: bool
+) -> None:
+    """The shards may have used different tokens, so the reader has to know which run it was."""
+    accepts = f"{_MISSING.partition('def ')[0]}def test_accepted():\n    {accepts}\n"
+    texts = (refuses, accepts) if backwards else (accepts, refuses)
+    outs = [tmp_path / "one" / "shard", tmp_path / "two" / "shard"]  # equal names are told apart
+    for out, unit, text in zip(outs, units, texts, strict=False):
+        Path(unit).write_text(text, encoding="utf-8")
+        _run(out, [unit])
+    merged, again = tmp_path / "merged", tmp_path / "again"
+    merge_shard_dirs(outs, merged)
+    found = re.findall(
+        r"\(in shard (shard@\w+), this test was in shard (shard@\w+)\)", _shown(merged)
+    )
+    assert found and all(here != there for here, there in found)
+    merge_shard_dirs([merged], again)  # nothing is said twice
+    assert _shown(again).count(" in this run, in ") == _shown(merged).count(" in this run, in ")
+
+
+def test_the_workers_of_two_shards_are_named_too() -> None:
+    change = history.Change("t", "u", fails=True, workers=("w1", "w1"), shards=("one", "two"))
+    assert change.text.endswith(
+        "in u (in shard two on the token of worker w1, "
+        "this test was in shard one on the token of worker w1)"
+    )
+    assert replace(change, shards=("", "")).text == change.finding
+
+
+def _shown(out: Path) -> str:
+    return (out / "report.jsonl").read_text(encoding="utf-8")
 
 
 def test_so_it_is_in_one_process(tmp_path: Path, logins: list[str]) -> None:

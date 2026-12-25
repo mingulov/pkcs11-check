@@ -98,6 +98,8 @@ class _Process:
     file: int | None = None
     target: str = ""
     worker: str = ""
+    #: The name of the shard, if several are merged.
+    shard: str = ""
     #: Each kind with the first test that had it accepted.
     first: dict[_Key, _Note] = field(default_factory=dict)
     relied: list[tuple[_Key, _Note]] = field(default_factory=list)
@@ -123,22 +125,38 @@ class Change:
     #: The same request was accepted, so the refusal is a failure. Otherwise a similar object
     #: was accepted, which the result only mentions.
     fails: bool
+    #: Worker and shard of this test and of the other one, empty if there is only one.
     workers: tuple[str, str] = ("", "")
+    shards: tuple[str, str] = ("", "")
     #: Whether the other test comes later. See `ASSUMED_NEVER` for when that matters.
     later: bool = False
     #: The part of the test that the changed report is about.
     phase: str = "call"
 
     @property
-    def text(self) -> str:
+    def finding(self) -> str:
+        """The text without the worker and the shard: merged again, they are not known."""
         what = "module accepted the same request"
         if not self.fails:
             alike = "same class, key type, curve and names of attributes"
             what = f"token took a similar object ({alike})"
-        here, there = self.workers
-        apart = f" (on the token of worker {there}, this test used that of {here})"
         when = "later" if self.later else "earlier"
-        return f"the {what} {when} in this run, in {self.other}{apart if here != there else ''}"
+        return f"the {what} {when} in this run, in {self.other}"
+
+    @property
+    def text(self) -> str:
+        (here, there), (shard, other_shard) = self.workers, self.shards
+        if shard != other_shard:
+            other, this = (
+                f" on the token of worker {each}" if each else "" for each in (there, here)
+            )
+            return (
+                f"{self.finding} (in shard {other_shard}{other}, "
+                f"this test was in shard {shard}{this})"
+            )
+        if here != there:
+            return f"{self.finding} (on the token of worker {there}, this test used that of {here})"
+        return self.finding
 
 
 type _Changes = dict[tuple[int, str], Change]
@@ -154,14 +172,16 @@ def corrected_outcome(outcome: str | None, phases: Collection[str]) -> str | Non
     return "failed" if set(phases) == {"call"} else "error"
 
 
-def _processes(log: Path, run: int = 0, file: int | None = None) -> Iterator[_Process]:
+def _processes(
+    log: Path, run: int = 0, file: int | None = None, shard: str = ""
+) -> Iterator[_Process]:
     """The notes in ``log``. Only the lines that matter are parsed: a log can be very large."""
-    process = _Process(log, 0, run, file)
+    process = _Process(log, 0, run, file, shard=shard)
     with log.open("rb") as lines:
         for line in lines:
             if _START in line:
                 yield process
-                process = _Process(log, process.number + 1, run, file)
+                process = _Process(log, process.number + 1, run, file, shard=shard)
             elif _UNIT in line and not process.target:
                 process.target = str((parse_report_log_line(line) or {}).get("target") or "")
             elif _REQUEST in line and (note := parse_report_log_line(line)) is not None:
@@ -205,7 +225,9 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
         place, fails = (note.process.number, note.nodeid), key[0] == ACCEPTED
         if place not in found or (fails and not found[place].fails):
             workers = (note.process.worker, known.process.worker)
-            found[place] = Change(note.nodeid, known.nodeid, fails, workers, later=not is_before)
+            shards = (note.process.shard, known.process.shard)
+            later = not is_before
+            found[place] = Change(note.nodeid, known.nodeid, fails, workers, shards, later)
     return changes
 
 
@@ -218,7 +240,7 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
     if "wasxfail" not in record and isinstance(record.get("longrepr"), list):
         said = str(record["longrepr"][-1])
     first, _, rest = said.partition("\n")
-    if change.text in first:
+    if change.finding in first:
         return True
     if record.get("outcome") == "failed" or not (
         record.get("outcome") == "skipped" or (change.fails and record.get("when") == "call")
@@ -342,19 +364,23 @@ def settle_run(state_file: Path, state: FileRunState) -> list[Change]:
 
 
 def settle_shards(
-    reports: Sequence[Path], payloads: Mapping[Path, dict[str, Any]], folder: Path
+    reports: Sequence[Path],
+    payloads: Mapping[Path, dict[str, Any]],
+    folder: Path,
+    names: Sequence[str],
 ) -> tuple[list[Path], list[Change], list[str]]:
     """Correct merged results as if one run had taken all files, in the order of their paths.
 
+    ``names`` are those of the shards, for the texts: each may have used another token.
     ``payloads`` has the contents of ``results.json`` for each report, which are corrected.
     A report that changes is written anew in ``folder``. Returns the reports to use, the
     changes, and a warning for everything that could not be corrected.
     """
     found = _compare(
         process
-        for run, log in enumerate(reports)
+        for run, (log, name) in enumerate(zip(reports, names, strict=True))
         if log.is_file()
-        for process in _processes(log, run)
+        for process in _processes(log, run, shard=name)
     )
     done: list[Change] = []
     warnings: list[str] = []
