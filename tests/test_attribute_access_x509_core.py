@@ -386,3 +386,46 @@ def test_core_ops_missing_one_of_combined_attrs_is_not_operational_and_cleans_up
     records = C.get_records()
     assert len(records) == 1
     _assert_missing_attribute_record(records[0], "not_operational")
+
+
+_SUPPLIED = pytest.mark.parametrize(
+    ("method", "attribute"),
+    [
+        ("test_subject_is_der_encoded", CKA_SUBJECT),
+        ("test_issuer_is_der_encoded", CKA_ISSUER),
+        ("test_serial_number_readable", CKA_SERIAL_NUMBER),
+    ],
+)
+
+
+def _read_back(monkeypatch: pytest.MonkeyPatch, method: str, values: dict[Any, Any]) -> None:
+    C.set_mechanism("CKM_STALE", operation="C_Stale")
+    monkeypatch.setattr(x509_test_core_ops, "import_cert_object", lambda *a, **k: 63)
+    monkeypatch.setattr(x509_test_core_ops, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(x509_test_core_ops, "read_attributes", _make_read_attributes(values, set()))
+    test = getattr(x509_test_core_ops.TestCertificateExtractFields(), method)
+    test(_session(), _CERT_DER, "3.0")
+
+
+@_SUPPLIED
+def test_core_ops_supplied_value_that_comes_back_passes(
+    monkeypatch: pytest.MonkeyPatch, method: str, attribute: Any
+) -> None:
+    _read_back(monkeypatch, method, _full_attr_values(_CERT))
+    assert not C.get_records()
+
+
+@_SUPPLIED
+@pytest.mark.parametrize("change", ["changed", "empty"])
+def test_core_ops_changed_name_or_serial_is_a_wrong_result(
+    monkeypatch: pytest.MonkeyPatch, method: str, attribute: Any, change: str
+) -> None:
+    """The certificate is in the package, so this needs no downloaded test data."""
+    values = _full_attr_values(_CERT)
+    right = values[attribute]
+    values[attribute] = b"" if change == "empty" else right[:-1] + bytes([right[-1] ^ 1])
+    with pytest.raises(pytest.fail.Exception, match="does not match"):
+        _read_back(monkeypatch, method, values)
+    (record,) = C.get_records()
+    assert (record.reason, record.kind) == ("wrong_result", "metadata")
+    assert (record.operation, record.mechanism) == ("C_GetAttributeValue", None)

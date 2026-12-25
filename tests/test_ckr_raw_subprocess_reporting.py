@@ -237,7 +237,7 @@ def test_reporting_v3_result_protocol_classifies_clean_wrong_ckr_as_provider_xfa
     records = get_records()
     assert [record.reason for record in records] == ["nonspec_reject"]
     assert records[0].actual_ckr == "CKR_ARGUMENTS_BAD"
-    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID"]
+    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID", "CKR_KEY_HANDLE_INVALID"]
 
 
 @pytest.mark.parametrize(
@@ -369,7 +369,7 @@ def test_v32_null_probe_acceptance_failure_dominates_clean_deviation() -> None:
     with pytest.raises(pytest.fail.Exception, match="accepted invalid"):
         test_ckr_v32_raw._check(
             0,
-            "RESULT:C_EncapsulateKey.pMechanism:CKR:0x00000070\n"
+            "RESULT:C_EncapsulateKey.pMechanism:CKR:0x00000090\n"
             "RESULT:C_EncapsulateKey.pulCiphertextLen:CKR:0x00000000\n"
             "OK:C_EncapsulateKey_NULLs\n",
             "",
@@ -731,7 +731,7 @@ def test_reporting_v3_undefined_ckr_is_provider_self_contradiction() -> None:
     records = get_records()
     assert [record.reason for record in records] == ["self_contradiction"]
     assert records[0].actual_ckr == "0x00001234"
-    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID"]
+    assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID", "CKR_KEY_HANDLE_INVALID"]
     assert records[0].kind == "metadata"
 
 

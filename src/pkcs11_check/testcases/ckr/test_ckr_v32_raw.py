@@ -22,8 +22,11 @@ import pytest
 
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
@@ -52,6 +55,12 @@ _SKIP_TOKENS_BY_FUNCTION: dict[str, frozenset[str]] = {
 _SKIP_TOKENS_BY_FUNCTION["C_WrapKeyAuthenticated"] = frozenset(
     {"no_v32", "no_v32_funcs", "no_sha256"}
 )
+
+# The probes give key handle 0, so more than one thing is wrong with the request, and "any of
+# the applicable error codes may be returned" (PKCS#11 v3.2, "More on relative priorities of
+# Cryptoki errors").
+_WRONG_MECHANISM_OR_KEY = (CKR_MECHANISM_INVALID, CKR_KEY_HANDLE_INVALID)
+_WRONG_MECHANISM_OR_UNWRAPPING_KEY = (*_WRONG_MECHANISM_OR_KEY, CKR_UNWRAPPING_KEY_HANDLE_INVALID)
 
 
 def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
@@ -90,15 +99,16 @@ def _check(rc: int, out: str, err: str, func: str) -> None:
     # RV would turn "the module does not implement this at all" into a silent pass, which
     # both inflates PASS counts and erases the observation from the report.
     expected_rvs = {
-        "C_VerifySignatureInit": (CKR_MECHANISM_INVALID,),
+        "C_VerifySignatureInit": _WRONG_MECHANISM_OR_KEY,
         "C_VerifySignature": (CKR_OPERATION_NOT_INITIALIZED,),
-        "C_EncapsulateKey": (CKR_MECHANISM_INVALID,),
-        "C_EncapsulateKey_NULLs": (CKR_ARGUMENTS_BAD,),
-        "C_DecapsulateKey": (CKR_MECHANISM_INVALID,),
-        "C_DecapsulateKey_NULLs": (CKR_ARGUMENTS_BAD,),
+        "C_EncapsulateKey": _WRONG_MECHANISM_OR_KEY,
+        "C_EncapsulateKey_NULLs": (CKR_ARGUMENTS_BAD, *_WRONG_MECHANISM_OR_KEY),
+        "C_DecapsulateKey": _WRONG_MECHANISM_OR_UNWRAPPING_KEY,
+        "C_DecapsulateKey_NULLs": (CKR_ARGUMENTS_BAD, *_WRONG_MECHANISM_OR_UNWRAPPING_KEY),
         "C_AsyncGetID": (CKR_OPERATION_NOT_INITIALIZED,),
-        "C_AsyncGetID_empty_selector": (CKR_ARGUMENTS_BAD,),
-        "C_WrapKeyAuthenticated": (CKR_MECHANISM_INVALID,),
+        # No function has that name, and so none with that name performs an operation.
+        "C_AsyncGetID_empty_selector": (CKR_ARGUMENTS_BAD, CKR_OPERATION_NOT_INITIALIZED),
+        "C_WrapKeyAuthenticated": (*_WRONG_MECHANISM_OR_KEY, CKR_WRAPPING_KEY_HANDLE_INVALID),
     }.get(func, (CKR_ARGUMENTS_BAD,))
     return _check_protocol(rc, out, err, func, expected_phases, expected_rvs)
 
@@ -140,7 +150,7 @@ class TestEncapsulateKeyErrors:
         _check(rc, out, err, "C_EncapsulateKey")
 
     def test_encapsulate_null_pointers(self, p11_config: Any) -> None:
-        """C_EncapsulateKey with NULL pointers must return CKR_ARGUMENTS_BAD without crashing."""
+        """C_EncapsulateKey refuses NULL pointers without crashing."""
         rc, out, err = _run_probe(p11_config, "encapsulate_null_pointers")
         _check(rc, out, err, "C_EncapsulateKey_NULLs")
 
@@ -155,7 +165,7 @@ class TestDecapsulateKeyErrors:
         _check(rc, out, err, "C_DecapsulateKey")
 
     def test_decapsulate_null_pointers(self, p11_config: Any) -> None:
-        """C_DecapsulateKey with NULL pointers must return CKR_ARGUMENTS_BAD without crashing."""
+        """C_DecapsulateKey refuses NULL pointers without crashing."""
         rc, out, err = _run_probe(p11_config, "decapsulate_null_pointers")
         _check(rc, out, err, "C_DecapsulateKey_NULLs")
 
@@ -170,7 +180,7 @@ class TestAsyncErrors:
         _check(rc, out, err, "C_AsyncGetID")
 
     def test_async_get_id_empty_selector(self, p11_config: Any) -> None:
-        """C_AsyncGetID with an empty selector must return CKR_ARGUMENTS_BAD."""
+        """C_AsyncGetID refuses an empty function name."""
         rc, out, err = _run_probe(p11_config, "async_get_id_empty_selector")
         _check(rc, out, err, "C_AsyncGetID_empty_selector")
 

@@ -214,3 +214,92 @@ def test_two_call_output_buffer_too_small_retry_preserved() -> None:
     raw = _scripted_output([(int(CKR_OK), 2), (int(CKR_BUFFER_TOO_SMALL), 4), (int(CKR_OK), 4)])
     out = _two_call_output(raw, "C_Encrypt", 1, b"hi", 2, retry_on_buffer_too_small=True)
     assert out == b"\x00\x00\x00\x00"
+
+
+def _fake_message_module(claimed: int) -> tuple[SimpleNamespace, list[str]]:
+    """A module whose C_EncryptMessage and C_DecryptMessage claim ``claimed`` bytes."""
+    called: list[str] = []
+
+    def one_shot(name: str) -> Any:
+        def call(*args: Any) -> int:
+            called.append(name)
+            args[-1]._obj.value = 16 if args[-2] is None else claimed
+            return int(CKR_OK)
+
+        return call
+
+    def simple(name: str) -> Any:
+        def call(*_args: Any) -> int:
+            called.append(name)
+            return int(CKR_OK)
+
+        return call
+
+    names = ("C_MessageEncryptInit", "C_MessageEncryptFinal")
+    names += ("C_MessageDecryptInit", "C_MessageDecryptFinal")
+    functions = {name: simple(name) for name in names}
+    functions |= {name: one_shot(name) for name in ("C_EncryptMessage", "C_DecryptMessage")}
+    return SimpleNamespace(**functions), called
+
+
+@pytest.mark.parametrize(
+    ("recipe", "function"),
+    [("message_encrypt", "C_EncryptMessage"), ("message_decrypt", "C_DecryptMessage")],
+)
+def test_message_output_longer_than_the_buffer_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, recipe: str, function: str
+) -> None:
+    cancelled: list[int] = []
+    monkeypatch.setattr(
+        raw_recipes, "_cancel_operation", lambda _raw, session, _flag: cancelled.append(session)
+    )
+    raw, called = _fake_message_module(claimed=17)
+    with pytest.raises(OutputLengthOverrunError) as ei:
+        getattr(raw_recipes, recipe)(raw, 7, 2, 0x1087, b"0123456789abcdef")
+    assert (ei.value.call, ei.value.capacity, ei.value.reported) == (function, 16, 17)
+    assert called.count(function) == 2
+    assert cancelled == [7]
+
+
+@pytest.mark.parametrize("claimed", [0, 12, 16])
+def test_message_output_that_fits_is_returned(claimed: int) -> None:
+    raw, called = _fake_message_module(claimed=claimed)
+    out = raw_recipes.message_encrypt(raw, 7, 2, 0x1087, b"0123456789abcdef")  # type: ignore[arg-type]
+    assert out == bytes(claimed)
+    assert called[-1] == "C_MessageEncryptFinal"
+
+
+def _fake_kem_module(claimed: int) -> tuple[SimpleNamespace, list[int]]:
+    """A module whose C_EncapsulateKey needs 32 bytes and then claims ``claimed``."""
+    destroyed: list[int] = []
+
+    def encapsulate(*args: Any) -> int:
+        length, key = args[-2]._obj, args[-1]._obj
+        if args[-3] is None:
+            length.value = 32
+            return int(CKR_BUFFER_TOO_SMALL)
+        length.value = claimed
+        key.value = 5
+        return int(CKR_OK)
+
+    def destroy(_session: int, handle: int) -> int:
+        destroyed.append(int(handle))
+        return int(CKR_OK)
+
+    return SimpleNamespace(C_EncapsulateKey=encapsulate, C_DestroyObject=destroy), destroyed
+
+
+def test_encapsulated_ciphertext_longer_than_the_buffer_is_an_error() -> None:
+    """The caller never learns of the key, so it must not stay in the session."""
+    raw, destroyed = _fake_kem_module(claimed=33)
+    with pytest.raises(OutputLengthOverrunError) as ei:
+        raw_recipes.encapsulate_key(raw, 7, 2, 0x17)  # type: ignore[arg-type]
+    assert (ei.value.call, ei.value.capacity, ei.value.reported) == ("C_EncapsulateKey", 32, 33)
+    assert destroyed == [5]
+
+
+@pytest.mark.parametrize("claimed", [31, 32])
+def test_encapsulated_ciphertext_that_fits_is_returned(claimed: int) -> None:
+    raw, destroyed = _fake_kem_module(claimed=claimed)
+    assert raw_recipes.encapsulate_key(raw, 7, 2, 0x17) == (5, bytes(claimed))  # type: ignore[arg-type]
+    assert destroyed == []

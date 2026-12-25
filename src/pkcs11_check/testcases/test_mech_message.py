@@ -423,6 +423,29 @@ def _message_wrong_key_init_must_reject(
     classify_negative_rv(rv, _MESSAGE_WRONG_KEY_TYPE_RVS, label=label)
 
 
+#: The function that takes the parameter with each message, by the Init before it. A signature
+#: takes it only at the Init.
+_MESSAGE_WITH_ITS_PARAMETER = {
+    "C_MessageEncryptInit": "C_EncryptMessage",
+    "C_MessageDecryptInit": "C_DecryptMessage",
+}
+
+
+def _message_with_bad_parameter(rs: RawSession, function: str, *, malformed: bool) -> int:
+    """One message of two blocks, without associated data: the answer to its bad parameter."""
+    # The buffer is large enough for the structure that a module may read by mistake.
+    bad = (ctypes.c_ubyte * 256)() if malformed else None
+    data = to_ubyte_buf(_AEAD_TEXT)
+    out = (ctypes.c_ubyte * (len(_AEAD_TEXT) + 16))()
+    out_len = CK_ULONG(len(out))
+    size = 1 if malformed else 0
+    return int(
+        getattr(rs.raw, function)(
+            rs.sh, bad, size, None, 0, data, len(_AEAD_TEXT), out, byref(out_len)
+        )
+    )
+
+
 def _message_bad_param_init_must_reject(
     rs: RawSession,
     *,
@@ -435,11 +458,17 @@ def _message_bad_param_init_must_reject(
 ) -> None:
     mech = mech_bytes(entry.mech_id, b"\x00") if malformed else mech_simple(CKM(entry.mech_id))
     rv = start_message(rs.raw, rs.sh, init_name, mech, key)
-    if rv == CKR_OK:
-        end_message(rs.raw, rs.sh, final_name)
     expected = (
         _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _MESSAGE_MISSING_REQUIRED_PARAM_RVS
     )
+    if rv == CKR_OK:
+        function = _MESSAGE_WITH_ITS_PARAMETER.get(init_name)
+        if function is not None and hasattr(rs.raw, function):
+            # The IV comes with each message, so the module may look for it only there.
+            rv = _message_with_bad_parameter(rs, function, malformed=malformed)
+            expected = _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS
+            label = f"{label}, then {function} with the same"
+        end_message(rs.raw, rs.sh, final_name)
     classify_negative_rv(rv, expected, label=label)
 
 
@@ -1808,7 +1837,8 @@ class TestMessageEncrypt:
             sealed = AESGCM(value).encrypt(nonce, b"Hello message-based AEAD!", aad)
             valid = {"ciphertext": sealed[:-16], "tag": sealed[-16:], "aad": aad}
             changed = dict(valid)
-            changed[change] = bytes([valid[change][0] ^ 0x01]) + valid[change][1:]
+            # The last byte: a module that compares only the start of the tag must not pass.
+            changed[change] = valid[change][:-1] + bytes([valid[change][-1] ^ 0x01])
 
             rv = _decrypt_one_message(rs, key, nonce, **changed)
             if rv == CKR_OK:
