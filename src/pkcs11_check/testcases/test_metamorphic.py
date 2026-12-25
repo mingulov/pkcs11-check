@@ -80,7 +80,9 @@ class TestRoundTripInvariants:
     def test_aes_ecb_roundtrip(self, p11_raw_session: Any, key_size: int) -> None:
         """AES-ECB: decrypt(encrypt(pt)) == pt for all key sizes."""
         rs = p11_raw_session
-        key = gen_aes_key_or_xfail(rs, key_size, purpose="AES-ECB metamorphic roundtrip")
+        key = gen_aes_key_or_xfail(
+            rs, key_size, purpose="AES-ECB metamorphic roundtrip", exact=True
+        )
         try:
             plaintext = b"roundtrip_verify"  # exactly 16 bytes
             ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, plaintext)
