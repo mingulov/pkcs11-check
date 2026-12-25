@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA384,
     CKM_ECDSA_SHA512,
     CKM_ML_KEM_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKM_SHA_1,
     CKP_ML_KEM_768,
@@ -570,3 +571,36 @@ def test_buffer_tests_of_signatures_take_the_length_of_the_pair(
     rs = SimpleNamespace(raw=_Signer3072(), sh=1)
     test_buffers.TestSignBufferSizes().test_sign_empty(rs)
     test_buffers.TestOutputBufferEdgeCases().test_sign_final_buffer_too_small_then_correct(rs)
+
+
+def _refusing_sha1(*_args: Any, mech_param: Any) -> bytes:
+    if mech_param.params.hashAlg == CKM_SHA_1:
+        raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID), "C_EncryptInit")
+    return b"sealed"
+
+
+def test_ciphertexts_that_must_not_open_get_the_hash_that_the_token_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else each of them would be refused for the hash, and the test would compare nothing."""
+    monkeypatch.setattr(_oaep, "encrypt_single", _refusing_sha1)
+    assert _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), 1).packed.params.hashAlg == CKM_SHA256
+
+
+def test_a_token_that_encrypts_nothing_keeps_the_usual_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def encrypt(*_args: Any, **_kwargs: Any) -> bytes:
+        raise CkrAssertionError("no", int(CKR_GENERAL_ERROR), "C_EncryptInit")
+
+    monkeypatch.setattr(_oaep, "encrypt_single", encrypt)
+    assert _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), 1).packed.params.hashAlg == CKM_SHA_1
+
+
+def test_only_the_oaep_parameter_of_a_mechanism_is_replaced() -> None:
+    seen: list[Any] = []
+    assert _oaep.with_usable_param(int(CKM_AES_KEY_GEN), None, seen.append)[0] is None
+    param, _ = _oaep.with_usable_param(
+        int(CKM_RSA_PKCS_OAEP), None, lambda each: _refusing_sha1(mech_param=each)
+    )
+    assert seen == [None] and param is not None and param.params.hashAlg == CKM_SHA256

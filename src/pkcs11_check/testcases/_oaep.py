@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from pkcs11_check.raw.pack import PackedMechanism, mech_oaep
 from pkcs11_check.raw.recipes import decrypt_single, encrypt_single
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
@@ -66,6 +67,31 @@ def oaep_encrypt(rs: Any, public_key: int, data: bytes) -> tuple[Oaep, bytes]:
         ),
         asked="encryption",
     )
+
+
+def oaep_for(rs: Any, public_key: int) -> Oaep:
+    """The parameters for a test that sends ciphertexts which are not meant to open.
+
+    A refusal of the hash function would answer each of them, so one encryption asks first.
+    """
+    try:
+        return oaep_encrypt(rs, public_key, b"\x00")[0]
+    except CkrAssertionError:  # audit-ok: only chooses the hash; the test judges what follows
+        return _with(CKM_SHA_1)
+
+
+def with_usable_param[Made](
+    mechanism: int,
+    param: PackedMechanism | None,
+    use: Callable[[PackedMechanism | None], Made],
+    *,
+    asked: object = None,
+) -> tuple[PackedMechanism | None, Made]:
+    """``use`` with ``param``, or for CKM_RSA_PKCS_OAEP with the hash that the token takes."""
+    if mechanism != CKM_RSA_PKCS_OAEP:
+        return param, use(param)
+    oaep, made = with_usable_oaep(lambda each: use(each.packed), asked=asked)
+    return oaep.packed, made
 
 
 def oaep_decrypt(rs: Any, private_key: int, ciphertext: bytes, oaep: Oaep) -> bytes:

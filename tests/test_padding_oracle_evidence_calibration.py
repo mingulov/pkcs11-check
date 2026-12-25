@@ -63,6 +63,11 @@ def _alternating_decrypt(first: int, second: int) -> Any:
     return _decrypt
 
 
+def _stub_oaep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The parameters come from one encryption, which these stubs do not have."""
+    monkeypatch.setattr(test_padding_oracle, "oaep_for", lambda *_a: SimpleNamespace(packed=None))
+
+
 def _stub_rsa_keygen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_padding_oracle, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(test_padding_oracle, "destroy_quietly", lambda *_a: None)
@@ -175,6 +180,7 @@ def test_random_oaep_diversity_is_diagnostic_not_oracle(
 ) -> None:
     """Two distinct random-OAEP CKRs emit an EXTENDED note, no Manger oracle."""
     _stub_rsa_keygen(monkeypatch)
+    _stub_oaep(monkeypatch)
     monkeypatch.setattr(
         test_padding_oracle, "input_random_bytes", lambda *_a, **_k: (b"\x11" * 256, False)
     )
@@ -268,6 +274,7 @@ def test_structured_manger_distinction_still_fails_oracle(
 ) -> None:
     """Distinct Manger-category CKRs still FAIL oracle, minus the recovery claim."""
     _stub_rsa_keygen(monkeypatch)
+    _stub_oaep(monkeypatch)
     _stub_open_blocks(monkeypatch)
 
     def _decrypt(

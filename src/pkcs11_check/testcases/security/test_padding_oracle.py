@@ -33,7 +33,7 @@ from pkcs11_check.classification import (
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw import key_login
-from pkcs11_check.raw.pack import mech_bytes, mech_oaep, mech_simple
+from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     OutputLengthOverrunError,
     _alloc_module_output,
@@ -56,17 +56,16 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKF_DECRYPT,
     CKF_ENCRYPT,
-    CKG_MGF1_SHA1,
     CKM_AES_CBC_PAD,
     CKM_RSA_PKCS,
     CKM_RSA_PKCS_OAEP,
-    CKM_SHA_1,
     CKR_BUFFER_TOO_SMALL,
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import delivery_unproved
 from pkcs11_check.testcases._genuine_data import calls_data_invalid, fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import oaep_for
 from pkcs11_check.testcases._rsa_rejection import (
     V15Assessment,
     V15Attempt,
@@ -932,11 +931,7 @@ class TestRSAPaddingOracle:
         )
 
         try:
-            oaep = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
+            oaep = oaep_for(rs, pub).packed
             error_types: set[str] = set()
             for _ in range(10):
                 bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(), context=rs)
@@ -1352,11 +1347,7 @@ class TestRSAPaddingOracle:
             n, e, k = _read_rsa_public_numbers_or_xfail(rs, pub)
             boundary = 1 << (8 * (k - 1))
 
-            oaep = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
+            oaep = oaep_for(rs, pub).packed
 
             accepted: dict[str, bytes] = {}
 

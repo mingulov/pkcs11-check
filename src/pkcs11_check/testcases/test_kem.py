@@ -9,7 +9,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from ctypes import byref
 from typing import Any, NoReturn
 
@@ -109,6 +109,7 @@ from pkcs11_check.testcases._hidden_secret import HiddenSecret, hides_values, lo
 from pkcs11_check.testcases._key_pairs import discard_with
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
+from pkcs11_check.testcases._oaep import with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._usable_sizes import ML_KEM, expected_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
@@ -2111,6 +2112,9 @@ class _EcdhKem:
     _curve = ec.SECP256R1()
     _curve_name = encode_named_curve_parameters("secp256r1")
 
+    def with_hash(self, use: Callable[[Any], Any]) -> Any:
+        return use(self)
+
     def params(self) -> PackedMechanism:
         packed = mech_ecdh(self.mechanism, kdf=CKD_NULL, public_data=b"")
         packed.params.pPublicData = None  # "must be set to NULL and 0"
@@ -2165,13 +2169,25 @@ class _RsaKem:
     #: As for C_UnwrapKey, the ciphertext gives the length, and a strict module refuses another.
     opened_lengths: tuple[int | None, ...] = (None, 32)
 
-    def __init__(self, mechanism: CKM, name: str, scheme: Any) -> None:
+    def __init__(
+        self, mechanism: CKM, name: str, scheme: Any, packed: PackedMechanism | None = None
+    ) -> None:
         self.mechanism, self.name, self._scheme = mechanism, name, scheme
+        self._packed = packed
 
     def params(self) -> PackedMechanism:
         if self.mechanism == CKM_RSA_PKCS:
             return mech_simple(self.mechanism)
-        return mech_oaep(self.mechanism, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
+        return self._packed or mech_oaep(self.mechanism, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
+
+    def with_hash(self, use: Callable[[Any], Any]) -> Any:
+        """``use`` with this KEM, or for OAEP with the hash that the token takes."""
+        if self.mechanism == CKM_RSA_PKCS:
+            return use(self)
+        return with_usable_oaep(
+            lambda oaep: use(_RsaKem(self.mechanism, self.name, oaep.padding, oaep.packed)),
+            asked="a KEM",
+        )[1]
 
     def host_key(self) -> rsa.RSAPrivateKey:
         return rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -2205,7 +2221,7 @@ class _RsaKem:
         return key.decrypt(ciphertext, self._scheme)
 
 
-# Every token with OAEP has SHA-1 for it, and it is safe there.
+# The usual hash of OAEP, and safe there. A token that refuses it gets another (`with_hash`).
 _OAEP = padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)  # nosec B303
 _CLASSICAL_KEMS: tuple[Any, ...] = (
     _EcdhKem(),
@@ -2248,8 +2264,13 @@ class TestClassicalKEMWithAnotherImplementation:
         public = shared = 0
         try:
             public = kem.import_public(rs, host_key)
-            shared, ciphertext = _encapsulate(
-                rs, public, kem.mechanism, _encap_attrs(CKK_GENERIC_SECRET), kem.params()
+            kem, (shared, ciphertext) = kem.with_hash(
+                lambda each: (
+                    each,
+                    _encapsulate(
+                        rs, public, each.mechanism, _encap_attrs(CKK_GENERIC_SECRET), each.params()
+                    ),
+                )
             )
             try:
                 expected = kem.open(host_key, ciphertext)
@@ -2277,15 +2298,21 @@ class TestClassicalKEMWithAnotherImplementation:
         public, private = kem.generate(rs)
         opened = 0
         try:
-            secret, ciphertext = kem.seal(kem.read_public(rs, public))
-            try:
-                opened, _ = negotiate_request(
+            host_public = kem.read_public(rs, public)
+
+            def open_in_module(each: Any) -> tuple[bytes, int]:
+                secret, ciphertext = each.seal(host_public)
+                handle, _ = negotiate_request(
                     lambda attrs: _decapsulate(
-                        rs, private, kem.mechanism, ciphertext, attrs, kem.params()
+                        rs, private, each.mechanism, ciphertext, attrs, each.params()
                     ),
-                    [_encap_attrs(CKK_GENERIC_SECRET, length) for length in kem.opened_lengths],
-                    label=f"CKM_{kem.name} decapsulate",
+                    [_encap_attrs(CKK_GENERIC_SECRET, length) for length in each.opened_lengths],
+                    label=f"CKM_{each.name} decapsulate",
                 )
+                return secret, handle
+
+            try:
+                secret, opened = kem.with_hash(open_in_module)
             except CkrAssertionError as exc:
                 fail_if_called_invalid(
                     exc,
