@@ -16,12 +16,14 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import known_state, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import Asked, CkrAssertionError
 from pkcs11_check.testcases import _login_state as login_state
 from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import test_always_authenticate as always_authenticate
+from pkcs11_check.testcases import test_attribute_defaults as attribute_defaults
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv_ed25519
 from pkcs11_check.testcases import test_mech_message as mech_message
 from pkcs11_check.testcases import test_message_crypto as message_crypto
@@ -29,12 +31,15 @@ from pkcs11_check.testcases import test_misc_kdf as misc_kdf
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested
 from pkcs11_check.testcases import test_operation_state as operation_state
 from pkcs11_check.testcases import test_remaining_gaps as remaining_gaps
+from pkcs11_check.testcases import test_rsa_extended as rsa_extended
 from pkcs11_check.testcases import test_sensitivity as sensitivity
 from pkcs11_check.testcases import test_session_exhaustion as exhaustion
 from pkcs11_check.testcases import test_v30_session as v30_session
 from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases.security import test_dh_param_validation as dh_parameters
 from pkcs11_check.testcases.security import test_ffi_length_boundary as ffi_length
 from pkcs11_check.testcases.security import test_getattr_buffer_read as getattr_buffer
+from pkcs11_check.testcases.security import test_parameter_validation as parameters
 from pkcs11_check.testcases.security import test_recover_length_boundary as recover_length
 from tests.test_unnamed_refusals import UNDEFINED, VENDOR, named, outcome
 from tests.test_vendor_code_sites import gives, refusing, replace
@@ -268,6 +273,118 @@ def test_every_import_of_a_fixed_object_allows_for_an_equal_one() -> None:
                 bare.append(f"{path.name}:{node.lineno}")
     assert found >= 6
     assert bare == []
+
+
+# --- A refusal that is a free choice, and one that is not --------------------------------------
+
+
+def _weak_prime(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    replace(monkeypatch, dh_parameters, _try_gen_dh_keypair=gives((code, 0, 0)))
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=gives(True))
+    dh_parameters.TestDHDomainParameterValidation().test_dh_1024bit_prime_posture(rs)
+
+
+def _low_exponent(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    replace(
+        monkeypatch,
+        parameters,
+        gen_rsa_keypair=refusing(code, "C_GenerateKeyPair"),
+        normal_size=gives(parameters.RSA_SIZES[0]),
+        require_rsa_generation=gives(None),
+    )
+    rs = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=gives(True))
+    parameters.TestRsaExponent().test_rsa_weak_public_exponent(rs, 3)
+
+
+@pytest.mark.parametrize("ask", [_weak_prime, _low_exponent])
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (int(ck.CKR_ATTRIBUTE_VALUE_INVALID), "pass"),
+        (int(ck.CKR_FUNCTION_FAILED), "pass"),
+        (int(ck.CKR_MECHANISM_INVALID), "pass"),
+        (VENDOR, "pass"),
+        (DEVICE, "xfail"),
+        (UNDEFINED, "fail"),
+    ],
+)
+def test_a_weak_parameter_may_be_refused(
+    monkeypatch: pytest.MonkeyPatch, ask: Any, code: int, wanted: str
+) -> None:
+    clear_notes()
+    assert outcome(lambda: ask(monkeypatch, code)) == wanted
+    told = any("0x80000010" in note.description for note in get_notes())
+    assert told is (code == VENDOR)
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (int(ck.CKR_WRAPPED_KEY_INVALID), "pass"),
+        (VENDOR, "xfail"),
+        (DEVICE, "xfail"),
+        (UNDEFINED, "fail"),
+    ],
+)
+def test_a_changed_wrap_is_refused_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch, readable: bool, code: int, wanted: str
+) -> None:
+    def unwrap(*_args: Any, purpose: str, **_more: Any) -> int:
+        if "bit-flipped" in purpose:
+            raise CkrAssertionError("refused", code, "C_UnwrapKey")
+        return 9
+
+    replace(
+        monkeypatch,
+        rsa_extended,
+        _rsa_keypair=gives((1, 2)),
+        _make_extractable_aes=gives(3),
+        read_attributes=gives({ck.CKA_VALUE: bytes(16)} if readable else {}),
+        attr_or_record=lambda attrs, name, **_more: attrs.get(name, rsa_extended.MISSING_ATTRIBUTE),
+        wrap_key=gives(bytes(40)),
+        unwrap_key_for_mechanism_roundtrip=unwrap,
+        destroy_quietly=gives(None),
+    )
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=gives(True))
+    test = rsa_extended.TestRSAAESKeyWrap().test_tampered_blob_rejected
+    assert outcome(lambda: test(rs, None)) == wanted
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (int(ck.CKR_KEY_FUNCTION_NOT_PERMITTED), "pass"),
+        (VENDOR, "xfail"),
+        (DEVICE, "xfail"),
+        (UNDEFINED, "fail"),
+    ],
+)
+def test_a_key_that_may_not_derive_is_refused_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch, code: int, wanted: str
+) -> None:
+    replace(
+        monkeypatch,
+        attribute_defaults,
+        _gen_minimal_pair=gives((1, 2)),
+        _check_bbool=gives((False, [])),
+        gen_keypair=gives((3, 4)),
+        derive_key=gives(5),
+        read_attributes=gives({ck.CKA_VALUE: bytes(32)}),
+        find_objects_exhaustive=gives([]),
+        partition_proved_new=gives(([], [])),
+        destroy_quietly=gives(None),
+    )
+    raw = SimpleNamespace(C_DeriveKey=gives(code))
+    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism=gives(True))
+    tests = vars(attribute_defaults).values()
+    (test,) = (
+        each.test_derive_false_claim_blocks_derive
+        for each in tests
+        if hasattr(each, "test_derive_false_claim_blocks_derive")
+    )
+    assert outcome(lambda: test(None, rs)) == wanted
+    assert wanted != "xfail" or named(code)
 
 
 # --- The message API --------------------------------------------------------------------------
