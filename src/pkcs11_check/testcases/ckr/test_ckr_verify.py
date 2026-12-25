@@ -62,10 +62,10 @@ from pkcs11_check.raw.types_std import (
     CKK_SHA512_HMAC,
     CKK_SHA_1_HMAC,
     CKM_AES_CMAC,
-    CKM_AES_ECB,
     CKM_ECDSA,
     CKM_EDDSA,
     CKM_POLY1305,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA3_224_HMAC,
     CKM_SHA3_256_HMAC,
     CKM_SHA3_384_HMAC,
@@ -387,20 +387,23 @@ class TestVerifyInitErrors:
     """Per-parameter error conditions for C_VerifyInit (Sec.5.11.1)."""
 
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """Using encrypt mechanism for verify -> CKR_MECHANISM_INVALID."""
+        """Using the mechanism that made the key for verify -> CKR_MECHANISM_INVALID.
+
+        It fits the key, so a module that looks at the key type first has nothing to refuse.
+        """
         rs = p11_raw_session
         pub, _priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
-            mech = mech_simple(CKM_AES_ECB)
+            mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
                     kind="policy",
-                    label="C_VerifyInit:AES-mechanism",
+                    label="C_VerifyInit:key-generation-mechanism",
                     operation="C_VerifyInit",
                     actual=rv,
-                    summary="Should have rejected AES_ECB as verify mechanism",
+                    summary="Should have rejected RSA_PKCS_KEY_PAIR_GEN as verify mechanism",
                 )
             assert_ckr(CKR_VERIFY["init_mechanism_invalid"], rv, ckr_strict)
         finally:

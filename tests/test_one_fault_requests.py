@@ -27,6 +27,16 @@ REQUESTS = [
     ("C_GenerateKeyPair", KEYGEN.test_bad_rsa_size_zero, ck.CKR_ATTRIBUTE_VALUE_INVALID),
     ("C_GenerateKeyPair", KEYGEN.test_bad_rsa_size_tiny, ck.CKR_ATTRIBUTE_VALUE_INVALID),
     ("C_GenerateKeyPair", KEYGEN.test_mechanism_invalid, ck.CKR_MECHANISM_INVALID),
+    (
+        "C_SignInit",
+        test_ckr_sign.TestSignInitErrors.test_mechanism_invalid,
+        ck.CKR_MECHANISM_INVALID,
+    ),
+    (
+        "C_VerifyInit",
+        test_ckr_verify.TestVerifyInitErrors.test_mechanism_invalid,
+        ck.CKR_MECHANISM_INVALID,
+    ),
 ]
 
 
@@ -49,6 +59,16 @@ def _generates(answer: int) -> Callable[..., int]:
     return generate
 
 
+def _uses(answer: int, made_by: int) -> Callable[..., int]:
+    """A function that looks first whether its key, from ``made_by``, fits the mechanism."""
+
+    def use(_sh: int, mechanism: Any, *_rest: Any) -> int:
+        fits = mechanism._obj.mechanism == made_by
+        return answer if fits else int(ck.CKR_KEY_TYPE_INCONSISTENT)
+
+    return use
+
+
 @pytest.fixture
 def verdict(monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
     """Run a test against a module that answers ``answer`` to its one fault."""
@@ -57,7 +77,10 @@ def verdict(monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
         monkeypatch.setattr(test_ckr_kem, "_generate_ml_kem_keypair", lambda *_a: (1, 2))
         for module in (test_ckr_sign, test_ckr_verify):
             monkeypatch.setattr(module, "gen_rsa_keypair_or_xfail", lambda *_a: (1, 2))
-        call = _generates(int(answer))
+        kem = function in ("C_EncapsulateKey", "C_DecapsulateKey")
+        made_by = ck.CKM_ML_KEM_KEY_PAIR_GEN if kem else ck.CKM_RSA_PKCS_KEY_PAIR_GEN
+        generates = function == "C_GenerateKeyPair"
+        call = _generates(int(answer)) if generates else _uses(int(answer), int(made_by))
         raw = SimpleNamespace(**{function: call, "C_DestroyObject": lambda *_a: int(ck.CKR_OK)})
         session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
         try:
