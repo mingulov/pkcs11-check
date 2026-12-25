@@ -449,10 +449,11 @@ class TestHMACSHA256Wycheproof:
                 )
         except CkrAssertionError as exc:
             if result == "valid":
-                _xfail_if_generic_runtime_reject(
+                judge_refused_genuine(
                     exc,
                     f"HMAC-SHA256 tc{vec['tcId']}",
-                    "HMAC-SHA256 verify",
+                    source=vec.get("_source"),
+                    vector_id=vec.get("_vector_id"),
                 )
             else:
                 _classify_negative_reject(

@@ -24,6 +24,7 @@ from pkcs11_check.testcases import _signature_policy as policy
 from pkcs11_check.testcases import test_eddsa_public_key_encoding as eddsa_encoding
 from pkcs11_check.testcases._operability import Operability, OperabilityResult
 from pkcs11_check.testcases.acvp import test_acvp_rsa as acvp_rsa
+from pkcs11_check.testcases.wycheproof import test_wycheproof as generic_vectors
 from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_vectors
 from tests.test_genuine_data import refusal, verdict
 from tests.test_vendor_code_sites import gives, refusing, replace
@@ -300,6 +301,23 @@ def test_an_error_after_a_signature_that_worked(
     result = "valid" if genuine_vector else "invalid"
     call = _pss_vector(monkeypatch, pss, result, _refuse(_DEVICE, worked=True))
     assert verdict(call)[0] == ("fail" if genuine_vector else "xfail")
+
+
+@pytest.mark.parametrize(("result", "wanted"), [("valid", "fail"), ("invalid", "xfail")])
+def test_an_error_after_an_hmac_that_worked(
+    monkeypatch: pytest.MonkeyPatch, result: str, wanted: str
+) -> None:
+    replace(
+        monkeypatch,
+        generic_vectors,
+        provision_secret_key=gives(7),
+        destroy_quietly=gives(None),
+        verify_single=_refuse(_DEVICE, worked=True),
+    )
+    tests = generic_vectors.TestHMACSHA256Wycheproof()
+    vector = {"key": "00" * 32, "msg": "", "tag": "00" * 32, "result": result, "tcId": 1}
+    vector["_group"] = {"tagSize": 256}
+    assert verdict(lambda: tests.test_hmac_sha256(_RS, None, vector))[0] == wanted
 
 
 #: Tests that only ever verify a wrong signature, or one over other data.
