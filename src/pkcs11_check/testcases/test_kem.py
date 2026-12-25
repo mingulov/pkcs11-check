@@ -1047,7 +1047,8 @@ class TestMLKEMWithAnotherImplementation:
                     mechanism="CKM_ML_KEM",
                 )
                 return
-            if _read_shared_secret(rs, changed, "secret from a changed ciphertext") == secret:
+            other = _read_shared_secret(rs, changed, "secret from a changed ciphertext")
+            if other is not MISSING_ATTRIBUTE and other == secret:
                 classify(
                     "accepted_invalid",
                     kind="crypto",
