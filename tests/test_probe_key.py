@@ -19,11 +19,13 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases._probes import (
     api_boundary,
     ckr_raw_args_bad,
+    ckr_raw_state,
     ckr_v30_raw,
     ckr_v32_raw,
     ffi_null_pointer,
 )
 from pkcs11_check.testcases.ckr import test_ckr_raw_args_bad as args
+from pkcs11_check.testcases.ckr import test_ckr_raw_state as state
 from pkcs11_check.testcases.ckr import test_ckr_v30_raw as v30
 from pkcs11_check.testcases.ckr import test_ckr_v32_raw as v32
 from pkcs11_check.testcases.security import test_api_boundary as boundary
@@ -302,3 +304,42 @@ def test_a_bad_object_handle_comes_with_a_change_that_is_allowed(verdict: Any) -
     given = {"func_name": "C_SetAttributeValue", "handle": 0}
     assert verdict(api_boundary, test, given, Raw(ck.CKR_OK)) == "pass"
     assert sent == [ck.CKA_LABEL]
+
+
+class Signs(KeyFirst):
+    """Starts a signature with the mechanisms ``offered``, and answers ``again`` for a second."""
+
+    def __init__(self, offered: set[int], again: int) -> None:
+        super().__init__(ck.CKR_OK)
+        self.offered, self.again, self.started = offered, int(again), list[int]()
+
+    def C_SignInit(self, _sh: int, mechanism: Any, key: int) -> int:  # noqa: N802 - the name
+        assert key
+        if self.started:
+            return self.again
+        if mechanism._obj.mechanism not in self.offered:
+            return int(ck.CKR_MECHANISM_INVALID)
+        self.started.append(int(mechanism._obj.mechanism))
+        return int(ck.CKR_OK)
+
+
+@pytest.mark.parametrize("offered", [ck.CKM_AES_CMAC, ck.CKM_SHA256_HMAC])
+@pytest.mark.parametrize(
+    ("again", "expected"),
+    [(ck.CKR_OPERATION_ACTIVE, "pass"), (ck.CKR_OK, "xfail"), (UNDEFINED, "fail")],
+)
+def test_a_second_signature_is_started_beside_a_first_one(
+    verdict: Any, offered: int, again: int, expected: str
+) -> None:
+    """The first start needs a mechanism that signs, or there is no second one to judge."""
+    raw = Signs({int(offered)}, again)
+    test = state.TestOperationActive.test_double_sign_init
+    assert verdict(ckr_raw_state, test, {}, raw) == expected
+    assert raw.started == [offered]
+
+
+def test_a_signature_that_does_not_start_is_not_a_pass() -> None:
+    ctx = SimpleNamespace(raw=Signs(set(), ck.CKR_OK), sh=1, slot_id=0)
+    with pytest.raises(CkrAssertionError) as refused:
+        ckr_raw_state._run(ctx, {"probe": "double_sign_init"})  # type: ignore[arg-type]
+    assert refused.value.rv == ck.CKR_MECHANISM_INVALID
