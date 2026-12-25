@@ -914,9 +914,18 @@ class TestRsaExponent:
             pub, priv = gen_rsa_keypair(rs.raw, rs.sh, RSA_SIZES[0], public_attrs=attrs)
         except AssertionError as exc:
             reject_exc = exc
-        if isinstance(reject_exc, CkrAssertionError):
+        # Only these codes can mean the size. Any other one is judged as the answer it is.
+        where = ""
+        if isinstance(reject_exc, CkrAssertionError) and reject_exc.rv in _WEAK_PARAM_REJECT_RVS:
             size = normal_size(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, RSA_SIZES)
-            if size != RSA_SIZES[0]:  # the refusal was about the size, not about the exponent
+            if size != RSA_SIZES[0]:
+                refused = f"{RSA_SIZES[0]} bits: {ckr_name(reject_exc.rv)}"
+                where = f" and {size} bits ({refused})"
+                note(
+                    f"RSA keygen with public exponent e={exponent} was sent with {size} bits, "
+                    f"because the token does not offer the first size ({refused})",
+                    ComplianceLevel.STANDARD,
+                )
                 try:
                     pub, priv = gen_rsa_keypair(rs.raw, rs.sh, size, public_attrs=attrs)
                     reject_exc = None
@@ -930,7 +939,7 @@ class TestRsaExponent:
                 reject_or_classify(
                     reject_exc,
                     _WEAK_PARAM_REJECT_RVS,
-                    label=f"RSA keygen with cryptographically invalid exponent e={exponent}",
+                    label=f"RSA keygen with cryptographically invalid exponent e={exponent}{where}",
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, pub)
@@ -946,7 +955,7 @@ class TestRsaExponent:
                 raise reject_exc
             classify_refusal(
                 reject_exc.rv,
-                label=f"RSA keygen with the low exponent e={exponent}",
+                label=f"RSA keygen with the low exponent e={exponent}{where}",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             )
