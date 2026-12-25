@@ -53,7 +53,7 @@ def test_what_was_said_before_a_crash_is_there() -> None:
     done = _probe(
         "module(b'the module has a problem')\n"
         "print('rv=0', end='')\n"
-        "print('né', file=sys.stderr, flush=True)\n"
+        "print('n\\xe9', file=sys.stderr, flush=True)\n"
         "os._exit(3)\n"
     )
     assert done.returncode == 3 and done.stdout.splitlines() == [b"before", b"rv=0"]
