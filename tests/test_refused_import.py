@@ -424,9 +424,7 @@ def _outcome(exc: BaseException) -> str:
     return str(report.outcome)
 
 
-@pytest.mark.parametrize(
-    "refusal", [int(ck.CKR_TEMPLATE_INCONSISTENT), int(ck.CKR_KEY_TYPE_INCONSISTENT)]
-)
+@pytest.mark.parametrize("refusal", [int(ck.CKR_TEMPLATE_INCONSISTENT), *POLICY_AND_TYPE])
 def test_the_same_import_refused_after_it_was_accepted_stays_a_failure(refusal: int) -> None:
     recipes.create_object(_answers(0), 1, _key(bytes(range(16)), CKA_LABEL=b"one"))
     for attrs, outcome in (
