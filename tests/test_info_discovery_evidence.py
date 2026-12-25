@@ -219,3 +219,33 @@ def test_label_filter_sees_leading_blanks(label, found):
             return ck.CKR_OK
 
     assert get_slot_ids(Raw(), label=label) == found
+
+
+def _rendered(monkeypatch, capsys, module):
+    monkeypatch.setattr(info_cmd, "load_module", lambda *a, **k: module)
+    monkeypatch.setattr(info_cmd, "positioned_slots", lambda *a, **k: [])
+    info_cmd._render_module_info(info_cmd._collect_module_info("module", "auto"))
+    return capsys.readouterr().out
+
+
+def test_entries_of_one_version_are_told_apart(monkeypatch, capsys):
+    # (first flags, second flags) of three entries: 1, unconfirmed and 0.
+    module = _interfaces((("B", 1), ("C", 1), ("A", 0)), (("B", 1), ("C", 0), ("A", 0)))
+    module.requested_interface = "auto"
+    module._raw.function_table_source = "C_GetFunctionList"
+    out = _rendered(monkeypatch, capsys, module)
+    assert "1. PKCS 11 v3.1, flags 0x1 (CKF_INTERFACE_FORK_SAFE)" in out
+    assert "2. PKCS 11 v3.1, flags unknown" in out
+    assert "3. PKCS 11 v3.0, flags 0x0" in out
+    assert "Requested interface: auto" in out
+    assert "Function table: v3.1 from C_GetFunctionList" in out
+    assert "Which listed entry that table is was not observed" in out
+
+
+def test_partial_interface_list_stays_visible(monkeypatch, capsys):
+    out = _rendered(monkeypatch, capsys, _interfaces((_A, _B), (_A, _C)))
+    assert "1. PKCS 11 v3.0, flags 0x0" in out
+    assert "Interface enumeration: partial" in out
+    assert "1 of 2 entries confirmed" in out
+    # Nothing was observed about the selector, so nothing is said.
+    assert "Requested interface" not in out and "Function table" not in out
