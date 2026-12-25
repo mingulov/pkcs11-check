@@ -28,7 +28,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.cli import _supervise
+from pkcs11_check.cli import _second_token, _supervise
 from pkcs11_check.cli._choices import (
     InterfaceChoice,
     ReportChoice,
@@ -38,6 +38,7 @@ from pkcs11_check.cli._choices import (
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
+from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
@@ -461,7 +462,13 @@ def _warn_unused_settings(worker_set: WorkerSet | None) -> None:
     of_workers = {
         name
         for target in targets
-        for name in (*target.env, target.pin_env, target.so_pin_env)
+        for name in (
+            *target.env,
+            target.pin_env,
+            target.so_pin_env,
+            target.other_pin_env,
+            target.other_so_pin_env,
+        )
         if name is not None
     }
     for text in (
@@ -5585,6 +5592,10 @@ def test_command(
     ),
     slot: int = typer.Option(0, "--slot", help="Slot index"),
     uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
+    other_slot: Annotated[
+        str | None,
+        typer.Option(_second_token.OPTION, metavar="INDEX|URI", help=_second_token.HELP),
+    ] = None,
     worker_config: Annotated[
         Path | None,
         typer.Option(
@@ -5825,6 +5836,7 @@ def test_command(
         interface=interface,
         pin=pin,
         so_pin=so_pin,
+        other_slot=other_slot,
         destructive=destructive,
         rv_trace=rv_trace,
         rv_trace_compact=rv_trace_compact,
@@ -5876,7 +5888,7 @@ def test_command(
 
         raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
-    worker_set = open_worker_set(ctx, worker_config, workers)
+    worker_set = open_worker_set(ctx, worker_config, workers, settings.other_slot)
     if worker_set is not None:
         # The first target takes the place of --slot or --uri.
         slot, target_uri = worker_set.first.slot or 0, worker_set.first.uri
@@ -5938,6 +5950,16 @@ def test_command(
         )
     )
     profile_user = native_profile_user()
+    if (_shard_requested or profile_user or profile_disposable_receipt is not None) and (
+        settings.other_slot is not None
+        or (worker_set is not None and any(t.other_slot for t in worker_set.targets))
+    ):
+        typer.echo(
+            f"Error: {_second_token.OPTION} is not available for planned shard or profile runs; "
+            "remove it, P11TEST_OTHER_SLOT and other_slot",
+            err=True,
+        )
+        raise typer.Exit(2)
     if worker_set is not None:
         if profile_user or profile_disposable_receipt is not None:
             typer.echo("Error: --worker-config is not available for profile runs", err=True)
@@ -6341,12 +6363,26 @@ def test_command(
     # warns instead of silently mis-scoping the run.
     _warn_unused_settings(worker_set)
 
+    # The second token of the only target; several workers keep theirs in the set.
+    second: SecondToken | None = None
+    pins_of_second = _merged(None, settings.other_pin), _merged(None, settings.other_so_pin)
+    if settings.other_slot is not None:
+        second = SecondToken.beside(None, settings.other_slot, *pins_of_second)
+    elif worker_set is None and any(pins_of_second):
+        console.print(
+            "[yellow]Warning:[/yellow] P11TEST_OTHER_PIN and P11TEST_OTHER_SO_PIN have no effect "
+            f"without {_second_token.OPTION}",
+            soft_wrap=True,
+        )
+    original_second = {name: os.environ.get(name) for name in _second_token.NONE}
     if worker_set is not None:
         # Before the values below are saved, so that they are restored to these.
         try:
             pin, so_pin = worker_set.enter_environment(
-                _merged(pin, settings.pin), _merged(so_pin, settings.so_pin)
+                _merged(pin, settings.pin), _merged(so_pin, settings.so_pin), pins_of_second
             )
+            if not worker_set.parallel:
+                second = worker_set.seconds.get(worker_set.first.id)
         except WorkerConfigError as exc:
             console.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from None
@@ -6493,6 +6529,7 @@ def test_command(
             os.environ[COUNTERS_DIR_ENV] = original_counters_dir or ""
         else:
             os.environ.pop(COUNTERS_DIR_ENV, None)
+        _second_token.put(original_second)
         if worker_set is not None:
             worker_set.close()
 
@@ -6566,6 +6603,7 @@ def test_command(
         os.environ[RUN_ID_ENV] = _new_run_id()
         # A selection belongs to one run; only this run's own --uri may make one.
         os.environ.pop(TARGET_BINDING_ENV, None)
+        _second_token.put(_second_token.NONE if second is None else second.given())
         if shard_binding is not None:
             # CI4: seed with the run id, before preflight/collection
             # children, so every observation is attempt-stamped.
@@ -6933,8 +6971,21 @@ def test_command(
         preflight_options: dict[str, Any] = {}
         if target_uri is not None:
             preflight_options["target_uri"] = target_uri
-        if worker_set is not None and worker_set.parallel:
+        if second is not None or (worker_set is not None and worker_set.parallel):
             preflight_options["identify"] = True
+
+        def look_up(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
+            return run_preflight_subprocess(
+                module,
+                interface=interface,
+                slot=target.slot or 0,
+                timeout=_preflight_timeout_seconds(timeout),
+                output_path=path,
+                counters=_dataclass_replace(census_counters, attempt=2 * position),
+                target_uri=target.uri,
+                identify=True,
+            )
+
         try:
             with asking_for_token_flags(not effective_pin):
                 manifest = run_preflight_subprocess(
@@ -6947,23 +6998,24 @@ def test_command(
                     **preflight_options,
                 )
             if worker_set is not None and worker_set.parallel and manifest.status == "ok":
-
-                def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
-                    return run_preflight_subprocess(
-                        module,
-                        interface=interface,
-                        slot=target.slot or 0,
-                        timeout=_preflight_timeout_seconds(timeout),
-                        output_path=path,
-                        counters=_dataclass_replace(census_counters, attempt=2 * position),
-                        target_uri=target.uri,
-                        identify=True,
-                    )
-
-                manifest = worker_set.preflight_others(module, manifest, manifest_path, probe)
+                manifest = worker_set.preflight_others(module, manifest, manifest_path, look_up)
                 if worker_set.failed is not None:
                     run_selection["failed_worker"] = worker_set.failed
                     console.print(f"[red]✗[/red] worker {worker_set.failed}:")
+                elif worker_set.seconds:
+                    console.print(worker_set.summary_of_seconds())
+            elif second is not None and manifest.status == "ok":
+                with tempfile.TemporaryDirectory(prefix="pkcs11-check-second-") as folder:
+                    of_second = look_up(second.target, Path(folder) / "manifest.json", 1)
+                if of_second.status != "ok":
+                    manifest = of_second
+                    console.print(f"[red]✗[/red] {second.target.id}:")
+                else:
+                    second.manifest = of_second
+                    second.require_another_than(manifest)
+                    _second_token.put(second.changes(module))
+                    run_selection["second_token"] = second.description()
+                    console.print(second.summary())
         except WorkerConfigError as exc:
             console.print(f"[red]Error:[/red] {escape(str(exc))}")
             raise typer.Exit(code=2) from None
@@ -7162,7 +7214,18 @@ def test_command(
             _files_to_run(targets, state_file, resume=resume and destructive),
             destructive=destructive,
         )
-        if effective_pin or so_check or (uninitialized and not profile_user):
+        so_check_of_second = _so_pin_check(
+            None if second is None else second.so_pin,
+            _files_to_run(targets, state_file, resume=resume and destructive),
+            destructive=destructive,
+        )
+        try_tested = effective_pin or so_check or (uninitialized and not profile_user)
+        try_second = (
+            bool(second.pin or so_check_of_second)
+            if second is not None
+            else worker_set is not None and any(each.pin for each in worker_set.seconds.values())
+        )
+        if try_tested or try_second:
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
             # probe's 8 calls join the session instead of vanishing.
@@ -7179,15 +7242,19 @@ def test_command(
             selected.update(so_check)
             login_slot = slot
             try:
-                login_probe = run_login_probe_subprocess(
-                    module,
-                    interface=interface,
-                    slot=slot,
-                    pin=(effective_pin or "").encode("utf-8", "surrogateescape"),
-                    timeout=max(10, min(timeout, 60)),
-                    counters=probe_counters,
-                    fresh_public_session=profile_user,
-                    **selected,
+                login_probe = (
+                    run_login_probe_subprocess(
+                        module,
+                        interface=interface,
+                        slot=slot,
+                        pin=(effective_pin or "").encode("utf-8", "surrogateescape"),
+                        timeout=max(10, min(timeout, 60)),
+                        counters=probe_counters,
+                        fresh_public_session=profile_user,
+                        **selected,
+                    )
+                    if try_tested
+                    else LoginProbe(status="ok", detail="")
                 )
                 if (
                     worker_set is not None
@@ -7214,6 +7281,22 @@ def test_command(
                         login_slot = worker_set.slot_of(worker_set.failed)
                         run_selection["failed_worker"] = worker_set.failed
                         console.print(f"[red]✗[/red] worker {worker_set.failed}:")
+                elif second is not None and try_second and login_probe.status not in LOGIN_REFUSALS:
+                    # Its own PINs, to the slot that was found for it, once.
+                    assert second.manifest is not None
+                    of_second_token = run_login_probe_subprocess(
+                        module,
+                        interface=interface,
+                        slot=second.slot,
+                        pin=(second.pin or "").encode("utf-8", "surrogateescape"),
+                        timeout=max(10, min(timeout, 60)),
+                        counters=_dataclass_replace(probe_counters, attempt=3),
+                        expected_slot_id=second.manifest.selected_slot_id,
+                        **so_check_of_second,
+                    )
+                    if of_second_token.status in LOGIN_REFUSALS:
+                        login_probe, login_slot = of_second_token, second.slot
+                        console.print(f"[red]✗[/red] {second.target.id}:")
             except WorkerConfigError as exc:
                 console.print(f"[red]Error:[/red] {escape(str(exc))}")
                 raise typer.Exit(code=2) from None
@@ -7227,6 +7310,8 @@ def test_command(
                     "read-only sessions; those that need more are skipped."
                 )
             refusal = _login_refusal(login_probe, login_slot)
+            if refusal is not None and login_slot != slot:
+                refusal = _second_token.refusal_text(refusal)
             if refusal is not None and not profile_user:
                 console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
