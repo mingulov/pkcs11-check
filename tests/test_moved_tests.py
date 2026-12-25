@@ -1321,6 +1321,27 @@ def test_ledger_with_both_files_on_one_side_is_not_mapped(
     assert "both paths" in verdict.unmapped_files[OLD]
 
 
+def _installed(rows: list[LedgerRow], place: str) -> list[LedgerRow]:
+    return [replace(row, node_id=place + row.node_id.removeprefix("src/")) for row in rows]
+
+
+def test_ledgers_of_different_installations_are_compared(ledger: Callable[..., Path]) -> None:
+    base, cand = _rows(OLD), _installed(_rows(NEW), "opt/venv/site-packages/")
+    verdict = _lanes(base, cand)
+    assert (verdict.regressions, verdict.unstable) == ([], [])
+    assert verdict.counts["compared"] == 12 and verdict.moved_files == {OLD: NEW}
+    # A failure is still one, and a delta may name the test at either place.
+    cand[0] = replace(cand[0], outcome=Outcome.FAILED)
+    (found,) = _lanes(base, cand).regressions
+    assert found.node_id == f"{NEW}::{CASES[0]}"
+
+
+def test_ledgers_with_the_test_at_two_places_are_not_merged(ledger: Callable[..., Path]) -> None:
+    base = _rows(OLD)
+    both = _installed(base, "one/") + _installed(base, "two/")
+    assert len(_lanes(base, both).regressions) == len(CASES)
+
+
 def test_ledger_says_nothing_about_a_file_that_did_not_move(ledger: Callable[..., Path]) -> None:
     both = _rows(OLD) + _rows(NEW)
     for base, cand in ((_rows(OLD), _rows(OLD)), (both, both), (_rows(OLD), _rows(STAYS))):
@@ -1410,6 +1431,23 @@ def test_evidence_compare_command(ledger: Callable[..., Path], tmp_path: Path) -
     assert f"moved test file not mapped: {OLD} -> {NEW}: " in result.output
     result = PIPED.invoke(app, ["evidence-compare", str(both), same, "--output", "json"])
     assert set(json.loads(result.stdout)["unmapped_files"]) == {OLD}
+
+
+def test_evidence_compare_command_names_the_row_of_another_installation(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    good, bad = _rows(OLD), _installed(_rows(OLD), "opt/")
+    bad[0] = replace(bad[0], outcome=Outcome.FAILED)
+    paths = []
+    for name, rows in (("good", good), ("bad", bad)):
+        path = tmp_path / f"{name}.jsonl"
+        records = [_hb_header(rows).to_record(), *(row.to_record() for row in rows)]
+        path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        paths.append(str(path))
+    result = PlainCliRunner().invoke(app, ["evidence-compare", *paths], env={"COLUMNS": "300"})
+    assert result.exit_code == 1, result.output
+    assert "regressions=1 " in result.output
+    assert f"soft/s0/opt/pkcs11_check/{OLD}::{CASES[0]}::call@1" in result.output
 
 
 def test_plain_ledger_comparison_does_not_map(ledger: Callable[..., Path]) -> None:

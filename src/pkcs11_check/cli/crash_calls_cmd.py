@@ -8,7 +8,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.core.crash_journal import summarize_crash_journals
+from pkcs11_check.core.crash_journal import journal_files, summarize_crash_journals
 
 console = Console()
 
@@ -36,9 +36,12 @@ def crash_calls_command(
     if not journal_dir.is_dir():
         _error(f"not a folder: {folder}")
         raise typer.Exit(code=2)
-    total = len(list(journal_dir.glob("*.jsonl")))
+    total = len(journal_files(journal_dir))
     if not total:
-        _error(f"no journals (*.jsonl) in {folder}")
+        _error(
+            f"no journals in {folder}. A run writes them with "
+            "PKCS11_CHECK_RV_TRACE_JOURNAL_DIR=<folder>; report.jsonl is no journal."
+        )
         raise typer.Exit(code=2)
     unreadable: list[str] = []
     rows = summarize_crash_journals(journal_dir, unreadable)

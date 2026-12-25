@@ -39,7 +39,7 @@ uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A
 
 `info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
 
-`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when `C_GetMechanismInfo` returns `CKR_OK` for a mechanism but leaves a field unset. The text then names each missing part. Wrong options give 2.
+`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when a call fails or `C_GetMechanismInfo` returns `CKR_OK` but does not set a key size. The text then names each missing part. Mechanism flags that the module does not set are only a warning, because `info` does not show flags. Wrong options give 2.
 
 | Attribute | Matches |
 |---|---|
@@ -348,7 +348,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 
 | Option | Meaning |
 |---|---|
-| `--ckr-strict` | A return code that differs from the specification is a failure, not a note |
+| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
 | `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 
@@ -407,6 +407,20 @@ selectors. A nonempty `--match` wins over `--category`, while `--marker` filters
 separately. A bare keyword such as `256` can catch a vector number from another curve,
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
+
+### Name one test file
+
+`test` and `list-tests` take paths and node-ids of tests. A name that does not
+exist as a path is looked for in the installed test cases, with or without
+`testcases/`, so these work in any folder:
+
+```bash
+uv run pkcs11-check list-tests test_digest.py
+uv run pkcs11-check test --module ./module.so testcases/test_slot.py wycheproof
+```
+
+If your current folder has a file or folder with that name, it is used. A node-id
+from `results.json` or a report, which has no slash at the start, works too.
 
 ### When a test file moves to another directory
 
@@ -601,9 +615,17 @@ For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff
 uv run pkcs11-check compliance-report --module /path/to/module.so --results results.json
 ```
 
-The report lists the standard mechanisms and functions, and says which of them the module supports and the run used. JSON is the default, `--output summary` prints tables.
+The report lists the standard mechanisms and functions, and says which of them the module supports and the run called. Its list of mechanisms is a selection: `other_mechanisms` names the mechanisms of the token that are not in it. JSON is the default, `--output summary` prints tables.
 
-When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of tested functions is a lower bound, for example because a test process crashed.
+`calls` is the number of calls that the run made to a function. A normal run does not record which test made a call. Such a function has the status `CALLED`, and the numbers of its tests and `aggregate.functions_tested` are `null` (`?` in the table). Run the tests with `--rv-trace` to see how many tests of each function passed or failed:
+
+```bash
+uv run pkcs11-check test --module /path/to/module.so --rv-trace --output json --output-file results.json
+```
+
+`UNKNOWN` is a function without a recorded call in a run that lost some of its records. Without `--results` nothing is known about the functions.
+
+When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
 
 ## Deterministic-test verdict comparison
 
@@ -644,7 +666,8 @@ conformance reports. Run after a test run that produced a `report.jsonl` (the `t
 JSON path passes `--report-log` so the report plugin writes one).
 
 ```bash
-# Single provider (bare paths; --provider names it; --results-json adds crash findings):
+# Single provider (bare paths; --provider names it; --results-json adds the totals and
+# the crashes that ended a test process):
 pkcs11-check-report --report-log /path/report.jsonl \
     --results-json /path/results.json --provider <name> --out <dir>
 
@@ -654,9 +677,14 @@ pkcs11-check-report \
 ```
 
 Flags: `--report-log` (path, or `NAME=path`, repeatable), `--results-json` (optional, same
-forms, for crash/timeout findings), `--provider` (names the provider for the single bare-path
-form), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
-`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
+forms, for the totals and for crash and timeout findings; without it the report says
+"passed unknown"), `--provider` (names the provider for the single bare-path
+form; a plain name, because the files get it), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
+`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2).
+
+Writes for each provider `<provider>.md`, the report; `<provider>.xfail.md`, all expected
+failures by function, mechanism and return code (the report shows the most frequent ones); and
+`<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
@@ -673,7 +701,8 @@ pkcs11-check-report checks --report-log new/report.jsonl --before old/report.jso
 
 With `--before`, every test that passed before is looked up in the new report. It is listed,
 and the exit code is 1, when it checks less than before, no longer passes or is not there. So
-use reports of the same selection and the same module. A comparison with another input or
+use reports of the same selection and the same module. The folders in which the package was
+installed may differ, and a test file that moved in a newer version is found again. A comparison with another input or
 another reference does not replace a lost one. `--json` prints every name and every check.
 
 A test that ran more than once has the outcome that the other reports show: a later pass does

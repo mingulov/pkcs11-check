@@ -126,11 +126,14 @@ def compare_results_command(
                 )
             )
         else:
+            names = [path.name for path in (baseline, current)]
+            if names[0] == names[1]:
+                names = [str(path) for path in (baseline, current)]
             console.print(
                 render_text(
                     comparison,
-                    baseline_name=baseline.name,
-                    current_name=current.name,
+                    baseline_name=names[0],
+                    current_name=names[1],
                     verbose=verbose,
                     base_side=project_side_info(base_data),
                     curr_side=project_side_info(curr_data),

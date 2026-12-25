@@ -55,9 +55,10 @@ def test_harness_error_is_never_counted_against_the_provider() -> None:
 
 def test_health_first_line_content() -> None:
     lines = health_lines({"passed": 100, "total": 200}, None, GROUPS)
-    assert len(lines) == 1
-    line = lines[0]
-    assert line.startswith("passed 100/200 (50%)")
+    assert len(lines) == 2
+    assert lines[0] == "passed 100/200 (50%)"
+    line = lines[1]
+    assert line.startswith("records, also in brackets below (a test can have several): fail")
     assert "fail 16 (CRITICAL 2" in line
     assert "HIGH 14)" in line
     assert "crash 7" in line
@@ -65,9 +66,28 @@ def test_health_first_line_content() -> None:
     assert "unclassified 11 (migration backlog)" in line
 
 
+def test_health_counts_tests_as_the_results_do() -> None:
+    """The records of the groups are other numbers and never stand for tests."""
+    summary = {"passed": 100, "failed": 5, "skipped": 70, "xfailed": 9, "xpassed": 0}
+    summary |= {"error": 0, "crashed": 2, "timeout": 1, "crash_limited": 13, "total": 200}
+    tests, records = health_lines({**summary, "child_crash": 3, "child_timeout": 0}, None, GROUPS)
+    assert tests == (
+        "passed 100/200 (50%) · failed 5 · crashed 2 · timeout 1 · xfailed 9 · skipped 70"
+        " · not run after crashes 13 · crashed child processes of tests 3"
+    )
+    assert "fail 16" in records
+
+
+def test_health_shows_zero_failures_only_if_the_results_say_so() -> None:
+    assert "failed" not in health_lines({"passed": 1, "total": 2}, None, GROUPS)[0]
+    summary = {"passed": 2, "failed": 0, "crashed": 0, "xfailed": 0, "skipped": 0, "total": 2}
+    line = health_lines(summary, None, [])[0]
+    assert line == "passed 2/2 (100%) · failed 0 · crashed 0 · xfailed 0 · skipped 0"
+
+
 def test_health_omits_unclassified_when_zero() -> None:
     groups = [_g("accepted_invalid", "fail", "CRITICAL", 1)]
-    line = health_lines({"passed": 1, "total": 2}, None, groups)[0]
+    line = health_lines({"passed": 1, "total": 2}, None, groups)[1]
     assert "unclassified" not in line
 
 
@@ -80,19 +100,35 @@ def test_health_includes_harness_error_when_nonzero() -> None:
     """F-035: the computed harness subtotal is visible in the header, and the
     header states it is not part of the provider fail total."""
     groups = [*GROUPS, _g("harness_error", "fail", "HIGH", 4)]
-    line = health_lines({"passed": 100, "total": 200}, None, groups)[0]
+    line = health_lines({"passed": 100, "total": 200}, None, groups)[1]
     assert "harness-error 4 (not provider failures)" in line
     assert "fail 16 (CRITICAL 2" in line
 
 
 def test_health_omits_harness_error_when_zero() -> None:
-    line = health_lines({"passed": 100, "total": 200}, None, GROUPS)[0]
+    line = health_lines({"passed": 100, "total": 200}, None, GROUPS)[1]
     assert "harness" not in line
 
 
 def test_health_zero_total_does_not_divide_by_zero() -> None:
     line = health_lines({"passed": 0, "total": 0}, None, [])[0]
     assert line.startswith("passed 0/0 (0%)")
+
+
+def test_health_says_that_the_totals_are_unknown_without_results() -> None:
+    tests, records = health_lines({}, None, GROUPS)
+    assert tests == "passed unknown (give --results-json)"
+    assert "crash 7 or more" in records
+    # A gap that was found in the report log adds a summary without totals.
+    assert health_lines({"incomplete": True}, None, [])[0].startswith("passed unknown")
+
+
+def test_coverage_funnel_says_that_one_mechanism_has_two_names() -> None:
+    names = ["CKM_AES_ECB", "CKM_ECDSA_KEY_PAIR_GEN", "CKM_EC_KEY_PAIR_GEN", "0x80000001"]
+    funnel = coverage_funnel(
+        {"mechanism_coverage": {"advertised_names": names, "invoked_names": names[:1]}}
+    )
+    assert funnel == "mechanisms advertised 4 names for 3 mechanisms -> invoked 1"
 
 
 def test_coverage_funnel_mechanism_and_function() -> None:
@@ -148,8 +184,8 @@ def test_health_lines_appends_funnel() -> None:
         }
     }
     lines = health_lines({"passed": 1, "total": 2}, cov, [])
-    assert len(lines) == 2
-    assert "advertised 1" in lines[1]
+    assert len(lines) == 3
+    assert "advertised 1" in lines[2]
 
 
 def test_incomplete_banner_none_when_complete() -> None:

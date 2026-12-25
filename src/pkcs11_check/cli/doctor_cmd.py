@@ -20,9 +20,10 @@ from rich.console import Console
 from rich.markup import escape
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
+from pkcs11_check.cli._selection import warn_unknown_variables
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
-from pkcs11_check.config_layers import find_unknown_variables, load_config
+from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
 from pkcs11_check.core.preflight import asking_for_token_flags, run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
@@ -126,8 +127,7 @@ def doctor_command(
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from None
-    for text in find_unknown_variables(os.environ):
-        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
+    warn_unknown_variables(console)
     console.print(f"[bold]pkcs11-check doctor[/bold] — {escape(str(module))}\n")
     ok = True
 

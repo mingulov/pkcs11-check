@@ -187,7 +187,7 @@ def test_embedded_count_wins_over_a_contradictory_sibling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     report = _read(tmp_path, monkeypatch, coverage=True)
-    assert report["functions"]["C_GetInfo"]["tests"] == 1
+    assert report["functions"]["C_GetInfo"]["calls"] == 1
     assert report["functions"]["C_Sign"]["tests"] == 0
 
 
@@ -229,10 +229,10 @@ def test_call_contradicting_summary_without_teardown_evidence_is_refused(
     )
     # The refused trace credits no outcome; embedded coverage alone shows
     # the function was called in this run, with no pass/fail verdict.
-    assert report["functions"]["C_Digest"]["error"] == 0
-    assert report["functions"]["C_Digest"]["failed"] == 0
-    assert report["functions"]["C_Digest"]["passed"] == 0
-    assert report["functions"]["C_Digest"]["status"] == "NOT_TESTED"
+    assert report["functions"]["C_Digest"]["error"] is None
+    assert report["functions"]["C_Digest"]["failed"] is None
+    assert report["functions"]["C_Digest"]["passed"] is None
+    assert report["functions"]["C_Digest"]["status"] == "CALLED"
 
 
 def test_independent_sessions_do_not_merge_function_outcomes(
@@ -405,7 +405,7 @@ def test_counts_without_a_trace_are_not_a_success(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     report = _read(tmp_path, monkeypatch)
-    assert report["functions"]["C_Digest"]["passed"] == 0
+    assert report["functions"]["C_Digest"]["passed"] is None
     assert report["functions"]["C_Sign"]["tests"] == 0
     assert [n.get("nodeid") for n in report["compliance_notes"]].count(_DIGEST) == 1
 
@@ -717,9 +717,9 @@ def test_call_contradicting_failed_summary_is_refused(
         counts={"failed": 1},
         records=[_trace_record(_DIGEST, "call", "passed", "C_Digest")],
     )
-    assert report["functions"]["C_Digest"]["passed"] == 0
-    assert report["functions"]["C_Digest"]["failed"] == 0
-    assert report["functions"]["C_Digest"]["status"] == "NOT_TESTED"
+    assert report["functions"]["C_Digest"]["passed"] is None
+    assert report["functions"]["C_Digest"]["failed"] is None
+    assert report["functions"]["C_Digest"]["status"] == "CALLED"
     assert any(
         entry.get("kind") == "contradictory_report_record" and entry.get("nodeid") == _DIGEST
         for entry in report["artifact_mismatches"]
@@ -742,9 +742,9 @@ def test_separator_alias_contradicting_summary_is_refused(
         counts={"failed": 1},
         records=[_trace_record(alias, "call", "passed", "C_Digest")],
     )
-    assert report["functions"]["C_Digest"]["passed"] == 0
-    assert report["functions"]["C_Digest"]["failed"] == 0
-    assert report["functions"]["C_Digest"]["status"] == "NOT_TESTED"
+    assert report["functions"]["C_Digest"]["passed"] is None
+    assert report["functions"]["C_Digest"]["failed"] is None
+    assert report["functions"]["C_Digest"]["status"] == "CALLED"
     assert any(
         entry.get("kind") == "contradictory_report_record" and entry.get("nodeid") == alias
         for entry in report["artifact_mismatches"]

@@ -203,7 +203,14 @@ _PREFLIGHT_FAILURE = re.compile(
 )
 
 
+#: A line of the listing: the ID of a test that was collected before pytest gave up.
+_LISTED_TEST = re.compile(r"^(?!ERROR|FAILED)(?:[A-Za-z]:)?\S[^:]*\.py::.*\n?", re.MULTILINE)
+
+
 def _stream_excerpt(label: str, text: str) -> list[str]:
+    text, listed = _LISTED_TEST.subn("", text)
+    if listed:
+        label += f" (without the IDs of {listed} tests)"
     stripped = text.strip()
     if not stripped:
         return [f"{label}: (empty)"]
@@ -232,9 +239,12 @@ def collection_failure_message(
     """
     if reason := _PREFLIGHT_FAILURE.search(stdout):
         return f"the tests cannot be collected with this module. {reason[1].strip()}"
+    # What pytest says about a wrong option or path, first: the rest is long.
+    reasons = re.findall(r"^ERROR: (.+)$", stderr, re.MULTILINE)
     target_lines = [_describe_target(target) for target in targets] or ["  (none given)"]
     lines = [
         f"pytest collection failed with exit code {returncode}.",
+        *reasons,
         "",
         "targets:",
         *target_lines,

@@ -1,6 +1,6 @@
 """Evidence admission: 8 predicates gating lane ledgers for round comparison.
 
-Row-blob canonicalization (PINNED -- E3 and P11Lab reuse verbatim):
+Row-blob canonicalization (PINNED -- other tools reuse it verbatim):
 
 - The row mapping is the EXACT ``LedgerRow`` mapping: every schema field of
   the row and nothing else. E1 models ``LedgerRow`` as a dataclass, so the

@@ -20,7 +20,13 @@ Settings and the start of a run:
   `P11TEST_STATE_FILE`, `P11TEST_POLICY_FILE` and
   `P11TEST_MAX_CRASHES_PER_FILE`, and their keys in the file, now work. Before,
   nothing read them: check your environment.
-- An unknown `P11TEST_` variable gets a warning.
+- An unknown `P11TEST_` variable gets a warning, also in `list-tests` and
+  `plan-shards`.
+- `test` and `list-tests` find a test file by its short name, for example
+  `test_slot.py`, and by a node-id copied from a report.
+- `--output` takes only `rich`, `json` and `junit`. Before, a misspelt value ran
+  everything, wrote no report and could exit 0. `--output-file` without `json`
+  or `junit` is refused for the same reason, and so is a folder as report file.
 - `--recover-cmd` with `--recover-mode off` is refused.
   With key injection, `--wrap-key-source configured` needs a label or a handle.
 - The user PIN (option, variable or file) is tried once before the run. A
@@ -54,10 +60,14 @@ Exit codes:
 - With `--isolation none`, a crash or `exit` gives exit code 1, and no matching
   test exits 2 (0.3.5: 1).
 - `doctor` fails when the module describes none of its mechanisms.
+- `info` exits 3 when it could read only a part, for example when a call fails
+  or the module does not set a key size. Mechanism flags that it does not set
+  are a warning with exit code 0.
 - `compliance-report` no longer says "0 supported" when it could not ask: the
   count is `null`, and it exits 2 for a missing slot, 3 for a refusal.
 - Damaged input files end with one line and exit 2, not with a traceback. So
-  do `test --resume` with a broken state file, `crash-calls` without journals,
+  do `test --resume` with a broken state file, `crash-calls` on a folder
+  without journals (a `report.jsonl` is none),
   `list -c` with an unknown category and an unreadable `--module-issues` file.
 - `merge-shards` without `--plan` exits 1 if `report.jsonl` lacks results that
   `results.json` counts.
@@ -228,10 +238,16 @@ Which tests run:
 - A default run sends one wrong user PIN. See "Wrong PINs that a run sends"
   in `docs/commands.md`.
 - Totals rise: a skipped file is now counted once per case.
+- With `--isolation auto` or `file`, a run ends with the same lines for every
+  `--output`: the failed and crashed tests (at most 50), the totals, why the run
+  is incomplete, and where the reports are. Before, a run with `--output json`
+  showed none of it. In a log, names are no longer cut at 80 columns.
 
 ### Changed reports and exit codes
 
-- A crash or early exit of the module is one crash in every isolation mode.
+- In every isolation mode, a crash of the module is one crash. An early exit is
+  one failure in `results.json` and a crash finding in the conformance report.
+  Both make the run incomplete.
 - With `--isolation none`, a crash or `exit` now gives exit code 1 and a new
   `results.json`. The command uses two processes; debuggers must follow them.
 - With `--isolation file` or `--stop-on-failure`, tests that did not run
@@ -361,8 +377,18 @@ New checks. A module that passed before can fail or xfail them:
   loaded or wrote the wrong file.
 - A write-protected token gave a setup error in almost every test.
 - A return-code trace that a test switched on now ends with that test.
+- `pkcs11-check-report checks --before`, `differential` and `evidence-compare`
+  called every test lost or found none to compare when the two runs used
+  installations in different folders.
+- `compliance-report` said "0 functions tested" for a run without `--rv-trace`.
+  It now counts the functions that the run called. What it cannot know is
+  `null` or `UNKNOWN`: read `calls` and `functions_called` where you read
+  `tests` and `functions_tested` before. New is `other_mechanisms`: what the
+  token has beyond the mechanisms that the report lists.
 - Mechanisms of a crashed or hung process were called "never invoked". They
   are now `unknown`, and `coverage.json` names the lost processes.
+- The text of `compare-results` counted a crash under "Failed" too, and named
+  two files with the same name alike. The JSON output is unchanged.
 - `pkcs11-check-report profile` names the tests that a crash or timeout ended.
 - `doctor` and `info` name the call or the field that is wrong.
 - HKDF vectors run in one process and are much faster.
@@ -381,6 +407,18 @@ New checks. A module that passed before can fail or xfail them:
 - With `--isolation auto` or `file`, disabled tests of class targets ran.
 - `--isolation none` reported every clean run as incomplete.
 - `pkcs11-check-report` could present a broken-off run as complete.
+- The first line of the conformance report counts tests, as `results.json` does.
+  Before, "passed" counted tests, and "fail", "crash" and "xfail" beside it
+  counted records, of which one test can have several. Numbers of records are
+  now called so.
+- The conformance report counts the expected failures by function, mechanism
+  and return code, with one test each. Before, it had one example for each kind.
+  The new file `<provider>.xfail.md` has all of them.
+- A failure that no test classified stands in the conformance report with the
+  message of the error. Before, it was only a file and a line.
+- `pkcs11-check-report` without `--results-json` said "passed 0/0" and too few
+  crashes. It now says "passed unknown". An output folder that it cannot write
+  to, or a provider name that is a path, is an error with exit code 2.
 - A full disk could leave a truncated report file. The old file is now kept.
 - `info` keeps the rows it has received when a later query crashes or hangs.
 - The package no longer lets `cryptography` load the OpenSSL legacy provider
