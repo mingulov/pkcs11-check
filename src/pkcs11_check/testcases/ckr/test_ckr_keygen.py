@@ -77,6 +77,13 @@ _FIXED_LENGTH_SECRET_KEYGEN_CASES: tuple[tuple[str, int, int], ...] = (
 )
 
 
+def _rsa_public(bits: int) -> Any:
+    """A public template with the exponent: before v2.40 a module may want it, and says so first."""
+    return template(
+        attr_ulong(CKA_MODULUS_BITS, bits), attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01")
+    )
+
+
 class TestGenerateKeyErrors:
     """Error conditions for C_GenerateKey (Sec.5.14.1)."""
 
@@ -372,7 +379,7 @@ class TestGenerateKeyPairErrors:
         """RSA key size 0 -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session
         mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
-        pub_tmpl = template(attr_ulong(CKA_MODULUS_BITS, 0))
+        pub_tmpl = _rsa_public(0)
         priv_tmpl = template()
         pub = CK_OBJECT_HANDLE(0)
         priv = CK_OBJECT_HANDLE(0)
@@ -404,7 +411,7 @@ class TestGenerateKeyPairErrors:
         """RSA key size 64 (too small) -> reject."""
         rs = p11_raw_session
         mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
-        pub_tmpl = template(attr_ulong(CKA_MODULUS_BITS, 64))
+        pub_tmpl = _rsa_public(64)
         priv_tmpl = template()
         pub = CK_OBJECT_HANDLE(0)
         priv = CK_OBJECT_HANDLE(0)
@@ -436,7 +443,7 @@ class TestGenerateKeyPairErrors:
         """Using AES mechanism for keypair gen -> CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
         mech = mech_simple(CKM_AES_ECB)
-        pub_tmpl = template(attr_ulong(CKA_MODULUS_BITS, 2048))
+        pub_tmpl = _rsa_public(2048)
         priv_tmpl = template()
         pub = CK_OBJECT_HANDLE(0)
         priv = CK_OBJECT_HANDLE(0)
