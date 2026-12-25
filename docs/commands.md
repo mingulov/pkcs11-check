@@ -779,7 +779,8 @@ With `--before`, every test that passed before is looked up in the new report. I
 and the exit code is 1, when it checks less than before, no longer passes or is not there. So
 use reports of the same selection and the same module. The folders in which the package was
 installed may differ, and a test file that moved in a newer version is found again. A comparison with another input or
-another reference does not replace a lost one. `--json` prints every name and every check.
+another reference does not replace a lost one. A comparison with a reference replaces a check
+of the length or of two equal outputs, but these two do not replace each other. `--json` prints every name and every check.
 
 A test that ran more than once has the outcome that the other reports show: a later pass does
 not erase a failure or a crash. When a process dies during a test, the checks of that attempt

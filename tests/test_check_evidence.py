@@ -379,6 +379,61 @@ def test_a_stronger_check_of_the_same_input_is_a_gain(tmp_path: Path) -> None:
     assert len(changes["gained"]) == 1 and not changes["lost"]
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "lost", "gained"),
+    [
+        (["same_output"], ["same_output"], 0, 0),
+        (["same_output"], ["length"], 1, 0),
+        (["same_output"], ["length", "same_output"], 0, 1),
+        (["same_output"], ["presence"], 1, 0),
+        (["same_output"], [_BYTES], 0, 1),
+        (["length"], ["same_output"], 1, 0),
+        (["length"], [_BYTES], 0, 1),
+        (["length", "same_output"], [_BYTES], 0, 1),
+        (["presence"], ["length"], 0, 1),
+        (["presence"], ["same_output"], 0, 1),
+    ],
+)
+def test_only_a_check_that_says_as_much_replaces_a_lost_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    before: list[str],
+    after: list[str],
+    lost: int,
+    gained: int,
+) -> None:
+    old = _log(tmp_path / "old", _row("t", *map(_check, before)))
+    new = _log(tmp_path / "new", _row("t", *map(_check, after)))
+    arguments = ["checks", "--before", str(old), "--report-log", str(new), "--json"]
+    assert report_main(arguments) == int(lost > 0)
+    changes = json.loads(capsys.readouterr().out)["changes"]
+    assert (len(changes["lost"]), len(changes["gained"])) == (lost, gained)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        [_check("length"), _check("same_output", "mismatch")],
+        [_check(_BYTES), _check("same_output", "mismatch")],
+        [_check(_BYTES, data="another")],
+        [{**_check(_BYTES), "operation": "sign"}],
+    ],
+    ids=["equal-length", "contradiction", "another-input", "another-operation"],
+)
+def test_nothing_replaces_a_repeatability_check_that_failed_or_has_another_input(
+    tmp_path: Path, after: Any
+) -> None:
+    old = _case(tmp_path, "old", _check("same_output"))
+    changes = compare_checks(old, _case(tmp_path, "new", *after))
+    assert len(changes["lost"]) == 1 and not changes["gained"]
+
+
+def test_two_equal_outputs_of_the_wrong_length_lose_the_length_check(tmp_path: Path) -> None:
+    old = _case(tmp_path, "old", _check("length"))
+    new = _case(tmp_path, "new", _check("same_output"), _check("length", "mismatch"))
+    assert "no longer: length for digest empty" in compare_checks(old, new)["lost"][0]
+
+
 def test_only_a_test_that_passed_before_can_be_lost(tmp_path: Path) -> None:
     old = _case(tmp_path, "old", _check(_BYTES, "mismatch"), outcome="failed")
     changes = compare_checks(old, {})
