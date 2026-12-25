@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.core.test_selection import get_testcases_root
 from tests._hermetic_env import hermetic_subprocess_env
 
 _LOCAL = """
@@ -55,11 +56,11 @@ _MANIFEST = {
     "interface_version": None,
     "slot_index": 0,
     "slot_count": 1,
-    "mechanisms": ["CKM_AES_CBC"],
+    "mechanisms": ["CKM_SHA256"],
     "functions": [],
     "error": None,
     "reason": None,
-    "mechanism_info": {"CKM_AES_CBC": {"flags": 0, "min_key_size": 16, "max_key_size": 32}},
+    "mechanism_info": {"CKM_SHA256": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0}},
     "process_observation": None,
 }
 
@@ -98,33 +99,51 @@ def _outcomes(out: str) -> list[str]:
     return sorted(line.rsplit(" [", 1)[0] for line in out.splitlines() if "::" in line)
 
 
+@pytest.mark.parametrize("folder", ["tests", "testcases", "qa/testcases/unit", "pkcs11_check"])
 @pytest.mark.parametrize("catalog", ["absent", "populated"])
-def test_fixtures_of_another_project_are_left_alone(tmp_path: Path, catalog: str) -> None:
-    _project(tmp_path, "tests/test_local.py", _LOCAL)
+def test_fixtures_of_another_project_are_left_alone(
+    tmp_path: Path, catalog: str, folder: str
+) -> None:
+    _project(tmp_path, f"{folder}/test_local.py", _LOCAL)
     with_plugin = _run(tmp_path, *_PYTEST, *_catalog_options(tmp_path, catalog))
     without = _run(tmp_path, *_PYTEST, "-p", "no:pkcs11-check")
     assert without.returncode == 0, without.stdout + without.stderr
     assert with_plugin.returncode == 0, with_plugin.stdout + with_plugin.stderr
-    assert "5 passed" in with_plugin.stdout, with_plugin.stdout
-    assert _outcomes(with_plugin.stdout) == _outcomes(without.stdout)
-
-
-@pytest.mark.parametrize(
-    ("catalog", "expected"),
-    [
-        ("absent", "test_own[no_catalog] SKIPPED"),
-        ("populated", "test_own[CKM_AES_CBC] PASSED"),
-    ],
-)
-def test_tests_of_the_suite_are_still_parametrized(
-    tmp_path: Path, catalog: str, expected: str
-) -> None:
-    _project(tmp_path, "testcases/test_own.py", "def test_own(mech_any_entry):\n    pass\n")
-    options = _catalog_options(tmp_path, catalog)
-    proc = _run(tmp_path, *_PYTEST, "--collect-only" if options else "-q", "-v", *options)
-    if options:
-        assert "test_own[CKM_AES_CBC]" in proc.stdout, proc.stdout + proc.stderr
+    ids = [line.split()[0] for line in _outcomes(with_plugin.stdout)]
+    assert ids == [line.split()[0] for line in _outcomes(without.stdout)]
+    if catalog == "absent" and "testcases" in folder.split("/"):
+        # Another rule: the reserved folder name skips every test without a module.
+        assert "5 skipped" in with_plugin.stdout, with_plugin.stdout
+        assert "No --p11-module specified" in with_plugin.stdout
+        assert "no_catalog" not in with_plugin.stdout
     else:
+        assert "5 passed" in with_plugin.stdout, with_plugin.stdout
+        assert _outcomes(with_plugin.stdout) == _outcomes(without.stdout)
+
+
+@pytest.mark.parametrize("catalog", ["absent", "populated"])
+def test_tests_of_the_suite_are_still_parametrized(tmp_path: Path, catalog: str) -> None:
+    """A file of the installed suite, reached directly and through a link to its folder."""
+    suite = get_testcases_root()
+    _project(tmp_path, "unused.py", "")
+    targets = [suite]
+    try:
+        (tmp_path / "linked").symlink_to(suite, target_is_directory=True)
+        targets.append(tmp_path / "linked")
+    except OSError:
+        pass  # Windows without the right to make links
+    expected = "[no_catalog]" if catalog == "absent" else "[CKM_SHA256]"
+    for target in targets:
+        proc = _run(
+            tmp_path,
+            *_PYTEST,
+            "--collect-only",
+            "-q",
+            "--rootdir",
+            str(tmp_path),
+            str(target / "test_mech_digest.py"),
+            *_catalog_options(tmp_path, catalog),
+        )
         assert expected in proc.stdout, proc.stdout + proc.stderr
 
 

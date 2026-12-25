@@ -12,6 +12,7 @@ import pytest
 import pkcs11_check.plugin as plugin_mod
 from pkcs11_check import _plugin_selection as selection_mod
 from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.fixtures import p11_config
 from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
@@ -388,7 +389,7 @@ class _FakeMetafunc:
     def __init__(self, config: object, fixturenames: list[str]) -> None:
         self.config = config
         self.fixturenames = fixturenames
-        self.definition = SimpleNamespace(path=Path("testcases/test_mech.py"))
+        self.definition = SimpleNamespace(path=get_testcases_root() / "test_mech_digest.py")
         self.calls: list[dict[str, object]] = []
 
     def parametrize(

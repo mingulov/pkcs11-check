@@ -269,9 +269,8 @@ def test_cached_dynamic_collection_never_reuses_different_mechanism_catalog(
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
     monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
     monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
-    # The plugin parametrizes only tests below a testcases/ folder.
     target = tmp_path / "testcases" / "test_mech_probe.py"
-    target.parent.mkdir()
+    _declare_suite(target.parent)
     target.write_text("def test_probe(mech_digest_entry):\n    pass\n", encoding="utf-8")
     manifest_a = _write_manifest(
         tmp_path,
@@ -586,6 +585,17 @@ def test_unusable_revalidation_skips_cache_publication(
 # (live probe, capability none). The tests below pin each leg.
 
 
+def _declare_suite(folder: Path) -> None:
+    """Make ``folder`` the suite of a child: only its tests are parametrized."""
+    folder.mkdir(exist_ok=True)
+    (folder / "conftest.py").write_text(
+        "from pathlib import Path\n\n"
+        "from pkcs11_check import _plugin_state\n\n"
+        "_plugin_state.get_testcases_root = lambda: Path(__file__).parent\n",
+        encoding="utf-8",
+    )
+
+
 def _w2_mech_manifest(mechs: list[str]) -> dict[str, Any]:
     """Manifest payload driving mech_any_entry parametrization (no provider)."""
     return {
@@ -648,7 +658,7 @@ def test_w2_config_manifest_serves_fresh_plan(
     monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
     monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "testcases").mkdir()
+    _declare_suite(tmp_path / "testcases")
     (tmp_path / "testcases" / "test_mech.py").write_text(
         "def test_x(mech_any_entry): pass\n", encoding="utf-8"
     )
@@ -831,6 +841,7 @@ def test_w2_relative_config_manifest_resolves_from_cwd(
     case = tmp_path / "case"
     sub = case / "testcases"
     sub.mkdir(parents=True)
+    _declare_suite(sub)
     (sub / "test_mech.py").write_text("def test_x(mech_any_entry): pass\n", encoding="utf-8")
     (sub / "pytest.ini").write_text("[pytest]\naddopts = --p11-manifest m.json\n", encoding="utf-8")
     root_manifest = case / "m.json"

@@ -252,6 +252,9 @@ from pkcs11_check._plugin_state import (
     _has_dynamic_markers as _has_dynamic_markers,
 )
 from pkcs11_check._plugin_state import (
+    _is_file_of_the_suite as _is_file_of_the_suite,
+)
+from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
 )
 from pkcs11_check._vector_effect import p11_vector as p11_vector
@@ -792,7 +795,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
             requested = name
             break
     # Another project may use these names for its own fixtures.
-    if requested is None or not _is_testcase_item(metafunc.definition):
+    if requested is None or not _is_file_of_the_suite(metafunc.definition.path):
         return
 
     catalog = _ensure_mechanism_catalog(metafunc.config)
