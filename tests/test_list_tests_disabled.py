@@ -14,7 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.cli import list_tests_cmd
+from pkcs11_check.cli.app import app
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from tests._plain_cli_runner import PlainCliRunner
 
 
 def _baseline(tmp_path: Path, *nodeids: str) -> Path:
@@ -274,3 +277,26 @@ def test_list_tests_baseline_entry_excluded_live(
         interface="auto",
         slot=0,
     ) == ["test_demo.py::test_keep"]
+
+
+@pytest.mark.parametrize("audit", [[], ["--include-disabled"]], ids=["run-set", "audit"])
+@pytest.mark.parametrize("source", ["toml", "environment"])
+def test_list_tests_refuses_invalid_settings_before_collection(
+    tmp_path: Path, monkeypatch, source: str, audit: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    if source == "toml":
+        (tmp_path / "pkcs11_check.toml").write_text('isolation = "banana"\n', encoding="utf-8")
+    else:
+        monkeypatch.setenv("P11TEST_ISOLATION", "banana")
+    collected: list[object] = []
+    monkeypatch.setattr(
+        list_tests_cmd,
+        "collect_pytest_nodeids_with_files",
+        lambda *a, **k: collected.append(a) or [],
+    )
+    (tmp_path / "test_sample.py").write_text("def test_one():\n    pass\n", encoding="utf-8")
+    result = PlainCliRunner().invoke(app, ["list-tests", *audit, "test_sample.py"])
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert not collected
