@@ -26,12 +26,15 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases.ckr import test_ckr_v30_raw as v30
 from pkcs11_check.testcases.ckr import test_ckr_v32_raw as v32
@@ -40,25 +43,30 @@ _MODULES: dict[str, Any] = {"v30": v30, "v32": v32}
 
 # (module, func, phases, expected RV names). RV names resolve against
 # pkcs11_check.raw.types_std so the pins stay readable.
-_KEY = ("CKR_MECHANISM_INVALID", "CKR_KEY_HANDLE_INVALID")  # the probes give key handle 0
-_UNWRAP = (*_KEY, "CKR_UNWRAPPING_KEY_HANDLE_INVALID")
+_NOT_FOR_THIS = ("CKR_MECHANISM_INVALID",)
+_NO_KEY_FITS = ("CKR_MECHANISM_INVALID", "CKR_KEY_TYPE_INCONSISTENT")
 _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("v30", "C_MessageEncryptInit", ("C_MessageEncryptInit",), _KEY),
+    ("v30", "C_MessageEncryptInit", ("C_MessageEncryptInit",), _NO_KEY_FITS),
     ("v30", "C_EncryptMessage", ("C_EncryptMessage",), ("CKR_OPERATION_NOT_INITIALIZED",)),
-    ("v30", "C_MessageDecryptInit", ("C_MessageDecryptInit",), _KEY),
-    ("v30", "C_MessageSignInit", ("C_MessageSignInit",), _KEY),
-    ("v30", "C_MessageVerifyInit", ("C_MessageVerifyInit",), _KEY),
+    ("v30", "C_MessageDecryptInit", ("C_MessageDecryptInit",), _NO_KEY_FITS),
+    ("v30", "C_MessageSignInit", ("C_MessageSignInit",), _NOT_FOR_THIS),
+    ("v30", "C_MessageVerifyInit", ("C_MessageVerifyInit",), _NOT_FOR_THIS),
     ("v30", "C_SessionCancel", ("C_SessionCancel",), ("CKR_OK",)),
-    ("v32", "C_VerifySignatureInit", ("C_VerifySignatureInit",), _KEY),
+    ("v32", "C_VerifySignatureInit", ("C_VerifySignatureInit",), _NOT_FOR_THIS),
     ("v32", "C_VerifySignature", ("C_VerifySignature",), ("CKR_OPERATION_NOT_INITIALIZED",)),
-    ("v32", "C_EncapsulateKey", ("C_EncapsulateKey",), _KEY),
+    ("v32", "C_EncapsulateKey", ("C_EncapsulateKey",), _NO_KEY_FITS),
     (
         "v32",
         "C_EncapsulateKey_NULLs",
         ("C_EncapsulateKey.pMechanism", "C_EncapsulateKey.pulCiphertextLen"),
-        ("CKR_ARGUMENTS_BAD", *_KEY),
+        ("CKR_ARGUMENTS_BAD",),
     ),
-    ("v32", "C_DecapsulateKey", ("C_DecapsulateKey",), _UNWRAP),
+    (
+        "v32",
+        "C_DecapsulateKey",
+        ("C_DecapsulateKey",),
+        ("CKR_MECHANISM_INVALID", "CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT"),
+    ),
     (
         "v32",
         "C_DecapsulateKey_NULLs",
@@ -67,7 +75,7 @@ _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
             "C_DecapsulateKey.phKey",
             "C_DecapsulateKey.pCiphertext",
         ),
-        ("CKR_ARGUMENTS_BAD", *_UNWRAP),
+        ("CKR_ARGUMENTS_BAD",),
     ),
     ("v32", "C_AsyncGetID", ("C_AsyncGetID",), ("CKR_OPERATION_NOT_INITIALIZED",)),
     (
@@ -80,7 +88,7 @@ _TABLE: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
         "v32",
         "C_WrapKeyAuthenticated",
         ("C_WrapKeyAuthenticated",),
-        (*_KEY, "CKR_WRAPPING_KEY_HANDLE_INVALID"),
+        ("CKR_MECHANISM_INVALID", "CKR_WRAPPING_KEY_TYPE_INCONSISTENT"),
     ),
 )
 
@@ -88,12 +96,15 @@ _RV_BY_NAME: dict[str, int] = {
     "CKR_ARGUMENTS_BAD": int(CKR_ARGUMENTS_BAD),
     "CKR_FUNCTION_NOT_SUPPORTED": int(CKR_FUNCTION_NOT_SUPPORTED),
     "CKR_KEY_HANDLE_INVALID": int(CKR_KEY_HANDLE_INVALID),
+    "CKR_KEY_TYPE_INCONSISTENT": int(CKR_KEY_TYPE_INCONSISTENT),
     "CKR_MECHANISM_INVALID": int(CKR_MECHANISM_INVALID),
     "CKR_OK": int(CKR_OK),
     "CKR_OPERATION_ACTIVE": int(CKR_OPERATION_ACTIVE),
     "CKR_OPERATION_NOT_INITIALIZED": int(CKR_OPERATION_NOT_INITIALIZED),
     "CKR_UNWRAPPING_KEY_HANDLE_INVALID": int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+    "CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT": int(CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT),
     "CKR_WRAPPING_KEY_HANDLE_INVALID": int(CKR_WRAPPING_KEY_HANDLE_INVALID),
+    "CKR_WRAPPING_KEY_TYPE_INCONSISTENT": int(CKR_WRAPPING_KEY_TYPE_INCONSISTENT),
 }
 
 # Defined RVs, one of which is outside each row's expected set (drives nonspec_reject).
@@ -137,6 +148,31 @@ def test_expected_pass(case: tuple[str, str, tuple[str, ...], str]) -> None:
     module, func, phases, rv_name = case
     _expect_pass(module, _record(phases, _RV_BY_NAME[rv_name], func), func)
     assert C.get_records() == []
+
+
+_ANY_KEY, _UNWRAPS = "CKR_KEY_HANDLE_INVALID", "CKR_UNWRAPPING_KEY_HANDLE_INVALID"
+_HANDLE_CASES = [
+    (module, func, phases, code)
+    for module, func, phases, _expected in _TABLE
+    for code in {
+        "C_DecapsulateKey": (_ANY_KEY, _UNWRAPS),
+        "C_DecapsulateKey_NULLs": (_ANY_KEY, _UNWRAPS),
+        "C_WrapKeyAuthenticated": (_ANY_KEY, "CKR_WRAPPING_KEY_HANDLE_INVALID"),
+    }.get(func, (_ANY_KEY,) if "Init" in func or "Encapsulate" in func else ())
+]
+
+
+@pytest.mark.parametrize(
+    "case", _HANDLE_CASES, ids=[f"{m}:{f}:{r}" for m, f, _p, r in _HANDLE_CASES]
+)
+def test_the_code_for_a_bad_handle_fits_only_without_a_key(
+    case: tuple[str, str, tuple[str, ...], str],
+) -> None:
+    module, func, phases, rv_name = case
+    record = _record(phases, _RV_BY_NAME[rv_name], func)
+    _expect_pass(module, f"NO_KEY:C_GenerateKey:0x00000070\n{record}", func)
+    with pytest.raises(pytest.xfail.Exception, match="non-spec rejection"):
+        _MODULES[module]._check(0, record, "", func)
 
 
 def _wrong_cases() -> list[tuple[str, str, tuple[str, ...], str]]:

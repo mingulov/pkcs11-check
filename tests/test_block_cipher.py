@@ -197,12 +197,12 @@ def test_probes_that_name_ecb_are_about_ecb() -> None:
         )
         for path in _PROBES.glob("*.py")
     }
-    # Zero length per mode; key policy; a sign, verify or KEM call with a cipher; unwrap by mode.
+    # Zero length per mode; key policy; a sign or verify call with a cipher; unwrap by mode.
     assert {name: n for name, n in names.items() if n} == {
         "api_boundary.py": 1,
         "ckr_raw_state.py": 1,
         "ckr_v30_raw.py": 2,
-        "ckr_v32_raw.py": 5,
+        "ckr_v32_raw.py": 1,
         "operation_state_uaf.py": 3,
         "secret_key_value_len.py": 2,
     }

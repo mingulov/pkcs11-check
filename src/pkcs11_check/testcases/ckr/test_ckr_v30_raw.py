@@ -23,10 +23,12 @@ import pytest
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     pin_from_config,
@@ -44,10 +46,13 @@ _SKIP_TOKENS_BY_FUNCTION: dict[str, frozenset[str]] = {
     "C_SessionCancel": frozenset({"v2.40_only", "no_v3_funcs", "no_SessionCancel"}),
 }
 
-# The probes give key handle 0, so more than one thing is wrong with the request, and "any of
-# the applicable error codes may be returned" (PKCS#11 v3.2, "More on relative priorities of
-# Cryptoki errors").
-_WRONG_MECHANISM_OR_KEY = (CKR_MECHANISM_INVALID, CKR_KEY_HANDLE_INVALID)
+# CKM_AES_ECB fits the key of the probe and only not the function. No key fits CKM_SHA256.
+_NOT_FOR_THIS = (CKR_MECHANISM_INVALID,)
+_NOT_WITH_A_KEY = (CKR_MECHANISM_INVALID, CKR_KEY_TYPE_INCONSISTENT)
+# Without a key the probe gives handle 0. Then more than one thing is wrong with the request, and
+# "any of the applicable error codes may be returned" (PKCS#11 v3.2, "More on relative priorities
+# of Cryptoki errors").
+_WITHOUT_KEY = (CKR_KEY_HANDLE_INVALID,)
 
 
 def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
@@ -76,13 +81,15 @@ def _check(rc: int, out: str, err: str, func: str) -> None:
     # RV would turn "the module does not implement this at all" into a silent pass, which
     # both inflates PASS counts and erases the observation from the report.
     expected_rvs = {
-        "C_MessageEncryptInit": _WRONG_MECHANISM_OR_KEY,
+        "C_MessageEncryptInit": _NOT_WITH_A_KEY,
         "C_EncryptMessage": (CKR_OPERATION_NOT_INITIALIZED,),
-        "C_MessageDecryptInit": _WRONG_MECHANISM_OR_KEY,
-        "C_MessageSignInit": _WRONG_MECHANISM_OR_KEY,
-        "C_MessageVerifyInit": _WRONG_MECHANISM_OR_KEY,
+        "C_MessageDecryptInit": _NOT_WITH_A_KEY,
+        "C_MessageSignInit": _NOT_FOR_THIS,
+        "C_MessageVerifyInit": _NOT_FOR_THIS,
         "C_SessionCancel": (CKR_OK,),
     }.get(func, (CKR_ARGUMENTS_BAD,))
+    if not used_a_real_key(out):
+        expected_rvs = (*expected_rvs, *_WITHOUT_KEY)
     return _check_protocol(rc, out, err, func, expected_phases, expected_rvs)
 
 
