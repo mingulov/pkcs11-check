@@ -458,6 +458,7 @@ def probe_main(
     probe_lines.listen()
     write_protection.tell_parent()
     red_zones.tell_parent()
+    red_zones.watch_pages(red_zones.WATCH_ENV in os.environ)
     without_login.probe_started(os.environ)
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)

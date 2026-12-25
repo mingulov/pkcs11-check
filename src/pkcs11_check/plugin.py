@@ -693,6 +693,20 @@ def register_cli_vendor_mechanisms(specs: list[str] | None) -> dict[int, str]:
     return mapping
 
 
+def _watch_memory(config: pytest.Config) -> None:
+    """The buffers of the calls of this run stand next to pages that nobody may touch."""
+    from pkcs11_check.config import ConfigurationError
+    from pkcs11_check.config_layers import load_selection_config
+    from pkcs11_check.raw import red_zones
+
+    try:
+        wanted = load_selection_config().watch_memory
+    except ConfigurationError:
+        return  # the fixture with the settings says what is wrong
+    red_zones.watch_pages(wanted)
+    config.add_cleanup(lambda: red_zones.watch_pages(False))
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Register pkcs11-check custom markers and per-session stash state."""
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
@@ -736,6 +750,7 @@ def pytest_configure(config: pytest.Config) -> None:
                 with contextlib.suppress(OSError, ValueError):
                     log._write_json_data(record)
 
+        _watch_memory(config)
         share_requests(write, os.environ.get(WORKER_ENV, ""))
         share_objects(durability_dir(), os.environ.get(WORKER_ENV, ""))
 

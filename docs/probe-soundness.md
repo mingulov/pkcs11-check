@@ -159,7 +159,8 @@ locations in a mechanism parameter that the standard calls an output are in a ta
 
 Tests need nothing for this, and it works in probe processes too. It makes no further call to the
 module, takes a few microseconds for each call, and has no switch: without it the module would write
-into the memory of the test process, and a later test would pay for that.
+into the memory of the test process, and a later test would pay for that. Reads have one, see the
+end of this page.
 
 Not looked at, and counted by `red_zones.left_out()`: a buffer that is smaller than the length that
 the test declares, memory that Python did not allocate (a honeypot, a bad pointer on purpose),
@@ -170,7 +171,6 @@ parameter of a vendor-defined mechanism is left alone, because only the vendor k
 
 What it cannot see:
 
-- Reading behind a buffer.
 - A write that is farther away than a zone. A write farther behind may hit the memory of the
   process, as before.
 - A write behind an output inside a mechanism parameter (an IV, a tag, key material), or behind a
@@ -191,7 +191,35 @@ If you cannot check all three, it is a finding. Report it.
 
 `raw/forbidden_pages.py` has memory for the arguments of a call, in which a buffer ends directly in
 front of a page that has never been used, or starts directly behind one. After the call the kernel
-tells (`mincore`) whether that page is in use now. A read beside the buffer is found that way, and
-so is a pointer that the module kept and used after the call. No signal handler is installed, so a
-crash of the module ends exactly as without this. How far behind the buffer a read was is not
-known, only that it was in the next page. It works on Linux; elsewhere `available()` is false.
+tells (`mincore`) whether that page is in use now. No signal handler is installed, so a crash of the
+module ends exactly as without this. How far behind the buffer a read was is not known, only that it
+was in the next page.
+
+The call layer puts the arguments of every call there: data, PINs, labels, templates and each value
+in them, mechanism parameters and what they point to, and outputs. A read beside one of them fails
+the test that made the call, as `self_contradiction`, one step less severe than a write, and the
+finding names the function, the argument or field, and the side. The result of the test itself
+stays. Seven of eight buffers stand in front of such a page and one behind it. Which one that is
+follows from the name of the test and the number of the call in it, so it is the same in a repeat.
+
+A module that copies whole blocks of 16 bytes and so reads over the end of the data is found too,
+and that is right: the application may have no memory there. Reads of whole blocks that stay in the
+same page, as `strlen` of the C library makes them, are not.
+
+A structure in such memory is a copy, and its pointers lead to copies. A wrong pointer there would
+send wrong data to the module, so nothing is guessed: `raw/pointer_fields.py` lists for each pointer
+where its length is, and a meta-test fails for a new one. A pointer stays as the test made it if the
+declared length is more than there is, if the memory is not known, or if the field may be an output.
+
+It works on Linux. Elsewhere the run says once at its end that it did not look for reads. Set
+`watch_memory` (`P11TEST_WATCH_MEMORY`) to `false` to do without it, for example to see whether a
+result comes from the other addresses. Writes are watched in any case.
+
+What it cannot see:
+
+- A read in the rest of the page of the buffer itself, on the other side of it.
+- A read beside an output of which the caller has more than it declares, beside a number or a value
+  in `C_GetAttributeValue`, and beside data of more than 64 KiB.
+- Everything that is left alone above: lies about a length, asynchronous sessions, parameters of
+  vendors, plain `ctypes` calls.
+- If threads make calls at the same time, a thread of the module that reads for another call.

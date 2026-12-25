@@ -745,7 +745,7 @@ def _record_accepted_writes(report: Any) -> None:
 
 
 def _record_red_zones(report: Any) -> None:
-    """A write next to a buffer, or to data of the caller, is a finding, however the test ended.
+    """A module used memory that was not for it. That is a finding, however the test ended.
 
     The result of the test itself stays. This comes after every step that may turn a failure
     into a skip or an expected failure.
@@ -754,19 +754,29 @@ def _record_red_zones(report: Any) -> None:
     from pkcs11_check.raw import red_zones
     from pkcs11_check.raw.rv import ckr_name
 
+    # A write outside a buffer damages the application. A read can end it, or get data that is not
+    # for the module. Of its own data the standard only says which locations receive something,
+    # and that the same call may follow with the same data.
+    verdicts = {
+        "wrote": ("self_contradiction", "policy"),
+        "read": ("self_contradiction", "metadata"),
+        "changed": ("wrong_result", "metadata"),
+    }
     for finding in red_zones.take_findings():
-        # Outside a buffer it damages the application. Of its own data the standard only says
-        # which locations receive something, and that the same call may follow with the same data.
+        reason, kind = verdicts[finding.how]
+        reads = finding.how == "read"
         classification.record_as(
-            "self_contradiction" if finding.outside else "wrong_result",
-            kind="policy" if finding.outside else "metadata",
-            label=f"{finding.function}: {finding.where}",
+            reason,
+            kind=kind,
+            label=f"{finding.function}: {'read next to ' if reads else ''}{finding.where}",
             operation=finding.function,
             mechanism=finding.mechanism,
             inherit_mechanism=False,
-            expected="only the output of the call is written",
+            expected="only the declared bytes are read"
+            if reads
+            else "only the output of the call is written",
             actual=ckr_name(finding.rv),
-            spec_ref="PKCS#11 v3.2 Sec.5.2",
+            spec_ref=None if reads else "PKCS#11 v3.2 Sec.5.2",
             summary=finding.text,
         )
     if getattr(report, "when", None) == "teardown":

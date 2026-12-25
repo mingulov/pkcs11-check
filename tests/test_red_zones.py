@@ -20,7 +20,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check import plugin
 from pkcs11_check._plugin_report_attach import _attach_classification_to_report
-from pkcs11_check.raw import known_state, metadata_std, red_zones
+from pkcs11_check.raw import forbidden_pages, known_state, metadata_std, red_zones
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11
 from pkcs11_check.raw.pack import attr_bytes, attr_template, attr_ulong, mech_bytes, template
@@ -43,11 +43,16 @@ SESSION = 7
 Buffer = ctypes.c_ubyte * 32
 
 
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
+@pytest.fixture(autouse=True, params=["zones", "pages"])
+def _fresh(request: pytest.FixtureRequest) -> Any:
+    """All of this holds as well if the buffers stand next to pages that nobody may touch."""
     resets = (C.clear, known_state.forget_everything, red_zones.forget_everything)
     for reset in resets:
         reset()
+    if request.param == "pages":
+        if why := forbidden_pages.why_not():
+            pytest.skip(why)
+        red_zones.watch_pages()
     yield
     for reset in resets:
         reset()
@@ -155,9 +160,9 @@ def test_what_is_left_out_is_little() -> None:
         (-1, 1, "wrote in front of argument 4 (CK_BYTE_PTR), which has 32 bytes: byte 1 in "),
         (-9, 4, "in front of it, between byte 6 and byte 9, changed"),
         (32, 1, "wrote behind argument 4 (CK_BYTE_PTR), which has 32 bytes: byte 1 behind it"),
-        (33, 3, "3 bytes behind it, between byte 2 and byte 4, changed"),
+        (33, 3, "bytes behind it, between byte 2 and byte 4, changed"),
         (32 + 199, 1, "byte 200 behind it changed"),
-        (32, 256, "256 bytes behind it, between byte 1 and byte 256 or further, changed"),
+        (32, 256, "bytes behind it, between byte 1 and byte 256"),
     ],
 )
 def test_a_write_next_to_an_output_is_found(offset: int, count: int, says: str) -> None:
@@ -236,7 +241,7 @@ def test_a_correct_call_has_no_finding() -> None:
 def test_a_long_write_behind_an_output_does_not_reach_the_length() -> None:
     raw = _digest_that(lambda _data, out, _length: _write(out, 32, 1024))
     assert _digest(raw, Buffer(), 32) == 32
-    assert "between byte 1 and byte 256 or further" in _found().text
+    assert "bytes behind it, between byte 1 and byte " in _found().text
 
 
 def test_an_output_shorter_than_its_buffer_is_right() -> None:
@@ -482,7 +487,10 @@ def test_a_changed_template_is_found(what: str) -> None:
     finding = _found()
     assert handle.value == 5 and not finding.outside
     argument = "argument 2 (CK_ATTRIBUTE_PTR)"
-    assert finding.where == (argument if what == "type" else f"data that {argument} points to")
+    if what == "type":
+        assert finding.where == argument
+    else:
+        assert finding.where.startswith(f"data that {argument} points to")
 
 
 @pytest.mark.parametrize("offset", [0, 16, 31, 32])
@@ -976,7 +984,9 @@ def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
 def test_the_runner_takes_the_lines_out(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, "_test_file", "test_a.py")
     monkeypatch.setattr(runner, "_test_timeout", None)
-    line = red_zones.LINE + json.dumps(["C_Digest", None, True, "argument 4", "C_Digest wrote", 0])
+    line = red_zones.LINE + json.dumps(
+        ["C_Digest", None, "wrote", "argument 4", "C_Digest wrote", 0]
+    )
     result = run_probe("_echo", {"module_path": "m.so", "marker": f"before\n{line}\nafter"})
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:2] == ["ECHO_MARKER:before", "after"]

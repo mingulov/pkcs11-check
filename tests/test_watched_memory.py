@@ -1,0 +1,835 @@
+"""A module that reads next to a buffer is found, wherever the buffer is, and a correct one is not.
+
+Each fault stands next to the correct behaviour that looks most like it. The module gets copies,
+also of structures that point to other memory, so this is also about every byte of them.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check import plugin
+from pkcs11_check._plugin_report_attach import _record_red_zones
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.raw import forbidden_pages, known_state, pointer_fields, red_zones
+from pkcs11_check.raw import pack_mechanisms as packers
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11
+from pkcs11_check.raw.pack import (
+    _mech_struct,
+    attr_bytes,
+    attr_template,
+    attr_ulong,
+    mech_bytes,
+    template,
+)
+from pkcs11_check.raw.types_std import CK_ATTRIBUTE, CK_ULONG
+from pkcs11_check.testcases._probes.runner import run_probe
+
+OK = int(ck.CKR_OK)
+SESSION = 7
+PAGE = forbidden_pages.PAGE
+why_not = forbidden_pages.why_not()
+watched = pytest.mark.skipif(bool(why_not), reason=why_not or "it can")
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> Iterator[None]:
+    resets = (C.clear, known_state.forget_everything, red_zones.forget_everything)
+    for reset in resets:
+        reset()
+    red_zones.watch_pages()
+    yield
+    for reset in resets:
+        reset()
+
+
+def _module(**functions: Callable[..., int]) -> Any:
+    raw = object.__new__(RawPKCS11)
+    raw.__dict__.update(
+        _funcs={name: _FUNCTION_TYPES[name](each) for name, each in functions.items()},
+        _lib=None,
+        _call_log=defaultdict(int),
+        _call_log_ok=defaultdict(int),
+        _used_mechanisms=set(),
+        _mechanism_counts=Counter(),
+        _rv_trace=None,
+        _rv_trace_total=0,
+    )
+    return raw
+
+
+def _address(pointer: Any) -> int:
+    return ctypes.cast(pointer, ctypes.c_void_p).value or 0
+
+
+def _bytes(data: bytes) -> Any:
+    return (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+
+
+#: A module reads (offset, count) at a buffer of this size.
+_Read = Callable[[int], list[tuple[int, int]]]
+
+
+def _read_all(address: int, size: int, more: _Read) -> bytes:
+    content = ctypes.string_at(address, size)
+    for offset, count in more(size):
+        ctypes.string_at(address + offset, count)
+    return content
+
+
+# -- what each module reads: the calls that take data for the module -----------------------
+
+
+def _digest(more: _Read) -> bytes:
+    seen = []
+
+    def digest(_session: int, data: Any, size: int, _out: Any, out_len: Any) -> int:
+        seen.append(_read_all(_address(data), size, more))
+        out_len[0] = 32
+        return OK
+
+    size = CK_ULONG(32)
+    data = _bytes(b"some data")
+    out = (ctypes.c_ubyte * 32)()
+    assert _module(C_Digest=digest).C_Digest(SESSION, data, 9, out, ctypes.byref(size)) == OK
+    return seen[0]
+
+
+def _login(more: _Read) -> bytes:
+    seen = []
+
+    def login(_session: int, _user: int, pin: Any, size: int) -> int:
+        seen.append(_read_all(_address(pin), size, more))
+        return OK
+
+    assert _module(C_Login=login).C_Login(SESSION, 1, _bytes(b"12345678"), 8) == OK
+    return seen[0]
+
+
+def _label(more: _Read) -> bytes:
+    seen = []
+
+    def init_token(_slot: int, _pin: Any, _size: int, label: Any) -> int:
+        seen.append(_read_all(_address(label), 32, more))
+        return OK
+
+    label = _bytes(b"a token".ljust(32))
+    assert _module(C_InitToken=init_token).C_InitToken(0, _bytes(b"1234"), 4, label) == OK
+    return seen[0]
+
+
+def _create(more: _Read, row: int) -> bytes:
+    """Read the template itself, or the value in one of its rows."""
+    seen = []
+
+    def create(_session: int, rows: Any, count: int, handle: Any) -> int:
+        handle[0] = 5
+        if row < 0:
+            seen.append(_read_all(_address(rows), count * ctypes.sizeof(CK_ATTRIBUTE), more))
+        else:
+            seen.append(_read_all(rows[row].pValue, rows[row].ulValueLen, more))
+        return OK
+
+    given = template(attr_ulong(ck.CKA_CLASS, 4), attr_bytes(ck.CKA_TOKEN, b"\1"))
+    handle = CK_ULONG()
+    raw = _module(C_CreateObject=create)
+    assert raw.C_CreateObject(SESSION, given.array, given.count, ctypes.byref(handle)) == OK
+    assert handle.value == 5
+    return seen[0]
+
+
+def _decrypt_init(more: _Read, name: str) -> bytes:
+    """Read the parameter of CKM_AES_GCM, or what one of its pointers has."""
+    seen = []
+
+    def init(_session: int, mechanism: Any, _key: int) -> int:
+        given = mechanism[0]
+        parameter = ctypes.cast(given.pParameter, ctypes.POINTER(ck.CK_GCM_PARAMS))[0]
+        places = {
+            "mechanism": (_address(mechanism), ctypes.sizeof(ck.CK_MECHANISM)),
+            "parameter": (given.pParameter, given.ulParameterLen),
+            "pIv": (_address(parameter.pIv), parameter.ulIvLen),
+            "pAAD": (_address(parameter.pAAD), parameter.ulAADLen),
+        }
+        seen.append(_read_all(*places[name], more))
+        return OK
+
+    mechanism = packers.mech_gcm(ck.CKM_AES_GCM, _NONCE, aad=b"more data")
+    raw = _module(C_DecryptInit=init)
+    assert raw.C_DecryptInit(SESSION, mechanism.byref(), 1) == OK
+    return seen[0]
+
+
+def _iv(more: _Read) -> bytes:
+    seen = []
+
+    def init(_session: int, mechanism: Any, _key: int) -> int:
+        seen.append(_read_all(mechanism[0].pParameter, mechanism[0].ulParameterLen, more))
+        return OK
+
+    mechanism = mech_bytes(ck.CKM_AES_CBC, bytes(range(16)))
+    raw = _module(C_EncryptInit=init)
+    assert raw.C_EncryptInit(SESSION, mechanism.byref(), 1) == OK
+    return seen[0]
+
+
+_ATTRIBUTES = "argument 2 (CK_ATTRIBUTE_PTR)"
+_MECHANISM = "argument 2 (CK_MECHANISM_PTR)"
+#: What reads, what the module has to see (None: not told), and how the finding names the place.
+_PLACES: dict[str, tuple[Callable[[_Read], bytes], bytes | None, str]] = {
+    "data": (_digest, b"some data", "argument 2 (CK_BYTE_PTR), which has 9 bytes"),
+    "PIN": (_login, b"12345678", "argument 3 (CK_UTF8CHAR_PTR), which has 8 bytes"),
+    "label": (_label, b"a token".ljust(32), "argument 4 (CK_UTF8CHAR_PTR), which has 32 bytes"),
+    "template": (lambda more: _create(more, -1), None, f"{_ATTRIBUTES}, which has 48 bytes"),
+    "attribute": (
+        lambda more: _create(more, 1),
+        b"\1",
+        f"data that {_ATTRIBUTES} points to for CKA_TOKEN, which has 1 byte:",
+    ),
+    "mechanism": (lambda more: _decrypt_init(more, "mechanism"), None, f"{_MECHANISM}, which"),
+    "parameter": (
+        lambda more: _decrypt_init(more, "parameter"),
+        None,
+        f"data that {_MECHANISM} points to with pParameter, which has 48 bytes",
+    ),
+    "GCM IV": (
+        lambda more: _decrypt_init(more, "pIv"),
+        b"twelve bytes",
+        f"data that {_MECHANISM} points to with pIv, which has 12 bytes",
+    ),
+    "AAD": (
+        lambda more: _decrypt_init(more, "pAAD"),
+        b"more data",
+        f"data that {_MECHANISM} points to with pAAD, which has 9 bytes",
+    ),
+    "CBC IV": (
+        _iv,
+        bytes(range(16)),
+        f"data that {_MECHANISM} points to with pParameter, which has 16 bytes",
+    ),
+}
+
+
+def _in_blocks(size: int) -> list[tuple[int, int]]:
+    return [(at, 16) for at in range(0, size, 16)]
+
+
+_BEHIND: dict[str, _Read] = {
+    "1 byte": lambda size: [(size, 1)],
+    "8 bytes": lambda size: [(size, 8)],
+    "64 bytes": lambda size: [(size, 64)],
+    "as a CK_ULONG": lambda size: [(size - 1, 8)],
+    "a row more": lambda size: [(size, ctypes.sizeof(CK_ATTRIBUTE))],
+}
+
+
+@watched
+@pytest.mark.parametrize("read", _BEHIND.values(), ids=_BEHIND)
+@pytest.mark.parametrize(("call", "content", "where"), _PLACES.values(), ids=_PLACES)
+def test_a_read_behind_is_found(
+    call: Callable[[_Read], bytes], content: bytes | None, where: str, read: _Read
+) -> None:
+    findings = []
+    for _ in range(red_zones._START_EVERY):
+        seen = call(read)
+        assert content is None or seen == content
+        red_zones._state.seen.clear()
+        findings.append(red_zones.take_findings())
+    # Once the buffer is at the other side of its page, where this is not seen.
+    assert sorted(map(len, findings)) == [0] + [1] * (red_zones._START_EVERY - 1)
+    finding = max(findings)[0]
+    assert finding.how == "read" and not finding.outside
+    assert f"read behind {where}" in finding.text
+    assert "the application may have no memory there" in finding.text
+
+
+@watched
+@pytest.mark.parametrize("count", [1, 8, 64])
+@pytest.mark.parametrize(("call", "content", "where"), _PLACES.values(), ids=_PLACES)
+def test_a_read_in_front_is_found_now_and_then(
+    call: Callable[[_Read], bytes], content: bytes | None, where: str, count: int
+) -> None:
+    findings = []
+    for _ in range(red_zones._START_EVERY):
+        call(lambda _size: [(-count, count)])
+        findings += red_zones.take_findings()
+    (finding,) = findings
+    assert f"read in front of {where}" in finding.text
+
+
+@pytest.mark.parametrize(("call", "content", "where"), _PLACES.values(), ids=_PLACES)
+def test_a_module_that_reads_all_of_it_is_right(
+    call: Callable[[_Read], bytes], content: bytes | None, where: str
+) -> None:
+    for _ in range(3 * red_zones._START_EVERY):
+        seen = call(lambda size: [(0, size), (size - 1, 1), (size, 0), (0, 1)])
+        assert content is None or seen == content
+    assert not red_zones.take_findings()
+
+
+@watched
+def test_a_pin_is_no_string() -> None:
+    """There is no NUL behind it, so strlen reads more. A module may look for one inside it."""
+    libc = ctypes.CDLL(None)
+    libc.strlen.argtypes = libc.memchr.argtypes = None
+    libc.strlen.argtypes = [ctypes.c_void_p]
+    libc.memchr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
+    libc.memchr.restype = ctypes.c_void_p
+
+    def login(find: Callable[[int, int], object]) -> Any:
+        def function(_session: int, _user: int, pin: Any, size: int) -> int:
+            find(_address(pin), size)
+            return OK
+
+        return _module(C_Login=function)
+
+    strnlen = login(lambda pin, size: libc.memchr(pin, 0, size))
+    strlen = login(lambda pin, _size: libc.strlen(pin))
+    for raw, expected in ((strnlen, 0), (strlen, 1)):
+        for _ in range(red_zones._START_EVERY):
+            raw.C_Login(SESSION, 1, _bytes(b"12345678"), 8)
+        assert len(red_zones.take_findings()) == expected
+
+
+@watched
+@pytest.mark.parametrize(("size", "expected"), [(32, 0), (33, 1), (48, 0)])
+def test_blocks_of_16_bytes_end_where_the_data_ends(size: int, expected: int) -> None:
+    def digest(_session: int, data: Any, size: int, _out: Any, out_len: Any) -> int:
+        for offset, count in _in_blocks(size):
+            ctypes.string_at(_address(data) + offset, count)
+        out_len[0] = 0
+        return OK
+
+    raw, length = _module(C_Digest=digest), CK_ULONG(32)
+    out = (ctypes.c_ubyte * 32)()
+    for _ in range(red_zones._START_EVERY):
+        raw.C_Digest(SESSION, _bytes(bytes(size)), size, out, ctypes.byref(length))
+        length.value = 32
+    assert len(red_zones.take_findings()) == expected
+
+
+# -- outputs ------------------------------------------------------------------------------
+
+
+def _output(use: Callable[[int, int], object]) -> bytes:
+    def digest(_session: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
+        use(_address(out), out_len[0])
+        ctypes.memmove(out, bytes(range(1, 33)), 32)
+        out_len[0] = 32
+        return OK
+
+    raw, length, out = _module(C_Digest=digest), CK_ULONG(32), (ctypes.c_ubyte * 32)()
+    assert raw.C_Digest(SESSION, _bytes(b"abc"), 3, out, ctypes.byref(length)) == OK
+    return bytes(out)
+
+
+@watched
+def test_a_read_next_to_an_output_is_found() -> None:
+    for _ in range(red_zones._START_EVERY):
+        assert _output(lambda out, size: ctypes.string_at(out + size, 1)) == bytes(range(1, 33))
+    finding = red_zones.take_findings()[0]
+    assert "read behind argument 4 (CK_BYTE_PTR), which has 32 bytes" in finding.text
+
+
+def test_an_output_may_be_used_for_the_work() -> None:
+    def scratch(out: int, size: int) -> None:
+        ctypes.memset(out, 0xA5, size)
+        assert ctypes.string_at(out, size) == b"\xa5" * size
+
+    for _ in range(2 * red_zones._START_EVERY):
+        assert _output(scratch) == bytes(range(1, 33))
+    assert not red_zones.take_findings()
+
+
+@watched
+@pytest.mark.parametrize("offset", [-1, -200, -300, -PAGE, 32, 232, 332, 31 + PAGE])
+def test_a_write_next_to_an_output_is_found_at_each_side(offset: int) -> None:
+    """In the zone, or in the page behind it."""
+    place = f"byte {offset - 31} behind it" if offset > 0 else f"byte {-offset} in front of it"
+    found = 0
+    for _ in range(red_zones._START_EVERY):
+        _output(lambda out, _size: ctypes.memset(out + offset, 0x5A, 1))
+        findings = red_zones.take_findings()
+        assert all(each.outside and place in each.text for each in findings), findings
+        found += len(findings)
+        red_zones._state.seen.clear()
+    # Behind the zone, and before the page there is watched, is some memory that nobody sees.
+    is_in_zone = -red_zones.ZONE <= offset < 32 + red_zones.ZONE
+    assert found == red_zones._START_EVERY if is_in_zone else found
+
+
+# -- the copies ---------------------------------------------------------------------------
+
+
+_NONCE, _RANDOM = b"twelve bytes", bytes(range(32))
+
+
+def _to(thing: Any) -> Any:
+    return ctypes.cast(thing, ctypes.c_void_p)
+
+
+def _key_derivation() -> Any:
+    """Arrays of structures that point to more."""
+    label, made = _bytes(b"a label"), CK_ULONG()
+    inner = template(attr_ulong(ck.CKA_KEY_TYPE, 3), attr_bytes(ck.CKA_ID, b"inner"))
+    data = (ck.CK_PRF_DATA_PARAM * 2)()
+    data[0].type = ck.CK_SP800_108_ITERATION_VARIABLE
+    data[1].type = ck.CK_SP800_108_BYTE_ARRAY
+    data[1].pValue, data[1].ulValueLen = ctypes.addressof(label), 7
+    keys = (ck.CK_DERIVED_KEY * 1)()
+    keys[0].pTemplate = _to(inner.array)
+    keys[0].ulAttributeCount = 2
+    keys[0].phKey = _to(ctypes.pointer(made))
+    params = ck.CK_SP800_108_KDF_PARAMS()
+    params.prfType, params.ulNumberOfDataParams = ck.CKM_SHA256_HMAC, 2
+    params.pDataParams = _to(data)
+    params.ulAdditionalDerivedKeys = 1
+    params.pAdditionalDerivedKeys = _to(keys)
+    owned = [label, made, data, keys, inner.array, *(each.storage for each in inner.array._parts)]
+    return _mech_struct(ck.CKM_SP800_108_COUNTER_KDF, params, "test", owned)
+
+
+def _encrypted_data() -> Any:
+    data = _bytes(bytes(48))
+    params = ck.CK_AES_CBC_ENCRYPT_DATA_PARAMS()
+    params.pData, params.length = _to(data), 48
+    return _mech_struct(ck.CKM_AES_CBC_ENCRYPT_DATA, params, "test", [data])
+
+
+_MECHANISMS: dict[str, Callable[[], Any]] = {
+    "none": lambda: mech_bytes(ck.CKM_AES_KEY_GEN, b""),
+    "bytes": lambda: mech_bytes(ck.CKM_AES_CBC, _RANDOM[:16]),
+    "GCM": lambda: packers.mech_gcm(ck.CKM_AES_GCM, _NONCE, aad=b"more data"),
+    "GCM wrap": lambda: packers.mech_gcm_wrap(ck.CKM_AES_GCM, _NONCE, aad=b"more data"),
+    "CCM": lambda: packers.mech_ccm(ck.CKM_AES_CCM, _NONCE, data_len=5, aad=b"more data"),
+    "CCM wrap": lambda: packers.mech_ccm_wrap(ck.CKM_AES_CCM, _NONCE, data_len=5, aad=b"more"),
+    "ChaCha20": lambda: packers.mech_chacha20(ck.CKM_CHACHA20, _NONCE),
+    "Salsa20": lambda: packers.mech_salsa20(ck.CKM_SALSA20, _RANDOM[:8]),
+    "Poly1305": lambda: packers.mech_chacha20_poly1305(ck.CKM_CHACHA20_POLY1305, _NONCE, b"aad"),
+    "OAEP": lambda: packers.mech_oaep(
+        ck.CKM_RSA_PKCS_OAEP, hash_mech=ck.CKM_SHA256, mgf=ck.CKG_MGF1_SHA256, source_data=b"abc"
+    ),
+    "AES key wrap": lambda: packers.mech_rsa_aes_key_wrap(),
+    "ECDH": lambda: packers.mech_ecdh(
+        ck.CKM_ECDH1_DERIVE, kdf=ck.CKD_SHA256_KDF, public_data=b"\4" * 65, shared_data=b"abc"
+    ),
+    "HKDF": lambda: packers.mech_hkdf(
+        ck.CKM_HKDF_DERIVE, hash_mech=ck.CKM_SHA256, salt=b"salt", info=b"info!"
+    ),
+    "EdDSA": lambda: packers.mech_eddsa(ck.CKM_EDDSA, context_data=b"context"),
+    "ML-DSA": lambda: packers.mech_sign_context(ck.CKM_ML_DSA, context=b"context"),
+    "PBKDF2": lambda: packers.mech_pbkdf2(
+        ck.CKM_PKCS5_PBKD2, salt=b"salt", iterations=5, prf=4, password=b"password"
+    ),
+    "PBE": lambda: packers.mech_pbe(
+        ck.CKM_PBE_MD5_DES_CBC, password=b"secret", salt=bytes(8), iteration=9
+    ),
+    "string": lambda: packers.mech_string_data(ck.CKM_CONCATENATE_BASE_AND_DATA, b"string"),
+    "CBC data": _encrypted_data,
+    "SP 800-108": _key_derivation,
+    "IKE": lambda: packers.mech_ike_prf_derive(
+        ck.CKM_IKE_PRF_DERIVE,
+        prf_mechanism=ck.CKM_SHA256_HMAC,
+        initiator_nonce=b"initiator",
+        responder_nonce=b"responder 2",
+    ),
+    "IKE1": lambda: packers.mech_ike1_prf_derive(
+        ck.CKM_IKE1_PRF_DERIVE,
+        prf_mechanism=ck.CKM_SHA256_HMAC,
+        keygxy_handle=3,
+        initiator_cookie=b"initiato",
+        responder_cookie=b"responde",
+        key_number=1,
+    ),
+    "IKE2": lambda: packers.mech_ike2_prf_plus_derive(
+        ck.CKM_IKE2_PRF_PLUS_DERIVE, prf_mechanism=ck.CKM_SHA256_HMAC, seed_data=b"seeds"
+    ),
+    "TLS KDF": lambda: packers.mech_tls_kdf(
+        ck.CKM_TLS_KDF, ck.CKM_SHA256, b"label", _RANDOM, _RANDOM[::-1], context_data=b"context"
+    ),
+    "TLS keys": lambda: packers.mech_tls12_key_mat(
+        ck.CKM_TLS12_KEY_AND_MAC_DERIVE, _RANDOM, _RANDOM[::-1], ck.CKM_SHA256
+    ),
+    "TLS master key": lambda: packers.mech_tls12_extended_master_key_derive(
+        ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE, ck.CKM_SHA256, b"hash of the session"
+    ),
+    "TLS PRF": lambda: packers.mech_tls_prf(ck.CKM_TLS_PRF, b"seed", b"label", 16),
+    "WTLS keys": lambda: packers.mech_wtls_key_mat(
+        ck.CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE, 1, _RANDOM, _RANDOM[:8], iv_size_bits=64
+    ),
+}
+
+
+def _pointers(kind: Any, address: int, start: int = 0) -> Iterator[tuple[str, str, int, int]]:
+    """The structure, the name and the place of every pointer that is not NULL, and its value.
+
+    From the types alone: `pointer_fields` must not decide what is looked at here.
+    """
+    if issubclass(kind, ctypes.Array):
+        for i in range(kind._length_):
+            yield from _pointers(kind._type_, address, start + i * ctypes.sizeof(kind._type_))
+    elif issubclass(kind, ctypes.Structure):
+        for name, target in (field[:2] for field in kind._fields_):
+            at = start + getattr(kind, name).offset
+            if issubclass(target, ctypes.Structure):
+                yield from _pointers(target, address, at)
+            elif issubclass(target, pointer_fields._POINTERS):
+                if value := ctypes.c_void_p.from_address(address + at).value:
+                    yield kind.__name__, name, at, value
+
+
+def _same_memory(thing: Any, copy: int, owned: list[Any]) -> Counter[str]:
+    """Compare an object of the caller and all it points to with what the module has got."""
+    seen = Counter(read=1)
+    address, size = ctypes.addressof(thing), ctypes.sizeof(thing)
+    there, here = (
+        bytearray(ctypes.string_at(address, size)),
+        bytearray(ctypes.string_at(copy, size)),
+    )
+    for structure, name, at, value in _pointers(type(thing), address):
+        given = ctypes.c_void_p.from_address(copy + at).value
+        assert given
+        place = slice(at, at + ctypes.sizeof(ctypes.c_void_p))
+        here[place] = there[place] = bytes(ctypes.sizeof(ctypes.c_void_p))
+        if (structure, name) in pointer_fields.LEFT_OUT:
+            assert given == value, f"{structure}.{name} is an output"
+            seen["left out"] += 1
+            continue
+        assert (given != value) == (not why_not), f"{structure}.{name}"
+        (target,) = (each for each in owned if ctypes.addressof(each) == value)
+        seen += _same_memory(target, given, owned)
+    assert here == there
+    return seen
+
+
+@pytest.mark.parametrize("make", _MECHANISMS.values(), ids=_MECHANISMS)
+def test_the_module_gets_all_of_a_parameter(make: Callable[[], Any]) -> None:
+    mechanism = make()
+    objects = [
+        each
+        for each in mechanism._keepalive
+        if isinstance(each, ctypes._SimpleCData | ctypes.Array | ctypes.Structure)
+    ]
+    owned = [mechanism.storage, *objects] if mechanism.ck.pParameter else []
+    seen = []
+
+    def init(_session: int, given: Any, _key: int) -> int:
+        assert (_address(given) != ctypes.addressof(mechanism.ck)) == (not why_not)
+        seen.append(_same_memory(mechanism.ck, _address(given), owned))
+        return OK
+
+    raw = _module(C_DecryptInit=init)
+    for _ in range(red_zones._START_EVERY):
+        assert raw.C_DecryptInit(SESSION, mechanism.byref(), 1) == OK
+    assert len(seen) == red_zones._START_EVERY
+    assert not red_zones.take_findings() and not red_zones.left_out()
+
+
+def test_the_module_gets_a_template_in_a_template() -> None:
+    inner = template(attr_ulong(ck.CKA_KEY_TYPE, 3), attr_bytes(ck.CKA_ID, b"inner"))
+    given = template(attr_bytes(ck.CKA_LABEL, b""), attr_template(ck.CKA_WRAP_TEMPLATE, inner))
+    seen = []
+
+    def create(_session: int, rows: Any, count: int, _handle: Any) -> int:
+        row = rows[1]
+        assert (count, row.ulValueLen) == (2, 2 * ctypes.sizeof(CK_ATTRIBUTE))
+        array = ctypes.cast(row.pValue, ctypes.POINTER(CK_ATTRIBUTE))
+        seen.append([ctypes.string_at(array[i].pValue, array[i].ulValueLen) for i in (0, 1)])
+        seen.append([row.pValue, array[1].pValue])
+        ctypes.string_at(array[1].pValue + 5, 1)  # one more
+        return OK
+
+    raw, handle = _module(C_CreateObject=create), CK_ULONG()
+    for _ in range(2):
+        raw.C_CreateObject(SESSION, given.array, given.count, ctypes.byref(handle))
+    assert seen[0] == [bytes(CK_ULONG(3)), b"inner"]
+    findings = red_zones.take_findings()
+    if why_not:
+        assert not findings
+    else:
+        assert f"{_ATTRIBUTES} points to for CKA_ID, which has 5 bytes" in findings[0].text
+
+
+def test_a_changed_copy_changes_the_original() -> None:
+    """The test sees what it would see without a copy, and the pointers in it stay."""
+    mechanism = packers.mech_gcm(ck.CKM_AES_GCM, _NONCE, aad=b"more data")
+    before = bytes(mechanism.ck)
+
+    def init(_session: int, given: Any, _key: int) -> int:
+        parameter = ctypes.cast(given[0].pParameter, ctypes.POINTER(ck.CK_GCM_PARAMS))[0]
+        ctypes.memset(parameter.pAAD + 1, 0x5A, 1)
+        parameter.ulTagBits = 96
+        given[0].mechanism = 1
+        return OK
+
+    _module(C_DecryptInit=init).C_DecryptInit(SESSION, mechanism.byref(), 1)
+    assert len(red_zones.take_findings()) == 3
+    parameter = mechanism.params
+    assert parameter.ulTagBits == 96 and mechanism.ck.mechanism == 1
+    assert ctypes.string_at(parameter.pAAD, 9) == b"mZre data"
+    assert ctypes.string_at(parameter.pIv, 12) == b"twelve bytes"
+    assert bytes(mechanism.ck)[ctypes.sizeof(CK_ULONG) :] == before[ctypes.sizeof(CK_ULONG) :]
+
+
+# -- what a test does on purpose ----------------------------------------------------------
+
+
+def test_a_lie_about_a_length_reaches_the_module() -> None:
+    """Only the caller's memory has what is behind it, and that is not for us to say."""
+    mechanism = packers.mech_gcm(ck.CKM_AES_GCM, _NONCE, aad=b"more data")
+    parameter = mechanism.params
+    parameter.ulAADLen = 1 << 30
+    seen: list[Any] = []
+
+    def init(_session: int, given: Any, _key: int) -> int:
+        copy = ctypes.cast(given[0].pParameter, ctypes.POINTER(ck.CK_GCM_PARAMS))[0]
+        seen.append((_address(copy.pAAD), copy.ulAADLen, given[0].ulParameterLen))
+        return OK
+
+    raw = _module(C_DecryptInit=init)
+    raw.C_DecryptInit(SESSION, mechanism.byref(), 1)
+    size = ctypes.sizeof(parameter)
+    assert seen.pop() == (_address(parameter.pAAD), 1 << 30, size)
+    mechanism.ck.ulParameterLen = 1 << 30
+    raw.C_DecryptInit(SESSION, mechanism.byref(), 1)
+    assert seen.pop()[2] == 1 << 30
+    assert not red_zones.take_findings()
+
+
+def test_a_short_structure_has_what_was_declared() -> None:
+    mechanism = packers.mech_gcm(ck.CKM_AES_GCM, _NONCE, aad=b"more data")
+    mechanism.ck.ulParameterLen = 20  # pIv, ulIvLen, and half of ulIvBits
+    seen = []
+
+    def init(_session: int, given: Any, _key: int) -> int:
+        assert given[0].ulParameterLen == 20
+        seen.append(ctypes.string_at(given[0].pParameter, 20))
+        return OK
+
+    _module(C_DecryptInit=init).C_DecryptInit(SESSION, mechanism.byref(), 1)
+    assert seen == [ctypes.string_at(mechanism.ck.pParameter, 20)]
+    assert not red_zones.take_findings()
+
+
+def test_an_address_that_is_not_ours_reaches_the_module() -> None:
+    seen = []
+
+    def create(_session: int, rows: Any, _count: int, _handle: Any) -> int:
+        seen.append((rows[0].pValue, rows[1].pValue))
+        return OK
+
+    rows = (CK_ATTRIBUTE * 2)()
+    rows[0].type, rows[0].pValue, rows[0].ulValueLen = ck.CKA_ID, 8, 16
+    rows[1].type, rows[1].pValue, rows[1].ulValueLen = ck.CKA_LABEL, None, 16
+    _module(C_CreateObject=create).C_CreateObject(SESSION, rows, 2, ctypes.byref(CK_ULONG()))
+    assert seen == [(8, None)]
+
+
+@pytest.mark.parametrize("mechanism", [ck.CKM_VENDOR_DEFINED | 5, ck.CKM_SKIPJACK_CBC64])
+def test_a_parameter_that_may_be_an_output_stays_where_it_is(mechanism: int) -> None:
+    given = mech_bytes(mechanism, bytes(24))
+    seen = []
+
+    def init(_session: int, copy: Any, _key: int) -> int:
+        seen.append(copy[0].pParameter)
+        return OK
+
+    _module(C_EncryptInit=init).C_EncryptInit(SESSION, given.byref(), 1)
+    assert seen == [given.ck.pParameter]
+
+
+def test_the_parameter_of_a_message_in_parts_stays_where_it_is() -> None:
+    """The tag of C_DecryptMessageNext may come later than the call that gets the parameter."""
+    tag, seen = _bytes(bytes(16)), []
+    given = ck.CK_GCM_MESSAGE_PARAMS(ulTagBits=128, pTag=_to(tag))
+
+    def begin(_session: int, parameter: Any, _size: int, _aad: Any, _aad_size: int) -> int:
+        seen.append(parameter)
+        return OK
+
+    raw = _module(C_DecryptMessageBegin=begin)
+    size = ctypes.sizeof(given)
+    raw.C_DecryptMessageBegin(SESSION, ctypes.byref(given), size, None, 0)
+    assert seen == [ctypes.addressof(given)]
+
+
+# -- sizes, turns and threads -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [0, 1, PAGE, PAGE + 1, forbidden_pages.LARGEST, 1 << 17])
+def test_data_of_each_size_arrives(size: int) -> None:
+    data = bytes(i * 7 % 251 for i in range(size))
+    seen = []
+
+    def digest(_session: int, given: Any, size: int, _out: Any, out_len: Any) -> int:
+        seen.append(ctypes.string_at(_address(given), size))
+        ctypes.string_at(_address(given) + size, 1)
+        out_len[0] = 0
+        return OK
+
+    raw = _module(C_Digest=digest)
+    for _ in range(red_zones._START_EVERY + 1):
+        length = CK_ULONG(0)
+        raw.C_Digest(SESSION, _bytes(data + b"x"), size, _bytes(b"out"), ctypes.byref(length))
+    assert set(seen) == {data}
+    found = 0 if why_not or size > forbidden_pages.LARGEST else 1
+    assert len(red_zones.take_findings()) == found
+    if size > forbidden_pages.LARGEST and not why_not:
+        assert red_zones.left_out()["C_Digest", "large"]
+
+
+@watched
+def test_a_repeated_test_has_its_buffers_at_the_same_side(monkeypatch: pytest.MonkeyPatch) -> None:
+    def sides(test: str) -> list[bool]:
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", f"{test} (call)")
+        found = []
+        for _ in range(20):
+            _digest(lambda size: [(size, 1)])
+            found.append(bool(red_zones.take_findings()))
+            red_zones._state.seen.clear()
+        red_zones.end_of_test()
+        return found
+
+    first = sides("src/a/test_x.py::test_one[AES]")
+    assert first.count(False) in (2, 3)
+    assert sides("other/folder/test_x.py::test_one[AES]") == first
+    others = [sides(f"src/a/test_x.py::test_{i}") for i in range(12)]
+    assert any(each != first for each in others)
+
+
+@watched
+def test_many_calls_use_the_same_memory() -> None:
+    for _ in range(500):
+        _digest(lambda _size: [])
+    assert len(forbidden_pages._idle) <= 4
+    assert not red_zones.take_findings()
+
+
+@watched
+def test_a_module_that_answers_pending_keeps_the_memory() -> None:
+    kept = []
+
+    def digest(_session: int, data: Any, _size: int, _out: Any, _out_len: Any) -> int:
+        kept.append(_address(data))
+        return int(ck.CKR_PENDING)
+
+    before = len(red_zones._given_away)
+    data, length = _bytes(b"abc"), CK_ULONG(32)
+    raw = _module(C_Digest=digest)
+    raw.C_Digest(SESSION, data, 3, (ctypes.c_ubyte * 32)(), ctypes.byref(length))
+    assert len(red_zones._given_away) > before
+    for _ in range(200):
+        _digest(lambda _size: [])
+    assert ctypes.string_at(kept[0], 3) == b"abc"
+    assert not red_zones.take_findings()
+
+
+# -- which pointers there are -------------------------------------------------------------
+
+
+def _structures() -> list[Any]:
+    return [
+        each
+        for each in vars(ck).values()
+        if isinstance(each, type)
+        and issubclass(each, ctypes.Structure)
+        and hasattr(each, "_fields_")
+    ]
+
+
+def test_every_pointer_in_a_structure_is_decided() -> None:
+    pointers = {
+        (kind.__name__, name)
+        for kind in _structures()
+        for name, target in (field[:2] for field in kind._fields_)
+        if issubclass(target, pointer_fields._POINTERS)
+    }
+    copied = {
+        (kind.__name__, each.name)
+        for kind in _structures()
+        for each in pointer_fields.pointer_fields(kind)
+        if any(field[0] == each.name for field in kind._fields_)
+    }
+    assert len(pointers) > 90
+    left_out = set(pointer_fields.LEFT_OUT)
+    assert not copied & left_out, "copied and left out"
+    assert not left_out - pointers, "no such field"
+    assert copied | left_out == pointers, "decide what each pointer is, see pointer_fields"
+
+
+def test_the_length_of_a_pointer_is_in_its_structure() -> None:
+    for kind in _structures():
+        names = {getattr(kind, field[0]).offset: field[0] for field in kind._fields_}
+        for name, offset, lengths, size in pointer_fields.pointer_fields(kind):
+            assert offset in names or not hasattr(kind, name)
+            assert bool(lengths) != bool(size)
+            for place, bits in lengths:
+                assert bits in (1, 8) or bits % 8 == 0
+                if hasattr(kind, name):
+                    length = names[place]
+                    assert "Len" in length or "Bits" in length or length in _OTHER_LENGTHS
+                    in_bits = "Bits" in length or "POLY1305" in kind.__name__ and name == "pNonce"
+                    assert (bits == 1) == in_bits
+
+
+_OTHER_LENGTHS = {
+    "length",
+    "ulCount",
+    "ulAttributeCount",
+    "ulNumberOfDataParams",
+    "ulAdditionalDerivedKeys",
+}
+
+
+# -- the setting, the probes, the verdict -------------------------------------------------
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_the_setting_decides(wanted: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    red_zones.watch_pages(not wanted)
+    monkeypatch.setenv("P11TEST_WATCH_MEMORY", str(int(wanted)))
+    ends: list[Callable[[], object]] = []
+    plugin._watch_memory(SimpleNamespace(add_cleanup=ends.append))  # type: ignore[arg-type]
+    assert bool(red_zones.environment()) == (wanted and not why_not)
+    ends[0]()
+    assert not red_zones.environment()
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+def test_a_probe_does_the_same(wanted: bool) -> None:
+    red_zones.watch_pages(wanted)
+    result = run_probe("_echo", {"module_path": "m.so", "variable": red_zones.WATCH_ENV})
+    assert result.returncode == 0, result.stderr
+    assert f"ECHO_VARIABLE:{wanted and not why_not}" in result.stdout
+
+
+def test_the_run_says_if_it_cannot_look(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(test_cmd, "_said_at_the_end", said)
+    monkeypatch.setattr(forbidden_pages, "why_not", lambda: "")
+    test_cmd._say_if_reads_are_not_seen(True)
+    monkeypatch.setattr(forbidden_pages, "why_not", lambda: "not tried on plan9")
+    test_cmd._say_if_reads_are_not_seen(False)
+    assert not said
+    test_cmd._say_if_reads_are_not_seen(True)
+    assert len(said) == 1 and "not tried on plan9" in said[0]
+
+
+@watched
+def test_a_read_is_less_severe_than_a_write_and_keeps_the_result() -> None:
+    for _ in range(red_zones._START_EVERY):
+        _digest(lambda size: [(size, 1)])
+        _output(lambda out, _size: ctypes.memset(out + 32, 0x5A, 1))
+    _record_red_zones(SimpleNamespace(when="call", outcome="passed"))
+    read, write = C.get_records()
+    assert (read.outcome, read.severity) == ("fail", "HIGH")
+    assert (write.outcome, write.severity) == ("fail", "CRITICAL")
+    assert read.operation == "C_Digest" and "read next to argument 2" in read.label

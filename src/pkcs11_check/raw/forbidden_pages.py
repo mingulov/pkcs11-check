@@ -194,6 +194,68 @@ class Pool:
             self._memory.madvise(mmap.MADV_DONTNEED, start, size)
 
 
+#: Up to so many bytes `Pools` places. A page that was used costs time when it is forgotten.
+LARGEST = 1 << 16
+
+
+class Pools:
+    """The regions for one call at a time: small ones, and a few large ones once they are needed."""
+
+    def __init__(self) -> None:
+        self._small = Pool()
+        self._large: Pool | None = None
+        #: Of earlier calls. The content stays until there is no other region for a new call.
+        self._used: list[Region] = []
+
+    def place(self, data: bytes, tag: object, side: Literal["end", "start"]) -> Region | None:
+        if len(data) > LARGEST:
+            return None
+        if len(data) > PAGE and self._large is None:
+            self._large = Pool(slots=8, room=LARGEST)
+        pool = self._of(len(data))
+        region = pool.place(data, tag, side)
+        if region is None and self._used:
+            self._give_back(self._used)
+            self._used = []
+            region = pool.place(data, tag, side)
+        return region
+
+    def _of(self, size: int) -> Pool:
+        return self._small if self._large is None or size <= PAGE else self._large
+
+    def content(self, region: Region) -> bytes:
+        return self._of(region.size).content(region)
+
+    def take_hits(self) -> list[Hit]:
+        hits = self._small.take_hits()
+        return hits if self._large is None else hits + self._large.take_hits()
+
+    def end_of_call(self, regions: list[Region]) -> None:
+        self._used += regions
+
+    def _give_back(self, regions: list[Region]) -> None:
+        self._small.give_back(region for region in regions if region.size <= PAGE)
+        if self._large is not None:
+            self._large.give_back(region for region in regions if region.size > PAGE)
+
+
+#: Not in use now. Their memory is never freed, so there are only as many as there were calls at
+#: the same time.
+_idle: list[Pools] = []
+
+
+def take() -> Pools:
+    """Regions that no other call uses until `put_back`."""
+    try:
+        return _idle.pop()
+    except IndexError:
+        return Pools()
+
+
+def put_back(pools: Pools) -> None:
+    _idle.append(pools)
+
+
 def _runs(numbers: list[int]) -> list[tuple[int, int]]:
     """The first and last of each group of numbers without a gap."""
     groups = groupby(enumerate(numbers), lambda each: each[1] - each[0])
