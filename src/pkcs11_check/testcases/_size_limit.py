@@ -31,16 +31,13 @@ from pkcs11_check.raw.rv import (
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_MEMORY,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
-    CKR_HOST_MEMORY,
-    CKR_TOKEN_RESOURCE_EXCEEDED,
 )
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 
-#: The last one is also the answer of a token that has to keep all data of an operation and
-#: cannot (PKCS#11 v3.2, EdDSA mechanisms).
-_NO_MEMORY = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_TOKEN_RESOURCE_EXCEEDED)
-_TOO_LONG = (CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_LEN_RANGE, *_NO_MEMORY)
+#: CKR_TOKEN_RESOURCE_EXCEEDED, one of `NO_ROOM_RVS`, is also the answer of a token that has to
+#: keep all data of an operation and cannot (PKCS#11 v3.2, EdDSA mechanisms).
+_TOO_LONG = (CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_LEN_RANGE, *NO_ROOM_RVS)
 #: C_GenerateRandom has no data, and no code for a length that it does not like.
 _TOO_MUCH_RANDOM = (CKR_ARGUMENTS_BAD, *_TOO_LONG)
 
@@ -71,7 +68,7 @@ def _is_about_the_length(function: str, rv: int) -> bool:
 
 def _fail_if_accepted_before(function: str, mechanism: int | None, size: int, rv: int) -> None:
     """Fail if the module took as many bytes, or more, before, unless its memory is full now."""
-    if rv in _NO_MEMORY:
+    if rv in NO_ROOM_RVS:
         return
     before = _accepted.get((function, mechanism), 0)
     if before < size and same_was_accepted(_kind(function, mechanism, size)):

@@ -48,9 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_MEMORY,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
-    CKR_HOST_MEMORY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
@@ -65,6 +63,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._probes.arithmetic_overflow import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
@@ -189,11 +188,10 @@ def _observe_hostile_caller_robustness(
     )
 
 
-# No memory is an honest answer to a size like that.
-_NO_MEMORY_RVS = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
+# `NO_ROOM_RVS`: no memory is an honest answer to a size like that.
 # The length is a valid one, but the output buffer has 256 bytes.
-_DATA_LENGTH_RVS = (CKR_BUFFER_TOO_SMALL, *_NO_MEMORY_RVS)
-_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, *_NO_MEMORY_RVS)
+_DATA_LENGTH_RVS = (CKR_BUFFER_TOO_SMALL, *NO_ROOM_RVS)
+_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, *NO_ROOM_RVS)
 # All attributes after the first are CKA_CLASS without a value.
 _TEMPLATE_RVS = (
     CKR_ACTION_PROHIBITED,
@@ -202,7 +200,7 @@ _TEMPLATE_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-    *_NO_MEMORY_RVS,
+    *NO_ROOM_RVS,
 )
 # These two calls have more than one bad argument, and any of them may be found first.
 _TEMPLATE_OP_RVS: dict[str, tuple[int, ...]] = {
