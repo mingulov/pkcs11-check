@@ -67,10 +67,10 @@ Many tests of 0.3.x skipped, passed or xfailed after any error code. Now they
 read the code:
 
 - A code that is neither standard nor vendor-defined is always a failure.
-- A vendor-defined code is judged like a general refusal
-  (`CKR_FUNCTION_FAILED`): an xfail that names the code, or a failure where
-  the module has just shown that it can do the operation. It is never a skip,
-  and no proof that an attack failed. The report counts these codes.
+- A vendor-defined code is a refusal of unknown meaning: an xfail that names
+  the code, or a failure where the module accepted the same request before. It
+  is never a skip, and no proof that an attack failed. The report counts these
+  codes.
 - A test skips only after a code that means "not offered" or "not allowed".
 - A function that a token flag promises, but that is missing, is an xfail.
 - Where a request must be refused, `CKR_GENERAL_ERROR`, `CKR_DEVICE_ERROR`
@@ -80,8 +80,7 @@ Now a failure:
 
 - `CKR_FUNCTION_FAILED`, `CKR_DEVICE_ERROR`, `CKR_GENERAL_ERROR` or a
   vendor-defined code for a request that the module accepted earlier in the
-  run. These codes give no reason. For a request that never worked, they are
-  an xfail.
+  run.
 - `CKR_OBJECT_HANDLE_INVALID` for a key just made, and
   `CKR_BUFFER_TOO_SMALL` for a buffer of the length the module reported.
 - A wrong result or an unreported refusal that security, `ckr`, certificate
