@@ -60,10 +60,20 @@ def test_full_tag_refusal_is_followed_by_the_unchanged_message(
 def test_full_tag_module_that_refuses_everything_does_not_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    codes = [ck.CKR_ENCRYPTED_DATA_INVALID, ck.CKR_ENCRYPTED_DATA_LEN_RANGE]
     with pytest.raises(pytest.xfail.Exception):
-        _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+        _full_tag(monkeypatch, codes)
     (record,) = classification.get_records()
     assert record.reason == "not_operational"
+
+
+def test_full_tag_module_that_calls_every_message_invalid_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(pytest.fail.Exception, match="valid data invalid"):
+        _full_tag(monkeypatch, [ck.CKR_ENCRYPTED_DATA_INVALID] * 2)
+    (record,) = classification.get_records()
+    assert record.reason == "wrong_result"
 
 
 def test_full_tag_acceptance_still_fails(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -106,12 +106,15 @@ def test_an_accepted_changed_message_fails(monkeypatch: pytest.MonkeyPatch, chan
 def test_a_module_that_refuses_everything_proves_nothing(
     monkeypatch: pytest.MonkeyPatch, refusal: int
 ) -> None:
+    """A code about the data is right until the control, where it is a wrong result."""
     module = _Module(tmm._CHANGED_INPUT_KEY, refusal=refusal)
     module.refuses_everything = True
-    with pytest.raises(pytest.xfail.Exception):
+    about_the_data = refusal == ck.CKR_ENCRYPTED_DATA_INVALID
+    with pytest.raises(pytest.fail.Exception if about_the_data else pytest.xfail.Exception):
         _run(monkeypatch, "tag", module)
-    # A code about the data is excused until the control; another one is noted at once.
-    assert module.decrypted == (2 if refusal == ck.CKR_ENCRYPTED_DATA_INVALID else 1)
+    assert module.decrypted == (2 if about_the_data else 1)
+    if about_the_data:
+        assert classification.get_records()[-1].reason == "wrong_result"
 
 
 @pytest.mark.parametrize("change", CHANGES)
