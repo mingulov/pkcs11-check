@@ -1,5 +1,5 @@
 # EdDSA C_Sign returns CKR_ARGUMENTS_BAD instead of CKR_OK in NSS 3.120 (Ubuntu
-# 26.04 ARM64, 2:3.120-1ubuntu2.2) and 3.135 (MSYS2 clangarm64). Recheck on an NSS
+# 26.04, 2:3.120-1ubuntu2.2) and 3.135 (MSYS2 clangarm64, Fedora 44). Recheck on an NSS
 # upgrade and remove what a newer NSS fixes.
 src/pkcs11_check/testcases/test_eddsa.py::TestEdDSASignVerify::test_sign_verify_roundtrip
 src/pkcs11_check/testcases/test_eddsa.py::TestEdDSASignVerify::test_signature_length
