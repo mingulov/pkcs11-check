@@ -129,6 +129,14 @@ See [file-isolation.md](file-isolation.md) for what they do.
 
 The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a cap on slow work: the slowest legitimate tests (ACVP AES MCT, ~100k chained operations) take around 110s on transport-bound modules. It is at least 1; there is no value for "no limit".
 
+## Tests with threads and processes
+
+| Setting | Env | Default | Layers | Meaning |
+|---|---|---|---|---|
+| `stress_seconds` | `P11TEST_STRESS_SECONDS` | `0` | env > TOML | Each test with several threads or processes repeats its work for so many seconds. `0` does a few rounds. |
+
+Faults that need two calls at the same moment can need thousands of rounds. The default finds the frequent ones and costs little; for the rare ones set `P11TEST_STRESS_SECONDS=60` and select the tests with `--marker stress`. A test uses at most half of `--timeout` for it, so raise that too for a longer run.
+
 ## Output and diagnostics
 
 | Setting | Env | Default | Layers | Meaning |

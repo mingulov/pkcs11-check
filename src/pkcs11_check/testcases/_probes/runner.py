@@ -940,6 +940,18 @@ def set_test_timeout(seconds: float | None, test_file: str | None = None) -> Non
     _test_started = _clock()
 
 
+def stress_time(asked: int) -> tuple[float, int]:
+    """The seconds for a probe that repeats its work for longer, and its limit as a probe.
+
+    ``asked`` is the setting ``stress_seconds``. At most half of the time of the test is used,
+    as the last round may be a slow one.
+    """
+    seconds, limit = float(asked), asked + 90.0
+    if _test_timeout:
+        seconds, limit = min(seconds, _test_timeout / 2), min(limit, _test_timeout * 0.9)
+    return seconds, math.ceil(limit)
+
+
 def half_of_the_time_is_gone() -> bool:
     """Whether the running test used half of its time limit. Without a limit it never does."""
     if not _test_timeout or _test_started is None:
