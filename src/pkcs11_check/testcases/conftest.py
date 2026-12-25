@@ -2009,7 +2009,9 @@ def require_key_handle(handle: int) -> int:
     return handle
 
 
-def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, label: str) -> None:
+def classify_lifecycle_effect(
+    *, claimed_success: bool, effect_observed: bool, label: str, label_tells_all: bool = False
+) -> None:
     """Lifecycle/state self-contradiction classifier.
 
     Args:
@@ -2019,6 +2021,8 @@ def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, l
         effect_observed: the contradicting effect was seen (e.g. the destroyed
             object's tagged content survived, or the read-only value actually
             changed).
+        label_tells_all: the label says already what contradicts what. The usual text speaks
+            of claimed success, which is wrong after a call that returned an error.
 
     - not ``claimed_success`` -> ``xfail`` (prior op did not claim success; the
       module honestly declined, so no contradiction).
@@ -2042,7 +2046,9 @@ def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, l
         "self_contradiction",
         kind="lifecycle",
         label=label,
-        summary=f"{label}: success claimed then contradicted (self-contradiction)",
+        summary=label
+        if label_tells_all
+        else f"{label}: success claimed then contradicted (self-contradiction)",
     )
 
 

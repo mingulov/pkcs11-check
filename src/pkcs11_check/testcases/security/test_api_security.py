@@ -475,8 +475,7 @@ class TestWrapDecryptOracle:
                         claimed=claimed,
                         violated=extracted,
                         label="wrap-decrypt oracle extracts a non-extractable/sensitive key "
-                        "(PKCS#11 v3.2: CKA_WRAP and CKA_DECRYPT should not both "
-                        "be True)",
+                        "(one key may both wrap it and decrypt the wrapped bytes)",
                     )
                 except AssertionError as exc:
                     _return_if_policy_reject_or_xfail_runtime(
