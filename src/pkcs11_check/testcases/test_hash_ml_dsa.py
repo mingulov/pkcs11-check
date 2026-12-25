@@ -54,6 +54,13 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._local_verify import (
+    fail_own_ml_dsa_verify,
+    hash_ml_dsa_mu,
+    ml_dsa_public_key_length,
+    read_value_if_given,
+    require_ml_dsa_signature,
+)
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
@@ -130,6 +137,39 @@ def _hash_message(hash_name: str) -> bytes:
         raise ValueError(f"unsupported generic HashML-DSA hash: {hash_name}") from exc
 
 
+def _check_signature(
+    rs: Any,
+    public_key: int,
+    mechanism: CKM,
+    name: str,
+    hash_name: str,
+    message: bytes,
+    sig: bytes,
+    data: bytes,
+    mech_param: Any = None,
+) -> None:
+    """The host verifies the signature over *message*, and so does the module over *data*.
+
+    A mistake that the module makes in both of its functions would stay unseen without the host.
+    """
+    label = f"CKM_{name} with {hash_name}"
+    value = read_value_if_given(rs, public_key, label=f"{label}: public key")
+    known = value is not None and len(value) == ml_dsa_public_key_length(CKP_ML_DSA_65)
+    mu = hash_ml_dsa_mu(value, hash_name, message) if known and value is not None else b""
+    host_verified = require_ml_dsa_signature(
+        CKP_ML_DSA_65,
+        value,
+        mu,
+        sig,
+        is_mu=True,
+        label=label,
+        mechanism=f"CKM_{name}",
+        key_from="the token",
+    )
+    if not verify_single(rs.raw, rs.sh, public_key, mechanism, data, sig, mech_param=mech_param):
+        fail_own_ml_dsa_verify(label=label, mechanism=f"CKM_{name}", host_verified=host_verified)
+
+
 class TestHashMLDSAGeneric:
     """CKM_HASH_ML_DSA - generic pre-hash ML-DSA (single-part only).
 
@@ -175,11 +215,17 @@ class TestHashMLDSAGeneric:
                     f"CKM_HASH_ML_DSA sign not operational ({hash_name})",
                 )
                 raise
-            assert isinstance(sig, bytes) and len(sig) > 0
-            result = verify_single(
-                rs.raw, rs.sh, pub, CKM_HASH_ML_DSA, digest, sig, mech_param=mech_param
+            _check_signature(
+                rs,
+                pub,
+                CKM_HASH_ML_DSA,
+                "HASH_ML_DSA",
+                hash_name.replace("SHA-", "SHA").replace("-", "_"),
+                _MESSAGE,
+                sig,
+                digest,
+                mech_param,
             )
-            assert result is True
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -214,9 +260,8 @@ class TestHashMLDSAVariants:
             except AssertionError as exc:
                 xfail_if_known_ckr(exc, _SIGN_ERROR_CKRS, f"CKM_{mech_attr} sign not operational")
                 raise
-            assert isinstance(sig, bytes) and len(sig) > 0
-            result = verify_single(rs.raw, rs.sh, pub, mech, _MESSAGE, sig)
-            assert result is True
+            hash_name = mech_attr.removeprefix("HASH_ML_DSA_")
+            _check_signature(rs, pub, mech, mech_attr, hash_name, _MESSAGE, sig, _MESSAGE)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -280,9 +325,8 @@ class TestHashMLDSAVariants:
                     f"CKM_{mech_attr} sign of empty message not operational",
                 )
                 raise
-            assert isinstance(sig, bytes) and len(sig) > 0
-            result = verify_single(rs.raw, rs.sh, pub, mech, b"", sig)
-            assert result is True
+            hash_name = mech_attr.removeprefix("HASH_ML_DSA_")
+            _check_signature(rs, pub, mech, mech_attr, hash_name, b"", sig, b"")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

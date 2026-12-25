@@ -13,6 +13,8 @@ from ctypes import byref
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import mlkem
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
@@ -29,6 +31,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encapsulate_key,
     gen_keypair,
+    import_pqc_public_key,
     read_attributes,
     to_ubyte_buf,
 )
@@ -75,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -82,6 +86,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
+    assert_correct,
     classify_negative_rv,
     classify_refusal,
     has_function,
@@ -943,6 +948,174 @@ class TestMLKEMEncapsulateDecapsulate:
             if wrong_handle:
                 destroy_quietly(rs.raw, rs.sh, wrong_handle)
         C.raise_strongest(hard_results)
+
+
+# The parameter sets that the host library has, too. It has no ML-KEM-512.
+_HOST_PRIVATE_KEYS: dict[str, Any] = {
+    "ML_KEM_768": mlkem.MLKEM768PrivateKey,
+    "ML_KEM_1024": mlkem.MLKEM1024PrivateKey,
+}
+
+
+def _skip_without_ml_kem_on_the_host() -> NoReturn:
+    pytest.skip("the Python package cryptography has no ML-KEM on this host")
+
+
+def _read_shared_secret(rs: Any, handle: int, what: str) -> Any:
+    return _read_attr_or_record(
+        rs.raw,
+        rs.sh,
+        handle,
+        CKA_VALUE,
+        label=f"CKM_ML_KEM:{what} CKA_VALUE readback",
+        mechanism="CKM_ML_KEM",
+    )
+
+
+@pytest.mark.v32
+@pytest.mark.kat
+class TestMLKEMWithAnotherImplementation:
+    """The module and the host library open the ciphertexts of each other.
+
+    A round trip of the module with itself cannot show a mistake that both sides make, such as
+    the rules of a draft of ML-KEM. No private key is imported: many tokens refuse that.
+    """
+
+    @pytest.mark.needs_function("C_DecapsulateKey")
+    def test_module_opens_a_ciphertext_of_the_host(self, p11_module_session: Any) -> None:
+        """The module finds the secret of the host, and another one for a changed ciphertext."""
+        rs = p11_module_session
+        _skip_if_no_ml_kem(rs)
+        pub, priv = _generate_ml_kem_keypair(rs)
+        opened = changed = 0
+        try:
+            public = _read_attr_or_record(
+                rs.raw,
+                rs.sh,
+                pub,
+                CKA_VALUE,
+                label="CKM_ML_KEM_KEY_PAIR_GEN:public-key CKA_VALUE readback",
+                mechanism="CKM_ML_KEM_KEY_PAIR_GEN",
+            )
+            if public is MISSING_ATTRIBUTE:
+                return
+            try:
+                secret, ciphertext = mlkem.MLKEM768PublicKey.from_public_bytes(public).encapsulate()
+            except UnsupportedAlgorithm:
+                _skip_without_ml_kem_on_the_host()
+            except ValueError as exc:
+                classify(
+                    "wrong_result",
+                    kind="crypto",
+                    label="CKM_ML_KEM_KEY_PAIR_GEN:public key",
+                    operation="C_GenerateKeyPair",
+                    mechanism="CKM_ML_KEM_KEY_PAIR_GEN",
+                    summary=(
+                        f"the generated public key of {len(public)} bytes is no ML-KEM-768 key "
+                        f"for another implementation: {exc}"
+                    ),
+                )
+                return
+            opened = _decapsulate_ml_kem_or_xfail(
+                rs, priv, ciphertext, _encap_attrs(), "decapsulate"
+            )
+            found = _read_shared_secret(rs, opened, "secret from a ciphertext of the host")
+            if found is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=found,
+                    expected=secret,
+                    label="ML-KEM-768 secret from a ciphertext of another implementation",
+                    operation="C_DecapsulateKey",
+                    mechanism="CKM_ML_KEM",
+                )
+
+            # FIPS 203: the module encapsulates once more and compares the ciphertexts. Without
+            # that check an attacker who can send ciphertexts learns the private key. The change
+            # moves one coefficient by q/16, and the message inside stays readable up to q/4.
+            wrong = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
+            try:
+                changed = decapsulate_key(
+                    rs.raw, rs.sh, priv, CKM_ML_KEM, wrong, attrs=_encap_attrs()
+                )
+            except CkrAssertionError as exc:
+                reject_or_classify(
+                    exc,
+                    DECAPSULATE_BAD_CIPHERTEXT_RVS,
+                    label="ML-KEM changed ciphertext",
+                    kind="crypto",
+                    operation="C_DecapsulateKey",
+                    mechanism="CKM_ML_KEM",
+                )
+                return
+            if _read_shared_secret(rs, changed, "secret from a changed ciphertext") == secret:
+                classify(
+                    "accepted_invalid",
+                    kind="crypto",
+                    label="ML-KEM changed ciphertext",
+                    operation="C_DecapsulateKey",
+                    mechanism="CKM_ML_KEM",
+                    summary=(
+                        "a changed ciphertext gives the secret of the right one: the module "
+                        "does not check the ciphertext as FIPS 203 requires"
+                    ),
+                )
+        finally:
+            for handle in (pub, priv, opened, changed):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
+
+    @pytest.mark.needs_function("C_EncapsulateKey")
+    @pytest.mark.parametrize("param_set", list(_HOST_PRIVATE_KEYS))
+    def test_host_opens_a_ciphertext_of_the_module(
+        self, p11_module_session: Any, param_set: str
+    ) -> None:
+        """The host finds the secret that the module made for a public key of the host."""
+        rs = p11_module_session
+        _skip_if_no_ml_kem(rs)
+        try:
+            host_key = _HOST_PRIVATE_KEYS[param_set].generate()
+        except UnsupportedAlgorithm:
+            _skip_without_ml_kem_on_the_host()
+        pub = shared = 0
+        try:
+            try:
+                pub = import_pqc_public_key(
+                    rs.raw,
+                    rs.sh,
+                    key_type=int(CKK_ML_KEM),
+                    value=host_key.public_key().public_bytes_raw(),
+                    parameter_set=int(_PARAM_MAP[param_set]),
+                    attrs={CKA_ENCAPSULATE: True},
+                )
+            except CkrAssertionError as exc:
+                if exc.rv == CKR_PARAMETER_SET_NOT_SUPPORTED:
+                    pytest.skip(f"CKP_{param_set}: CKR_PARAMETER_SET_NOT_SUPPORTED")
+                raise
+            shared, ciphertext = _encapsulate_ml_kem_or_xfail(
+                rs, pub, _encap_attrs(), "encapsulate"
+            )
+            label = f"{param_set} ciphertext for a public key of another implementation"
+            assert_correct(
+                actual=len(ciphertext),
+                expected=_ML_KEM_CIPHERTEXT_SIZES[param_set],
+                label=f"{label}: length",
+                operation="C_EncapsulateKey",
+                mechanism="CKM_ML_KEM",
+                final_comparison=False,
+            )
+            sent = _read_shared_secret(rs, shared, "encapsulated secret")
+            if sent is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=sent,
+                    expected=host_key.decapsulate(ciphertext),
+                    label=label,
+                    operation="C_EncapsulateKey",
+                    mechanism="CKM_ML_KEM",
+                )
+        finally:
+            for handle in (pub, shared):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
 
 
 @pytest.mark.v32

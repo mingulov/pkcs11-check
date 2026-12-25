@@ -11,6 +11,7 @@ They are intentionally strict:
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from typing import Any, NoReturn
 
@@ -274,6 +275,34 @@ def ml_dsa_local(
     except UnsupportedAlgorithm:
         return None
     return True
+
+
+#: The last byte of the object identifier of a hash function, 2.16.840.1.101.3.4.2.x, and its
+#: output for HashML-DSA. SHAKE128 gives 32 bytes there, and SHAKE256 64.
+_PRE_HASHES: dict[str, tuple[int, Callable[[bytes], bytes]]] = {
+    "SHA256": (1, lambda data: hashlib.sha256(data).digest()),
+    "SHA384": (2, lambda data: hashlib.sha384(data).digest()),
+    "SHA512": (3, lambda data: hashlib.sha512(data).digest()),
+    "SHA224": (4, lambda data: hashlib.sha224(data).digest()),
+    "SHA3_224": (7, lambda data: hashlib.sha3_224(data).digest()),
+    "SHA3_256": (8, lambda data: hashlib.sha3_256(data).digest()),
+    "SHA3_384": (9, lambda data: hashlib.sha3_384(data).digest()),
+    "SHA3_512": (10, lambda data: hashlib.sha3_512(data).digest()),
+    "SHAKE128": (11, lambda data: hashlib.shake_128(data).digest(32)),
+    "SHAKE256": (12, lambda data: hashlib.shake_256(data).digest(64)),
+}
+
+
+def hash_ml_dsa_mu(public_key: bytes, hash_name: str, message: bytes) -> bytes:
+    """The message representative mu of HashML-DSA with an empty context.
+
+    FIPS 204, algorithms 4 and 7. ``ml_dsa_local`` verifies a signature over it.
+    """
+    last_byte, pre_hash = _PRE_HASHES[hash_name]
+    identifier = bytes.fromhex("06096086480165030402") + bytes([last_byte])
+    formatted = b"\x01\x00" + identifier + pre_hash(message)
+    of_the_key = hashlib.shake_256(public_key).digest(64)
+    return hashlib.shake_256(of_the_key + formatted).digest(64)
 
 
 def ml_dsa_public_key_length(parameter_set: int) -> int:
