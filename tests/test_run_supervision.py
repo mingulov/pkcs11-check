@@ -392,3 +392,46 @@ def test_ctrl_c_is_an_interruption_and_no_crash(tmp_path: Path, answer: str) -> 
     summary = payload["summary"]
     assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
     assert summary["incomplete"] is True
+
+
+_ENDS = {
+    "clean": "pass",
+    "exit": "os._exit(0)",
+    "crash": "os.kill(os.getpid(), signal.SIGSEGV)",
+    "hang": "time.sleep(200)",
+    "interrupt": "time.sleep(200)",
+}
+
+
+@pytest.mark.parametrize("end", _ENDS)
+def test_the_log_of_a_run_is_in_a_private_folder_that_goes_away(tmp_path: Path, end: str) -> None:
+    """Some files have a name that derives from the one of the log, so nobody may be there."""
+    if sys.platform == "win32" and end in ("crash", "interrupt"):
+        pytest.skip("POSIX signals")
+    common, seen = tmp_path / "common", tmp_path / "seen"
+    common.mkdir()
+    body = (
+        "def test_second(request):\n"
+        "    folder = Path(request.config.option.report_log).parent\n"
+        "    said = f'{oct(folder.stat().st_mode & 0o777)} {folder}'\n"
+        f"    Path({str(seen)!r}).write_text(said, encoding='utf-8')\n"
+        f"    {_ENDS[end]}\n"
+    )
+    limit = "5" if end == "hang" else "150"
+    command, env = _command(tmp_path, body, "--timeout", limit)
+    env |= dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(common))
+    process = subprocess.Popen(command, cwd=tmp_path, env=env, start_new_session=True)
+    try:
+        if end == "interrupt":
+            deadline = time.monotonic() + 100
+            while not seen.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.killpg(process.pid, signal.SIGINT)
+        code = process.wait(timeout=200)
+    finally:
+        process.kill()
+    mode, folder = seen.read_text(encoding="utf-8").split(" ", 1)
+    assert Path(folder).parent == common and (sys.platform == "win32" or mode == "0o700")
+    assert (code == 0) is (end == "clean")
+    left = [path.name for path in common.iterdir()]
+    assert not [name for name in left if name.startswith("pkcs11-check-")], left

@@ -76,8 +76,11 @@ def _harness_error_line(stdout: str, stderr: str) -> str | None:
 
 
 def _is_dispatcher_capability_error(stderr: str) -> bool:
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-    return bool(lines and _MISSING_FUNCTION_ERROR.fullmatch(lines[-1]))
+    """Whether Python ended because the module lacks a function. The module may write after it."""
+    _, traceback, rest = stderr.rpartition("Traceback (most recent call last):")
+    lines = [line for line in rest.splitlines() if line.strip() and not line[0].isspace()]
+    raised = lines[0 if traceback else -1] if lines else ""
+    return _MISSING_FUNCTION_ERROR.fullmatch(raised.strip()) is not None
 
 
 _OBSERVED_TERMINATION_KINDS = frozenset(

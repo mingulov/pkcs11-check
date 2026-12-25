@@ -8,7 +8,6 @@ and call these helpers in unchanged order from pytest_runtest_makereport/teardow
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, cast
@@ -41,7 +40,7 @@ from pkcs11_check.core.crash_codes import (
 from pkcs11_check.core.crash_codes import (
     ctypes_access_violation_code as _ctypes_access_violation_code,
 )
-from pkcs11_check.core.nodeids import item_nodeid
+from pkcs11_check.core.nodeids import item_nodeid, testcases_tail
 from pkcs11_check.core.process_observation import drain_process_observations
 from pkcs11_check.core.subprocess_trace import (
     drain_subprocess_rv_trace,
@@ -627,11 +626,13 @@ def _convert_missing_function_to_skip(report: Any, call: pytest.CallInfo[Any]) -
     if getattr(report, "outcome", None) != "failed":
         return
     excinfo = getattr(call, "excinfo", None)
-    if excinfo is None or not issubclass(excinfo.type, AttributeError):
+    from pkcs11_check.raw.verdict_code import hides_a_finding, is_missing_function
+
+    if excinfo is None or not is_missing_function(excinfo.value):
         return
+    if hides_a_finding(excinfo.value):
+        return  # only the cleanup needed the function
     message = str(excinfo.value)
-    if re.fullmatch(r"C_[A-Za-z0-9_]+ not available in this module", message) is None:
-        return
     report.outcome = "skipped"
     lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
     report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {message}")
@@ -668,17 +669,26 @@ def _skip_refused_write(report: Any, call: pytest.CallInfo[Any]) -> None:
 def _skip_without_a_pin(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
     """Skip a test that ended for want of a login, if no user PIN is configured.
 
-    A test about the login state itself keeps its verdict.
+    A test about the login state itself keeps its verdict. So does a measurement for a
+    profile: that a public session gets no answer is what it found out.
     """
+    from pkcs11_check import classification
     from pkcs11_check.raw import without_login
 
     if not without_login.is_watching():
         return
     if getattr(report, "when", None) == "teardown":
         without_login.end_of_test()
-    elif report.outcome != "passed" and item.get_closest_marker("login_state") is None:
+    elif (
+        report.outcome != "passed"
+        and item.get_closest_marker("login_state") is None
+        and not testcases_tail(item_nodeid(item)).startswith("testcases/characterization")
+    ):
         exc = getattr(getattr(call, "excinfo", None), "value", None)
         if (text := without_login.excuse(exc)) is not None:
+            classification.drop_records(
+                [each for each in classification.get_records() if without_login.is_excused(each)]
+            )
             _skip_instead(report, exc, text)
 
 

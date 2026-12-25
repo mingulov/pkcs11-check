@@ -59,6 +59,7 @@ from pkcs11_check.core.call_counters import (
     record_return,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw import probe_lines
 from pkcs11_check.raw._platform import windows_dll_directory
 from pkcs11_check.raw.api import function_list_header_size
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
@@ -346,6 +347,7 @@ def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -
     # a fail-closed spawn refusal still finalizes (Python-level death, not
     # a module termination).
     note_own_probe_spawn()
+    probe_lines.listen()
     params = ProbeParams.load(sys.argv[1])
 
     # Windows DLL-dir handling before CDLL load (I11).

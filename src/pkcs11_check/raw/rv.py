@@ -227,6 +227,11 @@ REFUSAL_RVS = frozenset(
 NO_REASON_RVS = frozenset({int(CKR_DEVICE_ERROR), int(CKR_FUNCTION_FAILED), int(CKR_GENERAL_ERROR)})
 
 
+def request_digest(kind: Kind) -> str:
+    """The same text for the same ``kind`` in every process."""
+    return hashlib.sha256(json.dumps(kind, default=repr).encode()).hexdigest()[:24]
+
+
 class _RequestLog:
     """Writes what the module accepted, and what a verdict assumed, to the report log.
 
@@ -242,14 +247,9 @@ class _RequestLog:
         self._lock = threading.Lock()
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
-    @staticmethod
-    def digest(kind: tuple[object, ...]) -> str:
-        text = json.dumps(kind, default=repr)
-        return hashlib.sha256(text.encode()).hexdigest()[:24]
-
     def add(self, field: str, kind: tuple[object, ...]) -> None:
         test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
-        digest = self.digest(kind)
+        digest = request_digest(kind)
         record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: digest, **self._worker}
         with self._lock:
             if field not in (ACCEPTED, OBJECT_TAKEN):  # those are given once in a process
@@ -266,6 +266,8 @@ REQUEST_REPORT = "RequestReport"
 ACCEPTED = "accepted"
 #: A verdict assumes that no earlier file had this request accepted.
 ASSUMED_NEW = "assumed_new"
+#: A verdict assumes that no file at all had this request accepted, not even a later one.
+ASSUMED_NEVER = "assumed_never"
 #: An object of this class, key type and set of attributes was accepted, or refused.
 OBJECT_TAKEN = "object_taken"
 OBJECT_REFUSED = "object_refused"
@@ -313,6 +315,13 @@ def note_object_call(call: ObjectCall) -> None:
         ever_accepted.add(ANY_OBJECT)
     if call.session is not None and call not in ever_accepted:
         _add(call)
+
+
+def note_kind_accepted(kind: Kind) -> bool:
+    """Note a kind that only its caller knows, see `same_was_accepted`. Whether it is new."""
+    if new := kind not in ever_accepted:
+        _add(kind)
+    return new
 
 
 def _add(kind: tuple[object, ...]) -> None:
@@ -536,6 +545,8 @@ __all__ = [
     "last_call",
     "may_contradict",
     "note_accepted",
+    "note_kind_accepted",
+    "request_digest",
     "same_was_accepted",
     "is_undefined_ckr",
     "is_vendor_defined_ckr",

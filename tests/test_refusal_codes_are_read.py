@@ -79,6 +79,7 @@ def _token(function: str, code: int, *, offers: bool = True) -> Any:
         slot_id=0,
         has_mechanism=lambda _name: offers,
         has_mechanism_flag=lambda _name, _flag: offers,
+        advertised_mechanism_id=lambda _name: 1 if offers else None,
     )
 
 

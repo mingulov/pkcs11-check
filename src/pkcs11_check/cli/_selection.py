@@ -7,13 +7,14 @@ without depending on either CLI implementation. Only raw markers are expanded.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.config import SelectionConfig
+from pkcs11_check.config_layers import load_selection_config
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import (
     format_unresolved_moves,
@@ -58,6 +59,17 @@ def _opt_arg(option: str, value: object) -> list[str]:
 def effective_keyword(*, match: str | None, category: str | None) -> str | None:
     """An explicit match takes precedence over a category, not their union."""
     return match or category
+
+
+def may_use_so_pin(targets: Iterable[str]) -> bool:
+    """Whether a test file among ``targets`` names the SO PIN."""
+    named = re.compile("so_pin|so_session", re.IGNORECASE)
+    for target in targets:
+        path = Path(target.partition("::")[0])
+        for file in [path] if path.is_file() else path.rglob("test_*.py"):
+            if named.search(file.read_text(encoding="utf-8", errors="replace")):
+                return True
+    return False
 
 
 def pytest_filter_args(*, marker: str | None, match: str | None, category: str | None) -> list[str]:
@@ -123,7 +135,7 @@ def enabled_listing_pairs(
 ) -> list[tuple[str, str]]:
     """Apply the baseline to the complete listing before projecting IDs or owners."""
     disabled, _ = resolve_disabled_nodeids(
-        disabled_tests_file=SelectionConfig().disabled_tests_file,
+        disabled_tests_file=load_selection_config().disabled_tests_file,
         on_auto_discover=lambda path: stderr.print(
             f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
         ),

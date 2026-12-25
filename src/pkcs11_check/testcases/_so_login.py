@@ -8,7 +8,8 @@ Lockout policy (two-tier):
   P11TEST_SO_PIN): the user PIN is never tried as SO PIN, a wrong try can lock
   the SO PIN for good.
 - ANY SO login attempt is refused (skip) when CKF_SO_PIN_FINAL_TRY or
-  CKF_SO_PIN_LOCKED is set in CK_TOKEN_INFO.flags.
+  CKF_SO_PIN_LOCKED is set in CK_TOKEN_INFO.flags, or
+  CKF_PROTECTED_AUTHENTICATION_PATH: somebody would have to enter the PIN at the token.
 - ``require_pristine=True`` (deliberate wrong-PIN probes) also refuses on
   CKF_SO_PIN_COUNT_LOW.
 - After one CKR_PIN_INCORRECT the failure is cached for the rest of this
@@ -35,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CK_SESSION_INFO,
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKF_SO_PIN_COUNT_LOW,
@@ -124,6 +126,8 @@ def guard_so_lockout(
     if info_rv != CKR_OK:
         return  # the gate is a safety net, not a new failure surface
     flags = int(token_info.flags)
+    if flags & CKF_PROTECTED_AUTHENTICATION_PATH:
+        pytest.skip("the token takes the SO PIN at its own reader")
     if flags & CKF_SO_PIN_LOCKED:
         pytest.skip("SO PIN is locked (CKF_SO_PIN_LOCKED); refusing any SO login attempt")
     if flags & CKF_SO_PIN_FINAL_TRY:

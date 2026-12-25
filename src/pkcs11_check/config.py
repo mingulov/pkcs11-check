@@ -10,6 +10,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
+    EnvSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     TomlConfigSettingsSource,
@@ -18,12 +19,40 @@ from pydantic_settings import (
 TOML_FILENAME = "pkcs11_check.toml"
 
 
+NOT_PIN_TEXT = "the PIN is not UTF-8 text, which PKCS#11 requires"
+
+
+def is_pin_text(pin: str) -> bool:
+    """Whether ``pin`` is UTF-8 text. The environment gives any other byte as a lone surrogate."""
+    try:
+        pin.encode("utf-8", "surrogateescape").decode("utf-8")
+    except UnicodeError:
+        return False
+    return True
+
+
 class ConfigurationError(ValueError):
     """A mistake in the settings, in one line that never repeats a value: it may be a PIN."""
 
 
+#: Settings that name a file. An empty value is "not set", as CI files often have it.
+_FILES = frozenset({"disabled_tests_file", "policy_file", "state_file"})
+
+
+def _without_empty_files(values: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in values.items() if value != "" or name not in _FILES}
+
+
+class Environment(EnvSettingsSource):
+    def __call__(self) -> dict[str, Any]:
+        return _without_empty_files(super().__call__())
+
+
 class _TomlFile(TomlConfigSettingsSource):
     """``pkcs11_check.toml``. The errors of the TOML reader quote parts of the file."""
+
+    def __call__(self) -> dict[str, Any]:
+        return _without_empty_files(super().__call__())
 
     def _read_file(self, file_path: Any) -> dict[str, Any]:
         try:
@@ -48,39 +77,6 @@ class _TomlFile(TomlConfigSettingsSource):
             ) from None
 
 
-class SelectionConfig(BaseSettings):
-    """Test-selection settings for commands that do not need a module (e.g. list-tests).
-
-    P11TestConfig requires ``module``, so a collection-only command cannot build it just to
-    read which tests are disabled. Same env prefix and TOML file, so a single
-    ``P11TEST_DISABLED_TESTS_FILE`` or ``disabled_tests_file`` key drives both (GH #6).
-    """
-
-    model_config = SettingsConfigDict(
-        env_prefix="P11TEST_",
-        toml_file=TOML_FILENAME,
-        extra="ignore",
-    )
-
-    disabled_tests_file: Path | None = None
-
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        # Same source order as P11TestConfig, so the TOML key is honoured here too.
-        return (
-            init_settings,
-            env_settings,
-            _TomlFile(settings_cls),
-        )
-
-
 class P11TestConfig(BaseSettings):
     """Configuration for pkcs11-check.
 
@@ -99,7 +95,7 @@ class P11TestConfig(BaseSettings):
     slot: int = 0
     pin: SecretStr | None = None
     # SO (Security Officer) PIN for CKU_SO tests (e.g. CKA_TRUSTED certificate
-    # import). When unset, SO tests fall back to guessing the user PIN.
+    # import). When unset, they skip: the user PIN is never tried as SO PIN.
     so_pin: SecretStr | None = None
     interface: str = "auto"
     timeout_operation: int = 30
@@ -164,6 +160,15 @@ class P11TestConfig(BaseSettings):
         """Probes load the module again, after it may have changed the working directory."""
         return v.absolute()
 
+    @field_validator("state_file", "policy_file")
+    @classmethod
+    def _names_a_file(cls, v: Path) -> Path:
+        if not v.name:
+            raise ValueError("this is not the name of a file")
+        if v.is_dir():
+            raise ValueError("this is a folder, not a file")
+        return v
+
     @field_validator("pin", mode="before")
     @classmethod
     def _empty_pin_is_absent(cls, v: object) -> object:
@@ -171,11 +176,7 @@ class P11TestConfig(BaseSettings):
         and readers all agree that only a non-empty PIN logs in. Normalizing
         at the model boundary keeps every layer (CLI/env/TOML) consistent,
         and explicit empty still wins over env (as absent, never inheriting).
-
-        R1-F6: so_pin is deliberately excluded: its documented fallback
-        (unset SO PIN guesses the user PIN) keys off None, so folding ""
-        would redirect an explicit empty SO credential at the user PIN
-        and spend an SO retry on the wrong credential.
+        ``so_pin`` needs no such step: its readers take an empty one as not given.
         """
         if v is None:
             return None
@@ -184,6 +185,17 @@ class P11TestConfig(BaseSettings):
         if isinstance(v, str):
             return None if v == "" else v
         return v
+
+    @field_validator("pin", "so_pin")
+    @classmethod
+    def _pin_is_text(cls, v: SecretStr | None) -> SecretStr | None:
+        """A PIN is a CK_UTF8CHAR array: say so once, not with an error in every test."""
+        if v is None:
+            return None
+        if not is_pin_text(v.get_secret_value()):
+            raise ValueError(NOT_PIN_TEXT)
+        # In the C locale also a good PIN may have lone surrogates: put its letters together.
+        return SecretStr(v.get_secret_value().encode("utf-8", "surrogateescape").decode("utf-8"))
 
     @field_validator("wrap_key_value")
     @classmethod
@@ -210,6 +222,6 @@ class P11TestConfig(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         return (
             init_settings,
-            env_settings,
+            Environment(settings_cls),
             _TomlFile(settings_cls),
         )

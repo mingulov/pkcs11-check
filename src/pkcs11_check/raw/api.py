@@ -321,7 +321,7 @@ def _attribute_types(template: Any, count: Any) -> tuple[int, ...] | None:
 
 def _class_in(template: Any) -> int | None:
     """The CKA_CLASS in a template that `pack` made."""
-    for each in getattr(template, "_packed", ()):
+    for each in getattr(template, "_parts", ()):
         if each.attribute.type == CKA_CLASS and isinstance(each.storage, CK_ULONG):
             return int(each.storage.value)
     return None
@@ -1102,6 +1102,8 @@ class RawPKCS11:
             self._rv_trace_total += 1
         if without_login.is_watching():
             without_login.seen(self, name, args, result)
+        elif name == "C_GenerateRandom" and result == CKR_OK:
+            without_login.random_worked(args)
         return ckr
 
     # C_* methods (C_Initialize, C_GenerateKey, C_OpenSession, ...) are attached

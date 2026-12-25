@@ -1007,7 +1007,8 @@ def test_another_session_state_contradicts_nothing(tmp_path: Path, change: str) 
         assert _contradicts(tmp_path, _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB))
 
 
-def test_the_call_layer_follows_sessions_and_logins() -> None:
+def test_the_call_layer_follows_sessions_and_logins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(known_state, "tested_slot", None)  # another test may have chosen one
     _another_process(None)
     known_state.forget_everything()
     handle = ck.CK_SESSION_HANDLE(4)

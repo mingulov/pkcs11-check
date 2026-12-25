@@ -18,6 +18,9 @@ from .types_std import (
     CK_ULONG,
     CK_VOID_PTR,
     CKA,
+    CKA_EC_PARAMS,
+    CKA_ID,
+    CKA_LABEL,
     CKM,
 )
 
@@ -245,8 +248,9 @@ class TemplateArg:
         self._storages = [attribute.storage for attribute in attributes]
         attr_type = CK_ATTRIBUTE * len(attributes)
         self.array = attr_type(*(attribute.attribute for attribute in attributes))
-        # For the call layer, which gets the array only and must not follow its pointers.
-        setattr(self.array, "_packed", attributes)
+        # For the call layer, which gets the array only and must not follow its pointers, see
+        # `describe_template`.
+        setattr(self.array, "_parts", self._attributes)
         self.count = len(attributes)
         self.actual_count = len(attributes)
         self.ptr = self.array
@@ -261,6 +265,45 @@ def template_ptr_count(tmpl: TemplateArg | None) -> tuple[Any, int]:
     if tmpl is None:
         return None, 0
     return tmpl.ptr, tmpl.count
+
+
+def describe_template(array: Any, count: Any) -> tuple[object, ...] | None:
+    """What a template asks for, as far as the right to do it goes; None if that is not known.
+
+    A test may pass any address with any length. So this reads only the buffers that were made
+    here, and only while the template still points to them. Of a name it tells only that there
+    is one, and of the numbers of a key only the size.
+    """
+    from .attr_metadata import ATTR_VALUE_TYPES
+
+    count = getattr(count, "value", count)
+    if count == 0:
+        return ()
+    parts = getattr(array, "_parts", None)
+    if parts is None or len(parts) != count or len(array) != count:
+        return None
+    found: list[tuple[int, object]] = []
+    for sent, part in zip(array, parts, strict=True):
+        nested = part.storage if isinstance(part.storage, TemplateArg) else None
+        buffer = nested.array if nested is not None else part.storage
+        size, what = int(sent.ulValueLen), int(sent.type)
+        value: object
+        if buffer is None or sent.pValue is None:
+            value = () if size == 0 and sent.pValue is None else None
+        elif sent.pValue != ctypes.addressof(buffer) or size > ctypes.sizeof(buffer):
+            value = None
+        elif nested is not None:
+            value = describe_template(buffer, size // ctypes.sizeof(CK_ATTRIBUTE))
+        elif what in (CKA_LABEL, CKA_ID):
+            value = "named"
+        elif ATTR_VALUE_TYPES.get(what) in ("bytes", "str") and what != CKA_EC_PARAMS:
+            value = size
+        else:
+            value = ctypes.string_at(sent.pValue, size)
+        if value is None:
+            return None
+        found.append((what, value))
+    return tuple(sorted(found, key=repr))
 
 
 def _exact_byte_storage(data: bytes) -> Any:

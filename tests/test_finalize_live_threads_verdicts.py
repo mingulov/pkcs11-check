@@ -15,12 +15,18 @@ OK) are proven at Step 4, not RED here.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.raw import without_login
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.test_finalize_live_threads import (
     ChildRecords,
     OutcomeDecision,
+    _verdict_from_result,
     check_child_completed,
     decide_finalize_outcome,
     note_less_work,
@@ -555,3 +561,60 @@ def test_a_slow_or_full_token_passes_and_the_notes_say_what_ran() -> None:
     compliance.clear_notes()
     note_less_work(_records(_CLEAN_PREFIX), context=CTX)
     assert compliance.get_notes() == []
+
+
+_START = "TOKEN_KIND:configured\nWORKERS:2\nJOIN_FIRST:0\n"
+_END = "WORKER_DONE:0\nWORKER_DONE:1\nFINALIZE_ENTER\nFINALIZE_RV=0x{:08x}\nOK\n"
+_NO_RANDOM = "STIMULUS_SKIPPED:random:0x00000101\n" * 2
+_NO_DIGEST = "STIMULUS_SKIPPED:digest:0x00000101\n" * 2
+
+
+@pytest.mark.parametrize(
+    ("steps", "code", "excused", "ends"),
+    [
+        (_NO_RANDOM, 0, True, None),
+        (_NO_DIGEST, 0, True, None),
+        (_NO_RANDOM + _NO_DIGEST, 0, True, pytest.skip.Exception),
+        ("STIMULUS_SKIPPED:digest:unsupported\n" + _NO_RANDOM, 0, True, pytest.skip.Exception),
+        (_NO_RANDOM, 5, True, pytest.xfail.Exception),
+        (_NO_RANDOM, 0, False, CkrAssertionError),
+        (_NO_RANDOM, 5, False, CkrAssertionError),
+        ("WORKER_FAILED:0:open_session:0x00000030\n" + _NO_RANDOM, 0, True, pytest.fail.Exception),
+    ],
+)
+def test_steps_that_want_a_login(
+    monkeypatch: pytest.MonkeyPatch,
+    steps: str,
+    code: int,
+    excused: bool,
+    ends: type[BaseException] | None,
+) -> None:
+    """The rules for a missing PIN decide, and the threads still count for the rest."""
+    asked: list[Any] = []
+
+    def excuse(exc: Any) -> str | None:
+        asked.append((exc.operation, exc.rv))
+        return "no PIN" if excused else None
+
+    monkeypatch.setattr(without_login, "excuse", excuse)
+    end = "" if "FAILED" in steps else _END.format(code)
+    result = SimpleNamespace(returncode=0, stdout=_START + steps + end, stderr="", observation=None)
+
+    def verdict() -> None:
+        _verdict_from_result(
+            result,  # type: ignore[arg-type]
+            workers=2,
+            join_first=False,
+            throwaway=False,
+            context=CTX,
+        )
+
+    if ends is None:
+        verdict()
+        assert any(without_login.REASON in entry.description for entry in compliance.get_notes())
+    else:
+        with pytest.raises(ends):
+            verdict()
+    if "FAILED" not in steps:
+        function = "C_GenerateRandom" if "random" in steps else "C_DigestInit"
+        assert asked == [(function, 0x101)]

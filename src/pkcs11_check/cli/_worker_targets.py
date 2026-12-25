@@ -23,6 +23,7 @@ import typer
 
 from pkcs11_check.cli._selection import _opt_arg
 from pkcs11_check.cli._target_options import _slot_is_explicit
+from pkcs11_check.config import NOT_PIN_TEXT, is_pin_text
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, capability_identity_v1
 from pkcs11_check.core.provider_workers import RunWorker
@@ -39,6 +40,10 @@ LOGIN_REFUSALS = frozenset(
     {
         "pin_incorrect",
         "pin_locked",
+        "pin_unusable",
+        "so_pin_incorrect",
+        "so_pin_locked",
+        "so_pin_unusable",
         "token_not_recognized",
         "crashed",
         "timeout",
@@ -54,7 +59,7 @@ Recheck = Callable[
     ["PreparedTarget", Mapping[str, "str | None"], Path, Callable[[Any], None]],
     CapabilityManifest,
 ]
-#: (prepared target, its PIN, its position in the list) -> result
+#: (prepared target, its PIN or "", its position in the list) -> result
 Login = Callable[["PreparedTarget", str, int], LoginProbe]
 
 
@@ -151,6 +156,8 @@ class WorkerSet:
                 value = os.environ.get(name) if name else common
                 if name and not value:
                     raise WorkerConfigError(f"worker {target.id}: {name} is not set")
+                if name and not is_pin_text(value or ""):
+                    raise WorkerConfigError(f"worker {target.id}: {name}: {NOT_PIN_TEXT}")
                 own.append(value)
             self._pins[target.id] = (own[0], own[1])
         for which, what in enumerate(("a PIN", "an SO PIN")):
@@ -263,8 +270,12 @@ class WorkerSet:
                 "set independent = true if they really are separate tokens"
             )
 
-    def check_logins(self, login: Login, first: LoginProbe | None = None) -> LoginProbe | None:
+    def check_logins(
+        self, login: Login, first: LoginProbe | None = None, *, so_pin: bool = False
+    ) -> LoginProbe | None:
         """Try each PIN once; return the first refusal and name its target in ``failed``.
+
+        ``so_pin``: ``login`` also tries the SO PIN, which is in the environment then.
 
         ``first`` is the result of the first target when it was tried already. A result
         that does not stop an ordinary run (a login that every target answers with the
@@ -273,11 +284,11 @@ class WorkerSet:
         for position, ready in enumerate(self._prepared):
             if position == 0 and first is not None:
                 continue
-            pin = self._pins[ready.target.id][0]
-            if not pin:
+            pin, own_so_pin = self._pins[ready.target.id]
+            if not pin and not (so_pin and own_so_pin):
                 continue
             with self._as(ready.target):
-                result = login(ready, pin, position)
+                result = login(ready, pin or "", position)
             if result.status in LOGIN_REFUSALS:
                 self.failed = ready.target.id
                 return result

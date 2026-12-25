@@ -29,8 +29,14 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw import without_login
 from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
-from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -41,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKR_HOST_MEMORY,
     CKR_OK,
     CKR_SESSION_COUNT,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._further_session import READ_WRITE, check_session_count_refusal
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
@@ -483,6 +490,9 @@ def _lookup_finalize_rv_kind(rv: int) -> str:
     return "undefined"
 
 
+#: The end of a line about a step that the token refused for want of a login.
+_WANTS_A_LOGIN = f":0x{int(CKR_USER_NOT_LOGGED_IN):08x}"
+
 _LESS_WORK = {
     ":no-time": "the token is slow, so the threads left out {} of their steps",
     f":0x{int(CKR_DEVICE_MEMORY):08x}": (
@@ -491,6 +501,7 @@ _LESS_WORK = {
     f":0x{int(CKR_FUNCTION_NOT_SUPPORTED):08x}": (
         "the threads left out {} steps, for which the module answered CKR_FUNCTION_NOT_SUPPORTED"
     ),
+    _WANTS_A_LOGIN: f"the threads left out {{}} steps: {without_login.REASON}",
 }
 
 
@@ -500,6 +511,28 @@ def note_less_work(records: ChildRecords, *, context: str) -> None:
         count = sum(line.endswith(ending) for line in records.stimulus_skipped)
         if count:
             note(f"{context}: {text.format(count)}", ComplianceLevel.STANDARD)
+
+
+def judge_wanted_login(records: ChildRecords, *, workers: int, context: str) -> None:
+    """Judge steps that the threads left out because nobody was logged in.
+
+    The rules for a missing PIN say whether that is only about the settings. The leg is
+    skipped if the threads had nothing else to do, as for a token without random numbers.
+    """
+    refused = [line for line in records.stimulus_skipped if line.endswith(_WANTS_A_LOGIN)]
+    if not refused:
+        return
+    step = refused[0].partition(":")[0]
+    function = "C_GenerateRandom" if step == "random" else "C_DigestInit"
+    rv = int(CKR_USER_NOT_LOGGED_IN)
+    error = CkrAssertionError(f"{context}: {function} returned {ckr_name(rv)}", rv, function)
+    if without_login.excuse(error) is None:
+        raise error
+    others = {line.partition(":")[0] for line in records.stimulus_skipped} - {
+        line.partition(":")[0] for line in refused
+    }
+    if len(refused) == workers * len({"random", "digest"} - others):
+        pytest.skip(f"{context}: {without_login.REASON}, also for all that the threads do")
 
 
 #: A worker that the module refused a session, and one that stopped because of that.
@@ -597,6 +630,8 @@ def _verdict_from_result(
     decision = decide_finalize_outcome(
         records, workers=workers, join_first=join_first, throwaway=throwaway, context=context
     )
+    if decision.outcome != "fail":
+        judge_wanted_login(records, workers=workers, context=context)
     apply_finalize_decision(decision, context=context)
 
 

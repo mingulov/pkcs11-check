@@ -2059,6 +2059,12 @@ def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     return isinstance(termination, Mapping) and termination.get("kind") == "timeout"
 
 
+#: Where the report logs of the test processes are during a run. Nobody else can write there:
+#: some files have a name that anybody can derive from the one of a log.
+_LOG_FOLDER_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "pkcs11_check_log_folder", default=None
+)
+
 #: CI4 planned-shard binding for the in-flight ``run_isolated_pytest_units``
 #: call (set by the public wrapper, reset on exit). ``_run_outer_tee`` is
 #: the single spawn choke point, so the per-child allowlist scope is
@@ -4227,7 +4233,7 @@ def _run_isolated_pytest_units_impl(
                 run_env["PKCS11_CHECK_DESELECT_FILE"] = str(initial_deselect_path)
             if collect_report_log:
                 unit_jsonl_fd, unit_jsonl_raw = tempfile.mkstemp(
-                    prefix="pkcs11-check-jsonl-", suffix=".jsonl"
+                    prefix="pkcs11-check-jsonl-", suffix=".jsonl", dir=_LOG_FOLDER_CTX.get()
                 )
                 os.close(unit_jsonl_fd)
                 unit_jsonl_path = Path(unit_jsonl_raw)
@@ -4414,6 +4420,7 @@ def _run_isolated_pytest_units_impl(
                                     confirm_jsonl_fd, confirm_jsonl_raw = tempfile.mkstemp(
                                         prefix="pkcs11-check-confirmation-",
                                         suffix=".jsonl",
+                                        dir=_LOG_FOLDER_CTX.get(),
                                     )
                                     os.close(confirm_jsonl_fd)
                                     confirm_jsonl_path = Path(confirm_jsonl_raw)
@@ -4615,6 +4622,7 @@ def _run_isolated_pytest_units_impl(
                                 retry_jsonl_fd, retry_jsonl_raw = tempfile.mkstemp(
                                     prefix="pkcs11-check-timeout-retry-",
                                     suffix=".jsonl",
+                                    dir=_LOG_FOLDER_CTX.get(),
                                 )
                                 os.close(retry_jsonl_fd)
                                 retry_jsonl_path = Path(retry_jsonl_raw)
@@ -5084,6 +5092,7 @@ def _run_isolated_pytest_units_impl(
                                     confirm_jsonl_fd, confirm_jsonl_raw = tempfile.mkstemp(
                                         prefix="pkcs11-check-confirmation-",
                                         suffix=".jsonl",
+                                        dir=_LOG_FOLDER_CTX.get(),
                                     )
                                     os.close(confirm_jsonl_fd)
                                     confirm_jsonl_path = Path(confirm_jsonl_raw)
@@ -5273,6 +5282,7 @@ def _run_isolated_pytest_units_impl(
                                 retry_jsonl_fd, retry_jsonl_raw = tempfile.mkstemp(
                                     prefix="pkcs11-check-retry-",
                                     suffix=".jsonl",
+                                    dir=_LOG_FOLDER_CTX.get(),
                                 )
                                 os.close(retry_jsonl_fd)
                                 retry_jsonl_path = Path(retry_jsonl_raw)
@@ -5614,7 +5624,14 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
     """
     token = _SHARD_BINDING_CTX.set(kwargs.get("shard_binding"))
     try:
-        return _run_isolated_pytest_units_impl(*args, **kwargs)
+        with tempfile.TemporaryDirectory(
+            prefix="pkcs11-check-logs-", ignore_cleanup_errors=True
+        ) as folder:
+            logs = _LOG_FOLDER_CTX.set(folder)
+            try:
+                return _run_isolated_pytest_units_impl(*args, **kwargs)
+            finally:
+                _LOG_FOLDER_CTX.reset(logs)
     finally:
         _SHARD_BINDING_CTX.reset(token)
 

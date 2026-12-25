@@ -17,14 +17,17 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as
-from pkcs11_check.raw.bootstrap import login_user
+from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_BYTE,
     CK_SESSION_INFO,
     CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_LOGIN_REQUIRED,
     CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
     CKF_USER_PIN_INITIALIZED,
     CKR_OK,
     CKR_PIN_INCORRECT,
@@ -36,7 +39,10 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.raw.without_login import random_never_worked
+from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import assert_no_module_fault, classify_negative_rv
+from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
 NEEDS_NO_LOGIN = "the token needs no login (CKF_LOGIN_REQUIRED not set)"
@@ -53,6 +59,48 @@ def _token_flags(rs: Any) -> int | None:
 def login_required(rs: Any) -> bool:
     flags = _token_flags(rs)
     return flags is None or bool(flags & CKF_LOGIN_REQUIRED)  # unreadable allows nothing
+
+
+def skip_if_random_wants_a_login(rs: Any, rv: int, p11_config: Any) -> None:
+    """Skip if the token gives nobody random numbers without a login.
+
+    The standard leaves that to the token (CKF_LOGIN_REQUIRED), and lists the code for
+    C_GenerateRandom. ``rv`` is what a session got after a logout. Every other session without
+    a login must get the same: a new one, one in a process where nobody was ever logged in,
+    and those of the other tests. Otherwise it is the logout that broke something.
+    """
+    if rv != CKR_USER_NOT_LOGGED_IN or not (_token_flags(rs) or 0) & CKF_LOGIN_REQUIRED:
+        return
+    fresh = open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    try:
+        again = rs.raw.C_GenerateRandom(fresh, (CK_BYTE * 4)(), 4)
+        same = again == rv and random_never_worked(fresh)
+    finally:
+        close_session_quietly(rs.raw, fresh)
+    if not same:
+        return
+    context = "C_GenerateRandom where nobody was logged in"
+    result = run_probe(
+        "random_length",
+        {
+            "module_path": str(p11_config.module),
+            "slot_id": p11_config.slot,
+            "which": "generate",
+            "length": 4,
+        },
+        pin=None,
+        coverage="session",
+        interface=getattr(p11_config, "interface", "auto"),
+    )
+    assert_subprocess_no_crash(
+        result.returncode,
+        result.stdout,
+        result.stderr,
+        context=context,
+        observation=result.observation,
+    )
+    if f"GENRAND_RV:0x{rv:08x}" in result.stdout.splitlines():
+        pytest.skip("the token wants a login for C_GenerateRandom")
 
 
 def skip_at_pin_reader(rs: Any) -> None:
