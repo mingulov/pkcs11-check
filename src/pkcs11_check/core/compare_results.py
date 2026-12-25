@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
@@ -190,6 +190,20 @@ def project_results(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, 
     return target_map, summary
 
 
+def files_with_only_skips(data: Mapping[str, Any]) -> frozenset[str]:
+    """Targets of which no test ran, as their counts say. Their status can be ``passed``."""
+    ran: Counter[str] = Counter()
+    skipped: Counter[str] = Counter()
+    for unit in data.get("units", []):
+        target, counts = normalize_target(str(unit.get("target", ""))), unit.get("counts")
+        if not isinstance(counts, Mapping):
+            ran[target] += 1  # nothing says so
+            continue
+        skipped[target] += counts.get("skipped") or 0
+        ran[target] += sum(number or 0 for key, number in counts.items() if key != "skipped")
+    return frozenset(target for target in skipped if skipped[target] and not ran[target])
+
+
 @dataclass(frozen=True)
 class ResultsSideInfo:
     """One input file's JSON-only fields: incompleteness + recorded tool version."""
@@ -325,7 +339,7 @@ class ResultsComparison:
         return [
             target
             for target, old, new in self.status_changes
-            if new == "absent" and old != "absent" and old != "empty"
+            if new == "absent" and old not in ("absent", "empty", "skipped")
         ]
 
 
@@ -425,8 +439,12 @@ def compare_results(
     base_summary: dict[str, int],
     curr_map: dict[str, str],
     curr_summary: dict[str, int],
+    base_only_skips: Collection[str] = (),
 ) -> ResultsComparison:
     """Compare two target→status maps and their summaries.
+
+    ``base_only_skips`` are the baseline targets of which no test ran: when such a target is
+    absent now, no coverage is lost.
 
     The per-target crossing logic is ported verbatim from
     ``scripts/compare-results.py`` (lines 68-102), with the targeted changes
@@ -466,6 +484,8 @@ def compare_results(
         if curr_status == "absent":
             if status_class(base_status) == "unknown":
                 unknown_statuses.append((target, base_status))
+            elif status_class(base_status) == "pass" and target in base_only_skips:
+                status_changes.append((target, "skipped", curr_status))
             elif status_class(base_status) == "pass":
                 # A target that was passing and is now gone is lost coverage — its
                 # findings are no longer observed.  A previously skipped/failing
@@ -694,7 +714,15 @@ def follow_moved_files(
 
     base_view, curr_view = view(baseline[2]), view(current[2])
     mapped = _with_new_failing_tests(
-        compare_results(base_view, baseline[3], curr_view, current[3]), baseline[1], current[1]
+        compare_results(
+            base_view,
+            baseline[3],
+            curr_view,
+            current[3],
+            view(dict.fromkeys(files_with_only_skips(baseline[1]), "")),
+        ),
+        baseline[1],
+        current[1],
     )
     mapped = _with_case_changes(mapped, baseline, current, moved, rename)
     comparison = replace(

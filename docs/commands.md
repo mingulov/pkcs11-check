@@ -574,7 +574,7 @@ uv run pkcs11-check compare-results base.json curr.json --output json # machine-
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
-previously-exercised target, an increase in the failure or crash/timeout count, an
+previously-exercised target (a file with only skipped tests is none), an increase in the failure or crash/timeout count, an
 unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
 no `results.json` ends with exit 2.
 
