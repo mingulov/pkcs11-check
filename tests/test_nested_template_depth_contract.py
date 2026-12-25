@@ -242,4 +242,4 @@ def test_a_search_that_worked_in_an_earlier_test_is_lost(
     rv.share_requests(notes.append)
     assert _run(monkeypatch, _Module("no_search"), 8) == verdict
     # Nobody here knows of an earlier file: the end of the run compares it.
-    assert verdict == "fail" or sum(rv.ASSUMED_NEW in note for note in notes) == 2
+    assert verdict == "fail" or sum(rv.ASSUMED_NEVER in note for note in notes) == 2
