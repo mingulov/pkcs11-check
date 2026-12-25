@@ -328,7 +328,9 @@ Now skipped, or no longer skipped:
   They no longer insist on AES-256, RSA-2048, P-256, ML-DSA-65 or ML-KEM-768.
   If the token refuses that size, they use another one that it has, and the
   report says so. This includes the KEM, buffer and output-length tests.
-  RSA-OAEP tests use SHA-256 where SHA-1 is refused.
+  RSA-OAEP tests use SHA-256 where SHA-1 is refused. A refusal counts only for
+  the same request: a token that wants AES-256 for wrapping keys is still tested
+  with AES-128 elsewhere.
 
 Which tests run:
 
