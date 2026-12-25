@@ -58,7 +58,7 @@ from pkcs11_check.testcases.security import (
     test_ffi_length_boundary,
     test_operation_state_uaf,
 )
-from tests.test_probe_phases import stand_in as stand_in
+from tests.test_probe_phases import launches as launches
 
 pytestmark = pytest.mark.independent_tests
 posix = pytest.mark.skipif(sys.platform == "win32", reason="a process there has no signals")
@@ -192,14 +192,13 @@ def test_a_killed_probe_says_how_far_it_got(phase: str, text: str) -> None:
 @posix
 @pytest.mark.parametrize("code", [9, 15, 11])
 def test_a_real_probe_child(
-    code: int, stand_in: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    code: int, launches: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     custom = tmp_path / "sitecustomize.py"
     text = custom.read_text(encoding="utf-8")
-    assert '_pause("CALL")' in text
-    custom.write_text(
-        text.replace('_pause("CALL")', f"os.kill(os.getpid(), {code})"), encoding="utf-8"
-    )
+    in_the_call = '_reached(f"call {calls}")'
+    assert in_the_call in text
+    custom.write_text(text.replace(in_the_call, f"os.kill(os.getpid(), {code})"), encoding="utf-8")
     result = probe_runner.run_probe(
         "arithmetic_overflow",
         {
