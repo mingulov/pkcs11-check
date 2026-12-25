@@ -449,7 +449,7 @@ class TestLogin:
         tested, second = two.both()
         _needs_login(tested, second)
         cipher, label = two.cipher(), new_label()
-        with preparing("make a private token key"):
+        with preparing("make a private token key", stores=True):
             key = second.cipher_key(
                 attr_bool(CKA_TOKEN, True),
                 attr_bool(CKA_PRIVATE, True),
@@ -535,7 +535,7 @@ class TestObjects:
     ) -> None:
         acts, other = _in_order(two, acting)
         label = new_label()
-        with preparing(f"make a {'token' if token else 'session'} object"):
+        with preparing(f"make a {'token' if token else 'session'} object", stores=token):
             made = acts.object_named(label, token=token)
         try:
             with preparing("search for an object"):
@@ -565,7 +565,7 @@ class TestObjects:
         made: list[tuple[Side, int]] = []
         try:
             for side in two.both():
-                with preparing(f"make a {'token' if token else 'session'} key"):
+                with preparing(f"make a {'token' if token else 'session'} key", stores=token):
                     try:
                         key = side.cipher_key(
                             attr_bool(CKA_TOKEN, token),

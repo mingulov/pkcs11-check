@@ -263,6 +263,13 @@ def test_without_the_second_pin_nobody_logs_in_there(read_only: bool) -> None:
         assert {slot for slot, *_ in module.logins} <= {SLOTS[0]}
 
 
+@pytest.mark.parametrize("slot", SLOTS)
+def test_a_write_protected_token_is_not_blamed_for_storing_nothing(slot: int) -> None:
+    results = [_run(TwoTokenModule(protected=slot), case) for case in CASES]
+    assert {outcome for outcome, _ in results} == {"passed", "skipped"}, results
+    assert any("write-protected" in text for _, text in results)
+
+
 def test_a_refused_pin_is_sent_once() -> None:
     module = TwoTokenModule()
     module.pins[71] = b"another"

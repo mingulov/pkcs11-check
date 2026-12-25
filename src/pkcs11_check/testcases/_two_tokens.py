@@ -446,10 +446,13 @@ def fail_mixed(
 
 
 @contextmanager
-def preparing(what: str, *, may_refuse: tuple[int, ...] = ()) -> Iterator[None]:
+def preparing(
+    what: str, *, may_refuse: tuple[int, ...] = (), stores: bool = False
+) -> Iterator[None]:
     """What one token refuses here, by itself, says nothing about two of them.
 
     ``may_refuse``: with these answers the token does not allow what was asked for.
+    ``stores``: a token object was asked for, which a write-protected token does not take.
     """
     try:
         yield
@@ -465,6 +468,8 @@ def preparing(what: str, *, may_refuse: tuple[int, ...] = ()) -> Iterator[None]:
             CKS_RO_USER_FUNCTIONS,
         ):
             pytest.skip(f"{side.name} gives only read-only sessions: it cannot {what}")
+        if stores and not side.writable:
+            pytest.skip(f"{side.name} is write-protected: it cannot {what}")
         xfail_as(
             "not_operational",
             label="two tokens at once",

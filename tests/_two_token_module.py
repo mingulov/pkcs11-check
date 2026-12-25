@@ -63,7 +63,9 @@ def _stream(key: bytes, data: bytes) -> bytes:
 class TwoTokenModule:
     """``fault`` names what goes wrong; see the table in `test_two_slots_faults`."""
 
-    def __init__(self, fault: str = "", *, read_only: bool = False) -> None:
+    def __init__(
+        self, fault: str = "", *, read_only: bool = False, protected: int | None = None
+    ) -> None:
         self.fault = fault
         self.sessions: dict[int, _Session] = {}
         self.objects: dict[int, _Object] = {}
@@ -74,6 +76,8 @@ class TwoTokenModule:
         self._number = itertools.count(1)
         self._per_slot = {slot: itertools.count(1) for slot in SLOTS}
         self._read_only = read_only
+        #: The slot of a token that says it is write-protected, and stores nothing.
+        self._protected = protected
         self._last: dict[str, int] = {}
 
     def __getattribute__(self, name: str) -> Any:
@@ -99,6 +103,8 @@ class TwoTokenModule:
         label = LABELS[slot].ljust(32)
         ctypes.memmove(ctypes.addressof(info._obj), label, 32)
         info._obj.flags = int(ck.CKF_LOGIN_REQUIRED)
+        if slot == self._protected:
+            info._obj.flags |= int(ck.CKF_WRITE_PROTECTED)
         info._obj.ulSessionCount = sum(each.slot == slot for each in self.sessions.values())
         info._obj.ulMinPinLen, info._obj.ulMaxPinLen = 4, 32
         return 0
@@ -240,6 +246,8 @@ class TwoTokenModule:
         token = given.get(int(ck.CKA_TOKEN), b"\x00") != b"\x00"
         if token and self._read_only:
             return int(ck.CKR_SESSION_READ_ONLY)
+        if token and slot == self._protected:
+            return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
         numbers = self._number if self.fault == "one table of handles" else self._per_slot[slot]
         number = next(numbers)
         if self.fault != "one table of handles":
