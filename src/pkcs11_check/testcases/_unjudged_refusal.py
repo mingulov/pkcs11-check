@@ -34,10 +34,15 @@ from pkcs11_check.raw.rv import (
     was_accepted,
 )
 from pkcs11_check.raw.types_std import (
+    CKR_ACTION_PROHIBITED,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKU_USER,
 )
 from pkcs11_check.testcases._import_negotiation import (
@@ -59,6 +64,19 @@ _STARTS_USE = frozenset(
     | {"C_SignRecoverInit", "C_VerifyRecoverInit", "C_VerifySignatureInit"}
     | {"C_MessageEncryptInit", "C_MessageDecryptInit", "C_MessageSignInit"}
     | {"C_MessageVerifyInit"}
+)
+
+#: What a correct token may say to a valid copy or change: its policy forbids it. The standard
+#: lists both codes for both functions. A copy may be refused with any clean code, as may all
+#: the calls above. Of a change, which most tests make to an ordinary label, only these are.
+_POLICY_REFUSALS = {
+    "C_CopyObject": frozenset({CKR_ACTION_PROHIBITED}),
+    "C_SetAttributeValue": frozenset({CKR_ACTION_PROHIBITED, CKR_ATTRIBUTE_READ_ONLY}),
+}
+#: Clean refusals of an import that are about its size, curve or parameter set. The standard
+#: lists CKR_KEY_SIZE_RANGE for other functions only, but it has no better code here.
+_IMPORT_LIMITS = frozenset(
+    {CKR_KEY_SIZE_RANGE, CKR_CURVE_NOT_SUPPORTED, CKR_PARAMETER_SET_NOT_SUPPORTED}
 )
 
 _WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})
@@ -90,7 +108,11 @@ def is_clean_refusal(exc: BaseException) -> bool:
 
 def refuses_import(rv: int) -> bool:
     """Whether C_CreateObject cleanly refused an object with ``rv``, or does not exist."""
-    return rv == CKR_FUNCTION_NOT_SUPPORTED or rv in IMPORT_STORAGE_SHAPE_REJECTS
+    return (
+        rv == CKR_FUNCTION_NOT_SUPPORTED
+        or rv in IMPORT_STORAGE_SHAPE_REJECTS
+        or rv in _IMPORT_LIMITS
+    )
 
 
 def _says_no(exc: BaseException) -> bool:
@@ -104,6 +126,10 @@ def _says_no(exc: BaseException) -> bool:
         return refuses_import(exc.rv)
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
+    if function in _POLICY_REFUSALS and exc.rv in _POLICY_REFUSALS[function]:
+        return True
+    if function == "C_SetAttributeValue":
+        return is_vendor_defined_ckr(exc.rv)
     return is_refusal(exc.rv) and function in _MAKES_KEY | _STARTS_USE
 
 

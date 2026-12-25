@@ -53,7 +53,7 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -277,6 +277,10 @@ class TestPrivateAttribute:
                     destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, tmpl), label)
 
 
+#: Codes with which the policy of a token forbids the change of an attribute.
+_FORBIDS_CHANGE_RVS = (CKR_ACTION_PROHIBITED, CKR_ATTRIBUTE_READ_ONLY)
+
+
 class TestModifiableAttribute:
     """Test CKA_MODIFIABLE flag semantics."""
 
@@ -331,7 +335,26 @@ class TestModifiableAttribute:
                     operation="C_GenerateKey",
                     summary="Generated secret key reports CKA_MODIFIABLE=False",
                 )
-            set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-after"})
+            try:
+                set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-after"})
+            except CkrAssertionError as exc:
+                if exc.accepted_before or exc.rv not in _FORBIDS_CHANGE_RVS:
+                    raise
+                xfail_as(
+                    "honest_deviation",
+                    kind="policy",
+                    label="CKA_MODIFIABLE label mutation",
+                    operation="C_SetAttributeValue",
+                    inherit_mechanism=False,
+                    expected=CKR_OK,
+                    actual=exc.rv,
+                    spec_ref="PKCS#11 v3.2",
+                    summary=(
+                        "the key says CKA_MODIFIABLE=True, but its label cannot be changed: "
+                        f"{ckr_name(exc.rv)}. The policy of a token may forbid it, but the "
+                        "attribute misleads an application"
+                    ),
+                )
             tmpl = template_from_dict({CKA_LABEL: "mod-after"})
             found = find_objects(rs.raw, rs.sh, tmpl)
             if len(found) == 0:
