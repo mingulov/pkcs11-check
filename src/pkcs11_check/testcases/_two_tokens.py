@@ -351,7 +351,8 @@ class Side:
         found = self.find(label)
         told = {handle: self.label_of(handle) for handle in found}
         hidden = [handle for handle in found if hides_the_label(*told[handle])]
-        if hidden and self.find(new_label()):
+        # A module may ignore the template, or give each object in one search only.
+        if hidden and (self.find(new_label()) or len(self.find(label)) != len(found)):
             hidden = []
         self.destroy(*(h for h in found if told[h] == (CKR_OK, label) or h in hidden))
 
