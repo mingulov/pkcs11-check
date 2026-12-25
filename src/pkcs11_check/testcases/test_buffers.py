@@ -141,11 +141,13 @@ class TestEncryptBufferSizes:
         rs = p11_raw_session
         cipher, key = _gen_aes_buffer_key(rs)
         try:
-            pt = b"Z" * 1600
-            ct = cipher.encrypt(rs, key, pt)
-            assert len(ct) == 1600
-            dt = cipher.decrypt(rs, key, ct)
-            assert dt == pt
+
+            def roundtrip(size: int) -> None:
+                ct = cipher.encrypt(rs, key, b"Z" * size)
+                assert len(ct) == size
+                assert cipher.decrypt(rs, key, ct) == b"Z" * size
+
+            large_request(roundtrip, 1600, *_CIPHER_CALLS, mechanism=cipher.mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

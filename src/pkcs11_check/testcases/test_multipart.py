@@ -159,12 +159,17 @@ class TestMultiPartEncrypt:
         """Encrypt at different sizes that are multiples of block size."""
         rs = p11_raw_session
         cipher, key = _aes_key_for_multipart_smoke(rs)
+
+        def roundtrip(size: int) -> None:
+            plaintext = bytes(range(16)) * (size // 16)
+            ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
+            assert _decrypt_or_xfail(rs, cipher, key, ct) == plaintext
+
         try:
             for num_blocks in [1, 2, 4, 8, 16, 64]:
-                plaintext = bytes(range(256))[:16] * num_blocks
-                ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
-                pt = _decrypt_or_xfail(rs, cipher, key, ct)
-                assert pt == plaintext
+                large_request(
+                    roundtrip, 16 * num_blocks, "C_Encrypt", "C_Decrypt", mechanism=cipher.mechanism
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

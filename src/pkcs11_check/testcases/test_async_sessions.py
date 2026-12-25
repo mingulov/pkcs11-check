@@ -136,8 +136,8 @@ _SIGNATURE_FAMILIES = ("HMAC", "ECDSA", "EDDSA", "RSA_PKCS", "ML_DSA")
 
 
 def _data(number: int) -> bytes:
-    """Whole blocks, different for each ``number``."""
-    return hashlib.shake_128(f"asynchronous {number}".encode()).digest(1024)
+    """Whole blocks, different for each ``number``. Not many: a token may refuse more in a call."""
+    return hashlib.shake_128(f"asynchronous {number}".encode()).digest(256)
 
 
 def _same_bytes(
