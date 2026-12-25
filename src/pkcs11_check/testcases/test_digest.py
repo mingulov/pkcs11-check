@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -287,7 +288,12 @@ class TestDigestProperties:
         """Digest of 1 MiB data succeeds and matches hashlib."""
         rs = p11_raw_session
         data = b"\xab" * (1024 * 1024)
-        p11_digest = _digest_or_xfail(rs, CKM_SHA256, data)
+        p11_digest = large_request(
+            lambda size: _digest_or_xfail(rs, CKM_SHA256, data[:size]),
+            len(data),
+            "C_Digest",
+            mechanism=CKM_SHA256,
+        )
         expected = hashlib.sha256(data).digest()
         assert_correct(
             actual=p11_digest,

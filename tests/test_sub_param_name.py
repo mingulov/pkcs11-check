@@ -2,7 +2,22 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+import pytest
+
+from pkcs11_check._plugin_selection import _build_one_stacked_string
+from pkcs11_check.raw import pack_mechanisms
 from pkcs11_check.raw.api import constant_name, sub_param_name
+from pkcs11_check.raw.types_std import (
+    CKD_SHA256_KDF,
+    CKM_AES_GCM,
+    CKM_PKCS5_PBKD2,
+    CKM_SHA256,
+    CKP_PKCS5_PBKD2_HMAC_SHA1,
+    CKP_PKCS5_PBKD2_HMAC_SHA256,
+)
 
 
 def test_integer_params_render_as_numbers_not_ckm() -> None:
@@ -23,3 +38,49 @@ def test_prefix_unknown_value_is_hex_not_colliding_ckm() -> None:
     # mgf=16 is not a valid CKG_; must render hex, never CKM_DSA_KEY_PAIR_GEN
     assert constant_name(16, "CKG_") == "0x00000010"
     assert sub_param_name("mgf", 16) == "0x00000010"
+
+
+@pytest.mark.parametrize(
+    ("param", "value", "text"),
+    [
+        # CKM_RSA_PKCS_KEY_PAIR_GEN is 0, CKM_RSA_PKCS is 1.
+        ("prf", CKP_PKCS5_PBKD2_HMAC_SHA1, "CKP_PKCS5_PBKD2_HMAC_SHA1"),
+        ("prf", CKP_PKCS5_PBKD2_HMAC_SHA256, "CKP_PKCS5_PBKD2_HMAC_SHA256"),
+        ("prf", 0x7777, "0x00007777"),
+        ("kdfMechanism", CKD_SHA256_KDF, "CKD_SHA256_KDF"),
+        ("DigestMechanism", CKM_SHA256, "CKM_SHA256"),
+        ("aeadMechanism", CKM_AES_GCM, "CKM_AES_GCM"),
+        ("signing", CKM_SHA256, "CKM_SHA256"),
+        ("digest", CKM_SHA256, "CKM_SHA256"),
+        ("underlying", CKM_SHA256, "CKM_SHA256"),
+        ("hashAlg", CKM_SHA256, "CKM_SHA256"),
+        ("macLen", 16, "16"),
+    ],
+)
+def test_an_invoked_parameter_has_the_name_from_its_own_table(
+    param: str, value: int, text: str
+) -> None:
+    built = _build_one_stacked_string(int(CKM_PKCS5_PBKD2), {param: int(value)})
+    assert built == f"CKM_PKCS5_PBKD2[{param}={text}]"
+
+
+def test_every_packed_parameter_that_names_a_mechanism_is_shown_as_one() -> None:
+    """A new parameter with a mechanism, KDF, MGF or PRF in it needs its table."""
+    source = Path(pack_mechanisms.__file__).parent.parent
+    files = [Path(pack_mechanisms.__file__), *sorted((source / "testcases").rglob("test_*.py"))]
+    names = {
+        name
+        for path in files
+        for part in re.findall(
+            r"sub_mechanisms\s*=\s*\{(.*?)\}", path.read_text(encoding="utf-8"), re.S
+        )
+        for name in re.findall(r'"(\w+)":', part)
+    }
+    assert {"prf", "hashAlg", "tagLen", "kdfMechanism"} <= names
+    sha256 = int(CKM_SHA256)
+    for name in names:
+        shown = _build_one_stacked_string(sha256, {name: sha256})
+        if re.search(r"mechanism|hash|mgf|kdf|prf|^(signing|digest|underlying)$", name, re.I):
+            assert not shown.endswith(f"={sha256}]"), name
+        else:
+            assert shown.endswith(f"={sha256}]"), name

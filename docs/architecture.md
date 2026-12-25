@@ -244,6 +244,12 @@ Helpers for a means:
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
 
+A test with much data in one call sends it with `large_request` or `random_data`
+(`testcases/_size_limit.py`). The standard names no length that every module must take, so a
+refusal for the length is an expected failure if the same request with little data works. A test
+with hundreds of calls counts its rounds with `timed_rounds` (`testcases/_timed_rounds.py`), so
+that a slow token does not run into the time limit.
+
 A refusal of a bad request shows something only if the module takes the same request
 without the defect. After such a refusal, call `require_import`, `require_generator` or
 `require_mechanism` (`testcases/_well_formed.py`). They use what the module has already
@@ -256,7 +262,8 @@ If a test still ends at a clean refusal that it did not judge, one rule does
 `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
-that the module accepted earlier in the run. Do not add codes to that rule to
+that the module accepted earlier in the run. A code that calls valid data invalid is a
+wrong result (`testcases/_genuine_data.py`). Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
 A module may lack a function as a whole, or only for some objects or sessions. A call that
@@ -329,6 +336,29 @@ imports an object. From a function that only goes on, such as `C_Encrypt`, `C_Si
 it is a failure. A test with its own list of codes decides by itself.
 `skip_refused` never skips for one of the four.
 
+The calls that carry out an operation, such as `C_Digest`, `C_SignUpdate` or `C_EncryptMessage`, do
+not name the mechanism or the key. `raw/operations.py` remembers the start of each operation, and
+for each function and start the most data that worked. A standard code of the four for no more data
+than that is a failure if the test calls it `not_operational`, also if its own list has the code.
+What is compared: the function, the mechanism, the kind of key and the numbers of the parameter as
+for the start, and all data of the operation so far. More data may be beyond a limit of the module,
+and no data at all is a case of its own. A vendor-defined code stays an expected failure, because
+the data are not compared: it may mean that a key was used too often, or that somebody has to touch
+the token. Nothing is compared for a request that has to be refused or for data that are wrong on
+purpose: a vector for which `set_mechanism` does not say `expect_success`, a changed signature
+(`signature_rejected_or_xfail`), and a key with `CKA_ALWAYS_AUTHENTICATE`. For a call that opens
+or checks data, such as `C_Verify` or `C_Decrypt`, no test has to remember this: a refusal counts
+only if the module made these very data itself with the key that belongs to this one, if it took
+them before in the same test, or if `set_mechanism` says `expect_success`. The end of the run
+compares the tests of all processes in the order of the files: a test that does more than those
+before it writes a line at once (`most_data`), with its place in the file. Operations in probe
+processes are not compared.
+
+A module that answers the query for the length of a signature and then refuses a buffer of just
+that length with `CKR_ARGUMENTS_BAD` contradicts itself too, but the code does not say what is
+wrong. So `sign_single` repeats the request with a buffer of the real length, where the curve alone
+decides it (ECDSA, EdDSA). Only if that works is it a failure, whose text names both lengths.
+
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
 import, or ends as an expected failure that names the code. It is no reason for a skip, and the
@@ -363,6 +393,11 @@ judges the refused start of a valid operation, and `skip_refused` (`testcases/co
 only for a standard refusal of the request. A refused call that only checks whether an attack has
 worked does not show that it failed: compute the check in software, or end as an expected failure
 "not verified".
+
+`xfail_if_known_ckr` and the other helpers for a valid request also fail for a code that calls
+the data invalid. Pass `genuine=False` if the test changed the data. For an unwrap, only the test
+knows whether the bytes inside are a valid key of the type in the template: if so, pass
+`holds_valid_key=True`, and `CKR_WRAPPED_KEY_INVALID` fails too.
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
@@ -464,9 +499,10 @@ never fabricated).
 ### Report generator (`pkcs11_check.report` / `pkcs11-check-report`)
 
 Rolls the records up into per-provider reports: `<provider>.md` (compact, severity-first, grouped by
-`kind`) + `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
+`kind`), `<provider>.fail.md` (every different text of a failure or crash), `<provider>.xfail.md`
+(all expected failures) and `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
 fail-closed provider evidence rendered in the relevant severity section and retained as a separately
-labeled migration-backlog count; with more than one
+labeled count; with more than one
 provider it also writes `_index.md` (counts table + top themes) and `_universal.md` (cross-provider
 correlation). See [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md) and
 [commands.md](commands.md) for invocation.

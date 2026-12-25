@@ -16,9 +16,19 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, without_login
+from . import known_state, metadata_std, operations, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import ABOUT_OBJECTS, Asked, ObjectCall, ckr_name, last_call, note_accepted, note_works
+from .pack import has_data
+from .rv import (
+    ABOUT_OBJECTS,
+    Asked,
+    ObjectCall,
+    ckr_name,
+    last_call,
+    note_accepted,
+    note_worked,
+    note_works,
+)
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -341,16 +351,16 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     if state is None or None in whole_keys or _asks_for_a_length(name, args):
         whole = ()
     params: tuple[object, ...] = ()
-    has_data = False
+    data = False
     if mechanism is not None and len(args) > 1:
         used = getattr(args[1], "_obj", None)
         sub = getattr(used, "_rv_trace_sub", None) or {}
         numbers = getattr(used, "_numbers", None)
-        has_data = getattr(used, "_has_data", True)
+        data = not hasattr(used, "_owned") or has_data(used)
         params = (getattr(used, "ulParameterLen", None), numbers, *sorted(sub.items()))
     # The list of a key is about the mechanisms it is used with, not about being wrapped.
     forbidden = known_state.forbids(handles[0], mechanism) if handles else False
-    return Asked(name, mechanism, keys, params, whole, forbidden, has_data)
+    return Asked(name, mechanism, keys, params, whole, forbidden, data)
 
 
 _MECHANISM_ARG_FUNCS = frozenset(
@@ -1069,6 +1079,7 @@ class RawPKCS11:
         record_call(name, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         # Before the call: C_DestroyObject ends what is known about its key.
         asked = _asked(name, args, counter_mech_id)
+        work = operations.work_of(name, args) if name in operations.DOES else None
         result = int(func(*args))
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
@@ -1078,9 +1089,13 @@ class RawPKCS11:
             if name != "C_CreateObject" and not _asks_for_a_length(name, args):
                 note_accepted(asked)
             _follow(name, args)
+            if work is not None:
+                note_worked(work)
+        if work is not None or name in operations.CHANGES:
+            operations.follow(name, args, asked, work, result)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
-        last_call.seen = (asked, result)
+        last_call.seen, last_call.work = (asked, result), work
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:

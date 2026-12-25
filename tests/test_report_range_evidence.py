@@ -62,7 +62,7 @@ def _report(tmp_path: Path, labels: list[int | None | str]) -> tuple[int, str]:
 def test_operation_only_is_not_a_sized_claim(tmp_path: Path) -> None:
     count, md = _report(tmp_path, [None])
     assert count == 1
-    assert "size unrecorded 1" in md, "operation-only evidence not identified"
+    assert "key size recorded 0, not recorded 1" in md, "operation-only evidence not identified"
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -72,16 +72,16 @@ def test_mixed_scope_counts_occurrences_not_representatives(tmp_path: Path, reve
     labels: list[int | None | str] = ["untagged"] * 5 + [None, 384, None]
     count, md = _report(tmp_path, labels[::-1] if reverse else labels)
     assert count == 3, "one representative cannot label eight reports"
-    assert "IN_RANGE-tagged 3" in md and "size recorded 1" in md and "size unrecorded 2" in md
+    assert "3 records (key size recorded 1, not recorded 2)" in md
 
 
 def test_no_tag_no_in_range_claim(tmp_path: Path) -> None:
     count, md = _report(tmp_path, ["untagged"] * 2)
     assert count == 0
-    assert "contradiction candidates" not in md
+    assert "although the module lists the mechanism for the operation" not in md
 
 
 def test_uniform_tagged_group_retains_all_occurrences(tmp_path: Path) -> None:
     count, md = _report(tmp_path, [256, 256, 256])
     assert count == 3
-    assert "contradiction candidates" in md and "CKM_ECDSA" in md
+    assert "although the module lists the mechanism for the operation" in md and "CKM_ECDSA" in md

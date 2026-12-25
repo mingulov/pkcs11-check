@@ -325,41 +325,17 @@ def run_gcm_decrypt_test(
                 mech_param=gcm_param,
             )
         except CkrAssertionError as exc:
-            if is_known_error(exc, _GCM_DATA_REJECTS):
-                if not test_passed:
-                    xfail_vacuous_reject(
-                        _aead_operability(rs, "AES_GCM", "decrypt"),
-                        label=f"{vec_id}: AES_GCM decrypt invalid-tag reject",
-                    )
-                    return
-                result = _aead_operability(rs, "AES_GCM", "decrypt")
-                if result.status is Operability.NOT_OPERATIONAL:
-                    xfail_as(
-                        "not_operational",
-                        kind="crypto",
-                        label="AES_GCM:decrypt",
-                        summary=(
-                            f"AES_GCM advertised but decrypt is not operational "
-                            f"({result.detail}); vector: {exc}"
-                        ),
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
-                xfail_as(
-                    "honest_deviation",
-                    kind="crypto",
-                    label="AES_GCM:decrypt",
-                    summary=(
-                        f"{vec_id}: valid-tag GCM vector cleanly refused "
-                        f"with tag auth failure ({exc})"
-                    ),
-                    source=vec.get("_source"),
-                    vector_id=vec.get("_vector_id"),
+            if not test_passed and is_known_error(exc, _GCM_DATA_REJECTS):
+                xfail_vacuous_reject(
+                    _aead_operability(rs, "AES_GCM", "decrypt"),
+                    label=f"{vec_id}: AES_GCM decrypt invalid-tag reject",
                 )
+                return
             classify_kat_clean_error(
                 exc,
                 result=_aead_operability(rs, "AES_GCM", "decrypt"),
                 label=f"AES_GCM decrypt iv={len(iv)}B tag={tag_bytes}B",
+                genuine=test_passed,
             )
 
         if test_passed:
@@ -537,41 +513,17 @@ def run_ccm_decrypt_test(
                 mech_param=ccm_param,
             )
         except CkrAssertionError as exc:
-            if is_known_error(exc, _CCM_DATA_REJECTS):
-                if not test_passed:
-                    xfail_vacuous_reject(
-                        _aead_operability(rs, "AES_CCM", "decrypt"),
-                        label=f"{vec_id}: AES_CCM decrypt invalid-tag reject",
-                    )
-                    return  # Expected: module rejected invalid-tag ciphertext
-                result = _aead_operability(rs, "AES_CCM", "decrypt")
-                if result.status is Operability.NOT_OPERATIONAL:
-                    xfail_as(
-                        "not_operational",
-                        kind="crypto",
-                        label="AES_CCM:decrypt",
-                        summary=(
-                            f"AES_CCM advertised but decrypt is not operational "
-                            f"({result.detail}); vector: {exc}"
-                        ),
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
-                xfail_as(
-                    "honest_deviation",
-                    kind="crypto",
-                    label="AES_CCM:decrypt",
-                    summary=(
-                        f"{vec_id}: valid-tag CCM vector cleanly refused "
-                        f"with tag auth failure ({exc})"
-                    ),
-                    source=vec.get("_source"),
-                    vector_id=vec.get("_vector_id"),
+            if not test_passed and is_known_error(exc, _CCM_DATA_REJECTS):
+                xfail_vacuous_reject(
+                    _aead_operability(rs, "AES_CCM", "decrypt"),
+                    label=f"{vec_id}: AES_CCM decrypt invalid-tag reject",
                 )
+                return  # Expected: module rejected invalid-tag ciphertext
             classify_kat_clean_error(
                 exc,
                 result=_aead_operability(rs, "AES_CCM", "decrypt"),
                 label=f"AES_CCM decrypt nonce={len(nonce)}B tag={vec['tag_len']}B",
+                genuine=test_passed,
             )
 
         if test_passed:

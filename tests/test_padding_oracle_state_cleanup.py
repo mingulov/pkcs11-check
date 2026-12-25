@@ -71,3 +71,28 @@ def test_decrypt_helper_propagates_plain_assertion(monkeypatch: pytest.MonkeyPat
     )
     with pytest.raises(AssertionError, match="harness bug"):
         test_padding_oracle._decrypt_result_or_error(object(), 1, 2, 3, b"ciphertext")
+
+
+def test_the_cbc_pad_sweep_holds_one_key_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    held: set[int] = set()
+    most = 0
+
+    def generate(*_args: Any, **_kwargs: Any) -> int:
+        nonlocal most
+        key = len(held) + 1
+        held.add(key)
+        most = max(most, len(held))
+        return key
+
+    module = test_padding_oracle
+    monkeypatch.setattr(module, "require_operational_aes_keygen", lambda _rs: None)
+    monkeypatch.setattr(module, "gen_aes_key_or_xfail", generate)
+    monkeypatch.setattr(module, "input_random_bytes", lambda *_a, **_k: (bytes(16), False))
+    monkeypatch.setattr(module, "encrypt_single", lambda *_a, **_k: bytes(48))
+    monkeypatch.setattr(
+        module, "_decrypt_result_or_error", lambda *_a, **_k: (None, "CKR_ENCRYPTED_DATA_INVALID")
+    )
+    monkeypatch.setattr(module, "destroy_quietly", lambda _raw, _sh, key: held.discard(key))
+    session = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    module.TestAESPaddingOracle().test_cbc_pad_all_last_block_positions(session)
+    assert (most, held) == (1, set())

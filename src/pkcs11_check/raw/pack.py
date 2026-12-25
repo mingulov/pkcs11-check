@@ -142,6 +142,26 @@ def _numbers(params: Any, storage: Any) -> tuple[object, ...]:
     return ()
 
 
+def has_data(mechanism: Any) -> bool:
+    """Whether the parameter of a CK_MECHANISM has data, such as an IV, that `_numbers` leaves out.
+
+    They are in its storage, in a buffer that it points to, or in the structure itself.
+    """
+    storage = getattr(mechanism, "_storage", None)
+    if isinstance(storage, ctypes.Array):
+        return ctypes.sizeof(storage) != ctypes.sizeof(CK_ULONG)
+    return _has_array(storage) or any(
+        isinstance(part, ctypes.Array) for part in getattr(mechanism, "_owned", ())
+    )
+
+
+def _has_array(params: Any) -> bool:
+    if not isinstance(params, ctypes.Structure):
+        return False
+    values = [getattr(params, field[0]) for field in params._fields_]
+    return any(isinstance(value, ctypes.Array) or _has_array(value) for value in values)
+
+
 class PackedMechanism:
     """A CK_MECHANISM with owned parameter storage.
 
@@ -175,11 +195,8 @@ class PackedMechanism:
         if sub_mechanisms:
             self.ck._rv_trace_sub = dict(sub_mechanisms)
         self.ck._numbers = _numbers(params, storage)
-        #: The parameter also has data, such as an IV, that is not among the numbers.
-        self.ck._has_data = any(
-            isinstance(part, ctypes.Array) and ctypes.sizeof(part) != ctypes.sizeof(CK_ULONG)
-            for part in (storage, *self._keepalive)
-        )
+        # For `has_data`, which looks when a call is made: buffers may still be added.
+        self.ck._storage = storage
 
     def describe(self) -> tuple[object, ...]:
         """All that is known about the parameter: its numbers, and a digest of its data."""

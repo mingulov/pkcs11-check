@@ -24,7 +24,7 @@ def fail_severity_counts(groups: list[dict[str, Any]]) -> dict[str, int]:
     """Sum ``count`` per severity for provider-attributed fails.
 
     ``unclassified`` is a provider-fail subset and remains separately counted as
-    migration backlog; only crashes and harness errors stay outside these totals.
+    records without a reason code; only crashes and harness errors stay outside these totals.
     """
     out = {sev: 0 for sev in _FAIL_SEVERITIES}
     for g in groups:
@@ -119,35 +119,61 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
     return _SEP.join(parts) if parts else None
 
 
+# The other numbers of tests in results.json, how they are called, and if a zero is shown.
+_TEST_COUNTS = (
+    ("failed", "failed", True),
+    ("crashed", "crashed", True),
+    ("timeout", "timeout", False),
+    ("error", "error", False),
+    ("xfailed", "xfailed", True),
+    ("xpassed", "xpassed", False),
+    ("skipped", "skipped", True),
+    ("crash_limited", "not run after crashes", False),
+    ("child_crash", "crashed child processes of tests", False),
+    ("child_timeout", "child processes of tests that hung", False),
+)
+
+
+def _tests_line(summary: dict[str, Any]) -> str:
+    """The numbers of tests; a number that the results do not have is not shown as zero."""
+    passed, total = int(summary.get("passed", 0)), int(summary["total"])
+    pct = f"{100 * passed / total:.0f}%" if total else "0%"
+    parts = [f"passed {passed}/{total} ({pct})"]
+    for key, text, zero in _TEST_COUNTS:
+        if key in summary and (zero or summary[key]):
+            parts.append(f"{text} {int(summary[key])}")
+    return _SEP.join(parts)
+
+
+def records(count: int) -> str:
+    """A number of records, which is not a number of tests."""
+    return f"{count} record" + ("" if count == 1 else "s")
+
+
 def health_lines(
     summary: dict[str, Any], coverage: dict[str, Any] | None, groups: list[dict[str, Any]]
 ) -> list[str]:
-    """Build the header health line(s): a counts/severity line plus a coverage funnel."""
-    passed = int(summary.get("passed", 0))
-    total = int(summary.get("total", 0))
-    pct = f"{100 * passed / total:.0f}%" if total else "0%"
-    # Only results.json has the totals, and the crashes that ended a test process.
-    measured = "total" in summary
+    """Build the header: the tests as results.json counts them, the records, the coverage."""
     counts = outcome_counts(groups)
     sev = fail_severity_counts(groups)
-
+    # Only results.json has the totals, and the crashes that ended a test process.
+    measured = "total" in summary
     parts = [
-        f"passed {passed}/{total} ({pct})" if measured else "passed unknown (give --results-json)",
         f"fail {counts['fail']} (CRITICAL {sev['CRITICAL']}{_SEP}HIGH {sev['HIGH']})",
         f"crash {counts['crash']}" + ("" if measured else " or more"),
         f"xfail {counts['xfail']}",
     ]
     if counts["unclassified"]:
-        parts.append(f"unclassified {counts['unclassified']} (migration backlog)")
+        parts.append(f"unclassified {counts['unclassified']} (no reason code)")
     if counts["harness_error"]:
-        # F-035: the computed subtotal is header-visible, explicitly outside
+        # The computed subtotal is header-visible, explicitly outside
         # the provider fail total (see outcome_counts partition).
-        parts.append(f"harness-error {counts['harness_error']} (not provider failures)")
-    error = int(summary.get("error", 0))
-    if error:
-        parts.append(f"error {error}")
+        parts.append(f"errors of pkcs11-check {counts['harness_error']} (not of the module)")
 
-    lines = [_SEP.join(parts)]
+    lines = [
+        _tests_line(summary) if measured else "passed unknown (give --results-json)",
+        f"records, also in brackets below (a test can have several): {_SEP.join(parts)}",
+    ]
     funnel = coverage_funnel(coverage)
     if funnel:
         lines.append(funnel)

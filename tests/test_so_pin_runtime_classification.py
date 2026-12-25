@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
+from pkcs11_check.core import changed_pins
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -46,6 +47,7 @@ def _patch_set_pin_setup(
     monkeypatch: pytest.MonkeyPatch,
     set_pin_impl: Any,
 ) -> None:
+    monkeypatch.setattr(changed_pins, "_stopped", None)
     monkeypatch.setattr(test_so_pin, "raw_open_session", lambda *_args: 1)
     monkeypatch.setattr(test_so_pin, "close_session_quietly", lambda *_args: None)
     monkeypatch.setattr(test_so_pin, "login_user", lambda *_args: None)
@@ -69,8 +71,7 @@ def _patch_access_init_pin_setup(
             return c_login_rv
 
     monkeypatch.setattr(test_access_levels, "raw_open_session", lambda *_args: 1)
-    monkeypatch.setattr(test_access_levels, "close_session_quietly", lambda *_args: None)
-    monkeypatch.setattr(test_access_levels, "login_user", lambda *_args: None)
+    monkeypatch.setattr(changed_pins, "_stopped", None)
     monkeypatch.setattr(_so_login, "raw_open_session", lambda *_args: 1)
     monkeypatch.setattr(_so_login, "close_session_quietly", lambda *_args: None)
     monkeypatch.setattr(_so_login, "_SO_PIN_REJECTED", False)

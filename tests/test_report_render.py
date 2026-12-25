@@ -31,12 +31,12 @@ def _group(**over: Any) -> dict[str, Any]:
 
 def test_xfail_leftover_reason_is_rendered_not_just_counted() -> None:
     # An xfail whose reason is not in the known _XFAIL_REASONS list must still get its own line,
-    # so the "deviations (xfail) (N)" heading total always equals the sum of the reason lines.
+    # so the total of the "deviations (xfail)" heading always equals the sum of the reason lines.
     xf = _group(reason="some_future_reason", outcome="xfail", severity="LOW", kind=None, count=7)
     out = render_provider("m", [xf], summary={"passed": 1, "total": 8})
     lines = out.splitlines()
     head = next(ln for ln in lines if "deviations (xfail)" in ln)
-    assert "(7)" in head
+    assert "(7 records)" in head
     assert any("some_future_reason" in ln and "[7]" in ln for ln in lines)
 
 
@@ -80,7 +80,7 @@ def test_critical_before_deviations_and_xfail_collapsed() -> None:
     assert len(collapsed) == 1
     assert "not_operational" in collapsed[0]
     # its per-reason routing is surfaced
-    assert "CAPABILITY_AUDIT" in collapsed[0]
+    assert "advertises it, but it does not work" in collapsed[0]
 
     # NO sha1 anywhere
     assert "sha1" not in out.lower()
@@ -90,7 +90,9 @@ def test_health_line_shows_pass_and_fail() -> None:
     out = render_provider("kryoptic", [_group()], summary={"passed": 100, "total": 200})
     health = next(ln for ln in out.splitlines() if ln.startswith("passed "))
     assert health.startswith("passed 100/200 (50%)")
-    assert "fail 1 (CRITICAL 1" in health
+    assert "fail" not in health  # these results do not count failures
+    records = next(ln for ln in out.splitlines() if ln.startswith("records"))
+    assert "fail 1 (CRITICAL 1" in records
 
 
 def test_header_is_real_markdown_heading() -> None:
@@ -140,10 +142,10 @@ def test_unclassified_is_scored_and_detail_rendered_with_backlog_count() -> None
         count=37,
     )
     out = render_provider("p", [unc])
-    assert "## HIGH - fail (37)" in out
+    assert "## HIGH - fail (37 records)" in out
     assert "### other · unclassified" in out
     assert "raw pytest.fail" in out
-    assert "migration backlog: 37 unclassified" in out
+    assert "37 failures and expected failures without a reason code" in out
 
 
 def test_incomplete_banner_from_summary_names_unit() -> None:

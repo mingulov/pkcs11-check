@@ -132,16 +132,16 @@ def test_legacy_limbo_never_labeled_invoked() -> None:
         {"mechanism": "CKM_SHA384", "available": True, "invoked": True},
     ]
     out = render_capability_gaps(mc, [], findings)
-    assert "never invoked this run" in out
-    never_line = next(line for line in out.splitlines() if "never invoked this run" in line)
+    assert "no test of this run called it" in out
+    never_line = next(line for line in out.splitlines() if "no test of this run called it" in line)
     assert "CKM_SHA256" in never_line
     assert "CKM_SHA384" not in never_line
     # The findings claim invocation the coverage denies: uncertainty, and
     # no "invoked but" label anywhere for an explicitly never-invoked name.
-    assert "conflicting invocation evidence (uncertain)" in out
-    uncertain_line = next(line for line in out.splitlines() if "uncertain" in line)
+    assert "the records disagree on whether it was called" in out
+    uncertain_line = next(line for line in out.splitlines() if "the records disagree" in line)
     assert "CKM_SHA384" in uncertain_line
-    assert "invoked but no canonical accept/reject" not in out
+    assert "called, but neither accepted nor cleanly refused" not in out
 
 
 def test_legacy_invoked_and_not_invoked_is_uncertain_without_sidecar() -> None:
@@ -152,12 +152,12 @@ def test_legacy_invoked_and_not_invoked_is_uncertain_without_sidecar() -> None:
         "not_invoked_names": ["CKM_SHA256", "CKM_SHA384"],
     }
     out = render_capability_gaps(mc, [], None)
-    assert "conflicting invocation evidence (uncertain)" in out
-    uncertain_line = next(line for line in out.splitlines() if "uncertain" in line)
+    assert "the records disagree on whether it was called" in out
+    uncertain_line = next(line for line in out.splitlines() if "the records disagree" in line)
     assert "CKM_SHA384" in uncertain_line
-    never_line = next(line for line in out.splitlines() if "never invoked this run" in line)
+    never_line = next(line for line in out.splitlines() if "no test of this run called it" in line)
     assert "CKM_SHA256" in never_line
-    assert "invoked but no canonical accept/reject" not in out
+    assert "called, but neither accepted nor cleanly refused" not in out
     funnel = coverage_funnel(_cov(mc))
     assert funnel is not None
     assert "invoked 1" in funnel
@@ -172,9 +172,9 @@ def test_legacy_conflict_wins_over_sidecar_never() -> None:
     }
     findings = [{"mechanism": "CKM_SHA384", "available": True, "invoked": False}]
     out = render_capability_gaps(mc, [], findings)
-    never_line = next(line for line in out.splitlines() if "never invoked this run" in line)
+    never_line = next(line for line in out.splitlines() if "no test of this run called it" in line)
     assert "CKM_SHA384" not in never_line
-    uncertain_line = next(line for line in out.splitlines() if "uncertain" in line)
+    uncertain_line = next(line for line in out.splitlines() if "the records disagree" in line)
     assert "CKM_SHA384" in uncertain_line
 
 
@@ -185,5 +185,5 @@ def test_legacy_limbo_without_findings_reads_never_invoked() -> None:
         "not_invoked_names": ["CKM_SHA256", "CKM_SHA384"],
     }
     out = render_capability_gaps(mc, [], None)
-    assert "never invoked this run (coverage gap, not a module defect) (2)" in out
-    assert "invoked but no canonical accept/reject" not in out
+    assert "no test of this run called it (not a fault of the module) (2)" in out
+    assert "called, but neither accepted nor cleanly refused" not in out

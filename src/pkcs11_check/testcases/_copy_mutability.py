@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, reject_or_classify
 from pkcs11_check.testcases.security._leak_statistics import PROVEN, codes_told_apart
 
@@ -1555,6 +1556,7 @@ def xfail_qc3_setup_refusal(
         wording = "expected-setup-refusal"
     else:
         wording = "clean unavailable setup"
+    fail_if_called_invalid(exc, label=label, mechanism=mechanism, inherit_mechanism=False)
     xfail_as(
         "not_operational",
         kind=kind,

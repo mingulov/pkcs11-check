@@ -91,6 +91,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._adoption import OwnershipUnprovedError, adopt_correlated_output
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import calls_data_invalid, verdict_text
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -647,14 +648,25 @@ def _note_staging_refusal(
 ) -> C.Classification | None:
     """Record a staging refusal against its operation (C3).
 
-    Returns the DEFERRED terminal: an undefined RV records a metadata
-    fail, a vendor-defined RV records a visible alternate xfail, and a
-    standard refusal is noted with its operation and RV (no terminal).
+    Returns the DEFERRED terminal: a verdict that genuine data is invalid
+    records a wrong result, an undefined RV records a metadata fail, a
+    vendor-defined RV records a visible alternate xfail, and a standard
+    refusal is noted with its operation and RV (no terminal).
     The caller runs the shared ID checks and cleanup on the staged
     outputs first, then raises the deferred terminal: already-accepted
     handles are never stranded by an immediate raise, and a vendor
     refusal can never leave the node green.
     """
+    if calls_data_invalid(exc, holds_valid_key=True):
+        return C.record_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"QC7c {leg} staging",
+            operation=operation,
+            inherit_mechanism=False,
+            actual=exc.rv,
+            summary=f"QC7c {leg} staging: {verdict_text(exc)}",
+        )
     if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
         return C.record_as(
             "self_contradiction",
@@ -1128,7 +1140,10 @@ class TestUniqueIdGeneration:
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(
-                    exc, _KEM_STAGING_REJECT_RVS, "QC7c ML-KEM decapsulate is not operational"
+                    exc,
+                    _KEM_STAGING_REJECT_RVS,
+                    "QC7c ML-KEM decapsulate is not operational",
+                    holds_valid_key=True,
                 )
                 raise
             _append_staged(

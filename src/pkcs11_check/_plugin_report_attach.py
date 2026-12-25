@@ -182,6 +182,19 @@ def _report_text(report: Any) -> str:
     return str(longrepr or "")
 
 
+def _failure_text(report: Any, excinfo: Any) -> str:
+    """The message of the exception first, then the text of the report with the traceback."""
+    text = _report_text(report)
+    if not isinstance(excinfo, pytest.ExceptionInfo):
+        return text
+    exc = excinfo.value
+    if isinstance(exc, (AssertionError, OutcomeException)):
+        message = str(exc) or type(exc).__name__
+    else:
+        message = excinfo.exconly()
+    return message if text in message else f"{message}\n{text}"
+
+
 def _is_previous_item_setup_failure(report: Any) -> bool:
     return getattr(
         report, "when", None
@@ -495,7 +508,7 @@ def _synthetic_unclassified_record(
                 outcome="fail",
                 severity="HIGH",
                 label=item_nodeid(item),
-                summary=_report_text(report) or "ctypes access violation",
+                summary=_failure_text(report, excinfo) or "ctypes access violation",
                 detail=_detail,
             )
 
@@ -504,7 +517,7 @@ def _synthetic_unclassified_record(
         outcome="fail",
         severity="HIGH",
         label=item_nodeid(item),
-        summary=_report_text(report) or "raw pytest.fail/xfail with no classification",
+        summary=_failure_text(report, excinfo) or "raw pytest.fail/xfail with no classification",
         detail={"raw": True},
     )
 
@@ -737,18 +750,20 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
     The test asked for something valid and the module said no. If the token never
     offered it, the test does not apply. If it did, that is an expected failure,
     recorded with the function, the mechanism and the code of the module. Every
-    other error stays a failure: faults, undefined codes, wrong verdicts about
-    data, and handles or sessions that stop working.
+    other error stays a failure: faults, undefined codes, and handles or sessions that
+    stop working. A verdict that valid data is invalid is a failure with a reason of its own.
     """
     if getattr(report, "when", None) not in ("setup", "call"):
         return
     excinfo = getattr(call, "excinfo", None)
     if getattr(report, "outcome", None) != "failed" or excinfo is None:
         return
+    from pkcs11_check.testcases._genuine_data import record_called_invalid
     from pkcs11_check.testcases._unjudged_refusal import judge
 
     verdict = judge(excinfo.value, lambda mechanism: _token_offers(item, mechanism))
     if verdict is None:
+        record_called_invalid(excinfo.value)
         return
     outcome, text = verdict
     report.outcome = "skipped"

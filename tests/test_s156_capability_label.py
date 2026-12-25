@@ -14,5 +14,5 @@ def test_rejected_row_label_is_evidence_bounded() -> None:
         },
         [],
     )
-    assert "advertised with non-OK return(s), no CKR_OK recorded (1): CKM_SHA256" in out
+    assert "advertised, but no call returned CKR_OK (1): CKM_SHA256" in out
     assert "rejected a canonical op" not in out

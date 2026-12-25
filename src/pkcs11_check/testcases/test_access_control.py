@@ -53,7 +53,7 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -113,6 +113,7 @@ from pkcs11_check.testcases._further_session import (
     open_in_place,
     own_session_replaced,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -277,6 +278,10 @@ class TestPrivateAttribute:
                     destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, tmpl), label)
 
 
+#: Codes with which the policy of a token forbids the change of an attribute.
+_FORBIDS_CHANGE_RVS = (CKR_ACTION_PROHIBITED, CKR_ATTRIBUTE_READ_ONLY)
+
+
 class TestModifiableAttribute:
     """Test CKA_MODIFIABLE flag semantics."""
 
@@ -331,7 +336,26 @@ class TestModifiableAttribute:
                     operation="C_GenerateKey",
                     summary="Generated secret key reports CKA_MODIFIABLE=False",
                 )
-            set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-after"})
+            try:
+                set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-after"})
+            except CkrAssertionError as exc:
+                if exc.accepted_before or exc.rv not in _FORBIDS_CHANGE_RVS:
+                    raise
+                xfail_as(
+                    "honest_deviation",
+                    kind="policy",
+                    label="CKA_MODIFIABLE label mutation",
+                    operation="C_SetAttributeValue",
+                    inherit_mechanism=False,
+                    expected=CKR_OK,
+                    actual=exc.rv,
+                    spec_ref="PKCS#11 v3.2",
+                    summary=(
+                        "the key says CKA_MODIFIABLE=True, but its label cannot be changed: "
+                        f"{ckr_name(exc.rv)}. The policy of a token may forbid it, but the "
+                        "attribute misleads an application"
+                    ),
+                )
             tmpl = template_from_dict({CKA_LABEL: "mod-after"})
             found = find_objects(rs.raw, rs.sh, tmpl)
             if len(found) == 0:
@@ -1138,9 +1162,12 @@ def _check_copies_keep_restriction(
     try:
         expected_output = permitted(source)
     except CkrAssertionError as exc:
+        fail_if_called_invalid(exc, label=f"{label}: permitted use", holds_valid_key=True)
         xfail_as("not_operational", label=f"{label}: permitted use", actual=exc.rv, **context)
     refused = _refusal(forbidden, source)
     unusable = _refusal(forbidden, unrestricted)
+    if unusable is not None:
+        fail_if_called_invalid(unusable, label=f"{label}: use of a key without the restriction")
     if refused is None:
         record_as(
             "honest_deviation",
@@ -1209,6 +1236,9 @@ def _check_copies_keep_restriction(
             try:
                 output = permitted(copy)
             except CkrAssertionError as exc:
+                fail_if_called_invalid(
+                    exc, label=f"{label}: permitted use of copy", holds_valid_key=True
+                )
                 record_as(
                     "not_operational",
                     label=f"{label}: permitted use of copy",

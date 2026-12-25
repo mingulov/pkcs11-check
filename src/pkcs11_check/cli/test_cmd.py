@@ -12,8 +12,8 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,7 +68,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import device_gone, metadata_probe
+from pkcs11_check.core import changed_pins, device_gone, metadata_probe
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -100,7 +100,12 @@ from pkcs11_check.core._run_guard import (
     run_artifact_guard,
 )
 from pkcs11_check.core._run_state import state_derived_sibling_paths
-from pkcs11_check.core._run_units import _nodeid_spellings
+from pkcs11_check.core._run_units import (
+    _counters_line,
+    _failed_test_lines,
+    _nodeid_spellings,
+    _reports_line,
+)
 from pkcs11_check.core._unit_discovery import files_with_tests
 from pkcs11_check.core._unit_tests import restore_deaths
 from pkcs11_check.core.call_counters import (
@@ -170,6 +175,7 @@ from pkcs11_check.core.file_runner import (
     _is_report_file,
     _merge_special_entries_into_detail,
     _module_terminated_process,
+    _print_lines,
     _reset_fresh_run_artifacts,
     _resume_exit_code,
     _run_artifact_guard_paths,
@@ -232,7 +238,12 @@ from pkcs11_check.core.test_selection import (
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
-from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_TOKEN_INITIALIZED
+from pkcs11_check.raw.types_std import (
+    CKF_LOGIN_REQUIRED,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKF_TOKEN_INITIALIZED,
+)
+from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
@@ -334,6 +345,10 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     return command
 
 
+#: What the run did not do, for its last lines.
+_said_at_the_end: list[str] = []
+
+
 def _check_report_files(
     ctx: typer.Context | None, output: str, output_file: str | None, junit_file: str | None
 ) -> None:
@@ -367,7 +382,9 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
         return False
     if not token_flags & CKF_TOKEN_INITIALIZED:
         return True
-    if token_flags & CKF_LOGIN_REQUIRED:
+    if token_flags & CKF_LOGIN_REQUIRED and token_flags & CKF_PROTECTED_AUTHENTICATION_PATH:
+        _said_at_the_end.append(f"{NO_PIN_AT_READER} The tests that need a login did not run.")
+    elif token_flags & CKF_LOGIN_REQUIRED:
         console.print(
             f"[yellow]Note:[/yellow] {NO_PIN_REASON}. Tests that need a login are skipped; "
             "set P11TEST_PIN or give --pin to run them.",
@@ -490,28 +507,6 @@ def _warn_ignored_sessions(sessions: int, isolation: str) -> None:
         console.print(
             f"[yellow]Warning:[/yellow] --sessions is ignored in --isolation {isolation} mode"
         )
-
-
-def _print_run_totals(state_file: Path) -> None:
-    """U5: end a text-mode run with unit totals (README 'Saving a report').
-
-    Best-effort console line only: any state problem (missing, unreadable,
-    or malformed) skips silently rather than disturbing the run verdict or
-    exit path.
-    """
-    try:
-        state = load_run_state(state_file)
-        if state is None or not state.results:
-            return
-        counts: dict[str, int] = {}
-        for result in state.results:
-            counts[result.status] = counts.get(result.status, 0) + 1
-        parts = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
-        console.print(
-            f"Scheduler units | Totals: {parts} ({len(state.results)} total)", markup=False
-        )
-    except Exception:  # noqa: BLE001  # M2: best-effort line must never mask the run exit
-        return
 
 
 # Metadata-child error reasons the census already characterizes: the CLI
@@ -2815,6 +2810,17 @@ def _write_incomplete_none_junit(
     )
 
 
+def _none_reports(output: str, output_file: str | None, junit_file: str | None) -> list[Path]:
+    """The reports that a run without isolation has written, the main one first."""
+    if output == "rich":
+        return []
+    reports = [Path(output_file or f"pkcs11-check-results.{'json' if output == 'json' else 'xml'}")]
+    if output == "json":
+        reports.append(_early_jsonl_path(output_file))
+        reports += [Path(junit_file)] if junit_file is not None else []
+    return [path for path in dict.fromkeys(reports) if path.exists()]
+
+
 def _finish_cut_off_run(
     facts: dict[str, Any],
     returncode: int | None,
@@ -2886,16 +2892,14 @@ def _finish_cut_off_run(
         death = _death(test or str(module), kind, code, what)
     if hung:
         what = "timed out"
-    console.print(
-        f"[red]INCOMPLETE[/red] the test process {what}"
-        f"{f' in {escape(test)}' if test else ''}; the remaining tests did not run",
-        soft_wrap=True,
-    )
+    end = f"the test process {what}{f' in {test}' if test else ''}; the remaining tests did not run"
     if evidence := facts.get("preflight_evidence"):
         with suppress(OSError):
             splice_preflight_evidence(log, Path(evidence))
     code = 0 if death is not None or returncode is None else returncode
     counts: Mapping[str, Any] = {}
+    payload: Mapping[str, Any] = {}
+    written = False
     temporary = [log, *facts.get("temporary", ())]
     try:
         with run_artifact_guard(*_none_guard_paths(output, output_file, junit_file)):
@@ -2905,7 +2909,7 @@ def _finish_cut_off_run(
                 )
             if output == "json":
                 _EarlierReports(facts["earlier"]).drop()
-                counts = _assemble_json_artifacts_from_jsonl(
+                payload = _assemble_json_artifacts_from_jsonl(
                     log,
                     output_file,
                     facts["provenance"],
@@ -2916,7 +2920,8 @@ def _finish_cut_off_run(
                     run_mono_end=time.monotonic(),
                     junit_path=Path(junit_file) if junit_file is not None else None,
                     death=death,
-                )["summary"]
+                )
+                counts = payload["summary"]
                 selection = facts.get("selection")
                 _drop_none_stale_sidecar(
                     output_file,
@@ -2925,14 +2930,17 @@ def _finish_cut_off_run(
                     canonical_selection_path=Path(selection) if selection else None,
                     console=console,
                 )
-            elif output == "junit":
+            else:
                 detail = _scan_none_report_records(log)[0]
                 if death is not None:
                     detail = _merge_special_entries_into_detail(detail, [death])
-                counts = detail["counts"]
-                _write_incomplete_none_junit(
-                    Path(output_file or "pkcs11-check-results.xml"), detail, code
-                )
+                payload = {"summary": detail["counts"], "units": [detail]}
+                if output == "junit":
+                    counts = detail["counts"]
+                    _write_incomplete_none_junit(
+                        Path(output_file or "pkcs11-check-results.xml"), detail, code
+                    )
+            written = True
     except RunArtifactsLockedError as exc:
         console.print(f"[red]Error:[/red] {exc}")
     except OSError as exc:
@@ -2945,6 +2953,14 @@ def _finish_cut_off_run(
             path = Path(raw)
             with suppress(OSError):
                 shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+        reports = _none_reports(output, output_file, junit_file)
+        lines = _failed_test_lines(payload, reports[0] if written and reports else None)
+        if payload:
+            lines.append(_counters_line(payload["summary"], partial=True))
+        lines.append(f"INCOMPLETE {end}")
+        if written:
+            lines.append(_reports_line(*reports))
+        _print_lines(console, lines)
     # The code of an interruption, unless the module already has a finding.
     found = any(counts.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
     return 2 if returncode is None and not found else 1
@@ -5316,9 +5332,10 @@ def _run_planned_shard(
                     observed_count=observed_count,
                     observed_digest=observed_digest,
                 )
-            if runner_rc not in (0, 1):
+            pin_changed = changed_pins.run_is_over(os.environ)
+            if pin_changed or runner_rc not in (0, 1):
                 return _terminal(
-                    reason="harness_error",
+                    reason="pin_changed" if pin_changed else "harness_error",
                     code=2,
                     exit_class="harness_or_config",
                     state="incomplete",
@@ -5423,6 +5440,45 @@ def _run_planned_shard(
     return 2  # unreachable; chunk2 returns from inside the guard
 
 
+def _tell_changed_pins() -> bool:
+    """Say once which PIN a token has now if a test could not set the configured one back."""
+    folder = Path(os.environ[changed_pins.FOLDER_ENV])
+    texts = changed_pins.left(folder)
+    for text in texts:
+        console.print(f"[red]INCOMPLETE[/red] {escape(text)}", highlight=False, soft_wrap=True)
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+    return bool(texts)
+
+
+@contextmanager
+def _end_of_the_run() -> Iterator[None]:
+    """Whatever ends the run: say what it left out, and if a token has another PIN than before."""
+    _said_at_the_end.clear()
+    try:
+        with _watch_changed_pins():
+            yield
+    finally:
+        for text in _said_at_the_end:
+            console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
+
+
+@contextmanager
+def _watch_changed_pins() -> Iterator[None]:
+    if changed_pins.FOLDER_ENV in os.environ:
+        yield  # another process of this command waits for this one, and does it
+        return
+    os.environ[changed_pins.FOLDER_ENV] = str(changed_pins.new_folder())
+    try:
+        yield
+    finally:
+        changed = _tell_changed_pins()
+        del os.environ[changed_pins.FOLDER_ENV]
+        if changed:
+            raise typer.Exit(2)
+
+
+@_end_of_the_run()
 def test_command(
     ctx: typer.Context,
     module: Path = typer.Option(
@@ -5730,18 +5786,20 @@ def test_command(
     state_file, policy_file = settings.state_file, settings.policy_file
     max_crashes_per_file = settings.max_crashes_per_file
     if isolation == "none" and _supervise.can_supervise() and not show_config:
-        raise typer.Exit(
-            _supervise.supervise(
-                lambda facts, returncode: _finish_cut_off_run(
-                    facts,
-                    returncode,
-                    module=module,
-                    output=output,
-                    output_file=output_file,
-                    junit_file=junit_file,
-                )
+
+        def finish(facts: dict[str, Any], returncode: int | None) -> int:
+            changed = _tell_changed_pins()  # a signal can end this process right after this
+            code = _finish_cut_off_run(
+                facts,
+                returncode,
+                module=module,
+                output=output,
+                output_file=output_file,
+                junit_file=junit_file,
             )
-        )
+            return 2 if changed else code
+
+        raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
     worker_set = open_worker_set(ctx, worker_config, workers)
     if worker_set is not None:
@@ -7673,8 +7731,6 @@ def test_command(
                         finished_at=provenance_mod.utc_now_z(),
                         mono_end=time.monotonic(),
                     )
-                if output != "json":
-                    _print_run_totals(state_file)
             except KeyboardInterrupt:
                 # B6: the runner already killed and reaped the in-flight child;
                 # its OS kill status must not surface. This arm sits inside
@@ -7922,6 +7978,11 @@ def test_command(
                 console.print(
                     f"[yellow]Warning:[/yellow] preflight counter evidence not folded: {exc}"
                 )
+        incomplete_cause = (
+            ""
+            if completion_verified
+            else f"report log completion could not be verified for raw exit code {exit_code}"
+        )
         assembled_payload: dict[str, Any] | None = None
         # Bound with none_scan in the non-json arm below; the use sites guard
         # on none_scan/assembled_payload, and the assert pins the correlation
@@ -7979,13 +8040,10 @@ def test_command(
             jsonl_path.unlink(missing_ok=True)
             # Damaged preflight evidence also makes the run incomplete.
             evidence_complete = completion_verified and completion.complete
-            incomplete_cause = (
-                "the records of the capability check that ran before the tests are damaged"
-                if completion_verified
-                else f"report log completion could not be verified for raw exit code {exit_code}"
-            )
-            if not evidence_complete and output == "rich":
-                console.print(f"[red]INCOMPLETE[/red] non-isolated pytest run: {incomplete_cause}")
+            if completion_verified and not completion.complete:
+                incomplete_cause = (
+                    "the records of the capability check that ran before the tests are damaged"
+                )
             junit_path = Path(output_file or "pkcs11-check-results.xml")
             announce_run_limits([detail], coverage)
             if output == "junit":  # a report of an incomplete run gets it when it is written
@@ -8033,10 +8091,15 @@ def test_command(
             none_incomplete = bool(none_summary.get("incomplete", False))
         if public_exit_code == 0 and none_incomplete:
             public_exit_code = 1
-            if output == "rich" and evidence_complete:
-                console.print(
-                    "[red]INCOMPLETE[/red] non-isolated pytest run: reported units are incomplete"
-                )
+        # pytest itself has shown the totals and the failed tests.
+        end = []
+        if incomplete_cause or none_incomplete:
+            cause = incomplete_cause or "reported units are incomplete"
+            end.append(f"INCOMPLETE non-isolated pytest run: {cause}")
+        reports = _none_reports(output, output_file, junit_file)
+        if reports or output == "rich":
+            end.append(_reports_line(*reports))
+        _print_lines(console, end)
         if raw_exit_code in {2, 3, 4}:
             summary = assembled_payload.get("summary") if assembled_payload is not None else None
             provider_finding = isinstance(summary, Mapping) and any(

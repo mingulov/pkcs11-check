@@ -51,9 +51,11 @@ def test_in_range_contradiction_is_surfaced() -> None:
         detail={"capability_verdict": "IN_RANGE", "key_size": 256},
     )
     out = render_provider("p", [g])
-    assert "contradiction" in out.lower(), "IN_RANGE contradiction count not surfaced"
+    assert "although the module lists the mechanism" in out, (
+        "IN_RANGE contradiction count not surfaced"
+    )
     # the count and the offending mechanism are shown
-    line = next(ln for ln in out.splitlines() if "contradiction" in ln.lower())
+    line = next(ln for ln in out.splitlines() if "although the module lists" in ln)
     assert "3" in line
     assert "CKM_ECDSA" in out
 
@@ -355,7 +357,7 @@ def test_end_to_end_kitchensink_surfaces_all_signals(tmp_path: Path) -> None:
     assert "curve=secp256r1 (2)" in md
     assert "P-256" not in md
     # T2 IN_RANGE contradiction
-    assert "contradiction" in md.lower()
+    assert "although the module lists the mechanism" in md
     # crash with signal, capability gaps, data-quality caveat
     assert "SIGSEGV" in md
     # skip_reasons normalizes the phrasing to a per-mechanism "<mech> not supported"

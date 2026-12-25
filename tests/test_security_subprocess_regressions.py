@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.testcases import _changed_pin
 from pkcs11_check.testcases._probes import _attribute_facts as attribute_facts_probe
 from pkcs11_check.testcases._probes import error_path_kwp as error_path_kwp_probe
 from pkcs11_check.testcases._probes import error_path_rsa as error_path_rsa_probe
@@ -2050,14 +2051,14 @@ def test_ffi_null_pin_scripts_use_utf8char_pointers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """PIN child probes must dispatch with the correct which keys."""
-    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), slot=None)
+    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), so_pin=None, slot=None)
     calls: list[tuple[str, dict[str, object]]] = []
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\nlogins_done=1\n", stderr="")
 
-    monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _capture)
+    monkeypatch.setattr(_changed_pin, "run_probe", _capture)
 
     test_ffi_null_pointer.TestNullPinBuffer().test_set_pin_null_old_pin(cfg)
     test_ffi_null_pointer.TestNullPinBuffer().test_set_pin_null_new_pin(cfg)
@@ -2077,9 +2078,9 @@ def test_ffi_null_init_token_scripts_use_utf8char_pointers(
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:
         calls.append((probe, dict(params)))
-        return ProbeResult(returncode=0, stdout="rv=7\n", stderr="")
+        return ProbeResult(returncode=0, stdout="rv=7\nlogins_done=1\n", stderr="")
 
-    monkeypatch.setattr(test_ffi_null_pointer, "run_probe", _capture)
+    monkeypatch.setattr(_changed_pin, "run_probe", _capture)
 
     test_ffi_null_pointer.TestNullInitToken().test_init_token_null_pin(cfg)
     test_ffi_null_pointer.TestNullInitToken().test_init_token_null_label(cfg)

@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKO_VALIDATION,
     CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import not_operational_reason
 
 # Successful enumeration results cached per discovery context (module
@@ -151,7 +152,8 @@ def claim_refusal_passes(
     Returns True for the spec-sanctioned validation-policy refusal
     (CKR_OPERATION_NOT_VALIDATED): the caller must end the test immediately
     (``return``) so it records as PASS; the compliance note carries the
-    evidence. Otherwise xfails (any clean CKR) or re-raises (non-CKR).
+    evidence. Otherwise xfails (any clean CKR) or re-raises (non-CKR). The data of a
+    roundtrip is genuine, so a code that calls it invalid fails as a wrong result.
 
     The record carries the typed refusal stage (explicit ``operation``, else
     the exception's own) plus the caller's reproducer identity (``source`` /
@@ -186,6 +188,9 @@ def claim_refusal_passes(
             ),
         )
         return True
+    fail_if_called_invalid(
+        exc, label=probe_key, holds_valid_key=True, source=source, vector_id=vector_id
+    )
     xfail_as(
         "not_operational",
         label=probe_key,

@@ -461,3 +461,32 @@ def test_class_readback_ckr_does_not_erase_setter_evidence(
     assert setter_records[0].actual_ckr == "CKR_OK"
     assert setter_records[0].detail is not None
     assert setter_records[0].detail["effect"] == "unproven"
+
+
+@pytest.mark.parametrize(
+    ("name", "protected"),
+    [
+        ("test_cannot_downgrade_sensitive_to_false", True),
+        ("test_cannot_upgrade_extractable_to_true", False),
+        ("test_cannot_flip_private", True),
+    ],
+)
+def test_bool_ok_unchanged_is_honest_deviation(
+    monkeypatch: pytest.MonkeyPatch, name: str, protected: bool
+) -> None:
+    _setup_key(monkeypatch, reads=lambda *_args, **_kwargs: protected)
+    monkeypatch.setattr(restricted, "_read_bool", lambda *_args, **_kwargs: protected)
+    with pytest.raises(pytest.xfail.Exception, match=f"CKR_OK.*still reads back {protected}"):
+        getattr(restricted, name)(_session())
+    (record,) = C.get_records()
+    assert (record.reason, record.actual_ckr) == ("honest_deviation", "CKR_OK")
+
+
+def test_bool_ok_with_the_value_that_it_had_is_only_the_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup_key(monkeypatch, reads=None)
+    monkeypatch.setattr(restricted, "_read_bool", lambda *_args, **_kwargs: False)
+    with pytest.raises(pytest.xfail.Exception, match="protected baseline"):
+        restricted.test_cannot_downgrade_sensitive_to_false(_session())
+    assert len(C.get_records()) == 1

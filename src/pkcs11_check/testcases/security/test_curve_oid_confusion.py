@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -357,6 +358,13 @@ class TestMalformedECPoint:
         finally:
             destroy_quietly(rs.raw, rs.sh, control)
         if verified != CKR_OK:
+            if init == CKR_OK:
+                fail_if_code_calls_invalid(
+                    verified,
+                    "C_Verify",
+                    label=f"{label}: valid point does not verify its signature",
+                    mechanism="CKM_ECDSA",
+                )
             xfail_as(
                 "not_operational",
                 label=f"{label}: valid point does not verify its signature",

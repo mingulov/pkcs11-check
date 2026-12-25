@@ -1,10 +1,11 @@
-"""Meta-tests: valid GCM/CCM decrypt vectors classify clean refusals as XFAIL.
+"""Meta-tests: how valid GCM/CCM decrypt vectors classify a refusal.
 
-For valid-tag decrypt vectors, any defined standard/vendor clean refusal --
-including clean authentication-error CKRs -- is failure-like XFAIL. Only
-``CKR_OK`` with wrong output is FAIL. Undefined CK_RV is always FAIL, guarded
-before every ``classify_kat_clean_error`` XFAIL route including the canonical
-operability probe.
+For valid-tag decrypt vectors, a defined standard/vendor clean refusal is
+failure-like XFAIL. A code that calls the data or the tag invalid is no refusal
+but an answer, and it is the wrong one: the tag is right. The module did look at
+the data, so this is FAIL like ``CKR_OK`` with wrong output. Undefined CK_RV is
+always FAIL, guarded before every ``classify_kat_clean_error`` XFAIL route
+including the canonical operability probe.
 """
 
 from __future__ import annotations
@@ -85,8 +86,6 @@ def _operational_probe(*_args: Any, **_kwargs: Any) -> OperabilityResult:
 @pytest.mark.parametrize(
     "rv",
     [
-        int(CKR_ENCRYPTED_DATA_INVALID),
-        int(CKR_AEAD_DECRYPT_FAILED),
         int(CKR_GENERAL_ERROR),
         int(CKR_MECHANISM_PARAM_INVALID),
         int(CKR_VENDOR_DEFINED),
@@ -95,7 +94,7 @@ def _operational_probe(*_args: Any, **_kwargs: Any) -> OperabilityResult:
 def test_gcm_valid_tag_clean_refusal_on_live_mech_xfails(
     monkeypatch: pytest.MonkeyPatch, rv: int
 ) -> None:
-    """Valid-tag GCM clean refusal (incl. tag-auth codes) is XFAIL, not FAIL."""
+    """Valid-tag GCM clean refusal that says nothing about the data is XFAIL, not FAIL."""
     monkeypatch.setattr(runner, "import_secret_key_negotiated", lambda *a, **k: 7)
     monkeypatch.setattr(runner, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(runner, "decrypt_single", _raise_ckr(rv))
@@ -107,8 +106,6 @@ def test_gcm_valid_tag_clean_refusal_on_live_mech_xfails(
 @pytest.mark.parametrize(
     "rv",
     [
-        int(CKR_ENCRYPTED_DATA_INVALID),
-        int(CKR_AEAD_DECRYPT_FAILED),
         int(CKR_DEVICE_ERROR),
         int(CKR_GENERAL_ERROR),
         int(CKR_VENDOR_DEFINED),
@@ -117,13 +114,38 @@ def test_gcm_valid_tag_clean_refusal_on_live_mech_xfails(
 def test_ccm_valid_tag_clean_refusal_on_live_mech_xfails(
     monkeypatch: pytest.MonkeyPatch, rv: int
 ) -> None:
-    """Valid-tag CCM clean refusal (incl. tag-auth codes) is XFAIL, not FAIL."""
+    """Valid-tag CCM clean refusal that says nothing about the data is XFAIL, not FAIL."""
     monkeypatch.setattr(runner, "import_secret_key_negotiated", lambda *a, **k: 7)
     monkeypatch.setattr(runner, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(runner, "decrypt_single", _raise_ckr(rv))
     monkeypatch.setattr(runner, "_aead_operability", _operational_probe)
     with pytest.raises(pytest.xfail.Exception):
         runner.run_ccm_decrypt_test(_AeadSession(), "tc-valid", _ccm_valid_vec())
+
+
+@pytest.mark.parametrize("status", list(Operability))
+@pytest.mark.parametrize("rv", [int(CKR_ENCRYPTED_DATA_INVALID), int(CKR_AEAD_DECRYPT_FAILED)])
+@pytest.mark.parametrize(
+    "run,vec",
+    [
+        (runner.run_gcm_decrypt_test, _gcm_valid_vec()),
+        (runner.run_ccm_decrypt_test, _ccm_valid_vec()),
+    ],
+    ids=["gcm", "ccm"],
+)
+def test_valid_tag_called_invalid_is_a_wrong_result(
+    monkeypatch: pytest.MonkeyPatch, run: Any, vec: dict[str, Any], rv: int, status: Operability
+) -> None:
+    """The canonical probe is no excuse: a module that calls every tag invalid is wrong too."""
+    monkeypatch.setattr(runner, "import_secret_key_negotiated", lambda *a, **k: 7)
+    monkeypatch.setattr(runner, "destroy_quietly", lambda *a, **_k: None)
+    monkeypatch.setattr(runner, "decrypt_single", _raise_ckr(rv))
+    monkeypatch.setattr(
+        runner, "_aead_operability", lambda *_a, **_k: OperabilityResult(status, "stub")
+    )
+    # NOTE: match= is load-bearing: XFailed subclasses Failed.
+    with pytest.raises(Failed, match="called valid data invalid"):
+        run(_AeadSession(), "tc-valid", vec)
 
 
 @pytest.mark.parametrize(

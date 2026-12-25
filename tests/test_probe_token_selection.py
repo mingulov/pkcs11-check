@@ -197,8 +197,9 @@ def _workload(slot: int) -> list[int]:
 
 
 def test_the_thread_workload_uses_the_selected_position() -> None:
+    """The main session, a further one of the same thread, and one for each of two threads."""
     opened = _workload(1)
-    assert len(opened) == 3 and set(opened) == {SELECTED}
+    assert len(opened) == 4 and set(opened) == {SELECTED}
 
 
 def test_the_thread_workload_never_falls_back_to_the_first_token() -> None:

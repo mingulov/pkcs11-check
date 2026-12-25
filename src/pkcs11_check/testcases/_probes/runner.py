@@ -940,6 +940,13 @@ def set_test_timeout(seconds: float | None, test_file: str | None = None) -> Non
     _test_started = _clock()
 
 
+def half_of_the_time_is_gone() -> bool:
+    """Whether the running test used half of its time limit. Without a limit it never does."""
+    if not _test_timeout or _test_started is None:
+        return False
+    return _clock() - _test_started > _test_timeout / 2
+
+
 def _time_for_probes() -> float | None:
     """What is left of the running test's time for its probes, or ``None`` without a limit."""
     if not _test_timeout:
@@ -1053,6 +1060,7 @@ def run_probe(
     params: Mapping[str, Any],
     *,
     pin: str | None = None,
+    pins_after: tuple[str | None, str | None] = (None, None),
     timeout: int | None = None,
     watch_memory: bool = False,
     coverage: Literal["session", "raw"] = "session",
@@ -1070,7 +1078,15 @@ def run_probe(
     same limit holds where memory cannot be measured, and after another such probe of the file
     got nowhere. Otherwise the call has the common limit: it may only be slow.
     """
-    launch = partial(_launch_probe, probe, params, pin=pin, coverage=coverage, interface=interface)
+    launch = partial(
+        _launch_probe,
+        probe,
+        params,
+        pin=pin,
+        pins_after=pins_after,
+        coverage=coverage,
+        interface=interface,
+    )
     if timeout is not None:
         return launch(timeout=timeout)
     full = default_probe_timeout()
@@ -1112,6 +1128,7 @@ def _launch_probe(
     params: Mapping[str, Any],
     *,
     pin: str | None = None,
+    pins_after: tuple[str | None, str | None] = (None, None),
     timeout: int,
     limit_note: str = "",
     watch_memory_after: float | None = None,
@@ -1126,6 +1143,8 @@ def _launch_probe(
             any PIN-bearing key (``ProbeParams.dump`` raises ``PinInParamsError`` if one
             is found — Invariant I3).
         pin: User PIN.  Forwarded to the child via ``_P11CHECK_PIN`` env only (I3).
+        pins_after: User PIN and SO PIN for ``_good_logins``; also in the environment only (I3).
+            The child does not log in with them before the probe.
         timeout: Subprocess timeout in seconds.  Exceeded -> rc 124 + timeout marker (I8), and
             a line with the phase that the child had reached.
         limit_note: Why the limit is shorter than the common one, for the verdict's text.
@@ -1172,6 +1191,10 @@ def _launch_probe(
         env["_P11CHECK_PIN"] = pin
     else:
         env.pop("_P11CHECK_PIN", None)
+    for name, value in zip(("_P11CHECK_OWN_PIN", "_P11CHECK_OWN_SO_PIN"), pins_after, strict=True):
+        env.pop(name, None)
+        if value:
+            env[name] = value
     env |= without_login.environment()
 
     # Probe children ride the receipt channel (coverage + probe sidecar),

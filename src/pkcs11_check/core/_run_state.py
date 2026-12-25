@@ -166,6 +166,7 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
+from pkcs11_check.core.changed_pins import FOLDER_ENV as PIN_FOLDER_ENV
 from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
 from pkcs11_check.core.moved_tests import MovedTestsError, shipped_moved_tests
 from pkcs11_check.core.preflight import (
@@ -229,6 +230,7 @@ _POLICY_IGNORED_ENV_KEYS = {
     "PKCS11_CHECK_FRAMEWORK_VERSION",
     ISOLATION_ENV,
     RUN_ID_ENV,
+    PIN_FOLDER_ENV,  # a new one in each run, as the run id
     *_COUNTERS_IGNORED_ENV_KEYS,
 }
 
@@ -243,6 +245,7 @@ _STATE_IGNORED_ENV_KEYS = frozenset(
         "PKCS11_CHECK_ATTEMPT_ID",
         ISOLATION_ENV,
         RUN_ID_ENV,
+        PIN_FOLDER_ENV,
         *_COUNTERS_IGNORED_ENV_KEYS,
     }
 )

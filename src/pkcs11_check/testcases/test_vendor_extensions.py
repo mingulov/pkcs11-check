@@ -82,7 +82,8 @@ class TestVendorMechanismEnumeration:
         for mech in vendor_mechs:
             info = get_mechanism_info(rs.raw, rs.slot_id, mech, require_written=True)
             assert info["min_key_size"] >= 0
-            assert info["max_key_size"] >= info["min_key_size"]
+            # Only its vendor knows whether the mechanism has key sizes. Maximum 0 says no.
+            assert info["max_key_size"] == 0 or info["max_key_size"] >= info["min_key_size"]
             assert info["flags"] >= 0
 
     def test_vendor_mechanism_flags_report(self, p11_raw_session: Any) -> None:

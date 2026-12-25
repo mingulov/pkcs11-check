@@ -92,7 +92,10 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._key_type_contracts import (
+    DERIVES_FROM_ANY_SECRET_KEY,
+    wrong_secret_key_type,
+)
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -722,6 +725,8 @@ class TestWrongKeyType:
         rs = p11_raw_session
         entry = mech_derive_entry
         _skip_if_not_secret_key_registry_case(entry)
+        if entry.mech_id in DERIVES_FROM_ANY_SECRET_KEY:
+            pytest.skip(f"{entry.mech_name}: a secret key of any type is a valid base key")
 
         base_key = 0
         derived_key = 0

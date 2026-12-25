@@ -248,7 +248,7 @@ def _record_discrimination(
 
 
 def _xfail_if_wrap_runtime_reject(exc: AssertionError, msg: str) -> NoReturn:
-    xfail_if_known_ckr(exc, _WRAP_RUNTIME_REJECT_RVS, msg)
+    xfail_if_known_ckr(exc, _WRAP_RUNTIME_REJECT_RVS, msg, holds_valid_key=True)
     raise
 
 

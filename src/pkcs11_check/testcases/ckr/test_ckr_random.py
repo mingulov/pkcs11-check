@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.raw.recipes import generate_random
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -19,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._size_limit import judge_refused_length
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
@@ -82,6 +84,9 @@ class TestGenerateRandomErrors:
                 )
         else:
             skip_if_no_generator(rs, rv)
+            judge_refused_length(
+                lambda length: generate_random(rs.raw, rs.sh, length), size, rv, "C_GenerateRandom"
+            )
             classify(
                 "not_operational",
                 label="C_GenerateRandom large (1MB) request",

@@ -818,10 +818,16 @@ class TestMessageSignVerify:
         _require_message_functions(rs, *_one_message(MESSAGE_VERIFY_FUNCS))
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         data = b"correct data"
-        bad_sig = b"\x00" * 256
         try:
             result = _message_verify(
-                rs, pub, CKM_SHA256_RSA_PKCS, data, bad_sig, expect_valid=False
+                rs, pub, CKM_SHA256_RSA_PKCS, data, b"\x00" * 256, expect_valid=False
+            )
+            _assert_signature_rejected(result, operation="C_VerifyMessage")
+            # One changed bit: a module that only looks for an empty signature takes it.
+            signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
+            changed = signature[:-1] + bytes([signature[-1] ^ 0x01])
+            result = _message_verify(
+                rs, pub, CKM_SHA256_RSA_PKCS, data, changed, expect_valid=False
             )
             _assert_signature_rejected(result, operation="C_VerifyMessage")
         finally:
