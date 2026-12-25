@@ -354,6 +354,11 @@ compares the tests of all processes in the order of the files: a test that does 
 before it writes a line at once (`most_data`), with its place in the file. Operations in probe
 processes are not compared.
 
+A module that answers the query for the length of a signature and then refuses a buffer of just
+that length with `CKR_ARGUMENTS_BAD` contradicts itself too, but the code does not say what is
+wrong. So `sign_single` repeats the request with a buffer of the real length, where the curve alone
+decides it (ECDSA, EdDSA). Only if that works is it a failure, whose text names both lengths.
+
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
 import, or ends as an expected failure that names the code. It is no reason for a skip, and the
