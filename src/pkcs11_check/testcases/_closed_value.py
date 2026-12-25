@@ -16,6 +16,7 @@ from pkcs11_check.raw.attr_metadata import ATTR_VALUE_TYPES
 from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import CK_ATTRIBUTE, CKR_ATTRIBUTE_SENSITIVE, CKR_OK
+from pkcs11_check.testcases._attribute_values import sentinel_without_ckr
 from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 
 _ROOM = 8192
@@ -31,7 +32,7 @@ def read_closed(
     """
     try:
         read = read_attributes(rs.raw, rs.sh, handle, [attribute])
-        if label is not None and int(attribute) in read.unavailable_without_ckr:
+        if label is not None and sentinel_without_ckr(read, attribute):
             record_as(
                 "nonspec_reject",
                 kind="policy",

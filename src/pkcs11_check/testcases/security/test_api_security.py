@@ -102,6 +102,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import (
     fail_if_made_differently,
+    must_be_as_asked,
     told_before_a_failure,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -896,7 +897,7 @@ class TestKeyUsageRestrictions:
             )
             if encrypt_value is MISSING_ATTRIBUTE:
                 return
-            assert encrypt_value is False
+            must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -960,7 +961,7 @@ class TestKeyUsageRestrictions:
             # Each attribute is an independent check on the same key: a missing
             # CKA_DECRYPT readback must not suppress the CKA_ENCRYPT check below.
             if decrypt_value is not MISSING_ATTRIBUTE:
-                assert decrypt_value is True
+                must_be_as_asked(decrypt_value, CKA_DECRYPT, True)
             encrypt_value = attr_or_record(
                 attrs,
                 CKA_ENCRYPT,
@@ -971,7 +972,7 @@ class TestKeyUsageRestrictions:
                 strict_delivery=True,
             )
             if encrypt_value is not MISSING_ATTRIBUTE:
-                assert encrypt_value is False
+                must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 

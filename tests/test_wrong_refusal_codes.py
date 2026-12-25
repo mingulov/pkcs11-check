@@ -22,7 +22,7 @@ from pkcs11_check.testcases.ckr import (
     test_ckr_state,
     test_ckr_universal,
 )
-from pkcs11_check.testcases.security import test_api_security, test_handle_reuse
+from pkcs11_check.testcases.security import test_api_security, test_handle_reuse, test_tookan
 from tests._scripted_objects import ObjectStore, through_the_call_layer
 
 _VENDOR = 0x80000001
@@ -104,6 +104,7 @@ def _session(module: ObjectStore, monkeypatch: pytest.MonkeyPatch) -> Any:
         module.add(values | {int(ck.CKA_VALUE): b"k" * 16}, made, "C_GenerateKey")
         return int(made._obj.value)
 
+    rs.generate = generate
     monkeypatch.setattr(test_api_security, "_gen_api_security_aes_key", generate)
     monkeypatch.setattr(test_handle_reuse, "_aes_handle_reuse_key", generate)
     return rs
@@ -275,3 +276,46 @@ def test_the_answer_in_a_child_process(
     assert _outcome(lambda: test(config)) == wanted
     if code is not None:
         assert ckr_name(code) in C.get_records()[0].summary
+
+
+@pytest.mark.parametrize(
+    ("check", "attribute", "asked"),
+    [
+        (
+            test_api_security.TestKeyUsageRestrictions().test_encrypt_disabled_removes_capability,
+            "CKA_ENCRYPT",
+            False,
+        ),
+        (test_api_security.TestKeyUsageRestrictions().test_decrypt_only_key, "CKA_ENCRYPT", False),
+        (test_api_security.TestKeyUsageRestrictions().test_decrypt_only_key, "CKA_DECRYPT", True),
+        (
+            test_tookan.TestSensitivePreservation().test_sensitive_preserved_on_copy,
+            "CKA_SENSITIVE",
+            True,
+        ),
+    ],
+)
+def test_a_key_that_is_not_as_asked(
+    monkeypatch: pytest.MonkeyPatch, check: Any, attribute: str, asked: bool
+) -> None:
+    """The report names the attribute and both values, and not only "True is False"."""
+
+    class Other(ObjectStore):
+        def add(self, values: dict[int, bytes], *args: Any) -> int:
+            changed = {int(getattr(ck, attribute)): bytes([not asked])} if self.lies else {}
+            return super().add(values | changed, *args)
+
+    for lies, wanted in ((False, "pass"), (True, "fail")):
+        C.clear()
+        module = Other()
+        module.lies = lies
+        rs = _session(module, monkeypatch)
+        monkeypatch.setattr(
+            test_tookan,
+            "gen_aes_key_or_xfail",
+            lambda rs, _bits, attrs: rs.generate(rs, attrs=attrs),
+        )
+        assert _outcome(lambda rs=rs: check(rs)) == wanted
+    (record,) = C.get_records()
+    assert f"{attribute}={str(not asked).upper()}" in record.summary
+    assert record.operation == "C_GenerateKey"

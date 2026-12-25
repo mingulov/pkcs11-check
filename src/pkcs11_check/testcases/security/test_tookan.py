@@ -81,6 +81,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases._asked_attributes import must_be_as_asked
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import (
     aes_cbc_encrypt,
@@ -315,7 +316,7 @@ class TestSensitivePreservation:
             # the CKA_SENSITIVE=True template (gen_aes_key_or_xfail above) is the
             # claim that the post-copy check is measured against.
             if sensitive_value is not MISSING_ATTRIBUTE:
-                assert sensitive_value is True
+                must_be_as_asked(sensitive_value, CKA_SENSITIVE, True)
 
             try:
                 copied = copy_object(
