@@ -88,7 +88,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse, discard_with
-from pkcs11_check.testcases._usable_sizes import EC, RSA, SIZES, expected_size, with_usable_size
+from pkcs11_check.testcases._usable_sizes import EC, RSA, SIZES, key_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
@@ -756,7 +756,7 @@ class TestOmittedUsageFlagDefaults:
                 return
 
             # The curve of the minimal pair above.
-            curve_oid = encode_named_curve_parameters(expected_size(EC, SIZES[EC][0]))
+            curve_oid = encode_named_curve_parameters(key_size(EC, priv, SIZES[EC][0]))
             try:
                 control_pub, control_priv = gen_keypair(
                     rs.raw,
@@ -790,7 +790,7 @@ class TestOmittedUsageFlagDefaults:
                 raise
 
             peer_point = (
-                ec.generate_private_key(nist_curve().host)
+                ec.generate_private_key(nist_curve(priv).host)
                 .public_key()
                 .public_bytes(
                     serialization.Encoding.X962,
@@ -844,7 +844,7 @@ class TestOmittedUsageFlagDefaults:
                 label="CKA_VALUE:derive positive control output",
                 inherit_mechanism=False,
             )
-            secret_len = nist_curve().size
+            secret_len = nist_curve(priv).size
             if (
                 control_value is MISSING_ATTRIBUTE
                 or not isinstance(control_value, bytes)

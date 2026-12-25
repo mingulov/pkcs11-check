@@ -320,10 +320,10 @@ class TestEncryptDataErrors:
                     input_desc="an RSA public key",
                 )
             # PKCS#1 v1.5 needs 11 bytes, so this is one byte too many.
-            too_long = rsa_len() - 10
+            too_long = rsa_len(pub) - 10
             data = (ctypes.c_ubyte * too_long)(*([0x42] * too_long))
-            out_len = CK_ULONG(rsa_len())
-            out_buf = (ctypes.c_ubyte * rsa_len())()
+            out_len = CK_ULONG(rsa_len(pub))
+            out_buf = (ctypes.c_ubyte * rsa_len(pub))()
             rv = rs.raw.C_Encrypt(rs.sh, data, too_long, out_buf, byref(out_len))
             if rv == CKR_OK:
                 classify(

@@ -360,11 +360,11 @@ def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
         return _hmac_key(rs, scheme)
     if family in ("RSA_PKCS", "RSA_PSS"):
         public, private = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN, usage=RSAUsage.SIGN)
-        size = rsa_len()
+        size = rsa_len(public)
         return SigningKey(private, public, size, _rsa_check(rs, public))
     if family == "ECDSA":
         public, private = gen_nist_keypair_or_xfail(rs, _FOR_VERIFYING, _FOR_SIGNING)
-        curve = nist_curve()
+        curve = nist_curve(public)
         return SigningKey(private, public, 2 * curve.size, _ecdsa_check(rs, public, curve))
     if family == "EDDSA":
         oid = encode_named_curve_parameters("ed25519")
@@ -386,7 +386,7 @@ def _pair_that_must_not_sign(rs: Any, family: str) -> SigningKey:
             {CKA_VERIFY: False, CKA_TOKEN: False},
             {CKA_SIGN: False, CKA_DERIVE: True, CKA_TOKEN: False},
         )
-        size = 2 * nist_curve().size
+        size = 2 * nist_curve(public).size
     else:
         public, private = gen_rsa_keypair_or_xfail(
             rs,
@@ -395,7 +395,7 @@ def _pair_that_must_not_sign(rs: Any, family: str) -> SigningKey:
             public_attrs={CKA_VERIFY: False},
             private_attrs={CKA_SIGN: False},
         )
-        size = rsa_len()
+        size = rsa_len(public)
     return SigningKey(private, public, size, _host_cannot_tell)
 
 
@@ -432,7 +432,8 @@ class Signer:
             if all(self.rs.has_mechanism_flag(scheme.mechanism, int(flag)) for flag in flags)
         ]
         if family == "ECDSA":
-            fits = nist_curve().fits
+            made = self._made.get(family)
+            fits = nist_curve(made.verify if made else "secp256r1").fits
             found.sort(key=lambda scheme: scheme.mechanism != fits)
         return found
 

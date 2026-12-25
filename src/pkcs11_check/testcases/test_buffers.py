@@ -244,7 +244,7 @@ class TestSignBufferSizes:
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"")
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(priv)
             assert_correct(
                 actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"", sig),
                 expected=True,
@@ -647,7 +647,7 @@ class TestOutputBufferEdgeCases:
         skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, CKF_SIGN)
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
-        size = rsa_len()
+        size = rsa_len(priv)
         try:
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)

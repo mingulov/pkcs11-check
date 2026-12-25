@@ -173,12 +173,18 @@ def _every_fake_module_is_new() -> None:
 
 
 @pytest.fixture
-def usual_sizes(_every_fake_module_is_new: None) -> None:
-    """The token has already made keys of the usual sizes, so no test looks for them."""
-    from pkcs11_check.testcases._usable_sizes import AES, EC, RSA, remember_size
+def usual_sizes(_every_fake_module_is_new: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The token has keys of the usual sizes, and a refusal is never about the size."""
+    from pkcs11_check.testcases import _usable_sizes as sizes
 
-    for kind, size in ((AES, 128), (AES, 256), (RSA, 2048), (EC, "secp256r1")):
-        remember_size(kind, size)
+    for kind, size in (
+        (sizes.AES, 128),
+        (sizes.AES, 256),
+        (sizes.RSA, 2048),
+        (sizes.EC, "secp256r1"),
+    ):
+        sizes.remember_size(kind, size, 0, "an earlier test")
+    monkeypatch.setattr(sizes, "_order", lambda _request, usual: [usual])
 
 
 @pytest.fixture(autouse=True)

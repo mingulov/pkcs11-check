@@ -100,10 +100,6 @@ _KEYGEN = {
 }
 
 
-def _key_len(key_type: int) -> int:
-    return aes_len(256) if key_type == CKK_AES else 32
-
-
 def _setup_key(raw: Any, sh: int, key_type: int) -> tuple[int, bytes | None]:
     """A new 256-bit session key and its value, or None for the value if the module keeps it.
 
@@ -114,6 +110,7 @@ def _setup_key(raw: Any, sh: int, key_type: int) -> tuple[int, bytes | None]:
     Raises _SetupXfailError on a known-clean refusal of that last request.
     """
     name, mechanism = _KEYGEN[key_type]
+    length = 32
     readable = {CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
     try:
         key = gen_aes_key(raw, sh, 256, attrs=readable, mechanism=mechanism)
@@ -121,11 +118,13 @@ def _setup_key(raw: Any, sh: int, key_type: int) -> tuple[int, bytes | None]:
         if not is_known_refusal(exc, AES_KEYGEN_RUNTIME_REJECT_RVS):
             raise
     else:
+        if key_type == CKK_AES:
+            length = aes_len(key, 256)
         value = told_attribute(raw, sh, key, CKA_VALUE)
-        if isinstance(value, bytes) and len(value) == _key_len(key_type):
+        if isinstance(value, bytes) and len(value) == length:
             return key, value
         destroy_quietly(raw, sh, key)
-    value = bytes(range(_key_len(key_type)))
+    value = bytes(range(length))
     uses = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     try:
         return import_secret_key(raw, sh, key_type, value, attrs=uses), value

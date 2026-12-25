@@ -99,7 +99,7 @@ def _encapsulate(
     """C_EncapsulateKey with a good key and template; None and ``length=False`` give NULL."""
     mech = None if mechanism is None else mech_simple(mechanism).byref()
     secret = template_from_dict(SECRET_KEY)
-    ct = (ctypes.c_ubyte * ml_kem_ciphertext_len())()
+    ct = (ctypes.c_ubyte * ml_kem_ciphertext_len(public))()
     ct_len = ctypes.byref(ctypes.c_ulong(len(ct))) if length else None
     new = ctypes.c_ulong(0)
     rv = ctx.raw.C_EncapsulateKey(
@@ -140,7 +140,7 @@ def _decapsulate(
     """
     mech = None if mechanism is None else mech_simple(mechanism).byref()
     secret = template_from_dict(SECRET_KEY)
-    size = ml_kem_ciphertext_len()
+    size = ml_kem_ciphertext_len(private)
     ct = (ctypes.c_ubyte * size)(*([0xFF] * size))
     new = ctypes.c_ulong(0)
     rv = ctx.raw.C_DecapsulateKey(

@@ -533,7 +533,7 @@ def test_invalid_point_crafting_preserves_form_and_is_locally_invalid(
     key = ec.derive_private_key(1, ec.SECP256R1()).public_key()
     selected = key.public_bytes(serialization.Encoding.X962, form)
 
-    crafted = pv.TestEcPointValidation._craft_invalid_point(selected, "off_curve")
+    crafted = pv.TestEcPointValidation._craft_invalid_point(selected, "off_curve", ec.SECP256R1())
 
     assert len(crafted) == len(selected)
     assert crafted[0] == selected[0]
@@ -636,7 +636,7 @@ def test_ecdh_negative_vectors_reach_mechanism_exactly(
     ]
     assert len(passed) == 1
     expected = (
-        pv.TestEcPointValidation._craft_invalid_point(selected, point_type)
+        pv.TestEcPointValidation._craft_invalid_point(selected, point_type, ec.SECP256R1())
         if point_type == "off_curve"
         else b"\x00"
         if point_type == "infinity"

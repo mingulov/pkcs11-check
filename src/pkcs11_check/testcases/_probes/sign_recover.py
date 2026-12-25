@@ -94,7 +94,9 @@ def gen_recover_keypair(raw: Any, sh: int, bits: int) -> tuple[int, tuple[Any, A
 
 def _generate_keypair(raw: Any, sh: int) -> tuple[Any, Any] | None:
     """Generate an RSA recovery keypair and report clean provider refusals."""
-    rv, pair = ask_with_usable_size(RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits))
+    rv, pair = ask_with_usable_size(
+        RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits), asked="recovery"
+    )
     if pair is None:
         print(f"CKR:GenerateKeyPair:0x{rv:08x}")
         return None
@@ -121,7 +123,7 @@ def _run_sign_recover_produces_output(ctx: ProbeContext, _extra: dict[str, Any])
     # Use a representative input as long as the modulus.
     # Use PKCS#1 v1.5-style padding: 0x00 0x01 0xFF...FF 0x00 <data>
     data = b"Hello sign-recover"
-    pad_len = rsa_len() - 3 - len(data)
+    pad_len = rsa_len(h_prv) - 3 - len(data)
     padded = b"\x00\x01" + b"\xff" * pad_len + b"\x00" + data
     padded_buf = _byte_array(padded)
 
@@ -144,6 +146,7 @@ def _run_sign_recover_produces_output(ctx: ProbeContext, _extra: dict[str, Any])
         return
 
     sig_hex = binascii.hexlify(bytes(sig_buf[: sig_len.value])).decode()
+    print(f"MODULUS_LEN:{rsa_len(h_prv)}")
     print(f"SIG_LEN:{sig_len.value}")
     print(f"SIG:{sig_hex}")
     print("OK:sign_recover_produces_output")
@@ -167,7 +170,7 @@ def _run_verify_recover_round_trip(ctx: ProbeContext, _extra: dict[str, Any]) ->
 
     # Use a representative input as long as the modulus with PKCS#1 type-1 padding.
     data = b"Round-trip test data"
-    pad_len = rsa_len() - 3 - len(data)
+    pad_len = rsa_len(h_prv) - 3 - len(data)
     padded = b"\x00\x01" + b"\xff" * pad_len + b"\x00" + data
     padded_buf = _byte_array(padded)
     padded_hex = binascii.hexlify(padded).decode()
@@ -242,7 +245,7 @@ def _run_sign_recover_wrong_data_length(ctx: ProbeContext, _extra: dict[str, Any
 
     # CKM_RSA_X_509 accepts input of length <= k bytes.  A genuine negative
     # vector must therefore exceed the generated modulus.
-    modulus_bytes = rsa_len()
+    modulus_bytes = rsa_len(h_prv)
     oversize_data = b"\xa5" * (modulus_bytes + 1)
     oversize_data_buf = _byte_array(oversize_data)
     sig_len = ctypes.c_ulong(modulus_bytes)

@@ -223,7 +223,7 @@ class TestRSAOAEPRoundtrip:
             try:
                 for pt_len in [1, 16, 100, 190]:
                     oaep, ct = oaep_encrypt(rs, pub, b"\x00" * pt_len)
-                    assert len(ct) == rsa_len()
+                    assert len(ct) == rsa_len(pub)
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 ciphertext-size")
         finally:
@@ -349,7 +349,7 @@ class TestRSAOAEPCrossVerify:
             from pkcs11_check.raw.types_std import CK_ULONG
 
             in_buf = (ctypes.c_ubyte * len(ct))(*ct)
-            out_buf = (ctypes.c_ubyte * rsa_len())()
+            out_buf = (ctypes.c_ubyte * rsa_len(priv2))()
             out_len = CK_ULONG(len(out_buf))
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), out_buf, byref(out_len))
             if rv != CKR_OK:

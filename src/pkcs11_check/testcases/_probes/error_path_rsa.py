@@ -287,13 +287,13 @@ def _run_decrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             )
             _emit_done(case, "malformed")
             return
-        if len(mod_bytes) != rsa_len() or modulus_bits != 8 * rsa_len():
+        if len(mod_bytes) != rsa_len(pub) or modulus_bits != 8 * rsa_len(pub):
             _emit_attribute(
                 case,
                 state="inconsistent",
                 value_len=len(mod_bytes),
                 modulus_bits=modulus_bits,
-                expected_bits=8 * rsa_len(),
+                expected_bits=8 * rsa_len(pub),
             )
             _emit_done(case, "malformed")
             return
@@ -303,6 +303,7 @@ def _run_decrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             state="present",
             value_len=len(mod_bytes),
             modulus_bits=modulus_bits,
+            expected_bits=8 * rsa_len(pub),
         )
 
         modulus_len = (modulus_bits + 7) // 8

@@ -111,7 +111,7 @@ from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._oaep import with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
-from pkcs11_check.testcases._usable_sizes import ML_KEM, expected_size, with_usable_size
+from pkcs11_check.testcases._usable_sizes import ML_KEM, key_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -1069,7 +1069,7 @@ class TestMLKEMWithAnotherImplementation:
         pub, priv = _generate_ml_kem_keypair(rs)
         opened = changed = 0
         try:
-            made = int(expected_size(ML_KEM, CKP_ML_KEM_768))
+            made = int(key_size(ML_KEM, pub, CKP_ML_KEM_768))
             if made not in _HOST_PUBLIC_KEYS:
                 pytest.skip("the token has only ML-KEM-512, and the host library has no such set")
             name, host_class = _HOST_PUBLIC_KEYS[made]

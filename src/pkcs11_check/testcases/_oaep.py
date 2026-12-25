@@ -22,7 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKM_SHA_1,
 )
-from pkcs11_check.testcases._usable_sizes import OAEP, with_usable_size
+from pkcs11_check.testcases._usable_sizes import OAEP, RSA, key_size, with_usable_size
 
 
 class Oaep(NamedTuple):
@@ -47,7 +47,7 @@ def _with(hash_mechanism: int) -> Oaep:
 
 
 def with_usable_oaep[Made](
-    use: Callable[[Oaep], Made], *, asked: object = None, confirm: bool = True
+    use: Callable[[Oaep], Made], *, asked: object, confirm: bool = True
 ) -> tuple[Oaep, Made]:
     """What ``use`` gives with SHA-1, or with SHA-256 if the token refuses SHA-1.
 
@@ -65,7 +65,7 @@ def oaep_encrypt(rs: Any, public_key: int, data: bytes) -> tuple[Oaep, bytes]:
         lambda oaep: encrypt_single(
             rs.raw, rs.sh, public_key, CKM_RSA_PKCS_OAEP, data, mech_param=oaep.packed
         ),
-        asked="encryption",
+        asked=("encryption", len(data), key_size(RSA, public_key, 2048)),
     )
 
 
@@ -85,7 +85,7 @@ def with_usable_param[Made](
     param: PackedMechanism | None,
     use: Callable[[PackedMechanism | None], Made],
     *,
-    asked: object = None,
+    asked: object,
 ) -> tuple[PackedMechanism | None, Made]:
     """``use`` with ``param``, or for CKM_RSA_PKCS_OAEP with the hash that the token takes."""
     if mechanism != CKM_RSA_PKCS_OAEP:

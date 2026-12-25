@@ -3482,7 +3482,7 @@ def test_order_always_auth_clean_malformed_exponent_fails_despite_marked_modulus
     """
     from pkcs11_check.testcases import test_always_authenticate as aa
 
-    modulus_size = rsa_len()
+    modulus_size = rsa_len(0)
     modulus_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(modulus_size))
     exponent_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(9))
     specs = [
@@ -3722,7 +3722,7 @@ def test_order_always_auth_wellformed_exponent_still_yields_on_marked_modulus() 
     """Control: no clean malformation, the unreadable material still yields."""
     from pkcs11_check.testcases import test_always_authenticate as aa
 
-    modulus_size = rsa_len()
+    modulus_size = rsa_len(0)
     exponent_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(3))
     specs = [
         (CKA_MODULUS, modulus_size, None),

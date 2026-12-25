@@ -141,7 +141,7 @@ class TestRSAPKCSWrap:
                     summary="wrapped blob equals the raw key value -- key transport "
                     "leaked the key in cleartext",
                 )
-            assert len(wrapped) == rsa_len()
+            assert len(wrapped) == rsa_len(pub)
 
             try:
                 unwrapped = unwrap_key_for_mechanism_roundtrip(

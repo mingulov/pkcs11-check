@@ -2066,7 +2066,7 @@ def test_malformed_cell_inventory_is_pinned() -> None:
         "missing_modulus",
         "missing_exponent",
     )
-    assert mod.ml_kem_ciphertext_len() == 1088
+    assert mod.ml_kem_ciphertext_len(0) == 1088
     assert mod.ML_KEM_768_SECRET_LEN == 32
 
 

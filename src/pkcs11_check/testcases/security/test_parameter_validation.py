@@ -804,7 +804,7 @@ class TestPssSaltLength:
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
         )
         try:
-            most, salt_len = rsa_len() - 32 - 2, rsa_len() - 1
+            most, salt_len = rsa_len(pub) - 32 - 2, rsa_len(pub) - 1
             pss = mech_pss(
                 CKM_SHA256_RSA_PKCS_PSS,
                 hash_mech=CKM_SHA256,
@@ -1070,7 +1070,7 @@ class TestEcPointValidation:
             valid_point = read_conventional_ec_point_or_xfail(
                 rs,
                 pub,
-                nist_curve().host,
+                nist_curve(pub).host,
                 label="CKM_ECDH1_DERIVE: invalid-point baseline",
             )
             selected_point = select_ecdh_point_form(
@@ -1080,7 +1080,9 @@ class TestEcPointValidation:
                     CKM_ECDH1_DERIVE, int(CKF_EC_UNCOMPRESS)
                 ),
             )
-            invalid_point = self._craft_invalid_point(selected_point, point_type)
+            invalid_point = self._craft_invalid_point(
+                selected_point, point_type, nist_curve(pub).host
+            )
 
             # crypto-correctness: deriving a shared secret from an
             # off-curve / infinity / truncated public point enables an
@@ -1269,12 +1271,13 @@ class TestEcPointValidation:
                 destroy_quietly(rs.raw, rs.sh, pub)
 
     @staticmethod
-    def _craft_invalid_point(valid_point: bytes, point_type: str) -> bytes:
+    def _craft_invalid_point(valid_point: bytes, point_type: str, curve: ec.EllipticCurve) -> bytes:
         """Craft an invalid EC point while preserving the selected SEC1 form.
 
         Args:
             valid_point: Valid raw SEC1 point (compressed or uncompressed).
             point_type: Type of invalidity to introduce.
+            curve: The curve of the point.
 
         Returns:
             Invalid point bytes.
@@ -1293,7 +1296,7 @@ class TestEcPointValidation:
                     modified[index] = original ^ delta
                     candidate = bytes(modified)
                     try:
-                        ec.EllipticCurvePublicKey.from_encoded_point(nist_curve().host, candidate)
+                        ec.EllipticCurvePublicKey.from_encoded_point(curve, candidate)
                     except ValueError:
                         return candidate
             raise ValueError("Unable to find a locally invalid mutation of the EC point")

@@ -203,8 +203,8 @@ class TestDecryptDataErrors:
             judge_valid_start(rs, rv, "C_DecryptInit", CKM_RSA_PKCS)
             # No modulus of the possible sizes has only 128 bytes
             data = (ctypes.c_ubyte * 128)(*([0] * 128))
-            out_len = CK_ULONG(rsa_len())
-            out_buf = (ctypes.c_ubyte * rsa_len())()
+            out_len = CK_ULONG(rsa_len(priv))
+            out_buf = (ctypes.c_ubyte * rsa_len(priv))()
             rv = rs.raw.C_Decrypt(rs.sh, data, 128, out_buf, byref(out_len))
             # crypto-correctness: accepting a wrong-length RSA ciphertext
             # (CKR_OK) is a break for any provider -> fail; an expected reject ->
@@ -272,7 +272,7 @@ class TestDecryptDataErrors:
                     actual=rv,
                     summary=f"RSA_PKCS_OAEP advertised but {detail}: {ckr_name(rv)}",
                 )
-            data = (ctypes.c_ubyte * rsa_len())(*([0xEE] * rsa_len()))
+            data = (ctypes.c_ubyte * rsa_len(priv))(*([0xEE] * rsa_len(priv)))
             out_len = CK_ULONG(len(data))
             out_buf = (ctypes.c_ubyte * len(data))()
             rv = rs.raw.C_Decrypt(rs.sh, data, len(data), out_buf, byref(out_len))

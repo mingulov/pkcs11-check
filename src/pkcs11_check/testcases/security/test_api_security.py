@@ -1178,7 +1178,7 @@ def _reauth_sign_attempt(rs: Any, priv: int) -> tuple[int, bytes]:
     rv_init = _reauth_sign_init(rs, priv)
     if rv_init != int(CKR_OK):
         return rv_init, b""
-    return _reauth_sign_complete(rs)
+    return _reauth_sign_complete(rs, priv)
 
 
 def _reauth_sign_init(rs: Any, priv: int) -> int:
@@ -1187,11 +1187,11 @@ def _reauth_sign_init(rs: Any, priv: int) -> int:
     return int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
 
 
-def _reauth_sign_complete(rs: Any) -> tuple[int, bytes]:
+def _reauth_sign_complete(rs: Any, priv: int) -> tuple[int, bytes]:
     """C_Sign for the re-auth probe (F1 control: Sign after login, no re-Init)."""
     msg_buf = (ctypes.c_ubyte * len(_QC3B_REAUTH_SIGN_MSG))(*_QC3B_REAUTH_SIGN_MSG)
-    sig_buf = (ctypes.c_ubyte * rsa_len())()
-    sig_len = CK_ULONG(rsa_len())
+    sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+    sig_len = CK_ULONG(rsa_len(priv))
     rv_sign = int(
         rs.raw.C_Sign(rs.sh, msg_buf, len(_QC3B_REAUTH_SIGN_MSG), sig_buf, byref(sig_len))
     )
@@ -1322,7 +1322,7 @@ def _check_reauth_premise(
                 "this check is not possible"
             ),
         )
-    rv_sign, sig = _reauth_sign_complete(rs)
+    rv_sign, sig = _reauth_sign_complete(rs, priv)
     if rv_sign != int(CKR_OK):
         classify_rv_validity_or_none(
             rv_sign,
@@ -1391,7 +1391,7 @@ def _check_reauth_premise(
         _n = int.from_bytes(modulus, "big")
         if _n > 0:
             _modulus_bits = _n.bit_length()
-            _modulus_ok = -48 <= _modulus_bits - 8 * rsa_len() <= 16
+            _modulus_ok = -48 <= _modulus_bits - 8 * rsa_len(pub) <= 16
     if not _modulus_ok or not isinstance(exponent, bytes) or not exponent:
         xfail_as(
             "not_operational",
@@ -2709,7 +2709,7 @@ def _verify_always_auth_accept(
         _mod_ok = False
         if isinstance(modulus, bytes) and modulus:
             _n = int.from_bytes(modulus, "big")
-            if _n > 0 and -48 <= _n.bit_length() - 8 * rsa_len() <= 16:
+            if _n > 0 and -48 <= _n.bit_length() - 8 * rsa_len(target) <= 16:
                 _mod_ok = True
         if not _mod_ok or not isinstance(exponent, bytes) or not exponent:
             xfail_as(

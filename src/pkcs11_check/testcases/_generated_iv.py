@@ -74,7 +74,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_with_known_value,
 )
 from pkcs11_check.testcases._message_operation import end_message, start_message
-from pkcs11_check.testcases._usable_sizes import AES, expected_size
+from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, import_secret_key_negotiated
 
 IV_LEN = 12
@@ -334,13 +334,12 @@ def aes_key_with_value(
     ``known`` gives a key of a number of bytes with its value, or None. Only the generation of
     ``hidden_key`` tells whether the size was the reason, so ``known`` may get a second chance.
     """
-    size = expected_size(AES, bits)
-    made = known(size // 8)
+    made = known(bits // 8)
     if made is not None:
         return made
     key = hidden_key()
-    other = expected_size(AES, bits)
-    if other == size or (made := known(other // 8)) is None:
+    length = aes_len(key, bits)
+    if length == bits // 8 or (made := known(length)) is None:
         return key, None
     destroy_quietly(rs.raw, rs.sh, key)
     return made

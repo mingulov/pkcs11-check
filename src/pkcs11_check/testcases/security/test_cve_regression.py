@@ -1130,7 +1130,7 @@ class TestBoundaryLengthCrypto:
                 )
 
             # Max data for PKCS#1 v1.5: 11 bytes less than the modulus, 245 for RSA-2048
-            most = rsa_len() - 11
+            most = rsa_len(pub) - 11
             try:
                 ct = encrypt_single(rs.raw, rs.sh, pub, CKM_RSA_PKCS, b"\x42" * most)
             except CkrAssertionError as exc:
@@ -1140,14 +1140,14 @@ class TestBoundaryLengthCrypto:
                     f"RSA PKCS#1 encrypt of max-length ({most}B) data rejected",
                 )
             else:
-                if len(ct) != rsa_len():
+                if len(ct) != rsa_len(pub):
                     fail_as(
                         "wrong_result",
                         kind="crypto",
                         label="RSA PKCS#1 encrypt output length",
                         actual=f"{len(ct)} bytes",
-                        expected=f"{rsa_len()} bytes",
-                        summary=f"RSA ciphertext is not {rsa_len()} bytes",
+                        expected=f"{rsa_len(pub)} bytes",
+                        summary=f"RSA ciphertext is not {rsa_len(pub)} bytes",
                     )
 
             # Over max - must reject. One byte more is over-max and acceptance is a
@@ -1325,7 +1325,7 @@ class TestMutexDeadlockRegression:
             for i in range(100):
                 data = f"rapid-sign-{i}".encode()
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-                assert len(sig) == rsa_len()
+                assert len(sig) == rsa_len(pub)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

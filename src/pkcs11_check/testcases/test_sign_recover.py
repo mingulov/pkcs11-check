@@ -385,7 +385,7 @@ class TestSignRecover:
             )
         assert_correct(
             actual=sig_len,
-            expected=rsa_len(),
+            expected=int(lines_map.get("MODULUS_LEN", "256")),
             label="C_SignRecover signature length",
             operation="C_SignRecover",
             mechanism="CKM_RSA_X_509",
@@ -588,11 +588,11 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            data = b"\x00" + b"\xff" * (rsa_len() - 2)
+            data = b"\x00" + b"\xff" * (rsa_len(priv) - 2)
             with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             assert isinstance(sig, bytes)
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(priv)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -606,7 +606,7 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            data = b"\x00" + b"\xff" * (rsa_len() - 2)
+            data = b"\x00" + b"\xff" * (rsa_len(priv) - 2)
             with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
@@ -647,7 +647,7 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            bad_sig = bytes(rsa_len() - 1)
+            bad_sig = bytes(rsa_len(pub) - 1)
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, bad_sig)
             if valid is True or recovered != b"":

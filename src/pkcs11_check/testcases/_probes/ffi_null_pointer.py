@@ -827,7 +827,7 @@ def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
         secret.ptr,
         secret.count,
         None,
-        ml_kem_ciphertext_len(),
+        ml_kem_ciphertext_len(keys[1]),
         ctypes.byref(new),
     )
     print(f"rv={int(rv)}")

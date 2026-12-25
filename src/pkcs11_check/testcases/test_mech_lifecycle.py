@@ -231,12 +231,12 @@ class TestECDHDerivedKeyUse:
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
                 needs=KeyUse.DERIVE,
             )
-            pub_b, priv_b = gen_nist_keypair_or_xfail(rs)
+            pub_b, priv_b = gen_nist_keypair_or_xfail(rs, partner=priv_a)
 
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_b,
-                nist_curve().host,
+                nist_curve(pub_b).host,
                 label="CKM_ECDH1_DERIVE: lifecycle peer public key",
             )
             peer_point = select_ecdh_point_form(
@@ -578,7 +578,7 @@ def _read_exported_aes_value(rs: RawSession, key: int) -> tuple[Any, C.Classific
         record.detail = {**(record.detail or {}), **_aes_export_detail()}
         return value, record
 
-    if type(value) is not bytes or len(value) != aes_len(256):
+    if type(value) is not bytes or len(value) != aes_len(key, 256):
         record = C.record_as(
             "wrong_result",
             kind="metadata",
@@ -586,12 +586,12 @@ def _read_exported_aes_value(rs: RawSession, key: int) -> tuple[Any, C.Classific
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             detail=_aes_export_detail(
-                expected_length=aes_len(256),
+                expected_length=aes_len(key, 256),
                 actual_type=type(value).__name__,
                 actual_length=len(value) if isinstance(value, bytes) else None,
             ),
             summary=(
-                f"{label}: present value is malformed; expected {aes_len(256)}-byte bytes, "
+                f"{label}: present value is malformed; expected {aes_len(key, 256)}-byte bytes, "
                 f"got {type(value).__name__} of length "
                 f"{len(value) if isinstance(value, bytes) else 'n/a'}"
             ),

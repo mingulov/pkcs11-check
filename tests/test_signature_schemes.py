@@ -208,8 +208,10 @@ def test_the_hash_that_fits_the_curve_comes_first(only: str, first: int) -> None
             raise CkrAssertionError("generate", int(CKR_CURVE_NOT_SUPPORTED), "C_GenerateKeyPair")
         return 7
 
-    with_usable_size(EC, "secp256r1", generate)
+    _curve, key = with_usable_size(EC, "secp256r1", generate, asked="signing")
     rs = SimpleNamespace(has_mechanism_flag=lambda _mechanism, _flag: True)
-    listed = schemes.Signer().use(rs, lambda: 1).listed("ECDSA", int(CKF_VERIFY))
+    signer = schemes.Signer().use(rs, lambda: 1)
+    signer._once("ECDSA", lambda: schemes.SigningKey(key, key, 64, lambda *_a: None))
+    listed = signer.listed("ECDSA", int(CKF_VERIFY))
     assert listed[0].name == f"CKM_ECDSA_SHA{first}"
     assert len(listed) == len(schemes.FAMILIES["ECDSA"])

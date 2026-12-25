@@ -279,8 +279,8 @@ class KeyGeneration:
 
     def __init__(self, kind: str) -> None:
         self.mechanism, self._sizes, self._templates, self._classes = _KEYS[kind]
-        self._size = expected_size(self._sizes, SIZES[self._sizes][0])
         self.function = "C_GenerateKey" if len(self._classes) == 1 else "C_GenerateKeyPair"
+        self._size = expected_size(self._sizes, SIZES[self._sizes][0], self.function)
         self._mark = uuid.uuid4().bytes
         self._handles = [CK_OBJECT_HANDLE(0) for _ in self._classes]
 

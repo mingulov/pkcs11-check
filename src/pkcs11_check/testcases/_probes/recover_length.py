@@ -113,16 +113,18 @@ def _byte_array(data: bytes) -> Any:
 
 def _gen_recover_keypair(raw: Any, sh: int) -> tuple[Any, Any]:
     """Generate an RSA keypair with SIGN_RECOVER / VERIFY_RECOVER attributes."""
-    rv, pair = ask_with_usable_size(RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits))
+    rv, pair = ask_with_usable_size(
+        RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits), asked="recovery"
+    )
     if pair is None:
         _setup_xfail_if_known(rv, "RSA recover keypair generation rejected")
         raise AssertionError(f"C_GenerateKeyPair returned {ckr_name(rv)}")
     return pair
 
 
-def _padded_recover_block(label: bytes) -> bytes:
-    """Build a PKCS#1 raw RSA-X_509 block as long as the modulus."""
-    pad_len = rsa_len() - 3 - len(label)
+def _padded_recover_block(key: Any, label: bytes) -> bytes:
+    """Build a PKCS#1 raw RSA-X_509 block as long as the modulus of ``key``."""
+    pad_len = rsa_len(key) - 3 - len(label)
     return b"\x00\x01" + b"\xff" * pad_len + b"\x00" + label
 
 
@@ -173,8 +175,8 @@ def _run_sign_huge_data_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             _setup_xfail_if_known(rv, "C_SignRecoverInit rejected", known=_PRIVATE_KEY_SETUP_RVS)
             raise AssertionError(f"C_SignRecoverInit returned {ckr_name(rv)}")
         data = (ctypes.c_ubyte * 16)(*range(16))
-        sig_buf = (ctypes.c_ubyte * rsa_len())()
-        sig_len = CK_ULONG(rsa_len())
+        sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+        sig_len = CK_ULONG(rsa_len(priv))
         print("TARGET:C_SignRecover")
         print(f"LEN:{data_len:#x}")
         rv = raw.C_SignRecover(sh, data, data_len, sig_buf, ctypes.byref(sig_len))
@@ -207,8 +209,8 @@ def _run_verify_huge_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
             raise AssertionError(f"C_VerifyRecoverInit returned {ckr_name(rv)}")
         signature = (ctypes.c_ubyte * 16)(*range(16))
-        recovered = (ctypes.c_ubyte * rsa_len())()
-        recovered_len = CK_ULONG(rsa_len())
+        recovered = (ctypes.c_ubyte * rsa_len(pub))()
+        recovered_len = CK_ULONG(rsa_len(pub))
         print("TARGET:C_VerifyRecover")
         print(f"LEN:{sig_len:#x}")
         rv = raw.C_VerifyRecover(
@@ -239,7 +241,7 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     priv = CK_OBJECT_HANDLE(0)
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
-        payload = _padded_recover_block(b"output-len-pun-probe")
+        payload = _padded_recover_block(priv, b"output-len-pun-probe")
         signature = _sign_recover(raw, sh, priv, payload)
         signature_buf = _byte_array(signature)
 
@@ -250,8 +252,8 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
             raise AssertionError(f"C_VerifyRecoverInit returned {ckr_name(rv)}")
 
-        out_buf = (ctypes.c_ubyte * rsa_len())()
-        out_len = CK_ULONG(_R6_HIGH_BITS + rsa_len())
+        out_buf = (ctypes.c_ubyte * rsa_len(pub))()
+        out_len = CK_ULONG(_R6_HIGH_BITS + rsa_len(pub))
         print("TARGET:C_VerifyRecover")
         print(f"INFLATED_LEN:{out_len.value:#x}")
         rv = raw.C_VerifyRecover(
@@ -282,7 +284,7 @@ def _run_verify_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     priv = CK_OBJECT_HANDLE(0)
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
-        payload = _padded_recover_block(b"verify-recover guard")
+        payload = _padded_recover_block(priv, b"verify-recover guard")
         signature = _sign_recover(raw, sh, priv, payload)
         signature_buf = _byte_array(signature)
 
@@ -371,7 +373,7 @@ def _run_sign_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     priv = CK_OBJECT_HANDLE(0)
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
-        payload = _padded_recover_block(b"sign-recover guard")
+        payload = _padded_recover_block(priv, b"sign-recover guard")
         payload_buf = _byte_array(payload)
 
         mech = mech_simple(CKM_RSA_X_509)

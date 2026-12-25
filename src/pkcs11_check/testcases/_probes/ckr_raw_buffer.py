@@ -1417,7 +1417,7 @@ def _wrap_key_buffer_too_small(ctx: ProbeContext) -> None:
                         print(f"RETRY_LEN:{retry_len.value}")
                         print(f"RETRY_LENGTH:{retry_len.value}")
                         # RFC 3394: 8 bytes more than the key that is wrapped.
-                        wrapped_len = aes_len(128) + 8
+                        wrapped_len = aes_len(target_key.value, 128) + 8
                         retry_correct = retry_rv == CKR_OK and retry_len.value == wrapped_len
                         print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
                     print("OK")

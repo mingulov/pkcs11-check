@@ -22,7 +22,6 @@ from pkcs11_check import classification as _classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import destroy_quietly, observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
@@ -790,18 +789,19 @@ def gen_aes_key_or_xfail(
         with remembered_request(session, int(mech), size, templates=(attrs,)):
             return gen_aes_key(rs.raw, session, size, **kwargs)
 
+    asked = describe_request(attrs)
     try:
         if mech != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
             return generate(bits)
         if exact:
             key = generate(bits)
-            remember_size(AES, bits)
+            remember_size(AES, bits, key, asked)
             return key
         return with_usable_size(
             AES,
             bits,
             generate,
-            asked=describe_request(attrs),
+            asked=asked,
             discard=lambda key: destroy_quietly(rs.raw, session, key),
         )[1]
     except CkrAssertionError as exc:
@@ -1199,14 +1199,14 @@ def gen_rsa_keypair_or_xfail(
                 exact=True,
             )
 
+    asked = (use, asked_usage.value, describe_request(public_attrs, private_attrs))
     try:
         if bits not in SIZES[RSA]:
             return generate(bits)
         if exact:
             pair = generate(bits)
-            remember_size(RSA, bits)
+            remember_size(RSA, bits, pair, asked)
             return pair
-        asked = (use, asked_usage.value, describe_request(public_attrs, private_attrs))
         return with_usable_size(
             RSA, bits, generate, asked=asked, discard=discard_with(rs.raw, rs.sh)
         )[1]
@@ -1267,26 +1267,29 @@ def gen_nist_keypair_or_xfail(
     private_attrs: Mapping[Any, Any] | None = None,
     *,
     needs: KeyUse | None = None,
+    partner: int = 0,
 ) -> tuple[int, int]:
     """`gen_ec_keypair_or_xfail` on P-256, or else on P-384 or P-521: see ``_usable_sizes``.
 
     ``_ec_export.nist_curve`` tells the curve, for lengths and for an own calculation.
+    ``partner`` is a key of another pair, whose curve this one needs: see ``with_usable_curve``.
     """
     from pkcs11_check.raw.recipes import describe_request
     from pkcs11_check.testcases._key_pairs import with_usable_curve
-    from pkcs11_check.testcases._usable_sizes import EC, SIZES, expected_size
 
     _skip_without_ec_generation(rs)
 
+    tried: list[bytes] = []
+
     def generate(oid: bytes) -> tuple[int, int]:
+        tried.append(oid)
         return _gen_ec_keypair(rs, oid, public_attrs, private_attrs, needs)
 
     asked = (needs and needs.name, describe_request(public_attrs, private_attrs))
     try:
-        return with_usable_curve(rs.raw, rs.sh, generate, asked)
+        return with_usable_curve(rs.raw, rs.sh, generate, asked, partner=partner)
     except AssertionError as exc:
-        curve = expected_size(EC, SIZES[EC][0])
-        _judge_refused_ec_keypair(rs, exc, encode_named_curve_parameters(curve))
+        _judge_refused_ec_keypair(rs, exc, tried[0])  # the first refusal is raised
 
 
 def _skip_without_ec_generation(rs: Any) -> None:

@@ -140,7 +140,7 @@ def _nist_point(
     point = read_conventional_ec_point_or_xfail(
         rs,
         handle,
-        nist_curve().host,
+        nist_curve(handle).host,
         label=label,
     )
     return select_ecdh_point_form(
@@ -160,7 +160,7 @@ def _nist_conventional_point(
     return read_conventional_ec_point_or_xfail(
         rs,
         handle,
-        nist_curve().host,
+        nist_curve(handle).host,
         label=label,
     )
 

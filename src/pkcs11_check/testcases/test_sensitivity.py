@@ -551,7 +551,7 @@ class TestSensitiveKeyValue:
             record = _record_bytes_readback(
                 value,
                 attr=CKA_VALUE,
-                expected_length=aes_len(256),
+                expected_length=aes_len(key, 256),
                 label="CKA_VALUE on a CKA_SENSITIVE=True AES key",
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
@@ -837,7 +837,7 @@ class TestSensitiveKeyValue:
             record = _record_bytes_readback(
                 value,
                 attr=CKA_VALUE,
-                expected_length=aes_len(256),
+                expected_length=aes_len(key, 256),
                 label="CKA_VALUE on a CKA_SENSITIVE=False AES key",
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
@@ -1072,7 +1072,7 @@ class TestExtractableEnforcement:
             record = _record_bytes_readback(
                 value,
                 attr=CKA_VALUE,
-                expected_length=aes_len(256),
+                expected_length=aes_len(key, 256),
                 label="CKA_VALUE on extractable AES key",
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
