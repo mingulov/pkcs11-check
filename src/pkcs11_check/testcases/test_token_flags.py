@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
+from pkcs11_check.testcases._interface_version import is_older_version
 from pkcs11_check.testcases.conftest import xfail_unproved_rng_capability
 
 pytestmark = pytest.mark.access
@@ -284,7 +285,10 @@ class TestLibraryInfo:
     """Validate library info fields via C_GetInfo."""
 
     def test_cryptoki_version_at_least_240(self, p11_raw_session: Any) -> None:
-        """C_GetInfo cryptokiVersion must be >= 2.40 per PKCS#11 baseline."""
+        """C_GetInfo cryptokiVersion must be >= 2.40 per PKCS#11 baseline.
+
+        This is the only test that judges an old version, also one of the function table.
+        """
         from pkcs11_check.raw.types_std import CK_INFO
 
         rs = p11_raw_session
@@ -295,4 +299,8 @@ class TestLibraryInfo:
         minor = info.cryptokiVersion.minor
         assert (major, minor) >= (2, 40), (
             f"cryptoki version {major}.{minor} is below the required 2.40 baseline"
+        )
+        table = rs.raw.interface_version
+        assert not is_older_version(table), (
+            f"function table version {table} is below the required 2.40 baseline"
         )
