@@ -6,13 +6,16 @@ one token, and a fault is what this token or a module does wrong.
 
 from __future__ import annotations
 
+import json
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKF_RW_SESSION,
@@ -326,3 +329,49 @@ def test_a_real_process_answers_ends_and_is_asked_what_it_does() -> None:
         process.tell("look")  # nobody hears it, and that is no error here
     finally:
         process.kill()
+
+
+_OVERRUN = """
+import os
+from pkcs11_check.raw import red_zones
+from pkcs11_check.testcases._probes import _process_worker as worker
+
+
+class Module:
+    def _call(self, name, *args):
+        os.write(1, b"noise of the module, and no newline")
+        text = f"it wrote behind it, {red_zones.environment()}"
+        red_zones._add_finding(red_zones.Finding(name, None, "wrote", "argument 4", text, 0))
+        return 0
+
+    def __getattr__(self, name):
+        return lambda *args: self._call(name, *args)
+
+
+worker.RawPKCS11.from_lib = lambda path, interface: Module()
+worker.main()
+"""
+
+
+def test_what_a_real_process_finds_reaches_the_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The findings about the memory of a call are lines of the process that made it."""
+    monkeypatch.setenv("_P11CHECK_PIN", "1234")
+    monkeypatch.setenv(red_zones.WATCH_ENV, "1")
+    params = tmp_path / "params.json"
+    params.write_text(json.dumps({"module_path": "m.so"}), encoding="utf-8")
+    process = probe.RealProcess([sys.executable, "-u", "-c", _OVERRUN, str(params)])
+    try:
+        late = time.monotonic() + 60
+        assert process.hear(late) == {"value": "loaded"}
+        process.tell("logout")
+        assert process.hear(late) == {"value": None}
+    finally:
+        process.kill()
+    said = capfd.readouterr().out
+    red_zones.forget_everything()
+    assert not red_zones.take_from_probe(said).strip()
+    (finding,) = red_zones.take_findings()
+    watched = {red_zones.WATCH_ENV: "1"}
+    assert (finding.function, finding.text) == ("C_Logout", f"it wrote behind it, {watched}")
