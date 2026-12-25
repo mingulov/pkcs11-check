@@ -41,7 +41,8 @@ from __future__ import annotations
 from ctypes import byref, cast
 from typing import Any
 
-from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
+from pkcs11_check.raw.pack_mechanisms import mech_tls12_master_key_derive, mech_tls_mac
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
@@ -55,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_GENERIC_SECRET,
+    CKM_SHA256,
     CKM_TLS12_MAC,
     CKM_TLS12_MASTER_KEY_DERIVE,
     CKO_SECRET_KEY,
@@ -88,10 +90,20 @@ def _derive_without_derive_attr(ctx: ProbeContext) -> None:
         print(f"SKIP:create_failed:0x{rv:08x}")
         return
 
-    # Try C_DeriveKey - should be rejected
-    mech = mech_simple(CKM_TLS12_MASTER_KEY_DERIVE)
+    # Try C_DeriveKey - should be rejected, and only for the key: the rest is a good request
+    mech = mech_tls12_master_key_derive(
+        CKM_TLS12_MASTER_KEY_DERIVE, bytes(range(32)), bytes(range(32, 64)), CKM_SHA256
+    )
+    master = template(
+        attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
+        attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+        attr_ulong(CKA_VALUE_LEN, 48),
+        attr_bool(CKA_TOKEN, False),
+    )
     out_key = CK_OBJECT_HANDLE(0)
-    rv = ctx.raw.C_DeriveKey(ctx.sh, mech.byref(), key.value, None, 0, byref(out_key))
+    rv = ctx.raw.C_DeriveKey(
+        ctx.sh, mech.byref(), key.value, _template_ptr(master), master.count, byref(out_key)
+    )
     print(f"CKR:0x{rv:08x}")
     if rv in (CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_KEY_NOT_WRAPPABLE):
         print("OK:KEY_FUNCTION_NOT_PERMITTED")
@@ -123,7 +135,7 @@ def _sign_without_sign_attr(ctx: ProbeContext) -> None:
         return
 
     # Try C_SignInit with CKA_SIGN=False key
-    mech = mech_simple(CKM_TLS12_MAC)
+    mech = mech_tls_mac(CKM_TLS12_MAC, CKM_SHA256, 32, 1)
     rv = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key.value)
     print(f"CKR:0x{rv:08x}")
     # Legacy checks 0x69 (== CKR_KEY_NOT_WRAPPABLE) under the KEY_FUNCTION_NOT_PERMITTED

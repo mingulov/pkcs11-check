@@ -7,6 +7,7 @@ import inspect
 import io
 import sys
 from collections.abc import Callable, Iterator
+from ctypes import sizeof
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,7 +24,9 @@ from pkcs11_check.testcases._probes import (
     ckr_v30_raw,
     ckr_v32_raw,
     ffi_null_pointer,
+    tls12,
 )
+from pkcs11_check.testcases.ckr import test_ckr_derive as derive
 from pkcs11_check.testcases.ckr import test_ckr_raw_args_bad as args
 from pkcs11_check.testcases.ckr import test_ckr_raw_state as state
 from pkcs11_check.testcases.ckr import test_ckr_v30_raw as v30
@@ -343,3 +346,71 @@ def test_a_signature_that_does_not_start_is_not_a_pass() -> None:
     with pytest.raises(CkrAssertionError) as refused:
         ckr_raw_state._run(ctx, {"probe": "double_sign_init"})  # type: ignore[arg-type]
     assert refused.value.rv == ck.CKR_MECHANISM_INVALID
+
+
+def _is_complete(template: Any, count: int) -> bool:
+    return {ck.CKA_CLASS, ck.CKA_KEY_TYPE, ck.CKA_VALUE_LEN} <= {
+        template[at].type for at in range(count)
+    }
+
+
+class Derives:
+    """Looks at the key last: at the template and the parameter before, with a code for each."""
+
+    def __init__(self, parameter: type[Any] | None, answer: int) -> None:
+        self.size = sizeof(parameter) if parameter else 0
+        self.answer = int(answer)
+
+    def C_CreateObject(self, _sh: int, _template: Any, _count: int, new: Any) -> int:  # noqa: N802
+        new._obj.value = 7
+        return int(ck.CKR_OK)
+
+    def C_DestroyObject(self, *_args: Any) -> int:  # noqa: N802
+        return int(ck.CKR_OK)
+
+    def C_SignInit(self, _sh: int, mechanism: Any, _key: int) -> int:  # noqa: N802
+        if mechanism._obj.ulParameterLen != self.size:
+            return int(ck.CKR_MECHANISM_PARAM_INVALID)
+        return self.answer
+
+    def C_DeriveKey(  # noqa: N802
+        self, sh: int, mechanism: Any, key: int, template: Any, count: int, _new: Any
+    ) -> int:
+        if not count or not _is_complete(template, count):
+            return int(ck.CKR_TEMPLATE_INCOMPLETE)
+        return self.C_SignInit(sh, mechanism, key)
+
+
+@pytest.mark.parametrize(
+    ("test", "parameter", "answer"),
+    [
+        ("test_mechanism_invalid", None, ck.CKR_MECHANISM_INVALID),
+        ("test_key_type_inconsistent", ck.CK_ECDH1_DERIVE_PARAMS, ck.CKR_KEY_TYPE_INCONSISTENT),
+    ],
+)
+def test_a_derivation_has_one_fault(
+    monkeypatch: pytest.MonkeyPatch, test: str, parameter: type[Any] | None, answer: int
+) -> None:
+    """A module that looks at the key type or the mechanism last has nothing else to refuse."""
+    monkeypatch.setattr(derive, "gen_rsa_keypair", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(derive, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
+    session = SimpleNamespace(
+        raw=Derives(parameter, answer), sh=1, has_mechanism=lambda _name: True
+    )
+    getattr(derive.TestDeriveKeyErrors(), test)(session, False)
+
+
+@pytest.mark.parametrize(
+    ("probe", "parameter"),
+    [
+        ("derive_without_derive_attr", ck.CK_TLS12_MASTER_KEY_DERIVE_PARAMS),
+        ("sign_without_sign_attr", ck.CK_TLS_MAC_PARAMS),
+    ],
+)
+def test_a_module_that_ignores_what_a_tls_key_may_do_is_noticed(
+    capsys: pytest.CaptureFixture[str], probe: str, parameter: type[Any]
+) -> None:
+    """With a bad parameter such a module refused the request, which looked right."""
+    ctx = SimpleNamespace(raw=Derives(parameter, ck.CKR_OK), sh=1)
+    tls12._run(ctx, {"probe": probe})  # type: ignore[arg-type]
+    assert "FAIL:" in capsys.readouterr().out
