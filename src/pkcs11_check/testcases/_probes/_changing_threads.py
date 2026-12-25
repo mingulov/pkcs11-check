@@ -263,18 +263,18 @@ class OpenAndClose(Case):
 
     gives_back = 2
     token = False
-    _names: list[bytes]
+    names: list[bytes]
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
-        self._names = []
+        self.names = []
 
     def _new_name(self) -> bytes:
-        self._names.append(new_object_label().encode())
-        return self._names[-1]
+        self.names.append(new_object_label().encode())
+        return self.names[-1]
 
     def alone(self) -> None:
-        self._work(self.main, 1)
+        self.work(self.main, 1)
         self._come_and_go(1)
 
     def clean_up(self) -> None:
@@ -284,11 +284,11 @@ class OpenAndClose(Case):
         application. A module may even show it only after the next C_Initialize.
         """
         if self.token:
-            for name in self._names:
-                for handle in self._find(self.main, name):
+            for name in self.names:
+                for handle in self.find(self.main, name):
                     destroy_quietly(self.raw, self.main, handle)
 
-    def _find(self, session: int, name: bytes) -> list[int]:
+    def find(self, session: int, name: bytes) -> list[int]:
         want = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY), attr_bytes(CKA_LABEL, name))
         call(self.raw, "C_FindObjectsInit", session, want.ptr, want.count)
         found, count = (CK_OBJECT_HANDLE * 8)(), CK_ULONG(0)
@@ -298,7 +298,7 @@ class OpenAndClose(Case):
 
     def _check(self, session: int, name: bytes, wanted: int) -> list[int]:
         """The objects with this name, of which there must be ``wanted``."""
-        handles = self._find(session, name)
+        handles = self.find(session, name)
         if len(handles) != wanted:
             raise WrongError(f"a search found an object {len(handles)} times instead of {wanted}")
         for handle in handles:
@@ -307,7 +307,7 @@ class OpenAndClose(Case):
                 raise WrongError(f"an object shows the CKA_ID of another one: {its!r}")
         return handles
 
-    def _work(self, session: int, times: int = 2) -> None:
+    def work(self, session: int, times: int = 2) -> None:
         for _ in range(times):
             name = self._new_name()
             key = self.new_key(session, name, token=self.token)
@@ -350,8 +350,8 @@ class OpenAndClose(Case):
             raise RefusedError("C_OpenSession", int(error.rv)) from None
 
     def round(self, sessions: list[int]) -> None:
-        self._names.clear()
-        workers = [lambda session=session: self._work(session) for session in sessions]
+        self.names.clear()
+        workers = [lambda session=session: self.work(session) for session in sessions]
         together(self.seen, self._come_and_go, self._come_and_go, *workers)
 
 
