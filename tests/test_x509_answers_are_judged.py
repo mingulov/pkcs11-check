@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +11,7 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.recipes import describe_request
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_TYPE,
     CKA_LABEL,
@@ -36,6 +35,7 @@ from pkcs11_check.testcases.x509 import (
     test_attribute_parity,
     test_attributes,
     test_core_ops,
+    test_lifecycle,
     test_limbo_import,
     test_search,
 )
@@ -121,9 +121,14 @@ _REFUSED = (
 _NOT_ABOUT_IT = (
     int(CKR_DEVICE_MEMORY),
     int(CKR_HOST_MEMORY),
+    int(CKR_KEY_HANDLE_INVALID),
+)
+#: Errors of the module or of the test, whatever the certificate is.
+_ERRORS = (
+    0x1234,
+    int(CKR_SESSION_HANDLE_INVALID),
     int(CKR_DEVICE_ERROR),
     int(CKR_GENERAL_ERROR),
-    int(CKR_KEY_HANDLE_INVALID),
 )
 
 
@@ -177,41 +182,52 @@ def test_an_answer_that_is_not_about_the_certificate(
 ) -> None:
     for rv in _NOT_ABOUT_IT:
         assert _import_outcome(monkeypatch, request, name, rv, limbo) == "xfail", hex(rv)
-    for rv in (0x1234, int(CKR_SESSION_HANDLE_INVALID)):
+    for rv in _ERRORS:
         assert _import_outcome(monkeypatch, request, name, rv, limbo) == "fail", hex(rv)
 
 
-@pytest.mark.parametrize("name", ["raw import", "peer import", "attributes", "parity"])
-@pytest.mark.parametrize("limbo", ["SUCCESS", "FAILURE"])
+@pytest.mark.parametrize("rv", [int(CKR_DEVICE_ERROR), int(CKR_FUNCTION_FAILED)])
+def test_the_answer_is_named_and_not_called_a_clean_refusal(rv: int) -> None:
+    said = assert_xfails(
+        conftest.classify_positive_ckr,
+        CkrAssertionError("answer", rv, "C_CreateObject"),
+        label="certificate",
+        summary="the certificate was not stored",
+    )
+    summary = str(classification.get_records()[-1].summary)
+    assert "clean" not in f"{said} {summary}"
+    assert f"{ckr_name(rv)} ({rv:#x})" in summary
+
+
 def test_an_error_for_a_certificate_that_was_stored_before(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, name: str, limbo: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    answers = [int(CKR_OK)]
-    session = 0x7E57
-    der = conftest._canonical_self_signed_cert_der()
+    """An expected failure the first time, but not for a certificate that the module has stored.
+
+    Each call of the test makes a new label, so the certificate is the same whatever its label.
+    """
+    answers = [int(CKR_DEVICE_ERROR)]
 
     def create(_sh: int, _template: Any, _count: int, handle: Any) -> int:
         handle._obj.value = 9
         return answers[-1]
 
     raw = SimpleNamespace(C_CreateObject=create, C_DestroyObject=lambda *_args: int(CKR_OK))
-    module, _function, test = _IMPORT_TESTS[name]
-    monkeypatch.setattr(_well_formed, "session_state", lambda _sh: ("known",))
-    monkeypatch.setattr(
-        sys.modules[__name__], "_session", lambda: SimpleNamespace(raw=raw, sh=session, slot_id=0)
-    )
-    monkeypatch.setattr(module, "pem_to_der", lambda _pem: der)
-    monkeypatch.setattr(conftest, "_parses_subject", lambda _rs: False)
-    monkeypatch.setattr(test_limbo_import, "skip_unless_cert_storage", lambda _rs: None)
-    monkeypatch.setattr(module, "read_attributes", lambda *_args: {}, raising=False)
-    monkeypatch.setattr(
-        test_attribute_parity, "verify_attribute_parity", lambda *_a, **_k: {}, raising=False
-    )
-    case = {"id": "case", "peer_certificate": "pem", "expected_result": limbo}
+    session = SimpleNamespace(raw=raw, sh=0x7E57, slot_id=0)
+    monkeypatch.setattr(_well_formed, "session_state", lambda _sh: ("only in this test",))
+    _patch(monkeypatch, test_lifecycle, set_attributes=lambda *_args: None)
+    monkeypatch.setattr(test_lifecycle, "read_attributes", lambda *_args: {})
+    der = conftest._canonical_self_signed_cert_der()
 
-    _outcome(lambda: test(case, request))
+    def run() -> str:
+        test = test_lifecycle.TestCertificateLifecycle().test_cert_modifiability
+        return _outcome(lambda: test(session, der, "2.40"))
+
+    assert run() == "xfail"
+    answers.append(int(CKR_OK))
+    run()
     answers.append(int(CKR_DEVICE_ERROR))
-    assert _outcome(lambda: test(case, request)) == "fail"
+    assert run() == "fail"
     assert "accepted the same request" in str(classification.get_records()[-1].summary)
 
 

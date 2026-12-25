@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DATA_INVALID,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_ERROR,
     CKR_DEVICE_REMOVED,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -116,10 +117,12 @@ _NOT_STORED_RVS: tuple[int, ...] = refusal_codes(
     CKR_FUNCTION_FAILED,
     CKR_TEMPLATE_INCONSISTENT,
 )
-# After these no certificate was looked at, and the rest of the test cannot run either.
-_SESSION_IS_GONE_RVS: tuple[int, ...] = (
+# These are no refusal of a certificate: the module has an error, or the session is gone.
+_NO_REFUSAL_RVS: tuple[int, ...] = (
     int(CKR_CRYPTOKI_NOT_INITIALIZED),
+    int(CKR_DEVICE_ERROR),
     int(CKR_DEVICE_REMOVED),
+    int(CKR_GENERAL_ERROR),
     int(CKR_SESSION_CLOSED),
     int(CKR_SESSION_HANDLE_INVALID),
     int(CKR_TOKEN_NOT_PRESENT),
@@ -147,7 +150,7 @@ def classify_positive_ckr(exc: CkrAssertionError, *, label: str, summary: str) -
         kind="metadata",
         label=label,
         actual=exc.rv,
-        summary=f"{summary}: clean refusal with CK_RV {exc.rv:#x}",
+        summary=f"{summary}: the answer was {ckr_name(exc.rv)} ({exc.rv:#x})",
     )
 
 
@@ -627,12 +630,12 @@ def judge_refused_certificate(
     A module may store any certificate or only some, and it need not say whether the content or
     the size was the reason. So only a refusal of a bad one is as good as storing it: that gets
     a note. An answer that says nothing about the certificate, such as a lack of memory, is the
-    same expected failure for both. A code that is undefined, or that says that the session is
-    gone, is a failure, and so is an error for a certificate that was stored before.
+    same expected failure for both. A code that is undefined, that says that the session is
+    gone, or that reports an error of the device or a general one, is a failure for both.
 
     With ``needed`` the test cannot go on without the certificate, so there is never a pass.
     """
-    if not isinstance(exc, CkrAssertionError) or exc.rv in _SESSION_IS_GONE_RVS:
+    if not isinstance(exc, CkrAssertionError) or exc.rv in _NO_REFUSAL_RVS:
         raise exc
     if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:  # the common rule knows whether it worked before
         raise exc
@@ -669,17 +672,16 @@ class CertImportAttempt(TypedDict):
 def _create_cert(
     raw: Any, sh: int, template: dict[int, Any], attempts: list[CertImportAttempt] | None
 ) -> int:
-    if attempts is None:
-        with _remembered_certificate(sh, template):
-            return create_object(raw, sh, template)
     supplied = sorted(ATTR_NAMES.get(int(key), f"{key:#x}") for key in template)
     try:
         with _remembered_certificate(sh, template):
             handle = create_object(raw, sh, template)
     except CkrAssertionError as exc:
-        attempts.append({"supplied": supplied, "rv": exc.rv})
+        if attempts is not None:
+            attempts.append({"supplied": supplied, "rv": exc.rv})
         raise
-    attempts.append({"supplied": supplied, "rv": int(CKR_OK)})
+    if attempts is not None:
+        attempts.append({"supplied": supplied, "rv": int(CKR_OK)})
     return handle
 
 
@@ -746,7 +748,7 @@ def import_cert_raw(rs: Any, der_data: bytes, extra_attrs: dict[int, Any] | None
     template = {**_minimal_cert_template(der_data), **(extra_attrs or {})}
     if _parses_subject(rs):
         try:
-            return _create_cert(rs.raw, rs.sh, template, None)
+            return create_object(rs.raw, rs.sh, template)
         except CkrAssertionError as exc:
             if exc.rv != CKR_TEMPLATE_INCOMPLETE:
                 raise
@@ -754,7 +756,7 @@ def import_cert_raw(rs: Any, der_data: bytes, extra_attrs: dict[int, Any] | None
     template[CKA_SUBJECT] = parsed.subject.dump()
     template[CKA_ISSUER] = parsed.issuer.dump()
     template[CKA_SERIAL_NUMBER] = parsed["tbs_certificate"]["serial_number"].dump()
-    return _create_cert(rs.raw, rs.sh, template, None)
+    return create_object(rs.raw, rs.sh, template)
 
 
 def load_limbo_testcases() -> list[dict[str, Any]]:
