@@ -36,6 +36,9 @@ Settings and the start of a run:
   selected file uses it. A wrong or locked SO PIN then ends the run with exit
   code 2, not with skipped tests. Without `--destructive`, three tests still
   send it in a state in which the token must refuse the login.
+- With `--destructive`, the tests of `C_InitPIN` and `C_InitToken` with a NULL
+  argument use your SO PIN. A module that accepts the NULL label erases the
+  token: use a disposable one.
 - With `--destructive`, the two tests that change the user PIN use one of the
   same length and kind, set yours back and check it. If the token does not take
   it back, or a test process ends in between, the run stops with exit code 2 and
@@ -154,10 +157,18 @@ Now a failure:
   memory or sessions, or a vendor-defined code.
 - Valid data or a genuine signature that the module calls invalid, in
   decryption, unwrapping, decapsulation, HMAC and verification. This is a
-  critical finding.
+  critical finding, also if the module refuses all signatures with one hash,
+  key size or salt length.
+- An error for a genuine published signature, after the module verified as much
+  with the same mechanism. Wrong signatures are judged as before.
 - A generated secret key with constant bytes. This is a critical finding too.
 - A signature buffer of the size that the module asked for, and then refuses.
 - An AES-GCM tag that is shorter than requested.
+- An output of more than 4 GiB that is missing or wrong at its end. A digest or
+  HMAC of more than 512 MiB from a module that keeps the length in 32 bits.
+- A crash or a wrong answer to a NULL pointer, wrong mechanism or bad size that
+  an earlier check of the module hid. These tests now send one fault at a time,
+  with a real key and a complete template.
 - A derived key of another length or type than requested, also for the
   concatenation and XOR mechanisms.
 - An attribute that cannot be read any more after a write.
@@ -230,6 +241,9 @@ No longer a failure:
   parameter or a wrong `CK_BBOOL` size.
 - Requests that were incomplete or wrong in tests of unwrapped, derived and
   encapsulated keys, CRLs, IKEv2, CAST and one-time passwords.
+- A module that looks at the key before the fault that a test is about.
+- `CKR_ATTRIBUTE_VALUE_INVALID` from `C_CreateObject` or `C_UnwrapKey` for a
+  class that does not fit the key type.
 - A key import, a copy or a change that a token refuses for a size limit or a
   policy, also with `CKR_OPERATION_NOT_VALIDATED` or `CKR_ACTION_PROHIBITED`.
 - `CKR_TOKEN_RESOURCE_EXCEEDED` from a token without room for more objects.
@@ -340,6 +354,10 @@ Which tests run:
   them is unusual, a second request without it shows whether it was the reason.
 - An RSA-PSS signature made with another MGF1 hash than requested is reported
   with the name of that hash.
+- When two long values differ, the report shows where. A skip for a missing
+  mechanism flag names the flag, for example `CKF_DERIVE`.
+- A refused signature or MAC of the module itself has the function and the
+  reason in the report. Before, it was an unclassified failure.
 - When a device stops answering, the run waits for it once and not for every
   test, and says since when it was gone. For a daemon that takes long to start
   again, use `--recover-mode`.
@@ -515,6 +533,8 @@ New checks. A module that passed before can fail or xfail them:
 - The check for weak RSA keys (ROCA) compared with a wrong table.
 - A module that took gigabytes of memory in the first seconds of a probe could
   end the run without a result. On Linux, the probe is now ended with a message.
+- The tests with outputs of more than 4 GiB needed as much memory themselves.
+  They now need about 240 MiB, if the module itself needs little.
 - `--stop-on-failure` did nothing with `--isolation none`, and Ctrl-C did not
   end a call that hung there. Press it twice.
 - `--isolation file` with `--match` or another choice started a process for
