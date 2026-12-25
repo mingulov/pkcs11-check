@@ -93,6 +93,9 @@ the evidence through resume and merge, which exit `1` the same way.
   A unit whose subprocess died on a signal is `crashed`; on POSIX its
   `returncode` is then the signal number as a positive value (`11` for SIGSEGV),
   so the sign does not tell a signal from an exit code. Read `status`.
+  This includes a process that something else ended with SIGKILL or SIGTERM. It is no crash of the
+  module: its entry in `executions` has the termination kind `external-kill` instead of `signal`,
+  and the finding has the reason `probe_incomplete`.
 - For runs executed under `--selection-manifest`, `results.json` emits top-level `selection`
   repeating the validated canonical manifest (`schema`, `plan_id`, `batch_id`, `source`,
   `source_collection_count`, `source_collection_sha256`, `nodeids`), and annotates the selected

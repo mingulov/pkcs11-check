@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.core.crash_codes import death_text, is_external_kill
 from pkcs11_check.core.loader import (
     InterfaceDiscovery,
     MechValue,
@@ -63,7 +64,12 @@ class InfoQueryCrashError(InfoQueryError):
 
     def __init__(self, exitcode: int | None, prefix: ModuleInfo | None = None) -> None:
         self.exitcode = exitcode
-        super().__init__(f"module query child crashed (exit code {exitcode})", prefix)
+        how = (
+            death_text(exitcode)
+            if is_external_kill(exitcode)
+            else f"crashed (exit code {exitcode})"
+        )
+        super().__init__(f"module query child {how}", prefix)
 
 
 @dataclasses.dataclass(frozen=True)

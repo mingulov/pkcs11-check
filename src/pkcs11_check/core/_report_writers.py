@@ -10,7 +10,7 @@ import io
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
@@ -339,6 +339,7 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
+from pkcs11_check.core.crash_codes import death_text, is_external_kill
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
@@ -392,6 +393,31 @@ def write_isolated_json_report(
 def _canonical_unit_executions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Continue stamps across single observations, then canonicalize independent attempts."""
     return _canonical_executions(iter_continued_unit_rows(rows))
+
+
+def _killed_without_result(
+    results: Iterable[FileRunResult], tests: Iterable[Mapping[str, Any]], *, went_on: Container[str]
+) -> bool:
+    """Whether something else ended a process and the test that was running has no result.
+
+    ``went_on`` are the units that ran again without the finished tests. There the entry of the
+    killed test says whether it had a result when it ran alone.
+    """
+
+    def killed(code: object) -> bool:
+        return isinstance(code, int) and is_external_kill(code)
+
+    return any(
+        result.status == "crashed" and killed(result.returncode) and result.target not in went_on
+        for result in results
+    ) or any(
+        "::" in str(test.get("nodeid"))
+        and test["nodeid"] not in went_on
+        and test.get("outcome") == "crashed"
+        and killed(test.get("returncode"))
+        and "isolation_outcome" not in test
+        for test in tests
+    )
 
 
 def _build_isolated_json_payload(
@@ -579,7 +605,9 @@ def _build_isolated_json_payload(
         if any(not r.completion_verified for r in file_results):
             unit["incomplete"] = True
             unit["completion_verified"] = False
-        if detail.get("incomplete") is True:
+        if detail.get("incomplete") is True or _killed_without_result(
+            file_results, detail.get("tests") or (), went_on=state.dead_tests
+        ):
             unit["incomplete"] = True
         if detail.get("harness_error") is True:
             unit["harness_error"] = True
@@ -1384,18 +1412,23 @@ def write_isolated_junit_report(
                 or f"Unit {safe_target} failed in isolated mode."
             )
         elif status == "crashed":
+            killed = is_external_kill(result.returncode)
             error = ET.SubElement(
                 case,
                 "error",
                 {
-                    "message": f"isolated unit crashed (returncode {result.returncode})",
+                    "message": (
+                        f"isolated unit {death_text(result.returncode)}"
+                        if killed
+                        else f"isolated unit crashed (returncode {result.returncode})"
+                    ),
                     "type": "crashed",
                 },
             )
             error.text = (
                 detail_longrepr
                 or captured_diagnostic
-                or f"Unit {safe_target} crashed in isolated mode."
+                or f"Unit {safe_target} {'was killed' if killed else 'crashed'} in isolated mode."
             )
         elif status == "timeout":
             error = ET.SubElement(
