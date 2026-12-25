@@ -143,7 +143,7 @@ def test_importaudit_a4_rsa_import_xfails_on_ckr(monkeypatch: pytest.MonkeyPatch
     try:
         with pytest.raises(
             pytest.xfail.Exception,
-            match="SHA256_RSA_PKCS:key-import: got CKR_ATTRIBUTE_VALUE_INVALID",
+            match="SHA256_RSA_PKCS:key-import: refused with CKR_ATTRIBUTE_VALUE_INVALID",
         ):
             _call_test_rsa_sig_2048_sha256(mod, rs, vec)
     except pytest.skip.Exception as exc:

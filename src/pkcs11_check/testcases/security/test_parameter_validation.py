@@ -528,7 +528,7 @@ class TestGcmIvWeakness:
             elif reject_exc is not None:
                 if not isinstance(reject_exc, CkrAssertionError):
                     raise reject_exc
-                reject_or_classify(reject_exc, (), label=label, kind="crypto")
+                reject_or_classify(reject_exc, (CKR_OK,), label=label, kind="crypto")
             # else: a nonempty IV is representable input; acceptance passes.
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

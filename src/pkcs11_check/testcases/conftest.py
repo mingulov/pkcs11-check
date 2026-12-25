@@ -1563,6 +1563,8 @@ def _negative_rv_unexpected_arm(
             "metadata",
             f"{label}: rejected with undefined CK_RV {ckr_name(rv)}, expected {expected_names}",
         )
+    if not expected_names:
+        return ("nonspec_reject", kind, f"{label}: refused with {ckr_name(rv)}, expected CKR_OK")
     return ("nonspec_reject", kind, None)
 
 
