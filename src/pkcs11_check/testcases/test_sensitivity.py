@@ -3716,6 +3716,14 @@ def _check_matrix_readable_member(
         rv_d, len_d, observed = _matrix_data_read(raw, sh, handle, attr, max(len_q, 1))
     else:
         rv_d, len_d, observed = _matrix_data_read(raw, sh, handle, attr, _MATRIX_READ_CAP)
+    if (
+        expected is None
+        and not mandatory
+        and not gen_mandatory
+        and (rv_q, len_q, rv_d, len_d) == (int(CKR_OK), 0, int(CKR_OK), 0)
+        and observed == _matrix_sentinel_block(len(observed))
+    ):
+        return  # an optional attribute without a value, as absent as with TYPE_INVALID
     established_absence = (
         not mandatory
         and not gen_mandatory
