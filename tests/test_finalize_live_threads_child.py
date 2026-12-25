@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._probes import finalize_live_threads as child_probe
 from pkcs11_check.testcases._probes.finalize_live_threads import (
@@ -689,6 +690,7 @@ def _run_worker(
     code: int | None,
     pace: child_probe.Pace | None = None,
     left_out: child_probe.LeftOut | None = None,
+    pin: bytes | None = None,
 ) -> list[str]:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         if code is None:
@@ -703,7 +705,7 @@ def _run_worker(
         0,
         _ScriptedRngRaw(token_flags=0, probe_random_rv=0, probe_close_rv=0),  # type: ignore[arg-type]
         1,
-        None,
+        pin,
         {"aes": call == "gen_aes_key", "rsa": call == "gen_rsa_keypair"}
         | {"digest": False, "random": True},
         threading.Barrier(1),
@@ -859,3 +861,24 @@ def test_a_race_in_the_first_calls_is_seen(
     failed = [line for line in lines if line.startswith("WORKER_FAILED:")]
     assert failed and all(line.endswith(":aes_keygen:0x00000005") for line in failed)
     assert any(line.startswith("BARRIER_BROKEN:") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("code", "pin", "lines"),
+    [
+        (CKR_USER_NOT_LOGGED_IN, None, ["STIMULUS_SKIPPED:random:0x00000101", "WORKER_DONE:0"]),
+        (CKR_USER_NOT_LOGGED_IN, b"1234", ["WORKER_FAILED:0:random:0x00000101"]),
+        (CKR_DEVICE_ERROR, None, ["WORKER_FAILED:0:random:0x00000030"]),
+    ],
+    ids=["no PIN", "with a PIN", "fault"],
+)
+def test_without_a_pin_a_thread_leaves_out_what_wants_a_login(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    code: int,
+    pin: bytes | None,
+    lines: list[str],
+) -> None:
+    monkeypatch.setattr(child_probe, "login_user", lambda *_args: None)
+    _run_worker(monkeypatch, "generate_random", int(code), pin=pin)
+    assert capsys.readouterr().out.splitlines() == lines
