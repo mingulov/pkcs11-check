@@ -124,7 +124,7 @@ def _probe_profile_login(
                 int(CKR_PIN_LOCKED): "pin_locked",
                 int(CKR_TOKEN_NOT_RECOGNIZED): "token_not_recognized",
             }.get(rv, "error")
-            result = LoginProbe(status, f"C_Login returned 0x{rv:08x}")
+            result = _unclear_login(rv) if status == "error" else LoginProbe(status, _said(rv))
     except ProfileAuthenticationError as exc:
         result = LoginProbe("error", str(exc))
     except Exception as exc:
@@ -138,6 +138,15 @@ def _probe_profile_login(
             if result.status == "ok":
                 result = LoginProbe("error", str(exc))
     return result
+
+
+def _said(rv: int) -> str:
+    return f"C_Login returned {ckr_name(rv)} (0x{rv:08x})"
+
+
+def _unclear_login(rv: int) -> LoginProbe:
+    """The login failed with a code that is not about the PIN: some modules say no more."""
+    return LoginProbe("error", f"{_said(rv)}; the PIN may be wrong")
 
 
 def _pin_refusal(rv: int) -> LoginProbe | None:
@@ -310,7 +319,7 @@ def probe_login(
             return protected
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe("token_not_recognized")
-        return LoginProbe("error", f"C_Login returned {ckr_name(rv)} (0x{rv:08x})")
+        return _unclear_login(rv)
     finally:
         try:
             raw.C_Finalize(None)

@@ -101,3 +101,12 @@ def test_strict_profile_preflight_preserves_auth_ownership_and_cleanup(
     assert probe.status == status
     assert raw.calls == calls
     assert "fixture" not in probe.detail
+
+
+def test_a_failed_login_says_what_to_check(monkeypatch):
+    raw = _Fake(login=ck.CKR_FUNCTION_FAILED)
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
+    probe = probe_login(Path("nonexistent-inert"), "2.40", 0, b"fixture", fresh_public_session=True)
+    assert probe.status == "error"
+    assert "CKR_FUNCTION_FAILED" in probe.detail and "the PIN may be wrong" in probe.detail

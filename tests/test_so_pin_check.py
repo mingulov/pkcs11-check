@@ -22,6 +22,7 @@ from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.rv import ckr_name
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_write_protection import PROTECTED, SLOT, LoginToken
 
@@ -95,6 +96,14 @@ def test_what_the_one_so_login_finds(
     token = _Token(so=int(answer))
     assert _probe(monkeypatch, token).status == status
     assert token.said == [*_USER_LOGIN, _SO_LOGIN]
+
+
+@pytest.mark.parametrize("answer", [ck.CKR_FUNCTION_FAILED, ck.CKR_GENERAL_ERROR, 0x1234], ids=str)
+def test_a_login_that_fails_without_a_reason(monkeypatch: pytest.MonkeyPatch, answer: int) -> None:
+    """Some modules give a wrong PIN such a code, so the warning has to say what to check."""
+    found = _probe(monkeypatch, _Token(user=int(answer)))
+    assert found.status == "error"
+    assert ckr_name(int(answer)) in found.detail and "the PIN may be wrong" in found.detail
 
 
 @pytest.mark.parametrize(
