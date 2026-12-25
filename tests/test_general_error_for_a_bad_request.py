@@ -22,7 +22,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import known_state, operations, rv
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.recipes import import_ec_public_key, sign_single
+from pkcs11_check.raw.recipes import import_ec_public_key, sign_single, verify_single
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _signature_policy as signature_policy
 from pkcs11_check.testcases import _well_formed as well_formed
@@ -285,6 +285,23 @@ def test_a_signature_over_other_data(code: int, wanted: str) -> None:
     def verify() -> None:
         with signature_policy.vendor_code_xfails("a changed MAC", mechanism="CKM_AES_MAC"):
             raise _refused(code)
+
+    assert outcome(verify) == wanted
+
+
+@pytest.mark.parametrize(("tired", "wanted"), [(False, "xfail"), (True, "fail")])
+def test_only_the_call_with_the_signature_is_excused(
+    module: Module, tired: bool, wanted: str
+) -> None:
+    """The start of the verification does not know yet that the signature is wrong."""
+    rs = _session(module)
+    module.objects[5] = {}
+    assert verify_single(rs.raw, 1, 5, ck.CKM_ECDSA, b"text", bytes(64))
+    module.tired_of_starts = tired
+
+    def verify() -> None:
+        with signature_policy.vendor_code_xfails("a changed signature", mechanism="CKM_ECDSA"):
+            verify_single(rs.raw, 1, 5, ck.CKM_ECDSA, b"text", b"s" * 64)
 
     assert outcome(verify) == wanted
 

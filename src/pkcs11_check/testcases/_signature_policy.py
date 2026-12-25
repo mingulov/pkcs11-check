@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import (
+    GETS_A_SIGNATURE,
     fail_if_called_invalid,
     may_be_refused,
     xfail_poor_code,
@@ -230,16 +231,19 @@ def signature_rejected_or_xfail(
 
 @contextmanager
 def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
-    """Judge a code that gives no reason, for a call with ``what``, a forgery or a change.
+    """Judge a code that gives no reason, for a verification with ``what``, a forgery or a change.
 
     The module refused with a vendor-defined code or CKR_GENERAL_ERROR: expected failure. Every
-    other code goes on to the caller, see `classify_rv_validity_or_none`.
+    other code goes on to the caller, see `classify_rv_validity_or_none`. So does the general
+    error of a call that gets no signature: it is a valid request, such as C_VerifyInit with a
+    good key.
     """
     try:
         yield
     except CkrAssertionError as exc:
         exc.had_wrong_data()
-        xfail_poor_code(exc, label=f"{mechanism}:{what}", kind="crypto", mechanism=mechanism)
+        if (exc.called or exc.operation) in GETS_A_SIGNATURE:
+            xfail_poor_code(exc, label=f"{mechanism}:{what}", kind="crypto", mechanism=mechanism)
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{mechanism}:{what}",

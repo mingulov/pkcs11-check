@@ -33,7 +33,7 @@ _DECRYPT = frozenset(
     | {"C_DecryptDigestUpdate", "C_DecryptVerifyUpdate"}
 )
 _UNWRAP = frozenset({"C_UnwrapKey", "C_UnwrapKeyAuthenticated", "C_DecapsulateKey"})
-_VERIFY = frozenset(
+GETS_A_SIGNATURE = frozenset(
     {"C_Verify", "C_VerifyFinal", "C_VerifyRecover", "C_VerifyMessage", "C_VerifyMessageNext"}
     # The start of this one already gets the signature.
     | {"C_VerifySignatureInit", "C_VerifySignatureUpdate"}
@@ -59,7 +59,7 @@ def calls_data_invalid(exc: BaseException, *, holds_valid_key: bool = False) -> 
     if not isinstance(exc, CkrAssertionError):
         return False
     function = exc.called or exc.operation
-    if function in _VERIFY:
+    if function in GETS_A_SIGNATURE:
         return exc.rv in _BAD_SIGNATURE
     if function in _DECRYPT:
         return exc.rv in _BAD_CIPHERTEXT | _OR_NO_SUCH_KEY
