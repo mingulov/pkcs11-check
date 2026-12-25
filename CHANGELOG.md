@@ -364,6 +364,10 @@ New checks. A module that passed before can fail or xfail them:
   loaded or wrote the wrong file.
 - A write-protected token gave a setup error in almost every test.
 - A return-code trace that a test switched on now ends with that test.
+- `compliance-report` said "0 functions tested" for a run without `--rv-trace`.
+  It now counts the functions that the run called. What it cannot know is
+  `null` or `UNKNOWN`: read `calls` and `functions_called` where you read
+  `tests` and `functions_tested` before.
 - Mechanisms of a crashed or hung process were called "never invoked". They
   are now `unknown`, and `coverage.json` names the lost processes.
 - `pkcs11-check-report profile` names the tests that a crash or timeout ended.

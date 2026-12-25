@@ -100,4 +100,4 @@ def test_functions_of_a_run_that_lost_a_process_are_a_lower_bound(
     result = _report(tmp_path, monkeypatch, _Module([_Slot()]), *options)
     assert "test_sign.py" in json.loads(result.stdout)["coverage_gap"]
     result = _report(tmp_path, monkeypatch, _Module([_Slot()]), *options, "--output", "summary")
-    assert "tested or more: 1 test process(es)" in result.stdout.replace("\n", " ")
+    assert "called or more: 1 test process(es)" in result.stdout.replace("\n", " ")
