@@ -32,6 +32,7 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -51,7 +52,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._probes import token_admin
-from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
+from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, skip_refused
 
 pytestmark = pytest.mark.security
 
@@ -984,6 +985,13 @@ class TestAdvertisedSessionLimits:
                             f"{ckr_name(refused_rv)} (alternate refusal; restoration unproved)"
                         ),
                         detail={"own_opens": own_opens},
+                    )
+                if gives_no_reason(refused_rv):  # so this may be no limit at all
+                    skip_refused(
+                        refused_rv,
+                        "QC11b: no limit was reached",
+                        label="QC11b capacity return",
+                        operation="C_OpenSession",
                     )
                 if own_opens == 0:
                     if refused_rv == int(CKR_SESSION_COUNT):

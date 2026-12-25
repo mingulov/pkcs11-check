@@ -30,7 +30,6 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
 )
@@ -51,7 +50,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.recipes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.raw.recipes import gen_rsa_keypair as _raw_gen_rsa_keypair
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA,
@@ -151,8 +150,8 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     get_pin_bytes,
     is_known_error,
+    is_refusal_without_a_reason,
     require_operational_aes_keygen,
-    skip_refused,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.test_always_authenticate import _context_specific_login
@@ -989,15 +988,15 @@ _WRAP_ECB_NOTE = (
 )
 
 
-def _skip_wrap_note(exc: CkrAssertionError, step: str, function: str, mechanism: str) -> NoReturn:
-    """A module may refuse each step of the wrap-strength notes; then there is nothing to note."""
-    skip_refused(
-        exc.rv,
-        f"nothing to note: {step} was refused with {ckr_name(exc.rv)}",
-        label=f"AES wrap strength: {step}",
-        operation=function,
-        mechanism=mechanism,
-    )
+def _skip_wrap_note(exc: CkrAssertionError, step: str) -> NoReturn:
+    """A module may refuse each step of the wrap-strength notes; then there is nothing to note.
+
+    An error of the module is no refusal, and neither is a refusal of what it accepted before.
+    The common rule judges these.
+    """
+    if exc.contradicts or gives_no_reason(exc.rv) or is_refusal_without_a_reason(exc.rv):
+        raise exc
+    pytest.skip(f"nothing to note: {step} was refused with {ckr_name(exc.rv)}")
 
 
 class TestWrapStrengthDowngrade:
@@ -1047,7 +1046,7 @@ class TestWrapStrengthDowngrade:
                     attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
                 )
             except CkrAssertionError as exc:
-                _skip_wrap_note(exc, "the AES-128 wrapping key", "C_GenerateKey", "CKM_AES_KEY_GEN")
+                _skip_wrap_note(exc, "the AES-128 wrapping key")
 
             try:
                 target_h = _raw_gen_aes_key(
@@ -1057,7 +1056,7 @@ class TestWrapStrengthDowngrade:
                     attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
                 )
             except CkrAssertionError as exc:
-                _skip_wrap_note(exc, "the AES-256 target key", "C_GenerateKey", "CKM_AES_KEY_GEN")
+                _skip_wrap_note(exc, "the AES-256 target key")
 
             try:
                 wrap_key(
@@ -1069,7 +1068,7 @@ class TestWrapStrengthDowngrade:
                     mech_param=wrap.mech_param(),
                 )
             except CkrAssertionError as exc:
-                _skip_wrap_note(exc, "the wrap itself", "C_WrapKey", ckm_name(wrap.mechanism))
+                _skip_wrap_note(exc, "the wrap itself")
 
             note(
                 _WRAP_DOWNGRADE_NOTE,
@@ -1110,7 +1109,7 @@ class TestWrapStrengthDowngrade:
                     attrs={CKA_WRAP: True, CKA_ENCRYPT: False, CKA_DECRYPT: False},
                 )
             except CkrAssertionError as exc:
-                _skip_wrap_note(exc, "the AES-128 wrapping key", "C_GenerateKey", "CKM_AES_KEY_GEN")
+                _skip_wrap_note(exc, "the AES-128 wrapping key")
 
             try:
                 target_h = _raw_gen_aes_key(
@@ -1120,12 +1119,12 @@ class TestWrapStrengthDowngrade:
                     attrs={CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
                 )
             except CkrAssertionError as exc:
-                _skip_wrap_note(exc, "the AES-256 target key", "C_GenerateKey", "CKM_AES_KEY_GEN")
+                _skip_wrap_note(exc, "the AES-256 target key")
 
             try:
                 wrap_key(rs.raw, rs.sh, wrap_h, target_h, CKM_AES_ECB)
             except CkrAssertionError as exc:
-                _skip_wrap_note(exc, "the wrap itself", "C_WrapKey", "CKM_AES_ECB")
+                _skip_wrap_note(exc, "the wrap itself")
 
             note(
                 _WRAP_ECB_NOTE,

@@ -79,6 +79,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_lifecycle_effect,
     classify_negative_rv,
+    fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
     is_refusal_without_a_reason,
 )
@@ -751,6 +752,12 @@ class TestLoginLogoutCycle:
             elif rv2 == CKR_FUNCTION_NOT_SUPPORTED:
                 _skip_login_user_not_implemented()
             else:
+                fail_for_a_vendor_code(
+                    rv2,
+                    CKR_USER_ALREADY_LOGGED_IN,
+                    label="C_LoginUser:double-login",
+                    operation="C_LoginUser",
+                )
                 _classify_unexpected_login_rv(rv2, "C_LoginUser:double-login")
                 xfail_as(
                     "not_operational",

@@ -62,7 +62,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
 )
 from pkcs11_check.testcases._provisioning import profile_for, provision_public_key
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
-from pkcs11_check.testcases._well_formed import remembered_request
+from pkcs11_check.testcases._well_formed import is_device_or_general_error, remembered_request
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 from pkcs11_check.testcases.data import CCTV_DIR, load_json_cached
 
@@ -282,7 +282,9 @@ def test_ed25519_cctv(vec: dict[str, Any], p11_module_session: Any, p11_config: 
     pub = 0
     try:
         try:
-            with remembered_request(rs.sh, "import", vec["key"]):
+            with remembered_request(
+                rs.sh, "import", vec["key"], is_error=is_device_or_general_error
+            ):
                 pub = provision_public_key(
                     rs,
                     p11_config,

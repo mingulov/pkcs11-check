@@ -4641,9 +4641,12 @@ def _skip_unless_sealed_unreadable(
                 ),
             )
             classification.raise_for_record(record)
-        pytest.skip(
+        skip_refused(
+            exc.rv,
             f"{label}: sealed {attr_name} seal check inconclusive "
-            f"({ckr_name(exc.rv)}); seal unproved"
+            f"({ckr_name(exc.rv)}); seal unproved",
+            label=label,
+            operation="C_GetAttributeValue",
         )
     refusal = refusal_for(read, attr)
     if refusal is not None and refusal.leaked_len is not None:

@@ -656,16 +656,18 @@ def judge_refused_certificate(
 def _remembered_certificate(sh: int, template: dict[int, Any]) -> Iterator[None]:
     """`remembered_request` for a certificate, whatever its label or ID.
 
-    A device or general error is not about those. Any other answer may be: a module may store
-    an equal certificate only once, and say so with a vendor code or CKR_FUNCTION_FAILED.
+    A device or general error is not about those. Any other answer may be, see
+    `is_device_or_general_error`.
     """
-    from pkcs11_check.testcases._well_formed import remembered_request
+    from pkcs11_check.testcases._well_formed import (
+        is_device_or_general_error,
+        remembered_request,
+    )
 
     content = hashlib.sha256(template.get(CKA_VALUE, b"")).hexdigest()
     rest = {attr: value for attr, value in template.items() if attr not in (CKA_LABEL, CKA_ID)}
-    errors = (int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR))
     with remembered_request(
-        sh, "import", content, templates=(rest,), is_error=lambda rv: rv in errors
+        sh, "import", content, templates=(rest,), is_error=is_device_or_general_error
     ):
         yield
 

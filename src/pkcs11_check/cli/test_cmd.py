@@ -187,7 +187,7 @@ from pkcs11_check.core.file_runner import (
     write_quality_json_report,
 )
 from pkcs11_check.core.moved_tests import MovedTestsError
-from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
+from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
     PREFLIGHT_UNIT,
@@ -7630,7 +7630,7 @@ def test_command(
         # `@file` would expand as a response file and a `--`-smuggled
         # `-k` would re-parse as a flag. Byte-identical for legitimate
         # spellings (same wrap as every other pytest boundary).
-        args = [*(literal_pytest_target(target) for target in target_args), *pytest_args]
+        args = [*pytest_target_args(target_args), *pytest_args]
         # Keep report-log evidence for every output mode. JSON moves this temp
         # file to the documented report.jsonl artifact; other modes clean it.
         results_path = Path(output_file or "pkcs11-check-results.json")

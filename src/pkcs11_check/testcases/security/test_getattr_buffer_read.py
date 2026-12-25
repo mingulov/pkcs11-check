@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     destroy_returned_handles,
+    fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
 )
 
@@ -106,10 +107,12 @@ def _probe_undersized_getattr(
             inherit_mechanism=False,
         )
 
+    label = f"C_GetAttributeValue rejects an undersized buffer for {attr_label}"
+    fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation="C_GetAttributeValue")
     classify_negative_rv(
         rv,
         (CKR_BUFFER_TOO_SMALL, CKR_ATTRIBUTE_TYPE_INVALID),
-        label=f"C_GetAttributeValue rejects an undersized buffer for {attr_label}",
+        label=label,
         kind="metadata",
     )
 
