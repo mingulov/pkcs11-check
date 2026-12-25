@@ -62,9 +62,10 @@ def _gen_aes_key_or_xfail(
     purpose: str = "setup",
     exact: bool = False,
 ) -> int:
-    generate = recipes.gen_aes_key if exact else gen_aes_key
     try:
-        return generate(rs.raw, rs.sh, bits, attrs=attrs)
+        if exact:
+            return recipes.gen_aes_key(rs.raw, rs.sh, bits, attrs=attrs)
+        return gen_aes_key(rs.raw, rs.sh, bits, attrs=attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
