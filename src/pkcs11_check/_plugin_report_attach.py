@@ -795,6 +795,40 @@ def _name_missing_function(report: Any, call: pytest.CallInfo[Any]) -> None:
         report.longrepr = (path, line, f"{reason} {name}")
 
 
+def _expect_function_that_works(report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Make an expected failure of a skip for want of a function that works for other requests.
+
+    This process knows only what it saw before. The skip is noted, so that the end of the run
+    compares it with all tests.
+    """
+    from pkcs11_check import classification
+    from pkcs11_check.core.missing_functions import missing_in, works_elsewhere
+    from pkcs11_check.raw.rv import note_missing, worked_in
+
+    if getattr(report, "when", None) not in ("setup", "call") or report.outcome != "skipped":
+        return
+    if hasattr(report, "wasxfail") or not isinstance(report.longrepr, tuple):
+        return
+    found = missing_in(report.longrepr[2])
+    if found is None or any(each.outcome == "fail" for each in classification.get_records()):
+        return
+    function, tag = found
+    if function not in worked_in:
+        note_missing(function)
+        return
+    report.wasxfail = f"{works_elsewhere(function, worked_in[function])} {tag}"
+    record = classification.record_as(
+        "not_operational",
+        label=f"{function} refused",
+        operation=function,
+        inherit_mechanism=False,
+        expected="CKR_OK",
+        actual="CKR_FUNCTION_NOT_SUPPORTED",
+        summary=report.wasxfail,
+    )
+    setattr(call.excinfo.value, "_pkcs11_check_classification", record)  # type: ignore[union-attr]  # noqa: B010
+
+
 def _remember_module_session_call_outcome(item: pytest.Item, report: Any) -> None:
     """Mark failed call phases so fast shared-session reuse checks before reuse."""
     if getattr(report, "when", None) != "call":

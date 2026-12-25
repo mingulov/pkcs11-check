@@ -200,6 +200,10 @@ last_call = _LastCall()
 #: lie between. Kinds differ in key size, so a refused size contradicts nothing.
 ever_accepted: set[tuple[object, ...]] = set()
 
+#: Every function that returned CKR_OK for any request in this process, and the first test in
+#: which it did.
+worked_in: dict[str, str] = {}
+
 #: Codes about the mechanism as a whole, whatever the key.
 _ABOUT_THE_MECHANISM = frozenset({int(CKR_MECHANISM_INVALID), int(CKR_FUNCTION_NOT_SUPPORTED)})
 
@@ -252,18 +256,21 @@ class _RequestLog:
         self._lock = threading.Lock()
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
-    def add(self, field: str, kind: tuple[object, ...]) -> None:
-        test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
-        digest = request_digest(kind)
-        record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: digest, **self._worker}
+    def add(self, field: str, what: str) -> None:
+        test = _this_test()
+        record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: what, **self._worker}
         with self._lock:
-            if field not in (ACCEPTED, OBJECT_TAKEN):  # those are given once in a process
+            if field not in (ACCEPTED, OBJECT_TAKEN, WORKS):  # those are given once in a process
                 if self._assumed[0] != test:
                     self._assumed = (test, set())
-                if (field, digest) in self._assumed[1]:
+                if (field, what) in self._assumed[1]:
                     return
-                self._assumed[1].add((field, digest))
+                self._assumed[1].add((field, what))
             self._write(record)
+
+
+def _this_test() -> str:
+    return os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
 
 
 #: The record of `_RequestLog`, and its fields.
@@ -276,6 +283,10 @@ ASSUMED_NEVER = "assumed_never"
 #: An object of this class, key type and set of attributes was accepted, or refused.
 OBJECT_TAKEN = "object_taken"
 OBJECT_REFUSED = "object_refused"
+#: A function returned CKR_OK, for whatever request. This and the next one have its name.
+WORKS = "works"
+#: A skip assumes that this function works in no test at all.
+ASSUMED_MISSING = "assumed_missing"
 
 _request_log: _RequestLog | None = None
 
@@ -295,7 +306,21 @@ def note_request(field: str, *kinds: tuple[object, ...]) -> None:
     if _request_log is not None:
         for kind in kinds:
             missing = field == ASSUMED_NEW and isinstance(kind, ObjectCall)
-            _request_log.add(ASSUMED_NEVER if missing else field, kind)
+            _request_log.add(ASSUMED_NEVER if missing else field, request_digest(kind))
+
+
+def note_works(function: str) -> None:
+    """Note that ``function`` returned CKR_OK, so the module has it."""
+    if function not in worked_in:
+        worked_in[function] = _this_test()
+        if _request_log is not None:
+            _request_log.add(WORKS, function)
+
+
+def note_missing(function: str) -> None:
+    """Note that a test is skipped because the module does not seem to have ``function``."""
+    if _request_log is not None:
+        _request_log.add(ASSUMED_MISSING, function)
 
 
 def _is_operation(asked: Asked) -> bool:
@@ -549,7 +574,9 @@ __all__ = [
     "NO_REASON_RVS",
     "REFUSAL_RVS",
     "share_requests",
+    "note_missing",
     "note_request",
+    "note_works",
     "ckr_name",
     "ever_accepted",
     "expect_rv",
@@ -566,4 +593,5 @@ __all__ = [
     "is_vendor_defined_ckr",
     "refusal_name",
     "was_accepted",
+    "worked_in",
 ]

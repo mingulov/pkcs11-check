@@ -9,7 +9,7 @@ them, whichever process came first in time. It makes no call to the module.
 
 What a module refuses for want of a login is compared with all files, also with later ones:
 without a PIN nobody logs in between them. The same goes for a function that it says it does not
-have.
+have. If the function worked, but only for other requests, a skip becomes an expected failure.
 """
 
 from __future__ import annotations
@@ -31,15 +31,18 @@ from pkcs11_check.core._report_records import (
 )
 from pkcs11_check.core._run_state import FileRunState
 from pkcs11_check.core._run_units import _flatten_longrepr_detail, _unit_file_key
+from pkcs11_check.core.missing_functions import missing_in, works_elsewhere
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records, parse_report_log_line
 from pkcs11_check.raw.rv import (
     ACCEPTED,
+    ASSUMED_MISSING,
     ASSUMED_NEVER,
     ASSUMED_NEW,
     OBJECT_REFUSED,
     OBJECT_TAKEN,
     REQUEST_REPORT,
+    WORKS,
 )
 
 _REQUEST = f'"$report_type": "{REQUEST_REPORT}"'.encode()
@@ -122,8 +125,8 @@ class Change:
 
     nodeid: str
     other: str
-    #: The same request was accepted, so the refusal is a failure. Otherwise a similar object
-    #: was accepted, which the result only mentions.
+    #: The same request was accepted, so the refusal is a failure. Otherwise see `offers`, or a
+    #: similar object was accepted, which the result only mentions.
     fails: bool
     #: Worker and shard of this test and of the other one, empty if there is only one.
     workers: tuple[str, str] = ("", "")
@@ -132,10 +135,14 @@ class Change:
     later: bool = False
     #: The part of the test that the changed report is about.
     phase: str = "call"
+    #: The function that worked, if the test was skipped as if the module did not have it.
+    offers: str = ""
 
     @property
     def finding(self) -> str:
         """The text without the worker and the shard: merged again, they are not known."""
+        if self.offers:
+            return works_elsewhere(self.offers, self.other)
         what = "module accepted the same request"
         if not self.fails:
             alike = "same class, key type, curve and names of attributes"
@@ -193,14 +200,15 @@ def _processes(
                     process,
                 )
                 process.worker = str(note.get("worker") or "")
-                for name in (ACCEPTED, OBJECT_TAKEN):
+                for name in (ACCEPTED, OBJECT_TAKEN, WORKS):
                     if name in note:
                         process.first.setdefault((name, str(note[name])), here)
                 for name, of in ((ASSUMED_NEW, ACCEPTED), (OBJECT_REFUSED, OBJECT_TAKEN)):
                     if name in note:
                         process.relied.append(((of, str(note[name])), here))
-                if ASSUMED_NEVER in note:
-                    process.never.append(((ACCEPTED, str(note[ASSUMED_NEVER])), here))
+                for name, of in ((ASSUMED_NEVER, ACCEPTED), (ASSUMED_MISSING, WORKS)):
+                    if name in note:
+                        process.never.append(((of, str(note[name])), here))
     yield process
 
 
@@ -223,11 +231,15 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
             continue
         found = changes.setdefault(note.process.log, {})
         place, fails = (note.process.number, note.nodeid), key[0] == ACCEPTED
-        if place not in found or (fails and not found[place].fails):
+        offers = key[1] if key[0] == WORKS else ""
+        have = found.get(place)
+        if have is None or (fails, offers) > (have.fails, have.offers):
             workers = (note.process.worker, known.process.worker)
             shards = (note.process.shard, known.process.shard)
             later = not is_before
-            found[place] = Change(note.nodeid, known.nodeid, fails, workers, shards, later)
+            found[place] = Change(
+                note.nodeid, known.nodeid, fails, workers, shards, later, offers=offers
+            )
     return changes
 
 
@@ -242,6 +254,8 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
     first, _, rest = said.partition("\n")
     if change.finding in first:
         return True
+    if change.offers:
+        return _expect_function_that_works(record, change, first)
     if record.get("outcome") == "failed" or not (
         record.get("outcome") == "skipped" or (change.fails and record.get("when") == "call")
     ):
@@ -271,6 +285,29 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
         records.append(asdict(Classification(label=label, **verdict)))
     record["outcome"] = "failed"
     record["longrepr"] = f"Failed: {text}" + (f"\n{rest}" if rest else "")
+    return True
+
+
+def _expect_function_that_works(record: dict[str, Any], change: Change, said: str) -> bool:
+    """Make an expected failure of a skip that ``said`` that the module lacks the function."""
+    found = missing_in(said)
+    if record.get("outcome") != "skipped" or "wasxfail" in record or found is None:
+        return False
+    function, tag = found
+    text = f"{change.text} {tag}"
+    outcome, severity = derive_verdict("not_operational", None)
+    verdict = Classification(
+        reason="not_operational",
+        outcome=outcome,
+        severity=severity,
+        label=f"{function} refused",
+        operation=function,
+        expected_ckr=["CKR_OK"],
+        actual_ckr="CKR_FUNCTION_NOT_SUPPORTED",
+        summary=text,
+    )
+    _classifications(record).append(asdict(verdict))
+    record |= {"wasxfail": text, "longrepr": f"{_XFAILED}{text}"}
     return True
 
 

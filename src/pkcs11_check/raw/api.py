@@ -18,7 +18,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import known_state, metadata_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import ABOUT_OBJECTS, Asked, ObjectCall, ckr_name, last_call, note_accepted
+from .rv import ABOUT_OBJECTS, Asked, ObjectCall, ckr_name, last_call, note_accepted, note_works
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -1073,6 +1073,7 @@ class RawPKCS11:
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
+            note_works(name)
             # Only its recipes know which object C_CreateObject made.
             if name != "C_CreateObject" and not _asks_for_a_length(name, args):
                 note_accepted(asked)

@@ -277,14 +277,20 @@ creates, copies, changes, destroys or searches objects is therefore known as an 
   (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
 
 If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one
-in any test of the run, the test fails with `self_contradiction`. If the two calls
-differ in any of these, or something about a call is not known, the test is a skip that names
-the call. No request is sent to a working module to find out more. A call in a probe process is
-known only if the probe or its test says what it was, and a success there is not noted.
+in any test of the run, the test fails with `self_contradiction`. If the function worked in the
+run, but only for calls that differ in any of these or that are not known, the test is an expected
+failure (`not_operational`): the module offers the function, but not for this request. The text
+names a test in which it worked. If the function never worked, the test is a skip that names the
+call. The same goes for every skip with the words "C_... is not supported by the module".
+No request is sent to a working module to find out more. A call in a probe process is
+known only if the probe or its test says what it was. Of its successes only the names of the
+functions are noted.
 
 The end of the run compares the call with all files and tests, also with later ones: a function
 that is not there cannot appear. That changes only the test in which the refusal came, and not
-the later ones that remember it (`missing_call`). `merge-shards` compares in the same way, and
+the later ones that remember it (`missing_call`): these are expected failures. A single process
+knows only what came before, so without that comparison, for example if pytest runs the files
+directly, a function that works only later counts as missing. `merge-shards` compares in the same way, and
 names both shards. If somebody enables a function during the run, for example an administrator
 who allows the import of keys, the tests before that fail with `self_contradiction`: the answers
 look the same as those of a faulty module. Run all tests again with the final settings then, and
@@ -296,13 +302,13 @@ its note if nobody can compare it.
 `skip_unless_create_object_supported` makes a trial import with an empty template. It is only
 for a test that sends something doubtful, such as an invalid template: that test cannot tell a
 missing function from an answer to its request. A test with a valid import does not use it.
-A skip by the trial is not compared with earlier files, because an empty template is no request
-that any of them had accepted.
+An empty template is no request that any test had accepted, so a skip by the trial never becomes
+a failure, only an expected failure if the function works elsewhere.
 
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 They say that the module does not support it only if the run counted the calls and none
-succeeded. A run with isolation and without a JSON report does not have these counts, and says
+succeeded. Tests that became expected failures are not counted. A run with isolation and without a JSON report does not have these counts, and says
 only how often the module answered `CKR_FUNCTION_NOT_SUPPORTED`.
 
 Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_ERROR`,

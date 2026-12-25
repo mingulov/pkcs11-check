@@ -42,6 +42,7 @@ from pkcs11_check.raw.rv import (
     may_contradict,
     refusal_name,
     same_was_accepted,
+    worked_in,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -407,10 +408,10 @@ def judge_valid_start(
 def skip_missing_function(function: str) -> None:
     """Skip after ``function`` answered a bad request with CKR_FUNCTION_NOT_SUPPORTED.
 
-    This returns if the module took any request with the function before: it does have it, so
-    the code does not name the fault of the request.
+    This returns if the function worked before in this process: the module does have it, so the
+    code does not name the fault of the request. The end of the run looks at the other files.
     """
-    if not any(kind[0] == function for kind in ever_accepted):
+    if function not in worked_in:
         pytest.skip(f"{function} is not supported by the module {tag(ObjectCall(function))}")
 
 
