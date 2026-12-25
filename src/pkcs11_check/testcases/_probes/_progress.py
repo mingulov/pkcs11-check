@@ -14,6 +14,9 @@ from dataclasses import dataclass
 
 #: A probe of a request that can take more memory every second is ended early at this size.
 MEMORY_LIMIT_BYTES = 1 << 30
+#: The same in its first seconds, when it may still give the memory back and return. A module
+#: can take a gigabyte in a second, so without a limit it would take all memory of the machine.
+EARLY_MEMORY_LIMIT_BYTES = 2 << 30
 
 _MIB = 1 << 20
 #: Fewer new pages than this in the whole time are no sign of work (stack, allocator).
