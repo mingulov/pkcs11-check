@@ -17,6 +17,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+_WINDOWS = os.name == "nt"
+
 PROGRESS_ENV = "PKCS11_CHECK_PROGRESS_FILE"
 
 #: Report record of a process that ended early. ``nodeid`` is the test that was running, if one
@@ -89,10 +91,22 @@ def note_after_tests() -> None:
     _progress.save(after_tests=True)
 
 
+def _read(path: Path) -> Any:
+    """Parent side: what the file says. A file of another user says nothing."""
+    log = path.with_suffix("")
+    with path.open("rb") as file:
+        if not _WINDOWS:
+            # A network drive may give all files of a user another owner, so ask the log first.
+            owner = log.stat().st_uid if log.exists() else os.getuid()
+            if os.fstat(file.fileno()).st_uid != owner:
+                raise PermissionError("somebody else made this file")
+        return json.loads(file.readline())
+
+
 def after_tests(path: Path) -> bool:
     """Parent side, while the process runs: whether :func:`note_after_tests` was said."""
     try:
-        return json.loads(path.read_bytes().split(b"\n", 1)[0]).get("after_tests") is True
+        return _read(path).get("after_tests") is True
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -119,7 +133,7 @@ def end() -> None:
 def timeout_exit_was_due(report_path: Path) -> bool:
     """Parent side, before :func:`settle`: whether pytest-timeout had to end the process."""
     try:
-        state = json.loads(progress_file_for(report_path).read_bytes().split(b"\n", 1)[0])
+        state = _read(progress_file_for(report_path))
         return time.time() >= float(state["exit_at"]) - 0.1  # its clock is not exactly this one
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -129,14 +143,15 @@ def settle(report_path: Path) -> None:
     """Parent side, after the process has ended: move what the file says into the report log."""
     path = progress_file_for(report_path)
     try:
-        state = json.loads(path.read_bytes().split(b"\n", 1)[0])
+        state = _read(path)
     except (OSError, ValueError):
         state = None
     try:
         path.unlink(missing_ok=True)
-    except OSError:  # Windows does not delete a file that another program has open
-        with contextlib.suppress(OSError):
-            os.truncate(path, 0)  # nobody reads this state a second time
+    except OSError:
+        if _WINDOWS:  # it does not delete a file that another program has open
+            with contextlib.suppress(OSError):
+                os.truncate(path, 0)  # nobody reads this state a second time
     if not isinstance(state, dict) or state.get("ended") is True:
         return
     record: dict[str, Any] = {

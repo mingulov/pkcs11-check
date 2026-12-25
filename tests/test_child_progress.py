@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -369,6 +370,7 @@ def test_a_file_that_cannot_be_deleted_is_not_read_again(
     child_progress.note_test("a.py::one")
     _process_ends()
     with monkeypatch.context() as patch:
+        patch.setattr(child_progress, "_WINDOWS", True)
         patch.setattr(Path, "unlink", in_use)
         child_progress.settle(progress)
         assert child_progress.running_test(_read(progress)) == "a.py::one"
@@ -494,3 +496,43 @@ def test_a_file_that_somebody_prepared_is_not_used(
     assert json.loads(name.read_text(encoding="utf-8"))["nodeid"] == "test_a.py::test_one"
     child_progress.end()
     assert other.read_text(encoding="utf-8") == "not ours" and not name.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not say who the owner is")
+def test_the_file_of_another_user_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = tmp_path / "report.jsonl"
+    report.write_text("{}\n", encoding="utf-8")
+    said = {"nodeid": "t", "module_loaded": True, "exit_at": 0, "after_tests": True}
+    progress = child_progress.progress_file_for(report)
+    progress.write_text(json.dumps(said) + "\n", encoding="utf-8")
+    assert child_progress.after_tests(progress) and child_progress.timeout_exit_was_due(report)
+    real = os.fstat
+
+    def of_another(fd: int) -> os.stat_result:
+        seen = list(real(fd))
+        seen[stat.ST_UID] += 1
+        return os.stat_result(seen)
+
+    monkeypatch.setattr(os, "fstat", of_another)
+    assert not child_progress.after_tests(progress)
+    assert not child_progress.timeout_exit_was_due(report)
+    child_progress.settle(report)
+    assert report.read_text(encoding="utf-8") == "{}\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs a special right")
+def test_a_link_that_cannot_be_removed_is_not_emptied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report, other = tmp_path / "report.jsonl", tmp_path / "other"
+    other.write_text("not ours", encoding="utf-8")
+    child_progress.progress_file_for(report).symlink_to(other)
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "the folder has the sticky bit")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    child_progress.settle(report)
+    assert other.read_text(encoding="utf-8") == "not ours"
