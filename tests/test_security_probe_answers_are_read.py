@@ -101,9 +101,10 @@ def test_no_login_without_a_pin_is_judged_when_the_so_pin_is_empty(
 def test_refused_login_leaves_the_verdict_to_the_call_under_test(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The login without a PIN is refused, as it must be. The officer has logged in before."""
     monkeypatch.setattr(pointer, "_need_so_pin", lambda _config: None)
     login = f"so_login_rv={int(t.CKR_PIN_INCORRECT)}\n"
-    answer = f"{login}rv={int(t.CKR_USER_NOT_LOGGED_IN)}\n{_LOGINS}"
+    answer = f"{login}rv={int(t.CKR_ARGUMENTS_BAD)}\n{_LOGINS}"
     _answer(monkeypatch, _changed_pin, answer)
     _init_pin()
 
