@@ -157,7 +157,7 @@ def _run_ecdh_null_public_data(ctx: ProbeContext, extra: dict[str, Any]) -> None
         params.kdf = CKD_NULL
         params.ulSharedDataLen = 0
         params.pSharedData = None
-        params.ulPublicDataLen = 2 * nist_curve().size + 1
+        params.ulPublicDataLen = 2 * nist_curve(priv).size + 1
         params.pPublicData = None
         mech = CK_MECHANISM()
         mech.mechanism = CKM_ECDH1_DERIVE

@@ -36,7 +36,6 @@ from pkcs11_check.raw.pack import (
     attr_ulong,
     mech_ecdh,
     mech_hkdf,
-    mech_oaep,
     mech_simple,
     template,
 )
@@ -47,7 +46,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name, is_undefined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -74,7 +73,6 @@ from pkcs11_check.raw.types_std import (
     CKF_EC_UNCOMPRESS,
     CKF_UNWRAP,
     CKF_WRAP,
-    CKG_MGF1_SHA1,
     CKK_AES,
     CKK_EC,
     CKK_GENERIC_SECRET,
@@ -84,9 +82,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDH1_DERIVE,
     CKM_HKDF_DERIVE,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
-    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
-    CKM_SHA_1,
     CKO_DATA,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
@@ -122,6 +118,7 @@ from pkcs11_check.testcases._ec_export import (
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unjudged_refusal import probe_session
@@ -313,7 +310,6 @@ class TestOaepUnwrapTemplateEnforcement:
         )
 
         keygen_mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
-        wrap_mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
 
         pub_rsa = CK_OBJECT_HANDLE(0)
         priv_rsa = CK_OBJECT_HANDLE(0)
@@ -377,14 +373,24 @@ class TestOaepUnwrapTemplateEnforcement:
             )
 
             wrapped_len = c_ulong(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh,
-                wrap_mech.byref(),
-                pub_rsa.value,
-                source_key,
-                None,
-                byref(wrapped_len),
-            )
+
+            def query(oaep: Oaep) -> Oaep:
+                rv = rs.raw.C_WrapKey(
+                    rs.sh,
+                    oaep.packed.byref(),
+                    pub_rsa.value,
+                    source_key,
+                    None,
+                    byref(wrapped_len),
+                )
+                expect_rv(rv, CKR_OK, operation="C_WrapKey")
+                return oaep
+
+            rv = CKR_OK
+            try:
+                wrap_mech = with_usable_oaep(query, asked="wrapping")[1].packed
+            except CkrAssertionError as exc:
+                rv = exc.rv
             if rv != CKR_OK:
                 classify(
                     "not_operational",
@@ -422,7 +428,7 @@ class TestOaepUnwrapTemplateEnforcement:
             matching_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -463,7 +469,7 @@ class TestOaepUnwrapTemplateEnforcement:
             violating_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),

@@ -110,7 +110,7 @@ class TestEcdsaLowSPosture:
                 private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
             )
 
-            curve = nist_curve()
+            curve = nist_curve(pub)
             width = 2 * curve.size
 
             try:

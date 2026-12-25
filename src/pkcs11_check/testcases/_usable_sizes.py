@@ -6,20 +6,28 @@ only. If such a test asks for one size and gives up, it tests nothing on that to
 fault stays unseen.
 
 So the test names its usual size, and the others are tried after a refusal that may be about the
-size. The size that worked is remembered, so a token is asked once for each kind of key and
-process, and a probe process gets it from its parent. A token that has the usual size sees the
-same calls as ever. The range in C_GetMechanismInfo decides nothing: it is wrong in some modules.
+size. A token that takes the usual size sees the same calls as ever. The range in
+C_GetMechanismInfo decides nothing: it is wrong in some modules.
 
-A test of one size, of a list of sizes or of a vector keeps its size and does not use this.
+A refusal belongs to the request: the kind of key, its size, and what else was asked for. A
+policy may refuse RSA-2048 for signing and allow it for decryption, so one refusal tells nothing
+about another request. What is remembered is therefore remembered for that request alone, and no
+test depends on what another one asked for before. A probe process gets it from its parent.
+
+A length that a test compares comes from the size of its own key: `rsa_len`, `aes_len` and the
+others take the handle, which carries the size (`SizedKey`). A copy gets it with `sized_like`.
+
+A test of one size, of a list of sizes or of a vector is ``exact``: it keeps its size.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from ctypes import byref, string_at
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw import recipes
@@ -114,12 +122,15 @@ class _Refused(NamedTuple):
     unless_before: tuple[Request, ...] = ()
 
 
-#: What worked for a kind of key, the first one first.
-_taken: dict[str, list[Any]] = {}
-#: Sizes that were refused with a template that then worked with another size.
-_refused: dict[str, dict[Any, _Refused]] = {}
-#: Requests that were refused with every size: the kind, the usual size and what was asked for.
-_refused_with_all: set[tuple[str, Any, object]] = set()
+#: What tells one request from another, apart from the size: the kind of key and `_digest`.
+type _Asked = tuple[str, str]
+
+#: The sizes that worked for a request.
+_taken: dict[_Asked, set[Any]] = {}
+#: The sizes that were refused for a request that then worked with another size.
+_refused: dict[_Asked, dict[Any, _Refused]] = {}
+#: Requests that were refused with every size, with the usual one.
+_refused_with_all: set[tuple[_Asked, Any]] = set()
 
 #: Printed by a probe process that found a size, followed by what its parent has to know.
 PROBE_PREFIX = "USABLE_SIZE:"
@@ -135,42 +146,86 @@ def reset_usable_sizes() -> None:
     _in_a_probe = False
 
 
-def expected_size[Size](kind: str, usual: Size) -> Size:
-    """The size that `with_usable_size` starts with: the usual one, or the one that worked."""
-    if usual in _refused.get(kind, {}):
-        size: Size = _taken[kind][0]
-        return size
-    return usual
+def _digest(asked: object) -> str:
+    """A name of a request that a probe process gives to the same one."""
+    return hashlib.sha256(repr(asked).encode()).hexdigest()[:16]
 
 
-def ml_kem_ciphertext_len() -> int:
-    """Bytes of a ciphertext for the ML-KEM set that `with_usable_size` starts with."""
-    return ML_KEM_CIPHERTEXT[int(expected_size(ML_KEM, SIZES[ML_KEM][0]))]
+class SizedKey(int):
+    """The handle of a key together with the size that the token was asked for.
+
+    The size goes with the handle and is not looked up by its number: a module gives the number
+    of a destroyed key to another one.
+    """
+
+    kind: str
+    size: Any
+
+    def __new__(cls, handle: int, kind: str, size: Any) -> SizedKey:
+        key = super().__new__(cls, handle)
+        key.kind, key.size = kind, size
+        return key
 
 
-def aes_len(bits: int) -> int:
-    """Bytes of the value of a key that the test asked with ``bits``."""
-    return expected_size(AES, bits) // 8
+def sized[Made](kind: str, size: Any, made: Made) -> Made:
+    """``made``, a handle or a pair of them, as keys of ``size``.
+
+    For a key of known material. A key that `with_usable_size` made has its size already.
+    """
+    if isinstance(made, tuple):
+        return cast(Made, tuple(sized(kind, size, key) for key in made))
+    return cast(Made, SizedKey(made, kind, size)) if isinstance(made, int) else made
 
 
-def rsa_len() -> int:
-    """Bytes of the modulus and of a signature, for a pair that the test asked with 2048 bits."""
-    return expected_size(RSA, 2048) // 8
+def sized_like(source: int, key: int) -> int:
+    """``key``, a copy of ``source`` or its value unwrapped again, as a key of the same size."""
+    assert isinstance(source, SizedKey), "the test does not know the size of the first key"
+    return SizedKey(key, source.kind, source.size)
 
 
-def remember_size(kind: str, size: Any) -> None:
-    """The token made a key of ``size``."""
-    taken = _taken.setdefault(kind, [])
-    if size not in taken:
-        taken.append(size)
-    _refused.get(kind, {}).pop(size, None)
+def key_size(kind: str, key: int) -> Any:
+    """The size of ``key``, one of the two for a pair.
+
+    It is the size that the token was asked for, so a key of another size is still found. A key
+    of which nobody said the size is an error of the test: see `sized` and `sized_like`.
+    """
+    assert isinstance(key, SizedKey) and key.kind == kind, f"the size of this {kind} is not known"
+    return key.size
 
 
-def _order(kind: str, usual: Any, asked: object) -> list[Any]:
-    refused = _refused.get(kind, {})
-    every = dict.fromkeys((usual, *_taken.get(kind, ()), *SIZES[kind]))
-    left = [size for size in every if size not in refused]
-    return left[:1] if (kind, usual, asked) in _refused_with_all else left
+def ml_kem_ciphertext_len(key: int) -> int:
+    """Bytes of a ciphertext for ``key``, a public or private key."""
+    return ML_KEM_CIPHERTEXT[int(key_size(ML_KEM, key))]
+
+
+def aes_len(key: int) -> int:
+    """Bytes of the value of ``key``."""
+    return int(key_size(AES, key)) // 8
+
+
+def rsa_len(key: int) -> int:
+    """Bytes of the modulus of ``key`` and of its signatures."""
+    return int(key_size(RSA, key)) // 8
+
+
+def remember_size[Made](kind: str, size: Any, made: Made, asked: object) -> Made:
+    """The token made ``made`` of ``size`` when it was asked for ``asked``. Returns it `sized`."""
+    request = kind, _digest(asked)
+    _taken.setdefault(request, set()).add(size)
+    _refused.get(request, {}).pop(size, None)
+    return made if kind == OAEP else sized(kind, size, made)
+
+
+def expected_size[Size](kind: str, usual: Size, asked: object) -> Size:
+    """The size that `with_usable_size` starts with for this request."""
+    size: Size = _order((kind, _digest(asked)), usual)[0]
+    return size
+
+
+def _order(request: _Asked, usual: Any) -> list[Any]:
+    refused = _refused.get(request, {})
+    left = [size for size in dict.fromkeys((usual, *SIZES[request[0]])) if size not in refused]
+    return left[:1] if (request, usual) in _refused_with_all else left
 
 
 def with_usable_size[Size, Made](
@@ -178,30 +233,32 @@ def with_usable_size[Size, Made](
     usual: Size,
     make: Callable[[Size], Made],
     *,
-    asked: object = None,
+    asked: object,
     discard: Callable[[Made], object] = lambda _made: None,
     confirm: bool = True,
 ) -> tuple[Size, Made]:
     """What ``make`` gives for ``usual``, or else for the first size that the token takes.
 
-    ``asked`` tells one request from another, apart from the size: its attributes. If no size
+    ``asked`` tells one request from another, apart from the size: its attributes, or a name for
+    them. A refusal counts for the same request only. If no size
     works, the first refusal is raised, as without this function. So is an error without a
     reason that does not come back: it was a fault and no answer to the size. ``discard`` gets
     what was made for nothing then. Without ``confirm`` nobody asks whether it comes back: a
     started operation, for example, would be in the way.
     """
+    request = kind, _digest(asked)
     refusals: list[tuple[Size, CkrAssertionError]] = []
-    for size in _order(kind, usual, asked):
+    for size in _order(request, usual):
         try:
             made = make(size)
         except CkrAssertionError as exc:
             if exc.rv not in SIZE_REFUSED_RVS or exc.contradicts:
                 raise
             refusals.append((size, exc))
-            if size in _taken.get(kind, ()):
-                break  # it has this size, so the refusal is about something else
+            if size in _taken.get(request, ()):
+                break  # it took this very request before, so the size is not the reason
             continue
-        remember_size(kind, size)
+        made = remember_size(kind, size, made, asked)
         for other, refusal in refusals:
             ask_again = confirm and gives_no_reason(refusal.rv)
             if ask_again and (again := _made_now(make, other)) is not None:
@@ -212,11 +269,11 @@ def with_usable_size[Size, Made](
             _ = refusal.accepted_before
             unless = (*refusal.unless_before, *refusal.unless_contradicts)
             answer = _Refused(int(refusal.rv), unless)
-            _refused.setdefault(kind, {})[other] = answer
+            _refused.setdefault(request, {})[other] = answer
         if size != usual:
-            _say_so(kind, usual, size, new=bool(refusals))
+            _say_so(request, usual, size, new=bool(refusals))
         return size, made
-    _refused_with_all.add((kind, usual, asked))
+    _refused_with_all.add((request, usual))
     raise refusals[0][1]
 
 
@@ -225,7 +282,7 @@ def ask_with_usable_size[Size, Made](
     usual: Size,
     ask: Callable[[Size], tuple[int, Made]],
     *,
-    asked: object = None,
+    asked: object,
     discard: Callable[[Made], object] = lambda _made: None,
 ) -> tuple[int, Made | None]:
     """The same for a caller that judges the answer: ``ask`` and this return it and what it made."""
@@ -254,7 +311,7 @@ def gen_aes_key(
         return recipes.gen_aes_key(raw, sh, size, attrs, mechanism)
 
     if mechanism != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
-        return generate(bits)
+        return sized(AES, bits, generate(bits))
     return with_usable_size(
         AES,
         bits,
@@ -305,42 +362,48 @@ def _words(kind: str, size: Any) -> str:
     return str(getattr(named, "name", named)).removeprefix("CKP_")
 
 
-def _say_so(kind: str, usual: Any, size: Any, *, new: bool) -> None:
-    refused = _refused[kind][usual]
+def _say_so(request: _Asked, usual: Any, size: Any, *, new: bool) -> None:
+    kind, digest = request
+    refused = _refused[request]
     if not new:
-        note_request(ASSUMED_NEW, *refused.unless_before)
+        note_request(ASSUMED_NEW, *refused[usual].unless_before)
     if _in_a_probe:
-        found = {"kind": kind, "usual": usual, "size": size, "rv": refused.rv}
+        answers = [[each, answer.rv] for each, answer in refused.items()]
+        found = {"kind": kind, "asked": digest, "usual": usual, "size": size, "refused": answers}
         # One write, so that two threads of a probe do not mix their lines.
         sys.stdout.write(f"{PROBE_PREFIX}{json.dumps(found)}\n")
         sys.stdout.flush()
     text = (
-        f"The token makes no {kind} with {_words(kind, usual)} ({refusal_name(refused.rv)}), "
-        f"and this test does not need that: it used {_words(kind, size)}"
+        f"The token refused this request for an {kind} with {_words(kind, usual)} "
+        f"({refusal_name(refused[usual].rv)}), and this test does not need that size: "
+        f"it used {_words(kind, size)}"
     )
     if all(each.description != text for each in get_notes()):
         note(text, ComplianceLevel.STANDARD)
 
 
-def sizes_for_a_probe() -> dict[str, dict[str, Any]]:
-    """What a probe process cannot know yet: the refused sizes, and what works instead."""
-    return {
-        kind: {
-            "taken": list(_taken[kind]),
+def sizes_for_a_probe() -> list[dict[str, Any]]:
+    """What a probe process cannot know yet: each request that needed another size."""
+    return [
+        {
+            "kind": kind,
+            "asked": digest,
+            "taken": sorted(_taken.get((kind, digest), ()), key=str),
             "refused": [[size, answer.rv] for size, answer in refused.items()],
         }
-        for kind, refused in _refused.items()
+        for (kind, digest), refused in _refused.items()
         if refused
-    }
+    ]
 
 
-def start_probe_with(given: Mapping[str, Mapping[str, Any]] | None) -> None:
+def start_probe_with(given: Sequence[Mapping[str, Any]] | None) -> None:
     """In a probe process: start with ``given``, and tell the parent what is found."""
     global _in_a_probe
     _in_a_probe = True
-    for kind, known in (given or {}).items():
-        _taken[kind] = list(known["taken"])
-        _refused[kind] = {size: _Refused(rv) for size, rv in known["refused"]}
+    for known in given or ():
+        request = known["kind"], known["asked"]
+        _taken[request] = set(known["taken"])
+        _refused[request] = {size: _Refused(rv) for size, rv in known["refused"]}
 
 
 def take_sizes_of_probe(stdout: str) -> str:
@@ -351,12 +414,13 @@ def take_sizes_of_probe(stdout: str) -> str:
             kept.append(line)
             continue
         found = json.loads(line.removeprefix(PROBE_PREFIX))
-        kind, usual, size = found["kind"], found["usual"], found["size"]
-        new = usual not in _refused.get(kind, {})
-        if new:
-            _refused.setdefault(kind, {})[usual] = _Refused(found["rv"])
-        remember_size(kind, size)
-        _say_so(kind, usual, size, new=new)
+        request, usual, size = (found["kind"], found["asked"]), found["usual"], found["size"]
+        known = _refused.setdefault(request, {})
+        new = usual not in known
+        for refused, rv in found["refused"]:
+            known.setdefault(refused, _Refused(rv))
+        _taken.setdefault(request, set()).add(size)
+        _say_so(request, usual, size, new=new)
     return "".join(kept)
 
 
@@ -371,12 +435,17 @@ _GENERATORS: dict[str, tuple[int, Callable[[Any], int]]] = {
 def normal_size(rs: Any, kind: str, usual: Any = None) -> Any:
     """A size of AES, RSA or EC keys for a request that cannot be tried with one after the other.
 
-    That is the size that worked before, or the first one in the range of the generator, or else
-    the ``usual`` one. Some modules give the range in bits and some in bytes.
+    That is the ``usual`` one if the token made such a key before, whatever it was for, or else
+    another one that it made after it refused the usual one. If it was not asked yet, it is the
+    first one in the range of the generator. Some modules give the range in bits and some in bytes.
     """
     usual = SIZES[kind][0] if usual is None else usual
-    if usual in _taken.get(kind, ()) or usual in _refused.get(kind, {}):
-        return expected_size(kind, usual)
+    taken = {size for (each, _), sizes in _taken.items() if each == kind for size in sizes}
+    refused = any(usual in sizes for (each, _), sizes in _refused.items() if each == kind)
+    if usual in taken:
+        return usual
+    if refused and taken:
+        return next(size for size in (*SIZES[kind], *taken) if size in taken)
     keygen, bits = _GENERATORS[kind]
     try:
         info = recipes.get_mechanism_info(rs.raw, rs.slot_id, keygen)

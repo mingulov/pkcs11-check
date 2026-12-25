@@ -179,7 +179,7 @@ class TestRSASignature:
         try:
             data = b"test data for PKCS#11 signing"
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS, data)
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
             require_verified(
                 _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS, data, sig),
                 mechanism=CKM_SHA256_RSA_PKCS,
@@ -370,8 +370,8 @@ class TestECDSASignature:
             sig1 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
             parse_raw_dss_or_classify(
                 sig1,
-                half_len=nist_curve().size,
-                order=nist_curve().order,
+                half_len=nist_curve(pub).size,
+                order=nist_curve(pub).order,
                 label="CKM_ECDSA:sign deterministic signing",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
@@ -379,8 +379,8 @@ class TestECDSASignature:
             sig2 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
             parse_raw_dss_or_classify(
                 sig2,
-                half_len=nist_curve().size,
-                order=nist_curve().order,
+                half_len=nist_curve(pub).size,
+                order=nist_curve(pub).order,
                 label="CKM_ECDSA:sign deterministic signing",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
@@ -404,8 +404,8 @@ class TestECDSASignature:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, distinct)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=nist_curve().size,
-                    order=nist_curve().order,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign distinct-digest r",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",

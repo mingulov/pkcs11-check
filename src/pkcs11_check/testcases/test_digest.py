@@ -379,7 +379,7 @@ class TestDigestKey:
             key_bytes = _digest_key_reference_or_record(
                 rs,
                 key,
-                expected_len=aes_len(128),
+                expected_len=aes_len(key),
                 label="CKM_SHA256:C_DigestKey KAT (AES-128)",
             )
             if key_bytes is MISSING_ATTRIBUTE:
@@ -427,7 +427,7 @@ class TestDigestKey:
             key_bytes = _digest_key_reference_or_record(
                 rs,
                 key,
-                expected_len=aes_len(128),
+                expected_len=aes_len(key),
                 label="CKM_SHA256:C_DigestKey KAT (data + key)",
             )
             if key_bytes is MISSING_ATTRIBUTE:
@@ -454,7 +454,7 @@ class TestDigestKey:
             key_bytes = _digest_key_reference_or_record(
                 rs,
                 key,
-                expected_len=aes_len(256),
+                expected_len=aes_len(key),
                 label="CKM_SHA256:C_DigestKey KAT (AES-256)",
             )
             if key_bytes is MISSING_ATTRIBUTE:

@@ -776,7 +776,7 @@ class TestTemplateConstraintAttributes:
             matching_template = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -810,7 +810,7 @@ class TestTemplateConstraintAttributes:
             violating_template = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),

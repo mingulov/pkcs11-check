@@ -60,7 +60,7 @@ from pkcs11_check.testcases._local_verify import (
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
-from pkcs11_check.testcases._usable_sizes import ML_DSA, expected_size
+from pkcs11_check.testcases._usable_sizes import ML_DSA, key_size
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = [pytest.mark.pqc]
@@ -113,9 +113,9 @@ def _generate_ml_dsa_keypair(rs: Any) -> tuple[int, int]:
     )
 
 
-def _parameter_set() -> int:
-    """ML-DSA-65, or the set that the token has instead."""
-    return expected_size(ML_DSA, CKP_ML_DSA_65)
+def _parameter_set(key: int) -> int:
+    """The set of ``key``: ML-DSA-65, or what the token took instead."""
+    return int(key_size(ML_DSA, key))
 
 
 def _hash_message(hash_name: str) -> bytes:
@@ -149,10 +149,10 @@ def _check_signature(
     """
     label = f"CKM_{name} with {hash_name}"
     value = read_value_if_given(rs, public_key, label=f"{label}: public key")
-    known = value is not None and len(value) == ml_dsa_public_key_length(_parameter_set())
+    known = value is not None and len(value) == ml_dsa_public_key_length(_parameter_set(public_key))
     mu = hash_ml_dsa_mu(value, hash_name, message) if known and value is not None else b""
     host_verified = require_ml_dsa_signature(
-        _parameter_set(),
+        _parameter_set(public_key),
         value,
         mu,
         sig,

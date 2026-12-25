@@ -59,6 +59,7 @@ class TestGenericSecretKeyGen:
                 bits,
                 mechanism=CKM_GENERIC_SECRET_KEY_GEN,
                 mechanism_label="GENERIC_SECRET_KEY_GEN",
+                exact=True,
                 attrs={
                     CKA_KEY_TYPE: CKK_GENERIC_SECRET,
                     CKA_SENSITIVE: False,

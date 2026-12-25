@@ -2166,8 +2166,8 @@ class TestAlwaysAuthenticate:
 
             data = b"context auth test data"
             msg_buf = (c_ubyte * len(data))(*data)
-            sig_buf = (c_ubyte * rsa_len())()
-            sig_len = CK_ULONG(rsa_len())
+            sig_buf = (c_ubyte * rsa_len(priv_h))()
+            sig_len = CK_ULONG(rsa_len(priv_h))
             rv_sign = int(rs.raw.C_Sign(rs.sh, msg_buf, len(data), sig_buf, byref(sig_len)))
             if rv_sign == CKR_USER_NOT_LOGGED_IN:
                 classification.classify(
@@ -2216,7 +2216,7 @@ class TestAlwaysAuthenticate:
                         "but produced an empty signature"
                     ),
                 )
-            if sig_len.value != rsa_len():
+            if sig_len.value != rsa_len(priv_h):
                 fail_as(
                     "wrong_result",
                     kind="crypto",
@@ -2224,7 +2224,7 @@ class TestAlwaysAuthenticate:
                     operation="C_Sign",
                     mechanism="CKM_SHA256_RSA_PKCS",
                     detail={
-                        "expected_length": rsa_len(),
+                        "expected_length": rsa_len(priv_h),
                         "actual_length": sig_len.value,
                         "producer_operation": "C_GenerateKeyPair",
                         "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",

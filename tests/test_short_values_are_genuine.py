@@ -110,7 +110,7 @@ def test_the_decrypt_test_of_a_wrong_length(
     monkeypatch: pytest.MonkeyPatch, reads_all: bool
 ) -> None:
     subject = test_ckr_decrypt
-    genuine = bytes([7]) * subject.rsa_len()
+    genuine = bytes([7]) * 256
 
     class Module:
         def C_DecryptInit(self, *_args: Any) -> int:

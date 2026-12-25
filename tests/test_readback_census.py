@@ -160,7 +160,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 _PINNED = CensusDigest(
     total=3159,
     candidate_total=2529,
-    file_total=370,
+    file_total=369,
     statuses=(
         ("explicit_mechanism_grouping", 828),
         ("explicit_mechanism_readback", 56),
@@ -178,8 +178,8 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 24),
     ),
     mixed_unsafe_states=24,
-    digest="70d3fe8486578a4c56e9745ed0251c65b96e7cf72472a7807a91ef7ce95bf63b",
-    candidate_digest="620fe390c14b2acfe588ff2b6b41cca51af09930bcfa0c5d34802c691f64f35b",
+    digest="1fecc1427bfee8d988188c3e8037a8dd80f5b6086618f04820e812091ad2b14b",
+    candidate_digest="e13a1ba618acac7c31579eadef11a0a36f5562d37bb40c784f28585be761b093",
     direct_emitter_census=(
         ("assert_correct", 347),
         ("classify", 618),
