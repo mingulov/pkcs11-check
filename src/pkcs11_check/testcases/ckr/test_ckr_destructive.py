@@ -51,6 +51,7 @@ from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._shellcmd import shell_invocation
+from pkcs11_check.testcases._throwaway_token import TOKEN_CONF_ENV_NAME
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.test_so_pin import (
@@ -89,13 +90,13 @@ def _mint_throwaway_token() -> tuple[str, str, str] | None:
 
     Reads PKCS11_CHECK_THROWAWAY_MODULE (path to module .so) and
     PKCS11_CHECK_TOKEN_MINT_CMD (shell template; {token_dir} and {conf_path}
-    are substituted). Returns (module_path, conf_path, token_dir) or None if
-    either variable is unset or the mint command fails; callers skip the test.
+    are substituted). Returns (module_path, conf_path, token_dir) or None if one of them or
+    PKCS11_CHECK_TOKEN_CONF_ENV is unset or the mint command fails; callers skip the test.
     """
     module_path = os.environ.get("PKCS11_CHECK_THROWAWAY_MODULE")
     mint_cmd_tmpl = os.environ.get("PKCS11_CHECK_TOKEN_MINT_CMD")
-    if not module_path or not mint_cmd_tmpl:
-        return None
+    if not module_path or not mint_cmd_tmpl or not os.environ.get(TOKEN_CONF_ENV_NAME):
+        return None  # without the last one the module would use the token of the user
     token_dir = tempfile.mkdtemp(prefix="pkcs11_check_ckr_")
     conf_path = os.path.join(token_dir, "module.conf")
     mint_cmd = mint_cmd_tmpl.format(token_dir=token_dir, conf_path=conf_path)
@@ -115,10 +116,9 @@ def _conf_env(conf_path: str) -> Iterator[None]:
     named env var here and restoring it afterward. This carries the throwaway-token config
     path only -- never a PIN (Invariant I3).
     """
-    conf_env_var = os.environ.get("PKCS11_CHECK_TOKEN_CONF_ENV")
+    conf_env_var = os.environ.get(TOKEN_CONF_ENV_NAME)
     if not conf_env_var:
-        yield
-        return
+        pytest.skip(f"{TOKEN_CONF_ENV_NAME} is not set: the module would use the user's token")
     had_prev = conf_env_var in os.environ
     prev = os.environ.get(conf_env_var)
     os.environ[conf_env_var] = conf_path
@@ -138,7 +138,8 @@ def _run_destructive(probe: str, *, interface: str) -> tuple[int, str, str]:
     if mint_result is None:
         pytest.skip(
             "throwaway-token capability not configured "
-            "(set PKCS11_CHECK_THROWAWAY_MODULE and PKCS11_CHECK_TOKEN_MINT_CMD)"
+            "(set PKCS11_CHECK_THROWAWAY_MODULE, PKCS11_CHECK_TOKEN_MINT_CMD and "
+            "PKCS11_CHECK_TOKEN_CONF_ENV)"
         )
     module, conf_path, token_dir = mint_result
     try:

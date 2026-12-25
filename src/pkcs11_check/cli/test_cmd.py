@@ -12,8 +12,8 @@ import tempfile
 import time
 import tomllib
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,7 +66,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import metadata_probe
+from pkcs11_check.core import changed_pins, metadata_probe
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -229,7 +229,12 @@ from pkcs11_check.core.test_selection import (
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
-from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_TOKEN_INITIALIZED
+from pkcs11_check.raw.types_std import (
+    CKF_LOGIN_REQUIRED,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKF_TOKEN_INITIALIZED,
+)
+from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
@@ -331,6 +336,10 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     return command
 
 
+#: What the run did not do, for its last lines.
+_said_at_the_end: list[str] = []
+
+
 def _check_report_files(
     ctx: typer.Context | None, output: str, output_file: str | None, junit_file: str | None
 ) -> None:
@@ -364,7 +373,9 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
         return False
     if not token_flags & CKF_TOKEN_INITIALIZED:
         return True
-    if token_flags & CKF_LOGIN_REQUIRED:
+    if token_flags & CKF_LOGIN_REQUIRED and token_flags & CKF_PROTECTED_AUTHENTICATION_PATH:
+        _said_at_the_end.append(f"{NO_PIN_AT_READER} The tests that need a login did not run.")
+    elif token_flags & CKF_LOGIN_REQUIRED:
         console.print(
             f"[yellow]Note:[/yellow] {NO_PIN_REASON}. Tests that need a login are skipped; "
             "set P11TEST_PIN or give --pin to run them.",
@@ -5247,9 +5258,10 @@ def _run_planned_shard(
                     observed_count=observed_count,
                     observed_digest=observed_digest,
                 )
-            if runner_rc not in (0, 1):
+            pin_changed = changed_pins.run_is_over(os.environ)
+            if pin_changed or runner_rc not in (0, 1):
                 return _terminal(
-                    reason="harness_error",
+                    reason="pin_changed" if pin_changed else "harness_error",
                     code=2,
                     exit_class="harness_or_config",
                     state="incomplete",
@@ -5344,6 +5356,45 @@ def _run_planned_shard(
     return 2  # unreachable; chunk2 returns from inside the guard
 
 
+def _tell_changed_pins() -> bool:
+    """Say once which PIN a token has now if a test could not set the configured one back."""
+    folder = Path(os.environ[changed_pins.FOLDER_ENV])
+    texts = changed_pins.left(folder)
+    for text in texts:
+        console.print(f"[red]INCOMPLETE[/red] {escape(text)}", highlight=False, soft_wrap=True)
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+    return bool(texts)
+
+
+@contextmanager
+def _end_of_the_run() -> Iterator[None]:
+    """Whatever ends the run: say what it left out, and if a token has another PIN than before."""
+    _said_at_the_end.clear()
+    try:
+        with _watch_changed_pins():
+            yield
+    finally:
+        for text in _said_at_the_end:
+            console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
+
+
+@contextmanager
+def _watch_changed_pins() -> Iterator[None]:
+    if changed_pins.FOLDER_ENV in os.environ:
+        yield  # another process of this command waits for this one, and does it
+        return
+    os.environ[changed_pins.FOLDER_ENV] = str(changed_pins.new_folder())
+    try:
+        yield
+    finally:
+        changed = _tell_changed_pins()
+        del os.environ[changed_pins.FOLDER_ENV]
+        if changed:
+            raise typer.Exit(2)
+
+
+@_end_of_the_run()
 def test_command(
     ctx: typer.Context,
     module: Path = typer.Option(
@@ -5651,18 +5702,20 @@ def test_command(
     state_file, policy_file = settings.state_file, settings.policy_file
     max_crashes_per_file = settings.max_crashes_per_file
     if isolation == "none" and _supervise.can_supervise() and not show_config:
-        raise typer.Exit(
-            _supervise.supervise(
-                lambda facts, returncode: _finish_cut_off_run(
-                    facts,
-                    returncode,
-                    module=module,
-                    output=output,
-                    output_file=output_file,
-                    junit_file=junit_file,
-                )
+
+        def finish(facts: dict[str, Any], returncode: int | None) -> int:
+            changed = _tell_changed_pins()  # a signal can end this process right after this
+            code = _finish_cut_off_run(
+                facts,
+                returncode,
+                module=module,
+                output=output,
+                output_file=output_file,
+                junit_file=junit_file,
             )
-        )
+            return 2 if changed else code
+
+        raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
     worker_set = open_worker_set(ctx, worker_config, workers)
     if worker_set is not None:

@@ -29,6 +29,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
+from pkcs11_check.core import changed_pins
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -508,7 +509,13 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
-from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker, WorkerLane, WorkerPool
+from pkcs11_check.core.provider_workers import (
+    WORKER_ENV,
+    RunWorker,
+    WorkerLane,
+    WorkerPool,
+    WorkerStoppedError,
+)
 from pkcs11_check.core.recovery import (
     Liveness,
     RecoveryConfig,
@@ -2214,6 +2221,8 @@ def _run_outer_tee(
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
     if lane is not None:
         tee_kwargs["lane"] = lane
+    if changed_pins.run_is_over(env):
+        raise WorkerStoppedError  # the token has another PIN: the command says which
     try:
         with lane.child_running() if lane is not None else nullcontext():
             tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
@@ -2227,6 +2236,7 @@ def _run_outer_tee(
         save_run_state(state_file, state)
         raise
     finally:
+        changed_pins.process_ended(env)
         if report_path is not None:
             settle(report_path)
 
@@ -5571,6 +5581,8 @@ def _run_isolated_pytest_units_impl(
             )
         elif (stopped := drive_units(env, pytest_args, console, outer_tee_kwargs)) is not None:
             return stopped
+    except WorkerStoppedError:
+        exit_code = max(exit_code, 1)
     except ProfileBudgetExpiredError:
         # Only exact profile delegation sets the deadline. None of the
         # remaining targets acquires a made-up skip or provider outcome.

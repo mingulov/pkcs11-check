@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import (
+    _changed_pin,
     _so_login,
     test_access_levels,
     test_pin,
@@ -158,6 +159,7 @@ _TESTS: tuple[tuple[type, str], ...] = (
     (test_pin.TestWrongPIN, "test_correct_pin_after_wrong_attempt"),
     (test_pin.TestWrongPIN, "test_wrong_pin_does_not_reveal_objects"),
     (test_pin.TestPINEdgeCases, "test_very_long_pin"),
+    (test_pin.TestPINEdgeCases, "test_pin_with_an_extra_character"),
     (test_pin.TestPINEdgeCases, "test_unicode_pin"),
     (test_pin.TestPINEdgeCases, "test_null_bytes_in_pin"),
     (test_so_pin.TestSOLogin, "test_so_login_wrong_pin"),
@@ -236,6 +238,7 @@ DESTRUCTIVE = {
     "test_correct_pin_after_wrong_attempt": (1, 0),
     "test_wrong_pin_does_not_reveal_objects": (1, 0),
     "test_very_long_pin": (1, 0),
+    "test_pin_with_an_extra_character": (1, 0),
     "test_unicode_pin": (1, 0),
     "test_null_bytes_in_pin": (1, 0),
     "test_so_login_wrong_pin": (0, 1),
@@ -266,8 +269,9 @@ def test_a_counted_try_is_not_repeated_where_the_flags_show_it(
     token = Counting(resets=False, empty_name_counted=True)
     cls = next(c for c, n in _TESTS if n == name)
     _session(monkeypatch, token, [(cls, name), (cls, name)], CONFIG)
-    # test_pin's own guard does not ask for COUNT_LOW: it spends tries until the last one.
-    assert token.tries[int(CKU_USER)] == (2 if cls.__module__.endswith("test_pin") else 1)
+    # Most of test_pin does not ask for COUNT_LOW: it spends tries until the last one.
+    until_the_last = cls.__module__.endswith("test_pin") and "extra" not in name
+    assert token.tries[int(CKU_USER)] == (2 if until_the_last else 1)
 
 
 WRONG_PIN_TESTS = [
@@ -311,6 +315,7 @@ def _not_skipped(monkeypatch: pytest.MonkeyPatch, cls: type, name: str, token: C
         (test_ckr_session.TestLoginErrors, "test_wrong_pin"),
         (test_v30_session.TestCLoginUser, "test_c_login_user_wrong_pin"),
         (test_pin.TestPINEdgeCases, "test_very_long_pin"),
+        (test_pin.TestPINEdgeCases, "test_pin_with_an_extra_character"),
     ],
 )
 @pytest.mark.parametrize("fault", ["resets", "login_required"])
@@ -390,7 +395,7 @@ def test_a_refused_unknown_name_passes(
 def test_an_so_call_probe_needs_a_configured_so_pin(
     monkeypatch: pytest.MonkeyPatch, cls: type, name: str
 ) -> None:
-    monkeypatch.setattr(test_ffi_null_pointer, "run_probe", lambda *_a, **_k: pytest.fail("sent"))
+    monkeypatch.setattr(_changed_pin, "run_probe", lambda *_a, **_k: pytest.fail("sent"))
     with pytest.raises(Skipped, match="No SO PIN configured"):
         getattr(cls(), name)(NO_SO_PIN_CONFIG)
 
@@ -410,16 +415,22 @@ def test_a_login_user_that_logs_nobody_in_fails(
 #: Where a PIN or a user name is sent other than through ``login_user`` (the configured PIN).
 #: A new entry needs its count above, or a reason in the documents.
 _SENDERS = """
+_changed_pin.py::_login
+_changed_pin.py::_officer_sets_old
+_changed_pin.py::_restore
 _login_state.py::login_after_logout
 _login_state.py::officer_login_after
-_probes/api_boundary.py::_run_login_null_pin
+_probes/_good_logins.py::good_logins
+_probes/ckr_destructive.py::_init_pin_not_logged_in
 _probes/ckr_destructive.py::_init_pin_short_pin
+_probes/ckr_destructive.py::_init_pin_token_not_initialized
 _probes/ckr_destructive.py::_init_token_session_exists
 _probes/ckr_destructive.py::_init_token_wrong_so_pin
 _probes/ckr_destructive.py::_set_pin_wrong_old
 _probes/ffi_null_pointer.py::_run_init_pin_null
 _probes/ffi_null_pointer.py::_run_init_token_null_label
 _probes/ffi_null_pointer.py::_run_init_token_null_pin
+_probes/ffi_null_pointer.py::_run_login_null_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_new_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_old_pin
 _probes/mutex_workload.py::_control
@@ -428,6 +439,8 @@ _probes/token_admin.py::_login
 _probes/token_admin.py::_qc11b_pin_lengths
 _probes/token_admin.py::_qc11c_concurrent_pin
 _probes/token_admin.py::_qc11c_journey
+_probes/token_admin.py::_qc9b_cross_token
+_probes/token_admin.py::_setup_burn_session
 _probes/token_admin.py::race
 _probes/v30_session.py::_cancel_after_digest_init
 _so_login.py::so_session
@@ -440,6 +453,7 @@ security/test_public_session_private_creation.py::_qc10a_restore_user
 security/test_public_session_private_creation.py::_qc10a_so_login_scope
 test_access_levels.py::_login_user_raw
 test_access_levels.py::test_always_authenticate_with_context_login
+test_access_levels.py::test_so_can_init_pin
 test_access_levels.py::test_so_login_rejected_on_ro_session
 test_access_levels.py::test_so_login_succeeds_on_rw_session
 test_access_levels.py::test_so_user_mutual_exclusion
@@ -449,6 +463,7 @@ test_pin.py::_try_login
 test_pin.py::test_correct_pin_after_wrong_attempt
 test_pin.py::test_empty_pin_rejected
 test_pin.py::test_null_bytes_in_pin
+test_pin.py::test_pin_with_an_extra_character
 test_pin.py::test_unicode_pin
 test_pin.py::test_very_long_pin
 test_pin.py::test_wrong_pin_does_not_reveal_objects
@@ -459,6 +474,7 @@ test_session_state_machine.py::_login_user_raw
 test_session_state_machine.py::test_so_login_requires_rw_session
 test_session_state_machine.py::test_so_login_while_user_logged_in
 test_session_state_machine.py::test_user_login_via_second_session_rejected
+test_so_pin.py::test_set_pin_changes_pin
 test_so_pin.py::test_so_empty_pin_must_not_fail_open
 test_so_pin.py::test_so_login_wrong_pin
 test_so_pin.py::test_user_and_so_cannot_coexist
@@ -484,7 +500,10 @@ def _senders() -> set[str]:
         "C_Login",
         "C_LoginUser",
         "C_SetPIN",
+        "C_InitPIN",
         "C_InitToken",
+        "set_pin",
+        "init_pin",
         "_raw_login",
         "_raw_login_user",
         "_try_login",
@@ -517,8 +536,8 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     assert "A default run sends one wrong user PIN" in text
     if document.endswith("commands.md"):
         for stated in (
-            "Up to 66 wrong user tries",
-            "so up to 68",
+            "Up to 67 wrong user tries",
+            "so up to 69",
             "up to 4 wrong SO tries",
             "two in the worst",
         ):

@@ -204,6 +204,16 @@ def guard_user_lockout(rs: Any, p11_config: Any, *, require_pristine: bool = Fal
         )
 
 
+def note_so_pin_refused() -> None:
+    """A probe got a refusal of the configured SO PIN: this process does not send it again."""
+    global _SO_PIN_REJECTED
+    _SO_PIN_REJECTED = True
+
+
+def so_pin_refused() -> bool:
+    return _SO_PIN_REJECTED
+
+
 def skip_if_so_pin_rejected(rv: int, *, explicit: bool) -> None:
     """On CKR_PIN_INCORRECT: cache the rejection process-wide, then skip."""
     global _SO_PIN_REJECTED
