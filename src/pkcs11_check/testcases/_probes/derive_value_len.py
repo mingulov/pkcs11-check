@@ -108,7 +108,7 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
             private_attrs={CKA_SIGN: False, CKA_DERIVE: True, CKA_TOKEN: False},
         )
         handles += [pub, priv]
-        peer = ec.generate_private_key(nist_curve().host).public_key()
+        peer = ec.generate_private_key(nist_curve(priv).host).public_key()
         point = peer.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
         return mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point), priv
 

@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_ecdh_extended as extended
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from pkcs11_check.testcases._ec_export import ConventionalECPoint
+from pkcs11_check.testcases._usable_sizes import EC, SizedKey
 
 
 def _point(form: serialization.PublicFormat) -> ConventionalECPoint:
@@ -99,7 +100,7 @@ def test_extended_ecdh_selects_each_target_mechanisms_wire_form(
         lambda *_a, **_k: provider_point,
     )
 
-    selected = extended._nist_point(rs, 7, mechanism=mechanism)
+    selected = extended._nist_point(rs, SizedKey(7, EC, "secp256r1"), mechanism=mechanism)
     source_is_compressed = source_form is serialization.PublicFormat.CompressedPoint
     current_supported = supports_compressed if source_is_compressed else supports_uncompressed
     expected_form = source_form

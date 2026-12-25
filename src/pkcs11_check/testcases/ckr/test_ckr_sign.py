@@ -138,10 +138,10 @@ class TestSignDataErrors:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
             judge_valid_start(rs, rv, "C_SignInit", CKM_RSA_PKCS)
-            too_long = rsa_len() - 10
+            too_long = rsa_len(priv) - 10
             data = (ctypes.c_ubyte * too_long)(*([0x42] * too_long))
-            sig_len = CK_ULONG(rsa_len())
-            sig_buf = (ctypes.c_ubyte * rsa_len())()
+            sig_len = CK_ULONG(rsa_len(priv))
+            sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
             rv = rs.raw.C_Sign(rs.sh, data, too_long, sig_buf, byref(sig_len))
             if rv == CKR_OK:
                 classify(

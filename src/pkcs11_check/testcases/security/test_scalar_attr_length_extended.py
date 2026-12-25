@@ -515,7 +515,7 @@ class TestBoolOverlongInUnwrapCopy:
         key_tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+            attr_ulong(CKA_VALUE_LEN, aes_len(target)),
             attr_bool(CKA_ENCRYPT, False),
         )
         _storage = make_bool_attr_overlong(key_tmpl, 3)
@@ -695,7 +695,7 @@ class TestBoolOverlongInGenerateDerive:
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_b,
-                nist_curve().host,
+                nist_curve(pub_b).host,
                 label="C_DeriveKey(ECDH1): malformed-template peer public key",
             )
             peer_point = select_ecdh_point_form(

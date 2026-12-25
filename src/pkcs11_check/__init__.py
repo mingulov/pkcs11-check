@@ -9,4 +9,4 @@ import os
 # every child process. A value the user has set stays.
 os.environ.setdefault("CRYPTOGRAPHY_OPENSSL_NO_LEGACY", "1")
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"

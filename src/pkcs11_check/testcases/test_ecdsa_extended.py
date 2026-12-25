@@ -149,8 +149,8 @@ class TestECDSAPrehash:
                 xfail_if_op_not_operational(exc, f"CKM_{mech_name}")
             parse_raw_dss_or_classify(
                 sig1,
-                half_len=nist_curve().size,
-                order=nist_curve().order,
+                half_len=nist_curve(pub).size,
+                order=nist_curve(pub).order,
                 label=label,
                 operation="C_Sign",
                 mechanism=f"CKM_{mech_name}",
@@ -158,8 +158,8 @@ class TestECDSAPrehash:
             sig2 = sign_single(rs.raw, rs.sh, priv, mech, data)
             parse_raw_dss_or_classify(
                 sig2,
-                half_len=nist_curve().size,
-                order=nist_curve().order,
+                half_len=nist_curve(pub).size,
+                order=nist_curve(pub).order,
                 label=label,
                 operation="C_Sign",
                 mechanism=f"CKM_{mech_name}",
@@ -184,8 +184,8 @@ class TestECDSAPrehash:
                 sig = sign_single(rs.raw, rs.sh, priv, mech, message)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=nist_curve().size,
-                    order=nist_curve().order,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label=f"CKM_{mech_name}:sign distinct-message r",
                     operation="C_Sign",
                     mechanism=f"CKM_{mech_name}",

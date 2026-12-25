@@ -576,7 +576,7 @@ def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     try:
         normalized_point = parse_provider_ec_point(
             point_value,
-            nist_curve().host,
+            nist_curve(pub_b_h).host,
             label="derive peer CKA_EC_POINT",
         )
     except ProviderECPointEncodingError as exc:
@@ -895,7 +895,7 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     # Zero bytes are an invalid RSA-PKCS#1 v1.5 ciphertext; a clean decrypt error
     # (e.g. CKR_FUNCTION_FAILED, CKR_ENCRYPTED_DATA_INVALID) is acceptable.  No crash is the
     # only hard requirement.
-    ciphertext = (ctypes.c_ubyte * rsa_len())(0)
+    ciphertext = (ctypes.c_ubyte * rsa_len(priv_h))(0)
     dec_len = CK_ULONG(0)
     dec_rv = raw.C_Decrypt(sh, ciphertext, len(ciphertext), None, ctypes.byref(dec_len))
     print(f"DECRYPT_RV:0x{dec_rv:08x}")

@@ -345,7 +345,7 @@ class TestKeyPairAttributes:
                 inherit_mechanism=False,
             )
             if modulus is not MISSING_ATTRIBUTE:
-                assert len(modulus) == rsa_len()
+                assert len(modulus) == rsa_len(pub)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

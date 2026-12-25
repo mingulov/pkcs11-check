@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated, is_known_error
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -121,15 +122,20 @@ class TestMechEncryptRoundtrip:
 
             overhead = 16 if config.auth_tag_included else 0
             try:
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    enc_key,
-                    CKM(entry.mech_id),
-                    plaintext,
-                    mech_param=mech_param,
-                    output_overhead=overhead,
-                    retry_on_buffer_too_small=config.auth_tag_included,
+                mech_param, ct = with_usable_param(
+                    entry.mech_id,
+                    mech_param,
+                    lambda param: encrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        enc_key,
+                        CKM(entry.mech_id),
+                        plaintext,
+                        mech_param=param,
+                        output_overhead=overhead,
+                        retry_on_buffer_too_small=config.auth_tag_included,
+                    ),
+                    asked="encryption",
                 )
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:encrypt"):

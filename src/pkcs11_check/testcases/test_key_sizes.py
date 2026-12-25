@@ -130,6 +130,7 @@ class TestAESKeySizes:
             key_bits,
             attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True},
             purpose="AES-ECB key-size roundtrip",
+            exact=True,
         )
         plaintext = b"key size test!!!"  # 16 bytes
         try:

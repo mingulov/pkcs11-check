@@ -66,8 +66,8 @@ class TestECDSANonceReuse:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=nist_curve().size,
-                    order=nist_curve().order,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign distinct-digest r",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
@@ -114,8 +114,8 @@ class TestECDSANonceReuse:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=nist_curve().size,
-                    order=nist_curve().order,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign distinct-digest r",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
@@ -214,15 +214,15 @@ class TestECDSAPublicRDistribution:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=nist_curve().size,
-                    order=nist_curve().order,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign public r sample",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
                 )
                 r_values.append(r)
 
-            curve = nist_curve()
+            curve = nist_curve(pub)
             bits = curve.order.bit_length()
             msb_set = sum(1 for r in r_values if r >> (bits - 1))
             ratio = msb_set / len(r_values)

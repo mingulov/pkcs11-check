@@ -609,7 +609,7 @@ def test_wrap_original_value_missing_still_completes_roundtrip(
     entry = _wrap_roundtrip_entry(999001)
     destroyed: list[int] = []
     monkeypatch.setattr(mw, "ckm_name", lambda _mid: "CKM_TEST_RAW_BLOCK_WRAP")
-    monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda _entry: None)
+    monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda *_a: None)
     monkeypatch.setattr(mw, "_build_aes_wrap_key", lambda *_a, **_k: 101)
     monkeypatch.setattr(mw, "_build_target_aes_key", lambda *_a, **_k: 201)
     monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
@@ -644,7 +644,7 @@ def test_wrap_unwrapped_value_missing_in_diagnostic_path_is_recorded_and_cleans_
     entry = _wrap_roundtrip_entry(999002)
     destroyed: list[int] = []
     monkeypatch.setattr(mw, "ckm_name", lambda _mid: "CKM_TEST_RAW_BLOCK_WRAP")
-    monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda _entry: None)
+    monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda *_a: None)
     monkeypatch.setattr(mw, "_build_aes_wrap_key", lambda *_a, **_k: 101)
     monkeypatch.setattr(mw, "_build_target_aes_key", lambda *_a, **_k: 201)
     monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)

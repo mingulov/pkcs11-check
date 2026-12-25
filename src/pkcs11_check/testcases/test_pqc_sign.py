@@ -56,7 +56,7 @@ from pkcs11_check.testcases._local_verify import (
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
-from pkcs11_check.testcases._usable_sizes import ML_DSA, expected_size
+from pkcs11_check.testcases._usable_sizes import ML_DSA, key_size
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -280,7 +280,7 @@ class TestMLDSASignVerify:
                 xfail_if_known_ckr(exc, _PQC_SIGN_REJECT_RVS, "CKM_ML_DSA sign not operational")
                 raise
             host_verified = require_ml_dsa_signature(
-                expected_size(ML_DSA, CKP_ML_DSA_65),
+                key_size(ML_DSA, pub),
                 read_value_if_given(rs, pub, label="ML-DSA public key"),
                 _PLAINTEXT,
                 sig,

@@ -2693,9 +2693,11 @@ def _kem_secret_template(tag: str) -> dict[Any, Any]:
     }
 
 
-def _check_kem_ciphertext(ct: bytes, *, label: str, operation: str, spec_ref: str) -> None:
-    """FIPS 203 gives the length of a ciphertext: 1088 bytes for ML-KEM-768."""
-    expected = ml_kem_ciphertext_len()
+def _check_kem_ciphertext(
+    key: int, ct: bytes, *, label: str, operation: str, spec_ref: str
+) -> None:
+    """FIPS 203 gives the length of a ciphertext for ``key``: 1088 bytes for ML-KEM-768."""
+    expected = ml_kem_ciphertext_len(key)
     if len(ct) == expected:
         return
     fail_as(
@@ -2782,6 +2784,7 @@ def _run_encapsulate_policy_leg(rs: Any, leg: str) -> None:
         # negative oracle is admitted.
         try:
             _check_kem_ciphertext(
+                control_pub,
                 control_ct,
                 label=f"{label} control",
                 operation="C_EncapsulateKey",
@@ -2862,7 +2865,7 @@ def _run_encapsulate_policy_leg(rs: Any, leg: str) -> None:
             return
         try:
             _check_kem_ciphertext(
-                ct, label=label, operation="C_EncapsulateKey", spec_ref=row.citation
+                pub, ct, label=label, operation="C_EncapsulateKey", spec_ref=row.citation
             )
             try:
                 peer_secret = decapsulate_key(
@@ -3013,7 +3016,7 @@ def _run_decapsulate_policy_leg(rs: Any, leg: str) -> None:
             )
         try:
             _check_kem_ciphertext(
-                premise_ct, label=label, operation="C_EncapsulateKey", spec_ref=row.citation
+                pub, premise_ct, label=label, operation="C_EncapsulateKey", spec_ref=row.citation
             )
             try:
                 control_enc_secret, control_ct = encapsulate_key(
@@ -3035,6 +3038,7 @@ def _run_decapsulate_policy_leg(rs: Any, leg: str) -> None:
             # negative oracle is admitted.
             try:
                 _check_kem_ciphertext(
+                    control_pub,
                     control_ct,
                     label=f"{label} control",
                     operation="C_EncapsulateKey",

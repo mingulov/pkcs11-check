@@ -136,7 +136,7 @@ class TestVerifySignatureRoundtrip:
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         try:
             data = b"original data"
-            wrong_sig = b"\xff" * rsa_len()
+            wrong_sig = b"\xff" * rsa_len(pub)
             sig_ptr, sig_len = _sig_buf(wrong_sig)
             mech = mech_simple(CKM_RSA_PKCS)
             function = "C_VerifySignatureInit"

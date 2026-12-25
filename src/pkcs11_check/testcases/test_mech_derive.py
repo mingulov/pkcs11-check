@@ -868,11 +868,11 @@ def _derive_ecdh(rs: RawSession, entry: MechEntry) -> None:
         pub_a, priv_a = gen_nist_keypair(
             rs.raw, rs.sh, private_attrs={CKA_DERIVE: True, CKA_TOKEN: False}
         )
-        pub_b, priv_b = gen_nist_keypair(rs.raw, rs.sh)
+        pub_b, priv_b = gen_nist_keypair(rs.raw, rs.sh, partner=priv_a)
         peer = read_conventional_ec_point_or_xfail(
             rs,
             pub_b,
-            nist_curve().host,
+            nist_curve(pub_b).host,
             label=f"{entry.mech_name}: peer public key",
         )
         peer_point = select_ecdh_point_form(

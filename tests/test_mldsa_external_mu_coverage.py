@@ -37,14 +37,19 @@ def test_mu_gen_params_struct_is_exported() -> None:
 def test_external_mu_roundtrip_helper_uses_64_byte_mu(
     monkeypatch: Any,
 ) -> None:
-    from pkcs11_check.raw.types_std import CKM_ML_DSA_EXTERNAL_MU, CKM_ML_DSA_KEY_PAIR_GEN
+    from pkcs11_check.raw.types_std import (
+        CKM_ML_DSA_EXTERNAL_MU,
+        CKM_ML_DSA_KEY_PAIR_GEN,
+        CKP_ML_DSA_65,
+    )
+    from pkcs11_check.testcases._usable_sizes import ML_DSA, sized
 
     calls: list[tuple[Any, ...]] = []
     session = SimpleNamespace(raw=object(), sh=11)
 
     def _gen_keypair(_raw: Any, _sh: int, mechanism: int, *_args: Any) -> tuple[int, int]:
         calls.append(("gen", mechanism))
-        return 101, 202
+        return sized(ML_DSA, CKP_ML_DSA_65, (101, 202))
 
     def _sign_single(_raw: Any, _sh: int, key: int, mechanism: int, mu: bytes) -> bytes:
         calls.append(("sign", key, mechanism, len(mu)))

@@ -368,6 +368,7 @@ class TestMechanismFlagsConsistency:
                 rs,
                 int(info["min_key_size"]) * 8,
                 purpose="key-size-range min probe",
+                exact=True,
             )
             assert key != 0
             destroy_quietly(rs.raw, rs.sh, key)

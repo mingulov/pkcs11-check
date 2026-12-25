@@ -548,7 +548,7 @@ class TestEncapsulateKeyErrors:
                 canonical=int(CKR_KEY_HANDLE_INVALID),
             )
             mech = mech_simple(CKM_ML_KEM)
-            ct_buf = (ctypes.c_ubyte * ml_kem_ciphertext_len())()
+            ct_buf = (ctypes.c_ubyte * ml_kem_ciphertext_len(pub))()
             ct_len = CK_ULONG(len(ct_buf))
             secret = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)
             secret_tmpl = _secret_key_template()
@@ -604,7 +604,7 @@ class TestDecapsulateKeyErrors:
         _pub, priv = _generate_ml_kem_keypair(rs.raw, rs.sh)
         try:
             mech = mech_simple(CKM_ML_KEM_KEY_PAIR_GEN)
-            size = ml_kem_ciphertext_len()
+            size = ml_kem_ciphertext_len(priv)
             ct_buf = (ctypes.c_ubyte * size)()
             secret = CK_OBJECT_HANDLE(0)
             secret_tmpl = _secret_key_template()
@@ -642,7 +642,7 @@ class TestDecapsulateKeyErrors:
         try:
             exp = CKR_KEM["decap_ciphertext_invalid"]
             mech = mech_simple(CKM_ML_KEM)
-            size = ml_kem_ciphertext_len()
+            size = ml_kem_ciphertext_len(priv)
             ct_buf = (ctypes.c_ubyte * size)(*([0xFF] * size))
             secret = CK_OBJECT_HANDLE(0)
             secret_tmpl = _secret_key_template()
@@ -694,7 +694,7 @@ class TestDecapsulateKeyErrors:
         try:
             # Stage a real ciphertext with a single raw encapsulate call.
             mech = mech_simple(CKM_ML_KEM)
-            stage_buf = (ctypes.c_ubyte * ml_kem_ciphertext_len())()
+            stage_buf = (ctypes.c_ubyte * ml_kem_ciphertext_len(pub))()
             stage_len = CK_ULONG(len(stage_buf))
             stage_secret = CK_OBJECT_HANDLE(0)
             stage_tmpl = _secret_key_template()

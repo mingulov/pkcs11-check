@@ -1567,6 +1567,7 @@ def _why_login_is_not_checked(rs: Any, key: int) -> str | None:
                     _cancel_operation(rs.raw, rs.sh, int(CKF_SIGN))
             if rv == CKR_OK:
                 _fail_signed_without_login(
+                    key,
                     int(length.value),
                     mechanism=f"CKM_{name}",
                     summary="the key reports CKA_ALWAYS_AUTHENTICATE TRUE but signs without the "
@@ -1580,21 +1581,21 @@ def _why_login_is_not_checked(rs: Any, key: int) -> str | None:
     return reason
 
 
-def _fail_signed_without_login(length: int, *, mechanism: str, summary: str) -> NoReturn:
+def _fail_signed_without_login(key: int, length: int, *, mechanism: str, summary: str) -> NoReturn:
     """The verdict on CKR_OK from C_Sign for a key that wants a login first."""
     detail = {
         "attribute": CKA_ALWAYS_AUTHENTICATE,
         "producer_operation": "C_GenerateKeyPair",
         "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
     }
-    if length != rsa_len():
+    if length != rsa_len(key):
         fail_as(
             "wrong_result",
             kind="crypto",
             label="CKA_ALWAYS_AUTHENTICATE:first-sign-without-reauth",
             operation="C_Sign",
             mechanism=mechanism,
-            detail={**detail, "expected_length": rsa_len(), "actual_length": length},
+            detail={**detail, "expected_length": rsa_len(key), "actual_length": length},
             summary=(
                 "C_Sign without context-specific login returned CKR_OK "
                 "but produced an empty or malformed RSA signature"
@@ -1916,6 +1917,7 @@ class TestAlwaysAuthenticate:
                     ),
                 )
             _fail_signed_without_login(
+                priv,
                 len(sig),
                 mechanism="CKM_RSA_PKCS",
                 summary=(
