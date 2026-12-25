@@ -46,6 +46,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._many_objects import many_objects
+from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     classify_negative_rv,
@@ -131,12 +132,12 @@ class TestMemoryLeaks:
         """Generate and destroy 1000 keys - RSS should not grow significantly."""
         rs = p11_raw_session
         rss_before = _get_rss_mb()
-        for _ in range(1000):
+        for done in timed_rounds(1000, "generate and destroy a key"):
             key = _aes_resource_key(rs)
             destroy_quietly(rs.raw, rs.sh, key)
         rss_after = _get_rss_mb()
         growth = rss_after - rss_before
-        assert growth < 50, f"RSS grew by {growth:.1f}MB during 1000 key gen/destroy cycles"
+        assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} key gen/destroy cycles"
 
     @pytest.mark.slow
     def test_encrypt_cycle_no_leak(self, p11_raw_session: Any) -> None:
@@ -147,12 +148,12 @@ class TestMemoryLeaks:
         plaintext = b"leak test data!!"  # 16 bytes
         try:
             rss_before = _get_rss_mb()
-            for _ in range(1000):
+            for done in timed_rounds(1000, "encrypt and decrypt"):
                 ct = _encrypt_or_xfail(rs, key, plaintext)
                 _decrypt_or_xfail(rs, key, ct)
             rss_after = _get_rss_mb()
             growth = rss_after - rss_before
-            assert growth < 50, f"RSS grew by {growth:.1f}MB during 1000 encrypt cycles"
+            assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} encrypt cycles"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -161,11 +162,11 @@ class TestMemoryLeaks:
         rs = p11_raw_session
         data = b"X" * 1024
         rss_before = _get_rss_mb()
-        for _ in range(1000):
+        for done in timed_rounds(1000, "digest"):
             _digest_or_xfail(rs, data)
         rss_after = _get_rss_mb()
         growth = rss_after - rss_before
-        assert growth < 50, f"RSS grew by {growth:.1f}MB during 1000 digest cycles"
+        assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} digest cycles"
 
 
 def _check_destroyed_key_code(refused: CkrAssertionError, usual: str) -> None:
@@ -257,7 +258,7 @@ class TestSessionChurn:
         pin_bytes = get_pin_bytes(p11_config)
 
         rss_before = _get_rss_mb()
-        for _ in range(100):
+        for done in timed_rounds(100, "open and close a session"):
             flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
             sh = _open_extra_session_or_skip(rs.raw, rs.slot_id, flags)
             if pin_bytes is not None:
@@ -265,7 +266,7 @@ class TestSessionChurn:
             close_session_quietly(rs.raw, sh)
         rss_after = _get_rss_mb()
         growth = rss_after - rss_before
-        assert growth < 50, f"RSS grew by {growth:.1f}MB during 100 session cycles"
+        assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} session cycles"
 
 
 class TestBulkOperations:
