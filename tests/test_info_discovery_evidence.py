@@ -9,8 +9,10 @@ from typer.testing import CliRunner
 
 from pkcs11_check.cli import info_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.core.loader import P11Module, RawSlot
+from pkcs11_check.core.loader import P11Module, RawSlot, decode_token_field
+from pkcs11_check.core.target_binding import _text
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.bootstrap import get_slot_ids
 
 
 class Raw:
@@ -88,13 +90,11 @@ def test_interface_list_empty_states_are_not_synonyms(mode, expected):
     assert module.get_interface_list() == []
 
 
-_NAMES = {key: ctypes.create_string_buffer(b"PKCS 11") for key in ("std",)}
-_TABLES = {
-    key: ck.CK_VERSION(3, minor) for key, minor in (("A", 0), ("B", 1), ("C", 1), ("D", 2))
-}
+_NAME = ctypes.create_string_buffer(b"PKCS 11")
+_TABLES = {key: ck.CK_VERSION(3, minor) for key, minor in (("A", 0), ("B", 1), ("C", 1), ("D", 2))}
 
 
-def _interfaces(*fills):
+def _interfaces(*fills, name=_NAME):
     """A module whose two fills return the given rows: (table key, flags or None for unwritten)."""
     calls = iter(fills)
 
@@ -104,7 +104,7 @@ def _interfaces(*fills):
             return ck.CKR_OK
         rows = next(calls)
         for index, (table, flags) in enumerate(rows):
-            out[index].pInterfaceName = ctypes.addressof(_NAMES["std"])
+            out[index].pInterfaceName = ctypes.addressof(name)
             out[index].pFunctionList = ctypes.addressof(_TABLES[table])
             if flags is not None:
                 out[index].flags = flags
@@ -162,3 +162,60 @@ def test_info_exit_status_for_a_reordered_interface_list(monkeypatch, second, ex
     monkeypatch.setattr(info_cmd, "_run_isolated", lambda fn, *args, **kwargs: fn(*args))
     result = CliRunner().invoke(app, ["info", "--module", __file__])
     assert result.exit_code == (exit_code or 0), result.output
+
+
+@pytest.mark.parametrize(
+    "value,shown",
+    [
+        (b"vault", "vault"),
+        (b"  vault", "  vault"),
+        (b"vault\t", "vault\t"),
+        (b"\nvault\n", "\nvault\n"),
+        (b"vault\x00", "vault\x00"),
+        (b" w\xc3\xa9 ", " w\u00e9"),
+        (b"a\xc2\xa0", "a\u00a0"),
+        (b"", ""),
+        (b" bad\xff", " bad\\xff"),
+    ],
+)
+def test_only_the_blank_padding_of_a_token_field_is_removed(value, shown):
+    padded = value.ljust(32, b" ")
+    assert decode_token_field(padded) == shown
+    # Where the bytes are valid and have no NUL, the URI shows the same text.
+    if b"\xff" not in value and b"\x00" not in value:
+        assert _text({"label": padded}, {"label": "token"}) == {"token": shown}
+
+    class Raw:
+        def C_GetTokenInfo(self, slot, info):  # noqa: N802
+            for member in ("label", "manufacturerID", "model"):
+                ctypes.memset(getattr(info._obj, member), 0x20, len(getattr(info._obj, member)))
+                ctypes.memmove(getattr(info._obj, member), value, min(len(value), 16))
+            return ck.CKR_OK
+
+    token = RawSlot(0, Raw()).get_token()
+    assert (token.label, token.manufacturer_id, token.model) == (shown, shown, shown)
+
+
+@pytest.mark.parametrize("name", [b"PKCS 11", b" PKCS 11 ", b"V\t", b"V\xff "])
+def test_interface_name_keeps_every_byte_before_the_terminator(name):
+    module = _interfaces((_A,), (_A,), name=ctypes.create_string_buffer(name))
+    ((shown, _, _),) = module.inspect_interfaces().entries
+    assert shown == name.decode("utf-8", errors="backslashreplace")
+
+
+@pytest.mark.parametrize("label,found", [("  vault", [1]), ("vault", [0, 1]), ("other", [])])
+def test_label_filter_sees_leading_blanks(label, found):
+    labels = (b"vault", b"  vault")
+
+    class Raw:
+        def C_GetSlotList(self, present, out, count):  # noqa: N802
+            if out is not None:
+                out[0], out[1] = 0, 1
+            count._obj.value = 2
+            return ck.CKR_OK
+
+        def C_GetTokenInfo(self, slot, info):  # noqa: N802
+            ctypes.memmove(info._obj.label, labels[slot].ljust(32, b" "), 32)
+            return ck.CKR_OK
+
+    assert get_slot_ids(Raw(), label=label) == found

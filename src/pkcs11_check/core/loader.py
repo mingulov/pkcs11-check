@@ -80,16 +80,24 @@ class MechValue(int):
 def decode_token_field(raw: bytes) -> str:
     """Decode a fixed-width token string field without losing malformed bytes.
 
+    Only the trailing blank padding of the field is removed; leading blanks and
+    other whitespace are part of the value.
+
     F-024: provider bytes are not guaranteed UTF-8, and diagnostics (``info``,
     reports) must not die on them -- nor silently substitute U+FFFD. Valid
     input decodes exactly as before; otherwise each offending byte surfaces
     as a ``\\xNN`` escape. The result is always strict-UTF-8-encodable and
     the offending byte values stay recoverable from the rendered text.
     """
-    try:
-        return raw.decode("utf-8").strip()
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="backslashreplace").strip()
+    return raw.rstrip(b" ").decode("utf-8", errors="backslashreplace")
+
+
+def decode_interface_name(raw: bytes) -> str:
+    """Decode the bytes before the terminator of an interface name.
+
+    The name is not a padded field: a space in it is part of the name.
+    """
+    return raw.decode("utf-8", errors="backslashreplace")
 
 
 class RawToken:
@@ -213,9 +221,7 @@ def _interface_row(entry: Any) -> _InterfaceRow:
     )
 
 
-def _matched_rows(
-    first: list[_InterfaceRow], second: list[_InterfaceRow]
-) -> list[tuple[int, int]]:
+def _matched_rows(first: list[_InterfaceRow], second: list[_InterfaceRow]) -> list[tuple[int, int]]:
     """Pair the rows of two fills, one to one, whatever order each came in.
 
     PKCS #11 gives an entry no fixed position in the list. A row is confirmed by
@@ -525,6 +531,7 @@ class P11Module:
         flags: list[int | None] = []
         for first_index, second_index in _matched_rows(rows[0], rows[1]):
             address, table, value = rows[0][first_index]
+            assert address and table  # A row without both is never matched.
             # A returned pointer is module-owned. Bound reads AND stop at
             # the first NUL, without reading beyond a short valid string.
             chars = ctypes.cast(address, ctypes.POINTER(ctypes.c_ubyte))
@@ -537,7 +544,7 @@ class P11Module:
             else:
                 continue
             ver = ctypes.cast(table, ctypes.POINTER(CK_VERSION)).contents
-            result.append((decode_token_field(bytes(name)), int(ver.major), int(ver.minor)))
+            result.append((decode_interface_name(bytes(name)), int(ver.major), int(ver.minor)))
             # The second fill began as the complement of the row at this position,
             # which is not the matched row when the module changed the order.
             unwritten = _FLAGS_MASK ^ rows[0][second_index][2] if second_index < sizes[0] else None
