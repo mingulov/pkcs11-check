@@ -1,0 +1,65 @@
+"""The end of a run names the failed and crashed tests completely."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from pkcs11_check.core._run_units import _failed_test_lines
+from tests.test_report_failures import RUNS, command, folder  # noqa: F401  # a fixture
+
+
+def _payload(*tests: tuple[str, str]) -> dict[str, object]:
+    return {
+        "units": [
+            {"target": "b.py", "counts": {}},
+            {"target": "a.py", "tests": [{"nodeid": n, "outcome": o} for n, o in tests]},
+        ]
+    }
+
+
+def test_only_the_tests_that_went_wrong_are_named() -> None:
+    lines = _failed_test_lines(
+        _payload(("a.py::x", "failed"), ("a.py::y", "xfailed"), ("a.py::z", "crashed")), None
+    )
+    assert lines == ["Failed and crashed tests (2):", "  FAILED a.py::x", "  CRASHED a.py::z"]
+    assert _failed_test_lines(_payload(("a.py::y", "skipped")), None) == []
+
+
+@pytest.mark.parametrize("number", [50, 51, 3000])
+def test_at_most_fifty_names_are_shown(number: int) -> None:
+    payload = _payload(*((f"a.py::t[{i}]", "error") for i in range(number)))
+    lines = _failed_test_lines(payload, Path("results.json"))
+    assert lines[0] == f"Failed and crashed tests ({number}):"
+    assert sum("ERROR a.py::t[" in line for line in lines) == 50
+    more = [f"  and {number - 50} more, see results.json"] if number > 50 else []
+    assert lines[51:] == more
+    if more:
+        assert "--output json" in _failed_test_lines(payload, None)[-1]
+
+
+@pytest.mark.parametrize("kind", ["json", "junit"])
+@pytest.mark.parametrize("mode", ["auto", "workers"])
+def test_a_log_has_each_complete_name_in_one_line(
+    folder: Path,  # noqa: F811  # the fixture
+    mode: str,
+    kind: str,
+) -> None:
+    name = "test_" + "long_name_" * 9 + "of_a_file.py"
+    text = "import pytest\n@pytest.mark.parametrize('v', ['a b', '[red]'])\n"
+    (folder / name).write_text(f"{text}def test_bad(v): assert 0\n", encoding="utf-8")
+    argv, env = command(folder, *RUNS[mode], "-o", kind)
+    del env["COLUMNS"]
+    done = subprocess.run(
+        [*argv, name], cwd=folder, env=env, capture_output=True, encoding="utf-8", timeout=240
+    )
+    assert done.returncode == 1, done.stderr
+    lines = done.stderr.splitlines()
+    end = lines[lines.index("Failed and crashed tests (2):") + 1 :]
+    for line, case in zip(end, ("a b", "[red]"), strict=False):
+        assert line.startswith("  FAILED ") and line.endswith(f"/{name}::test_bad[{case}]"), line
+    # The line of the file, too.
+    assert any(line.startswith("FAILED ") and name in line for line in lines)
+    assert any(line.startswith("[") and line.endswith(name) for line in lines)

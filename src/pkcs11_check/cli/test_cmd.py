@@ -228,6 +228,8 @@ from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
+# A log keeps each name in one line, so that it can be searched and copied.
+console.soft_wrap = not console.file.isatty()
 
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:

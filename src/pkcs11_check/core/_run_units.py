@@ -220,6 +220,27 @@ def _report_counter_lines(
     return lines
 
 
+#: How many names the end of a run shows. A broken module fails thousands of tests.
+_SHOWN_FAILED_TESTS = 50
+
+
+def _failed_test_lines(payload: Mapping[str, Any], report: Path | None) -> list[str]:
+    """The complete names of the failed and crashed tests, for the end of a run."""
+    names = [
+        f"  {str(test['outcome']).upper()} {test['nodeid']}"
+        for unit in payload.get("units", ())
+        for test in unit.get("tests", ())
+        if test.get("outcome") in ("failed", "error", "crashed", "timeout")
+    ]
+    if not names:
+        return []
+    lines = [f"Failed and crashed tests ({len(names)}):", *names[:_SHOWN_FAILED_TESTS]]
+    if (more := len(names) - _SHOWN_FAILED_TESTS) > 0:
+        place = f"see {report}" if report else "a run with --output json writes them all to a file"
+        lines.append(f"  and {more} more, {place}")
+    return lines
+
+
 def _state_summary(state: FileRunState) -> dict[str, int]:
     summary: dict[str, int] = {}
     for result in state.results:

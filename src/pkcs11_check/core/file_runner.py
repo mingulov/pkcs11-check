@@ -17,7 +17,7 @@ import threading
 import time
 import warnings
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
@@ -363,10 +363,10 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     _extract_option_value as _extract_option_value,
 )
+from pkcs11_check.core._run_units import _failed_test_lines, _report_counter_lines
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
 )
-from pkcs11_check.core._run_units import _report_counter_lines
 from pkcs11_check.core._run_units import (
     _state_summary as _state_summary,
 )
@@ -3074,6 +3074,7 @@ def _exit_code_for_no_pending_units(
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
                 _append_run_errors_to_junit(report_config.junit_path, without_result, None)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
+            _print_lines(console, _failed_test_lines(results_payload, report_config.output_path))
         else:
             write_isolated_report(
                 report_config,
@@ -3084,7 +3085,11 @@ def _exit_code_for_no_pending_units(
             if report_config.output_format == "junit":
                 _append_run_errors_to_junit(report_config.output_path, without_result, None)
             reports_incomplete = _payload_incomplete_for_details(
-                output_state, merged_details, owner_aliases, console=console
+                output_state,
+                merged_details,
+                owner_aliases,
+                console=console,
+                report=report_config.output_path,
             )
     else:
         inline_report_records_by_unit = {
@@ -3141,6 +3146,7 @@ def _payload_incomplete_for_details(
     owner_aliases: _ReportOwnerAliases | None = None,
     *,
     console: Console | None = None,
+    report: Path | None = None,
 ) -> bool:
     """Whether units built from details would report incomplete (Task 3).
 
@@ -3153,20 +3159,25 @@ def _payload_incomplete_for_details(
     )
     summary = payload.get("summary")
     if console is not None and isinstance(summary, Mapping):
-        for line in _report_counter_lines(state, details, summary):
-            try:
-                console.print(line, markup=False)
-            except (OSError, ValueError) as exc:
-                # A closed output stream must not change the computed verdict.
-                # Keep counter calculation outside this I/O-only handler.
-                if sys.stderr is not None:
-                    with contextlib.suppress(OSError, ValueError):
-                        sys.stderr.write(
-                            "Warning: could not display isolated report counters "
-                            f"({type(exc).__name__})\n"
-                        )
-                break
+        lines = _failed_test_lines(payload, report)
+        _print_lines(console, lines + _report_counter_lines(state, details, summary))
     return bool(isinstance(summary, Mapping) and summary.get("incomplete", False))
+
+
+def _print_lines(console: Console, lines: Iterable[str]) -> None:
+    for line in lines:
+        try:
+            console.print(line, markup=False, soft_wrap=True)
+        except (OSError, ValueError) as exc:
+            # A closed output stream must not change the computed verdict.
+            # Keep the calculation of the lines outside this I/O-only handler.
+            if sys.stderr is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    sys.stderr.write(
+                        "Warning: could not display isolated report counters "
+                        f"({type(exc).__name__})\n"
+                    )
+            break
 
 
 def _write_final_reports(
@@ -3375,6 +3386,7 @@ def _write_final_reports(
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
                 _append_run_errors_to_junit(report_config.junit_path, without_result, workers)
             reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
+            _print_lines(console, _failed_test_lines(results_payload, report_config.output_path))
         else:
             write_isolated_report(
                 report_config,
@@ -3385,7 +3397,11 @@ def _write_final_reports(
             if report_config.output_format == "junit":
                 _append_run_errors_to_junit(report_config.output_path, without_result, workers)
             reports_incomplete = _payload_incomplete_for_details(
-                output_state, merged_details, owner_aliases, console=console
+                output_state,
+                merged_details,
+                owner_aliases,
+                console=console,
+                report=report_config.output_path,
             )
     else:
         # No report configured (rich): no files to read the flag from, so

@@ -238,6 +238,8 @@ Which tests run:
 - A default run sends one wrong user PIN. See "Wrong PINs that a run sends"
   in `docs/commands.md`.
 - Totals rise: a skipped file is now counted once per case.
+- With `--isolation auto` or `file`, the end of a run lists the failed and
+  crashed tests (at most 50). In a log, names are no longer cut at 80 columns.
 
 ### Changed reports and exit codes
 
