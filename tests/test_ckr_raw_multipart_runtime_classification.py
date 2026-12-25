@@ -20,13 +20,13 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
+from pkcs11_check.raw.rv import note_works
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
 )
-from pkcs11_check.testcases import _well_formed
 from pkcs11_check.testcases.ckr import test_ckr_raw_multipart as trm
 from tests._skip_assert import assert_skips, assert_xfails
 
@@ -68,8 +68,8 @@ def test_a_module_without_the_function_is_skipped(
     monkeypatch: pytest.MonkeyPatch, worked: bool
 ) -> None:
     """If it worked earlier, the code is only the wrong one for this mistake."""
-    accepted = {("C_EncryptUpdate", None)} if worked else set()
-    monkeypatch.setattr(_well_formed, "ever_accepted", accepted)
+    if worked:
+        note_works("C_EncryptUpdate")
     _patch(monkeypatch, int(CKR_FUNCTION_NOT_SUPPORTED))
     test = trm.TestMultipartNotInitialized().test_encrypt_update_no_init
     if worked:
@@ -82,7 +82,6 @@ def test_a_module_without_the_function_is_skipped(
 def test_a_function_that_the_probe_just_used_is_not_missing(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    monkeypatch.setattr(_well_formed, "ever_accepted", set())
     _patch(monkeypatch, int(CKR_FUNCTION_NOT_SUPPORTED))
     test = getattr(trm.TestUpdateAfterFinal(), f"test_{name}_update_after_final")
     assert_xfails(test, _cfg())
@@ -102,8 +101,8 @@ def test_the_setup_needs_the_function_under_test(
     monkeypatch: pytest.MonkeyPatch, name: str, step: str, rv: int, worked: bool, skipped: bool
 ) -> None:
     """Only a missing function is a skip: the setup is a right request."""
-    accepted = {(f"C_{name}Update", None)} if worked else set()
-    monkeypatch.setattr(_well_formed, "ever_accepted", accepted)
+    if worked:
+        note_works(f"C_{name}Update")
     judge = trm.assert_ckr_subprocess_ok
     _patch(monkeypatch, 0, out=f"SETUP_REFUSED:C_{name}{step}:0x{int(rv):x}")
     monkeypatch.setattr(trm, "assert_ckr_subprocess_ok", judge)

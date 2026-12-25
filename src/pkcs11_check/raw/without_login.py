@@ -344,11 +344,12 @@ def _with_template(function: str, args: tuple[Any, ...], session: int) -> object
         its = asked.about
         about = its and (its.object_class, its.object_type, its.token, its.private)
     elif function == "C_CopyObject":
-        about = known_state.facts_of(session, _number(args[1]))
+        its_source = known_state.facts_of(session, _number(args[1]))
+        about = its_source and its_source[:4]  # the same facts
     if about is None and function in ("C_SetAttributeValue", "C_CopyObject"):
         return None
     writable = known_state.sessions[session][1]
-    return (asked.mechanism, asked.keys, about and tuple(about), templates, writable)
+    return (asked.mechanism, asked.keys, about, templates, writable)
 
 
 def _unexplained(function: str) -> None:

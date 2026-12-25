@@ -28,6 +28,7 @@ from pkcs11_check.raw.rv import (
     expect_rv,
     last_call,
     share_requests,
+    worked_in,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
@@ -549,3 +550,11 @@ def test_a_probe_without_a_report_tells_nothing(tmp_path: Path, text: str | None
         path.write_text(text, encoding="utf-8")
     note_uses_in_probe(str(path))
     assert not ever_accepted
+
+
+def test_what_worked_in_a_probe_is_not_missing(tmp_path: Path) -> None:
+    rows = [["m", "C_SignFinal", 0, 2, None], ["m", "C_SeedRandom", _NOT_PERMITTED, 1, None]]
+    path = tmp_path / "coverage.json"
+    path.write_text(json.dumps({"call_counters": rows}), encoding="utf-8")
+    note_uses_in_probe(str(path))
+    assert set(worked_in) == {"C_SignFinal"}

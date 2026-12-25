@@ -28,6 +28,7 @@ from pkcs11_check.raw.rv import (
     is_refusal,
     is_vendor_defined_ckr,
     note_accepted,
+    note_works,
     refusal_name,
     same_was_accepted,
     was_accepted,
@@ -126,7 +127,7 @@ def _refuses_the_use(function: str | None, mechanism: int | None, origin: str | 
 
 
 def note_uses_in_probe(path: str) -> None:
-    """Note the uses of keys that the module accepted in a probe process.
+    """Note the functions that worked in a probe process, and the uses of keys accepted there.
 
     ``path`` is the report of the calls that a probe leaves for its parent. A probe that
     crashed leaves none, so what it did before is not known.
@@ -142,6 +143,7 @@ def note_uses_in_probe(path: str) -> None:
         _module, function, code, _count, mechanism = row
         if type(code) is not int or code != CKR_OK or not isinstance(function, str):
             continue
+        note_works(function)
         if function in _STARTS_USE and type(mechanism) is int:
             note_accepted(Asked(function, mechanism))
 

@@ -257,9 +257,10 @@ def refusals_go_to_the_parent() -> Iterator[None]:
     try:
         yield
     except CkrAssertionError as exc:
-        if is_clean_refusal(exc) or exc.operation is None:
+        function = exc.called or exc.operation
+        if is_clean_refusal(exc) or function is None:
             raise
-        emit_setup_refused(exc.operation, exc.rv)
+        emit_setup_refused(function, exc.rv)
 
 
 def emit_provider_finding(

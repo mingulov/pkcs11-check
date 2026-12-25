@@ -7,6 +7,7 @@ them like the test cases of the framework. Each process has a token of its own, 
 from __future__ import annotations
 
 import json
+import re
 import textwrap
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -17,7 +18,9 @@ import pytest
 from pkcs11_check.cli.test_cmd import _assemble_json_artifacts_from_jsonl
 from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.request_history import settle_log
+from pkcs11_check.raw.rv import ASSUMED_MISSING, WORKS
 from tests.test_request_history import _load, _run, _run_plain, _verdicts
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
@@ -116,15 +119,16 @@ _EXPECTED = {
     "test_import_with_a_remembered_refusal": "failed",
     "test_search": "failed",
     "test_search_in_a_fixture": "error",
-    "test_new_token_object": "skipped",
-    "test_new_private_object": "skipped",
-    "test_new_class": "skipped",
-    "test_new_class_with_an_expected_failure": "skipped",
+    "test_new_token_object": "xfailed",
+    "test_new_private_object": "xfailed",
+    "test_new_class": "xfailed",
+    "test_new_class_with_an_expected_failure": "xfailed",
     "test_new_class_refused_on_purpose": "xfailed",
-    "test_new_copy": "skipped",
-    "test_new_set": "skipped",
-    "test_new_destroy": "skipped",
+    "test_new_copy": "xfailed",
+    "test_new_set": "xfailed",
+    "test_new_destroy": "xfailed",
 }
+_ON_PURPOSE = {"test_new_class_refused_on_purpose"}
 _LOST = "[C_CreateObject for CKO_DATA: CKR_FUNCTION_NOT_SUPPORTED]"
 
 
@@ -177,6 +181,14 @@ def test_what_worked_before_is_not_missing(
     reasons = _reasons(out / "report.jsonl")
     lost = {name for name, end in _EXPECTED.items() if end in ("failed", "error")}
     assert {name for name, reason in reasons.items() if reason == "self_contradiction"} == lost
+    other = {name for name in _EXPECTED if name.startswith("test_new")} - _ON_PURPOSE
+    assert {name for name, reason in reasons.items() if reason == "not_operational"} == other
+    text = (out / "report.jsonl").read_text(encoding="utf-8")
+    for function in ("C_CreateObject", "C_CopyObject", "C_SetAttributeValue", "C_DestroyObject"):
+        offered = f"the module offers {function}, but not for this request; it worked in "
+        assert re.search(rf'"wasxfail": "{offered}[^"]*::test_works[^"]* \[{function} ', text)
+    assert results["summary"]["xfailed"] == len(other | _ON_PURPOSE)
+    assert results["summary"]["skipped"] == 0
 
 
 def test_a_module_that_never_had_it_costs_only_skips(tmp_path: Path, units: list[str]) -> None:
@@ -222,7 +234,7 @@ def test_a_remembered_refusal_counts_where_it_came(
     assert refused == "failed", "the next test had the same request accepted"
     # In one process the memory has the judgment of its time. The end of a run by file changes
     # only the test in which the refusal came.
-    assert remembers == ("failed" if earlier and workers is None else "skipped")
+    assert remembers == ("failed" if earlier and workers is None else "xfailed")
 
 
 @pytest.mark.parametrize("workers", [None, 0, 2], ids=["one-process", "files", "two-workers"])
@@ -240,7 +252,7 @@ def test_what_works_later_was_not_missing(tmp_path: Path, workers: int | None) -
     found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
     assert found == {
         "test_a.py::test_import": "failed",
-        "test_a.py::test_key": "skipped",  # no other test had this kind of object accepted
+        "test_a.py::test_key": "xfailed",  # no other test had this kind of object accepted
         "test_b.py::test_ok": "passed",
     }
     assert "later in this run, in" in (out / "report.jsonl").read_text(encoding="utf-8")
@@ -255,16 +267,80 @@ def _said(text: str) -> tuple[bool, bool, bool]:
     return answered, "worked in others" in text, "does not support" in text
 
 
-def test_the_notice_knows_what_worked_in_other_files(
+def _notes_of(log: Path, field: str) -> list[str]:
+    records = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+    return [record[field] for record in records if field in record]
+
+
+def test_a_function_is_noted_once_in_a_process(tmp_path: Path) -> None:
+    units = _suite(tmp_path, {"test_a.py": _WORKS + _WORKS.replace("test_works", "test_again")})
+    _run(tmp_path / "out", units)
+    noted = _notes_of(tmp_path / "out" / "report.jsonl", WORKS)
+    assert "C_CreateObject" in noted and len(noted) == len(set(noted))
+
+
+_PLAIN = """
+def test_no(module):
+    module.gone = True
+    pytest.skip("C_SeedRandom is not supported by the module, so its refusal shows nothing")
+"""
+_SEEDS = """
+from pkcs11_check.raw.rv import note_works
+def test_seeds(): note_works("C_SeedRandom")
+"""
+
+
+@pytest.mark.parametrize("workers", [None, 0], ids=["one-process", "files"])
+@pytest.mark.parametrize(
+    ("bodies", "end"),
+    [([_PLAIN], "skipped"), ([_PLAIN, _SEEDS], "xfailed"), ([_SEEDS, _PLAIN], "xfailed")],
+)
+def test_a_skip_in_its_own_words_is_compared_too(
+    tmp_path: Path, bodies: list[str], end: str, workers: int | None
+) -> None:
+    units = _suite(tmp_path, {f"test_{n}.py": body for n, body in enumerate(bodies)})
+    out = tmp_path / "out"
+    _run_all(out, units, workers)
+    results = _load(out / "results.json")
+    found = _verdicts(results, out / "report.jsonl")
+    assert {each for name, each in found.items() if name.endswith("test_no")} == {end}
+    assert results["summary"][end] == 1
+    assert _notes_of(out / "report.jsonl", ASSUMED_MISSING) == (
+        [] if workers is None and bodies[0] == _SEEDS else ["C_SeedRandom"]
+    )
+
+
+def test_two_shards_are_compared_too(tmp_path: Path) -> None:
+    """The shard without the function has only skips. Merged, they are expected failures."""
+    units = _suite(tmp_path, {"test_a.py": _PLAIN, "test_b.py": _SEEDS})
+    outs = [tmp_path / name for name in ("one", "two")]
+    for out, unit in zip(outs, units, strict=True):
+        assert _run(out, [unit])[0] == 0
+    assert _load(outs[0] / "results.json")["summary"]["skipped"] == 1
+    merged, again = tmp_path / "merged", tmp_path / "again"
+    merge_shard_dirs(outs, merged)
+    merge_shard_dirs([merged], again)
+    for out in (merged, again):
+        results = _load(out / "results.json")
+        ends = {"test_a.py::test_no": "xfailed", "test_b.py::test_seeds": "passed"}
+        assert _verdicts(results, out / "report.jsonl") == ends
+        assert (results["summary"]["skipped"], results["summary"]["xfailed"]) == (0, 1)
+        text = (out / "report.jsonl").read_text(encoding="utf-8")
+        assert "test_seeds (in shard two, this test was in shard one) [C_SeedRandom: " in text
+
+
+def test_a_function_that_works_elsewhere_gets_no_notice(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fixture = _REFUSED.split("def test_import(")[0]
     units = _suite(tmp_path, {"test_a.py": _WORKS, "test_b.py": fixture + _ONE})
     out = tmp_path / "out"
+    ends = {"test_a.py::test_works": "passed", "test_b.py::test_no": "xfailed"}
     for resume in (False, True):  # nothing is left to run the second time
         _run(out, units, resume=resume)
         said = capsys.readouterr().err
-        assert _said(said) == (True, True, False), said
+        assert _said(said) == (False, False, False), said
+        assert _verdicts(_load(out / "results.json"), out / "report.jsonl") == ends
     plain = tmp_path / "plain"
     _run_plain(plain, *units)
     capsys.readouterr()
@@ -275,16 +351,16 @@ def test_the_notice_knows_what_worked_in_other_files(
         junit_path=tmp_path / "junit.xml",
     )
     said = capsys.readouterr().err
-    assert _said(said) == (True, True, False), said
-    told = [each.text or "" for each in ET.parse(tmp_path / "junit.xml").iter("system-out")]
-    assert [_said(each) for each in told if "C_CreateObject" in each] == [(True, True, False)]
+    assert _said(said) == (False, False, False), said
+    told = [each.get("message") or "" for each in ET.parse(tmp_path / "junit.xml").iter("skipped")]
+    assert len(told) == 1 and "the module offers C_CreateObject" in told[0]
 
 
 def test_without_the_counts_the_notice_says_only_the_answer(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fixture = _REFUSED.split("def test_import(")[0]
-    units = _suite(tmp_path, {"test_a.py": _WORKS, "test_b.py": fixture + _ONE})
+    units = _suite(tmp_path, {"test_b.py": fixture + _ONE})
     xml = tmp_path / "junit.xml"
     more: dict[str, Any] = {"report_config": IsolatedReportConfig("junit", xml)}
     _run(tmp_path / "out", units, **more)

@@ -3470,8 +3470,11 @@ def _adopt_recovery_child(rs: Any, child: int, base: int, *, label: str, leg: st
                     f"({ckr_name(exc.rv)}); ownership unproved"
                 ),
             )
-        pytest.skip(
-            f"{label}: {leg} child label unreadable ({ckr_name(exc.rv)}); ownership unproved"
+        skip_refused(
+            exc.rv,
+            f"{label}: {leg} child label unreadable ({ckr_name(exc.rv)}); ownership unproved",
+            label=f"{label}: {leg} derive",
+            operation="C_GetAttributeValue",
         )
     claimed = attr_or_record(
         read,

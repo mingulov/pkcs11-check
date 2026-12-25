@@ -85,7 +85,20 @@ def encode_edwards_curve_name_parameters(name: str) -> bytes:
     return bytes([0x13, len(raw)]) + raw
 
 
+#: The two ways to name an Edwards curve give different names.
+_NAMES: dict[bytes, str] = {
+    **{oid: name for name, oid in _CURVE_OIDS.items()},
+    **{encode_edwards_curve_name_parameters(name): name for name in _EDWARDS_CURVE_NAMES},
+}
+
+
+def named_curve(ec_params: bytes) -> str | None:
+    """The name of the curve in a CKA_EC_PARAMS, or None if it is not one of the known ones."""
+    return _NAMES.get(ec_params)
+
+
 __all__ = [
     "encode_edwards_curve_name_parameters",
     "encode_named_curve_parameters",
+    "named_curve",
 ]

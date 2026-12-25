@@ -41,7 +41,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.raw.without_login import random_never_worked
 from pkcs11_check.testcases._probes.runner import run_probe
-from pkcs11_check.testcases.conftest import assert_no_module_fault, classify_negative_rv
+from pkcs11_check.testcases.conftest import (
+    assert_no_module_fault,
+    classify_negative_rv,
+    fail_for_a_vendor_code,
+)
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
@@ -142,6 +146,8 @@ def judge_second_login(
             pytest.skip(f"{NEEDS_NO_LOGIN}: {operation} returned {ckr_name(rv)}")
     if rv != CKR_OK:
         require_state(rs, sh, USER_STATES, label=f"{label}: login state afterwards")
+    if expected == CKR_USER_ALREADY_LOGGED_IN:
+        fail_for_a_vendor_code(rv, expected, label=label, operation=operation)
     classify_negative_rv(rv, (expected,), label=label, operation=operation)
 
 
