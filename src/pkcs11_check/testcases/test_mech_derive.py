@@ -149,7 +149,6 @@ try:
         CKM_SHA512_224_KEY_DERIVATION,
         CKM_SHA512_256_KEY_DERIVATION,
         CKM_SHA512_KEY_DERIVATION,
-        CKM_SHA512_T_KEY_DERIVATION,
         CKM_SHAKE_128_KEY_DERIVATION,
         CKM_SHAKE_256_KEY_DERIVATION,
     )
@@ -162,7 +161,6 @@ try:
         int(CKM_SHA512_KEY_DERIVATION),
         int(CKM_SHA512_224_KEY_DERIVATION),
         int(CKM_SHA512_256_KEY_DERIVATION),
-        int(CKM_SHA512_T_KEY_DERIVATION),
         int(CKM_SHA3_224_KEY_DERIVATION),
         int(CKM_SHA3_256_KEY_DERIVATION),
         int(CKM_SHA3_384_KEY_DERIVATION),
@@ -170,6 +168,15 @@ try:
         int(CKM_SHAKE_128_KEY_DERIVATION),
         int(CKM_SHAKE_256_KEY_DERIVATION),
     }
+except ImportError:
+    pass
+
+# The one hash derivation with a parameter: the length of its result, t.
+_SHA512_T_DERIVE_ID: int = 0
+try:
+    from pkcs11_check.raw.types_std import CKM_SHA512_T_KEY_DERIVATION
+
+    _SHA512_T_DERIVE_ID = int(CKM_SHA512_T_KEY_DERIVATION)
 except ImportError:
     pass
 
@@ -1427,6 +1434,9 @@ class TestMechDerive:
                 f"{entry.mech_name}: needs CK_AES_CBC_ENCRYPT_DATA_PARAMS struct -- "
                 "covered in test_aes_kdf.py"
             )
+
+        if _SHA512_T_DERIVE_ID and mech_id == _SHA512_T_DERIVE_ID:
+            pytest.skip(f"{entry.mech_name}: needs t -- covered in test_sha512_t.py")
 
         try:
             # Dispatch to per-family helpers
