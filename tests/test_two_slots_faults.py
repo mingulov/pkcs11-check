@@ -407,6 +407,56 @@ def test_only_objects_with_the_label_of_the_test_are_destroyed(theirs: bool) -> 
     assert left == ([other] if theirs else [])
 
 
+class _Unlabelled(TwoTokenModule):
+    """Correct, but it does not show CKA_LABEL."""
+
+    def C_GetAttributeValue(self, sh: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+        rv = super().C_GetAttributeValue(sh, handle, wanted, n)
+        hidden = rv == 0 and int(wanted[0].type) == ck.CKA_LABEL
+        return int(ck.CKR_ATTRIBUTE_SENSITIVE) if hidden else rv
+
+
+@pytest.mark.parametrize("cls", [TwoTokenModule, _Unlabelled])
+def test_what_a_test_left_is_destroyed_by_its_label(cls: type[TwoTokenModule]) -> None:
+    """The module ended one object by itself, and a key of the user has the number now."""
+    module = cls()
+    with _two(module) as (two, _):
+        side = two.second
+        with_label, without = side.object_named(b"mine"), side.aes_key()
+        lost = side.cipher_key()
+        users = _Object(SLOTS[1], None, True, {int(ck.CKA_LABEL): b"the user's"})
+        module.objects[lost] = users
+        side.tidy()
+        assert not side.made and not {with_label, without} & module.objects.keys()
+    assert module.objects == {lost: users}
+
+
+def test_no_number_of_a_dead_object_is_kept_after_a_logout() -> None:
+    name, first = "test_a_logout_counts_for_one_token", {"acting": TESTED}
+    (case,) = (each for each in CASES if each[1] == name and dict(each[2]) == first)
+    with _two(TwoTokenModule()) as (two, _):
+        two.tested.object_named(b"private", private=True)
+        getattr(case[0](), case[1])(two, **dict(case[2]))
+        assert not two.tested.made
+
+
+@pytest.mark.parametrize("rv", [0, ck.CKR_FUNCTION_FAILED])
+def test_the_number_that_a_refused_copy_leaves_is_not_destroyed(rv: int) -> None:
+    class Copies(TwoTokenModule):
+        def C_CopyObject(self, sh: int, handle: int, *args: Any) -> int:  # noqa: N802
+            if rv == 0:
+                return super().C_CopyObject(sh, handle, *args)
+            args[-1]._obj.value = 5000
+            return int(rv)
+
+    module = Copies("one table of handles")
+    module.objects[5000] = _Object(SLOTS[1], None, False, {int(ck.CKA_LABEL): b"the user's"})
+    (case,) = (c for c in CASES if c[1] == "test_copy" and not dict(c[2])["private"])
+    outcome, _ = _run(module, case)
+    assert outcome == ("xfailed" if rv else "failed")
+    assert [h for h in module.objects if h >= 1000] == [5000]
+
+
 def test_an_object_of_the_second_token_with_the_same_number_is_left_alone() -> None:
     class Same(TwoTokenModule):
         """Both tokens count their objects from one, and the second one has them all."""

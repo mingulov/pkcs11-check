@@ -101,7 +101,7 @@ from pkcs11_check.testcases._further_session import (
     READ_WRITE,
     check_session_count_refusal,
 )
-from pkcs11_check.testcases._own_objects import hides_the_label
+from pkcs11_check.testcases._own_objects import NO_OBJECT, hides_the_label
 
 TESTED, SECOND = "the tested token", "the second token"
 _USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
@@ -140,8 +140,8 @@ class Side:
     #: A session of a token without this may be in the user state at any time.
     login_required: bool = True
     writable: bool = True
-    #: The session objects that a test made and has not destroyed.
-    made: list[int] = field(default_factory=list)
+    #: The session objects that a test made and has not destroyed: handle -> label.
+    made: dict[int, bytes] = field(default_factory=dict)
     #: The handles of dead objects. Another object, also one of the user, may have the number.
     ended: set[int] = field(default_factory=set)
 
@@ -210,12 +210,16 @@ class Side:
     # -- objects -------------------------------------------------------------------
 
     def _make(self, function: str, attributes: Sequence[PackedAttribute], *mechanism: Any) -> int:
+        given = {int(each.attribute.type): each.storage for each in attributes}
+        if int(CKA_LABEL) not in given:  # `tidy` has to know it again
+            named = attr_bytes(CKA_LABEL, new_label())
+            attributes = [*attributes, named]
+            given[int(CKA_LABEL)] = named.storage
         wanted, made = template(*attributes), CK_OBJECT_HANDLE(0)
         self.need(function, self.sh, *mechanism, wanted.ptr, wanted.count, byref(made))
         self.ended.discard(int(made.value))
-        stored = [each.storage.value for each in attributes if each.attribute.type == CKA_TOKEN]
-        if stored == [0]:
-            self.made.append(int(made.value))
+        if int(CKA_TOKEN) in given and given[int(CKA_TOKEN)].value == 0:
+            self.made[int(made.value)] = bytes(given[int(CKA_LABEL)])
         return int(made.value)
 
     def object_named(self, label: bytes, *, token: bool = False, private: bool = False) -> int:
@@ -322,8 +326,22 @@ class Side:
                 continue
             if self.ask("C_DestroyObject", self.sh, handle) == CKR_OK:
                 self.ended.add(handle)
-            if handle in self.made:
-                self.made.remove(handle)
+            self.made.pop(handle, None)
+
+    def tidy(self) -> None:
+        """Destroy the session objects that the test left.
+
+        A module may have ended them by itself, and an object of the user may have the number
+        now. So each one has to show its label, or a search has to find it by the label.
+        """
+        for handle, label in tuple(self.made.items()):
+            rv, found = self.label_of(handle)
+            if rv == CKR_OK and found == label:
+                self.destroy(handle)
+            elif rv not in NO_OBJECT and hides_the_label(rv, found):
+                with suppress(RefusedError):
+                    self.destroy_named(label)
+        self.made.clear()
 
     def destroy_named(self, label: bytes) -> None:
         """Destroy what a search finds, unless it is an object with another label.
