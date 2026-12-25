@@ -53,7 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers
+from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers, test_buffers
 from pkcs11_check.testcases import _usable_sizes as sizes
 from pkcs11_check.testcases._probes import ckr_raw_buffer, output_length
 from pkcs11_check.testcases._usable_sizes import AES, EC, ML_KEM, RSA, with_usable_size
@@ -537,3 +537,36 @@ def test_the_key_of_the_oversize_probe_has_the_length_of_the_token(
     )
     key, value = output_length._setup_key(token, 1, int(CKK_AES))
     assert (key, value and len(value), imported) == (7, 16, [16])
+
+
+class _Signer3072:
+    """A token with RSA of 3072 bits only: its signatures are 384 bytes long."""
+
+    def C_SignInit(self, *_args: Any) -> int:  # noqa: N802
+        return int(CKR_OK)
+
+    def C_SignUpdate(self, *_args: Any) -> int:  # noqa: N802
+        return int(CKR_OK)
+
+    def C_SignFinal(self, _sh: int, out: Any, length: Any) -> int:  # noqa: N802
+        short = out is not None and length._obj.value < 384
+        length._obj.value = 384
+        return int(CKR_BUFFER_TOO_SMALL) if short else int(CKR_OK)
+
+
+def test_buffer_tests_of_signatures_take_the_length_of_the_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def keypair(_rs: Any) -> tuple[int, int]:
+        with_usable_size(RSA, 2048, _Token(3072).make)
+        return 8, 9
+
+    monkeypatch.setattr(test_buffers, "_gen_rsa_sign_buffer_keypair", keypair)
+    monkeypatch.setattr(test_buffers, "sign_single", lambda *_a, **_k: bytes(384))
+    monkeypatch.setattr(test_buffers, "verify_single", lambda *_a, **_k: True)
+    monkeypatch.setattr(test_buffers, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(test_buffers, "skip_unless_mechanism_flag", lambda *_a: None)
+    monkeypatch.setattr(test_buffers.key_login, "log_in", lambda *_a: None)
+    rs = SimpleNamespace(raw=_Signer3072(), sh=1)
+    test_buffers.TestSignBufferSizes().test_sign_empty(rs)
+    test_buffers.TestOutputBufferEdgeCases().test_sign_final_buffer_too_small_then_correct(rs)
