@@ -71,6 +71,7 @@ def test_a_module_without_a_limit_gets_no_additional_call() -> None:
         int(ck.CKR_ENCRYPTED_DATA_LEN_RANGE),
         MEMORY,
         int(ck.CKR_HOST_MEMORY),
+        int(ck.CKR_TOKEN_RESOURCE_EXCEEDED),
     ],
 )
 def test_a_limit_is_an_expected_failure_with_both_sizes(code: int) -> None:
@@ -144,7 +145,9 @@ def test_a_size_that_was_accepted_before_is_a_contradiction(accepted: int) -> No
     assert _records()[0][0] == "self_contradiction"
 
 
-@pytest.mark.parametrize("code", [MEMORY, int(ck.CKR_HOST_MEMORY)])
+@pytest.mark.parametrize(
+    "code", [MEMORY, int(ck.CKR_HOST_MEMORY), int(ck.CKR_TOKEN_RESOURCE_EXCEEDED)]
+)
 def test_a_token_may_run_out_of_memory_later(code: int) -> None:
     module = _Module(1 << 20, code)
     _ask(module, 1 << 20)
