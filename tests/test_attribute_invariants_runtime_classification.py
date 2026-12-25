@@ -402,8 +402,8 @@ def test_generated_origin_wrong_mechanism_remains_hard_contradiction(
     assert record.outcome == "fail"
 
 
-def test_generated_aes_origin_local_false_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(pytest.xfail.Exception):
+def test_generated_aes_origin_local_false_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(Failed, match="CKA_LOCAL is False, but the module generated the key"):
         _run_generated_aes_origin(
             monkeypatch,
             {CKA_LOCAL: False, CKA_KEY_GEN_MECHANISM: int(CKM_AES_KEY_GEN)},

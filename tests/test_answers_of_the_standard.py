@@ -13,6 +13,7 @@ from _pytest.outcomes import Failed, Skipped, XFailed
 from pkcs11_check import classification as C  # noqa: N812 - existing convention
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_LOCAL,
     CKF_DECRYPT,
     CKF_ENCRYPT,
     CKF_UNWRAP,
@@ -32,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import (
     conftest,
     test_always_authenticate,
+    test_attribute_defaults,
     test_dual_function,
     test_hkdf_extended,
     test_mech_flags,
@@ -264,3 +266,23 @@ def test_an_attribute_is_never_named_as_a_return_code() -> None:
         )
     ]
     assert named == []
+
+
+@pytest.mark.parametrize(
+    ("group", "name", "given"),
+    [
+        ("TestSecretKeyDefaults", "test_local_is_true", (1,)),
+        ("TestKeyPairDefaults", "test_public_key_local", (1, 2)),
+        ("TestKeyPairDefaults", "test_private_key_local", (1, 2)),
+    ],
+)
+def test_a_generated_key_that_is_not_local_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, group: str, name: str, given: tuple[int, ...]
+) -> None:
+    """The attribute is true "if and only if" the token made the key (v3.2 section 4.8)."""
+    module = test_attribute_defaults
+    monkeypatch.setattr(module, "read_attributes", lambda *_a, **_k: {CKA_LOCAL: False})
+    rs = SimpleNamespace(raw=None, sh=1)
+    with pytest.raises(Failed):
+        getattr(getattr(module, group)(), name)((rs, *given))
+    assert C.get_records()[-1].reason == "self_contradiction"

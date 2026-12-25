@@ -243,10 +243,10 @@ def _classify_generated_key_origin_invariant(
     """Classify linked generated-key origin attributes.
 
     A generated key should report ``CKA_LOCAL=True`` and identify the mechanism
-    that created it. If the module honestly omits either attribute, or reports
-    only the isolated, ABI-valid ``CKA_LOCAL`` value wrong, this test cannot
+    that created it. If the module honestly omits either attribute, this test cannot
     evaluate the linked-origin contradiction and records xfail. A malformed
-    present Boolean is a hard wrong-result finding. Once the module claims the
+    present Boolean is a hard wrong-result finding, and CK_FALSE contradicts the
+    call that made the key ("if and only if", v3.2 section 4.8). Once the module claims the
     key is local, a wrong ``CKA_KEY_GEN_MECHANISM`` contradicts the generated
     key's known origin and is a failure. Each present field is evaluated
     independently so one omitted field cannot hide a contradiction in the other.
@@ -292,14 +292,14 @@ def _classify_generated_key_origin_invariant(
                 )
             )
         elif local_value is not True:
-            deviations.append(
+            hard_results.append(
                 record_as(
-                    "honest_deviation",
+                    "self_contradiction",
                     kind="metadata",
                     label=label,
                     operation="C_GetAttributeValue",
                     mechanism="CKM_AES_KEY_GEN",
-                    summary=f"{label}: CKA_LOCAL is not True (isolated wrong value)",
+                    summary=f"{label}: CKA_LOCAL is False, but the module generated the key",
                     detail={
                         "attribute": {"name": "CKA_LOCAL", "id": int(CKA_LOCAL)},
                         "expected": True,
@@ -533,14 +533,14 @@ def _classify_imported_key_origin_invariant(
                     )
                 )
         elif local_value is not False:
-            deviations.append(
+            hard_results.append(
                 record_as(
-                    "honest_deviation",
+                    "self_contradiction",
                     kind="metadata",
                     label=label,
                     operation="C_GetAttributeValue",
                     inherit_mechanism=False,
-                    summary=f"{label}: CKA_LOCAL is not False (isolated wrong value)",
+                    summary=f"{label}: CKA_LOCAL is True, but the module did not generate the key",
                     detail={
                         "attribute": {"name": "CKA_LOCAL", "id": int(CKA_LOCAL)},
                         "expected": False,

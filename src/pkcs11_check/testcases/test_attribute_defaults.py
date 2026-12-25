@@ -183,7 +183,7 @@ class TestSecretKeyDefaults:
                 reference="PKCS#11 v3.2: CKA_LOCAL True if key generated on token",
             )
             classify(
-                "honest_deviation",
+                "self_contradiction",
                 kind="metadata",
                 label="CKA_LOCAL default (generated AES key)",
                 spec_ref="PKCS#11 v3.2",
@@ -309,7 +309,7 @@ class TestKeyPairDefaults:
                 reference="PKCS#11 v3.2: CKA_LOCAL True if key generated on token",
             )
             classify(
-                "honest_deviation",
+                "self_contradiction",
                 kind="metadata",
                 label="CKA_LOCAL default (RSA public key)",
                 spec_ref="PKCS#11 v3.2",
@@ -337,7 +337,7 @@ class TestKeyPairDefaults:
                 reference="PKCS#11 v3.2: CKA_LOCAL True if key generated on token",
             )
             classify(
-                "honest_deviation",
+                "self_contradiction",
                 kind="metadata",
                 label="CKA_LOCAL default (RSA private key)",
                 spec_ref="PKCS#11 v3.2",
