@@ -100,6 +100,36 @@ def test_a_lost_process_leaves_the_other_functions_unknown(report: Any) -> None:
     assert _row(text, "C_Sign") == ["C_Sign", "UNKNOWN", "?", "?", "?", "?"]
 
 
+@pytest.mark.parametrize("status", ["crashed", "timeout", "incomplete"])
+@pytest.mark.parametrize("trace", [False, True])
+def test_a_run_that_lost_all_its_calls_is_not_guessed(
+    report: Any, monkeypatch: pytest.MonkeyPatch, status: str, trace: bool
+) -> None:
+    """A run without ``coverage``, as after a crash with ``--isolation none``."""
+    unit: dict[str, Any] = {"target": "testcases/test_probe.py", "status": status}
+    unit["counts"] = {"passed": 1, status: 1}
+    if status == "incomplete":
+        unit = {**unit, "status": "passed", "incomplete": True, "counts": {"passed": 1}}
+    real = json.dumps
+
+    def without_coverage(payload: Any, **options: Any) -> str:
+        if isinstance(payload, dict) and payload.pop("coverage", None) is not None:
+            payload["units"] = [unit]
+        return real(payload, **options)
+
+    monkeypatch.setattr("tests.test_compliance_called_functions.json.dumps", without_coverage)
+    data = json.loads(report("json", {"x": 1}, trace=trace))
+    assert "the results have no calls" in data["coverage_gap"]
+    states = {name: row["status"] for name, row in data["functions"].items()}
+    assert states.pop("C_Digest") == ("PASS" if trace else "UNKNOWN")
+    assert set(states.values()) == {"UNKNOWN"}
+    if not trace:
+        assert data["aggregate"]["functions_called"] is None
+        assert data["aggregate"]["functions_tested"] is None
+        text = report("summary", {"x": 1})
+        assert "Functions: unknown: the results have no calls" in " ".join(text.split())
+
+
 def test_a_run_that_called_nothing_has_a_real_zero(report: Any) -> None:
     empty = {"function_coverage": {"called_names": [], "called_counts": {}}}
     assert "Functions: 0/104 called\n" in report("summary", empty)

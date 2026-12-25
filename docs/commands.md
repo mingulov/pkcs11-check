@@ -623,7 +623,7 @@ The report lists the standard mechanisms and functions, and says which of them t
 uv run pkcs11-check test --module /path/to/module.so --rv-trace --output json --output-file results.json
 ```
 
-`UNKNOWN` is a function without a recorded call in a run that lost some of its records. Without `--results` nothing is known about the functions.
+`UNKNOWN` is a function without a recorded call in a run that lost some of its records. If the run lost all of them, for example after a crash with `--isolation none`, every function is `UNKNOWN`: the report does not guess from the names of the test files. Without `--results` nothing is known about the functions.
 
 When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
 

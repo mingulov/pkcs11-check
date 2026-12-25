@@ -167,6 +167,8 @@ def _print_summary(report: dict[str, object]) -> None:
         console.print(f"\n[bold]Functions:[/bold] {called}/{funcs_total} called{more}")
     elif tested is not None:
         console.print(f"\n[bold]Functions:[/bold] {tested}/{funcs_total} tested{more}")
+    elif gap:
+        console.print(f"\n[bold]Functions:[/bold] unknown: {escape(str(gap))}", soft_wrap=True)
     else:
         console.print("\n[bold]Functions:[/bold] unknown without --results")
     if called and any(info.get("status") == "CALLED" for info in functions.values()):
