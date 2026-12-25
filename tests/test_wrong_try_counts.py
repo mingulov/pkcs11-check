@@ -159,6 +159,7 @@ _TESTS: tuple[tuple[type, str], ...] = (
     (test_pin.TestWrongPIN, "test_correct_pin_after_wrong_attempt"),
     (test_pin.TestWrongPIN, "test_wrong_pin_does_not_reveal_objects"),
     (test_pin.TestPINEdgeCases, "test_very_long_pin"),
+    (test_pin.TestPINEdgeCases, "test_pin_with_an_extra_character"),
     (test_pin.TestPINEdgeCases, "test_unicode_pin"),
     (test_pin.TestPINEdgeCases, "test_null_bytes_in_pin"),
     (test_so_pin.TestSOLogin, "test_so_login_wrong_pin"),
@@ -237,6 +238,7 @@ DESTRUCTIVE = {
     "test_correct_pin_after_wrong_attempt": (1, 0),
     "test_wrong_pin_does_not_reveal_objects": (1, 0),
     "test_very_long_pin": (1, 0),
+    "test_pin_with_an_extra_character": (1, 0),
     "test_unicode_pin": (1, 0),
     "test_null_bytes_in_pin": (1, 0),
     "test_so_login_wrong_pin": (0, 1),
@@ -267,8 +269,9 @@ def test_a_counted_try_is_not_repeated_where_the_flags_show_it(
     token = Counting(resets=False, empty_name_counted=True)
     cls = next(c for c, n in _TESTS if n == name)
     _session(monkeypatch, token, [(cls, name), (cls, name)], CONFIG)
-    # test_pin's own guard does not ask for COUNT_LOW: it spends tries until the last one.
-    assert token.tries[int(CKU_USER)] == (2 if cls.__module__.endswith("test_pin") else 1)
+    # Most of test_pin does not ask for COUNT_LOW: it spends tries until the last one.
+    until_the_last = cls.__module__.endswith("test_pin") and "extra" not in name
+    assert token.tries[int(CKU_USER)] == (2 if until_the_last else 1)
 
 
 WRONG_PIN_TESTS = [
@@ -312,6 +315,7 @@ def _not_skipped(monkeypatch: pytest.MonkeyPatch, cls: type, name: str, token: C
         (test_ckr_session.TestLoginErrors, "test_wrong_pin"),
         (test_v30_session.TestCLoginUser, "test_c_login_user_wrong_pin"),
         (test_pin.TestPINEdgeCases, "test_very_long_pin"),
+        (test_pin.TestPINEdgeCases, "test_pin_with_an_extra_character"),
     ],
 )
 @pytest.mark.parametrize("fault", ["resets", "login_required"])
@@ -459,6 +463,7 @@ test_pin.py::_try_login
 test_pin.py::test_correct_pin_after_wrong_attempt
 test_pin.py::test_empty_pin_rejected
 test_pin.py::test_null_bytes_in_pin
+test_pin.py::test_pin_with_an_extra_character
 test_pin.py::test_unicode_pin
 test_pin.py::test_very_long_pin
 test_pin.py::test_wrong_pin_does_not_reveal_objects
@@ -531,8 +536,8 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     assert "A default run sends one wrong user PIN" in text
     if document.endswith("commands.md"):
         for stated in (
-            "Up to 66 wrong user tries",
-            "so up to 68",
+            "Up to 67 wrong user tries",
+            "so up to 69",
             "up to 4 wrong SO tries",
             "two in the worst",
         ):

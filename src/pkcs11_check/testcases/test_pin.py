@@ -184,6 +184,19 @@ class TestPINEdgeCases:
             judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a 256-char PIN")
         _judge_locked_claim(rv)
 
+    def test_pin_with_an_extra_character(self, p11_raw_session: Any, p11_config: Any) -> None:
+        """The right PIN with one more character is a wrong PIN."""
+        pin = get_pin_bytes(p11_config)
+        assert pin is not None  # spared_pin skips without one
+        rs = p11_raw_session
+        guard_user_lockout(rs, p11_config, require_pristine=True)
+        with _session_for_call(rs) as test_sh, logged_out(rs, pin):
+            rv = _try_login(rs.raw, test_sh, pin + pin[:1])  # digits stay digits
+            judge_wrong_pin(
+                rs, rv, _INVALID_PIN_CKRS, label="C_Login with an extra character after the PIN"
+            )
+        _judge_locked_claim(rv)
+
     def test_unicode_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Unicode characters in PIN - should fail cleanly."""
         rs = p11_raw_session
