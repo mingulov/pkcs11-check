@@ -347,7 +347,8 @@ def test_a_refused_change_of_an_attribute(
     [
         (VENDOR, "xfail"),
         (int(ck.CKR_KEY_SIZE_RANGE), "xfail"),
-        *((code, "fail") for code in (*NO_REASON_RVS, UNDEFINED)),
+        (int(ck.CKR_GENERAL_ERROR), "xfail"),  # the refusal is right, the code is poor
+        *((code, "fail") for code in (*NO_REASON_RVS, UNDEFINED) if code != ck.CKR_GENERAL_ERROR),
         (int(ck.CKR_SESSION_READ_ONLY), "pass"),
     ],
 )
