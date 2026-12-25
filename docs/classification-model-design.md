@@ -295,7 +295,8 @@ C_SignInit"); `CKR_OPERATION_NOT_VALIDATED` is the sanctioned validation-policy 
    both `CKR_SIGNATURE_INVALID` and `CKR_SIGNATURE_LEN_RANGE` are the wrong answer, also if the
    module gives it to every signature with one hash or key size: a module that does not take
    those says so with a code about the mechanism, its parameters or the key. The rule and its
-   limits are in `testcases/_genuine_data.py`.
+   limits are in `testcases/_genuine_data.py`. Every other refusal of a genuine signature goes
+   through `judge_refused_genuine`: a clean one is xfail, but fails after the same had worked.
 
 The refinements are provider-general: discrimination is by return code, probe effect, and
 CKO_VALIDATION capability only.
