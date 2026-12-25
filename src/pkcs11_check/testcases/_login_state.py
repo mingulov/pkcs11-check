@@ -89,7 +89,6 @@ def skip_if_random_wants_a_login(rs: Any, rv: int, p11_config: Any) -> None:
             "length": 4,
         },
         pin=None,
-        timeout=60,
         coverage="session",
         interface=getattr(p11_config, "interface", "auto"),
     )
