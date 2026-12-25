@@ -16,17 +16,18 @@ teardown + rv-trace are handled by ``probe_main`` atexit.
 Dispatch on ``extra["probe"]`` (one child body each):
   ``"encrypt_init"`` -> generate an AES key, then ``C_EncryptInit`` with NULL mech
   ``"decrypt_init"`` -> generate an AES key, then ``C_DecryptInit`` with NULL mech
-  ``"sign_init"``    -> ``C_SignInit`` with NULL mech
-  ``"verify_init"``  -> ``C_VerifyInit`` with NULL mech
+  ``"sign_init"``    -> generate an AES key, then ``C_SignInit`` with NULL mech
+  ``"verify_init"``  -> generate an AES key, then ``C_VerifyInit`` with NULL mech
   ``"digest_init"``  -> ``C_DigestInit`` with NULL mech
   ``"generate_key"`` -> ``C_GenerateKey`` with NULL mech
-  ``"wrap_key"``     -> ``C_WrapKey`` with NULL mech
-  ``"derive_key"``   -> ``C_DeriveKey`` with NULL mech
+  ``"wrap_key"``     -> generate an AES key, then ``C_WrapKey`` with NULL mech
+  ``"derive_key"``   -> generate an AES key, then ``C_DeriveKey`` with NULL mech
 
 Output protocol (byte-identical to the legacy child, for ``assert_ckr_subprocess_ok``):
   ``CKR:0x{rv:08x}``                                          -- return value of the call
   ``OK``                                                      -- probe reached its expected CKR
-  ``SETUP_REFUSED:C_GenerateKey:0x{rv:08x}``  -- keygen setup reject
+  ``NO_KEY:C_GenerateKey:0x{rv:08x}``         -- the token made no key: handle 0 is used
+  ``SETUP_REFUSED:C_GenerateKey:0x{rv:08x}``  -- a fault while the key was made; the end
 
 A wrong CK_RV trips the child ``assert`` (non-zero exit) -> the parent reports a child
 failure; a crash (returncode < 0) is a provider crash finding.
@@ -40,26 +41,27 @@ Launch with ``coverage="session"`` and ``pin=pin_from_config(p11_config)``.
 from __future__ import annotations
 
 import ctypes
-from ctypes import byref, cast
 from typing import Any
 
 from pkcs11_check.raw.faults import null_pointer
-from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.types_std import (
-    CK_ATTRIBUTE_PTR,
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
+    CKA_DERIVE,
     CKA_ENCRYPT,
-    CKA_TOKEN,
-    CKA_VALUE_LEN,
-    CKM_AES_KEY_GEN,
+    CKA_EXTRACTABLE,
+    CKA_SIGN,
+    CKA_VERIFY,
+    CKA_WRAP,
     CKR_ARGUMENTS_BAD,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._probe_key import SECRET_KEY, probe_aes_key
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # NULL mechanism pointer: acceptable CKR codes for operation-init functions
@@ -76,8 +78,8 @@ _NULL_MECH_OK = (
 )
 
 
-def _template_ptr(attrs: Any) -> Any:
-    return cast(attrs.array, CK_ATTRIBUTE_PTR)
+# Only for a token that makes no key: the call has key handle 0 as well.
+_BAD_HANDLE = (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID, CKR_WRAPPING_KEY_HANDLE_INVALID)
 
 
 def _judge(rv: int, *allowed: int) -> None:
@@ -85,48 +87,34 @@ def _judge(rv: int, *allowed: int) -> None:
     print("OK" if rv in allowed else f"OTHER_CKR:{int(rv)}")
 
 
-def _init_with_null_mech(ctx: ProbeContext, *, encrypt: bool, label: str) -> None:
-    """Generate an AES key then call C_{En,De}cryptInit with a NULL mechanism."""
-    attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 32),
-        attr_bool(CKA_ENCRYPT if encrypt else CKA_DECRYPT, True),
-        attr_bool(CKA_TOKEN, False),
-    )
-    mech_kg = mech_simple(CKM_AES_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    rv = ctx.raw.C_GenerateKey(
-        ctx.sh, mech_kg.byref(), _template_ptr(attrs), attrs.count, byref(key)
-    )
-    if rv != CKR_OK:
-        print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
+def _judge_with_key(rv: int, key: int, *allowed: int) -> None:
+    print(f"CKR:0x{rv:08x}")
+    _judge(rv, *allowed, *(() if key else _BAD_HANDLE))
+
+
+def _init_with_null_mech(ctx: ProbeContext, function: str, use: int) -> None:
+    """Call ``function`` with a NULL mechanism and an AES key for that ``use``."""
+    if (key := probe_aes_key(ctx, use)) is None:
         return
     # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
-    init = ctx.raw.C_EncryptInit if encrypt else ctx.raw.C_DecryptInit
-    rv = init(ctx.sh, null_pointer().pointer, key.value)
-    print(f"CKR:0x{rv:08x}")
-    _judge(rv, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
+    rv = getattr(ctx.raw, function)(ctx.sh, null_pointer().pointer, key)
+    _judge_with_key(rv, key, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
 
 
 def _encrypt_init(ctx: ProbeContext) -> None:
-    _init_with_null_mech(ctx, encrypt=True, label="encrypt")
+    _init_with_null_mech(ctx, "C_EncryptInit", CKA_ENCRYPT)
 
 
 def _decrypt_init(ctx: ProbeContext) -> None:
-    _init_with_null_mech(ctx, encrypt=False, label="decrypt")
+    _init_with_null_mech(ctx, "C_DecryptInit", CKA_DECRYPT)
 
 
 def _sign_init(ctx: ProbeContext) -> None:
-    # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
-    rv = ctx.raw.C_SignInit(ctx.sh, null_pointer().pointer, 0)
-    print(f"CKR:0x{rv:08x}")
-    _judge(rv, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
+    _init_with_null_mech(ctx, "C_SignInit", CKA_SIGN)
 
 
 def _verify_init(ctx: ProbeContext) -> None:
-    # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
-    rv = ctx.raw.C_VerifyInit(ctx.sh, null_pointer().pointer, 0)
-    print(f"CKR:0x{rv:08x}")
-    _judge(rv, *_NULL_MECH_OK)  # audit-ok: v3.0 NULL-mech cancel = CKR_OK
+    _init_with_null_mech(ctx, "C_VerifyInit", CKA_VERIFY)
 
 
 def _digest_init(ctx: ProbeContext) -> None:
@@ -143,33 +131,24 @@ def _generate_key(ctx: ProbeContext) -> None:
 
 
 def _wrap_key(ctx: ProbeContext) -> None:
+    # One key for both: the standard does not forbid that a key wraps itself.
+    if (key := probe_aes_key(ctx, CKA_WRAP, CKA_EXTRACTABLE)) is None:
+        return
     out_len = ctypes.c_ulong(256)
-    rv = ctx.raw.C_WrapKey(ctx.sh, null_pointer().pointer, 0, 0, None, ctypes.byref(out_len))
-    print(f"CKR:0x{rv:08x}")
-    # Providers may validate the NULL mechanism first, or the deliberately invalid
-    # zero object handles first.
-    _judge(
-        rv,
-        CKR_ARGUMENTS_BAD,
-        CKR_KEY_HANDLE_INVALID,
-        CKR_OBJECT_HANDLE_INVALID,
-        CKR_MECHANISM_INVALID,
-    )
+    rv = ctx.raw.C_WrapKey(ctx.sh, null_pointer().pointer, key, key, None, ctypes.byref(out_len))
+    _judge_with_key(rv, key, CKR_ARGUMENTS_BAD, CKR_MECHANISM_INVALID)
 
 
 def _derive_key(ctx: ProbeContext) -> None:
+    if (key := probe_aes_key(ctx, CKA_DERIVE)) is None:
+        return
     # PKCS#11 v3.2: NULL mech ptr => ARGUMENTS_BAD; some modules interpret it as MECHANISM_INVALID
-    key = ctypes.c_ulong(0)
-    rv = ctx.raw.C_DeriveKey(ctx.sh, null_pointer().pointer, 0, None, 0, ctypes.byref(key))
-    print(f"CKR:0x{rv:08x}")
-    _judge(
-        rv,
-        CKR_ARGUMENTS_BAD,
-        CKR_MECHANISM_INVALID,
-        CKR_MECHANISM_PARAM_INVALID,
-        CKR_KEY_HANDLE_INVALID,
-        CKR_OBJECT_HANDLE_INVALID,
+    secret = template_from_dict(SECRET_KEY)
+    new = ctypes.c_ulong(0)
+    rv = ctx.raw.C_DeriveKey(
+        ctx.sh, null_pointer().pointer, key, secret.ptr, secret.count, ctypes.byref(new)
     )
+    _judge_with_key(rv, key, CKR_ARGUMENTS_BAD, CKR_MECHANISM_INVALID, CKR_MECHANISM_PARAM_INVALID)
 
 
 _PROBES = {

@@ -11,13 +11,13 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.testcases._probes import ckr_v30_raw, ckr_v32_raw
-from pkcs11_check.testcases.ckr import test_ckr_v30_raw, test_ckr_v32_raw
+from pkcs11_check.testcases._probes import ckr_raw_args_bad, ckr_v30_raw, ckr_v32_raw
+from pkcs11_check.testcases.ckr import test_ckr_raw_args_bad, test_ckr_v30_raw, test_ckr_v32_raw
 
 UNDEFINED = 0x1234
 #: Where a function has its keys, and where the template of a new key.
-KEYS = {"C_WrapKeyAuthenticated": (2, 3)}
-TEMPLATES = {"C_EncapsulateKey": 3, "C_DecapsulateKey": 3}
+KEYS = {"C_WrapKeyAuthenticated": (2, 3), "C_WrapKey": (2, 3)}
+TEMPLATES = {"C_EncapsulateKey": 3, "C_DecapsulateKey": 3, "C_DeriveKey": 3}
 
 
 class KeyFirst:
@@ -73,6 +73,10 @@ def _v32(out: str, func: str) -> None:
     test_ckr_v32_raw._check(0, out, "", func)
 
 
+def _args(out: str, func: str) -> None:
+    test_ckr_raw_args_bad._assert_ok(0, out, "", func)
+
+
 WRONG, BAD = int(ck.CKR_MECHANISM_INVALID), int(ck.CKR_ARGUMENTS_BAD)
 #: The probe, its parent, what the parent calls it, and the right answer to its fault.
 PROBES = [
@@ -86,7 +90,15 @@ PROBES = [
     (ckr_v32_raw, "decapsulate_wrong_mechanism", _v32, "C_DecapsulateKey", WRONG),
     (ckr_v32_raw, "decapsulate_null_pointers", _v32, "C_DecapsulateKey_NULLs", BAD),
     (ckr_v32_raw, "wrap_auth_wrong_mechanism", _v32, "C_WrapKeyAuthenticated", WRONG),
+    (ckr_raw_args_bad, "encrypt_init", _args, "C_EncryptInit(NULL mech)", BAD),
+    (ckr_raw_args_bad, "decrypt_init", _args, "C_DecryptInit(NULL mech)", BAD),
+    (ckr_raw_args_bad, "sign_init", _args, "C_SignInit(NULL mech)", BAD),
+    (ckr_raw_args_bad, "verify_init", _args, "C_VerifyInit(NULL mech)", BAD),
+    (ckr_raw_args_bad, "wrap_key", _args, "C_WrapKey(NULL mech)", BAD),
+    (ckr_raw_args_bad, "derive_key", _args, "C_DeriveKey(NULL mech)", BAD),
 ]
+#: The start of an operation with a NULL mechanism ends another one, so CKR_OK is right as well.
+ENDS = {"encrypt_init", "decrypt_init", "sign_init", "verify_init"}
 every_probe = pytest.mark.parametrize(
     ("module", "probe", "parent", "name", "right"), PROBES, ids=[each[1] for each in PROBES]
 )
@@ -123,8 +135,9 @@ def test_what_is_behind_the_key_is_reached(
 ) -> None:
     """A module that accepts the fault does so behind the key lookup, and that is a failure."""
     raw = KeyFirst(ck.CKR_OK)
-    assert verdict(module, probe, parent, name, raw) == "fail"
-    assert raw.reached and C.get_records()[-1].reason == "accepted_invalid"
+    assert verdict(module, probe, parent, name, raw) == ("pass" if probe in ENDS else "fail")
+    assert raw.reached
+    assert probe in ENDS or C.get_records()[-1].reason == "accepted_invalid"
 
 
 @every_probe
