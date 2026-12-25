@@ -1017,6 +1017,7 @@ def _collect_counters_for_attempt(
     returncode: int,
     *,
     timed_out: bool = False,
+    state: FileRunState | None = None,
 ) -> None:
     """Collect one attempt's counter evidence into its child JSONL (best effort).
 
@@ -1036,7 +1037,17 @@ def _collect_counters_for_attempt(
         returncode=returncode,
         timed_out=timed_out,
         current_run=os.environ.get(RUN_ID_ENV, "").strip() or None,
+        attempt=_last_attempt(state, unit),
     )
+
+
+def _last_attempt(state: FileRunState | None, unit: str) -> int:
+    """The number of the unit's last process, as in its environment (``_counters_child_env``)."""
+    for process in reversed(state.process_observations if state is not None else []):
+        if process.get("target") == unit and process.get("parent_nodeid") is None:
+            attempt = process.get("attempt")
+            return attempt if isinstance(attempt, int) else 0
+    return 0
 
 
 def _verify_counters_application(
@@ -1449,7 +1460,7 @@ def _cache_attempt_report(
     # and retention untouched), and cache archived recovery sessions
     # alongside. Both are inert when disengaged / absent.
     _collect_counters_for_attempt(
-        unit, jsonl_path, status, returncode, timed_out=(status == "timeout")
+        unit, jsonl_path, status, returncode, timed_out=(status == "timeout"), state=run_state
     )
     jsonl_paths = _supplemented_cache_paths(state_file, unit, jsonl_paths or [jsonl_path])
     # FW2: reconcile cleanup evidence for EVERY attempt (including
@@ -4374,7 +4385,7 @@ def _run_isolated_pytest_units_impl(
                         )
                     if unit_jsonl_path is not None:
                         _collect_counters_for_attempt(
-                            unit, unit_jsonl_path, status, returncode, timed_out=True
+                            unit, unit_jsonl_path, status, returncode, timed_out=True, state=state
                         )
                         _write_unit_report_record_cache_from_jsonl_paths(
                             state_file,
