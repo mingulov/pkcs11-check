@@ -26,9 +26,9 @@ Settings and the start of a run:
 - The user PIN (option, variable or file) is tried once before the run. A
   wrong, locked, expired or never set PIN, or a token that is not initialized,
   ends the run with exit code 2.
-- The SO PIN is tried once too, if you give one and a selected file can use it.
-  A wrong or locked SO PIN ends the run with exit code 2, not with skipped
-  tests.
+- With `--destructive`, the SO PIN is tried once too, if you give one and a
+  selected file uses it. A wrong or locked SO PIN then ends the run with exit
+  code 2, not with skipped tests. Other runs never send it.
 - `--module` with a bare file name loads that file in every process.
 
 Runs without a user PIN, on a token that requires a login:
