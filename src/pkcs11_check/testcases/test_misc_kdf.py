@@ -2926,8 +2926,12 @@ class TestByteKdfTypeAndLength:
                 _handle_refused_permitted_derive(rs, rv, child, label=label, mechanism=mech_name)
             handles.append(child)
             attrs = read_attributes(rs.raw, rs.sh, child, [CKA_KEY_TYPE, CKA_VALUE])
-            key_type = attr_or_record(attrs, CKA_KEY_TYPE, label=f"{label}: CKA_KEY_TYPE")
-            value = attr_or_record(attrs, CKA_VALUE, label=f"{label}: CKA_VALUE")
+            key_type = attr_or_record(
+                attrs, CKA_KEY_TYPE, label=f"{label}: CKA_KEY_TYPE", strict_delivery=True
+            )
+            value = attr_or_record(
+                attrs, CKA_VALUE, label=f"{label}: CKA_VALUE", strict_delivery=True
+            )
         except CkrAssertionError as exc:
             _xfail_setup_refusal(
                 exc.rv,
