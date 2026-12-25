@@ -39,7 +39,7 @@ uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A
 
 `info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
 
-`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when `C_GetMechanismInfo` returns `CKR_OK` for a mechanism but leaves a field unset. The text then names each missing part. Wrong options give 2.
+`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when a call fails or `C_GetMechanismInfo` returns `CKR_OK` but does not set a key size. The text then names each missing part. Mechanism flags that the module does not set are only a warning, because `info` does not show flags. Wrong options give 2.
 
 | Attribute | Matches |
 |---|---|

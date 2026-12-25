@@ -57,6 +57,9 @@ Exit codes:
 - With `--isolation none`, a crash or `exit` gives exit code 1, and no matching
   test exits 2 (0.3.5: 1).
 - `doctor` fails when the module describes none of its mechanisms.
+- `info` exits 3 when it could read only a part, for example when a call fails
+  or the module does not set a key size. Mechanism flags that it does not set
+  are a warning with exit code 0.
 - `compliance-report` no longer says "0 supported" when it could not ask: the
   count is `null`, and it exits 2 for a missing slot, 3 for a refusal.
 - Damaged input files end with one line and exit 2, not with a traceback. So
@@ -234,7 +237,9 @@ Which tests run:
 
 ### Changed reports and exit codes
 
-- A crash or early exit of the module is one crash in every isolation mode.
+- In every isolation mode, a crash of the module is one crash. An early exit is
+  one failure in `results.json` and a crash finding in the conformance report.
+  Both make the run incomplete.
 - With `--isolation none`, a crash or `exit` now gives exit code 1 and a new
   `results.json`. The command uses two processes; debuggers must follow them.
 - With `--isolation file` or `--stop-on-failure`, tests that did not run
