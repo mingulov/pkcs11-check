@@ -31,7 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_NO_EVENT,
     CKR_OK,
 )
-from pkcs11_check.testcases._wrong_refusal import judge_refused_call
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call, leaves_nothing
 from pkcs11_check.testcases.conftest import classify_negative_rv, fail_for_a_vendor_code
 
 pytestmark = pytest.mark.access
@@ -105,4 +105,10 @@ class TestWaitForSlotEventErrors:
         label = "C_WaitForSlotEvent(CKF_DONT_BLOCK) without an event"
         # CKR_NO_EVENT is an answer that a client needs, and not the refusal of a request.
         fail_for_a_vendor_code(rv, CKR_NO_EVENT, label=label, operation="C_WaitForSlotEvent")
-        judge_refused_call(rv, acceptable, label=label, function="C_WaitForSlotEvent")
+        judge_refused_call(
+            rv,
+            acceptable,
+            label=label,
+            function="C_WaitForSlotEvent",
+            happened=leaves_nothing,
+        )

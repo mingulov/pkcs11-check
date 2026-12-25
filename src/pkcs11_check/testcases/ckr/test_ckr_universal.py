@@ -104,6 +104,7 @@ class TestUniversalRealTriggers:
             (CKR_SESSION_HANDLE_INVALID, CKR_ARGUMENTS_BAD),
             label="C_GetSessionInfo with an invalid session handle",
             function="C_GetSessionInfo",
+            happened=lambda: "it wrote CK_SESSION_INFO" if any(bytes(session_info)) else "",
         )
 
     def test_cryptoki_not_initialized_via_subprocess(self, p11_config: Any) -> None:

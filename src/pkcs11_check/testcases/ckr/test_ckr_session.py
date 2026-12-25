@@ -15,7 +15,8 @@ import pytest
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly
 from pkcs11_check.raw.bootstrap import open_session as _raw_open_session
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.recipes import get_session_info
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
@@ -61,6 +62,18 @@ def open_session(raw: Any, slot_id: int, flags: int) -> int:
         raise
 
 
+def _opened(rs: Any, session: int) -> str:
+    """`Look` for a session that a refused C_OpenSession opened."""
+    if not session:
+        return ""
+    try:
+        get_session_info(rs.raw, session)
+    except CkrAssertionError:
+        return ""  # some other number
+    close_session_quietly(rs.raw, session)
+    return "the session exists"
+
+
 class TestOpenSessionErrors:
     """Error conditions for C_OpenSession (Sec.5.6.1)."""
 
@@ -88,6 +101,7 @@ class TestOpenSessionErrors:
             (CKR_SLOT_ID_INVALID,),
             label="C_OpenSession with an invalid slot",
             function="C_OpenSession",
+            happened=lambda: _opened(rs, sh.value),
         )
 
 

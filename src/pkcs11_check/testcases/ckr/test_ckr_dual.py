@@ -37,7 +37,7 @@ from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases._wrong_refusal import judge_refused_call
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call, leaves_nothing
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -55,7 +55,12 @@ def _assert_operation_subprocess_ok(
         if line.startswith("OTHER_RV:"):
             _marker, function, code = line.split(":")
             judge_refused_call(
-                int(code), (expected,), label=context, function=function, kind="lifecycle"
+                int(code),
+                (expected,),
+                label=context,
+                function=function,
+                kind="lifecycle",
+                happened=leaves_nothing,  # a call for a length, and a start
             )
     assert "OK:" in result.stdout, (
         f"{context}: child subprocess did not emit an OK marker; "

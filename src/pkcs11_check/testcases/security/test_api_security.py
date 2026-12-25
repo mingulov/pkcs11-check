@@ -9,10 +9,12 @@ Tests are marked @security - results are security findings, not correctness fail
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Callable, Iterator
+import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NoReturn
 
 import pytest
@@ -46,7 +48,6 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     read_attributes,
     set_attributes,
-    told_attribute,
     wrap_key,
 )
 from pkcs11_check.raw.recipes import gen_aes_key as _raw_gen_aes_key
@@ -146,7 +147,14 @@ from pkcs11_check.testcases._wrap_choice import (
     WrapMechanism,
     wrap_mechanism_or_skip,
 )
-from pkcs11_check.testcases._wrong_refusal import judge_wrong_refusal
+from pkcs11_check.testcases._wrong_refusal import (
+    Look,
+    fail_if_key_came_out,
+    judge_wrong_refusal,
+    key_in_output,
+    left_with_label,
+    told_as,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -271,22 +279,19 @@ def _return_if_policy_reject(
     exc: AssertionError,
     allowed_rvs: tuple[Any, ...],
     *,
-    function: str = "C_SetAttributeValue",
-    unchanged: Callable[[], bool] = lambda: True,
+    function: str,
+    happened: Look,
 ) -> None:
-    """``unchanged`` tells whether the object is as before after a refusal with another code."""
+    """``happened`` looks for the change after a refusal with a code that does not fit."""
     if is_known_error(exc, allowed_rvs):
         return
-    if isinstance(exc, CkrAssertionError):
-        classify_rv_validity_or_none(
-            exc.rv,
-            label="a change that the policy forbids",
-            operation=exc.operation or function,
-            kind="policy",
-        )
-    if unchanged():
-        what = "a change that the policy forbids"
-        judge_wrong_refusal(exc, allowed_rvs, function=function, label=f"{function}: {what}")
+    judge_wrong_refusal(
+        exc,
+        allowed_rvs,
+        function=function,
+        label="a change that the policy forbids",
+        happened=happened,
+    )
     raise exc
 
 
@@ -491,6 +496,7 @@ class TestWrapDecryptOracle:
                         "(one key may both wrap it and decrypt the wrapped bytes)",
                     )
                 except AssertionError as exc:
+                    fail_if_key_came_out(exc, "C_Decrypt of a wrapped, protected key")
                     _return_if_policy_reject_or_xfail_runtime(
                         exc,
                         policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -498,6 +504,7 @@ class TestWrapDecryptOracle:
                         msg="API security wrap-decrypt operation is not operational",
                     )
             except AssertionError as exc:
+                fail_if_key_came_out(exc, "C_WrapKey of a key that is not extractable")
                 if wrap is not _ORACLE_ECB and is_known_error(exc, _WRAP_DECRYPT_POLICY_BLOCK_RVS):
                     _prove_wrap_route(rs, wrap)
                 if isinstance(exc, CkrAssertionError) and exc.operation == "C_WrapKey":
@@ -508,6 +515,7 @@ class TestWrapDecryptOracle:
                         _WRAP_DECRYPT_POLICY_BLOCK_RVS,
                         function="C_WrapKey",
                         label="C_WrapKey of a key that is not extractable",
+                        happened=partial(key_in_output, exc),
                     )
                 _return_if_policy_reject_or_xfail_runtime(
                     exc,
@@ -755,9 +763,8 @@ class TestAttributeEscalation:
                 _return_if_policy_reject(
                     exc,
                     _ATTR_POLICY_REJECT_RVS,
-                    unchanged=lambda: (
-                        told_attribute(rs.raw, rs.sh, key_h, CKA_EXTRACTABLE) is not True
-                    ),
+                    function="C_SetAttributeValue",
+                    happened=lambda: told_as(rs, key_h, CKA_EXTRACTABLE, True),
                 )
                 return
             _judge_accepted_change(rs, key_h, CKA_EXTRACTABLE, True)
@@ -778,9 +785,8 @@ class TestAttributeEscalation:
                 _return_if_policy_reject(
                     exc,
                     _ATTR_POLICY_REJECT_RVS,
-                    unchanged=lambda: (
-                        told_attribute(rs.raw, rs.sh, key_h, CKA_SENSITIVE) is not False
-                    ),
+                    function="C_SetAttributeValue",
+                    happened=lambda: told_as(rs, key_h, CKA_SENSITIVE, False),
                 )
                 return
             _judge_accepted_change(rs, key_h, CKA_SENSITIVE, False)
@@ -798,9 +804,10 @@ class TestAttributeLaunderingViaCopy:
     def test_copy_cannot_escalate_extractable(self, p11_raw_session: Any) -> None:
         """Copying a non-extractable key with CKA_EXTRACTABLE=True must fail."""
         rs = p11_raw_session
+        label = f"copy-{uuid.uuid4().hex[:12]}"  # a copy gets it too
         key_h = _gen_api_security_aes_key(
             rs,
-            attrs={CKA_EXTRACTABLE: False, CKA_COPYABLE: True},
+            attrs={CKA_EXTRACTABLE: False, CKA_COPYABLE: True, CKA_LABEL: label},
         )
         try:
             # policy claim/effect-check. claimed = the original key reads back
@@ -838,16 +845,22 @@ class TestAttributeLaunderingViaCopy:
                 finally:
                     destroy_quietly(rs.raw, rs.sh, copy_h)
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS, function="C_CopyObject")
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    function="C_CopyObject",
+                    happened=lambda: left_with_label(rs, label, key_h, CKA_EXTRACTABLE),
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
     def test_copy_cannot_downgrade_sensitive(self, p11_raw_session: Any) -> None:
         """Copying with CKA_SENSITIVE=False when original is True must fail."""
         rs = p11_raw_session
+        label = f"copy-{uuid.uuid4().hex[:12]}"  # a copy gets it too
         key_h = _gen_api_security_aes_key(
             rs,
-            attrs={CKA_SENSITIVE: True, CKA_COPYABLE: True},
+            attrs={CKA_SENSITIVE: True, CKA_COPYABLE: True, CKA_LABEL: label},
         )
         try:
             try:
@@ -870,7 +883,12 @@ class TestAttributeLaunderingViaCopy:
                 finally:
                     destroy_quietly(rs.raw, rs.sh, copy_h)
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS, function="C_CopyObject")
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    function="C_CopyObject",
+                    happened=lambda: left_with_label(rs, label, key_h, CKA_SENSITIVE),
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 

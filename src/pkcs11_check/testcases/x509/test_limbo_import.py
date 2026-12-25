@@ -10,6 +10,7 @@ the others also get the subject, issuer and serial number, copied from it byte b
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
@@ -28,6 +29,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._import_negotiation import RefusalCodes
+from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, left_with_label
 from pkcs11_check.testcases.conftest import (
     TRUSTED_USER_SET_REJECT_RVS,
     assert_correct,
@@ -208,11 +210,19 @@ class TestLimboCertImport:
                                 CKA_TOKEN: False,
                             },
                         )
+                        what = "import of a certificate with CKA_TRUSTED=TRUE by a user"
+                        if e.rv not in tuple(_TRUSTED_FLAG_REFUSALS):
+                            fail_if_it_happened(
+                                e.rv,
+                                function="C_CreateObject",
+                                label=what,
+                                happened=partial(left_with_label, rs, label, h, CKA_TRUSTED),
+                            )
                         # The same certificate works without the flag, so it was about that.
                         negative_rv_record(
                             e.rv,
                             _TRUSTED_FLAG_REFUSALS,
-                            label="import of a certificate with CKA_TRUSTED=TRUE by a user",
+                            label=what,
                             kind="policy",
                             operation="C_CreateObject",
                         )

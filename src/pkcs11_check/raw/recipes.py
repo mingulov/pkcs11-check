@@ -530,13 +530,13 @@ _MAY_BE_ABOUT_THE_BUFFER = (
 
 
 def _keep_output(refused: CkrAssertionError, function: str, buffer: Any) -> None:
-    """Keep what a refused decryption wrote: before the call the buffer was zero."""
-    if function == "C_Decrypt":
+    """Keep what a refused decryption or wrap wrote: before the call the buffer was zero."""
+    if function in ("C_Decrypt", "C_WrapKey"):
         refused.__dict__["output_left"] = bytes(buffer)
 
 
 def output_left_by(refused: BaseException | None) -> bytes:
-    """The output buffer of a refused C_Decrypt, empty if ``refused`` is about something else."""
+    """The output buffer of a refused C_Decrypt or C_WrapKey, empty after anything else."""
     left = getattr(refused, "output_left", b"")
     return left if isinstance(left, bytes) else b""
 

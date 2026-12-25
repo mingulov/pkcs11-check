@@ -49,7 +49,7 @@ def read_closed(
         if not refuses_the_request(exc.rv):
             raise
         refused = exc.rv
-    written = _bytes_written(rs, handle, attribute)
+    written = bytes_written(rs, handle, attribute)
     if label is not None:
         why = f"and wrote {written} bytes of it" if written else "so the reason is unproven"
         record_as(
@@ -66,7 +66,7 @@ def read_closed(
     return closed
 
 
-def _bytes_written(rs: Any, handle: int, attribute: Any) -> int:
+def bytes_written(rs: Any, handle: int, attribute: Any) -> int:
     """How many bytes a read into a large empty buffer leaves there, whatever its code."""
     if ATTR_VALUE_TYPES.get(int(attribute)) == "template":
         return 0  # the buffer has pointers then, and shows no secret

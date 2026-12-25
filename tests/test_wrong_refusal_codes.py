@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -10,7 +11,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.testcases._probes import ckr_dual as dual_probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._wrong_refusal import refuses_the_request
@@ -22,6 +23,7 @@ from pkcs11_check.testcases.ckr import (
     test_ckr_universal,
 )
 from pkcs11_check.testcases.security import test_api_security, test_handle_reuse, test_tookan
+from pkcs11_check.testcases.x509 import test_limbo_import
 from tests._scripted_objects import ObjectStore, through_the_call_layer
 
 _VENDOR = 0x80000001
@@ -31,6 +33,14 @@ _GONE = [
     int(ck.CKR_OBJECT_HANDLE_INVALID),
     int(ck.CKR_DEVICE_ERROR),
     int(ck.CKR_HOST_MEMORY),
+    int(ck.CKR_TOKEN_RESOURCE_EXCEEDED),
+    int(ck.CKR_FIPS_SELF_TEST_FAILED),
+    int(ck.CKR_LIBRARY_LOAD_FAILED),
+    int(ck.CKR_TOKEN_NOT_RECOGNIZED),
+    int(ck.CKR_TOKEN_NOT_INITIALIZED),
+    int(ck.CKR_SESSION_COUNT),
+    int(ck.CKR_PENDING),
+    int(ck.CKR_FUNCTION_CANCELED),
 ]
 
 
@@ -154,8 +164,164 @@ def test_a_value_that_comes_with_a_wrong_code(monkeypatch: pytest.MonkeyPatch, c
 
 @pytest.mark.parametrize("check", _CHANGES, ids=lambda check: check.__name__)
 def test_a_refused_change_that_happened(monkeypatch: pytest.MonkeyPatch, check: Any) -> None:
-    module = _Refuses(_WRONG[0], changes=True)
-    assert _outcome(lambda: check(_session(module, monkeypatch))) == "raised"
+    for code in (*_WRONG, _VENDOR):
+        C.clear()
+        module = _Refuses(code, changes=True)
+        assert _outcome(lambda module=module: check(_session(module, monkeypatch))) == "fail"
+        (record,) = C.get_records()
+        assert (record.reason, record.severity) == ("self_contradiction", "CRITICAL")
+        assert "it was done all the same" in record.summary
+
+
+@pytest.mark.parametrize("check", _CHANGES, ids=lambda check: check.__name__)
+def test_a_refused_change_that_cannot_be_read(monkeypatch: pytest.MonkeyPatch, check: Any) -> None:
+    """The attribute is not known any more. That is no proof that it is as before."""
+
+    class Hides(_Refuses):
+        def C_GetAttributeValue(self, s: int, handle: int, template: Any, count: int) -> int:  # noqa: N802
+            template[0].ulValueLen = ck.CK_UNAVAILABLE_INFORMATION
+            return int(ck.CKR_ATTRIBUTE_TYPE_INVALID)
+
+    assert _outcome(lambda: check(_session(Hides(_WRONG[2]), monkeypatch))) == "fail"
+    (record,) = C.get_records()
+    assert (record.reason, record.severity) == ("probe_incomplete", "HIGH")
+
+
+class _Copies(_Refuses):
+    """Refuses to copy, and makes the copy (``copies``), or cannot search (``blind``)."""
+
+    copies = blind = False
+
+    def C_CopyObject(self, *args: Any) -> int:  # noqa: N802
+        if self.copies:
+            ObjectStore.C_CopyObject(self, *args)
+        return self.code
+
+    def matches(self, wanted: dict[int, bytes]) -> list[int]:
+        return [] if self.blind else super().matches(wanted)
+
+
+@pytest.mark.parametrize("code", [*_WRONG, _VENDOR], ids=hex)
+@pytest.mark.parametrize("check", _COPIES, ids=lambda check: check.__name__)
+def test_a_refused_copy_that_exists(monkeypatch: pytest.MonkeyPatch, check: Any, code: int) -> None:
+    for copies, blind, reason in (
+        (False, False, "nonspec_reject"),
+        (True, False, "self_contradiction"),
+        (False, True, "probe_incomplete"),
+    ):
+        C.clear()
+        module = _Copies(code)
+        module.copies, module.blind = copies, blind
+        rs = _session(module, monkeypatch)
+        wanted = "xfail" if reason == "nonspec_reject" else "fail"
+        assert _outcome(lambda rs=rs: check(rs)) == wanted, reason
+        if not (code == _VENDOR and wanted == "xfail"):
+            assert [record.reason for record in C.get_records()] == [reason]
+        assert module.objects == {}, "the copy is destroyed as well"
+
+
+@pytest.mark.parametrize("writes", [False, True])
+@pytest.mark.parametrize("code", [*_WRONG, _VENDOR, int(ck.CKR_KEY_UNEXTRACTABLE)], ids=ckr_name)
+def test_a_refused_wrap(monkeypatch: pytest.MonkeyPatch, code: int, writes: bool) -> None:
+    """The wrapped key in the buffer is as good as CKR_OK for the one who can decrypt it."""
+
+    class Wraps(_Refuses):
+        def C_WrapKey(self, *args: Any) -> int:  # noqa: N802
+            output, length = args[4], args[5]
+            length._obj.value = 16
+            if output is None:
+                return int(ck.CKR_OK)
+            if writes:
+                output[:16] = range(16)
+            return code
+
+    module = Wraps(code)
+    rs = _session(module, monkeypatch)
+    rs.has_mechanism_flag = lambda *_args: True
+    monkeypatch.setattr(test_api_security, "require_operational_aes_keygen", lambda _rs: None)
+    monkeypatch.setattr(
+        test_api_security, "_raw_gen_aes_key", lambda *_args, attrs: rs.generate(rs, attrs=attrs)
+    )
+    check = test_api_security.TestWrapDecryptOracle().test_wrap_decrypt_combination_prevented
+    right = code == ck.CKR_KEY_UNEXTRACTABLE
+    assert _outcome(lambda: check(rs)) == ("fail" if writes else "pass" if right else "xfail")
+    if writes:
+        assert "wrote 15 bytes into the buffer" in C.get_records()[0].summary
+
+
+@pytest.mark.parametrize("leaks", [False, True])
+@pytest.mark.parametrize("code", [int(ck.CKR_GENERAL_ERROR), _VENDOR], ids=hex)
+def test_a_destroyed_object_that_still_gives_its_label(
+    monkeypatch: pytest.MonkeyPatch, code: int, leaks: bool
+) -> None:
+    class Remembers(_Refuses):
+        def C_GetAttributeValue(self, s: int, handle: int, template: Any, count: int) -> int:  # noqa: N802
+            template = [template._obj] if hasattr(template, "_obj") else template
+            if leaks and template[0].pValue:
+                ctypes.memmove(template[0].pValue, b"label", 5)
+            return code
+
+    rs = _session(Remembers(code), monkeypatch)
+    assert _outcome(lambda: _DESTROYED[0](rs)) == ("fail" if leaks else "xfail")
+
+
+@pytest.mark.parametrize(("handle", "wanted"), [(0, "xfail"), (7, "fail"), (9, "xfail")])
+def test_a_refused_session_that_exists(handle: int, wanted: str) -> None:
+    closed: list[int] = []
+
+    def open_session(*args: Any) -> int:
+        args[4]._obj.value = handle
+        return int(ck.CKR_GENERAL_ERROR)
+
+    raw = SimpleNamespace(
+        C_OpenSession=open_session,
+        C_GetSessionInfo=lambda session, _info: 0 if session == 7 else 0xB3,
+        C_CloseSession=lambda session: closed.append(session) or 0,
+    )
+    test = test_ckr_session.TestOpenSessionErrors().test_invalid_slot_id
+    assert _outcome(lambda: test(SimpleNamespace(raw=raw, sh=1, slot_id=0))) == wanted
+    assert closed == [7] * (wanted == "fail")
+
+
+@pytest.mark.parametrize(
+    ("trusted", "found", "wanted"),
+    [
+        (int(ck.CKR_GENERAL_ERROR), "only the other", "xfail"),
+        (int(ck.CKR_GENERAL_ERROR), "both", "fail"),
+        (int(ck.CKR_GENERAL_ERROR), "none", "fail"),
+        (_VENDOR, "both", "fail"),
+        (int(ck.CKR_ATTRIBUTE_READ_ONLY), "not asked", "pass"),
+    ],
+)
+def test_a_trusted_certificate(
+    monkeypatch: pytest.MonkeyPatch, trusted: int, found: str, wanted: str
+) -> None:
+    store = ObjectStore()
+    asked: list[str] = []
+
+    def add(_rs: Any, _der: bytes, extra_attrs: dict[Any, Any]) -> int:
+        made = SimpleNamespace(_obj=SimpleNamespace(value=0))
+        refused = ck.CKA_TRUSTED in extra_attrs
+        if not refused or found == "both":
+            store.add({int(k): _packed(v) for k, v in extra_attrs.items()}, made, "C_CreateObject")
+        if refused:
+            raise CkrAssertionError("C_CreateObject", rv=trusted, operation="C_CreateObject")
+        return int(made._obj.value)
+
+    def matches(wanted: dict[int, bytes]) -> list[int]:
+        asked.append("search")
+        return [] if found == "none" else ObjectStore.matches(store, wanted)
+
+    monkeypatch.setattr(store, "matches", matches)
+    monkeypatch.setattr(test_limbo_import, "import_cert_raw", add)
+    monkeypatch.setattr(test_limbo_import, "skip_unless_cert_storage", lambda _rs: None)
+    monkeypatch.setattr(test_limbo_import, "pem_to_der", lambda _pem: b"der")
+    rs = SimpleNamespace(raw=through_the_call_layer(store), sh=1)
+    test = test_limbo_import.TestLimboCertImport().test_import_trusted_certs
+    case = {"id": "case", "trusted_certs": ["pem"]}
+    assert _outcome(lambda: test(case, rs, None)) == wanted
+    assert bool(asked) == (found != "not asked")
+    assert store.objects == {}
 
 
 @pytest.mark.parametrize(

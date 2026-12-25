@@ -19,7 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SAVED_STATE_INVALID,
     CKR_STATE_UNSAVEABLE,
 )
-from pkcs11_check.testcases._wrong_refusal import judge_refused_call
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call, leaves_nothing
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = pytest.mark.access
@@ -45,6 +45,7 @@ class TestGetOperationStateErrors:
             acceptable,
             label="C_GetOperationState without an operation",
             function="C_GetOperationState",
+            happened=leaves_nothing,  # it only asked for a length
         )
 
 

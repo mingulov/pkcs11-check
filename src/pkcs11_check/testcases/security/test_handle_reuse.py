@@ -33,10 +33,11 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._closed_value import bytes_written
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._wrong_refusal import refuses_the_request
+from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, refuses_the_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -72,6 +73,11 @@ def _assert_destroyed_handle_error(
     )
 
 
+def _label_bytes(rs: Any, key: int) -> str:
+    written = bytes_written(rs, key, CKA_LABEL)
+    return f"it wrote {written} bytes of CKA_LABEL" if written else ""
+
+
 def _assert_read_destroyed_handle_fails(rs: Any, key: int) -> None:
     try:
         read_attributes(rs.raw, rs.sh, key, [CKA_LABEL])
@@ -79,6 +85,14 @@ def _assert_read_destroyed_handle_fails(rs: Any, key: int) -> None:
         if is_known_error(exc, HANDLE_ERRORS):
             return
         if isinstance(exc, CkrAssertionError):
+            if refuses_the_request(exc.rv):
+                fail_if_it_happened(
+                    exc.rv,
+                    function="C_GetAttributeValue",
+                    label="C_GetAttributeValue on a destroyed object handle",
+                    kind="lifecycle",
+                    happened=lambda: _label_bytes(rs, key),
+                )
             classify_rv_validity_or_none(
                 exc.rv,
                 label="C_GetAttributeValue on a destroyed object handle",

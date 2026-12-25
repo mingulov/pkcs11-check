@@ -113,7 +113,12 @@ def test_a_wrong_eddsa_signature() -> None:
 
 
 def _forbidden_change(exc: CkrAssertionError) -> None:
-    api_security._return_if_policy_reject(exc, (ck.CKR_ATTRIBUTE_READ_ONLY,))
+    api_security._return_if_policy_reject(
+        exc,
+        (ck.CKR_ATTRIBUTE_READ_ONLY,),
+        function="C_SetAttributeValue",
+        happened=lambda: "",
+    )
 
 
 @pytest.mark.parametrize(
@@ -162,7 +167,7 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
             raise _error(rv, "C_GetAttributeValue")
 
         monkeypatch.setattr(handle_reuse, "read_attributes", refuse)
-        rs = SimpleNamespace(raw=None, sh=1)
+        rs = SimpleNamespace(raw=SimpleNamespace(C_GetAttributeValue=lambda *_args: rv), sh=1)
         return _outcome(lambda: handle_reuse._assert_read_destroyed_handle_fails(rs, 7))
 
     assert read(VENDOR) == "xfail"
