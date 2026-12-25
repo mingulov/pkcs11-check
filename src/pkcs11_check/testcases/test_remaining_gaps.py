@@ -127,6 +127,7 @@ from pkcs11_check.testcases.ckr._subprocess import refused_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
+    fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
     require_mechanism_or_skip,
     skip_without_dual_operations,
@@ -1082,10 +1083,12 @@ class TestWaitForSlotEvent:
             # defined: the module implements the function pointer but declines slot-event
             # polling entirely -- capability absence, not a deviation, so skip.
             pytest.skip("Module exposes C_WaitForSlotEvent but does not implement it")
+        label, function = "C_WaitForSlotEvent non-blocking poll", "C_WaitForSlotEvent"
+        fail_for_a_vendor_code(rv, CKR_NO_EVENT, label=label, operation=function)
         classify_negative_rv(
             rv,
             (CKR_NO_EVENT,),
-            label="C_WaitForSlotEvent non-blocking poll",
+            label=label,
             allow_ok=True,
         )
 

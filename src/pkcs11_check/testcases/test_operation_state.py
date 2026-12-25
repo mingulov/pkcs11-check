@@ -31,7 +31,12 @@ from pkcs11_check.classification import (
     raise_for_record,
     record,
 )
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    ckr_name,
+    is_standard_ckr,
+    is_undefined_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OK
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
@@ -118,20 +123,22 @@ def _ckr_measurements(stdout: str, context: str) -> tuple[list[Classification], 
             # capability skip, not a provider xfail.  Keep ``found`` true so the
             # caller can decide after process-disposition inspection.
             continue
-        outcome, severity = derive_verdict("not_operational", "crypto")
+        reason, kind = "not_operational", "crypto"
+        what = f"is not operational; rejected with {ckr_name(rv)}"
+        if is_undefined_ckr(rv):
+            reason, kind = "self_contradiction", "metadata"
+            what = f"returned undefined CK_RV {ckr_name(rv)}"
+        outcome, severity = derive_verdict(reason, kind)
         records.append(
             Classification(
-                reason="not_operational",
+                reason=reason,
                 outcome=outcome,
                 severity=severity,
-                kind="crypto",
+                kind=kind,
                 label=context,
                 operation=parts[1].strip(),
                 actual_ckr=ckr_name(rv),
-                summary=(
-                    f"{context}: advertised operation {parts[1].strip()} is not operational; "
-                    f"rejected with {ckr_name(rv)}"
-                ),
+                summary=f"{context}: advertised operation {parts[1].strip()} {what}",
                 detail={"protocol_marker": "CKR", "operation": parts[1].strip()},
             )
         )

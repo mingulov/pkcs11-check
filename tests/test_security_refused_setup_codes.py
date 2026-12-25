@@ -83,6 +83,15 @@ def test_a_probe_reports_an_undefined_code(capsys: pytest.CaptureFixture[str]) -
     assert capsys.readouterr().out == f"SETUP_REFUSED:C_CreateObject:0x{_UNDEFINED:08x}\n"
 
 
+def test_an_error_known_by_its_call_goes_to_the_parent(capsys: pytest.CaptureFixture[str]) -> None:
+    """Most recipes do not name the function themselves; the call layer saw it."""
+    error = CkrAssertionError("refused", int(t.CKR_DEVICE_ERROR))
+    error.called = "C_GenerateKeyPair"
+    with _emit.refusals_go_to_the_parent():
+        raise error
+    assert capsys.readouterr().out == "SETUP_REFUSED:C_GenerateKeyPair:0x00000030\n"
+
+
 def _common(stdout: str) -> None:
     security.assert_subprocess_no_crash(0, stdout, "", context="probe")
 

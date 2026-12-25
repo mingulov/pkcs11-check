@@ -544,12 +544,12 @@ def test_node_readable_component_skips() -> None:
         _run_aes(fake)
 
 
-def test_node_device_error_read_skips_inconclusive() -> None:
-    """R4-F4: a call-level read failure proves nothing about the seal."""
+def test_node_device_error_read_xfails_visible() -> None:
+    """R4-F4: a call-level read failure proves nothing about the seal, but it is reported."""
     fake = _SealedNodeFake()
     fake.value_mode = "raise"
     fake.value_raise_rv = int(CKR_DEVICE_ERROR)
-    with pytest.raises(Skipped, match="inconclusive"):
+    with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         _run_aes(fake)
 
 

@@ -27,6 +27,7 @@ from pkcs11_check.raw.pack import mech_bytes, mech_simple, mech_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_pss
 from pkcs11_check.testcases import _import_negotiation as negotiation
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._well_formed import remembered_request
 
 AES = (int(ck.CKK_AES), None, None, 256, None, True)
 RSA = (int(ck.CKK_RSA), None, None, 2048, 65537, True)
@@ -141,6 +142,43 @@ def test_a_module_that_breaks_between_two_files_is_found(tmp_path: Path, code: i
     _another_process(tmp_path)
     assert _contradicts(tmp_path, _init(code, mech_simple(ck.CKM_AES_ECB)))
     assert _contradicts(tmp_path, _generate(code))
+
+
+@pytest.mark.parametrize("code", [*sorted(rv.NO_REASON_RVS), 0x80000010], ids=hex)
+def test_an_error_without_a_reason_is_compared_with_other_files(tmp_path: Path, code: int) -> None:
+    """An operation with other parameters, and an import with a value that may be disliked."""
+    modulus = shared_objects.ordinary_value(24)
+    key = {ck.CKA_CLASS: ck.CKO_PUBLIC_KEY, ck.CKA_KEY_TYPE: ck.CKK_RSA, ck.CKA_TOKEN: False}
+
+    def create(answer: int) -> Any:
+        module = SimpleNamespace(C_CreateObject=lambda *_a: int(answer))
+        try:
+            recipes.create_object(module, 1, key | {ck.CKA_MODULUS: modulus})  # type: ignore[arg-type]
+        except rv.CkrAssertionError as exc:
+            return exc
+        return None
+
+    _another_process(tmp_path)
+    assert _init(ck.CKR_OK, mech_ulong(ck.CKM_AES_MAC_GENERAL, 16)) is None
+    assert create(ck.CKR_OK) is None
+    _another_process(tmp_path)
+    assert _accepted_before(tmp_path, _init(code, mech_ulong(ck.CKM_AES_MAC_GENERAL, 16)))
+    assert _accepted_before(tmp_path, create(code))
+    assert not _accepted_before(tmp_path, _init(code, mech_simple(ck.CKM_AES_ECB)))
+
+
+@pytest.mark.parametrize("known", ["first", "second"])
+def test_a_request_with_two_names_is_found_by_either(tmp_path: Path, known: str) -> None:
+    def ask(name: str, code: int) -> None:
+        with remembered_request(1, name):
+            rv.expect_rv(code, ck.CKR_OK)
+
+    _another_process(tmp_path)
+    ask(known, int(ck.CKR_OK))
+    _another_process(tmp_path)
+    with pytest.raises(rv.CkrAssertionError) as caught, remembered_request(1, "second"):
+        ask("first", int(ck.CKR_DEVICE_ERROR))
+    assert _contradicts(tmp_path, caught.value)
 
 
 def test_nothing_is_shared_without_a_report_log(tmp_path: Path) -> None:
