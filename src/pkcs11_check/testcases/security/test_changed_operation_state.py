@@ -8,6 +8,7 @@ go on with a wrong result, but the process has to survive it.
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import CKF_DIGEST, CKM_SHA256, CKR_OK, CKR_SAVED_STATE_INVALID
+from pkcs11_check.testcases._further_session import READ_WRITE, check_session_count_refusal
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import classify_negative_rv, skip_unless_mechanism_flag
@@ -44,6 +46,31 @@ def _note_addresses(output: str) -> None:
         )
 
 
+def _note_untried(output: str) -> None:
+    """A module that is too slow for all positions must not look as good as a fast one."""
+    counts = [line.split(":") for line in _lines(output, "TRIED")]
+    if not counts or int(counts[-1][0]) == 0:
+        fail_as("probe_incomplete", label=_LABEL, summary=f"{_LABEL}: no position was tried")
+    tried, chosen = (int(each) for each in counts[-1])
+    if tried < chosen:
+        note(
+            f"{_LABEL}: only {tried} of {chosen} positions were tried, because the module is "
+            f"slow; nothing is known about the other {chosen - tried}",
+            ComplianceLevel.STANDARD,
+            test_id="C_SetOperationState",
+        )
+
+
+def _place(at: list[str]) -> str:
+    """Which position ended the process, as far as that can be known."""
+    if not at:
+        return _LABEL
+    text = f"{_LABEL} (position {at[-1]}"
+    if len(at) > 1:
+        text += f"; the {len(at) - 1} positions tried before it may have a part in it"
+    return f"{text})"
+
+
 def judge(output: str) -> None:
     """The verdict on the lines of the probe `changed_operation_state`."""
     if "UNSAVEABLE" in output.splitlines():
@@ -52,6 +79,7 @@ def judge(output: str) -> None:
     if not after:
         fail_as("probe_incomplete", label=_LABEL, summary=f"{_LABEL}: the probe has no result")
     _note_addresses(output)
+    _note_untried(output)
     for position in _lines(output, "GUARD")[:1]:
         fail_as(
             "self_contradiction",
@@ -75,7 +103,7 @@ def judge(output: str) -> None:
             kind="lifecycle",
             label=_LABEL,
             operation="C_Digest",
-            summary=f"after {_LABEL}, an ordinary digest in a new session does not work",
+            summary=f"after {_LABEL}, an ordinary digest does not work",
         )
     _judge_answers(_lines(output, "ANSWER"))
 
@@ -109,17 +137,29 @@ class TestChangedOperationState:
         skip_unless_mechanism_flag(p11_raw_session, CKM_SHA256, int(CKF_DIGEST))
         result = run_probe(
             "changed_operation_state",
-            {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
+            {
+                "module_path": str(p11_config.module),
+                "slot_id": p11_config.slot,
+                "seed": random.getrandbits(32),
+            },
             pin=pin_from_config(p11_config),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        at = _lines(result.stdout, "AT")
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
             result.stderr,
-            context=f"{_LABEL} (position {at[-1]})" if at else _LABEL,
+            context=_place(_lines(result.stdout, "AT")),
             observation=result.observation,
         )
+        if "OWN_SESSION" in result.stdout.splitlines():
+            rs = p11_raw_session
+            check_session_count_refusal(rs.raw, rs.slot_id, flags=READ_WRITE)
+            note(
+                f"{_LABEL}: the token gave no further session, so the session that saved the "
+                "state restored it",
+                ComplianceLevel.STANDARD,
+                test_id="C_SetOperationState",
+            )
         judge(result.stdout)
