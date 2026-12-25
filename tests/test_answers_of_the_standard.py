@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import (
+    conftest,
     test_always_authenticate,
     test_dual_function,
     test_hkdf_extended,
@@ -249,3 +252,15 @@ def test_one_operation_at_a_time_is_asked_about_the_flag(
     )
     test_dual_function._skip_if_one_at_a_time(_token({}), stdout)
     assert seen == (["C_EncryptInit"] if asked else [])
+
+
+def test_an_attribute_is_never_named_as_a_return_code() -> None:
+    folder = Path(conftest.__file__).parent
+    named = [
+        f"{path.relative_to(folder)}: {found}"
+        for path in folder.rglob("*.py")
+        for found in re.findall(
+            r"ckr_name\((?:int\()?(?:attr|cka|CKA)\w*\)", path.read_text("utf-8")
+        )
+    ]
+    assert named == []
