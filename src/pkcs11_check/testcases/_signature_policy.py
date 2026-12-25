@@ -174,6 +174,7 @@ def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
     try:
         yield
     except CkrAssertionError as exc:
+        exc.had_wrong_data()
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{mechanism}:{what}",

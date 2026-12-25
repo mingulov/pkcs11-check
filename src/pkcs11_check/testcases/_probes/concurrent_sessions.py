@@ -296,6 +296,19 @@ def _open_first(raw: RawPKCS11, slot: int, flags: int) -> int:
         raise RefusedError("C_OpenSession", error.rv) from None
 
 
+def _try_further_session(raw: RawPKCS11, slot: int, flags: int) -> None:
+    """One thread alone opens a second session, so a refusal is not taken for one of threads."""
+    try:
+        session = open_session(raw, slot, flags)
+    except UnconfirmedSessionHandleError:
+        return  # the threads find it as well, and it has a verdict of its own there
+    except CkrAssertionError as error:
+        if error.rv == CKR_SESSION_COUNT:
+            return  # a limit, which the threads work with
+        raise RefusedError("C_OpenSession", error.rv) from None
+    _call(raw, "C_CloseSession", session)
+
+
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     raw = ctx.raw
     name, threads, rounds = str(extra["workload"]), int(extra["threads"]), int(extra["rounds"])
@@ -330,6 +343,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             for key in kept:
                 destroy_quietly(raw, session, key)
         work.unique.clear()
+        _try_further_session(raw, slot, flags)
     except (RefusedError, CkrAssertionError) as error:
         if error.rv == CKR_USER_NOT_LOGGED_IN and not pin:
             _print({"no_pin": True})

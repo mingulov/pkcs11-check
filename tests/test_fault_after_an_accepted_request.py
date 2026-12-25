@@ -12,23 +12,31 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
-from pkcs11_check.raw import known_state
+from pkcs11_check.raw import known_state, recipes
 from pkcs11_check.raw import rv as raw_rv
+from pkcs11_check.raw.pack import mech_bytes, mech_ctr, mech_gcm, mech_oaep, mech_simple
 from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_LABEL,
+    CKG_MGF1_SHA256,
+    CKM_AES_CBC,
+    CKM_AES_CTR,
     CKM_AES_ECB,
+    CKM_AES_GCM,
     CKM_ECDSA,
     CKM_RSA_PKCS_OAEP,
+    CKM_SHA256,
     CKM_SHA256_HMAC,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_REMOVED,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
+    CKR_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa, test_cctv_rfc6979
 from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
@@ -36,6 +44,7 @@ from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.ckr import _ckr_spec as spec
 from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_encrypt, test_ckr_verify
 from pkcs11_check.testcases.security import test_cve_regression
+from tests._scripted_objects import ObjectStore, through_the_call_layer
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 ED25519 = bytes.fromhex("06032b6570")
@@ -261,6 +270,56 @@ def test_start_that_worked_before(rv: int) -> None:
     assert judge(int(CKR_DEVICE_REMOVED)) == "xfail"
     assert judge() == "fail"
     _is_the_contradiction()
+
+
+class _Answers(ObjectStore):
+    """Answers each C_EncryptInit with ``answer``."""
+
+    answer = int(CKR_OK)
+
+    def C_EncryptInit(self, *_args: Any) -> int:  # noqa: N802
+        return self.answer
+
+
+def _parameter(name: str, seed: int) -> Any:
+    data = bytes([seed]) * 16
+    return {
+        "iv": lambda: mech_bytes(CKM_AES_CBC, data),
+        "gcm": lambda: mech_gcm(CKM_AES_GCM, data[:12]),
+        "ctr": lambda: mech_ctr(CKM_AES_CTR, 128, data),
+        "oaep": lambda: mech_oaep(
+            CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA256, source_data=data
+        ),
+        "numbers": lambda: mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA256),
+        "none": lambda: mech_simple(CKM_AES_ECB),
+    }[name]()
+
+
+@pytest.mark.parametrize("name", ["iv", "gcm", "ctr", "oaep", "numbers", "none"])
+def test_start_with_another_iv(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A module may dislike the new data, for example an IV that was used before.
+
+    Without data the request is the same one, and an error without a reason is never about them.
+    """
+    monkeypatch.setattr(raw_rv, "most_data", {})
+    module = _Answers()
+    raw = through_the_call_layer(module)
+    key = recipes.gen_aes_key(raw, 1, 256)
+
+    def contradicts(answer: int, seed: int) -> bool:
+        module.answer = answer
+        rv = raw.C_EncryptInit(1, _parameter(name, seed).byref(), key)
+        with pytest.raises(raw_rv.CkrAssertionError) as caught:
+            raw_rv.expect_rv(rv, CKR_OK, operation="C_EncryptInit")
+        return caught.value.contradicts
+
+    assert not contradicts(int(CKR_DEVICE_ERROR), 1), "the first answer"
+    module.answer = int(CKR_OK)
+    assert raw.C_EncryptInit(1, _parameter(name, 1).byref(), key) == CKR_OK
+    has_data = name not in ("numbers", "none")
+    for about_the_data in (int(CKR_MECHANISM_PARAM_INVALID), int(CKR_VENDOR_DEFINED) + 1):
+        assert contradicts(about_the_data, 2) is not has_data
+    assert contradicts(int(CKR_DEVICE_ERROR), 2)
 
 
 @pytest.mark.parametrize("rv", FAULTS)

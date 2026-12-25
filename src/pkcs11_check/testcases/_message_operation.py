@@ -2,7 +2,8 @@
 
 The tests of one file share a session. If ``C_MessageEncryptFinal`` answers ``CKR_OK`` and the
 operation stays active, every later start is refused with ``CKR_OPERATION_ACTIVE``. That is a
-fault of its own, and the refusal says nothing about the later request.
+fault of its own, and the refusal says nothing about the later request. An operation of another
+kind that was started since then may be the active one as well: then nothing is said about it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from pkcs11_check.classification import record_as
+from pkcs11_check.raw.operations import last_start
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import _cancel_operation, request_session_reopen
 from pkcs11_check.raw.types_std import (
@@ -48,7 +50,8 @@ def start_message(
     rv = int(init(session, mechanism.byref(), key))
     if rv == CKR_OPERATION_ACTIVE:
         final = _ended.pop(session, None)
-        if final is not None:
+        other = not (last_start(session) or "C_Message").startswith("C_Message")
+        if final is not None and not other:
             record_as(
                 "self_contradiction",
                 kind="lifecycle",
