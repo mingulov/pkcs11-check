@@ -17,7 +17,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
@@ -2288,6 +2288,17 @@ def _run_outer_tee(
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
     captured_stderr = tee_result[2]
+    if second_timer and report_path is not None:
+        # The process could only write its stack, which does not say which test it was.
+        test = running_test(iter_report_log_records(report_path)) or target
+        notice = f"\n=== pkcs11-check: per-test timeout expired in {test} ===\n"
+        captured_stderr += notice
+        with suppress(OSError, ValueError):  # our own output is closed or full
+            if lane is not None:
+                lane.write(notice.encode())
+            else:
+                sys.stderr.write(notice)
+                sys.stderr.flush()
     if len(tee_result) > 3 and isinstance(tee_result[3], dict):
         # A provided verdict (mock oracle or real tee observation) is trusted.
         observation = tee_result[3]

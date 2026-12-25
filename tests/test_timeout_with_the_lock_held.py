@@ -81,7 +81,10 @@ def test_the_report_names_the_test(
         if record["$report_type"] == "TimeoutExpired"
     ]
     assert ended == ["test_that_hangs"]
-    assert "hold_the_lock" in capfd.readouterr().err  # the stack, as after a usual timeout
+    log_text = capfd.readouterr().err
+    assert "hold_the_lock" in log_text  # the stack, as after a usual timeout
+    (line,) = [each for each in log_text.splitlines() if "per-test timeout expired" in each]
+    assert line.endswith("test_lock.py::test_that_hangs ===")
 
 
 def test_the_parent_writes_the_record_of_the_timeout(
