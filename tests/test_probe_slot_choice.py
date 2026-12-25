@@ -9,7 +9,7 @@ import pytest
 from pkcs11_check.testcases._probes import runner
 
 
-class _Asked(Exception):
+class _AskedError(Exception):
     """The parameters are known, and no process is needed."""
 
 
@@ -31,10 +31,10 @@ def test_a_probe_without_a_slot_gets_the_chosen_one(
     opened: int | None,
 ) -> None:
     def dump(asked: dict[str, Any]) -> str:
-        raise _Asked(asked.get("slot_id"))
+        raise _AskedError(asked.get("slot_id"))
 
     monkeypatch.setattr(runner, "_selected_slot", chosen)
     monkeypatch.setattr(runner.ProbeParams, "dump", dump)
-    with pytest.raises(_Asked) as asked:
+    with pytest.raises(_AskedError) as asked:
         runner._launch_probe("session", {"module_path": "none.so", **params}, timeout=1)
     assert asked.value.args == (opened,)
