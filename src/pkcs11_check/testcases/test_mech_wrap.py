@@ -29,8 +29,6 @@ from pkcs11_check.raw.pack import mech_bytes, mech_ccm_wrap, mech_ctr, mech_gcm_
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
-    gen_aes_key,
-    gen_rsa_keypair,
     gen_secret_key,
     read_attributes,
     wrap_key,
@@ -81,6 +79,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     reject_or_classify,
     unwrap_key_for_mechanism_roundtrip,
@@ -317,7 +317,7 @@ def _make_wrap_mech_param(entry: MechEntry) -> Any:
             return mech_ccm_wrap(
                 CKM(mech_id),
                 os.urandom(defaults.get("nonce_len", 12)),
-                data_len=16,
+                data_len=aes_len(128),
                 mac_len=defaults.get("mac_len", 16),
             )
         if style == "chacha20_poly1305":
@@ -522,7 +522,7 @@ def _target_unwrap_attrs(entry: MechEntry) -> dict[int, Any]:
     }
     config = entry.config
     if config is not None and config.input_constraint == "raw_block":
-        attrs[CKA_VALUE_LEN] = 16
+        attrs[CKA_VALUE_LEN] = aes_len(128)
     return attrs
 
 
@@ -622,6 +622,8 @@ class TestMechWrapRoundtrip:
             wrap_priv = None
 
         target_key = _build_target_aes_key(rs, entry)
+        # Again, because CCM states the length of the target, which is known only now.
+        mech_param = _make_wrap_mech_param(entry)
         unwrapped_key: int = 0
         original_value: bytes | None = None
 

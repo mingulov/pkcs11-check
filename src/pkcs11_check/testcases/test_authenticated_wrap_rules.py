@@ -81,6 +81,7 @@ from pkcs11_check.testcases._generated_iv import (
     TAG_LEN,
     UNWRAP_INTEGRITY_RVS,
     AeadCase,
+    aes_key_with_value,
     key_with_value,
 )
 from pkcs11_check.testcases._generated_key import readable_key
@@ -88,6 +89,7 @@ from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._usable_sizes import AES, expected_size
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
@@ -100,7 +102,7 @@ _WRAP = "C_WrapKeyAuthenticated"
 _UNWRAP = "C_UnwrapKeyAuthenticated"
 _FLAGS = {_WRAP: CKF_WRAP, _UNWRAP: CKF_UNWRAP}
 _AAD = b"wrapped by one side, opened by the other"
-_HOST_KEY = bytes(range(0x30, 0x40))
+_HOST_KEY = bytes(range(0x30, 0x50))
 _FIXED_BITS = 32
 #: What a module answers if it does not take this IV, generator or number of fixed bits.
 _OTHER_PARAMETERS = (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID)
@@ -140,6 +142,8 @@ class _Keys:
     wrapping_value: bytes | None
     ordinary: int
     ordinary_value: bytes | None
+    #: A key of the host for the module to open. It has the size of the ordinary key.
+    host_key: bytes
     #: By mechanism name: the ordinary key, wrapped without associated data.
     sealed: dict[str, _Sealed] = field(default_factory=dict)
 
@@ -173,13 +177,15 @@ def _make_keys(rs: Any) -> _Keys:
         purpose,
         lambda: gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose),
     )
-    made: tuple[int, bytes | None] | None = readable_key(
-        rs, key_type=CKK_AES, size=16, attrs={CKA_TOKEN: False}
+    sensitive = {CKA_TOKEN: False, CKA_EXTRACTABLE: True}
+    ordinary, value = aes_key_with_value(
+        rs,
+        128,
+        lambda size: readable_key(rs, key_type=CKK_AES, size=size, attrs={CKA_TOKEN: False}),
+        lambda: gen_aes_key_or_xfail(rs, 128, attrs=sensitive, purpose="key to wrap"),
     )
-    if made is None:  # only sensitive keys
-        attrs = {CKA_TOKEN: False, CKA_EXTRACTABLE: True}
-        made = gen_aes_key_or_xfail(rs, 128, attrs=attrs, purpose="key to wrap"), None
-    return _Keys(wrapping, wrapping_value, *made)
+    host_key = _HOST_KEY[: expected_size(AES, 128) // 8]
+    return _Keys(wrapping, wrapping_value, ordinary, value, host_key)
 
 
 def _listed(rs: Any, case: AeadCase) -> bool:
@@ -330,16 +336,16 @@ def _known_wrapping_value(keys: _Keys) -> bytes:
 
 
 def _what_is_wrong(
-    case: AeadCase, wrapping_value: bytes, value: bytes | None, sealed: _Sealed, aad: bytes
+    keys: _Keys, case: AeadCase, wrapping_value: bytes, sealed: _Sealed, aad: bytes
 ) -> str | None:
-    """Why the host does not get the key out of ``sealed``, or None if it does."""
-    host = _host(case, wrapping_value)
+    """Why the host does not get the ordinary key out of ``sealed``, or None if it does."""
+    host, value = _host(case, wrapping_value), keys.ordinary_value
     try:
         opened = host.decrypt(sealed.iv, sealed.wrapped + sealed.tag, aad)
     except InvalidTag:
         pass
     else:
-        if len(opened) == 16 and value in (None, opened):
+        if len(opened) == len(keys.host_key) and value in (None, opened):
             return None
         return f"the wrapped bytes hold {len(opened)} bytes that are not the value of the key"
     if value is not None:
@@ -356,7 +362,7 @@ def _what_is_wrong(
 
 def _fail_unless_host_opens(keys: _Keys, case: AeadCase, sealed: _Sealed, aad: bytes) -> None:
     value = _known_wrapping_value(keys)
-    wrong = _what_is_wrong(case, value, keys.ordinary_value, sealed, aad)
+    wrong = _what_is_wrong(keys, case, value, sealed, aad)
     if wrong is None:
         return
     fail_as(
@@ -425,7 +431,7 @@ class TestWithAnotherImplementation:
         rs = p11_module_session
         _require_listed(rs, case)
         keys = wrap_keys.keys(rs)
-        sealed = _host_wrap(case, _known_wrapping_value(keys), _HOST_KEY, aad)
+        sealed = _host_wrap(case, _known_wrapping_value(keys), keys.host_key, aad)
         readable: dict[int, Any] = {CKA_ENCRYPT: True, CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
         try:
             key, _ = negotiate_request(
@@ -443,7 +449,7 @@ class TestWithAnotherImplementation:
             )
             raise
         try:
-            compared = _value_or_cipher(rs, key, _HOST_KEY)
+            compared = _value_or_cipher(rs, key, keys.host_key)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
         if compared is None:
@@ -490,7 +496,7 @@ class TestWithAnotherImplementation:
 def _to_open(rs: Any, keys: _Keys, case: AeadCase) -> _Sealed:
     """A valid wrapped key, from the host if the value of the wrapping key is known."""
     if keys.wrapping_value is not None:
-        return _host_wrap(case, keys.wrapping_value, _HOST_KEY, b"")
+        return _host_wrap(case, keys.wrapping_value, keys.host_key, b"")
     try:
         return _ordinary_wrap(rs, keys, case)
     except CkrAssertionError as exc:
