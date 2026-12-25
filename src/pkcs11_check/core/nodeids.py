@@ -24,8 +24,10 @@ import os
 import re
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn
 
 
@@ -348,6 +350,30 @@ def literal_pytest_target(target: str) -> str:
     if target.startswith("@") or target.startswith("-"):
         return f"./{target}"
     return target
+
+
+def drive_of_targets(
+    targets: Sequence[str], folder: str, paths: ModuleType = os.path
+) -> str | None:
+    """The drive of all ``targets`` if ``folder``, the current one, is on another drive."""
+    drives: dict[str, str] = {}
+    for target in targets:
+        drive = paths.splitdrive(paths.join(folder, target.partition("::")[0]))[0]
+        drives.setdefault(drive.casefold(), drive)
+    if len(drives) != 1 or paths.splitdrive(folder)[0].casefold() in drives:
+        return None
+    return f"{next(iter(drives.values()))}{paths.sep}"
+
+
+def pytest_target_args(targets: Sequence[str]) -> list[str]:
+    """The arguments of pytest for ``targets``, with a root folder that gives them names.
+
+    Without a common folder with the targets pytest takes the current folder as its root
+    and names a test ``::test_one``, see ``item_nodeid``.
+    """
+    drive = drive_of_targets(targets, os.getcwd())
+    root = [f"--rootdir={drive}"] if drive else []
+    return [*(literal_pytest_target(target) for target in targets), *root]
 
 
 def testcases_tail(nodeid: str) -> str:

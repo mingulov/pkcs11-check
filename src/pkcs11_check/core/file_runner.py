@@ -498,7 +498,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
-from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
+from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
 from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker, WorkerLane, WorkerPool
@@ -1828,7 +1828,7 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
         sys.executable,
         "-m",
         "pytest",
-        literal_pytest_target(unit),
+        *pytest_target_args([unit]),
         *pytest_args,
         "--report-log",
         str(jsonl_path),
@@ -4241,7 +4241,7 @@ def _run_isolated_pytest_units_impl(
                     sys.executable,
                     "-m",
                     "pytest",
-                    literal_pytest_target(unit),
+                    *pytest_target_args([unit]),
                     *pytest_args,
                     "--report-log",
                     str(unit_jsonl_path),
@@ -4251,7 +4251,7 @@ def _run_isolated_pytest_units_impl(
                     sys.executable,
                     "-m",
                     "pytest",
-                    literal_pytest_target(unit),
+                    *pytest_target_args([unit]),
                     *pytest_args,
                 ]
 
@@ -4431,7 +4431,7 @@ def _run_isolated_pytest_units_impl(
                                                 sys.executable,
                                                 "-m",
                                                 "pytest",
-                                                confirmation_target,
+                                                *pytest_target_args([confirmation_target]),
                                                 *pytest_args,
                                                 "--report-log",
                                                 str(confirm_jsonl_path),
@@ -5103,7 +5103,7 @@ def _run_isolated_pytest_units_impl(
                                                 sys.executable,
                                                 "-m",
                                                 "pytest",
-                                                confirmation_target,
+                                                *pytest_target_args([confirmation_target]),
                                                 *pytest_args,
                                                 "--report-log",
                                                 str(confirm_jsonl_path),
