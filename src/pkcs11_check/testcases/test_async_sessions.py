@@ -29,6 +29,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -168,7 +169,7 @@ class Work(Protocol):
     def function(self) -> str: ...
     def begin(self, rs: Any, session: Session) -> None: ...
     def start(self, session: Session) -> Call: ...
-    def deliver(self, rs: Any, session: Session, call: Call) -> None: ...
+    def deliver(self, rs: Any, session: Session, call: Call) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -190,6 +191,10 @@ class Operation:
         key = () if self.key is None else (self.key,)
         call = session.run(self.begins, packed.byref(), *key, keep=packed)
         require_ok(rs, call, self.mechanism, self.what)
+        for each in key:
+            key_login.log_in(
+                rs.raw, session.sh, each, lambda *args: session.run("C_Login", *args).rv
+            )
 
     def start(self, session: Session, room: int | None = None) -> Call:
         """Start the last call, with a buffer of ``room`` bytes instead of a large enough one."""
@@ -204,15 +209,19 @@ class Operation:
         data = to_ubyte_buf(self.data)
         return session.start(self.function, data, len(self.data), output=Output(room))
 
-    def deliver(self, rs: Any, session: Session, call: Call) -> None:
-        """Wait for ``call`` and judge its result."""
+    def deliver(self, rs: Any, session: Session, call: Call) -> Call:
+        """Wait for ``call`` and judge its result. Returns the call that gave it."""
         session.finish(call)
+        if self.key is not None and key_login.wanted(rs.raw, session.sh, self.key, call.rv):
+            self.begin(rs, session)
+            call = session.finish(self.start(session))
         require_ok(rs, call, self.mechanism, self.what)
         if call.size != self.size:
             size = "ulValue" if call.result is not None else "the length"
             why = f"{size} is {call.size}, but the result has {self.size} bytes"
             _wrong(self.mechanism, self.function, self.what, why)
         self.check(call.value())
+        return call
 
 
 _USES: dict[int, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
@@ -644,8 +653,7 @@ class TestResults:
     @staticmethod
     def _require_one_result(kit: Kit, session: Session, operation: Operation) -> None:
         operation.begin(kit.rs, session)
-        call = operation.start(session)
-        operation.deliver(kit.rs, session, call)
+        call = operation.deliver(kit.rs, session, operation.start(session))
         if call.result is not None:
             _ask_again(session, call, call.result)
 

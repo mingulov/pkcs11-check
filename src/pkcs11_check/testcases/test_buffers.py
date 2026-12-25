@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -645,20 +646,23 @@ class TestOutputBufferEdgeCases:
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
-            mech = mech_simple(CKM_SHA256_RSA_PKCS)
-            _require_buffer_stage(
-                int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv)),
-                operation="C_SignInit",
-                mechanism="CKM_SHA256_RSA_PKCS",
-            )
-
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            _require_buffer_stage(
-                int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg))),
-                operation="C_SignUpdate",
-                mechanism="CKM_SHA256_RSA_PKCS",
-            )
+
+            def start() -> int:
+                mech = mech_simple(CKM_SHA256_RSA_PKCS)
+                _require_buffer_stage(
+                    int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv)),
+                    operation="C_SignInit",
+                    mechanism="CKM_SHA256_RSA_PKCS",
+                )
+                key_login.log_in(rs.raw, rs.sh, priv)
+                return int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg)))
+
+            rv = start()
+            if key_login.wanted(rs.raw, rs.sh, priv, rv):
+                rv = start()
+            _require_buffer_stage(rv, operation="C_SignUpdate", mechanism="CKM_SHA256_RSA_PKCS")
 
             # Too-small buffer
             small_buf = (ctypes.c_ubyte * 16)()

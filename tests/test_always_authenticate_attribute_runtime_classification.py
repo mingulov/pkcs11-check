@@ -21,7 +21,10 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases import test_always_authenticate as taa
+from pkcs11_check.testcases import test_attribute_enforcement as tae
 from tests._attribute_access_guard import analyze_file
+from tests.test_genuine_data import outcome
+from tests.test_vendor_code_sites import gives, replace
 
 
 @pytest.fixture(autouse=True)
@@ -174,6 +177,27 @@ def test_present_incorrect_always_auth_readback_is_hard_failure(
         assert "actual_repr" not in rec.detail
         assert "actual_value" not in rec.detail
     assert destroyed == [11, 22]
+
+
+@pytest.mark.parametrize("value", [False, True])
+def test_a_token_that_sets_the_attribute_by_itself(
+    monkeypatch: pytest.MonkeyPatch, value: bool
+) -> None:
+    """Against the default, but the key tells it, so that a client can log in for each use."""
+    replace(
+        monkeypatch,
+        tae,
+        gen_rsa_keypair_or_xfail=gives((11, 22)),
+        read_attributes=gives({CKA_ALWAYS_AUTHENTICATE: value}),
+        destroy_quietly=gives(None),
+    )
+    rs = SimpleNamespace(raw=SimpleNamespace(), sh=1, has_mechanism=gives(True))
+    ended = outcome(lambda: tae.TestAlwaysAuthenticate().test_always_authenticate_readable(rs))
+    assert ended == ("xfail" if value else "pass")
+    if value:
+        rec = _record()
+        assert rec.reason == "honest_deviation"
+        assert "CKA_ALWAYS_AUTHENTICATE default" in rec.label
 
 
 def test_plain_readback_exception_propagates_after_cleanup(

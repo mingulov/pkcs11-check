@@ -27,6 +27,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.pack import (
     PackedMechanism,
     _mech_struct,
@@ -38,6 +39,7 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     copy_object,
     destroy_quietly,
+    gen_keypair,
     gen_secret_key,
     read_attributes,
     sign_multipart,
@@ -45,7 +47,7 @@ from pkcs11_check.raw.recipes import (
     verify_multipart,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
     CK_DSA_PARAMETER_GEN_PARAM,
@@ -597,32 +599,20 @@ def _gen_dsa_keypair_from_params(
     assert isinstance(subprime, bytes)
     assert isinstance(base, bytes)
 
-    pub_tmpl = template(
+    public = [
         attr_bytes(CKA_PRIME, prime),
         attr_bytes(CKA_SUBPRIME, subprime),
         attr_bytes(CKA_BASE, base),
-        attr_bool(CKA_TOKEN, False),
-        attr_bool(CKA_VERIFY, True),
-    )
-    priv_tmpl = template(
-        attr_bool(CKA_TOKEN, False),
-        attr_bool(CKA_SIGN, True),
-    )
-    mech = mech_simple(CKM_DSA_KEY_PAIR_GEN)
-    pub_h = CK_OBJECT_HANDLE(0)
-    priv_h = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
+    ]
+    return gen_keypair(
+        raw,
         sh,
-        mech.byref(),
-        pub_tmpl.ptr,
-        pub_tmpl.count,
-        priv_tmpl.ptr,
-        priv_tmpl.count,
-        byref(pub_h),
-        byref(priv_h),
+        CKM_DSA_KEY_PAIR_GEN,
+        public,
+        [],
+        {CKA_TOKEN: False, CKA_VERIFY: True},
+        {CKA_TOKEN: False, CKA_SIGN: True},
     )
-    expect_rv(rv, CKR_OK)
-    return pub_h.value, priv_h.value
 
 
 def _generate_dsa_keypair(
@@ -1012,22 +1002,23 @@ class TestDSARaw:
             bad_digest = b"\x00" * 7
 
             # Sign with wrong-length digest - must be rejected
-            mech = mech_simple(CKM_DSA)
-            rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
-            judge_valid_start(rs, rv, "C_SignInit", CKM_DSA)
-
             in_buf = (ctypes.c_ubyte * len(bad_digest))(*bad_digest)
-            out_len = ctypes.c_ulong(0)
-            rv = rs.raw.C_Sign(rs.sh, in_buf, len(bad_digest), None, byref(out_len))
-            if rv == CKR_OK and out_len.value > 0:
-                out_buf = (ctypes.c_ubyte * out_len.value)()
-                rv = rs.raw.C_Sign(
-                    rs.sh,
-                    in_buf,
-                    len(bad_digest),
-                    out_buf,
-                    byref(out_len),
-                )
+
+            def sign() -> int:
+                mech = mech_simple(CKM_DSA)
+                rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
+                judge_valid_start(rs, rv, "C_SignInit", CKM_DSA)
+                key_login.log_in(rs.raw, rs.sh, priv)
+                out_len = ctypes.c_ulong(0)
+                rv = rs.raw.C_Sign(rs.sh, in_buf, len(bad_digest), None, byref(out_len))
+                if rv == CKR_OK and out_len.value > 0:
+                    out = (ctypes.c_ubyte * out_len.value)()
+                    rv = rs.raw.C_Sign(rs.sh, in_buf, len(bad_digest), out, byref(out_len))
+                return int(rv)
+
+            rv = sign()
+            if key_login.wanted(rs.raw, rs.sh, priv, rv):
+                rv = sign()
 
             classify_negative_rv(
                 rv,

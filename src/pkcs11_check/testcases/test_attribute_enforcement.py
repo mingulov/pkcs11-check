@@ -1562,7 +1562,9 @@ class TestAlwaysAuthenticate:
                 label="CKA_ALWAYS_AUTHENTICATE default after C_GenerateKeyPair",
                 producer_operation="C_GenerateKeyPair",
                 producer_mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
-                reason="self_contradiction",
+                # A stricter rule than the default, and the key tells it: a client that reads
+                # the attribute can use the key (`raw.key_login`).
+                reason="honest_deviation",
                 kind="policy",
             )
         finally:

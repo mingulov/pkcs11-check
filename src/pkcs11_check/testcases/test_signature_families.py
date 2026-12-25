@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -178,6 +179,30 @@ def _sign_message(rs: Any, data: bytes, room: int) -> tuple[int, bytes]:
     return rv, bytes(out[: length.value])
 
 
+def _sign_message_in_parts(rs: Any, data: bytes, room: int) -> tuple[str, int, bytes]:
+    """The last function that was called, its answer and the signature."""
+    rv = int(rs.raw.C_SignMessageBegin(rs.sh, None, 0))
+    if rv != CKR_OK:
+        return "C_SignMessageBegin", rv, b""
+    out, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
+    for part, output in ((data[:CUT], (None, None)), (data[CUT:], (out, byref(length)))):
+        given = to_ubyte_buf(part)
+        rv = int(rs.raw.C_SignMessageNext(rs.sh, None, 0, given, len(part), *output))
+        if rv != CKR_OK:
+            return "C_SignMessageNext", rv, b""
+    return "C_SignMessageNext", rv, bytes(out[: length.value])
+
+
+def _started_with_login(signer: Signer, scheme: Scheme, rv: int) -> bool:
+    """``rv`` is the answer to the first message. If the key wants a login, start again."""
+    rs = signer.rs
+    if not key_login.wanted(rs.raw, rs.sh, signer.key(scheme).sign, rv):
+        return False
+    end_message(rs.raw, rs.sh, "C_MessageSignFinal")
+    _start(signer, "C_MessageSignInit", [scheme])
+    return True
+
+
 def _verify_message(rs: Any, data: bytes, signature: bytes) -> int:
     given, signed = to_ubyte_buf(data), to_ubyte_buf(signature)
     return int(rs.raw.C_VerifyMessage(rs.sh, None, 0, given, len(data), signed, len(signature)))
@@ -229,7 +254,10 @@ class TestMessageSignatures:
         try:
             for number, data in enumerate(MESSAGES, 1):
                 what = f"signature {number} of one operation"
-                rv, signature = _sign_message(rs, data, signer.key(scheme).size + 64)
+                room = signer.key(scheme).size + 64
+                rv, signature = _sign_message(rs, data, room)
+                if _started_with_login(signer, scheme, rv):
+                    rv, signature = _sign_message(rs, data, room)
                 if not step_accepted(rs, rv, "C_SignMessage", scheme.mechanism, what):
                     return
                 made.append((data, signature, what))
@@ -256,21 +284,13 @@ class TestMessageSignatures:
         try:
             for number, data in enumerate(MESSAGES[:2], 1):
                 what = f"signature {number} of one operation, of a message in parts"
-                rv = int(rs.raw.C_SignMessageBegin(rs.sh, None, 0))
-                if not step_accepted(rs, rv, "C_SignMessageBegin", scheme.mechanism, what):
-                    return
-                first, last = to_ubyte_buf(data[:CUT]), to_ubyte_buf(data[CUT:])
-                rv = int(rs.raw.C_SignMessageNext(rs.sh, None, 0, first, len(first), None, None))
-                if not step_accepted(rs, rv, "C_SignMessageNext", scheme.mechanism, what):
-                    return
                 room = signer.key(scheme).size + 64
-                out, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
-                rv = int(
-                    rs.raw.C_SignMessageNext(rs.sh, None, 0, last, len(last), out, byref(length))
-                )
-                if not step_accepted(rs, rv, "C_SignMessageNext", scheme.mechanism, what):
+                function, rv, signature = _sign_message_in_parts(rs, data, room)
+                if _started_with_login(signer, scheme, rv):
+                    function, rv, signature = _sign_message_in_parts(rs, data, room)
+                if not step_accepted(rs, rv, function, scheme.mechanism, what):
                     return
-                made.append((data, bytes(out[: length.value]), what))
+                made.append((data, signature, what))
         finally:
             ended = end_message(rs.raw, rs.sh, "C_MessageSignFinal")
         for data, signature, what in made:

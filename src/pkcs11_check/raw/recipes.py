@@ -28,7 +28,7 @@ from pkcs11_check.raw.rv import (
     same_was_accepted,
 )
 
-from . import types_std
+from . import key_login, types_std
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
@@ -1670,6 +1670,7 @@ def encrypt_single(
         raise
 
 
+@key_login.with_login
 def sign_single(
     raw: RawPKCS11,
     session: int,
@@ -1695,6 +1696,7 @@ def sign_single(
     )
     _expect_started(rv, key, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
+    key_login.log_in(raw, session, key)
     try:
         signature = _two_call_output(
             raw,
@@ -1745,6 +1747,7 @@ def _look_for_a_refused_size(
         _cancel_operation(raw, session, int(CKF_SIGN))
 
 
+@key_login.with_login
 def decrypt_single(
     raw: RawPKCS11,
     session: int,
@@ -1779,6 +1782,7 @@ def decrypt_single(
     )
     _expect_started(rv, key, context="C_DecryptInit", operation="C_DecryptInit")
     in_buf = to_ubyte_buf(ciphertext)
+    key_login.log_in(raw, session, key)
     try:
         return _two_call_output(
             raw,
@@ -1839,6 +1843,7 @@ def verify_single(
     return False  # unreachable
 
 
+@key_login.with_login
 def sign_recover_single(
     raw: RawPKCS11,
     session: int,
@@ -1859,6 +1864,7 @@ def sign_recover_single(
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_SignRecover not supported by this module")
     _expect_started(rv, key)
+    key_login.log_in(raw, session, key)
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_SignRecover", session, in_buf, len(data))
 
@@ -3782,6 +3788,7 @@ def _multipart_output(
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK, context=init_fn)
     _note_operation_started(session, init_fn)
+    key_login.log_in(raw, session, init_args[1])
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -3843,6 +3850,7 @@ def encrypt_multipart(
     )
 
 
+@key_login.with_login
 def decrypt_multipart(
     raw: RawPKCS11,
     session: int,
@@ -3866,6 +3874,7 @@ def decrypt_multipart(
     )
 
 
+@key_login.with_login
 def sign_multipart(
     raw: RawPKCS11,
     session: int,
@@ -3884,6 +3893,7 @@ def sign_multipart(
         operation="C_SignInit",
     )
     _expect_started(rv, key, operation="C_SignInit")
+    key_login.log_in(raw, session, key)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_SignUpdate(session, in_buf, len(chunk))
