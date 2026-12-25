@@ -15,7 +15,9 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli.test_cmd import _assemble_json_artifacts_from_jsonl
+from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.request_history import settle_log
 from tests.test_request_history import _load, _run, _run_plain, _verdicts
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.independent_tests]
@@ -140,6 +142,16 @@ def _suite(tmp_path: Path, bodies: dict[str, str]) -> list[str]:
     return [str(folder / name) for name in bodies]
 
 
+def _run_all(out: Path, units: list[str], workers: int | None) -> None:
+    """With None in one process, and then compared as `--isolation none` does it."""
+    if workers is None:
+        _run_plain(out, *units)
+        settle_log(out / "report.jsonl")
+        postprocess_jsonl_to_unified(out / "report.jsonl", out / "results.json")
+    else:
+        _run(out, units, workers)
+
+
 def _reasons(report: Path) -> dict[str, str]:
     """The reason of the last classification of each test, from the report log."""
     found = {}
@@ -156,10 +168,7 @@ def test_what_worked_before_is_not_missing(
     tmp_path: Path, units: list[str], workers: int | None
 ) -> None:
     out = tmp_path / "out"
-    if workers is None:
-        _run_plain(out, *units)
-    else:
-        _run(out, units, workers)
+    _run_all(out, units, workers)
     results = _load(out / "results.json")
     found = {
         name.split("::")[1]: end for name, end in _verdicts(results, out / "report.jsonl").items()
@@ -202,21 +211,39 @@ def test_remembers(p11_raw_session): ask(p11_raw_session)
 def test_a_remembered_refusal_counts_where_it_came(
     tmp_path: Path, workers: int | None, earlier: bool
 ) -> None:
-    """What the module takes after the refusal does not contradict it, in any isolation."""
+    """Not in each test that remembers it. A function that works later was never missing."""
     bodies = {"test_a.py": _WORKS} if earlier else {}
     units = _suite(tmp_path, bodies | {"test_b.py": _REMEMBERED})
     out = tmp_path / "out"
-    if workers is None:
-        _run_plain(out, *units)
-    else:
-        _run(out, units, workers)
+    _run_all(out, units, workers)
     found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
     ends = {name: end for name, end in found.items() if name.startswith("test_b.py")}
     refused, remembers = (ends[f"test_b.py::test_{each}"] for each in ("refused", "remembers"))
-    assert refused == ("failed" if earlier else "skipped")
+    assert refused == "failed", "the next test had the same request accepted"
     # In one process the memory has the judgment of its time. The end of a run by file changes
     # only the test in which the refusal came.
     assert remembers == ("failed" if earlier and workers is None else "skipped")
+
+
+@pytest.mark.parametrize("workers", [None, 0, 2], ids=["one-process", "files", "two-workers"])
+def test_what_works_later_was_not_missing(tmp_path: Path, workers: int | None) -> None:
+    """The module says once that it has no function, for example because of a lost connection."""
+    refused = _REFUSED.split("def test_other_value(")[0] + "def test_key(rs): make(rs, AES)\n"
+    accepted = """
+    def test_ok(p11_raw_session, module):
+        module.gone = False
+        make(p11_raw_session, DATA)
+    """
+    units = _suite(tmp_path, {"test_a.py": refused, "test_b.py": accepted})
+    out = tmp_path / "out"
+    _run_all(out, units, workers)
+    found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
+    assert found == {
+        "test_a.py::test_import": "failed",
+        "test_a.py::test_key": "skipped",  # no other test had this kind of object accepted
+        "test_b.py::test_ok": "passed",
+    }
+    assert "later in this run, in" in (out / "report.jsonl").read_text(encoding="utf-8")
 
 
 _ONE = "def test_no(rs): make(rs, AES)\n"

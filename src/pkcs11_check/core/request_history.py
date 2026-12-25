@@ -8,7 +8,8 @@ module compares the notes when all files are done, in the order of the files and
 them, whichever process came first in time. It makes no call to the module.
 
 What a module refuses for want of a login is compared with all files, also with later ones:
-without a PIN nobody logs in between them.
+without a PIN nobody logs in between them. The same goes for a function that it says it does not
+have.
 """
 
 from __future__ import annotations
@@ -123,7 +124,7 @@ class Change:
     #: was accepted, which the result only mentions.
     fails: bool
     workers: tuple[str, str] = ("", "")
-    #: Whether the other test comes later. That matters only for want of a login.
+    #: Whether the other test comes later. See `ASSUMED_NEVER` for when that matters.
     later: bool = False
     #: The part of the test that the changed report is about.
     phase: str = "call"
@@ -244,7 +245,8 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
     if records and records[-1].get("reason") == "not_operational":
         records[-1] |= verdict
     else:
-        records.append(asdict(Classification(label="request accepted earlier", **verdict)))
+        label = f"request accepted {'later' if change.later else 'earlier'}"
+        records.append(asdict(Classification(label=label, **verdict)))
     record["outcome"] = "failed"
     record["longrepr"] = f"Failed: {text}" + (f"\n{rest}" if rest else "")
     return True
