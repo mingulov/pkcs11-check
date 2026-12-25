@@ -35,6 +35,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
 from pkcs11_check.raw.types_std import (
+    CKA_DERIVE,
     CKA_EC_POINT,
     CKA_MODULUS,
     CKA_PARAMETER_SET,
@@ -372,6 +373,26 @@ def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
     return SigningKey(private, public, _SLH_DSA_SETS[used], _host_cannot_tell)
 
 
+def _pair_that_must_not_sign(rs: Any, family: str) -> tuple[int, int]:
+    """A private and a public key without CKA_SIGN and CKA_VERIFY, made for another use."""
+    if family == "ECDSA":
+        public, private = gen_ec_keypair_or_xfail(
+            rs,
+            encode_named_curve_parameters("secp256r1"),
+            {CKA_VERIFY: False, CKA_TOKEN: False},
+            {CKA_SIGN: False, CKA_DERIVE: True, CKA_TOKEN: False},
+        )
+    else:
+        public, private = gen_rsa_keypair_or_xfail(
+            rs,
+            2048,
+            usage=RSAUsage.DECRYPT,
+            public_attrs={CKA_VERIFY: False},
+            private_attrs={CKA_SIGN: False},
+        )
+    return private, public
+
+
 _FAMILY_OF = {scheme.mechanism: name for name, schemes in FAMILIES.items() for scheme in schemes}
 
 
@@ -387,7 +408,7 @@ class Signer:
         self.unsupported: set[str] = set()
         self._session: Callable[[], object] = lambda: None
         self._kept_for: object = None
-        self._keys: dict[object, SigningKey | None] = {}
+        self._made: dict[object, Any] = {}
         self._signatures: dict[tuple[int, bytes], bytes] = {}
 
     def use(self, rs: Any, session: Callable[[], object]) -> Signer:
@@ -402,20 +423,30 @@ class Signer:
             if all(self.rs.has_mechanism_flag(scheme.mechanism, int(flag)) for flag in flags)
         ]
 
-    def key(self, scheme: Scheme) -> SigningKey:
+    def _once(self, kind: object, make: Callable[[], Any]) -> Any:
+        """What ``make`` gives, asked for once in a session, also if the module refuses."""
         if self._session() != self._kept_for:
-            self._keys.clear()
+            self._made.clear()
             self._signatures.clear()
             self._kept_for = self._session()
+        if kind not in self._made:
+            self._made[kind] = None  # stays if the module refuses, which ends this test
+            self._made[kind] = make()
+        if self._made[kind] is None:
+            pytest.skip(f"no key for {kind}: an earlier test of this file did not get one")
+        return self._made[kind]
+
+    def key(self, scheme: Scheme) -> SigningKey:
         family = _FAMILY_OF[scheme.mechanism]
-        kind = {"HMAC": scheme.mechanism, "RSA_PSS": "RSA", "RSA_PKCS": "RSA"}.get(family, family)
-        if kind not in self._keys:
-            self._keys[kind] = None  # stays if the module refuses, which ends this test
-            self._keys[kind] = _make_key(self.rs, family, scheme)
-        key = self._keys[kind]
-        if key is None:
-            pytest.skip(f"no key for {scheme.name}: an earlier test of this file did not get one")
+        kind = {"HMAC": scheme.name, "RSA_PSS": "RSA", "RSA_PKCS": "RSA"}.get(family, family)
+        key: SigningKey = self._once(kind, lambda: _make_key(self.rs, family, scheme))
         return key
+
+    def pair_that_must_not_sign(self, family: str) -> tuple[int, int]:
+        """A private and a public key of ``family`` without CKA_SIGN and CKA_VERIFY."""
+        kind = f"{family} without CKA_SIGN and CKA_VERIFY"
+        pair: tuple[int, int] = self._once(kind, lambda: _pair_that_must_not_sign(self.rs, family))
+        return pair
 
     def signature(self, scheme: Scheme, data: bytes) -> bytes:
         """What C_Sign makes of ``data``, for the functions that verify."""

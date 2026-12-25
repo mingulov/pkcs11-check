@@ -15,10 +15,10 @@ from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM_PTR,
+    CKA_SIGN,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
     CKF_MULTI_MESSAGE,
-    CKF_SIGN,
     CKF_VERIFY,
     CKM_ML_DSA,
     CKM_SHA256_HMAC,
@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -45,7 +46,8 @@ from pkcs11_check.testcases import test_signature_families as families
 from pkcs11_check.testcases._signature_schemes import FAMILIES, MESSAGES, SigningKey
 
 _SIZE = {"RSA_PKCS": 256, "RSA_PSS": 256, "ML_DSA": 3309, "SLH_DSA": 17088, "HMAC": 32}
-_ALL_FLAGS = (CKF_SIGN, CKF_VERIFY, CKF_MESSAGE_SIGN, CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE)
+#: The handle of a key without CKA_SIGN and CKA_VERIFY.
+_FORBIDDEN = 2
 
 
 def _signature(mechanism: int, data: bytes, size: int) -> bytes:
@@ -84,12 +86,16 @@ class _Token:
 
     # -- helpers
 
-    def _init(self, function: str, kind: str, mechanism: Any, signature: bytes = b"") -> int:
+    def _init(
+        self, function: str, kind: str, mechanism: Any, key: int, signature: bytes = b""
+    ) -> int:
         self.calls.append(function)
         code = int(ctypes.cast(mechanism, CK_MECHANISM_PTR).contents.mechanism)
         refused, answer = self.refuse.get(function, (set(), 0))
         if code in refused:
             return answer
+        if key == _FORBIDDEN and "permany" not in self.faults:
+            return int(CKR_KEY_FUNCTION_NOT_PERMITTED)
         if kind in self.active:
             return int(CKR_OPERATION_ACTIVE)
         self.active[kind] = _Operation(code, signature)
@@ -114,16 +120,16 @@ class _Token:
 
     # -- the classic functions, which are right
 
-    def C_SignInit(self, _session: int, mechanism: Any, _key: int) -> int:  # noqa: N802
-        return self._init("C_SignInit", "one", mechanism)
+    def C_SignInit(self, _session: int, mechanism: Any, key: int) -> int:  # noqa: N802
+        return self._init("C_SignInit", "one", mechanism, key)
 
     def C_Sign(self, _s: int, data: Any, size: int, out: Any, length: Any) -> int:  # noqa: N802
         self.calls.append("C_Sign")
         operation = self.active.pop("one")
         return self._put(self._made(operation, _bytes(data, size)), out, length)
 
-    def C_VerifyInit(self, _session: int, mechanism: Any, _key: int) -> int:  # noqa: N802
-        return self._init("C_VerifyInit", "one", mechanism)
+    def C_VerifyInit(self, _session: int, mechanism: Any, key: int) -> int:  # noqa: N802
+        return self._init("C_VerifyInit", "one", mechanism, key)
 
     def C_Verify(self, _s: int, data: Any, size: int, given: Any, length: int) -> int:  # noqa: N802
         operation = self.active.pop("one")
@@ -136,8 +142,8 @@ class _Token:
             return self.old.get(kind)
         return self.active.get(kind)
 
-    def C_MessageSignInit(self, _session: int, mechanism: Any, _key: int) -> int:  # noqa: N802
-        return self._init("C_MessageSignInit", "sign", mechanism)
+    def C_MessageSignInit(self, _session: int, mechanism: Any, key: int) -> int:  # noqa: N802
+        return self._init("C_MessageSignInit", "sign", mechanism, key)
 
     def C_SignMessage(  # noqa: N802
         self, _s: int, _p: Any, _pl: int, data: Any, size: int, out: Any, length: Any
@@ -175,8 +181,8 @@ class _Token:
         self.old["sign"] = self.active.pop("sign")
         return int(CKR_OK)
 
-    def C_MessageVerifyInit(self, _session: int, mechanism: Any, _key: int) -> int:  # noqa: N802
-        return self._init("C_MessageVerifyInit", "verify", mechanism)
+    def C_MessageVerifyInit(self, _session: int, mechanism: Any, key: int) -> int:  # noqa: N802
+        return self._init("C_MessageVerifyInit", "verify", mechanism, key)
 
     def C_VerifyMessage(  # noqa: N802
         self, _s: int, _p: Any, _pl: int, data: Any, size: int, given: Any, length: int
@@ -228,7 +234,7 @@ class _Token:
     # -- the signature first
 
     def C_VerifySignatureInit(  # noqa: N802
-        self, _session: int, mechanism: Any, _key: int, given: Any, length: int
+        self, _session: int, mechanism: Any, key: int, given: Any, length: int
     ) -> int:
         if mechanism is None:
             if "vsnull" in self.faults:
@@ -239,7 +245,7 @@ class _Token:
         code = int(ctypes.cast(mechanism, CK_MECHANISM_PTR).contents.mechanism)
         if "initlen" in self.faults and length != _size(code):
             return int(CKR_SIGNATURE_LEN_RANGE)
-        return self._init("C_VerifySignatureInit", "vs", mechanism, _bytes(given, length))
+        return self._init("C_VerifySignatureInit", "vs", mechanism, key, _bytes(given, length))
 
     def _verdict(self, data: bytes, fault: str) -> int:
         operation = self.active["vs"] if "vsstays" in self.faults else self.active.pop("vs")
@@ -278,6 +284,9 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         )
 
     monkeypatch.setattr(_signature_schemes, "_make_key", make)
+    monkeypatch.setattr(
+        _signature_schemes, "_pair_that_must_not_sign", lambda _rs, _family: (_FORBIDDEN,) * 2
+    )
     forget()
     yield
     forget()
@@ -303,6 +312,7 @@ def _run(test: Callable[..., None], token: _Token, *args: str, **kwargs: Any) ->
 
 _MESSAGES = families.TestMessageSignatures()
 _LIFE = families.TestMessageOperationLife()
+_PERMISSION = families.TestKeyWithoutPermission()
 _FIRST = families.TestVerifySignature()
 _PARTS = [name for name in FAMILIES if name != "SLH_DSA"]
 
@@ -323,6 +333,11 @@ _ONCE: list[tuple[Callable[..., None], tuple[str, ...]]] = [
     (_FIRST.test_wrong_length_is_refused, ()),
     (_FIRST.test_a_null_mechanism_cancels, ()),
     (_FIRST.test_a_verdict_ends_the_operation, ()),
+]
+_FORBIDS: list[tuple[Callable[..., None], str]] = [
+    (_PERMISSION.test_message_sign_init_refuses_it, "C_MessageSignInit"),
+    (_PERMISSION.test_message_verify_init_refuses_it, "C_MessageVerifyInit"),
+    (_PERMISSION.test_verify_signature_init_refuses_it, "C_VerifySignatureInit"),
 ]
 _EVERY = [(test, (name,)) for test, names in _BY_FAMILY for name in names] + _ONCE
 
@@ -539,3 +554,41 @@ def test_a_refused_key_is_asked_for_once(monkeypatch: pytest.MonkeyPatch) -> Non
         _MESSAGES.test_verify_message_refuses_other_data(signer, "RSA_PSS")
     assert asked == [CKM_SHA256_RSA_PKCS]
     assert CKM_SHA512_RSA_PKCS not in asked
+
+
+@pytest.mark.parametrize("family", ["RSA", "ECDSA"])
+@pytest.mark.parametrize(("test", "function"), _FORBIDS)
+def test_a_key_for_another_use_must_be_refused(
+    monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], function: str, family: str
+) -> None:
+    token = _Token()
+    assert _run(test, token, family) == []
+    assert token.calls == [function]
+
+    monkeypatch.setattr(families, "fail_if_made_differently", lambda *_args: None)
+    token = _Token("permany")
+    assert _run(test, token, family) == [("self_contradiction", function, "fail")]
+    assert classification.get_records()[0].kind == "policy"
+    assert not token.active
+
+    # A mechanism that is not offered there says nothing about the key.
+    every = {scheme.mechanism for schemes in FAMILIES.values() for scheme in schemes}
+    token = _Token()
+    token.refuse[function] = (every, int(CKR_MECHANISM_INVALID))
+    with pytest.raises(pytest.skip.Exception, match=f"{function} takes no {family} mechanism"):
+        test(_signer(token), family)
+
+
+def test_the_generation_is_blamed_for_a_key_that_is_not_as_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[Any, ...]] = []
+
+    def made_differently(*args: Any) -> None:
+        asked.append(args[1:])
+        classification.fail_as("self_contradiction", kind="policy", operation="C_GenerateKeyPair")
+
+    monkeypatch.setattr(families, "fail_if_made_differently", made_differently)
+    found = _run(_PERMISSION.test_message_sign_init_refuses_it, _Token("permany"), "RSA")
+    assert found == [("self_contradiction", "C_GenerateKeyPair", "fail")]
+    assert asked == [(_FORBIDDEN, int(CKA_SIGN), False, "C_GenerateKeyPair")]

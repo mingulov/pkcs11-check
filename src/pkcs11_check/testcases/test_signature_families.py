@@ -18,10 +18,13 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKA_SIGN,
+    CKA_VERIFY,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
     CKF_MULTI_MESSAGE,
@@ -29,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKF_VERIFY,
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -36,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases import _verify_signature_operation as verify_signature
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._genuine_step import step_accepted
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
@@ -51,6 +56,7 @@ from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._well_formed import fail_if_last_start_contradicts
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     fail_for_a_vendor_code,
     skip_without_function,
 )
@@ -614,3 +620,84 @@ class TestVerifySignature:
         if step_accepted(rs, rv, verify_signature.START, scheme.mechanism, what):
             rv = verify_signature.verify(rs.raw, rs.sh, MESSAGES[0])
             step_accepted(rs, rv, "C_VerifySignature", scheme.mechanism, what)
+
+
+#: start -> the flags that offer it, and the attribute that the key needs
+_PERMISSION = {
+    "C_MessageSignInit": (CKF_MESSAGE_SIGN, CKA_SIGN),
+    "C_MessageVerifyInit": (CKF_MESSAGE_VERIFY, CKA_VERIFY),
+    "C_VerifySignatureInit": (CKF_VERIFY, CKA_VERIFY),
+}
+
+
+@pytest.mark.negative
+class TestKeyWithoutPermission:
+    """A key pair that was made for another use must not sign or verify by these functions."""
+
+    def _check(self, signer: Signer, function: str, family: str) -> None:
+        rs = signer.rs
+        flag, attribute = _PERMISSION[function]
+        families = ("ECDSA",) if family == "ECDSA" else ("RSA_PKCS", "RSA_PSS")
+        schemes = [scheme for each in families for scheme in signer.listed(each, flag)]
+        if not schemes:
+            pytest.skip(f"the token lists no {family} mechanism with {_FLAG_NAMES[int(flag)]}")
+        private, public = signer.pair_that_must_not_sign(family)
+        key = private if attribute == CKA_SIGN else public
+        for scheme in schemes:
+            packed = scheme.packed()
+            if function == verify_signature.START:
+                given = bytes([1]) * (64 if family == "ECDSA" else 256)
+                rv = verify_signature.start(rs.raw, rs.sh, packed, key, given)
+            else:
+                rv = start_message(rs.raw, rs.sh, function, packed, key)
+            if rv not in (CKR_MECHANISM_INVALID, CKR_FUNCTION_NOT_SUPPORTED):
+                break
+        else:
+            pytest.skip(f"{function} takes no {family} mechanism ({ckr_name(rv)})")
+        name = ATTR_NAMES[int(attribute)]
+        label = f"{function}({scheme.name}) with a key that has {name}=FALSE"
+        if rv != CKR_OK:
+            classify_refusal(
+                rv,
+                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                label=label,
+                kind="policy",
+                operation=function,
+                mechanism=scheme.name,
+            )
+            return
+        if function == verify_signature.START:
+            verify_signature.abandon(rs.raw, rs.sh)
+        else:
+            end_message(rs.raw, rs.sh, function.replace("Init", "Final"))
+        fail_if_made_differently(rs, key, int(attribute), False, "C_GenerateKeyPair")
+        fail_as(
+            "self_contradiction",
+            kind="policy",
+            label=label,
+            operation=function,
+            mechanism=scheme.name,
+            expected=CKR_KEY_FUNCTION_NOT_PERMITTED,
+            actual=rv,
+            summary=f"{label} answered CKR_OK: the key works although its owner forbade this use",
+        )
+
+    @pytest.mark.message_based
+    @pytest.mark.v30
+    @pytest.mark.needs_function("C_MessageSignInit")
+    @pytest.mark.parametrize("family", ["RSA", "ECDSA"])
+    def test_message_sign_init_refuses_it(self, signer: Signer, family: str) -> None:
+        self._check(signer, "C_MessageSignInit", family)
+
+    @pytest.mark.message_based
+    @pytest.mark.v30
+    @pytest.mark.needs_function("C_MessageVerifyInit")
+    @pytest.mark.parametrize("family", ["RSA", "ECDSA"])
+    def test_message_verify_init_refuses_it(self, signer: Signer, family: str) -> None:
+        self._check(signer, "C_MessageVerifyInit", family)
+
+    @pytest.mark.v32
+    @pytest.mark.needs_function("C_VerifySignatureInit")
+    @pytest.mark.parametrize("family", ["RSA", "ECDSA"])
+    def test_verify_signature_init_refuses_it(self, signer: Signer, family: str) -> None:
+        self._check(signer, "C_VerifySignatureInit", family)
