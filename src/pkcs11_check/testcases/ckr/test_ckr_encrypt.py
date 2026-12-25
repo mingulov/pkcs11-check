@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_OK,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._well_formed import judge_valid_start, remembered_request
@@ -126,6 +127,7 @@ class TestEncryptInitErrors:
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv == CKR_OK:
                 if not exp.allow_success:
+                    fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
                     classify(
                         "accepted_invalid",
                         kind="policy",

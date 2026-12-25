@@ -52,6 +52,7 @@ from pkcs11_check.raw.recipes import (
     get_session_info,
     read_attributes,
     to_ubyte_buf,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -103,6 +104,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
+from pkcs11_check.testcases._asked_attributes import fail_if_other, fail_if_public
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -147,6 +149,7 @@ from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
+    is_refusal_without_a_reason,
     negative_rv_record,
     reject_or_classify,
     skip_refused,
@@ -191,6 +194,16 @@ def _create_public_object(rs: Any, sh: int, label: str, *, token: bool) -> tuple
             "session-state data object setup rejected by the provider",
         )
     raise
+
+
+def _told_private(raw: Any, sh: int, handle: int) -> Any:
+    """CKA_PRIVATE, or None if the module does not tell it."""
+    try:
+        return told_attribute(raw, sh, handle, CKA_PRIVATE)
+    except CkrAssertionError as exc:
+        if is_refusal_without_a_reason(exc.rv):
+            raise
+        return None
 
 
 def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
@@ -362,6 +375,7 @@ class TestLoginStateTransitions:
                 }
             )
             found = find_objects(rs.raw, test_sh, tmpl)
+            fail_if_public(rs, test_sh, found)
             assert len(found) == 0, "Private object visible after logout - still in user state"
 
             # Re-login to clean up
@@ -564,6 +578,7 @@ class TestConcurrentSessionLogin:
                     }
                 )
                 found = find_objects(rs.raw, s2, tmpl)
+                fail_if_public(rs, s2, found)
                 assert len(found) == 0, "Private object visible in s2 after logout via s1"
 
                 # Re-login to clean up
@@ -1257,6 +1272,7 @@ class TestLogoutEffects:
 
             # Should be invisible now
             found = find_objects(rs.raw, test_sh, tmpl)
+            fail_if_public(rs, test_sh, found)
             assert len(found) == 0, "Private session key visible after logout"
         finally:
             # Session key is gone after logout (or session close)
@@ -1278,6 +1294,9 @@ class TestLogoutEffects:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             made, kind = _create_public_object(rs, test_sh, label, token=True)
             wanted = template_from_dict({CKA_CLASS: kind, CKA_LABEL: label})
+            # Afterwards the object may be hidden, if it is a private one.
+            maker = "C_CreateObject" if kind == CKO_DATA else "C_GenerateKey"
+            fail_if_other(_told_private(rs.raw, test_sh, made), CKA_PRIVATE, False, maker)
             _logout(rs.raw, test_sh)
             if not find_objects(rs.raw, test_sh, wanted):
                 fail_as(

@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_SIZE_RANGE,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
@@ -1796,6 +1797,8 @@ class TestMissingPermission:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
             classify_refusal(
                 rv,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED,),
@@ -1819,6 +1822,8 @@ class TestMissingPermission:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_DECRYPT, False, "C_GenerateKey")
             classify_refusal(
                 rv,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED,),
@@ -1848,6 +1853,8 @@ class TestMissingPermission:
         try:
             sign_mech = mech_simple(CKM_SHA256_HMAC)
             rv2 = rs.raw.C_SignInit(rs.sh, sign_mech.byref(), key)
+            if rv2 == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_SIGN, False, "C_GenerateKey")
             classify_refusal(
                 rv2,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED,),
@@ -1877,6 +1884,8 @@ class TestMissingPermission:
         try:
             verify_mech = mech_simple(CKM_SHA256_HMAC)
             rv2 = rs.raw.C_VerifyInit(rs.sh, verify_mech.byref(), key)
+            if rv2 == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_VERIFY, False, "C_GenerateKey")
             classify_refusal(
                 rv2,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED,),
@@ -1915,6 +1924,8 @@ class TestMissingPermission:
         try:
             wrap_mech = mech_simple(CKM_AES_KEY_WRAP)
             rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key, target_key)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, wrapping_key, CKA_WRAP, False, "C_GenerateKey")
             classify_refusal(
                 rv,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED,),
@@ -1968,6 +1979,8 @@ class TestMissingPermission:
                 d_tmpl.count,
                 byref(derived_key),
             )
+            if rv2 == CKR_OK:
+                fail_if_made_differently(rs, base_key, CKA_DERIVE, False, "C_GenerateKey")
             classify_refusal(
                 rv2,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED,),
