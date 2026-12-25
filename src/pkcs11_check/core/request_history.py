@@ -10,6 +10,9 @@ them, whichever process came first in time. It makes no call to the module.
 What a module refuses for want of a login is compared with all files, also with later ones:
 without a PIN nobody logs in between them. The same goes for a function that it says it does not
 have. If the function worked, but only for other requests, a skip becomes an expected failure.
+
+An operation such as `C_Sign` is compared by the amount of its data: an error without a reason
+contradicts an earlier test that did the same with as much data or more.
 """
 
 from __future__ import annotations
@@ -36,9 +39,11 @@ from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records, parse_report_log_line
 from pkcs11_check.raw.rv import (
     ACCEPTED,
+    ASSUMED_LIMIT,
     ASSUMED_MISSING,
     ASSUMED_NEVER,
     ASSUMED_NEW,
+    MOST_DATA,
     OBJECT_REFUSED,
     OBJECT_TAKEN,
     REQUEST_REPORT,
@@ -108,6 +113,9 @@ class _Process:
     relied: list[tuple[_Key, _Note]] = field(default_factory=list)
     #: Those of `relied` that also a later test contradicts.
     never: list[tuple[_Key, _Note]] = field(default_factory=list)
+    #: The most data that each kind of operation worked with, and the amounts that failed.
+    most: list[tuple[str, int, _Note]] = field(default_factory=list)
+    failed: list[tuple[str, int, _Note]] = field(default_factory=list)
 
 
 def _file_parts(name: str) -> tuple[str, ...]:
@@ -137,6 +145,8 @@ class Change:
     phase: str = "call"
     #: The function that worked, if the test was skipped as if the module did not have it.
     offers: str = ""
+    #: The two tests did the same operation, with other data.
+    operation: bool = False
 
     @property
     def finding(self) -> str:
@@ -144,6 +154,8 @@ class Change:
         if self.offers:
             return works_elsewhere(self.offers, self.other)
         what = "module accepted the same request"
+        if self.operation:
+            what = "module did the same operation with as much data"
         if not self.fails:
             alike = "same class, key type, curve and names of attributes"
             what = f"token took a similar object ({alike})"
@@ -209,6 +221,9 @@ def _processes(
                 for name, of in ((ASSUMED_NEVER, ACCEPTED), (ASSUMED_MISSING, WORKS)):
                     if name in note:
                         process.never.append(((of, str(note[name])), here))
+                for name, sizes in ((MOST_DATA, process.most), (ASSUMED_LIMIT, process.failed)):
+                    if name in note and isinstance(size := note.get("size"), int):
+                        sizes.append((str(note[name]), size, here))
     yield process
 
 
@@ -216,13 +231,25 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
     """The results to change, by log and by number of the process."""
     earliest: dict[_Key, _Note] = {}
     relied: list[tuple[_Key, _Note, bool]] = []
+    most: dict[str, list[tuple[int, _Note]]] = {}
+    failed: list[tuple[str, int, _Note]] = []
     for process in processes:
         for key, note in process.first.items():
             if key not in earliest or note.order < earliest[key].order:
                 earliest[key] = note
         relied += [(*each, False) for each in process.relied]
         relied += [(*each, True) for each in process.never]
+        for digest, size, note in process.most:
+            most.setdefault(digest, []).append((size, note))
+        failed += process.failed
         process.first, process.relied, process.never = {}, [], []
+        process.most, process.failed = [], []
+    for digest, size, note in failed:
+        enough = [other for its, other in most.get(digest, ()) if its >= size]
+        if before := [other for other in enough if other.is_before(note)]:
+            key = (MOST_DATA, f"{digest} {size}")
+            earliest[key] = min(before, key=lambda each: each.order)
+            relied.append((key, note, False))
     changes: dict[Path, _Changes] = {}
     for key, note, also_later in relied:
         if (known := earliest.get(key)) is None:
@@ -230,7 +257,7 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
         if not (is_before := known.is_before(note)) and not also_later:
             continue
         found = changes.setdefault(note.process.log, {})
-        place, fails = (note.process.number, note.nodeid), key[0] == ACCEPTED
+        place, fails = (note.process.number, note.nodeid), key[0] in (ACCEPTED, MOST_DATA)
         offers = key[1] if key[0] == WORKS else ""
         have = found.get(place)
         if have is None or (fails, offers) > (have.fails, have.offers):
@@ -238,7 +265,14 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
             shards = (note.process.shard, known.process.shard)
             later = not is_before
             found[place] = Change(
-                note.nodeid, known.nodeid, fails, workers, shards, later, offers=offers
+                note.nodeid,
+                known.nodeid,
+                fails,
+                workers,
+                shards,
+                later,
+                offers=offers,
+                operation=key[0] == MOST_DATA,
             )
     return changes
 
