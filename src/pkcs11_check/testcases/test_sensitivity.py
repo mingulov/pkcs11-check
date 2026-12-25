@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check import classification
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.ec import encode_named_curve_parameters, named_curve, same_curve
 from pkcs11_check.raw.metadata_std import ATTR_NAMES, MECHANISM_NAMES
 from pkcs11_check.raw.pack import (
     attr_bool,
@@ -3909,6 +3909,25 @@ def _check_matrix_readable_member(
             correct, problem, want, got = _matrix_check_integer_member(
                 len_d, observed, cap, expected
             )
+        elif (
+            int(attr) == CKA_EC_PARAMS
+            and len_d <= cap
+            and observed[:len_d] != expected
+            and same_curve(observed[:len_d], expected)
+        ):
+            _record_matrix_deviation(
+                label=f"{label}: the curve in another form",
+                summary=(
+                    f"{label}: the key was asked for with the curve {named_curve(expected)} "
+                    f"({expected.hex()}), and the module gives it as "
+                    f"{named_curve(observed[:len_d])} ({observed[:len_d].hex()}). The standard "
+                    "allows both forms, but calls the keys of the two kinds incompatible"
+                ),
+                detail={"attribute": attribute, "data_length": len_d},
+                actual=None,
+                records=records,
+            )
+            return
         else:
             lengths_ok = len_d <= cap and len_d == len(expected)
             delivered = observed[:len_d] if lengths_ok else b""
