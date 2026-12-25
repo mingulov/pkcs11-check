@@ -13,7 +13,11 @@ from rich.console import Console
 
 from pkcs11_check.core._unit_details import one_result_per_test
 from pkcs11_check.core._unit_tests import culprit_entries
-from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
+from pkcs11_check.core.file_runner import (
+    IsolatedReportConfig,
+    discover_auto_isolation_units,
+    run_isolated_pytest_units,
+)
 from pkcs11_check.report.__main__ import _unit_deaths
 from tests.test_run_supervision import _json
 
@@ -209,3 +213,42 @@ def test_a_crash_in_the_process_of_one_test_leaves_nothing_out(tmp_path: Path) -
         granularity="test",
     )
     assert "Report counters: 1 passed, 1 crashed" in said.getvalue()
+
+
+def test_a_known_crash_history_changes_nothing_in_the_result(tmp_path: Path) -> None:
+    """First the file crashes and is repeated, then its tests start one by one from the policy."""
+    file = tmp_path / "test_it.py"
+    file.write_text(
+        "import os\nfrom pkcs11_check.core import child_progress\n"
+        "def test_a(): pass\n"
+        "def test_b():\n    child_progress.note_module_load()\n    os.abort()\n"
+        "def test_c(): pass\n",
+        encoding="utf-8",
+    )
+    args, policy = ["-p", "no:cacheprovider"], tmp_path / "policy.json"
+    seen = []
+    for _ in range(2):
+        units = discover_auto_isolation_units(
+            [str(file)], tmp_path, pytest_args=args, policy_file=policy
+        )
+        said = StringIO()
+        code = run_isolated_pytest_units(
+            units,
+            args,
+            timeout=120,
+            state_file=tmp_path / "state.json",
+            policy_file=policy,
+            report_config=IsolatedReportConfig("json", tmp_path / "results.json"),
+            resume=False,
+            stop_on_failure=False,
+            console=Console(file=said, width=200),
+            granularity="mixed",
+        )
+        payload = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+        line = next(text for text in said.getvalue().splitlines() if "Report counters" in text)
+        seen.append((code, line, payload["summary"], len(units)))
+    (code, line, summary, first), (*again, second) = seen
+    assert (first, second) == (1, 3), "the second run starts each test in its own process"
+    assert again == [code, line, summary]
+    assert (code, line) == (1, "Report counters: 2 passed, 1 crashed")
+    assert summary["incomplete"] is False
