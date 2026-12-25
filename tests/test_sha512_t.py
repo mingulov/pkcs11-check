@@ -13,8 +13,11 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import test_mech_derive, test_mech_negative
 from pkcs11_check.testcases import test_sha512_t as tests
 from pkcs11_check.testcases._sha512_t import hmac_sha512_t, sha512_t
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
+from pkcs11_check.testcases.mechanism_registry import get_config
 from tests._scripted_objects import ObjectStore, parse, session
 
 VALUE = int(ck.CKA_VALUE)
@@ -267,3 +270,49 @@ def test_no_wrong_t_is_judged_where_the_valid_request_is_refused(kind: str) -> N
         _negative(kind, "gives t only to the digest", 384)
     (record,) = C.get_records()
     assert record.reason == "not_operational"
+
+
+def _entry() -> MechEntry:
+    mechanism = ck.CKM_SHA512_T_KEY_DERIVATION
+    return MechEntry(
+        mech_id=int(mechanism),
+        mech_name="SHA512_T_KEY_DERIVATION",
+        flags=int(ck.CKF_DERIVE),
+        min_key_size=0,
+        max_key_size=0,
+        config=get_config(int(mechanism)),
+    )
+
+
+def test_the_generic_tests_do_not_ask_for_a_derivation_without_t() -> None:
+    """A module that refuses a request without t gets no verdict there but a skip."""
+    module = _Module()
+    generic = [
+        lambda: test_mech_derive.TestMechDerive().test_derive_produces_key(
+            session(module), _entry()
+        ),
+        lambda: test_mech_negative.TestBadParameters().test_registry_derive_missing_required_param(
+            session(module), _entry()
+        ),
+        lambda: (
+            test_mech_negative.TestBadParameters().test_registry_derive_malformed_required_param(
+                session(module), _entry()
+            )
+        ),
+    ]
+    reasons = []
+    for call in generic:
+        with pytest.raises(pytest.skip.Exception) as skipped:
+            call()
+        reasons.append(str(skipped.value))
+    assert "needs t" in reasons[0] and "test_sha512_t.py" in reasons[0]
+    assert not C.get_records()
+
+
+def test_the_other_derive_negatives_give_t() -> None:
+    """test_mech_negative.py uses this parameter where it tests something else."""
+    module = _Module()
+    mech, handles = test_mech_negative._derive_negative_param_or_skip(session(module), _entry())
+    assert mech is not None and not handles
+    module.objects[1] = {VALUE: b"base"}
+    assert module._start(mech.byref(), 1) == OK and module.t == 256
