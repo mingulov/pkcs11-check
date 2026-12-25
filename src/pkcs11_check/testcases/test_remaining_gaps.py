@@ -1264,18 +1264,9 @@ def _judge_without_async_operation(rv: int, function: str) -> None:
 
 
 class TestAsyncLifecycle:
-    """C_AsyncComplete, C_AsyncJoin, C_AsyncGetID - v3.2 async operation management.
+    """C_AsyncComplete, C_AsyncJoin and C_AsyncGetID (v3.2) in a session without such an operation.
 
-    Testing async lifecycle requires a module that actively supports async
-    operations. Most current modules report the functions but do not have
-    in-flight async ops, so we verify availability and document the limitation.
-
-    TODO: Add full async lifecycle test when a module supports it:
-      1. Start an async operation (e.g., async C_GenerateKeyPair)
-      2. Get the operation ID with C_AsyncGetID (persistence identifier)
-      3. Complete with C_AsyncComplete or C_AsyncJoin
-      4. Verify the result matches a synchronous equivalent
-    Currently no tested module supports async operations.
+    test_async_sessions.py has the operations themselves, on a token that offers them.
     """
 
     @pytest.mark.needs_function("C_AsyncComplete")
