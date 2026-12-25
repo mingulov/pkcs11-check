@@ -499,7 +499,7 @@ from pkcs11_check.core.collection_errors import (
     ensure_failed_collection_report,
 )
 from pkcs11_check.core.crash_codes import is_crash_returncode
-from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_device_gone
+from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
@@ -5714,8 +5714,9 @@ def _run_isolated_pytest_units_impl(
         )
         if (folder := _LOG_FOLDER_CTX.get()) is not None:
             names = [worker.id for worker in workers] or [""]
-            files = [(name, _device_gone_file(folder, name)) for name in names]
-            print_device_gone(console, files)
+            print_losses(
+                console, [(name, read_events(_device_gone_file(folder, name))) for name in names]
+            )
         if not _compare_files(state_file, state, console):
             exit_code = max(exit_code, 1)
         merged_details, reports_incomplete = _write_final_reports(

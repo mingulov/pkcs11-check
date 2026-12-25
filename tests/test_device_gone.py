@@ -120,6 +120,14 @@ def test_another_error_is_no_loss_of_the_device(token: _Token, file: Path) -> No
     assert not file.exists()
 
 
+def test_a_run_in_one_process_needs_no_file(token: _Token, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(device_gone, "_device", device_gone._Device())
+    monkeypatch.setenv(device_gone.DEVICE_GONE_ENV, device_gone.ONE_PROCESS)
+    device_gone.begin()
+    assert [token.use(), token.use()] == [WHOLE_WAIT, ONE_TRY]
+    assert len(device_gone.describe([("", device_gone.seen())])) == 1
+
+
 def test_without_a_run_each_test_waits(token: _Token, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(device_gone.DEVICE_GONE_ENV, raising=False)
     monkeypatch.setattr(device_gone, "_device", device_gone._Device())
@@ -135,11 +143,16 @@ def _events(path: Path, *events: dict[str, Any]) -> Path:
 def test_the_text_names_the_time_the_first_test_and_the_number(tmp_path: Path) -> None:
     lost = [{"test": name, "time": 1e9 + n} for n, name in enumerate(["a", "b", "b"])]
     first = _events(tmp_path / "1", *lost)
-    (text,) = device_gone.describe([("", first)])
+    (text,) = device_gone.describe([("", device_gone.read_events(first))])
     assert device_gone._clock(lost[0]) in text and ", in a. 2 tests could not open" in text
     assert text.endswith("It did not answer again until the end of the run.")
     back = _events(tmp_path / "2", lost[0], {"back": True, "time": 1e9 + 60})
-    (text,) = device_gone.describe([("b", back), ("c", tmp_path / "missing")])
+    (text,) = device_gone.describe(
+        [
+            (name, device_gone.read_events(path))
+            for name, path in [("b", back), ("c", tmp_path / "3")]
+        ]
+    )
     assert text.startswith("worker b: ") and "1 test could not open" in text
     assert text.endswith(f"It answered again at {device_gone._clock({'time': 1e9 + 60})}.")
 
@@ -147,7 +160,7 @@ def test_the_text_names_the_time_the_first_test_and_the_number(tmp_path: Path) -
 def test_a_line_that_was_cut_off_does_no_harm(tmp_path: Path) -> None:
     path = _events(tmp_path / "1", {"test": "a", "time": 1.0})
     path.write_text(path.read_text(encoding="utf-8") + '{"test": "b", "ti', encoding="utf-8")
-    assert "1 test could not" in device_gone.describe([("", path)])[0]
+    assert "1 test could not" in device_gone.describe([("", device_gone.read_events(path))])[0]
 
 
 _SUITE = """

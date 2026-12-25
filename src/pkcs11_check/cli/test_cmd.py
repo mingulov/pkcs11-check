@@ -67,7 +67,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import metadata_probe
+from pkcs11_check.core import device_gone, metadata_probe
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -100,6 +100,7 @@ from pkcs11_check.core._run_guard import (
 )
 from pkcs11_check.core._run_state import state_derived_sibling_paths
 from pkcs11_check.core._run_units import _nodeid_spellings
+from pkcs11_check.core._unit_discovery import files_with_tests
 from pkcs11_check.core._unit_tests import restore_deaths
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
@@ -139,7 +140,7 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
     is_external_kill,
 )
-from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_device_gone
+from pkcs11_check.core.device_gone import DEVICE_GONE_ENV
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
     disabled_content_digest,
@@ -7512,6 +7513,15 @@ def test_command(
                     empty_exit_code = _resume_exit_code(state_file, 2) if resume else 2
                     raise typer.Exit(code=empty_exit_code)
                 collection_phase = False
+                by_test = match or category or marker or skip_slow or only_slow
+                if isolation == "file" and by_test and collected_items and shard_binding is None:
+                    # No process for a file without a chosen test, as in the auto mode.
+                    selection_plan = _dataclass_replace(
+                        selection_plan,
+                        units=files_with_tests(
+                            selection_plan.units, collected_items, collection_skips or ()
+                        ),
+                    )
                 try:
                     recovery_config = build_recovery_config(
                         mode=recover_mode, recover_cmd=recover_cmd
@@ -7793,9 +7803,6 @@ def test_command(
             old_junit = Path(output_file or "pkcs11-check-results.xml")
             if old_junit.is_file():  # pytest writes the new one into the same file
                 old_junit.write_text("", encoding="utf-8")
-        device_fd, device_raw = tempfile.mkstemp(prefix="pkcs11-check-device-gone-")
-        os.close(device_fd)
-        device_gone_path = Path(device_raw)
         none_facts: dict[str, Any] = {
             "report_log": str(jsonl_path),
             "provenance": run_provenance,
@@ -7817,7 +7824,6 @@ def test_command(
                     preflight_evidence_path,
                     owned_counters_dir,
                     log_folder,
-                    device_gone_path,
                 )
                 if path is not None
             ],
@@ -7826,13 +7832,12 @@ def test_command(
         if _supervise.is_run():
             os.environ[PROGRESS_ENV] = str(progress_file_for(jsonl_path))
             in_supervised_pytest = True
-        os.environ[DEVICE_GONE_ENV] = str(device_gone_path)
+        os.environ[DEVICE_GONE_ENV] = device_gone.ONE_PROCESS
         exit_code = pytest.main(args)
         in_supervised_pytest = False
         os.environ.pop(PROGRESS_ENV, None)
         os.environ.pop(DEVICE_GONE_ENV, None)
-        print_device_gone(console, [("", device_gone_path)])
-        device_gone_path.unlink(missing_ok=True)
+        device_gone.print_losses(console, [("", device_gone.seen())])
         earlier_reports.put_back()
         if disabled_nodeids:
             _print_none_baseline_actual(baseline_fingerprint, disabled_nodeids)

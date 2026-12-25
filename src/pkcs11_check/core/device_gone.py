@@ -7,7 +7,7 @@ after the other. A session that opens ends this, and the next loss gets the whol
 
 The test processes of one target run one after the other. They share a small file, which exists
 only after a loss: a line for each test that could not open a session, and one when the device
-was back.
+was back. A run without isolation has one process and needs no file.
 """
 
 from __future__ import annotations
@@ -25,11 +25,16 @@ from rich.markup import escape
 
 DEVICE_GONE_ENV = "PKCS11_CHECK_DEVICE_GONE_FILE"
 
+#: Instead of a file, for a run in one process.
+ONE_PROCESS = "one-process"
+
 
 class _Device:
     def __init__(self) -> None:
         self.path: Path | None = None
+        self.in_a_run = False
         self.gone = False
+        self.events: list[dict[str, Any]] = []
 
 
 _device = _Device()
@@ -38,9 +43,15 @@ _device = _Device()
 def begin() -> None:
     """Take over what earlier processes saw. Processes of the tests do not inherit the file."""
     raw = os.environ.pop(DEVICE_GONE_ENV, "")
-    _device.path = Path(raw) if raw else None
-    lines = _read(_device.path) if _device.path else []
-    _device.gone = bool(lines) and "back" not in lines[-1]
+    _device.path = Path(raw) if raw not in ("", ONE_PROCESS) else None
+    _device.in_a_run = bool(raw)
+    _device.events = read_events(_device.path) if _device.path else []
+    _device.gone = bool(_device.events) and "back" not in _device.events[-1]
+
+
+def seen() -> list[dict[str, Any]]:
+    """What this process and those before it saw."""
+    return _device.events
 
 
 def is_gone() -> bool:
@@ -49,8 +60,8 @@ def is_gone() -> bool:
 
 
 def note_wait_in_vain() -> None:
-    """Remember it, in a run that has a file for it."""
-    _device.gone = _device.path is not None
+    """Remember it, in a run."""
+    _device.gone = _device.in_a_run
 
 
 def note_failed_test(nodeid: str | None, since: float) -> None:
@@ -67,12 +78,14 @@ def note_open_session() -> None:
 
 
 def _write(event: dict[str, Any]) -> None:
-    assert _device.path is not None
+    _device.events.append(event)
+    if _device.path is None:
+        return
     with contextlib.suppress(OSError), _device.path.open("a", encoding="utf-8") as file:
         file.write(json.dumps(event) + "\n")
 
 
-def _read(path: Path) -> list[dict[str, Any]]:
+def read_events(path: Path) -> list[dict[str, Any]]:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -84,11 +97,10 @@ def _read(path: Path) -> list[dict[str, Any]]:
     return [event for event in events if isinstance(event, dict) and "time" in event]
 
 
-def describe(files: Iterable[tuple[str, Path]]) -> list[str]:
-    """Say at the end of a run, for each worker's file, since when its device was gone."""
+def describe(losses: Iterable[tuple[str, list[dict[str, Any]]]]) -> list[str]:
+    """Say at the end of a run, for each worker, since when its device was gone."""
     texts = []
-    for worker, path in files:
-        events = _read(path)
+    for worker, events in losses:
         failed = [event for event in events if "test" in event]
         if not failed:
             continue
@@ -107,8 +119,8 @@ def describe(files: Iterable[tuple[str, Path]]) -> list[str]:
     return texts
 
 
-def print_device_gone(console: Console, files: Iterable[tuple[str, Path]]) -> None:
-    for text in describe(files):
+def print_losses(console: Console, losses: Iterable[tuple[str, list[dict[str, Any]]]]) -> None:
+    for text in describe(losses):
         console.print(f"[red]DEVICE GONE[/red] {escape(text)}", highlight=False, soft_wrap=True)
 
 
