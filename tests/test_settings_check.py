@@ -551,6 +551,27 @@ def test_an_impossible_kind_of_report_in_a_variable_is_refused(
     assert "P11TEST_OUTPUT: input should be 'rich', 'json' or 'junit'" in error
 
 
+@pytest.mark.parametrize(
+    ("arguments", "option", "name"),
+    [
+        (("json", "--output-file", "."), "--output-file", "."),
+        (("junit", "--output-file", "taken"), "--output-file", "taken"),
+        (("json", "--junit-file", "taken"), "--junit-file", "taken"),
+        (("json",), "--output-file", "pkcs11-check-results.json"),
+    ],
+)
+def test_a_folder_is_no_report_file(
+    provider: _Provider, arguments: tuple[str, ...], option: str, name: str
+) -> None:
+    if name != ".":
+        Path(name).mkdir()
+    result = _call("test", "--isolation", "file", "--output", *arguments)
+    assert result.exit_code == 2, result.output
+    (error,) = _errors(result.output)
+    assert f"{option}: this is a folder, not a file: {name}" in error
+    assert not provider.runs
+
+
 @pytest.mark.parametrize("arguments", [(), ("--output-file", ""), ("--output", "rich")])
 def test_a_run_without_a_report_goes_on(provider: _Provider, arguments: tuple[str, ...]) -> None:
     assert _call("test", "--isolation", "file", *arguments).exit_code == 0

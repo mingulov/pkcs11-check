@@ -323,8 +323,18 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     return command
 
 
-def _check_report_file(ctx: typer.Context | None, output: str, output_file: str | None) -> None:
-    """Refuse a report file that nothing would write: the run would end without a report."""
+def _check_report_files(
+    ctx: typer.Context | None, output: str, output_file: str | None, junit_file: str | None
+) -> None:
+    """Refuse a report file that nothing can write: the run would end without a report."""
+    kind = "xml" if output == "junit" else "json"
+    results = output_file or f"pkcs11-check-results.{kind}"
+    for option, name in (
+        ("--output-file", results if output != "rich" else output_file),
+        ("--junit-file", junit_file),
+    ):
+        if name and Path(name).is_dir():
+            raise ConfigurationError(f"{option}: this is a folder, not a file: {name}")
     if output != "rich" or not output_file:
         return
     text = "--output-file needs a kind of report: add --output json or --output junit"
@@ -5621,7 +5631,7 @@ def test_command(
     try:
         settings = load_config(module, **options)
         recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
-        _check_report_file(ctx, output, output_file)
+        _check_report_files(ctx, output, output_file, junit_file)
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         # As for every other early end: a finding of the resumed run stays a finding.
