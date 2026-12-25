@@ -36,6 +36,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -84,6 +85,14 @@ def _assert_read_destroyed_handle_fails(rs: Any, key: int) -> None:
                 operation="C_GetAttributeValue",
                 kind="lifecycle",
             )
+            if refuses_the_request(exc.rv):
+                classify_negative_rv(
+                    exc.rv,
+                    HANDLE_ERRORS,
+                    label="C_GetAttributeValue on a destroyed object handle",
+                    operation="C_GetAttributeValue",
+                    kind="lifecycle",
+                )
         raise
     classify(
         "self_contradiction",

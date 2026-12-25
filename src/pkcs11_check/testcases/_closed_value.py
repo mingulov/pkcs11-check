@@ -14,8 +14,9 @@ from typing import Any
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw.attr_metadata import ATTR_VALUE_TYPES
 from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal, read_attributes
-from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr, refusal_name
+from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import CK_ATTRIBUTE
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 
 _ROOM = 8192
 
@@ -31,7 +32,7 @@ def read_closed(
     try:
         return read_attributes(rs.raw, rs.sh, handle, [attribute])
     except CkrAssertionError as exc:
-        if not is_vendor_defined_ckr(exc.rv):
+        if not refuses_the_request(exc.rv):
             raise
         refused = exc.rv
     written = _bytes_written(rs, handle, attribute)

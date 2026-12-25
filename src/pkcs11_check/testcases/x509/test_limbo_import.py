@@ -16,11 +16,14 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_TRUSTED,
     CKA_VALUE,
+    CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -28,7 +31,7 @@ from pkcs11_check.testcases._import_negotiation import RefusalCodes
 from pkcs11_check.testcases.conftest import (
     TRUSTED_USER_SET_REJECT_RVS,
     assert_correct,
-    is_known_error,
+    negative_rv_record,
 )
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_raw,
@@ -47,6 +50,8 @@ pytestmark = [
 
 # After these the certificate is imported without CKA_TRUSTED.
 _TRUSTED_FLAG_REFUSALS = RefusalCodes((*TRUSTED_USER_SET_REJECT_RVS, CKR_USER_NOT_LOGGED_IN))
+# These may be about the flag: the import without it tells.
+_WITHOUT_A_REASON = (CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR)
 
 _all_cases = load_limbo_testcases()
 
@@ -192,7 +197,9 @@ class TestLimboCertImport:
                         },
                     )
                 except AssertionError as e:
-                    if is_known_error(e, _TRUSTED_FLAG_REFUSALS):
+                    if isinstance(e, CkrAssertionError) and (
+                        e.rv in _TRUSTED_FLAG_REFUSALS or e.rv in _WITHOUT_A_REASON
+                    ):
                         h = import_cert_raw(
                             rs,
                             der,
@@ -200,6 +207,14 @@ class TestLimboCertImport:
                                 CKA_LABEL: label,
                                 CKA_TOKEN: False,
                             },
+                        )
+                        # The same certificate works without the flag, so it was about that.
+                        negative_rv_record(
+                            e.rv,
+                            _TRUSTED_FLAG_REFUSALS,
+                            label="import of a certificate with CKA_TRUSTED=TRUE by a user",
+                            kind="policy",
+                            operation="C_CreateObject",
                         )
                     else:
                         raise

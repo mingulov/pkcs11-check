@@ -9,7 +9,7 @@ Tests are marked @security - results are security findings, not correctness fail
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
@@ -46,6 +46,7 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     read_attributes,
     set_attributes,
+    told_attribute,
     wrap_key,
 )
 from pkcs11_check.raw.recipes import gen_aes_key as _raw_gen_aes_key
@@ -144,6 +145,7 @@ from pkcs11_check.testcases._wrap_choice import (
     WrapMechanism,
     wrap_mechanism_or_skip,
 )
+from pkcs11_check.testcases._wrong_refusal import judge_wrong_refusal
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -264,16 +266,26 @@ def _readback_repr(raw: Any) -> str:
     return repr(raw)
 
 
-def _return_if_policy_reject(exc: AssertionError, allowed_rvs: tuple[Any, ...]) -> None:
+def _return_if_policy_reject(
+    exc: AssertionError,
+    allowed_rvs: tuple[Any, ...],
+    *,
+    function: str = "C_SetAttributeValue",
+    unchanged: Callable[[], bool] = lambda: True,
+) -> None:
+    """``unchanged`` tells whether the object is as before after a refusal with another code."""
     if is_known_error(exc, allowed_rvs):
         return
     if isinstance(exc, CkrAssertionError):
         classify_rv_validity_or_none(
             exc.rv,
             label="a change that the policy forbids",
-            operation=exc.operation or "C_SetAttributeValue",
+            operation=exc.operation or function,
             kind="policy",
         )
+    if unchanged():
+        what = "a change that the policy forbids"
+        judge_wrong_refusal(exc, allowed_rvs, function=function, label=f"{function}: {what}")
     raise exc
 
 
@@ -489,6 +501,13 @@ class TestWrapDecryptOracle:
                     _prove_wrap_route(rs, wrap)
                 if isinstance(exc, CkrAssertionError) and exc.operation == "C_WrapKey":
                     skip_if_use_not_offered(rs, exc, wrap.mechanism, CKF_WRAP)
+                if not is_known_error(exc, _WRAP_DECRYPT_RUNTIME_REJECT_RVS):
+                    judge_wrong_refusal(
+                        exc,
+                        _WRAP_DECRYPT_POLICY_BLOCK_RVS,
+                        function="C_WrapKey",
+                        label="C_WrapKey of a key that is not extractable",
+                    )
                 _return_if_policy_reject_or_xfail_runtime(
                     exc,
                     policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -732,7 +751,13 @@ class TestAttributeEscalation:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_EXTRACTABLE: True})
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    unchanged=lambda: (
+                        told_attribute(rs.raw, rs.sh, key_h, CKA_EXTRACTABLE) is not True
+                    ),
+                )
                 return
             _judge_accepted_change(rs, key_h, CKA_EXTRACTABLE, True)
         finally:
@@ -749,7 +774,13 @@ class TestAttributeEscalation:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_SENSITIVE: False})
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    unchanged=lambda: (
+                        told_attribute(rs.raw, rs.sh, key_h, CKA_SENSITIVE) is not False
+                    ),
+                )
                 return
             _judge_accepted_change(rs, key_h, CKA_SENSITIVE, False)
         finally:
@@ -806,7 +837,7 @@ class TestAttributeLaunderingViaCopy:
                 finally:
                     destroy_quietly(rs.raw, rs.sh, copy_h)
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS, function="C_CopyObject")
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -838,7 +869,7 @@ class TestAttributeLaunderingViaCopy:
                 finally:
                     destroy_quietly(rs.raw, rs.sh, copy_h)
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS, function="C_CopyObject")
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 

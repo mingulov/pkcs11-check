@@ -27,7 +27,6 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import (
     check_session_count_refusal,
     further_or_own_session,
@@ -40,6 +39,7 @@ from pkcs11_check.testcases._login_state import (
 )
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call
 from pkcs11_check.testcases.conftest import (
     is_known_error,
 )
@@ -83,11 +83,11 @@ class TestOpenSessionErrors:
                 "Cannot open additional session required by invalid-slot test: "
                 f"{ckr_name(int(CKR_SESSION_COUNT))}"
             )
-        classify_rv_validity_or_none(
-            rv, label="invalid slot", operation="C_OpenSession", expected=CKR_SLOT_ID_INVALID
-        )
-        assert rv == CKR_SLOT_ID_INVALID, (
-            f"Expected CKR_SLOT_ID_INVALID for bad slot, got {ckr_name(rv)}"
+        judge_refused_call(
+            rv,
+            (CKR_SLOT_ID_INVALID,),
+            label="C_OpenSession with an invalid slot",
+            function="C_OpenSession",
         )
 
 

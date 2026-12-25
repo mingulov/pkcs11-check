@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.recipes import get_mechanism_list
-from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM_INFO,
     CK_ULONG,
@@ -32,7 +31,8 @@ from pkcs11_check.raw.types_std import (
     CKR_NO_EVENT,
     CKR_OK,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call
+from pkcs11_check.testcases.conftest import classify_negative_rv, fail_for_a_vendor_code
 
 pytestmark = pytest.mark.access
 
@@ -102,4 +102,7 @@ class TestWaitForSlotEventErrors:
             CKR_NO_EVENT,  # Expected for software tokens
             CKR_FUNCTION_NOT_SUPPORTED,  # some modules do not implement this
         )
-        assert rv in acceptable, f"Unexpected CKR {ckr_name(rv)} from C_WaitForSlotEvent"
+        label = "C_WaitForSlotEvent(CKF_DONT_BLOCK) without an event"
+        # CKR_NO_EVENT is an answer that a client needs, and not the refusal of a request.
+        fail_for_a_vendor_code(rv, CKR_NO_EVENT, label=label, operation="C_WaitForSlotEvent")
+        judge_refused_call(rv, acceptable, label=label, function="C_WaitForSlotEvent")
