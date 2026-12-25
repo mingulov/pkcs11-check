@@ -35,6 +35,7 @@ from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     decapsulate_key,
+    describe_request,
     destroy_quietly,
     encapsulate_key,
     gen_keypair,
@@ -105,9 +106,11 @@ from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfai
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._hidden_secret import HiddenSecret, hides_values, look_at, new_secret
+from pkcs11_check.testcases._key_pairs import discard_with
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._usable_sizes import ML_KEM, expected_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -351,10 +354,8 @@ def _generate_ml_kem_keypair(
     """Generate an ML-KEM key pair with encapsulate/decapsulate capabilities.
 
     :param param_set: Optional parameter set int value.
-        If None, defaults to CKP_ML_KEM_768.
+        If None, ML-KEM-768, or another set if the token does not have that one.
     """
-    effective_param = param_set if param_set is not None else CKP_ML_KEM_768
-
     public_attrs = {
         CKA_TOKEN: False,
     }
@@ -371,16 +372,27 @@ def _generate_ml_kem_keypair(
     if CKA_DECAPSULATE_OVERRIDE is not None:
         private_attrs[CKA_DECAPSULATE] = CKA_DECAPSULATE_OVERRIDE
 
-    return gen_keypair(
-        rs.raw,
-        rs.sh,
-        CKM_ML_KEM_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
-        priv_base=[],
-        public_attrs=public_attrs,
-        private_attrs=private_attrs,
-        pub_skip={CKA_PARAMETER_SET},
-    )
+    def generate(each: int) -> tuple[int, int]:
+        return gen_keypair(
+            rs.raw,
+            rs.sh,
+            CKM_ML_KEM_KEY_PAIR_GEN,
+            pub_base=[attr_ulong(CKA_PARAMETER_SET, each)],
+            priv_base=[],
+            public_attrs=public_attrs,
+            private_attrs=private_attrs,
+            pub_skip={CKA_PARAMETER_SET},
+        )
+
+    if param_set is not None:
+        return generate(param_set)
+    return with_usable_size(
+        ML_KEM,
+        CKP_ML_KEM_768,
+        generate,
+        asked=describe_request(public_attrs, private_attrs),
+        discard=discard_with(rs.raw, rs.sh),
+    )[1]
 
 
 def _encap_attrs(
@@ -1028,6 +1040,13 @@ _HOST_PRIVATE_KEYS: dict[str, Any] = {
 }
 
 
+# The sets of them that a key of the module can have, with the name of the class of the host.
+_HOST_PUBLIC_KEYS: dict[int, tuple[str, str]] = {
+    int(CKP_ML_KEM_768): ("ML-KEM-768", "MLKEM768PublicKey"),
+    int(CKP_ML_KEM_1024): ("ML-KEM-1024", "MLKEM1024PublicKey"),
+}
+
+
 def _skip_without_ml_kem_on_the_host() -> NoReturn:
     pytest.skip("the Python package cryptography has no ML-KEM on this host")
 
@@ -1049,6 +1068,10 @@ class TestMLKEMWithAnotherImplementation:
         pub, priv = _generate_ml_kem_keypair(rs)
         opened = changed = 0
         try:
+            made = int(expected_size(ML_KEM, CKP_ML_KEM_768))
+            if made not in _HOST_PUBLIC_KEYS:
+                pytest.skip("the token has only ML-KEM-512, and the host library has no such set")
+            name, host_class = _HOST_PUBLIC_KEYS[made]
             public = _read_attr_or_record(
                 rs.raw,
                 rs.sh,
@@ -1060,7 +1083,9 @@ class TestMLKEMWithAnotherImplementation:
             if public is MISSING_ATTRIBUTE:
                 return
             try:
-                secret, ciphertext = mlkem.MLKEM768PublicKey.from_public_bytes(public).encapsulate()
+                secret, ciphertext = (
+                    getattr(mlkem, host_class).from_public_bytes(public).encapsulate()
+                )
             except UnsupportedAlgorithm:
                 _skip_without_ml_kem_on_the_host()
             except ValueError as exc:
@@ -1071,7 +1096,7 @@ class TestMLKEMWithAnotherImplementation:
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_ML_KEM_KEY_PAIR_GEN",
                     summary=(
-                        f"the generated public key of {len(public)} bytes is no ML-KEM-768 key "
+                        f"the generated public key of {len(public)} bytes is no {name} key "
                         f"for another implementation: {exc}"
                     ),
                 )
@@ -1085,7 +1110,7 @@ class TestMLKEMWithAnotherImplementation:
                 assert_correct(
                     actual=actual,
                     expected=expected,
-                    label="ML-KEM-768 secret from a ciphertext of another implementation",
+                    label=f"{name} secret from a ciphertext of another implementation",
                     operation="C_DecapsulateKey",
                     mechanism="CKM_ML_KEM",
                 )
