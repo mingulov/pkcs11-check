@@ -182,7 +182,7 @@ def test_test_none_json_uses_output_directory_for_report_log(
         observed_dirs.append(Path(raw_dir) if isinstance(raw_dir, str) else raw_dir)
         return real_mkstemp(*args, **kwargs)
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         Path(args[args.index("--report-log") + 1]).write_text(
             "\n".join(
                 [
@@ -233,7 +233,7 @@ def test_test_none_non_json_detail_building_streams_report_log(
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         Path(args[args.index("--report-log") + 1]).write_text(
             "\n".join(
                 [
@@ -292,7 +292,7 @@ def test_test_none_passes_report_log_cli_arg_and_sets_no_env(
     captured_env: dict[str, bool] = {}
     captured_report: dict[str, Path] = {}
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         captured_args["args"] = list(args)
         captured_env["report_log_set"] = "PKCS11_CHECK_REPORT_LOG" in os.environ
         if "--report-log" in args:
@@ -355,7 +355,7 @@ def test_test_none_dropped_execution_exits_1(
     module.write_text("", encoding="utf-8")
     results_path = tmp_path / "nested" / "results.json"
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         Path(args[args.index("--report-log") + 1]).write_text(
             "\n".join(
                 [
@@ -429,7 +429,7 @@ def test_test_none_healthy_run_exits_0(
 ) -> None:
     """Task 3 D1a control: matching carrier + success probe stays green."""
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         observation = {
             "target": "probe",
             "role": "probe",
@@ -622,7 +622,7 @@ def test_test_none_cross_drive_owner_with_result_stays_green(
 ) -> None:
     """Task 3 D1a control: headed rows whose owner has a result stay green."""
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         _d1_jsonl(
             Path(args[args.index("--report-log") + 1]),
             [
@@ -682,7 +682,7 @@ def test_test_none_file_less_passing_carrier_explains(
     live builder consults all logical outcomes, not the failing-only set).
     """
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         _d1_jsonl(
             Path(args[args.index("--report-log") + 1]),
             [
@@ -3657,7 +3657,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "artifacts" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             report_log = args[args.index("--report-log") + 1]
             Path(report_log).write_text(
                 "\n".join(
@@ -3757,7 +3757,7 @@ class TestTestCommand:
             (results_path.parent / name).write_text("stale", encoding="utf-8")
         diagnostic = "SyntaxError: invalid syntax"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             report_log = args[args.index("--report-log") + 1]
             Path(report_log).write_text(
                 "\n".join(
@@ -3820,7 +3820,7 @@ class TestTestCommand:
         for name in ("coverage.json", "provisioning.json"):
             (results_path.parent / name).write_text("stale", encoding="utf-8")
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text("", encoding="utf-8")
             return 2
 
@@ -3866,7 +3866,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "nested" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -3920,7 +3920,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "nested" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -3977,7 +3977,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "nested" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -4025,7 +4025,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "nested" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -4094,7 +4094,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "nested" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             report_path = Path(args[args.index("--report-log") + 1])
             records = [json.dumps({"$report_type": "SessionStart"})]
             if returncode != 5:
@@ -4174,7 +4174,7 @@ class TestTestCommand:
         observed: dict[str, Path] = {}
         output_path = tmp_path / "nested" / "results.xml"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             report_path = Path(args[args.index("--report-log") + 1])
             observed["path"] = report_path
             report_path.write_text(
@@ -4243,7 +4243,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         results_path = tmp_path / "artifacts" / "results.json"
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             del args
             return 0
 
@@ -4281,7 +4281,7 @@ class TestTestCommand:
         caller_deselect_file = tmp_path / "caller-deselect.txt"
         restored: dict[str, str | None] = {}
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             deselect_path = Path(os.environ["PKCS11_CHECK_DESELECT_FILE"])
             called["path"] = deselect_path
             called["text"] = deselect_path.read_text(encoding="utf-8")
@@ -4363,7 +4363,7 @@ class TestTestCommand:
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             assert "PKCS11_CHECK_DESELECT_FILE" not in os.environ
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
@@ -5048,7 +5048,7 @@ class TestTestCommand:
         module.write_text("", encoding="utf-8")
         observed: dict[str, Path] = {}
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             path = Path(args[args.index("--report-log") + 1])
             observed["report"] = path
             path.write_text(
@@ -6985,7 +6985,7 @@ class TestTestCommand:
     ) -> None:
         """Task 5 anchor (passes pre+post): none+json without resume runs green."""
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -7037,7 +7037,7 @@ class TestTestCommand:
         """Task 5 RED: none+resume exits 2 naming both flags, zero side effects."""
         import tempfile
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -7249,7 +7249,7 @@ class TestTestCommand:
         """Task 5: none+resume refused as usage error; priors byte-preserved."""
         from pkcs11_check.core.file_runner import _path_snapshot
 
-        def fake_main(args: list[str]) -> int:
+        def fake_main(args: list[str], plugins: object = None) -> int:
             Path(args[args.index("--report-log") + 1]).write_text(
                 "\n".join(
                     [
@@ -9410,7 +9410,7 @@ def test_cli_fresh_none_json_run_drops_stale_selection_on_assembly(
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         report_path = Path(args[args.index("--report-log") + 1])
         report_path.write_text(
             "\n".join(
@@ -9751,7 +9751,7 @@ def _fresh_none_shard_argv(
 def _passing_pytest_main(nodeid: str = "test_demo.py::test_ok") -> Callable[[list[str]], int]:
     """Fake pytest.main writing one passed TestReport to the --report-log (KX1)."""
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         report_path = Path(args[args.index("--report-log") + 1])
         report_path.write_text(
             "\n".join(
@@ -13814,7 +13814,7 @@ def test_test_none_transports_at_targets_literally(
     module.write_text("", encoding="utf-8")
     seen: list[list[str]] = []
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         seen.append(list(args))
         return 5
 
@@ -13842,7 +13842,7 @@ def test_test_none_prefixes_absolute_after_at(
     module.write_text("", encoding="utf-8")
     seen: list[list[str]] = []
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         seen.append(list(args))
         return 5
 
@@ -13869,7 +13869,7 @@ def test_test_none_transports_dash_targets_literally(
     module.write_text("", encoding="utf-8")
     seen: list[list[str]] = []
 
-    def fake_main(args: list[str]) -> int:
+    def fake_main(args: list[str], plugins: object = None) -> int:
         seen.append(list(args))
         return 5
 

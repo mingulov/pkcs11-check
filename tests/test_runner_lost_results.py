@@ -233,7 +233,8 @@ def test_a_stopped_run_says_how_many_files_have_no_result(tmp_path: Path) -> Non
     lines = [line for line in output.splitlines() if line.startswith("INCOMPLETE")]
     assert lines == [
         "INCOMPLETE 2 test unit(s): no final result, the run stopped at a failure",
-        "INCOMPLETE 1 test(s): no final result, test process ended early",
+        "INCOMPLETE 1 test(s): no final result, test process ended early; "
+        "--resume does not run them, a new run does",
     ]
     assert _results(tmp_path)["unfinished_units"] == 3
 
