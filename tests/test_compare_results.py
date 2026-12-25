@@ -983,6 +983,39 @@ def test_json_envelope_is_byte_identical_to_die(
     assert result.stdout == capsys.readouterr().out
 
 
+def test_text_counts_each_test_once_and_tells_equal_file_names_apart(tmp_path: Path) -> None:
+    paths = []
+    for name, summary in (
+        ("before", {"passed": 9, "failed": 3, "crashed": 1}),
+        ("now", {"passed": 6, "failed": 4, "error": 1, "crashed": 2, "timeout": 1}),
+    ):
+        (tmp_path / name).mkdir()
+        paths.append(tmp_path / name / "results.json")
+        _write(paths[-1], [("a.py", "crashed")], {"total": 14, **summary})
+    result = PIPED.invoke(app, ["compare-results", *map(str, paths)])
+    assert result.exit_code == 1
+    assert f"Baseline: {paths[0]}\nCurrent:  {paths[1]}\n" in result.stdout
+    assert "  Failed:      3 -> 5 (+2)\n" in result.stdout
+    assert "  Crashed+TO:  1 -> 3 (+2)\n" in result.stdout
+    assert "FAILURE COUNT INCREASED: 3 -> 5 (+2)" in result.stdout
+    assert "failures +2, crashes/timeouts +2" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("now", "exit_code"), [({"failed": 0, "crashed": 2}, 1), ({"failed": 2, "crashed": 0}, 0)]
+)
+def test_text_of_a_failure_that_turns_into_a_crash(
+    tmp_path: Path, now: dict[str, int], exit_code: int
+) -> None:
+    base, curr = tmp_path / "base.json", tmp_path / "curr.json"
+    _write(base, [("a.py", "failed")], {"total": 2, "failed": 1, "crashed": 1})
+    _write(curr, [("a.py", "failed")], {"total": 2, **now})
+    result = PIPED.invoke(app, ["compare-results", str(base), str(curr)])
+    assert result.exit_code == exit_code, result.stdout
+    assert "FAILURE COUNT INCREASED" not in result.stdout
+    assert ("CRASH/TIMEOUT COUNT INCREASED: 1 -> 2 (+1)" in result.stdout) == bool(exit_code)
+
+
 # The complete text of four comparisons.
 _G1_DEFAULT_GOLDEN = (
     "=== Result Comparison ===\n"

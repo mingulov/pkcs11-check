@@ -379,6 +379,8 @@ New checks. A module that passed before can fail or xfail them:
   `tests` and `functions_tested` before.
 - Mechanisms of a crashed or hung process were called "never invoked". They
   are now `unknown`, and `coverage.json` names the lost processes.
+- The text of `compare-results` counted a crash under "Failed" too, and named
+  two files with the same name alike. The JSON output is unchanged.
 - `pkcs11-check-report profile` names the tests that a crash or timeout ended.
 - `doctor` and `info` name the call or the field that is wrong.
 - HKDF vectors run in one process and are much faster.
