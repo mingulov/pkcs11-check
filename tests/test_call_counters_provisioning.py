@@ -132,13 +132,11 @@ def test_provision_secret_key_create_path_moves_to_provisioning(
         handle = _prov.provision_secret_key(rs, cfg, CKK_AES, bytes(range(32)), attrs, label="t")
     assert handle == 55
     buckets = _buckets()
-    # Profile probe (import + destroy) plus the real import: 3 calls, all
-    # provisioning. Totals conserved, only the split shifts.
-    assert buckets["session_provisioning"]["calls"] == 3
-    assert buckets["session_provisioning"]["by_fn"]["C_CreateObject"]["calls"] == 2
-    assert buckets["session_provisioning"]["by_fn"]["C_DestroyObject"]["calls"] == 1
+    # Only the import that the test needs, and no trial import before it.
+    assert buckets["session_provisioning"]["calls"] == 1
+    assert buckets["session_provisioning"]["by_fn"]["C_CreateObject"]["calls"] == 1
     assert buckets["test"] == {"calls": 0, "by_fn": {}}
-    assert call_counters.serialize_current()["total_calls"] == 3
+    assert call_counters.serialize_current()["total_calls"] == 1
 
 
 def test_open_or_reinit_retry_keeps_module_init_nested(

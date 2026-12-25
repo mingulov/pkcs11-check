@@ -38,7 +38,9 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Certificate search: -3 +1, one table of attributes; optional certificate attributes: +1 (guarded).
 # Host checks of generated keys: +1, a public key or shared secret (guarded).
 # Values of generated keys, DSA public keys on the host: +2; restricted attributes: -1 (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 501
+# Session validation flags: +1, the flag of a validation object (guarded).
+# Keys from an authenticated unwrap: +1, the attributes of the template (guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 503
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

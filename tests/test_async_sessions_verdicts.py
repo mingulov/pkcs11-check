@@ -1,0 +1,321 @@
+"""The tests of asynchronous sessions find each fault, and do not blame a correct module.
+
+A module may do all of its work at once, make every call pending, or anything between.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification, compliance
+from pkcs11_check.raw import recipes
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import (
+    _async_operation,
+    _signature_schemes,
+    _unjudged_refusal,
+)
+from pkcs11_check.testcases import test_async_sessions as tests
+from pkcs11_check.testcases._probes import async_handover
+from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases._signature_schemes import SigningKey
+from tests import _async_token
+from tests._async_token import KEY, KEY_VALUE, SIGNATURE_SIZE, AsyncToken
+
+_SESSION, _RESULTS = tests.TestTheSession(), tests.TestResults()
+_ERRORS, _HANDOVER = tests.TestErrors(), tests.TestHandover()
+
+_FLAGS = _SESSION.test_the_flags_agree
+_ORDINARY = _SESSION.test_an_ordinary_session_beside_it_is_never_pending
+_CLOSE = _SESSION.test_closing_it_ends_a_pending_operation
+_DIGEST = _RESULTS.test_digest
+_PARTS = _RESULTS.test_digest_in_parts
+_ENCRYPT = _RESULTS.test_encryption
+_DECRYPT = _RESULTS.test_decryption
+_SIGN = _RESULTS.test_signature
+_VERIFY = _RESULTS.test_verification
+_MAKE = _RESULTS.test_generated_key
+_SHORT = _ERRORS.test_a_short_buffer_is_refused_at_once
+_ERROR = _ERRORS.test_an_error_reaches_the_client
+_TAKE_OVER = _HANDOVER.test_a_new_session_takes_the_operation_over
+_FINALIZE = _HANDOVER.test_the_operation_outlives_c_finalize
+
+_CONFIG = SimpleNamespace(module="module", slot=0, user_pin=None, interface="auto")
+
+_EVERY: list[tuple[Callable[..., None], tuple[Any, ...]]] = [
+    (_FLAGS, ()),
+    (_ORDINARY, ()),
+    (_CLOSE, ()),
+    (_DIGEST, ()),
+    (_PARTS, ()),
+    (_ENCRYPT, ()),
+    (_DECRYPT, ()),
+    (_SIGN, ("HMAC",)),
+    (_SIGN, ("ECDSA",)),
+    (_VERIFY, ("HMAC",)),
+    (_MAKE, ("AES",)),
+    (_MAKE, ("EC",)),
+    (_MAKE, ("RSA",)),
+    (_SHORT, ("digest",)),
+    (_SHORT, ("encryption",)),
+    (_SHORT, ("signature",)),
+    (_ERROR, ()),
+    (_TAKE_OVER, ()),
+    (_FINALIZE, (_CONFIG,)),
+]
+
+
+@pytest.fixture(autouse=True)
+def _host(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Known keys, and a clock that only the pauses move."""
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    def make(_rs: Any, _family: str, _scheme: Any) -> SigningKey:
+        return SigningKey(
+            KEY,
+            KEY,
+            SIGNATURE_SIZE,
+            lambda scheme, data, given: given == _async_token.signature(scheme.mechanism, data),
+        )
+
+    def forget() -> None:
+        classification.clear()
+        compliance.clear_notes()
+        recipes.consume_session_reopen_request()
+        _async_operation.reset()
+
+    monkeypatch.setattr(_async_operation, "_clock", lambda: now[0])
+    monkeypatch.setattr(_async_operation, "_sleep", sleep)
+    monkeypatch.setattr(_signature_schemes, "_make_key", make)
+    monkeypatch.setattr(tests, "key_with_value", lambda *_args: (KEY, KEY_VALUE))
+    monkeypatch.setattr(tests, "told_attribute", _async_token.told_attribute)
+    monkeypatch.delenv("_P11CHECK_PIN", raising=False)
+    forget()
+    yield
+    forget()
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], token: AsyncToken, *args: Any
+) -> list[tuple[str, str | None, str]]:
+    """The records of a test: reason, function and outcome."""
+
+    def probe(_name: str, params: dict[str, Any], **_options: Any) -> ProbeResult:
+        told = io.StringIO()
+        with contextlib.redirect_stdout(told):
+            async_handover._run(SimpleNamespace(raw=token, slot_id=0), params)  # type: ignore[arg-type]
+        return ProbeResult(0, told.getvalue(), "")
+
+    monkeypatch.setattr(tests, "run_probe", probe)
+    kit = tests.Kit()
+    kit.use(token.session(), lambda: 1)
+    classification.clear()
+    try:
+        test(kit, *args)
+    except (pytest.fail.Exception, pytest.xfail.Exception):
+        assert classification.get_records()
+    return [(each.reason, each.operation, each.outcome) for each in classification.get_records()]
+
+
+def _slow_functions(function: str) -> bool:
+    return function in ("C_Digest", "C_DigestFinal", "C_Encrypt", "C_Sign", "C_GenerateKeyPair")
+
+
+def _id(value: Any) -> str:
+    return value.__name__ if callable(value) else "-".join(map(str, value))
+
+
+_LAYERS: dict[str, Callable[[], AsyncToken]] = {
+    "every call is pending": AsyncToken,
+    "every call is pending for long": lambda: AsyncToken(questions=40),
+    "every call is complete with the first question": lambda: AsyncToken(questions=0),
+    "slow functions are pending": lambda: AsyncToken(pending=_slow_functions),
+    "the private key comes first": lambda: AsyncToken("private_first"),
+    "a pending close ends the handle": lambda: AsyncToken("gone_when_closed"),
+    "no operation can be handed over": lambda: AsyncToken("unsaveable"),
+    "joining is pending": lambda: AsyncToken("join_is_pending"),
+}
+
+
+@pytest.mark.parametrize("layer", list(_LAYERS))
+@pytest.mark.parametrize(("test", "args"), _EVERY, ids=_id)
+def test_a_correct_module_passes(
+    monkeypatch: pytest.MonkeyPatch, layer: str, test: Callable[..., None], args: tuple[Any, ...]
+) -> None:
+    token = _LAYERS[layer]()
+    try:
+        found = _run(monkeypatch, test, token, *args)
+    except pytest.skip.Exception as skipped:
+        assert test == _FINALIZE
+        assert layer == "no operation can be handed over"
+        assert "CKR_STATE_UNSAVEABLE" in str(skipped)
+        return
+    assert found == []
+    assert "C_AsyncComplete" in token.calls or layer == "slow functions are pending"
+
+
+_NEEDS_A_PENDING_CALL = (_CLOSE, _TAKE_OVER, _FINALIZE)
+
+
+@pytest.mark.parametrize(("test", "args"), _EVERY, ids=_id)
+def test_a_module_that_works_at_once_is_judged_as_well(
+    monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], args: tuple[Any, ...]
+) -> None:
+    token = AsyncToken(pending=lambda _function: False)
+    if test in _NEEDS_A_PENDING_CALL:
+        with pytest.raises(pytest.skip.Exception, match="pending"):
+            _run(monkeypatch, test, token, *args)
+    else:
+        assert _run(monkeypatch, test, token, *args) == []
+        noted = [each for each in compliance.get_notes() if "was pending" in each.description]
+        assert len(noted) == 1
+        assert noted[0].test_id.endswith(test.__name__)
+    assert "C_AsyncComplete" not in token.calls
+
+
+_FAIL, _XFAIL = "fail", "xfail"
+_LIFE = "self_contradiction"
+
+_FAULTS: list[tuple[str, Callable[..., None], tuple[Any, ...], tuple[str, str, str]]] = [
+    ("wrong_when_pending", _DIGEST, (), ("wrong_result", "C_Digest", _FAIL)),
+    ("wrong_when_pending", _PARTS, (), ("wrong_result", "C_Digest", _FAIL)),
+    ("wrong_when_pending", _ENCRYPT, (), ("wrong_result", "C_Encrypt", _FAIL)),
+    ("wrong_when_pending", _DECRYPT, (), ("wrong_result", "C_Decrypt", _FAIL)),
+    ("wrong_when_pending", _SIGN, ("ECDSA",), ("wrong_result", "C_Sign", _FAIL)),
+    ("result_while_pending", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("other_pvalue", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("error_no_pvalue", _ERROR, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("wrong_ulvalue", _DIGEST, (), ("wrong_result", "C_Digest", _FAIL)),
+    ("wrong_ulvalue", _SIGN, ("HMAC",), ("wrong_result", "C_Sign", _FAIL)),
+    ("version_one", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("completes_twice", _DIGEST, (), ("accepted_invalid", "C_AsyncComplete", _FAIL)),
+    ("writes_behind", _DIGEST, (), (_LIFE, "C_Digest", _FAIL)),
+    ("short_is_pending", _SHORT, ("digest",), ("accepted_invalid", "C_Digest", _FAIL)),
+    ("short_is_pending", _SHORT, ("encryption",), ("accepted_invalid", "C_Encrypt", _FAIL)),
+    ("short_is_cut", _SHORT, ("signature",), ("accepted_invalid", "C_Sign", _FAIL)),
+    ("short_other_code", _SHORT, ("digest",), ("honest_deviation", "C_Digest", _XFAIL)),
+    ("takes_a_part", _ERROR, (), ("accepted_invalid", "C_Decrypt", _FAIL)),
+    ("pending_in_ordinary", _ORDINARY, (), (_LIFE, "C_DigestInit", _FAIL)),
+    ("never_ends", _DIGEST, (), (_LIFE, "C_DigestInit", _FAIL)),
+    ("wrong_handle", _MAKE, ("AES",), ("wrong_result", "C_GenerateKey", _FAIL)),
+    ("no_handle", _MAKE, ("AES",), ("wrong_result", "C_GenerateKey", _FAIL)),
+    ("wrong_handle", _MAKE, ("EC",), ("wrong_result", "C_GenerateKeyPair", _FAIL)),
+    ("one_handle_twice", _MAKE, ("RSA",), ("wrong_result", "C_GenerateKeyPair", _FAIL)),
+    ("accepts_all", _VERIFY, ("HMAC",), ("accepted_invalid", "C_Verify", _FAIL)),
+    ("refuses_all", _VERIFY, ("HMAC",), ("wrong_result", "C_Verify", _FAIL)),
+    ("null_refused", _PARTS, (), ("honest_deviation", "C_AsyncComplete", _XFAIL)),
+    ("wrong_join", _TAKE_OVER, (), ("wrong_result", "C_Digest", _FAIL)),
+    ("same_id", _TAKE_OVER, (), (_LIFE, "C_AsyncGetID", _FAIL)),
+    ("unknown_id", _TAKE_OVER, (), ("accepted_invalid", "C_AsyncJoin", _FAIL)),
+    ("id_for_nothing", _TAKE_OVER, (), ("accepted_invalid", "C_AsyncGetID", _FAIL)),
+    ("writes_after_id", _TAKE_OVER, (), (_LIFE, "C_Digest", _FAIL)),
+    ("id_other_code", _TAKE_OVER, (), ("nonspec_reject", "C_AsyncGetID", _XFAIL)),
+    ("join_needs_init", _TAKE_OVER, (), ("honest_deviation", "C_AsyncJoin", _XFAIL)),
+    ("join_needs_init", _FINALIZE, (_CONFIG,), ("honest_deviation", "C_AsyncJoin", _XFAIL)),
+    ("join_refused", _TAKE_OVER, (), ("not_operational", "C_AsyncJoin", _XFAIL)),
+    ("forgets_at_finalize", _FINALIZE, (_CONFIG,), ("not_operational", "C_AsyncJoin", _XFAIL)),
+    ("finalize_fails", _FINALIZE, (_CONFIG,), ("not_operational", "C_Finalize", _XFAIL)),
+    ("wrong_when_pending", _FINALIZE, (_CONFIG,), ("wrong_result", "C_Digest", _FAIL)),
+    ("close_refused", _CLOSE, (), (_LIFE, "C_CloseSession", _FAIL)),
+    ("lives_on", _CLOSE, (), ("accepted_invalid", "C_AsyncComplete", _FAIL)),
+    ("writes_after_close", _CLOSE, (), (_LIFE, "C_Digest", _FAIL)),
+    ("flag_hidden", _FLAGS, (), (_LIFE, "C_GetSessionInfo", _FAIL)),
+    ("flag_everywhere", _FLAGS, (), (_LIFE, "C_GetSessionInfo", _FAIL)),
+    ("session_refused", _FLAGS, (), ("not_operational", "C_OpenSession", _XFAIL)),
+    ("session_refused", _DIGEST, (), ("not_operational", "C_OpenSession", _XFAIL)),
+]
+
+
+@pytest.mark.parametrize(
+    ("fault", "test", "args", "verdict"),
+    _FAULTS,
+    ids=[f"{fault}-{test.__name__}-{number}" for number, (fault, test, *_) in enumerate(_FAULTS)],
+)
+def test_a_fault_is_found(
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    test: Callable[..., None],
+    args: tuple[Any, ...],
+    verdict: tuple[str, str, str],
+) -> None:
+    found = _run(monkeypatch, test, AsyncToken(fault), *args)
+    assert set(found) == {verdict}
+
+
+def test_wrong_results_are_critical(monkeypatch: pytest.MonkeyPatch) -> None:
+    _run(monkeypatch, _DIGEST, AsyncToken("wrong_when_pending"))
+    (record,) = classification.get_records()
+    assert (record.kind, record.severity) == ("crypto", "CRITICAL")
+
+
+def test_the_wait_ends_and_later_ones_are_shorter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The questions stay few, although nobody knows how long the module needs."""
+    asked = []
+    for test in (_DIGEST, _ENCRYPT, _DIGEST):
+        # C_CloseSession is pending too, and there nobody waits any more.
+        token, before = AsyncToken("never_ends"), _async_operation._clock()
+        _run(monkeypatch, test, token)
+        waited = _async_operation._clock() - before
+        asked.append((round(waited), token.calls.count("C_AsyncComplete") < 100))
+    # The session that is closed then does not complete that either.
+    assert asked == [(60, True), (15, True), (1, True)]
+
+
+def test_a_session_that_never_closes_costs_the_wait_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _async_operation._clock()
+    for _ in range(3):
+        token = AsyncToken("never_ends", pending=lambda function: function == "C_CloseSession")
+        assert _run(monkeypatch, _DIGEST, token) == []
+    assert round(_async_operation._clock() - before) == 60
+
+
+def test_a_refused_start_is_left_to_the_common_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(CkrAssertionError) as caught:
+        _run(monkeypatch, _DIGEST, AsyncToken("init_refused"))
+    verdict = _unjudged_refusal.judge(caught.value, lambda _mechanism: True)
+    assert verdict is not None
+    assert verdict[0] == "xfail"
+    assert "C_DigestInit(CKM_SHA256) refused" in verdict[1]
+
+
+@pytest.mark.parametrize("faults", [(), ("session_refused",)], ids=str)
+def test_a_token_without_the_flag_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, faults: tuple[str, ...]
+) -> None:
+    """C_OpenSession only "should" refuse the flag then, so a note tells if it does not."""
+    token = AsyncToken("not_offered", *faults)
+    with pytest.raises(pytest.skip.Exception, match="does not offer asynchronous sessions"):
+        _run(monkeypatch, _FLAGS, token)
+    assert len(compliance.get_notes()) == (0 if faults else 1)
+    assert not classification.get_records()
+
+
+def test_other_tests_ask_such_a_token_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = AsyncToken("not_offered")
+    kit = tests.Kit()
+    kit.use(token.session(), lambda: 1)
+    fixture: Any = tests.kit
+    with pytest.raises(pytest.skip.Exception, match="does not offer asynchronous sessions"):
+        fixture.__wrapped__(kit)
+    assert token.calls == []
+
+
+def test_the_buffers_of_a_pending_call_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module may write into them later, also after a test that failed."""
+    token = AsyncToken("never_ends", pending=_slow_functions)
+    before = len(_async_operation._kept)
+    _run(monkeypatch, _DIGEST, token)
+    kept = _async_operation._kept[before:]
+    calls = [each for each in kept if isinstance(each, tuple)]
+    digest = next(output for _args, output, _keep in calls if output is not None)
+    assert any(digest.buffer is each for args, _output, _keep in calls for each in args)
+    assert any(type(each).__name__ == "CK_ASYNC_DATA" for each in kept)

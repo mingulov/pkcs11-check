@@ -15,9 +15,10 @@ from _pytest.outcomes import XFailed
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_TRUSTED,
-    CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases.conftest import TRUSTED_USER_SET_REJECT_RVS
 from pkcs11_check.testcases.x509 import test_limbo_import as tli
 
 
@@ -50,7 +51,9 @@ def test_non_ckr_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
         _run(monkeypatch, ValueError("harness bug"))
 
 
-@pytest.mark.parametrize("rv", [int(CKR_ATTRIBUTE_READ_ONLY), 0x80000010])
+@pytest.mark.parametrize(
+    "rv", [*map(int, TRUSTED_USER_SET_REJECT_RVS), int(CKR_USER_NOT_LOGGED_IN), 0x80000010]
+)
 def test_a_refused_trusted_flag_is_left_out(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
     """A vendor code may mean the flag too, so the certificate is tried without it."""
     trusted = []

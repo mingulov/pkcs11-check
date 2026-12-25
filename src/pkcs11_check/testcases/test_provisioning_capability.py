@@ -1,7 +1,7 @@
 """C_CreateObject availability conformance test (Phase 3 — provisioning).
 
-Records, once per object class, whether the module provides ``C_CreateObject``
-for that class.  On a module where ``C_CreateObject`` is absent or explicitly
+Records, once per object class, whether the module takes any object of that
+class with ``C_CreateObject``.  On a module where ``C_CreateObject`` is absent or explicitly
 prohibited, this single ``honest_deviation`` xfail replaces the thousands of
 silent skips that would otherwise accumulate across the key-injection suite.
 """
@@ -22,20 +22,21 @@ pytestmark = pytest.mark.provisioning
 def test_create_object_available(p11_raw_session: Any, obj_class: str) -> None:
     """Record C_CreateObject availability for *obj_class* as a single finding.
 
-    Probes whether the module accepts ``C_CreateObject`` for the given object
-    class (``secret``, ``private``, ``public``, ``cert``, or ``data``).  A
-    verdict of ``create_available`` is a clean pass.  ``create_absent`` or
-    ``create_prohibited`` maps to a single ``honest_deviation`` xfail, making
-    the provisioning-skip reason visible instead of leaving it implicit across
-    many downstream skips.
+    Sends the usual objects of the class (``secret``, ``private``, ``public``,
+    ``cert``, or ``data``) until the module takes one, which is a clean pass: a
+    token need not have every type of key.  If it takes none, a single
+    ``honest_deviation`` xfail names each type and its code, making the
+    provisioning-skip reason visible instead of leaving it implicit across many
+    downstream skips.
     """
-    rs = p11_raw_session
-    verdict = profile_for(rs).create_verdict(obj_class)
+    profile = profile_for(p11_raw_session)
+    verdict = profile.create_verdict(obj_class)
     if verdict in ("create_absent", "create_prohibited"):
+        answers = ", ".join(map(str, profile.refusals(obj_class)))
         xfail_as(
             "honest_deviation",
             kind="policy",
             label=f"C_CreateObject:{obj_class}",
             operation="C_CreateObject",
-            summary=f"C_CreateObject not available for {obj_class} objects ({verdict})",
+            summary=f"C_CreateObject not available for {obj_class} objects ({verdict}: {answers})",
         )

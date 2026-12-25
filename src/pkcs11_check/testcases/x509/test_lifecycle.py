@@ -21,17 +21,24 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.raw.bootstrap import close_session_quietly
+from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    find_objects_exhaustive,
     read_attributes,
     set_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKA_ID,
     CKA_LABEL,
     CKA_MODIFIABLE,
     CKA_TOKEN,
+    CKA_VALUE,
+    CKO_CERTIFICATE,
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -45,6 +52,7 @@ from pkcs11_check.testcases._exact_search import (
     expected_not_among_record,
     observe_exact_search,
 )
+from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -87,6 +95,13 @@ def sample_cert_der() -> bytes:
     return cert.public_bytes(serialization.Encoding.DER)
 
 
+def _copies_of(rs: Any, der: bytes, attrs: dict[int, Any]) -> list[int]:
+    """The certificates with ``attrs`` whose content is ``der``, whatever else a search gives."""
+    wanted = template_from_dict({CKA_CLASS: CKO_CERTIFICATE, **attrs})
+    found = find_objects_exhaustive(rs.raw, rs.sh, wanted)
+    return [h for h in found if read_or_none(rs.raw, rs.sh, h, CKA_VALUE) == der]
+
+
 class TestCertificateLifecycle:
     """Verify certificate object persistence and modifiability."""
 
@@ -96,7 +111,7 @@ class TestCertificateLifecycle:
         sample_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """Import with CKA_TOKEN=True (if supported) and verify."""
+        """A certificate made with CKA_TOKEN=True shows that value."""
         rs = p11_raw_session
         label = f"token-cert-{uuid.uuid4().hex[:8]}"
         h = 0
@@ -134,6 +149,51 @@ class TestCertificateLifecycle:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
+
+    def test_token_certificate_survives_its_session(
+        self,
+        p11_raw_session: Any,
+        sample_cert_der: bytes,
+        p11_interface_version: str,
+    ) -> None:
+        """A certificate made with CKA_TOKEN=True is still there after its session is closed."""
+        rs = p11_raw_session
+        skip_if_token_write_protected(rs.raw, rs.slot_id)
+        label = new_object_label()
+        writer = open_alongside(rs)  # the login state is the same in all sessions
+        try:
+            import_cert_object(
+                rs.raw,
+                writer,
+                sample_cert_der,
+                interface_version=p11_interface_version,
+                extra_attrs={CKA_LABEL: label, CKA_TOKEN: True},
+            )
+        except CkrAssertionError as exc:
+            classify_positive_ckr(
+                exc,
+                label="X509:certificate with CKA_TOKEN=True",
+                summary="creation of a certificate on the token was refused",
+            )
+        finally:
+            close_session_quietly(rs.raw, writer)
+
+        # A module may choose its own label, so its other certificates are looked at last.
+        copies = _copies_of(rs, sample_cert_der, {CKA_LABEL: label}) or _copies_of(
+            rs, sample_cert_der, {}
+        )
+        for copy in copies:
+            destroy_quietly(rs.raw, rs.sh, copy)
+        if not copies:
+            C.fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label="X509:certificate with CKA_TOKEN=True after its session",
+                operation="C_CreateObject",
+                inherit_mechanism=False,
+                summary="the module made a certificate with CKA_TOKEN=True, but after "
+                "C_CloseSession no search finds it any more",
+            )
 
     def test_cert_modifiability(
         self,

@@ -405,6 +405,7 @@ class TestHMACSHA256Wycheproof:
                         CKA_SENSITIVE: False,
                     },
                     label="wycheproof-hmac-sha256",
+                    caller_judges=key_type != CKK_GENERIC_SECRET,
                 )
                 break
             except CkrAssertionError as exc:

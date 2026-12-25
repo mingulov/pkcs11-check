@@ -1,6 +1,6 @@
-"""Meta-tests: ProvisioningProfile probes for public/cert/data object classes.
+"""Meta-tests: ProvisioningProfile verdicts for public/cert/data object classes.
 
-Uses monkeypatch to stub the underlying recipe (import_ec_public_key / create_object)
+Uses monkeypatch to stub the underlying recipe (create_object)
 in the pkcs11_check.raw.recipes namespace so all three create-availability verdicts
 can be exercised without a real PKCS#11 module.
 Mirrors tests/test_provisioning_profile_private.py.
@@ -43,18 +43,6 @@ def _reset_cache() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_fake_import_ec_public_key(rv: int | None, *, handle: int = 99) -> object:
-    """Return a fake import_ec_public_key that raises CkrAssertionError(rv) or returns handle."""
-    from pkcs11_check.raw.rv import CkrAssertionError
-
-    def fake(raw: object, sh: int, *, ec_params: bytes, ec_point: bytes, **kw: object) -> int:
-        if rv is not None:
-            raise CkrAssertionError("fake", int(rv))
-        return handle
-
-    return fake
-
-
 def _make_fake_create_object(rv: int | None, *, handle: int = 77) -> object:
     """Return a fake create_object that raises CkrAssertionError(rv) or returns handle."""
     from pkcs11_check.raw.rv import CkrAssertionError
@@ -68,7 +56,7 @@ def _make_fake_create_object(rv: int | None, *, handle: int = 77) -> object:
 
 
 # ===========================================================================
-# _probe_public
+# public keys
 # ===========================================================================
 
 
@@ -76,8 +64,8 @@ def test_public_create_available(monkeypatch: pytest.MonkeyPatch) -> None:
     destroyed: list[int] = []
 
     monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.import_ec_public_key",
-        _make_fake_import_ec_public_key(None, handle=99),
+        "pkcs11_check.raw.recipes.create_object",
+        _make_fake_create_object(None, handle=99),
     )
     monkeypatch.setattr(
         "pkcs11_check.raw.recipes.destroy_quietly",
@@ -93,8 +81,8 @@ def test_public_create_available(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_public_create_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.import_ec_public_key",
-        _make_fake_import_ec_public_key(int(CKR_FUNCTION_NOT_SUPPORTED)),
+        "pkcs11_check.raw.recipes.create_object",
+        _make_fake_create_object(int(CKR_FUNCTION_NOT_SUPPORTED)),
     )
     _reset_cache()
 
@@ -105,8 +93,8 @@ def test_public_create_absent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_public_create_prohibited(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.import_ec_public_key",
-        _make_fake_import_ec_public_key(int(CKR_TEMPLATE_INCONSISTENT)),
+        "pkcs11_check.raw.recipes.create_object",
+        _make_fake_create_object(int(CKR_TEMPLATE_INCONSISTENT)),
     )
     _reset_cache()
 
@@ -119,8 +107,8 @@ def test_public_unexpected_ckr_reraises(monkeypatch: pytest.MonkeyPatch) -> None
     from pkcs11_check.raw.rv import CkrAssertionError
 
     monkeypatch.setattr(
-        "pkcs11_check.raw.recipes.import_ec_public_key",
-        _make_fake_import_ec_public_key(int(CKR_DEVICE_ERROR)),
+        "pkcs11_check.raw.recipes.create_object",
+        _make_fake_create_object(int(CKR_DEVICE_ERROR)),
     )
     _reset_cache()
 
@@ -131,7 +119,7 @@ def test_public_unexpected_ckr_reraises(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 # ===========================================================================
-# _probe_cert
+# certificates
 # ===========================================================================
 
 
@@ -194,7 +182,7 @@ def test_cert_unexpected_ckr_reraises(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ===========================================================================
-# _probe_data
+# data objects
 # ===========================================================================
 
 

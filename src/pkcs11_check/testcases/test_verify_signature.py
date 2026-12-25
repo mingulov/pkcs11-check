@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SIGNATURE_INVALID,
 )
+from pkcs11_check.testcases._genuine_step import step_accepted
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -82,10 +83,12 @@ class TestVerifySignatureRoundtrip:
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
                 skip_without_function(rs, "C_VerifySignatureInit", CKM_RSA_PKCS, CKF_VERIFY)
-            assert rv == CKR_OK, f"C_VerifySignatureInit failed with 0x{rv:08x}"
+            what = "a genuine signature"
+            if not step_accepted(rs, rv, "C_VerifySignatureInit", CKM_RSA_PKCS, what):
+                return
             data_ptr, data_len = _data_buf(data)
             rv = rs.raw.C_VerifySignature(rs.sh, data_ptr, data_len)
-            assert rv == CKR_OK, f"C_VerifySignature failed with 0x{rv:08x}"
+            step_accepted(rs, rv, "C_VerifySignature", CKM_RSA_PKCS, what)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -112,13 +115,16 @@ class TestVerifySignatureRoundtrip:
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
                 skip_without_function(rs, "C_VerifySignatureInit", CKM_SHA256_RSA_PKCS, CKF_VERIFY)
-            assert rv == CKR_OK, f"C_VerifySignatureInit failed with 0x{rv:08x}"
+            what = "a genuine signature of data in parts"
+            if not step_accepted(rs, rv, "C_VerifySignatureInit", CKM_SHA256_RSA_PKCS, what):
+                return
             for chunk in chunks:
                 chunk_ptr, chunk_len = _data_buf(chunk)
                 rv = rs.raw.C_VerifySignatureUpdate(rs.sh, chunk_ptr, chunk_len)
-                assert rv == CKR_OK, f"C_VerifySignatureUpdate failed with 0x{rv:08x}"
+                if not step_accepted(rs, rv, "C_VerifySignatureUpdate", CKM_SHA256_RSA_PKCS, what):
+                    return
             rv = rs.raw.C_VerifySignatureFinal(rs.sh)
-            assert rv == CKR_OK, f"C_VerifySignatureFinal failed with 0x{rv:08x}"
+            step_accepted(rs, rv, "C_VerifySignatureFinal", CKM_SHA256_RSA_PKCS, what)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

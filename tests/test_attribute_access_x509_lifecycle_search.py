@@ -299,7 +299,7 @@ def test_stress_cert_value_missing_is_not_operational_and_continues(
         values = {CKA_SUBJECT: b"s", CKA_ISSUER: b"i", CKA_SERIAL_NUMBER: b"\x01"}
         return {a: values[a] for a in attrs if a in values}
 
-    monkeypatch.setattr(x509_test_limbo_stress, "create_object", lambda *a, **k: handle)
+    monkeypatch.setattr(x509_test_limbo_stress, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(x509_test_limbo_stress, "read_attributes", _read)
     monkeypatch.setattr(x509_test_limbo_stress, "get_object_size", lambda *a, **k: 123)
     monkeypatch.setattr(
@@ -336,7 +336,7 @@ def test_stress_cert_value_read_failure_records_no_extra_finding(
             raise CkrAssertionError("boom", CKR_GENERAL_ERROR)
         return {}
 
-    monkeypatch.setattr(x509_test_limbo_stress, "create_object", lambda *a, **k: handle)
+    monkeypatch.setattr(x509_test_limbo_stress, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(x509_test_limbo_stress, "read_attributes", _read)
     monkeypatch.setattr(x509_test_limbo_stress, "get_object_size", lambda *a, **k: 123)
     monkeypatch.setattr(x509_test_limbo_stress, "destroy_quietly", lambda *a: None)
@@ -356,7 +356,7 @@ def test_stress_cert_value_present_wrong_stays_hard(monkeypatch: pytest.MonkeyPa
     C.set_mechanism("CKM_STALE", operation="C_Stale")
     handle = 93
     monkeypatch.setattr(x509_test_limbo_stress, "skip_unless_cert_storage", lambda *a: None)
-    monkeypatch.setattr(x509_test_limbo_stress, "create_object", lambda *a, **k: handle)
+    monkeypatch.setattr(x509_test_limbo_stress, "import_cert_raw", lambda *a, **k: handle)
     monkeypatch.setattr(
         x509_test_limbo_stress,
         "read_attributes",
