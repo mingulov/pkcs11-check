@@ -110,7 +110,7 @@ serializing commands does not isolate objects on a shared token.
   the selected cases before scheduling work.
 * CLI `--destructive` (pytest `--p11-destructive`) enables tests marked
   `destructive`: they change PINs or spend PIN attempts, initialize a
-  token, log in as the security officer, or test stored objects.
+  token, work as the security officer, or test stored objects.
   Leaving it off **does not make other tests read-only**.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
@@ -138,16 +138,22 @@ P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 12
 
 ### Wrong PINs that a run sends
 
-**A configured PIN that is wrong** is tried once in a run. Before the first test, one login
-checks the user PIN, and a second one the SO PIN. If a PIN is wrong, locked, expired or was
-never set, the run ends there with one message and exit code 2. With several workers or shards,
-this is once for each token and each shard.
+**A configured user PIN that is wrong** is tried once in a run: one login checks it before the
+first test. If it is wrong, locked, expired or was never set, the run ends there with one
+message and exit code 2. With several workers or shards, this is once for each token and each
+shard. A resumed run whose earlier part has findings keeps exit code 1.
 
-The SO PIN is checked only if one is configured and a selected test file can use it. The run
-does not look at `--match` or `--marker` for this. It is not sent to a token that is
-write-protected, has a PIN reader (`CKF_PROTECTED_AUTHENTICATION_PATH`) or says that one try is
-left (`CKF_SO_PIN_FINAL_TRY`), nor after a refused user PIN. If a token gives another answer
-than "wrong PIN", such as `CKR_USER_TYPE_INVALID`, the run goes on and the tests judge it.
+**A configured SO PIN** is checked by a login of its own, after that of the user, if the run has
+`--destructive` (for a planned shard: if the plan selects destructive tests) and one of its test
+files can use the SO PIN. The run looks at the files, not at `--match` or `--marker`; a resumed
+run looks at the files that are left. A wrong, locked or expired SO PIN ends the run in the same
+way. Without `--destructive` the SO PIN is not checked, and a locked one does not stop the run.
+
+The check sends nothing to a token that is write-protected, has a PIN reader
+(`CKF_PROTECTED_AUTHENTICATION_PATH`) or says that one try is left (`CKF_SO_PIN_FINAL_TRY`), nor
+after a refused user PIN. Destructive tests can then still send the SO PIN, except on a token
+with a PIN reader, where they skip. If the token answers with something that is not about the
+PIN, such as `CKR_USER_TYPE_INVALID`, the run goes on and the tests judge it.
 
 The numbers below are the most that one `pkcs11-check test` run of one token sends on purpose.
 They assume that the configured PINs are right.
@@ -155,6 +161,12 @@ They assume that the configured PINs are right.
 **Default run.** A default run sends one wrong user PIN (`test_wrong_pin`, only with a
 configured PIN) and no wrong SO PIN. That test does not run when the token shows
 `CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED` after a good login.
+
+Three tests without the `destructive` mark send the configured SO PIN in a state in which the
+token must refuse the login, whatever the PIN is: `test_user_cannot_login_as_so` and
+`test_so_login_while_user_logged_in` while the user is logged in, and
+`test_so_login_requires_rw_session` while a read-only session is open. If the configured SO PIN
+is wrong, a module that looks at the PIN first can count these as wrong tries.
 
 A correct module counts nothing else. A module that also counts the following as wrong tries
 can see one more, so two in the worst case: `C_LoginUser` with the right PIN and an empty user
@@ -175,8 +187,8 @@ them; no login follows). Without a configured SO PIN: none.
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
-**PIN reader.** The wrong-PIN tests skip on a token with
-`CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
+**PIN reader.** The wrong-PIN tests and the tests that log in as the security officer skip on a
+token with `CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
 
 **Crash or hang.** A crash or hang during one of these calls repeats it once, because the
 runner runs that test again alone to confirm it. The setup of that rerun logs the user in, but
