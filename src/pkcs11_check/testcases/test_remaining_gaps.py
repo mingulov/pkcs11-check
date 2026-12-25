@@ -13,16 +13,7 @@ Phase B remaining:
 - CKA_WRAP_TEMPLATE / CKA_UNWRAP_TEMPLATE / CKA_DERIVE_TEMPLATE
 - CKO_OTP_KEY object attributes
 
-Phase D remaining:
-- CKM_KMAC_128 / CKM_KMAC_256 (vendor range; no OASIS code point)
-- Standalone SHAKE XOF
-- CKM_ML_DSA_EXTERNAL_MU / EXTERNAL_MU_GEN
-
-Phase F remaining:
-- CKM_PKCS12_PBE_EXPORT / CKM_PKCS12_PBE_IMPORT
-
-Phase G remaining:
-- CKM_RSA_PKCS_NULL
+KMAC, SHAKE XOF and external mu are in test_extended_mechanisms.py.
 
 Tier 1 stragglers:
 - CKM_AES_CMAC_GENERAL
@@ -130,7 +121,6 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
-    require_mechanism_or_skip,
     skip_without_dual_operations,
     xfail_if_known_ckr,
 )
@@ -1300,85 +1290,6 @@ class TestAsyncLifecycle:
         async_id = c_ulong(0)
         rv = int(rs.raw.C_AsyncGetID(rs.sh, None, byref(async_id)))
         _judge_without_async_operation(rv, "C_AsyncGetID")
-
-
-# ---------------------------------------------------------------------------
-# CKM_RSA_PKCS_NULL (Phase G gap)
-# ---------------------------------------------------------------------------
-
-
-class TestRsaPkcsNull:
-    """CKM_RSA_PKCS_NULL - raw RSA with no formatting."""
-
-    def test_null_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Check if CKM_RSA_PKCS_NULL is reported by the module."""
-        if not p11_raw_session.has_mechanism("RSA_PKCS_NULL"):
-            pytest.skip("CKM_RSA_PKCS_NULL not supported")
-
-
-# ---------------------------------------------------------------------------
-# KMAC (Phase D gap)
-# ---------------------------------------------------------------------------
-
-
-class TestKmac:
-    """CKM_KMAC_128 and CKM_KMAC_256 (vendor range; no OASIS code point)
-    - NIST SP 800-185 KECCAK MAC.
-    - Supply the module's code points via ``--p11-vendor-mechanism KMAC_128=0x...``.
-    """
-
-    def test_kmac_128_availability(self, p11_raw_session: Any) -> None:
-        require_mechanism_or_skip(p11_raw_session, "KMAC_128")
-
-    def test_kmac_256_availability(self, p11_raw_session: Any) -> None:
-        require_mechanism_or_skip(p11_raw_session, "KMAC_256")
-
-
-# ---------------------------------------------------------------------------
-# Standalone SHAKE XOF (Phase D gap)
-# ---------------------------------------------------------------------------
-
-
-class TestShakeXof:
-    """Standalone SHAKE128/SHAKE256 as XOF digest mechanisms."""
-
-    def test_shake_128_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("SHAKE_128"):
-            pytest.skip("CKM_SHAKE_128 not supported")
-
-    def test_shake_256_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("SHAKE_256"):
-            pytest.skip("CKM_SHAKE_256 not supported")
-
-
-# ---------------------------------------------------------------------------
-# ML-DSA External MU (Phase D gap)
-# ---------------------------------------------------------------------------
-
-
-class TestMlDsaExternalMu:
-    """CKM_ML_DSA_EXTERNAL_MU. test_uncommon_mechanisms.py has CKM_ML_DSA_EXTERNAL_MU_GEN."""
-
-    def test_external_mu_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("ML_DSA_EXTERNAL_MU"):
-            pytest.skip("CKM_ML_DSA_EXTERNAL_MU not supported")
-
-
-# ---------------------------------------------------------------------------
-# PKCS#12 PBE (Phase F gap)
-# ---------------------------------------------------------------------------
-
-
-class TestPkcs12Pbe:
-    """CKM_PKCS12_PBE_EXPORT and CKM_PKCS12_PBE_IMPORT."""
-
-    def test_pkcs12_pbe_export_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("PKCS12_PBE_EXPORT"):
-            pytest.skip("CKM_PKCS12_PBE_EXPORT not supported")
-
-    def test_pkcs12_pbe_import_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("PKCS12_PBE_IMPORT"):
-            pytest.skip("CKM_PKCS12_PBE_IMPORT not supported")
 
 
 # ---------------------------------------------------------------------------

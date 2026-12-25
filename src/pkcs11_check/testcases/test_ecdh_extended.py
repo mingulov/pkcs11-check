@@ -771,13 +771,6 @@ class TestECMQVDerive:
     Very rarely supported by PKCS#11 modules.
     """
 
-    def test_ecmqv_mechanism_listed(self, p11_raw_session: Any) -> None:
-        """Check if CKM_ECMQV_DERIVE is in the mechanism list."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("ECMQV_DERIVE"):
-            pytest.skip("CKM_ECMQV_DERIVE not supported")
-        # If we get here, mechanism is listed - that alone is noteworthy
-
     def test_ecmqv_derive(self, p11_raw_session: Any) -> None:
         """Attempt ECMQV key agreement with two keypairs per party.
 

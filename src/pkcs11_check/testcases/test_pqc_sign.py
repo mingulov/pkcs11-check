@@ -137,10 +137,6 @@ def _sign_or_xfail(rs: Any, private_key: int, mechanism: int) -> bytes:
 class TestMLDSAKeyGeneration:
     """ML-DSA key generation tests."""
 
-    def test_ml_dsa_available(self, p11_raw_session: Any) -> None:
-        """Check that ML_DSA mechanism is available."""
-        _skip_if_no(p11_raw_session, "ML_DSA")
-
     def test_ml_dsa_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an ML-DSA key pair."""
         rs = p11_raw_session
@@ -457,10 +453,6 @@ class TestMLDSAHedgeVariants:
 
 class TestSLHDSAKeyGeneration:
     """SLH-DSA key generation tests."""
-
-    def test_slh_dsa_available(self, p11_raw_session: Any) -> None:
-        """Check that SLH_DSA mechanism is available."""
-        _skip_if_no(p11_raw_session, "SLH_DSA")
 
     def test_slh_dsa_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an SLH-DSA key pair."""

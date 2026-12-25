@@ -306,12 +306,6 @@ def _signs_like(rs: Any, derive: Callable[[], int], expected: bytes, *, mechanis
 class TestHKDF:
     """HKDF tests - requires CKM_HKDF_DERIVE (PKCS#11 v3.0+)."""
 
-    def test_hkdf_available(self, p11_raw_session: Any) -> None:
-        """Check if HKDF mechanism is available."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("HKDF_DERIVE"):
-            pytest.skip("HKDF not supported - requires PKCS#11 v3.0+")
-
     def test_hkdf_derive_basic(self, p11_raw_session: Any) -> None:
         """HKDF with SHA-256 gives the output key material of RFC 5869."""
         rs = p11_raw_session

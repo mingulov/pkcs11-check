@@ -165,12 +165,6 @@ def _destroy_all(rs: Any, *handles: int) -> None:
 class TestCMSSig:
     """CKM_CMS_SIG tests - CMS signature mechanism (sign and sign-recover)."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Report whether CKM_CMS_SIG is supported; skip if not."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("CMS_SIG"):
-            pytest.skip("CKM_CMS_SIG not supported")
-
     def test_mechanism_info(self, p11_raw_session: Any) -> None:
         """CKM_CMS_SIG mechanism info should report sign/sign-recover flags."""
         rs = p11_raw_session

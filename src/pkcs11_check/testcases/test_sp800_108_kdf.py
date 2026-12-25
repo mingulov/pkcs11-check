@@ -603,12 +603,6 @@ def _check_additional_derived_key(
 class TestSP800108CounterKDF:
     """CKM_SP800_108_COUNTER_KDF - NIST SP 800-108 Counter mode KDF."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SP800_108_COUNTER_KDF is advertised."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("SP800_108_COUNTER_KDF"):
-            pytest.skip("CKM_SP800_108_COUNTER_KDF not supported")
-
     def test_derive_aes128(self, p11_raw_session: Any) -> None:
         """Derive a 128-bit AES key via counter-mode KDF."""
         rs = p11_raw_session
@@ -867,10 +861,6 @@ class TestSP800108CounterKDF:
 class TestSP800108FeedbackKDF:
     """CKM_SP800_108_FEEDBACK_KDF - NIST SP 800-108 Feedback mode KDF."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("SP800_108_FEEDBACK_KDF"):
-            pytest.skip("CKM_SP800_108_FEEDBACK_KDF not supported")
-
     def test_derive_aes128(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("SP800_108_FEEDBACK_KDF"):
@@ -1079,10 +1069,6 @@ class TestSP800108FeedbackKDF:
 
 class TestSP800108DoublePipelineKDF:
     """CKM_SP800_108_DOUBLE_PIPELINE_KDF - NIST SP 800-108 Double Pipeline KDF."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("SP800_108_DOUBLE_PIPELINE_KDF"):
-            pytest.skip("CKM_SP800_108_DOUBLE_PIPELINE_KDF not supported")
 
     def test_derive_aes128(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
