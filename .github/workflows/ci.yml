@@ -434,7 +434,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      TESSERA_COMMIT: 317884dbf6f27105ff9f5f55526670bc78530f07
+      TESSERA_COMMIT: 323a53da2e0a65ffd6374c8ff7aaccd1d77eebbe
     steps:
       - uses: actions/checkout@v6
         with:
@@ -484,7 +484,7 @@ jobs:
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
         run: |
-          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") test"
+          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
           grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
