@@ -5076,7 +5076,21 @@ def _run_planned_shard(
                             )
                         )
                     )
-                    if not _has_evidence:
+                    # The summary counts each test that crashed or hung, and not one for a file.
+                    _file_nodes = {
+                        node
+                        for unit, nodes in assigned_by_unit.items()
+                        if unit.partition("::")[0] == _file_key
+                        for node in nodes
+                    }
+                    _named = 0
+                    for _kind in ("crashed", "timeout"):
+                        _lost = sum(accounted.get(node) == _kind for node in _file_nodes)
+                        _lost -= _group_counts.get(_kind, 0) + _specials_added.get(_kind, 0)
+                        if _lost > 0:
+                            _named += _lost
+                            published_projection[_kind] = published_projection.get(_kind, 0) + _lost
+                    if not _has_evidence and not _named:
                         published_projection[_eff] = published_projection.get(_eff, 0) + 1
                 # Diagnostic delta (tier-2 R7 C2 + R8 C2): diag_counts
                 # now carries builder-additive per-unit sums (see

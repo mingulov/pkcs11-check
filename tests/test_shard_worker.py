@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1078,6 +1079,27 @@ def test_a_shard_with_a_crash_has_all_results(tmp_path, qe3_so, monkeypatch, nam
 
 
 @pytest.mark.timeout(180)
+def test_a_shard_with_two_crashes_in_a_file_is_completed(tmp_path, qe3_so, monkeypatch) -> None:
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "test_it.py").write_text(
+        "import os\nimport pytest\n\n"
+        "@pytest.mark.parametrize('n', range(4))\n"
+        "def test_it(p11_raw_session, n):\n    if n in (0, 2): os.abort()\n",
+        encoding="utf-8",
+    )
+    nodes = tuple(f"test_it.py::test_it[{n}]" for n in range(4))
+    groups = (("test_it.py", nodes),)
+    _build_plan(tmp_path, qe3_so, root, nodes=nodes, affinity_groups=groups, isolation="auto")
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so, isolation="auto")
+    assert result.exit_code == 1, result.output
+    assert list(_outcomes_map(attempt_dir).values()).count("crashed") == 2
+    receipt = _receipt(attempt_dir)
+    assert (receipt.state, receipt.terminal_reason) == ("completed", None)
+
+
+@pytest.mark.timeout(180)
 def test_worker_session_healthy_completed_cleanup_verified(tmp_path, qe3_so, monkeypatch) -> None:
     """A module-loading test earns the FW2 complete cleanup label."""
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
@@ -1348,11 +1370,7 @@ def test_worker_exit0_close_test_granularity_crashed(tmp_path, qe3_so, monkeypat
     assert not any(row.get("detail", {}).get("unit_death") for row in _diag_rows)
 
 
-@pytest.mark.timeout(180)
-def test_worker_exit0_close_with_failure_not_completed(tmp_path, qe3_so, monkeypatch) -> None:
-    """Tier-2 R3 B3: runner summary.incomplete blocks completion even
-    when every node is accounted and another test failed."""
-    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+def _plan_a_session_and_a_failure(tmp_path: Path, module: Any) -> Path:
     root = tmp_path / "root"
     root.mkdir()
     (root / "test_sess.py").write_text(
@@ -1360,22 +1378,41 @@ def test_worker_exit0_close_with_failure_not_completed(tmp_path, qe3_so, monkeyp
         encoding="utf-8",
     )
     (root / "test_fail.py").write_text("def test_fails():\n    assert False\n", encoding="utf-8")
-    _build_plan(
-        tmp_path,
-        qe3_so,
-        root,
-        nodes=("test_sess.py::test_sess", "test_fail.py::test_fails"),
-        affinity_groups=(
-            ("test_sess.py", ("test_sess.py::test_sess",)),
-            ("test_fail.py", ("test_fail.py::test_fails",)),
-        ),
-    )
-    result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="exit0-close")
+    nodes = ("test_sess.py::test_sess", "test_fail.py::test_fails")
+    groups = tuple((node.partition("::")[0], (node,)) for node in nodes)
+    _build_plan(tmp_path, module, root, nodes=nodes, affinity_groups=groups)
+    return root
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize("mode", ["exit0-close", "segv-close"])
+def test_an_exit_in_a_call_reads_like_a_crash_in_it(tmp_path, qe3_so, monkeypatch, mode) -> None:
+    """Every test has a result, and nothing says whether the module cleaned up."""
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    root = _plan_a_session_and_a_failure(tmp_path, qe3_so)
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode=mode)
+    assert result.exit_code == 1, result.output
+    summary = json.loads((attempt_dir / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert (summary["crashed"], summary["failed"], summary["incomplete"]) == (1, 1, False)
+    receipt = _receipt(attempt_dir)
+    assert (receipt.state, receipt.terminal_reason) == ("incomplete", "cleanup_unknown")
+
+
+@pytest.mark.timeout(180)
+def test_an_incomplete_summary_blocks_completion(tmp_path, qe3_so, monkeypatch) -> None:
+    """Also when every test has a result and another test failed."""
+    import pkcs11_check.core._report_writers as _writers
+
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    monkeypatch.setattr(_writers, "run_is_incomplete", lambda *_args: True)
+    root = _plan_a_session_and_a_failure(tmp_path, qe3_so)
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so)
     assert result.exit_code == 1, result.output
     summary = json.loads((attempt_dir / "results.json").read_text(encoding="utf-8"))["summary"]
     assert summary["incomplete"] is True
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
+    assert receipt.unaccounted_nodeids == ()
+    assert (receipt.state, receipt.terminal_reason) == ("incomplete", "incomplete_evidence")
 
 
 @pytest.mark.timeout(180)
