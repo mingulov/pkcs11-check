@@ -66,6 +66,8 @@ _BROKEN = {
     "twice": "{of} {are} found more than once",
     "damaged": "{of} {have} another label or another content than before",
 }
+#: No view of before the change explains these.
+_NEVER_LATE = ("damaged", "twice")
 
 type Answer = dict[str, Any]
 
@@ -134,6 +136,9 @@ class RealProcess:
         assert self._process.stdin is not None
         self._process.stdin.close()
         self._listener.join(timeout=5.0)
+
+
+_NEW, _RUNNING = "a new process", "a running process"
 
 
 class StopError(Exception):
@@ -272,28 +277,46 @@ class Group:
         states: list[str] = self.all([new], "compare", kept, gone)[0]
         return states
 
+    def stop_if_never_late(self, states: list[str], kept: int, who: str) -> None:
+        """A wrong object is wrong at once, also for a process that may see changes late."""
+        if broken := [state for state in states if state in _NEVER_LATE]:
+            self.found["wrong"] += self._texts(broken, kept, 0, who)
+            raise StopError
+
     def compare(self, kept: list[Promise], gone: list[str], doubtful: list[str]) -> None:
-        """A new process looks for what the others promised, and removes it."""
+        """A new process looks for what the others promised, and removes it.
+
+        Only a second look, some time later, tells a change that is lost from a late one.
+        """
+        begun = time.monotonic()
         states = self._look_from_outside(kept, gone + doubtful)
-        if any(states[: len(kept) + len(gone)]):
-            if self.time_left() > 2 * _LATE_SECONDS:
-                self.leave(self.members[-1:])
-                time.sleep(_LATE_SECONDS)
-                states = self._look_from_outside(kept, gone + doubtful)
-                if not any(states[: len(kept) + len(gone)]):
-                    self.found["late_for"] = _LATE_SECONDS
+        self.stop_if_never_late(states, len(kept), _NEW)
+        if broken := [each for each in states[: len(kept) + len(gone)] if each]:
+            needed = _LATE_SECONDS + _SPARE * (time.monotonic() - begun)
+            if (missing := needed - self.time_left()) > 0:
+                self.found["not_looked_again"] = [
+                    self._texts(broken, len(kept), len(gone), _NEW),
+                    self._limit + missing + 1,
+                ]
+                raise StopError
+            self.leave(self.members[-1:])
+            time.sleep(_LATE_SECONDS)
+            states = self._look_from_outside(kept, gone + doubtful)
+            self.stop_if_never_late(states, len(kept), _NEW)
+            if not any(states[: len(kept) + len(gone)]):
+                self.found["late_for"] = _LATE_SECONDS
         there = sum(map(bool, states[len(kept) + len(gone) :]))
         if there:
             self.found["done_all_the_same"] = there
         if broken := [each for each in states[: len(kept) + len(gone)] if each]:
-            self.found["wrong"] += self._texts(broken, len(kept), len(gone))
+            self.found["wrong"] += self._texts(broken, len(kept), len(gone), _NEW)
             raise StopError
         self.all(self.members[-1:], "remove", True)
 
-    def _texts(self, broken: list[str], kept: int, gone: int) -> list[str]:
+    def _texts(self, broken: list[str], kept: int, gone: int, who: str) -> list[str]:
         if kept and broken.count("lost") == kept:
             return [
-                f"a new process finds none of the {kept} {self.kind}s that others made with "
+                f"{who} finds none of the {kept} {self.kind}s that others made with "
                 "CKR_OK and CKA_TOKEN = CK_TRUE"
             ]
         texts = []
@@ -302,7 +325,7 @@ class Group:
             one, more = ("is", "has", "it"), ("are", "have", "them")
             are, have, them = one if number == 1 else more
             texts.append(_BROKEN[state].format(of=of, are=are, have=have, them=them))
-        return [f"for a new process, {text}" for text in texts]
+        return [f"for {who}, {text}" for text in texts]
 
     def expect_state(self, asked: list[Process], states: tuple[int, ...], text: str) -> None:
         for state in self.all(asked, "state"):
@@ -494,6 +517,9 @@ def _log_in_beside(group: Group, one: Process, other: Process) -> bool:
     (answer,) = group.raw_answers([other], "login")
     if "rv" not in answer:
         return True
+    if answer["rv"] in PIN_REFUSED:  # no limit: the token calls the right PIN wrong
+        group.all([one], "remove")
+        group.values([answer])
     group.found["one_login"] = [answer["function"], answer["rv"]]
     group.all([one], "remove")
     return False
@@ -506,7 +532,8 @@ def _change_objects(group: Group) -> tuple[list[Promise], list[str]] | None:
     removed, changed = (group.all([one], "make")[0] for _ in range(2))
     if not _log_in_beside(group, one, other):
         return None
-    group.all([other], "compare", [removed, changed], [])  # it may see them late
+    (states,) = group.all([other], "compare", [removed, changed], [])  # it may see them late
+    group.stop_if_never_late(states, 2, _RUNNING)
     group.all([one], "destroy", removed)
     (changed,) = group.all([one], "rename", changed)
     return [changed, *group.all([one], "make")], [removed["name"]]
@@ -525,10 +552,14 @@ def _changes_seen(group: Group, _rounds: int, _seconds: float) -> None:
     if (told := _change_objects(group)) is None:
         return
     one, other, *_ = group.members
+    unseen: list[str] = []
+    waited = False
 
     def sees_all() -> bool:
-        group.found["not_seen"] = [x for x in group.all([other], "compare", *told)[0] if x]
-        return not group.found["not_seen"]
+        states = group.all([other], "compare", *told)[0]
+        group.stop_if_never_late(states, len(told[0]), _RUNNING)
+        unseen[:] = [state for state in states if state]
+        return not unseen
 
     def after_a_new_session() -> bool:
         return bool(group.all([other], "new_session")[0]) and sees_all()
@@ -539,9 +570,11 @@ def _changes_seen(group: Group, _rounds: int, _seconds: float) -> None:
         return sees_all()
 
     def after_a_while() -> bool:
+        nonlocal waited
         if group.time_left() <= 2 * _LATE_SECONDS:
             return False
         time.sleep(_LATE_SECONDS)
+        waited = True
         return sees_all()
 
     if not sees_all():
@@ -554,10 +587,13 @@ def _changes_seen(group: Group, _rounds: int, _seconds: float) -> None:
                 group.found["seen_late"] = when
                 break
         else:
-            unseen = group.found["not_seen"]
+            used = None
+            if waited and "back" in unseen:
+                (used,) = group.all([other], "use_destroyed", told[1][0])
             group.leave(group.members)
             group.compare(*told, [])  # is the change lost, or is it only the view of the other?
             group.found["never_seen"] = unseen
+            group.found["destroyed_used"] = used
             return
     group.all([one], "remove")
 
@@ -571,6 +607,9 @@ def _pin_changes(group: Group, _rounds: int, _seconds: float) -> None:
         return
     group.all([other], "compare", kept, [])
     group.all([one], "remove")
+    if not group.all([one], "can_spend_a_try")[0]:  # a module may refuse the new PIN later
+        group.found["few_tries"] = True
+        return
     group.found["token_pin"] = "unknown"  # until somebody knows more
     try:
         (answer,) = group.raw_answers([one], "change_pin", "configured", "other")
@@ -628,9 +667,11 @@ def _look_at_the_pins(group: Group) -> None:
         group.all([new], "login", "other")
     else:
         found["old_not_tried"] = True
+    found["token_pin"] = "unknown"  # also if this call or its process never comes back
     (answer,) = group.raw_answers([new], "change_pin", "other", "configured")
-    if answer.get("rv") not in PIN_NOT_CHANGED:  # else the parent has another way
-        found["token_pin"] = "unknown"
+    if answer.get("rv") in PIN_NOT_CHANGED:
+        found["token_pin"] = "other"  # the parent has another way
+    else:
         group.leave([new])
         group.all([group.newcomer()], "login")
         found["token_pin"] = "configured"

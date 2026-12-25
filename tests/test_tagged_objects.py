@@ -13,6 +13,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_LABEL,
     CKA_TOKEN,
+    CKA_VALUE,
     CKO_DATA,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
@@ -82,6 +83,17 @@ def test_data_objects_are_removed_too() -> None:
             int(CKA_TOKEN): b"\1",
             _LABEL: label,
         }
+    assert _remove(token) == 0
+    assert set(token.objects) == {2, 3, 6}
+
+
+def test_a_data_object_with_a_damaged_label_shows_the_tag_in_its_value() -> None:
+    token = _token()
+    kind = {int(CKA_CLASS): ulong(int(CKO_DATA)), int(CKA_TOKEN): b"\1", _LABEL: b"?"}
+    token.objects |= {
+        5: kind | {int(CKA_VALUE): _TAG + b"c3"},
+        6: kind | {int(CKA_VALUE): b"of the user"},
+    }
     assert _remove(token) == 0
     assert set(token.objects) == {2, 3, 6}
 

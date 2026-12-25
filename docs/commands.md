@@ -287,8 +287,9 @@ neither a sequence nor a repetition. The length is adapted only if it is outside
 `ulMinPinLen` and `ulMaxPinLen`. The test logs in with it only after the module accepted it.
 
 In the second test, other processes do all this. The old PIN is tried once in between, unless the
-token shows `CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED`. If a module undoes the change, the
-new PIN is the one wrong try.
+token shows `CKF_USER_PIN_COUNT_LOW`, `_FINAL_TRY` or `_LOCKED`. The test with several
+processes does not change the PIN then. If a module undoes the change, the new PIN is the one
+wrong try.
 
 The test then sets the configured PIN back and checks it with a login. A token that keeps a PIN
 history can refuse its former PIN. With a configured SO PIN, the security officer then sets it

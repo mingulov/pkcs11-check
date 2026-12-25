@@ -1,8 +1,8 @@
 """Child probe: remove the token objects of workers that ended before they could.
 
 The labels of these objects begin with a tag that was made for one run of one test. Every secret
-key and data object on the token is asked for its label and CKA_ID, and only one that shows the
-tag is destroyed.
+key on the token is asked for its label and CKA_ID, and every data object for its label and value.
+Only one that shows the tag is destroyed.
 The child prints how many are still there, ``LEFT:n``. If one refuses to show either,
 nobody knows whether it is one of them; it stays, and counts.
 """
@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_LABEL,
     CKA_TOKEN,
+    CKA_VALUE,
     CKO_DATA,
     CKO_SECRET_KEY,
 )
@@ -27,16 +28,17 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 
 def remove(raw: Any, session: int, tag: bytes) -> int:
     """Destroy the objects with the tag. How many may be left?"""
+    #: A label may be damaged. The tag is then in the ID of a key or in the value of a data object.
     wanted = [
-        template(attr_ulong(CKA_CLASS, kind), attr_bool(CKA_TOKEN, True))
-        for kind in (CKO_SECRET_KEY, CKO_DATA)
+        (template(attr_ulong(CKA_CLASS, kind), attr_bool(CKA_TOKEN, True)), content)
+        for kind, content in ((CKO_SECRET_KEY, CKA_ID), (CKO_DATA, CKA_VALUE))
     ]
 
     def look() -> tuple[list[int], int]:
         """The objects that show the tag, and the number of those that show nothing."""
         shown = {
-            found: [read_or_none(raw, session, found, told) for told in (CKA_LABEL, CKA_ID)]
-            for each in wanted
+            found: [read_or_none(raw, session, found, told) for told in (CKA_LABEL, content)]
+            for each, content in wanted
             for found in find_objects(raw, session, each)
         }
         ours = [h for h, told in shown.items() if any(x and x.startswith(tag) for x in told)]

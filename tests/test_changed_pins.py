@@ -234,7 +234,7 @@ def test_a_pin_that_stays_changed_ends_the_run_and_is_named(
     [
         ("configured", None, 0, False),
         ("other", None, 0, False),
-        ("unknown", SO_PIN, 0, False),
+        ("unknown", SO_PIN, 0, True),
         ("unknown", None, 0, True),
         ("raises", SO_PIN, 0, True),
     ],
@@ -273,6 +273,9 @@ def test_other_processes_change_the_pin(
     assert token.wrong == wrong and (changed_pins.why_stopped() is not None) == stops
     assert bool(changed_pins.left(tmp_path)) == stops
     assert stops or token.pins[USER] == PIN
+    if known == "unknown":
+        assert not token.sent and token.who is None
+        assert "--pin" not in changed_pins.left(tmp_path)[0]
 
 
 def test_a_module_that_only_claims_to_set_the_former_pin_fails(

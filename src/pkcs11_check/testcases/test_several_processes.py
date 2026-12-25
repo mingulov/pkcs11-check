@@ -15,14 +15,22 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import (
+    Classification,
+    fail_as,
+    raise_strongest,
+    record_as,
+    xfail_as,
+)
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.types_std import CKR_OBJECT_HANDLE_INVALID, CKR_OK
 from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._login_state import skip_at_pin_reader
 from pkcs11_check.testcases._probes.runner import run_probe, stress_time, time_for_probes
@@ -30,7 +38,11 @@ from pkcs11_check.testcases._probes.several_processes import LIMITS
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._tagged_objects import TaggedObjects
-from pkcs11_check.testcases.conftest import skip_if_token_write_protected, skip_refused
+from pkcs11_check.testcases.conftest import (
+    is_refusal_without_a_reason,
+    skip_if_token_write_protected,
+    skip_refused,
+)
 
 pytestmark = pytest.mark.stress
 
@@ -51,8 +63,9 @@ _ROUNDS = {
 _PAIRS = ("changes-stay", "changes-seen", "pin-changes")
 
 
-#: After one of these an object may be left.
-_MAY_LEAVE = ("ended", "late", "wrong", "refused")
+def _may_leave(result: dict[str, Any]) -> bool:
+    """Whether an object of the processes may still be on the token."""
+    return any(result.get(x) for x in ("ended", "late", "wrong", "refused", "not_looked_again"))
 
 
 def _known(rv: int) -> bool:
@@ -76,15 +89,39 @@ def _served(result: dict[str, Any]) -> str:
     return text
 
 
-def _note_changes(result: dict[str, Any]) -> None:
-    """What the tests of changed objects saw beside their verdict."""
+def _note_changes(label: str, result: dict[str, Any]) -> list[Classification]:
+    """What the tests of changed objects saw beside their verdict.
+
+    A refusal that can be about the request is a note. The others are recorded and returned, by
+    the rule of `skip_refused`: an error of the module itself, or one that gives no reason, is an
+    expected failure, and an undefined code is a failure.
+    """
     said = []
+    records: list[Classification] = []
+
+    def refused(function: str, rv: int, text: str) -> None:
+        if not (is_refusal_without_a_reason(rv) or gives_no_reason(rv)):
+            said.append(text)
+            return
+        records.append(
+            record_as(
+                "not_operational",
+                label=f"{label}: {function}",
+                operation=function,
+                inherit_mechanism=False,
+                actual=rv,
+                summary=f"{label}: {text}",
+            )
+        )
+
     if "other_kind" in result:
         kind, function, rv = result["other_kind"]
-        said.append(f"{kind}s were used, because {function} returned {ckr_name(rv)} for a key")
+        text = f"{kind}s were used, because {function} returned {ckr_name(rv)} for a key"
+        refused(function, rv, text)
     if "no_new_label" in result:
         rv = result["no_new_label"]
-        said.append(f"no label was changed: C_SetAttributeValue returned {ckr_name(rv)}")
+        text = f"no label was changed: C_SetAttributeValue returned {ckr_name(rv)}"
+        refused("C_SetAttributeValue", rv, text)
     if "late_for" in result:
         said.append(
             "a new process did not see the changes of others at once, but after "
@@ -99,23 +136,40 @@ def _note_changes(result: dict[str, Any]) -> None:
         said.append(f"{result['done_all_the_same']} objects are there although a call refused them")
     if "no_write" in result:
         function, rv = result["no_write"]
-        said.append(
+        refused(
+            function,
+            rv,
             "another process that was logged in could not write after the PIN was changed "
-            f"({function}: {ckr_name(rv)}), so this does not tell what its write does to the PIN"
+            f"({function}: {ckr_name(rv)}), so this does not tell what its write does to the PIN",
         )
     if "old_not_tried" in result:
         said.append("the old PIN was not tried, because the token has few tries left")
     if "back_with_an_error" in result:
         rv = result["back_with_an_error"]
-        said.append(f"C_SetPIN set the configured PIN again, but returned {ckr_name(rv)}")
+        text = f"C_SetPIN set the configured PIN again, but returned {ckr_name(rv)}"
+        refused("C_SetPIN", rv, text)
+    if (used := result.get("destroyed_used")) and used[1] != CKR_OK:
+        function, rv = used
+        text = f"{function} refused a key that another process had destroyed: {ckr_name(rv)}"
+        refused(function, rv, text)
     for text in said:
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 token objects")
+    return records
 
 
 def judge(case: str, result: dict[str, Any]) -> None:
     """Turn the result of the child into one verdict, the worst one first."""
+    records = _note_changes(f"processes:{case}", result)
+    try:
+        _judge(case, result)
+    except (pytest.skip.Exception, pytest.xfail.Exception):
+        raise_strongest(records)  # not weaker than a skip or an expected failure
+        raise
+    raise_strongest(records)
+
+
+def _judge(case: str, result: dict[str, Any]) -> None:
     label = f"processes:{case}"
-    _note_changes(result)
     several = f"{result['processes'] or 'several'} processes"
     if "too_slow" in result:
         pytest.skip(
@@ -160,7 +214,9 @@ def judge(case: str, result: dict[str, Any]) -> None:
             detail={"refused": result["refused"]},
         )
     if "no_objects" in result:
-        function, rv = result["no_objects"][0]
+        # The code that says least about the request comes first.
+        worst = sorted(result["no_objects"], key=lambda it: not is_refusal_without_a_reason(it[1]))
+        function, rv = worst[0]
         text = f"the token takes no object that stays ({function}: {ckr_name(rv)})"
         skip_refused(rv, text, label=f"{label}: a token object", operation=function)
     if "one_login" in result:
@@ -202,7 +258,35 @@ def judge(case: str, result: dict[str, Any]) -> None:
             actual=rv,
             summary=f"{text}, but not to one process alone",
         )
+    if "not_looked_again" in result:
+        texts, seconds = result["not_looked_again"]
+        xfail_as(
+            "honest_deviation",
+            label=label,
+            operation="C_FindObjects",
+            summary=f"{label}: {when}, {'; '.join(texts)}. There was no time to look again, so "
+            "this may be late or lost; --timeout "
+            f"{_test_timeout_for(case, seconds)} or more tells",
+        )
+    if "few_tries" in result:
+        pytest.skip(
+            "the token shows few tries left for the user PIN (CKF_USER_PIN_COUNT_LOW, "
+            "_FINAL_TRY or _LOCKED), and a module that undoes the change would cost one"
+        )
     if "never_seen" in result:
+        used = result["destroyed_used"]
+        if used and used[1] == CKR_OK:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation="C_Encrypt",
+                expected=CKR_OBJECT_HANDLE_INVALID,
+                actual=CKR_OK,
+                summary=f"{label}: a key still encrypts in a process that was logged in, also "
+                "after a new session, a new login and some time, although another process "
+                "destroyed it with CKR_OK and a new process does not find it",
+            )
         xfail_as(
             "honest_deviation",
             label=label,
@@ -323,7 +407,7 @@ class TestSeveralProcesses:
         with TaggedObjects(p11_config) as left:
             left.all_removed = pin_from_config(p11_config) is None  # nothing is made then
             result = _run(p11_config, "own-objects", left.tag)
-            left.all_removed = not any(result[each] for each in _MAY_LEAVE)
+            left.all_removed = not _may_leave(result)
         judge("own-objects", result)
 
     def test_a_killed_process_disturbs_nobody(
@@ -354,7 +438,7 @@ class TestSeveralProcesses:
         In the Usage Guide, "Example of use of sessions" (steps 13 to 21), the next search and the
         next use of a handle show it. No section says how soon, so a late view is a note. A
         process that never sees it is an expected failure: nothing is lost, and a new process
-        sees all.
+        sees all. It is a failure if a key that was destroyed still works there.
         """
         judge(
             "changes-seen", self._with_objects(p11_public_raw_session, p11_config, "changes-seen")
@@ -366,7 +450,7 @@ class TestSeveralProcesses:
         with TaggedObjects(p11_config) as left:
             left.all_removed = pin_from_config(p11_config) is None
             result = _run(p11_config, case, left.tag)
-            left.all_removed = not any(result[each] for each in _MAY_LEAVE)
+            left.all_removed = not _may_leave(result)
         return result
 
 
@@ -402,9 +486,8 @@ class TestPinOfSeveralProcesses:
         ):
             left.all_removed = True  # no login before the PIN is known
             changed.set_elsewhere(change)
-            left.all_removed = result.get("token_pin", "configured") != "configured" or not any(
-                result[each] for each in _MAY_LEAVE
-            )
+            known = result.get("token_pin", "configured") == "configured"
+            left.all_removed = not (known and _may_leave(result))
             judge(case, result)
             if "pin_refused" in result:
                 rv = result["pin_refused"]

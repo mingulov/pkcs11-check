@@ -6,6 +6,7 @@ one token, and a fault is what this token or a module does wrong.
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import time
 from typing import Any
@@ -15,9 +16,11 @@ import pytest
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_ID,
     CKA_LABEL,
     CKF_RW_SESSION,
     CKF_USER_PIN_COUNT_LOW,
+    CKM_AES_ECB,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_CANT_LOCK,
@@ -25,6 +28,8 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_INVALID,
@@ -56,6 +61,9 @@ class _Token:
         self.was_killed = False
         self.pin, self.old_pin, self.wrong_tries, self.flags = b"1234", b"", 0, 0
         self.logins = 0
+        #: What a process that still sees a destroyed key gets for it.
+        self.destroyed_key_answer = int(CKR_KEY_HANDLE_INVALID)
+        self.encryptions = 0
         self.before: dict[int, Attributes] = {}
 
     def number(self) -> int:
@@ -272,7 +280,9 @@ def _verdict(case: str, result: dict[str, Any]) -> str:
     try:
         test_several_processes.judge(case, result)
     except (pytest.fail.Exception, pytest.xfail.Exception):
-        return classification.get_records()[-1].reason
+        raised = classification.strongest_record(classification.get_records())
+        assert raised is not None
+        return raised.reason
     except pytest.skip.Exception:
         return "skip"
     return ""
@@ -417,6 +427,21 @@ class _Cached(_Module):
         self.pin_at_login = self.token.pin
         return rv
 
+    def C_GetMechanismList(self, _slot: int, listed: Any, count: Any) -> int:  # noqa: N802
+        count._obj.value = 1
+        if listed is not None:
+            listed[0] = int(CKM_AES_ECB)
+        return int(CKR_OK)
+
+    def C_EncryptInit(self, _session: int, _mechanism: Any, key: int) -> int:  # noqa: N802
+        self.token.encryptions += 1
+        assert self.copy is not None and key in self.copy
+        return self.token.destroyed_key_answer
+
+    def C_Encrypt(self, _s: int, _data: Any, _n: int, _out: Any, size: Any) -> int:  # noqa: N802
+        size._obj.value = 16
+        return int(CKR_OK)
+
     def matches(self, wanted: Attributes) -> list[int]:
         seen = self.token.objects if self.copy is None else self.copy
         return [h for h, a in seen.items() if wanted.items() <= a.items()]
@@ -429,14 +454,34 @@ class _Cached(_Module):
             self.objects = shared
 
 
-def _run_cached(case: str, fault: str) -> tuple[_Token, dict[str, Any]]:
+def _run_cached(
+    case: str, fault: str, *, limit: float = 60, **settings: Any
+) -> tuple[_Token, dict[str, Any]]:
     token = _Token(fault)
+    for name, value in settings.items():
+        setattr(token, name, value)
 
     def start() -> _Process:
         process = _Process(token)
         process.module = module = _Cached(token)
         process.worker = Worker(module, 0, b"1234", "p11chk-0123456789-", b"8024")
         return process
+
+    return token, probe.run_case(case, start, number=2, rounds=1, seconds=5, limit=limit)
+
+
+def _run_with(
+    case: str, module: type[_Module], *, process: type[_Process] = _Process, **settings: Any
+) -> tuple[_Token, dict[str, Any]]:
+    token = _Token()
+    for name, value in settings.items():
+        setattr(token, name, value)
+
+    def start() -> _Process:
+        new = process(token)
+        new.module = module(token)
+        new.worker = Worker(new.module, 0, b"1234", "p11chk-0123456789-", b"8024")
+        return new
 
     return token, probe.run_case(case, start, number=2, rounds=1, seconds=5, limit=60)
 
@@ -458,6 +503,195 @@ def test_a_process_that_writes_its_old_copy_of_the_token_is_found() -> None:
         "1 of 1 keys is there, but C_DestroyObject returned CKR_OK",
     ):
         assert text in _summary()
+
+
+@pytest.mark.parametrize("really", ["the configured one", "the new one"])
+def test_a_crash_while_the_pin_is_set_back_leaves_it_unknown(really: str) -> None:
+    class Crashes(_Process):
+        def tell(self, *command: Any) -> None:
+            pin = self.token.pin
+            super().tell(*command)
+            if command[0] == "change_pin" and command[2] == "configured":
+                self.answers[-1] = {"ended": -11}
+                if really == "the new one":
+                    self.token.pin = pin
+
+    token, result = _run_with("pin-changes", _Module, process=Crashes)
+    assert _verdict("pin-changes", result) == "crash"
+    assert (result["token_pin"], token.wrong_tries) == ("unknown", 1)
+
+
+_DEVICE = int(CKR_DEVICE_ERROR)
+_ASIDE = {_DEVICE: "not_operational", _UNDEFINED: "self_contradiction"}
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_ATTRIBUTE_READ_ONLY)])
+@pytest.mark.parametrize("case", ["changes-stay", "own-objects", "pin-changes"])
+def test_an_error_for_the_new_label_is_no_note(case: str, rv: int) -> None:
+    class Module(_Module):
+        def C_SetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+            return rv
+
+    token, result = _run_with(case, Module)
+    assert _verdict(case, result) == _ASIDE.get(rv, "") and not token.objects, result
+    assert ("no label was changed" in _notes()) == (rv not in _ASIDE)
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_FUNCTION_NOT_SUPPORTED)])
+def test_an_error_for_the_key_is_no_note(rv: int) -> None:
+    class Module(_Module):
+        data_too = True
+
+        def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+            if operation == "C_GenerateKey" or not self.data_too:
+                return rv if operation == "C_GenerateKey" else int(CKR_FUNCTION_NOT_SUPPORTED)
+            return super().add(attributes, out, operation)
+
+    class Nothing(Module):
+        data_too = False
+
+    _, result = _run_with("changes-stay", Module)
+    assert _verdict("changes-stay", result) == _ASIDE.get(rv, ""), result
+    assert ("data objects were used" in _notes()) == (rv not in _ASIDE)
+    _, result = _run_with("changes-stay", Nothing)
+    assert _verdict("changes-stay", result) == _ASIDE.get(rv, "skip"), result
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_USER_NOT_LOGGED_IN)])
+def test_an_error_for_the_write_after_a_new_pin_is_no_note(rv: int) -> None:
+    class Module(_Module):
+        def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+            return rv if self.token.pin != b"1234" else super().add(attributes, out, operation)
+
+    token, result = _run_with("pin-changes", Module)
+    assert _verdict("pin-changes", result) == _ASIDE.get(rv, ""), result
+    assert ("could not write" in _notes()) == (rv not in _ASIDE)
+    assert token.pin == b"1234"
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_OK)])
+def test_an_error_for_the_way_back_is_no_note(rv: int) -> None:
+    class Module(_Module):
+        def C_SetPIN(self, *args: Any) -> int:  # noqa: N802
+            back = self.token.pin != b"1234"
+            answer = super().C_SetPIN(*args)
+            return rv if back and answer == CKR_OK else answer
+
+    token, result = _run_with("pin-changes", Module)
+    assert _verdict("pin-changes", result) == _ASIDE.get(rv, ""), result
+    assert (token.pin, result["token_pin"]) == (b"1234", "configured")
+
+
+def test_a_worse_error_is_not_hidden_by_an_expected_failure() -> None:
+    result = _run_cached("changes-seen", "never read again")[1]
+    assert _verdict("changes-seen", result | {"no_new_label": _UNDEFINED}) != ""
+    with pytest.raises(pytest.fail.Exception):
+        test_several_processes.judge("changes-seen", result | {"no_new_label": _UNDEFINED})
+
+
+def test_a_destroyed_key_that_still_works_for_good_is_a_failure() -> None:
+    token, result = _run_cached(
+        "changes-seen", "never read again", destroyed_key_answer=int(CKR_OK)
+    )
+    assert _verdict("changes-seen", result) == "self_contradiction"
+    assert "a key still encrypts" in _summary() and token.encryptions == 1
+
+
+def test_a_destroyed_key_is_used_only_after_all_ways_to_see_the_change() -> None:
+    for fault in ("read again with a session", "read again at a login"):
+        token, result = _run_cached("changes-seen", fault, destroyed_key_answer=int(CKR_OK))
+        assert _verdict("changes-seen", result) == "" and not token.encryptions
+    token, result = _run_cached("changes-seen", "never read again")
+    assert _verdict("changes-seen", result) == "honest_deviation" and token.encryptions == 1
+    _, result = _run_cached("changes-seen", "never read again", destroyed_key_answer=_UNDEFINED)
+    assert _verdict("changes-seen", result) == "self_contradiction"
+
+
+def test_a_handle_that_shows_no_label_of_ours_is_not_used() -> None:
+    class Module(_Cached):
+        def C_GetAttributeValue(self, s: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+            if handle not in self.token.objects:
+                return int(CKR_OBJECT_HANDLE_INVALID)
+            return super().C_GetAttributeValue(s, handle, wanted, n)
+
+    token, result = _run_with(
+        "changes-seen", Module, fault="never read again", destroyed_key_answer=int(CKR_OK)
+    )
+    assert _verdict("changes-seen", result) == "honest_deviation" and not token.encryptions
+
+
+class _SeesWrong(_Module):
+    """The second process gets wrong answers about objects that are right on the token."""
+
+    number = 0
+    sessions_opened = 0
+    for_good = True
+
+    def C_Initialize(self, args: Any) -> int:  # noqa: N802
+        self.number = len(self.token.modules)
+        return super().C_Initialize(args)
+
+    def C_OpenSession(self, *args: Any) -> int:  # noqa: N802
+        self.sessions_opened += 1
+        return super().C_OpenSession(*args)
+
+    def is_wrong(self) -> bool:
+        return self.number == 1 and (self.for_good or self.sessions_opened == 1)
+
+
+class _SeesDamaged(_SeesWrong):
+    def C_GetAttributeValue(self, session: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+        rv = super().C_GetAttributeValue(session, handle, wanted, n)
+        if self.is_wrong() and rv == CKR_OK and wanted[0].type == CKA_ID and wanted[0].pValue:
+            ctypes.memset(wanted[0].pValue, 0x3F, 1)
+        return rv
+
+
+class _SeesTwice(_SeesWrong):
+    def matches(self, wanted: Attributes) -> list[int]:
+        return super().matches(wanted) * (2 if self.is_wrong() else 1)
+
+
+@pytest.mark.parametrize("for_good", [True, False])
+@pytest.mark.parametrize(
+    ("module", "text"), [(_SeesDamaged, "another content"), (_SeesTwice, "more than once")]
+)
+@pytest.mark.parametrize("case", ["changes-seen", "changes-stay"])
+def test_a_wrong_object_is_no_late_view(
+    case: str, module: type[_SeesWrong], text: str, for_good: bool
+) -> None:
+    kind = type("Module", (module,), {"for_good": for_good})
+    _, result = _run_with(case, kind)
+    assert _verdict(case, result) == "wrong_result", result
+    assert "for a running process" in _summary() and text in _summary()
+
+
+def test_without_time_for_a_second_look_nothing_is_called_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for seconds, verdict in ((9.0, ""), (100.0, "honest_deviation")):
+        slept: list[float] = []
+        monkeypatch.setattr(probe, "_LATE_SECONDS", seconds)
+        monkeypatch.setattr(probe.time, "sleep", slept.append)
+        _, result = _run_cached("changes-stay", "shown to a new process late", limit=15)
+        assert _verdict("changes-stay", result) == verdict, result
+        assert slept == ([seconds] if not verdict else [])
+        assert test_several_processes._may_leave(result) == bool(verdict)
+    assert "--timeout " in _summary() and "late or lost" in _summary()
+
+
+def test_few_tries_left_before_the_change_are_a_skip() -> None:
+    for fault in ("", "writes all back"):
+        token, result = _run_cached("pin-changes", fault, flags=int(CKF_USER_PIN_COUNT_LOW))
+        assert _verdict("pin-changes", result) == "skip" and not token.objects
+        assert (token.wrong_tries, token.pin, token.old_pin) == (0, b"1234", b"")
+
+
+def test_the_right_pin_that_is_called_wrong_beside_another_login_is_a_failure() -> None:
+    for case in ("changes-stay", "changes-seen", "pin-changes"):
+        token = _Token("right PIN is wrong")
+        assert _verdict(case, _run(case, token)) == "self_contradiction"
+        assert "C_Login returned CKR_PIN_INCORRECT" in _summary() and not token.objects
 
 
 def test_the_old_pin_is_back_and_nobody_sends_more_than_one_wrong_one() -> None:
@@ -555,15 +789,19 @@ def test_the_configured_pin_is_back_or_its_place_is_told(
     assert (result["token_pin"], token.wrong_tries) == (known, wrong_tries), result
     assert (token.pin == b"1234") == (known == "configured")
     verdict = _verdict("pin-changes", result)
-    assert verdict == ("crash" if fault.startswith("crash") else ""), result
+    expected = {"crash after the new PIN": "crash", "new PIN and an error": "not_operational"}
+    assert verdict == expected.get(fault, ""), result
     assert ("could not write" in _notes()) == fault.startswith("no write")
     assert ("pin_refused" in result) == (fault in ("no new PIN", "new PIN and an error"))
 
 
-def test_a_token_with_few_tries_left_gets_no_wrong_pin() -> None:
-    token = _Token()
-    token.flags = int(CKF_USER_PIN_COUNT_LOW)
-    result = _run("pin-changes", token)
+def test_a_token_that_shows_few_tries_after_the_change_gets_no_wrong_pin() -> None:
+    class Module(_Module):
+        def C_SetPIN(self, *args: Any) -> int:  # noqa: N802
+            self.token.flags = int(CKF_USER_PIN_COUNT_LOW)
+            return super().C_SetPIN(*args)
+
+    token, result = _run_with("pin-changes", Module)
     assert _verdict("pin-changes", result) == "" and "was not tried" in _notes()
     assert (token.wrong_tries, token.pin) == (0, b"1234")
 

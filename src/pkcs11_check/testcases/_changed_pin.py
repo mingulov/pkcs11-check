@@ -224,8 +224,8 @@ class ChangedPin:
         """Let other processes change the PIN to the new one, and set it back if they can.
 
         ``change`` tells which PIN the token has after that: ``configured``, ``other`` (the new
-        one), or anything else if nobody knows. No further login finds that out: the security
-        officer sets the configured PIN if there is one, or the run ends.
+        one), or anything else if nobody knows. The run ends then, as each login could be a wrong
+        try.
         """
         maybe = self._maybe()
         changed_pins.note(maybe)
@@ -237,10 +237,10 @@ class ChangedPin:
         if now == "configured":
             changed_pins.clear()
             return
-        self._is_changed()
-        if now != "other":
-            self._now, self._new_works, self._claimed = maybe, False, True
-            changed_pins.note(maybe)
+        if now == "other":
+            self._is_changed()
+        else:
+            changed_pins.give_up(maybe)
 
     def login(self, sh: int) -> int:
         """The answer to a login with the new PIN, which the module has accepted before."""
@@ -305,7 +305,7 @@ class ChangedPin:
                 tried.append(text)
                 finding, self._claimed = CkrAssertionError(text, rv), True
         else:
-            tried.append("C_Login refuses the new PIN, or nobody could ask")
+            tried.append("C_Login refuses the new PIN")
         if self._officer_sets_old(sh, tried):
             changed_pins.clear()
             compliance_note(

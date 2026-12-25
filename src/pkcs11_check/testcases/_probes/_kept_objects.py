@@ -11,11 +11,12 @@ import ctypes
 import secrets
 from typing import Any, TypedDict
 
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
+from pkcs11_check.raw.pack import PackedMechanism, attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import create_object, find_objects, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
+    CK_ULONG,
     CKA_CLASS,
     CKA_ID,
     CKA_LABEL,
@@ -25,7 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._own_objects import named
+from pkcs11_check.testcases._own_objects import label_of, named_as_found
 from pkcs11_check.testcases._probes._changing_threads import RefusedError, WrongError, call
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
@@ -121,7 +122,7 @@ class KeptObjects:
 
     def _search(self, session: int, label: str) -> list[int]:
         kind = attr_ulong(CKA_CLASS, _KINDS[self.kind][1])
-        return named(self._raw, session, label.encode(), kind)
+        return named_as_found(self._raw, session, label.encode(), kind)
 
     def _read(self, session: int, handle: int, attribute: int) -> bytes | None:
         """The value, which is one of ours or a wrong one. One call, as each may be a slow one."""
@@ -132,6 +133,25 @@ class KeptObjects:
         if self._raw.C_GetAttributeValue(session, handle, wanted, 1) != CKR_OK:
             return None
         return bytes(room[: wanted[0].ulValueLen])
+
+    def use_destroyed(
+        self, session: int, name: str, mechanism: PackedMechanism
+    ) -> tuple[str, int] | None:
+        """Encrypt once with a key that another process destroyed, under the handle of before.
+
+        The call and its answer, or None if the handle does not show our label any more: then
+        it may be one of another object.
+        """
+        handle = self._found.get(name)
+        if handle is None or self.kind != KEY:
+            return None
+        if label_of(self._raw, session, handle) != (CKR_OK, name.encode()):
+            return None
+        rv = int(self._raw.C_EncryptInit(session, mechanism.byref(), handle))
+        if rv != CKR_OK:
+            return "C_EncryptInit", rv
+        data, out, size = (ctypes.c_ubyte * 16)(), (ctypes.c_ubyte * 64)(), CK_ULONG(64)
+        return "C_Encrypt", int(self._raw.C_Encrypt(session, data, 16, out, ctypes.byref(size)))
 
     def is_there(self, session: int, label: str) -> bool:
         return bool(self._search(session, label))

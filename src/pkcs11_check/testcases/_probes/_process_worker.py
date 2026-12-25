@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
     CKU_USER,
 )
+from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._changing_threads import (
     RefusedError,
     Seen,
@@ -45,6 +46,7 @@ from pkcs11_check.testcases._probes._changing_threads import (
 from pkcs11_check.testcases._probes._good_logins import OWN_PIN_ENV
 from pkcs11_check.testcases._probes._kept_objects import CREATES, KeptObjects, Promise
 from pkcs11_check.testcases._probes.params import ProbeParams
+from pkcs11_check.testcases._probes.session import ProbeContext
 
 ANSWER = "ANSWER:"
 _FLAGS = int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
@@ -188,6 +190,11 @@ class Worker:
         return [self._kept.state(self._session, promise) for promise in kept] + [
             "back" if self._kept.is_there(self._session, name) else "" for name in gone
         ]
+
+    def do_use_destroyed(self, name: str) -> tuple[str, int] | None:
+        """Does a key still work here that another process destroyed?"""
+        ctx = ProbeContext(self._raw, self._session, self._slot, lambda: None, "")
+        return self._kept.use_destroyed(self._session, name, probe_block_cipher(ctx).packed())
 
     def do_remove(self, found: bool = False) -> None:
         """Remove the objects that this process made, or those that it ``found``."""
