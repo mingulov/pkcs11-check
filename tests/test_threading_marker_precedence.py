@@ -27,7 +27,10 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_CANT_LOCK,
     CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
     CKR_MUTEX_BAD,
     CKR_MUTEX_NOT_LOCKED,
     CKR_OPERATION_ACTIVE,
@@ -100,7 +103,18 @@ def _verdict(workload: str, **result: Any) -> str:
             {"refused": [["C_DigestInit", int(CKR_DEVICE_ERROR)], ["C_DigestInit", 0x7777]]},
             "self_contradiction/metadata",
         ),
-        ("digest", {"refused": [["C_DigestInit", int(CKR_DEVICE_ERROR)]]}, "honest_deviation/None"),
+        # One thread did it, and C_Initialize had accepted that several do.
+        *(
+            ("digest", {"refused": [["C_DigestInit", int(rv)]]}, "self_contradiction/lifecycle")
+            for rv in (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR, CKR_FUNCTION_FAILED)
+        ),
+        # Several threads need more memory, and a vendor code may mean a limit.
+        *(
+            ("digest", {"refused": [["C_DigestInit", int(rv)]]}, "honest_deviation/None")
+            for rv in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, 0x80000010)
+        ),
+        # With one thread alone there was no C_Finalize.
+        ("digest", {"refused": [["C_Finalize", int(CKR_DEVICE_ERROR)]]}, "honest_deviation/None"),
         # The worse one decides.
         (
             "digest",
@@ -319,7 +333,7 @@ def test_a_good_module_passes(
         ("same random", "random", "wrong_result/crypto"),
         ("same session", "random", "self_contradiction/lifecycle"),
         ("fault in a thread", "digest", "crash/lifecycle"),
-        ("refuses", "digest", "honest_deviation/None"),
+        ("refuses", "digest", "self_contradiction/lifecycle"),
         ("bad end", "random", "honest_deviation/None"),
         ("cannot lock", "random", "skip"),
     ],
