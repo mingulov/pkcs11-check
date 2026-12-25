@@ -113,7 +113,7 @@ class RealProcess:
                 return answer
             self._asked -= 1
             if late and self._asked == 0:  # else it is about a command before this one
-                return {"late": answer["call"], "seconds": answer["seconds"]}
+                return {"late": answer.pop("call"), **answer}
 
     def kill(self) -> None:
         self._process.kill()
@@ -254,11 +254,14 @@ class Group:
         return 0
 
     def _is_slow_alone(self) -> bool:
-        """Whether the time was too short for the first process, although its calls return."""
+        """Whether the time was too short for the first process, although its calls return.
+
+        A process that never came back from a call may hang, also while the library loads.
+        """
         found = self.found
         if found["ended"] or found["wrong"] or any(hangs for _, _, hangs in found["late"]):
             return False
-        if not found["late"]:
+        if not found["late"] or not self._longest_call:
             return False
         found["late"] = []
         found["too_slow"] = max(_ALL_CALLS * self._longest_call, 2 * self._limit)

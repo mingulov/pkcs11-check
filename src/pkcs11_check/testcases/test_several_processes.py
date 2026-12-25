@@ -95,10 +95,13 @@ def judge(case: str, result: dict[str, Any]) -> None:
                 summary=f"{text}: {function} does not return",
                 detail={"late": result["late"]},
             )
+        why = "its calls return, so the module or the machine is slow"
+        if what == "loaded":
+            why = "the library did not finish to load in a further process, so no call was made"
         fail_as(
             "probe_incomplete",
             label=label,
-            summary=f"{text}, but its calls return, so the module or the machine is slow",
+            summary=f"{text}: {why}",
             detail={"late": result["late"]},
         )
     when = "with one process alone" if result.get("alone") else f"with {several}"

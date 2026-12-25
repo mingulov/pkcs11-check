@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,7 +33,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_several_processes
 from pkcs11_check.testcases._probes import several_processes as probe
-from pkcs11_check.testcases._probes._process_worker import Worker
+from pkcs11_check.testcases._probes._process_worker import Current, Worker
 from tests._scripted_objects import Attributes, ObjectStore, ulong
 
 _UNDEFINED = 0x7777
@@ -387,6 +388,43 @@ def test_a_first_process_that_is_only_slow_is_no_fault() -> None:
         assert _verdict("login-together", found) == verdict, found
 
 
+@pytest.mark.parametrize(("returned", "verdict"), [(0.0, "probe_incomplete"), (0.3, "skip")])
+@pytest.mark.parametrize("command", ["loaded", "start"])
+def test_only_a_process_of_which_a_call_returned_is_slow(
+    returned: float, verdict: str, command: str
+) -> None:
+    """The library may hang while it loads, or in the very first call."""
+    if command == "loaded" and returned:
+        return  # no call can return before the library is there
+    token = _Token()
+
+    class Late(_Process):
+        def hear(self, until: float) -> dict[str, Any]:
+            if command == "start" and len(self.answers) == 2:
+                return self.answers.pop(0)
+            time.sleep(max(0.0, until - time.monotonic()))
+            return {"late": "", "seconds": 0.0, "longest": returned}
+
+    found = probe.run_case(
+        "login-together", lambda: Late(token), number=3, rounds=1, seconds=1, limit=0.5
+    )
+    token.modules.clear()
+    assert _verdict("login-together", found) == verdict, found
+    if command == "loaded":
+        assert "did not finish to load" in classification.get_records()[-1].summary
+
+
+def test_a_worker_in_a_call_tells_what_the_calls_before_took() -> None:
+    told: list[dict[str, Any]] = []
+    raw = SimpleNamespace(_call=lambda name: told.append(current.told()) or time.sleep(0.01))
+    current = Current(raw)
+    raw._call("C_Initialize")
+    raw._call("C_Login")
+    assert [each["call"] for each in told] == ["C_Initialize", "C_Login"]
+    assert told[0]["longest"] == 0.0 < 0.01 <= told[1]["longest"]
+    assert current.told()["call"] == ""
+
+
 def test_the_skip_names_a_time_limit_that_is_enough() -> None:
     for case in probe.CASES:
         timeout = test_several_processes._test_timeout_for(case, 200)
@@ -450,7 +488,8 @@ for line in sys.stdin:
     if command == ["die"]:
         os._exit(7)
     if command == ["how_long"]:
-        print("ANSWER:" + json.dumps({"call": "C_Login", "seconds": 33.0}), flush=True)
+        told = {"call": "C_Login", "seconds": 33.0, "longest": 2.0}
+        print("ANSWER:" + json.dumps(told), flush=True)
     elif command != ["silence"]:
         print("no newline at the end of this", end="")
         print("\\nANSWER:" + json.dumps({"value": command}), flush=True)
@@ -465,7 +504,8 @@ def test_a_real_process_answers_ends_and_is_asked_what_it_does() -> None:
         process.tell("look", 1, 2.5)
         assert process.hear(late) == {"value": ["look", 1, 2.5]}
         process.tell("silence")
-        assert process.hear(time.monotonic()) == {"late": "C_Login", "seconds": 33.0}
+        late_answer = {"late": "C_Login", "seconds": 33.0, "longest": 2.0}
+        assert process.hear(time.monotonic()) == late_answer
         process.tell("look", 3)  # answered just before the question, which is answered late
         time.sleep(0.5)
         process.tell("how_long")
