@@ -47,9 +47,13 @@ _XFAIL_REASONS = ("not_operational", "nonspec_reject", "honest_deviation", "unde
 # How many functions, mechanisms and codes each reason of an xfail shows in the main report.
 _SHOWN_XFAILS = 15
 
+# Stands after a text that is the first of several, which differ only in numbers.
+_OTHER_NUMBERS = " (and other numbers)"
+
 _LIST_NOTE = (
     "Every different text of a failure or a crash is here. Texts that differ only in numbers"
-    " (sizes, handles, the number of a test vector) are one entry, and the first one is shown."
+    " (sizes, handles, the number of a test vector) are one entry, which shows the first one"
+    " with the words `and other numbers`."
     " An entry names one test of each test function that had it: `pkcs11-check test NAME` repeats"
     " this test, and NAME without the part in brackets repeats all cases of the function."
 )
@@ -214,6 +218,11 @@ def _texts(g: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [{"text": finding_text(g), "count": g.get("count", 0), "tests": tests}]
 
 
+def _said(entry: Mapping[str, Any]) -> str:
+    """The text of an entry, and whether it stands for others with other numbers."""
+    return str(entry["text"]) + (_OTHER_NUMBERS if entry.get("other_numbers") else "")
+
+
 def _tests_of(texts: list[dict[str, Any]]) -> str:
     """One test and how many others there are, or an empty string."""
     tests = [test for text in texts for test in text["tests"]]
@@ -241,7 +250,7 @@ def _text_lines(texts: list[dict[str, Any]], shorten_for: str | None) -> list[st
     for text in shown:
         tests = _test_lines(text) if shorten_for is None else [_tests_of([text])]
         inline = tests[0] if len(tests) == 1 else ""
-        out.append(f"- {text['count']} x {text['text']}" + (f" - {inline}" if inline else ""))
+        out.append(f"- {text['count']} x {_said(text)}" + (f" - {inline}" if inline else ""))
         if len(tests) > 1:
             out += [f"  - {test}" for test in tests]
     if rest := texts[len(shown) :]:
@@ -255,7 +264,7 @@ def _finding_lines(g: dict[str, Any], shorten_for: str | None = None) -> list[st
     call = " ".join(str(g[key]) for key in ("operation", "mechanism") if g.get(key))
     head = call or str(g.get("test_file") or "?").rsplit("/", 1)[-1]
     texts = _texts(g)
-    said = texts[0]["text"] if len(texts) == 1 else f"{len(texts)} different texts"
+    said = _said(texts[0]) if len(texts) == 1 else f"{len(texts)} different texts"
     headline = f"[{g.get('count', 0)}] {head} - {said}"
 
     detail: list[str] = []
@@ -302,7 +311,7 @@ def _crash_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
     for g in crashes:
         target = str(g.get("test_file") or g.get("summary") or "?")
         texts = _texts(g)
-        summ = str(texts[0]["text"]) if len(texts) == 1 else f"{len(texts)} different texts"
+        summ = _said(texts[0]) if len(texts) == 1 else f"{len(texts)} different texts"
         # runner-side crash summaries are "<target>: ..." per-kind descriptions --
         # drop the leading target so it is not printed twice.
         if summ.startswith(target):
@@ -430,6 +439,7 @@ def _xfail_rows(groups: list[dict[str, Any]]) -> list[tuple[int, str]]:
     """Count and text of each function, mechanism and return code, the most frequent first."""
     counts: Counter[str] = Counter()
     tests: dict[str, str] = {}
+    differ: set[str] = set()
     for g in groups:
         call = " ".join(str(g[key]) for key in ("operation", "mechanism") if g.get(key))
         code = str(g.get("actual_ckr") or "")
@@ -438,10 +448,20 @@ def _xfail_rows(groups: list[dict[str, Any]]) -> list[tuple[int, str]]:
             said = "" if g.get("operation") and code else str(entry["text"])
             text = ": ".join(part for part in (call, said, "" if code in said else code) if part)
             counts[text] += int(entry["count"])
+            if said and entry.get("other_numbers"):
+                differ.add(text)
             if entry["tests"]:
                 tests.setdefault(text, str(entry["tests"][0]["nodeid"]))
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    return [(n, f"{text} - {tests[text]}" if text in tests else text) for text, n in ordered]
+    return [
+        (
+            n,
+            text
+            + (_OTHER_NUMBERS if text in differ else "")
+            + (f" - {tests[text]}" if text in tests else ""),
+        )
+        for text, n in ordered
+    ]
 
 
 def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> list[str]:
