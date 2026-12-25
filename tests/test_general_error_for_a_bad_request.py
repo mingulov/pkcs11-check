@@ -27,14 +27,17 @@ from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _signature_policy as signature_policy
 from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import test_aead as aead
+from pkcs11_check.testcases import test_attribute_enforcement as enforcement
 from pkcs11_check.testcases import test_attribute_fuzz as attribute_fuzz
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv
 from pkcs11_check.testcases import test_hash_pqc_generic_contract as contract
 from pkcs11_check.testcases import test_oaep_parameter_fidelity as oaep
+from pkcs11_check.testcases import test_object_visibility as visibility
 from pkcs11_check.testcases import test_pin as pin
 from pkcs11_check.testcases import test_pss_parameter_fidelity as pss
 from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object
-from tests._scripted_objects import ObjectStore, through_the_call_layer
+from pkcs11_check.testcases.security import test_api_security as api_security
+from tests._scripted_objects import ObjectStore, through_the_call_layer, ulong
 from tests.test_unnamed_refusals import UNDEFINED, VENDOR, outcome
 from tests.test_vendor_code_sites import gives, refusing, replace
 
@@ -52,6 +55,8 @@ class Module(ObjectStore):
     def __init__(self) -> None:
         super().__init__()
         self.tired = self.tired_of_starts = False
+        #: The answer to each change of an attribute, and to a look at another object than 5.
+        self.change = self.look = 0
 
     def _judge(self, good: bool) -> int:
         return 0 if good and not self.tired else ERROR
@@ -63,6 +68,16 @@ class Module(ObjectStore):
         is_key = kind is not None and int.from_bytes(kind, "little") == ck.CKO_SECRET_KEY
         code = self._judge(known and (not is_key or len(value) in (16, 24, 32)))
         return code or super().add(attributes, out, operation)
+
+    def C_SetAttributeValue(self, *arguments: Any) -> int:
+        return self.change or super().C_SetAttributeValue(*arguments)
+
+    def C_CopyObject(self, *arguments: Any) -> int:
+        return self.change or super().C_CopyObject(*arguments)
+
+    def C_GetAttributeValue(self, session: int, handle: int, template: Any, count: int) -> int:
+        look = 0 if handle == 5 else self.look
+        return look or super().C_GetAttributeValue(session, handle, template, count)
 
     def C_VerifyInit(self, _session: int, _mechanism: Any, key: int) -> int:
         good = self.objects[key].get(int(ck.CKA_EC_POINT)) != LOW_ORDER
@@ -137,7 +152,7 @@ def _vector_of(module: Module, monkeypatch: pytest.MonkeyPatch) -> Callable[...,
     return judge
 
 
-@pytest.mark.parametrize("flag", ["low_order_A", "non_canonical_A"])
+@pytest.mark.parametrize("flag", ["low_order_A", "non_canonical_A", "low_order_component_A"])
 def test_a_key_that_may_be_refused(vector: Callable[..., str], flag: str) -> None:
     _all_orders(lambda: vector(POINT, bytes(64)), lambda: vector(LOW_ORDER, bytes(64), flag, "x"))
 
@@ -220,6 +235,79 @@ def test_a_bad_template_that_is_refused_with_an_undefined_code(
 ) -> None:
     monkeypatch.setattr(module, "C_CreateObject", gives(UNDEFINED))
     assert outcome(lambda: test(_session(module))) == "fail"
+
+
+_ESCALATION = api_security.TestAttributeEscalation()
+_COPY = api_security.TestAttributeLaunderingViaCopy()
+_FORBIDDEN_CHANGES: list[Callable[[Any], None]] = [
+    _ESCALATION.test_extractable_cannot_be_set_true,
+    _ESCALATION.test_sensitive_cannot_be_set_false,
+    _COPY.test_copy_cannot_escalate_extractable,
+    _COPY.test_copy_cannot_downgrade_sensitive,
+]
+#: The module may refuse these.
+_OPTIONAL_CHANGES: list[Callable[[Any], None]] = [
+    enforcement.TestTokenAttributePromotion().test_setattr_token_promotion_consistency,
+    lambda rs: visibility.TestCrossSessionModification().test_modify_value_cross_session(rs, None),
+]
+
+
+@pytest.fixture(name="with_keys")
+def _with_keys(module: Module, monkeypatch: pytest.MonkeyPatch) -> Any:
+    def make_key(*_args: Any, attrs: dict[Any, Any], **_options: Any) -> int:
+        given = {int(kind): bytes([value]) for kind, value in attrs.items() if value in (0, 1)}
+        kind = {int(ck.CKA_CLASS): ulong(int(ck.CKO_SECRET_KEY))}
+        module.objects[5] = {**kind, int(ck.CKA_VALUE): bytes(32), **given}
+        return 5
+
+    monkeypatch.setattr(api_security, "_gen_api_security_aes_key", make_key)
+    monkeypatch.setattr(enforcement, "gen_aes_key_or_xfail", make_key)
+    replace(
+        monkeypatch,
+        visibility,
+        skip_if_token_write_protected=gives(None),
+        get_pin_bytes=gives(b"1234"),
+        _open_rw_session=gives(1),
+        close_session_quietly=gives(None),
+    )
+    return _session(module)
+
+
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (int(ck.CKR_ATTRIBUTE_READ_ONLY), "pass"),
+        (ERROR, "xfail"),
+        (VENDOR, "xfail"),
+        (int(ck.CKR_DEVICE_ERROR), "fail"),
+        (UNDEFINED, "fail"),
+    ],
+)
+@pytest.mark.parametrize("test", [*_FORBIDDEN_CHANGES, *_OPTIONAL_CHANGES])
+def test_a_change_that_is_refused(
+    module: Module,
+    with_keys: Any,
+    test: Callable[[Any], None],
+    code: int,
+    wanted: str,
+) -> None:
+    module.change = code
+    if test is _OPTIONAL_CHANGES[1] and wanted == "pass":
+        wanted = "xfail"  # it records that data objects cannot be changed
+    assert outcome(lambda: test(with_keys)) == wanted
+
+
+@pytest.mark.parametrize("test", _FORBIDDEN_CHANGES)
+def test_a_forbidden_change_that_is_made(with_keys: Any, test: Callable[[Any], None]) -> None:
+    assert outcome(lambda: test(with_keys)) == "fail"
+
+
+@pytest.mark.parametrize("test", _FORBIDDEN_CHANGES[2:])
+def test_an_error_after_a_forbidden_copy_is_no_refusal(
+    module: Module, with_keys: Any, test: Callable[[Any], None]
+) -> None:
+    module.look = ERROR
+    assert outcome(lambda: test(with_keys)) == "fail"
 
 
 @pytest.mark.parametrize(

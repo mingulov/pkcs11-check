@@ -69,6 +69,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -906,6 +907,9 @@ class TestTokenAttributePromotion:
                         kind="policy",
                     )
                     return
+                xfail_poor_code(
+                    e, label="CKA_TOKEN promotion", kind="policy", inherit_mechanism=False
+                )
                 classify_rv_validity_or_none(
                     e.rv,
                     label="CKA_TOKEN promotion",
