@@ -27,24 +27,31 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair,
     gen_secret_key,
     get_mechanism_info,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_MODULUS_BITS,
+    CKA_SENSITIVE,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_DES3,
     CKM_AES_KEY_GEN,
     CKM_DES3_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 
@@ -151,6 +158,11 @@ _ENFORCED_REFUSAL_RVS: frozenset[int] = frozenset(
 
 _EC_ENFORCED_REFUSAL_RVS = _ENFORCED_REFUSAL_RVS | frozenset({CKR_CURVE_NOT_SUPPORTED})
 
+# The type of a DES3 key fixes its length, so CKA_VALUE_LEN is not one of its attributes.
+_DES3_ENFORCED_REFUSAL_RVS = _ENFORCED_REFUSAL_RVS | frozenset({CKR_ATTRIBUTE_TYPE_INVALID})
+
+_DES3_KEY_BYTES = 24
+
 
 class BoundaryCase(Enum):
     BELOW_MIN = "below_min"
@@ -166,6 +178,9 @@ def classify_boundary_outcome(
     refusal: CkrAssertionError | None,
     weak: bool,
     expected_refusal_rvs: frozenset[int] = _ENFORCED_REFUSAL_RVS,
+    operation: str | None = None,
+    mechanism: str | None = None,
+    ignored: str | None = None,
 ) -> None:
     """Decide the verdict of one out-of-range attempt.
 
@@ -177,6 +192,9 @@ def classify_boundary_outcome(
 
     ``performed`` and ``refusal`` are mutually exclusive: a real caller either
     got handles back (performed) or caught a CkrAssertionError (refusal).
+
+    ``ignored`` says what the module made instead of the size asked for, if it made a key of
+    another size: then it did not work outside its range, it did not read the request.
     """
     if not performed:
         rv = getattr(refusal, "rv", None)
@@ -186,9 +204,23 @@ def classify_boundary_outcome(
         xfail_as(
             "nonspec_reject",
             label=f"capability_boundary:{case.value}",
+            operation=operation,
+            mechanism=mechanism,
+            expected=tuple(sorted(expected_refusal_rvs)),
             actual=rv if rv is not None else "unknown",
             summary=f"boundary {case.value}: refused with non-canonical code "
             f"({ckr_name(rv) if rv is not None else 'unknown'})",
+        )
+    if ignored is not None:
+        fail_as(
+            "wrong_result",
+            kind="metadata",
+            label=f"capability_boundary:{case.value}",
+            operation=operation,
+            mechanism=mechanism,
+            expected="a refusal",
+            actual=CKR_OK,
+            summary=f"boundary {case.value}: CKR_OK, but the size asked for was ignored: {ignored}",
         )
     # The module PERFORMED an out-of-range operation.
     if weak:
@@ -196,6 +228,8 @@ def classify_boundary_outcome(
             "self_contradiction",
             kind="policy",
             label=f"capability_boundary:{case.value}",
+            operation=operation,
+            mechanism=mechanism,
             summary=f"boundary {case.value}: performed a weaker-than-advertised "
             "operation it claims to reject (security downgrade)",
         )
@@ -203,9 +237,52 @@ def classify_boundary_outcome(
         "undeclared_capability",
         kind="metadata",
         label=f"capability_boundary:{case.value}",
+        operation=operation,
+        mechanism=mechanism,
         summary=f"boundary {case.value}: performed an operation beyond its "
         "advertised boundary (benign over-advertisement)",
     )
+
+
+def _told(rs: Any, handle: int, attribute: int) -> Any:
+    """The value of an attribute, or None if the module does not tell it."""
+    try:
+        return told_attribute(rs.raw, rs.sh, handle, attribute)
+    except CkrAssertionError:
+        return None
+
+
+def _another_size(rs: Any, handle: int, attribute: int, asked: int, *, low: int) -> str | None:
+    """What was made, if the key says another size than asked for and none below ``low``."""
+    told = _told(rs, handle, attribute)
+    if not isinstance(told, int) or told == asked or told < low:
+        return None
+    unit = "bits" if attribute == CKA_MODULUS_BITS else "bytes"
+    return f"asked for {asked} {unit}, the key has {told}"
+
+
+def _des3_made_instead(rs: Any, handle: int, attrs: dict[Any, Any], asked: int) -> str | None:
+    """What was made instead of a DES3 key of ``asked`` bytes; None if it is a weaker key.
+
+    A module that hides the value gets the request again for a key that it may show.
+    """
+    value = _told(rs, handle, CKA_VALUE)
+    if not value:
+        again = CK_OBJECT_HANDLE(0)
+        try:
+            shown = {**attrs, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
+            gen_secret_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, shown, handle=again)
+            value = _told(rs, again.value, CKA_VALUE)
+        except CkrAssertionError:
+            pass
+        finally:
+            destroy_quietly(rs.raw, rs.sh, again.value)
+    if not value:
+        return f"asked for {asked} bytes, a DES3 key has {_DES3_KEY_BYTES} (it cannot be read)"
+    key = bytes(octet & 0xFE for octet in value)  # without the parity bits
+    if len(key) != _DES3_KEY_BYTES or len({key[:8], key[8:16], key[16:]}) != 3:
+        return None
+    return f"asked for {asked} bytes, the key has {_DES3_KEY_BYTES} with three different parts"
 
 
 class TestRSAKeySizeBoundary:
@@ -226,17 +303,27 @@ class TestRSAKeySizeBoundary:
         # probe_size is genuinely below the module's OWN advertised minimum -> weak.
         performed = False
         refusal: CkrAssertionError | None = None
+        ignored: str | None = None
         pub = priv = 0
         try:
             pub, priv = gen_rsa_keypair(rs.raw, rs.sh, probe_size)
             performed = True
+            ignored = _another_size(
+                rs, pub, CKA_MODULUS_BITS, probe_size, low=int(info["min_key_size"])
+            )
         except CkrAssertionError as exc:
             refusal = exc
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
         classify_boundary_outcome(
-            BoundaryCase.BELOW_MIN, performed=performed, refusal=refusal, weak=True
+            BoundaryCase.BELOW_MIN,
+            performed=performed,
+            refusal=refusal,
+            weak=True,
+            operation="C_GenerateKeyPair",
+            mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            ignored=ignored,
         )
 
     def test_rsa_above_max_is_refused(self, p11_raw_session: Any) -> None:
@@ -258,10 +345,12 @@ class TestRSAKeySizeBoundary:
             )
         performed = False
         refusal: CkrAssertionError | None = None
+        ignored: str | None = None
         pub = priv = 0
         try:
             pub, priv = gen_rsa_keypair(rs.raw, rs.sh, probe_size)
             performed = True
+            ignored = _another_size(rs, pub, CKA_MODULUS_BITS, probe_size, low=0)
         except CkrAssertionError as exc:
             refusal = exc
         finally:
@@ -272,6 +361,9 @@ class TestRSAKeySizeBoundary:
             performed=performed,
             refusal=refusal,
             weak=False,  # above-max over-delivery is benign, not a security downgrade
+            operation="C_GenerateKeyPair",
+            mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
+            ignored=ignored,
         )
 
 
@@ -305,6 +397,8 @@ class TestECKeySizeBoundary:
             refusal=refusal,
             weak=(case is BoundaryCase.BELOW_MIN),
             expected_refusal_rvs=_EC_ENFORCED_REFUSAL_RVS,
+            operation="C_GenerateKeyPair",
+            mechanism="CKM_EC_KEY_PAIR_GEN",
         )
 
     def test_ec_below_min_is_refused(self, p11_raw_session: Any) -> None:
@@ -363,16 +457,26 @@ class TestAESKeySizeBoundary:
             )
         performed = False
         refusal: CkrAssertionError | None = None
+        ignored: str | None = None
         key = 0
         try:
             key = gen_aes_key(rs.raw, rs.sh, probe_bits)
             performed = True
+            ignored = _another_size(
+                rs, key, CKA_VALUE_LEN, probe_bits // 8, low=advertised_min_bits // 8
+            )
         except CkrAssertionError as exc:
             refusal = exc
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
         classify_boundary_outcome(
-            BoundaryCase.BELOW_MIN, performed=performed, refusal=refusal, weak=True
+            BoundaryCase.BELOW_MIN,
+            performed=performed,
+            refusal=refusal,
+            weak=True,
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+            ignored=ignored,
         )
 
     def test_aes_above_max_is_refused(self, p11_raw_session: Any) -> None:
@@ -393,10 +497,12 @@ class TestAESKeySizeBoundary:
             )
         performed = False
         refusal: CkrAssertionError | None = None
+        ignored: str | None = None
         key = 0
         try:
             key = gen_aes_key(rs.raw, rs.sh, probe_bits)
             performed = True
+            ignored = _another_size(rs, key, CKA_VALUE_LEN, probe_bits // 8, low=0)
         except CkrAssertionError as exc:
             refusal = exc
         finally:
@@ -406,6 +512,9 @@ class TestAESKeySizeBoundary:
             performed=performed,
             refusal=refusal,
             weak=False,  # above-max over-delivery is benign, not a security downgrade
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+            ignored=ignored,
         )
 
 
@@ -429,9 +538,11 @@ class TestDES3KeySizeBoundary:
         key = CK_OBJECT_HANDLE(0)
         performed = False
         refusal: CkrAssertionError | None = None
+        ignored: str | None = None
         try:
             gen_secret_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, attrs, handle=key)
             performed = True
+            ignored = _des3_made_instead(rs, key.value, attrs, probe_bits // 8)
         except CkrAssertionError as exc:
             refusal = exc
         finally:
@@ -441,6 +552,10 @@ class TestDES3KeySizeBoundary:
             performed=performed,
             refusal=refusal,
             weak=(case is BoundaryCase.BELOW_MIN),
+            expected_refusal_rvs=_DES3_ENFORCED_REFUSAL_RVS,
+            operation="C_GenerateKey",
+            mechanism="CKM_DES3_KEY_GEN",
+            ignored=ignored,
         )
 
     def test_des3_below_min_is_refused(self, p11_raw_session: Any) -> None:
