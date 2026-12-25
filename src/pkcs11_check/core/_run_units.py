@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
+from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
 IsolationGranularity = Literal["file", "test"]
@@ -226,8 +227,13 @@ _SHOWN_FAILED_TESTS = 50
 
 def _failed_test_lines(payload: Mapping[str, Any], report: Path | None) -> list[str]:
     """The complete names of the failed and crashed tests, for the end of a run."""
+
+    def word(test: Mapping[str, Any]) -> str:
+        killed = test["outcome"] == "crashed" and is_external_kill(test.get("returncode"))
+        return "KILLED" if killed else str(test["outcome"]).upper()
+
     names = [
-        f"  {str(test['outcome']).upper()} {test['nodeid']}"
+        f"  {word(test)} {test['nodeid']}"
         for unit in payload.get("units", ())
         for test in unit.get("tests", ())
         if test.get("outcome") in ("failed", "error", "crashed", "timeout")

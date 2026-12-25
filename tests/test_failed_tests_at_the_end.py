@@ -28,6 +28,25 @@ def test_only_the_tests_that_went_wrong_are_named() -> None:
     assert _failed_test_lines(_payload(("a.py::y", "skipped")), None) == []
 
 
+@pytest.mark.parametrize(
+    ("outcome", "returncode", "word"),
+    [
+        ("crashed", -9, "KILLED"),
+        ("crashed", -15, "KILLED"),
+        ("crashed", -11, "CRASHED"),
+        ("crashed", 0xC0000005, "CRASHED"),
+        ("crashed", None, "CRASHED"),
+        ("timeout", -9, "TIMEOUT"),
+        ("failed", 1, "FAILED"),
+    ],
+)
+def test_a_process_killed_from_outside_did_not_crash(
+    outcome: str, returncode: int | None, word: str
+) -> None:
+    test = {"nodeid": "a.py::x", "outcome": outcome, "returncode": returncode}
+    assert _failed_test_lines({"units": [{"tests": [test]}]}, None)[1] == f"  {word} a.py::x"
+
+
 @pytest.mark.parametrize("number", [50, 51, 3000])
 def test_at_most_fifty_names_are_shown(number: int) -> None:
     payload = _payload(*((f"a.py::t[{i}]", "error") for i in range(number)))
