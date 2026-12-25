@@ -31,6 +31,7 @@ from . import types_std
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
+from .ec import named_curve
 from .known_state import (
     KeyRules,
     ObjectFacts,
@@ -139,7 +140,10 @@ from .types_std import (
     CKK_DSA,
     CKK_EC,
     CKK_GOSTR3410,
+    CKK_ML_DSA,
+    CKK_ML_KEM,
     CKK_RSA,
+    CKK_SLH_DSA,
     CKM,
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
@@ -763,7 +767,33 @@ def _object_facts(*templates: Mapping[Any, Any] | None) -> ObjectFacts:
         _plain(its_type),
         _plain(attrs.get(int(CKA_TOKEN), False)),
         _plain(attrs.get(int(CKA_PRIVATE))),
+        _parameters(attrs, _plain(its_type)),
     )
+
+
+#: The names of the parameter sets of each key type that has them, by number.
+_PARAMETER_SETS = {
+    int(key_type): {
+        int(value): name for name, value in vars(types_std).items() if name.startswith(prefix)
+    }
+    for key_type, prefix in (
+        (CKK_ML_DSA, "CKP_ML_DSA_"),
+        (CKK_ML_KEM, "CKP_ML_KEM_"),
+        (CKK_SLH_DSA, "CKP_SLH_DSA_"),
+    )
+}
+
+
+def _parameters(attrs: Mapping[int, Any], its_type: object) -> str | None:
+    """The curve or parameter set of a key by name, or None if none of the known ones is given.
+
+    One that is not known may be malformed, and says nothing about what the module offers.
+    """
+    curve, number = (_plain(attrs.get(int(attr))) for attr in (CKA_EC_PARAMS, CKA_PARAMETER_SET))
+    if isinstance(curve, bytes):
+        return named_curve(curve)
+    sets = _PARAMETER_SETS.get(its_type, {}) if isinstance(its_type, int) else {}
+    return sets.get(number) if isinstance(number, int) else None
 
 
 def _expect_offered(rv: int, call: ObjectCall) -> None:
@@ -831,6 +861,9 @@ def _plain(value: Any) -> object:
     return int(value) if isinstance(value, int) else None
 
 
+_GENERATES = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
+
+
 def _note_key(
     origin: str,
     handle: int,
@@ -872,7 +905,11 @@ def _note_key(
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
     key_facts[int(handle)] = (*kind, size, exponent, ordinary)
     made = {CKA_CLASS: object_class, CKA_KEY_TYPE: _type_made_by(made_with)}
+    # Curve and parameter set of a private key are in the template of its public key.
     facts = _object_facts(made, *rules)
+    facts = facts._replace(
+        parameters=_parameters(attrs, facts.object_type), generated=origin in _GENERATES
+    )
     if facts.object_class is not None:  # otherwise nobody can tell which objects are of its kind
         object_facts[int(handle)] = facts
     allowed = given_as.get(int(CKA_ALLOWED_MECHANISMS))
@@ -3571,7 +3608,7 @@ def copy_object(
         "C_CopyObject",
         None,
         *copy,
-        source=source,
+        source=source[:4],  # the rest is the same for the copy
         session=session_state(session),
         attributes=unusual(changes),
     )

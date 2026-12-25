@@ -27,9 +27,11 @@ def tag(call: ObjectCall) -> str:
     object_class, object_type = call.object_class, call.object_type
     if isinstance(object_class, int):
         name = OBJECT_CLASS_NAMES.get(object_class, f"class 0x{object_class:x}")
-        words.append(f"for {name}")
+        words.append(f"for {'generated ' if call.generated else ''}{name}")
         if isinstance(object_type, int) and object_class != CKO_CERTIFICATE:
             words.append(KEY_TYPE_NAMES.get(object_type, f"type 0x{object_type:x}"))
+        if call.parameters is not None:
+            words.append(str(call.parameters))
     # Without CKA_PRIVATE in the template the module chooses, and nothing is said about it.
     asked_for = [] if call.private is None else ["private" if call.private else "public"]
     asked_for += ["token"] if call.token else []

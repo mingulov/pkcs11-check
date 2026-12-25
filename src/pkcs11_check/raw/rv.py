@@ -72,6 +72,11 @@ class ObjectCall(NamedTuple):
     #: the object it is of, which is described in ``source``.
     token: object = None
     private: object = None
+    #: Name of the curve or parameter set of the key. None, for one that is not known, stands
+    #: for any: what was accepted with a name counts for it too, see `_add`.
+    parameters: object = None
+    #: For a call about an object that exists: whether the module generated it.
+    generated: bool | None = None
     source: tuple[object, ...] = ()
     #: State of the session, see `known_state.session_state`. None also stands for a call of
     #: which something else is not known: it equals no other one, not even another None.
@@ -332,6 +337,10 @@ def note_kind_accepted(kind: Kind) -> bool:
 def _add(kind: tuple[object, ...]) -> None:
     ever_accepted.add(kind)
     note_request(ACCEPTED, kind)
+    if isinstance(kind, ObjectCall) and kind.parameters is not None:
+        any_of_them = kind._replace(parameters=None)
+        if any_of_them not in ever_accepted:
+            _add(any_of_them)
 
 
 def last_asked(function: str, mechanism: int | None, rv: int) -> Asked:
