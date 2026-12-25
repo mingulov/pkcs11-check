@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_quietly,
@@ -70,6 +71,22 @@ def _safe_get_size(raw: Any, sh: int, handle: int) -> int | None:
     return size
 
 
+def _judge_larger(large: str, large_size: int, small: str, small_size: int) -> None:
+    """Fail if the larger object has the smaller size.
+
+    The standard leaves the precise meaning of the size open. A token may take the same
+    room for every object, so equal sizes only get a note.
+    """
+    text = f"C_GetObjectSize: {large} {large_size}, {small} {small_size}"
+    assert large_size >= small_size, f"{text}: the larger object must not be the smaller one"
+    if large_size == small_size:
+        note(
+            f"{text}: the size does not depend on the content",
+            ComplianceLevel.VENDOR,
+            test_id="C_GetObjectSize",
+        )
+
+
 class TestObjectSize:
     """Test C_GetObjectSize."""
 
@@ -90,7 +107,7 @@ class TestObjectSize:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_rsa_key_larger_than_aes(self, p11_raw_session: Any) -> None:
-        """RSA-2048 key should be larger than AES-256 key."""
+        """RSA-2048 key must not be smaller than AES-256 key."""
         rs = p11_raw_session
         require_operational_aes_keygen(rs)
         aes_key = gen_aes_key(rs.raw, rs.sh, 256)
@@ -114,12 +131,10 @@ class TestObjectSize:
                 "C_GetObjectSize not supported for RSA (returns 0 or CK_UNAVAILABLE_INFORMATION)"
             )
 
-        assert rsa_size > aes_size, (
-            f"RSA-2048 size ({rsa_size}) should be > AES-256 size ({aes_size})"
-        )
+        _judge_larger("RSA-2048 private key", rsa_size, "AES-256 key", aes_size)
 
     def test_data_object_size_scales(self, p11_raw_session: Any) -> None:
-        """Larger CKO_DATA objects should report larger sizes."""
+        """Larger CKO_DATA objects must not report smaller sizes."""
         rs = p11_raw_session
         skip_if_data_objects_unsupported(rs)
 
@@ -144,6 +159,4 @@ class TestObjectSize:
         if small_size is None or large_size is None:
             pytest.skip("C_GetObjectSize not supported")
 
-        assert large_size > small_size, (
-            f"10KB data ({large_size}) should be > 100B data ({small_size})"
-        )
+        _judge_larger("10KB data object", large_size, "100B data object", small_size)
