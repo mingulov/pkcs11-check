@@ -29,6 +29,7 @@ class _Module:
         self.key, self.refusal = key, refusal
         self.accepts_anything = False
         self.ignores_aad = False
+        self.compares = 16  # bytes of the tag
         self.refuses_everything = False
         self.decrypted = 0
 
@@ -61,9 +62,11 @@ class _Module:
         try:
             plain = AESGCM(self.key).decrypt(iv, data + tag, authenticated)
         except InvalidTag:
-            if not self.accepts_anything:
+            # GCM is a stream cipher, so this is the plaintext for any tag.
+            plain = AESGCM(self.key).encrypt(iv, data, authenticated)[:-16]
+            right = AESGCM(self.key).encrypt(iv, plain, authenticated)[-16:]
+            if not self.accepts_anything and tag[: self.compares] != right[: self.compares]:
                 return self.refusal
-            plain = bytes(ciphertext_len)
         ctypes.memmove(out, plain, len(plain))
         out_len_ref._obj.value = len(plain)
         return ck.CKR_OK
@@ -100,6 +103,17 @@ def test_an_accepted_changed_message_fails(monkeypatch: pytest.MonkeyPatch, chan
         _run(monkeypatch, change, module)
     (record,) = classification.get_records()
     assert (record.reason, record.operation) == ("accepted_invalid", "C_DecryptMessage")
+
+
+def test_a_module_that_compares_only_the_start_of_the_tag_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _Module(tmm._CHANGED_INPUT_KEY)
+    module.compares = 12
+    with pytest.raises(pytest.fail.Exception):
+        _run(monkeypatch, "tag", module)
+    (record,) = classification.get_records()
+    assert record.reason == "accepted_invalid"
 
 
 @pytest.mark.parametrize("refusal", [ck.CKR_FUNCTION_FAILED, ck.CKR_ENCRYPTED_DATA_INVALID])
