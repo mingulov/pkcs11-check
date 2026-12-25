@@ -103,7 +103,11 @@ def describe(pin: Pin) -> str:
     query = ["--tags", url] if pin.tags else [url, "HEAD"]
     try:
         refs = subprocess.run(
-            ["git", "ls-remote", *query], capture_output=True, text=True, check=True, timeout=60
+            ["git", "ls-remote", *query],
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=60,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return f"{pin.module}: in use {used[:12]}, newest unknown (cannot reach {url})"
