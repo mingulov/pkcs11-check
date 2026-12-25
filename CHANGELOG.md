@@ -341,6 +341,10 @@ Which tests run:
   showed none of it. In a log, names are no longer cut at 80 columns.
 - Ten tests of the `ENCRYPT_DATA` derivations that could not fail are gone.
   The new comparisons replace them.
+- 70 tests that only looked whether the module lists a mechanism are removed.
+  They could only pass or skip. Another test calls each of these mechanisms,
+  except `CKM_RSA_PKCS_NULL`, `CKM_PKCS12_PBE_EXPORT` and
+  `CKM_PKCS12_PBE_IMPORT`.
 
 ### Changed reports and exit codes
 
@@ -411,6 +415,8 @@ Which tests run:
 - `differential` refuses results resumed from an older state file. Run again
   without `--resume`.
 - A note gives the median and the slowest of 100 `C_GetSessionInfo` calls.
+- After a run of the whole suite, `test` names the mechanisms that the token
+  lists and no test called: at most 20, all of them in `coverage.json`.
 
 ### Added
 
