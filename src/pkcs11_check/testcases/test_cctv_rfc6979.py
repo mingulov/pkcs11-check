@@ -251,7 +251,7 @@ def _classify_other_signature(sig: bytes) -> NoReturn:
         label=label,
         operation="C_Sign",
         mechanism="CKM_ECDSA_SHA256",
-        summary=f"{summary} (got {sig.hex()[:32]}..., expected {_EXPECTED_SIG.hex()[:32]}...)",
+        summary=f"{summary} (got {sig.hex()}, expected {_EXPECTED_SIG.hex()})",
     )
 
 
