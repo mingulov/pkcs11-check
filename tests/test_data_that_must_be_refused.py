@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import mmap
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -306,6 +308,21 @@ def test_a_wild_pointer_is_not_followed() -> None:
     buffer = (ctypes.c_ubyte * 4)()
     assert operations._bytes_at((buffer, 5), 0) is None
     assert operations._bytes_at((ctypes.c_void_p(16), 5), 0) is None
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or sys.maxsize < 1 << 32, reason="the buffer needs 4 GiB of addresses"
+)
+@pytest.mark.parametrize("size", [(1 << 31) + 5, (1 << 32) + 8])
+def test_a_very_large_buffer_is_read_in_place(size: int) -> None:
+    """The length does not fit into a C int. Only the last page is touched here."""
+    with mmap.mmap(-1, size) as memory:
+        buffer = (ctypes.c_ubyte * size).from_buffer(memory)
+        buffer[-1] = 7
+        found = operations._bytes_at((0, buffer, size), 1)
+        assert found is not None
+        assert (len(found), found[-1]) == (size, 7)
+        del buffer, found
 
 
 def test_every_call_that_judges_data_is_in_a_table() -> None:

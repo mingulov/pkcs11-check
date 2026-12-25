@@ -197,8 +197,12 @@ def _number(value: Any) -> int:
     return value if isinstance(value, int) else -1
 
 
-def _bytes_at(args: tuple[Any, ...], place: int | None) -> bytes | None:
-    """The buffer at ``place`` with the length after it. None if it is not surely readable."""
+def _bytes_at(args: tuple[Any, ...], place: int | None) -> bytes | ctypes.Array[Any] | None:
+    """The buffer at ``place`` with the length after it. None if it is not surely readable.
+
+    This is a view of the buffer and no copy, because it may be very large. It is only good
+    during the call.
+    """
     if place is None or place + 1 >= len(args):
         return None
     buffer, given = args[place], args[place + 1]
@@ -209,7 +213,7 @@ def _bytes_at(args: tuple[Any, ...], place: int | None) -> bytes | None:
         return buffer[:length] if 0 < length <= len(buffer) else None
     if not isinstance(buffer, ctypes.Array) or not 0 < length <= ctypes.sizeof(buffer):
         return None
-    return ctypes.string_at(buffer, length)
+    return (ctypes.c_ubyte * length).from_address(ctypes.addressof(buffer))
 
 
 def _parts_of(value: Any) -> list[Any]:
@@ -292,7 +296,8 @@ def _begun(name: str, args: tuple[Any, ...], start: tuple[object, ...]) -> _Oper
             operation.about = data
         operation.parts = hashlib.blake2b(digest_size=16)
         if name == "C_VerifySignatureInit":
-            operation.sealed = _bytes_at(args, 3)
+            sealed = _bytes_at(args, 3)
+            operation.sealed = None if sealed is None else bytes(sealed)
     return operation
 
 
