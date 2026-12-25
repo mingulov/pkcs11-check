@@ -24,13 +24,16 @@ def test_get_attribute_value_zero_count_no_crash(p11_raw_session: Any) -> None:
     """C_GetAttributeValue with ulCount=0 on a valid object must not crash."""
     rs = p11_raw_session
     # A handle that exists: find any object; if none, skip (no object to query).
-    init_rv = rs.raw.C_FindObjectsInit(rs.sh, None, 0)
-    if init_rv != CKR_OK:
-        classify_negative_rv(init_rv, (), label="C_FindObjectsInit of all objects")
     found = (CK_OBJECT_HANDLE * 1)()
     n = CK_ULONG(0)
-    rs.raw.C_FindObjects(rs.sh, found, 1, byref(n))
-    rs.raw.C_FindObjectsFinal(rs.sh)
+    answers = {"C_FindObjectsInit": rs.raw.C_FindObjectsInit(rs.sh, None, 0)}
+    if answers["C_FindObjectsInit"] == CKR_OK:
+        answers["C_FindObjects"] = rs.raw.C_FindObjects(rs.sh, found, 1, byref(n))
+        answers["C_FindObjectsFinal"] = rs.raw.C_FindObjectsFinal(rs.sh)
+    for function, answer in answers.items():
+        # A search that is refused does not show that there is no object.
+        if answer != CKR_OK:
+            classify_negative_rv(answer, (), label=f"{function} of all objects", operation=function)
     if n.value < 1:
         pytest.skip("no object available to query")
     obj = found[0]

@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._probes._emit import emit_setup_refused
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # Child->parent wire marker: the probe executed the provider call with
@@ -141,6 +142,7 @@ def _run_misaligned_mechanism_ptr(ctx: ProbeContext, _extra: dict[str, Any]) -> 
     )
     print(f"SETUP_RV:C_GenerateKey:{rv}", flush=True)
     if rv != CKR_OK:
+        emit_setup_refused("C_GenerateKey", rv)
         return
 
     mech = probe_block_cipher(ctx).packed()  # may call the module, so before the marker

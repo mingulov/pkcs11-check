@@ -21,7 +21,7 @@ NULL mechanism *Init (extra: ``func_name``):
   ``"null_mechanism_init"`` -- C_DigestInit / C_EncryptInit / C_DecryptInit /
                                C_SignInit / C_VerifyInit
 
-Mechanism pParameter=NULL, ulParameterLen>0 (extra: ``func_name``):
+Mechanism pParameter=NULL, ulParameterLen>0 (extra: ``func_name``, ``key``, ``bits``):
   ``"mechanism_param_null"`` -- C_EncryptInit / C_DecryptInit / C_SignInit /
                                 C_VerifyInit
 
@@ -78,9 +78,11 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA256,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_RSA_PKCS,
+    CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
     CKU_USER,
 )
+from pkcs11_check.testcases._probes._emit import refusals_go_to_the_parent
 from pkcs11_check.testcases._probes.ffi_null_pointer import tell_pin_path
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
@@ -206,34 +208,51 @@ def _run_null_mechanism_init(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 
 def _run_mechanism_param_null(ctx: ProbeContext, extra: dict[str, Any]) -> None:
-    """C_*Init with CKM_AES_CBC mechanism, pParameter=NULL, ulParameterLen=16.
+    """C_*Init with a mechanism that takes a parameter, pParameter=NULL, ulParameterLen=16.
 
-    Prints ``rv:<int>`` unconditionally.
+    ``key`` is "aes" (CKM_AES_CBC), "rsa" (CKM_SHA256_RSA_PKCS_PSS), both of ``bits`` bits, or
+    "none": key handle 0 with CKM_AES_CBC, for a module that offers no such mechanism.
+    Prints ``rv=<int>``: the code of the start, or of the data call after ``init_rv=0``.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh: int = ctx.sh
     func_name: str = extra["func_name"]
+    kind: str = extra["key"]
+    bits: int = extra["bits"]
+
+    keys: tuple[int, ...] = ()
+    with refusals_go_to_the_parent():
+        if kind == "aes":
+            keys = (gen_aes_key(raw, sh, bits, attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True}),)
+        elif kind == "rsa":
+            keys = gen_rsa_keypair(
+                raw, sh, bits, public_attrs={CKA_VERIFY: True}, private_attrs={CKA_SIGN: True}
+            )
+    if kind != "none" and not keys:
+        return
 
     mech = CK_MECHANISM()
-    mech.mechanism = CKM_AES_CBC
+    mech.mechanism = CKM_SHA256_RSA_PKCS_PSS if kind == "rsa" else CKM_AES_CBC
     mech.pParameter = None  # NULL pointer
     mech.ulParameterLen = 16  # Non-zero length -- mismatch!
-
-    if func_name == "C_EncryptInit":
-        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), 0)
+    # The pair is (public, private), and only C_SignInit needs the private key.
+    key = 0 if not keys else keys[-1] if func_name == "C_SignInit" else keys[0]
+    try:
+        rv = getattr(raw, func_name)(sh, ctypes.byref(mech), key)
+        if rv == CKR_OK:
+            # A module may check the parameter only when the data comes.
+            print("init_rv=0")
+            data = (ctypes.c_ubyte * 16)()
+            out = (ctypes.c_ubyte * 256)()
+            out_len = CK_ULONG(len(out))
+            function = getattr(raw, func_name.removesuffix("Init"))
+            last = len(out) if func_name == "C_VerifyInit" else ctypes.byref(out_len)
+            rv = function(sh, data, len(data), out, last)
         print(f"rv={int(rv)}")
-    elif func_name == "C_DecryptInit":
-        rv = raw.C_DecryptInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={int(rv)}")
-    elif func_name == "C_SignInit":
-        rv = raw.C_SignInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={int(rv)}")
-    elif func_name == "C_VerifyInit":
-        rv = raw.C_VerifyInit(sh, ctypes.byref(mech), 0)
-        print(f"rv={int(rv)}")
-    else:
-        raise ValueError(f"api_boundary mechanism_param_null: unknown func_name {func_name!r}")
+    finally:
+        for handle in keys:
+            destroy_quietly(raw, sh, handle)
 
 
 # ---------------------------------------------------------------------------

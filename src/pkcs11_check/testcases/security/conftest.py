@@ -40,10 +40,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes._emit import (
     PROVIDER_FINDING_MARKER,
+    SETUP_REFUSED_PREFIX,
     parse_provider_finding,
 )
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 # Clean rejection of boundary/invalid inputs (not crash, not OK)
@@ -123,6 +125,24 @@ def assert_subprocess_no_crash(
                 label=context,
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
+        judge_refused_setup(line, context=context)
+
+
+def judge_refused_setup(stdout: str, *, context: str) -> None:
+    """End the test if a call that the probe needs first was answered with an error."""
+    for line in stdout.splitlines():
+        if not line.startswith(SETUP_REFUSED_PREFIX):
+            continue
+        payload = line.removeprefix(SETUP_REFUSED_PREFIX).strip()
+        refused = parse_setup_refused_payload(payload)
+        if refused is None:
+            fail_as(
+                "probe_incomplete",
+                label=context,
+                summary=f"{context}: malformed SETUP_REFUSED marker {payload!r}",
+            )
+        function, rv = refused
+        require_accepted(rv, function, context=context)
 
 
 def printed_number(stdout: str, name: str) -> int | None:
@@ -183,8 +203,8 @@ def judge_bad_argument(
     context: str,
     steps: Sequence[tuple[str, str]] = (),
     may_accept: bool = False,
-) -> None:
-    """Judge a call with a bad argument.
+) -> int:
+    """Judge a call with a bad argument, and return its code.
 
     ``expected`` are the codes that fit besides `BAD_ARGUMENT_RVS`. ``may_accept`` is for a
     call that the standard allows to succeed.
@@ -200,6 +220,7 @@ def judge_bad_argument(
         operation=function,
         allow_ok=may_accept,
     )
+    return rv
 
 
 def judge_null_pin(stdout: str, function: str, expected: Sequence[int], *, context: str) -> None:

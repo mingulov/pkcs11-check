@@ -13,6 +13,10 @@ seen before a crash still reaches the parent.
   (``A``, ``B``, ``other``, ``empty``, or null when it cannot be read).
 * ``use`` / ``use_rv``: which key the accepted object behaves as, or the CKR that refused it.
 
+Both also print ``wrong_output``: ``[function, length]`` of a signature or ciphertext whose
+length is not the one of the parameter set. What the module says to it later is no answer
+about the key.
+
 ``"value_import"`` (ML-KEM, ML-DSA and SLH-DSA public or private key with a ``CKA_VALUE``
 of another length than the parameter set of the template):
 
@@ -68,6 +72,15 @@ from pkcs11_check.raw.types_std import (
     CKM_SLH_DSA,
     CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
+    CKP_ML_DSA_44,
+    CKP_ML_DSA_65,
+    CKP_ML_DSA_87,
+    CKP_ML_KEM_512,
+    CKP_ML_KEM_768,
+    CKP_ML_KEM_1024,
+    CKP_SLH_DSA_SHA2_128F,
+    CKP_SLH_DSA_SHA2_192F,
+    CKP_SLH_DSA_SHAKE_256F,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_OK,
 )
@@ -81,6 +94,18 @@ _KEY_TYPES = {
 _USAGE = {"ML-KEM": CKA_DECAPSULATE, "ML-DSA": CKA_SIGN, "SLH-DSA": CKA_SIGN}
 _PUBLIC_USAGE = {"ML-KEM": CKA_ENCAPSULATE, "ML-DSA": CKA_VERIFY, "SLH-DSA": CKA_VERIFY}
 _SIGNATURES = {"ML-DSA": CKM_ML_DSA, "SLH-DSA": CKM_SLH_DSA}
+# The length of a signature (FIPS 204 and 205) or of a ciphertext (FIPS 203).
+_OUTPUT_BYTES = {
+    ("ML-KEM", int(CKP_ML_KEM_512)): 768,
+    ("ML-KEM", int(CKP_ML_KEM_768)): 1088,
+    ("ML-KEM", int(CKP_ML_KEM_1024)): 1568,
+    ("ML-DSA", int(CKP_ML_DSA_44)): 2420,
+    ("ML-DSA", int(CKP_ML_DSA_65)): 3309,
+    ("ML-DSA", int(CKP_ML_DSA_87)): 4627,
+    ("SLH-DSA", int(CKP_SLH_DSA_SHA2_128F)): 17088,
+    ("SLH-DSA", int(CKP_SLH_DSA_SHA2_192F)): 35664,
+    ("SLH-DSA", int(CKP_SLH_DSA_SHAKE_256F)): 49856,
+}
 _MESSAGE = b"pkcs11-check seed import"
 _SECRET = {
     CKA_CLASS: CKO_SECRET_KEY,
@@ -93,6 +118,14 @@ _SECRET = {
 
 def _fact(**values: Any) -> None:
     print(f"FACT:{json.dumps(values)}", flush=True)
+
+
+def _check_output(extra: dict[str, Any], output: bytes) -> None:
+    """Report an output of the control key that has not the length of its parameter set."""
+    family = extra["family"]
+    if len(output) != _OUTPUT_BYTES[family, extra["parameter_set"]]:
+        function = "C_EncapsulateKey" if family == "ML-KEM" else "C_Sign"
+        _fact(wrong_output=[function, len(output)])
 
 
 def _read(ctx: ProbeContext, key: int, attribute: int) -> bytes | None:
@@ -162,6 +195,7 @@ def _challenges(ctx: ProbeContext, extra: dict[str, Any]) -> list[tuple[str, int
         ciphertext = secret = b""
         if family == "ML-KEM":
             key, ciphertext = encapsulate_key(ctx.raw, ctx.sh, public, CKM_ML_KEM, attrs=_SECRET)
+            _check_output(extra, ciphertext)
             secret = _shared_secret(ctx, key)
         rows.append((name.upper(), public, ciphertext, secret))
     return rows
@@ -178,6 +212,7 @@ def _behaves_as(
     assert sh is not None
     if extra["family"] == "ML-DSA":
         signature = sign_single(raw, sh, private, CKM_ML_DSA, _MESSAGE)
+        _check_output(extra, signature)
         for name, public, _, _ in challenges:
             if verify_single(raw, sh, public, CKM_ML_DSA, _MESSAGE, signature):
                 return name
@@ -285,10 +320,12 @@ def _value_control(
     _fact(control_rv=int(CKR_OK))
     if family != "ML-KEM":
         signature = sign_single(raw, sh, private, _SIGNATURES[family], _MESSAGE)
+        _check_output(extra, signature)
         works = verify_single(raw, sh, public, _SIGNATURES[family], _MESSAGE, signature)
         _fact(control_use=works)
         return [], signature
     key, ciphertext = encapsulate_key(raw, sh, public, CKM_ML_KEM, attrs=_SECRET)
+    _check_output(extra, ciphertext)
     secret = _shared_secret(ctx, key)
     key = decapsulate_key(raw, sh, private, CKM_ML_KEM, ciphertext, attrs=_SECRET)
     _fact(control_use=_shared_secret(ctx, key) == secret)
