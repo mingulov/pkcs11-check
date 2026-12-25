@@ -218,7 +218,12 @@ from pkcs11_check.core.test_selection import (
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
-from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_TOKEN_INITIALIZED
+from pkcs11_check.raw.types_std import (
+    CKF_LOGIN_REQUIRED,
+    CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKF_TOKEN_INITIALIZED,
+)
+from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
@@ -318,6 +323,10 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
     return command
 
 
+#: What the run did not do, for its last lines.
+_said_at_the_end: list[str] = []
+
+
 def _announce_missing_pin(token_flags: int | None) -> bool:
     """Say once, before the run, that the token needs a login and there is no PIN for one.
 
@@ -328,7 +337,9 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
         return False
     if not token_flags & CKF_TOKEN_INITIALIZED:
         return True
-    if token_flags & CKF_LOGIN_REQUIRED:
+    if token_flags & CKF_LOGIN_REQUIRED and token_flags & CKF_PROTECTED_AUTHENTICATION_PATH:
+        _said_at_the_end.append(f"{NO_PIN_AT_READER} The tests that need a login did not run.")
+    elif token_flags & CKF_LOGIN_REQUIRED:
         console.print(
             f"[yellow]Note:[/yellow] {NO_PIN_REASON}. Tests that need a login are skipped; "
             "set P11TEST_PIN or give --pin to run them.",
@@ -5321,8 +5332,19 @@ def _tell_changed_pins() -> bool:
 
 
 @contextmanager
+def _end_of_the_run() -> Iterator[None]:
+    """Whatever ends the run: say what it left out, and if a token has another PIN than before."""
+    _said_at_the_end.clear()
+    try:
+        with _watch_changed_pins():
+            yield
+    finally:
+        for text in _said_at_the_end:
+            console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
+
+
+@contextmanager
 def _watch_changed_pins() -> Iterator[None]:
-    """Whatever ends the run: tell the user if a token has another PIN than before."""
     if changed_pins.FOLDER_ENV in os.environ:
         yield  # another process of this command waits for this one, and does it
         return
@@ -5336,7 +5358,7 @@ def _watch_changed_pins() -> Iterator[None]:
             raise typer.Exit(2)
 
 
-@_watch_changed_pins()
+@_end_of_the_run()
 def test_command(
     ctx: typer.Context,
     module: Path = typer.Option(

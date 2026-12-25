@@ -1313,6 +1313,21 @@ def test_a_missing_pin_is_said_once(
 
 
 @pytest.mark.parametrize("command", ["test", "doctor"])
+def test_a_token_with_a_pin_reader_says_so_at_the_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    provider = _Provider(NEEDS_LOGIN | int(ck.CKF_PROTECTED_AUTHENTICATION_PATH))
+    for _ in range(2):  # the second run does not repeat the text of the first
+        result = _call(monkeypatch, tmp_path, provider, command)
+        assert result.exit_code == 0, result.output
+        assert result.output.count("the token wants it at its own reader") == 1
+        assert "requires a login" not in result.output
+    if command == "test":
+        assert provider.runs == 2 and provider.logins == []
+        assert result.output.rstrip().endswith("The tests that need a login did not run.")
+
+
+@pytest.mark.parametrize("command", ["test", "doctor"])
 @pytest.mark.parametrize("flags", [int(ck.CKF_TOKEN_INITIALIZED), None])
 def test_a_token_that_needs_no_login_gets_no_such_note(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, flags: int | None

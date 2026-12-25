@@ -189,8 +189,17 @@ the fixed SO PIN `1234`. Without a configured SO PIN: none.
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
-**PIN reader.** The wrong-PIN tests and the tests that send the configured SO PIN skip on a token
-with `CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
+**PIN reader.** Some tokens take the PIN only at their own reader. They set
+`CKF_PROTECTED_AUTHENTICATION_PATH` and refuse a PIN in the call. `pkcs11-check` cannot log in
+there: a login without a PIN would make the token wait for a person, so it is never tried.
+
+* With `--pin`, the run ends before the first test with one message and exit code 2, if the
+  token refuses the PIN with `CKR_ARGUMENTS_BAD`.
+* Without a PIN, the run tests what needs no login. Its last message says that the token wants
+  the PIN at its reader and that the tests with a login did not run.
+* A module that sets the flag and still accepts the PIN of the call is tested as usual. Only the
+  wrong-PIN tests and the tests that send the configured SO PIN skip, because such a module may
+  ignore the PIN.
 
 **Crash or hang.** A crash or hang during one of these calls repeats it once, because the
 runner runs that test again alone to confirm it. The setup of that rerun logs the user in, but
