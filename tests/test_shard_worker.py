@@ -1079,7 +1079,9 @@ def test_a_shard_with_a_crash_has_all_results(tmp_path, qe3_so, monkeypatch, nam
 
 
 @pytest.mark.timeout(180)
-def test_a_shard_with_two_crashes_in_a_file_is_completed(tmp_path, qe3_so, monkeypatch) -> None:
+def test_a_shard_with_two_crashes_in_a_file_is_completed(
+    tmp_path, qe3_so, monkeypatch, recwarn
+) -> None:
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
     root = tmp_path / "root"
     root.mkdir()
@@ -1097,6 +1099,8 @@ def test_a_shard_with_two_crashes_in_a_file_is_completed(tmp_path, qe3_so, monke
     assert list(_outcomes_map(attempt_dir).values()).count("crashed") == 2
     receipt = _receipt(attempt_dir)
     assert (receipt.state, receipt.terminal_reason) == ("completed", None)
+    # The second retry collects its call counters under its own number.
+    assert [str(each.message) for each in recwarn if "session scope" in str(each.message)] == []
 
 
 @pytest.mark.timeout(180)

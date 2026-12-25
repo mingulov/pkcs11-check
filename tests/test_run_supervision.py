@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.cli import _supervise
 from pkcs11_check.report.__main__ import _unit_deaths
 
 # Both processes of the command get the answer of a working module from the capability check.
@@ -445,6 +446,26 @@ def test_ctrl_c_is_an_interruption_and_no_crash(tmp_path: Path, answer: str) -> 
     summary = payload["summary"]
     assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
     assert summary["incomplete"] is True
+
+
+def test_an_interrupt_that_arrives_twice_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The terminal sends Ctrl-C to both processes, and the waiting one passes it on."""
+    clock = [100.0]
+    monkeypatch.setattr(_supervise.time, "monotonic", lambda: clock[0])
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        _supervise._take_one_interrupt()
+        interrupt: Any = signal.getsignal(signal.SIGINT)
+        taken = []
+        for wait in (0, 0.9, 0.1):
+            clock[0] += wait
+            try:
+                interrupt(signal.SIGINT, None)
+            except KeyboardInterrupt:
+                taken.append(wait)
+        assert taken == [0, 0.1]
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 @posix

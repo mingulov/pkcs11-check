@@ -2288,8 +2288,10 @@ def _run_outer_tee(
             "termination": {**_termination(observation), "kind": "abrupt_exit"},
         }
         # The reports show this text, and an exit alone leaves no other trace.
+        culprit = _identify_crash_culprit(report_path)[0]
         captured_stderr = (
-            f"The module ended the test process with exit code {returncode}.\n{captured_stderr}"
+            f"The module ended the test process with exit code {returncode}"
+            f"{f' in {culprit}' if culprit else ''}.\n{captured_stderr}"
         )
     _append_process_observation(
         state,
