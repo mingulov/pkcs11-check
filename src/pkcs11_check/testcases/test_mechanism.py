@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal, NoReturn
 
 import pytest
@@ -31,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKM_HSS,
     CKM_HSS_KEY_PAIR_GEN,
     CKM_RSA_PKCS,
+    CKM_VENDOR_DEFINED,
     CKM_XMSS,
     CKM_XMSS_KEY_PAIR_GEN,
     CKM_XMSSMT,
@@ -123,6 +125,13 @@ _KEY_SIZES_UNUSED = frozenset(
 )
 
 
+def _uses_key_sizes(mech: int, info: Mapping[str, int]) -> bool:
+    """Whether the two sizes mean anything. A vendor mechanism with maximum 0 has none."""
+    if mech >= CKM_VENDOR_DEFINED:
+        return info["max_key_size"] != 0
+    return mech not in _KEY_SIZES_UNUSED
+
+
 def _bad_limits(name: str, low: int, high: int, why: str) -> NoReturn:
     fail_as(
         "self_contradiction",
@@ -153,7 +162,7 @@ class TestMechanismInfo:
             lost = sorted(info.unwritten & {"min_key_size", "max_key_size"})
             if lost:
                 offenders.append(f"{name}: {', '.join(lost)} not written")
-            elif mech not in _KEY_SIZES_UNUSED and info["min_key_size"] > info["max_key_size"]:
+            elif _uses_key_sizes(mech, info) and info["min_key_size"] > info["max_key_size"]:
                 offenders.append(f"{name}: min {info['min_key_size']} > max {info['max_key_size']}")
         if offenders:
             fail_as(
