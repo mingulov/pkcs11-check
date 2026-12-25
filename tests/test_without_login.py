@@ -872,7 +872,7 @@ def test_a_probe_process_and_its_parent_agree(
 
     with pytest.raises(AssertionError):
         session.probe_main(ask, level=session.Level.LOAD)
-    said = f"text of the module\n{capsys.readouterr().out}"
+    said = capsys.readouterr().out
     without_login.forget_everything()
     without_login.configured(pin=False)
     rest = without_login.take_from_probe(said)
