@@ -6604,8 +6604,12 @@ def collect_unit(
     returncode: int | None,
     timed_out: bool = False,
     current_run: str | None = None,
+    attempt: int = 0,
 ) -> list[dict[str, Any]]:
     """Collect one finished attempt's counter evidence into its child JSONL.
+
+    ``attempt`` is the number that the child got in its environment. The session in its own log
+    has no marker, so it is taken for a session of this attempt.
 
     When ``current_run`` is given, registries from other runs are skipped
     (retained, never consumed): a shared counters dir must not let one
@@ -6785,7 +6789,7 @@ def collect_unit(
             # the authorizing session (the unit-arg filter above plus
             # this agreement imply the session's unit matches the
             # collecting unit too). A markerless session frames as the
-            # collecting (unit, 0), exactly like the merged writer
+            # collecting (unit, attempt), like the merged writer
             # (#88R39-7b). Anything else that mismatches holds the
             # family: nothing publishes, nothing consumes.
             if not _session_scope_agrees(
@@ -6794,7 +6798,7 @@ def collect_unit(
                 uuid,
                 content["unit"],
                 content["attempt"],
-                default_scope=(unit, 0),
+                default_scope=(unit, attempt),
             ):
                 session_scope = session_scopes.get((content["run_id"], uuid), "unclaimed")
                 warnings.warn(
@@ -6835,7 +6839,7 @@ def collect_unit(
                         uuid,
                         content["unit"],
                         content["attempt"],
-                        default_scope=(unit, 0),
+                        default_scope=(unit, attempt),
                     ),
                     # Collect stages nothing: every committed collect
                     # is first-sight, so the session-claim gate always
@@ -6930,7 +6934,7 @@ def collect_unit(
                         uuid,
                         content["unit"],
                         content["attempt"],
-                        default_scope=(unit, 0),
+                        default_scope=(unit, attempt),
                     ),
                     quarantined_out=quarantined_now,
                     ambiguity_pinned_out=ambiguity_pinned_now,
@@ -7098,7 +7102,7 @@ def collect_unit(
             # Agreement gate (#88R39-7): the committed branch
             # additionally requires the sidecar's scope to agree with
             # the authorizing session (same rule as the registry
-            # route, including the markerless (unit, 0) framing,
+            # route, including the markerless (unit, attempt) framing,
             # #88R39-7b). Mismatch holds the family: nothing
             # publishes, nothing consumes.
             assert isinstance(sidecar_run, str)
@@ -7109,7 +7113,7 @@ def collect_unit(
                 uuid,
                 sidecar_unit,
                 sidecar_attempt,
-                default_scope=(unit, 0),
+                default_scope=(unit, attempt),
             ):
                 session_scope = session_scopes.get((sidecar_run, uuid), "unclaimed")
                 warnings.warn(
@@ -7211,7 +7215,7 @@ def collect_unit(
                     uuid,
                     sidecar_unit,
                     sidecar_attempt_pre,
-                    default_scope=(unit, 0),
+                    default_scope=(unit, attempt),
                 ),
                 suppression_lenient_cover=gap_lenient_cover,
                 # Collect stages nothing: committed routing is

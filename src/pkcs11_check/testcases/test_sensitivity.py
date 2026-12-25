@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check import classification
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.ec import encode_named_curve_parameters, named_curve, same_curve
 from pkcs11_check.raw.metadata_std import ATTR_NAMES, MECHANISM_NAMES
 from pkcs11_check.raw.pack import (
     attr_bool,
@@ -2338,7 +2338,7 @@ def _create_matrix_key(rs: Any, family: _MatrixFamily, creation: str, seal: str)
     """Create one matrix key, skipping unsupported families and paths."""
     sensitive, extractable = _MATRIX_SEALS[seal]
     label = f"p11chk-qc1-{family.family}-{creation}-{seal}".encode()
-    purpose = f"QC1 {family.family}/{creation}/{seal} key creation"
+    purpose = f"{family.family}/{creation}/{seal} key creation"
     if creation == "gen":
         if not any(rs.has_mechanism(name) for name in family.family_mechanisms):
             pytest.skip(f"{purpose}: no {family.family} mechanism advertised")
@@ -3909,6 +3909,25 @@ def _check_matrix_readable_member(
             correct, problem, want, got = _matrix_check_integer_member(
                 len_d, observed, cap, expected
             )
+        elif (
+            int(attr) == CKA_EC_PARAMS
+            and len_d <= cap
+            and observed[:len_d] != expected
+            and same_curve(observed[:len_d], expected)
+        ):
+            _record_matrix_deviation(
+                label=f"{label}: the curve in another form",
+                summary=(
+                    f"{label}: the key was asked for with the curve {named_curve(expected)} "
+                    f"({expected.hex()}), and the module gives it as "
+                    f"{named_curve(observed[:len_d])} ({observed[:len_d].hex()}). The standard "
+                    "allows both forms, but calls the keys of the two kinds incompatible"
+                ),
+                detail={"attribute": attribute, "data_length": len_d},
+                actual=None,
+                records=records,
+            )
+            return
         else:
             lengths_ok = len_d <= cap and len_d == len(expected)
             delivered = observed[:len_d] if lengths_ok else b""
@@ -4054,7 +4073,7 @@ def _run_matrix_sealed_probes(
     rs: Any, family: _MatrixFamily, key: _MatrixKey, creation: str, seal: str
 ) -> None:
     """Run every sealed leg for one matrix cell, then raise the strongest."""
-    prefix = f"QC1 {family.family}/{creation}/{seal}"
+    prefix = f"{family.family}/{creation}/{seal}"
     terminal: list[classification.Classification] = []
     expect_sensitive, expect_extractable = _MATRIX_SEALS[seal]
     claim = _check_matrix_seal_claim(
@@ -4157,7 +4176,7 @@ def _run_matrix_readable_probes(
     rs: Any, family: _MatrixFamily, key: _MatrixKey, creation: str, seal: str
 ) -> None:
     """Prove the read path on an unsealed cell, then raise the strongest."""
-    prefix = f"QC1 {family.family}/{creation}/{seal}"
+    prefix = f"{family.family}/{creation}/{seal}"
     terminal: list[classification.Classification] = []
     expect_sensitive, expect_extractable = _MATRIX_SEALS[seal]
     claim = _check_matrix_seal_claim(
@@ -4427,7 +4446,8 @@ def _record_sealed_match(*, outcome: _FindOutcome, handle: int, label: str) -> A
         summary=(
             f"{label}: sealed component matched search "
             f"({len(outcome.handles)} hits, sealed handle present); "
-            "spec-silent guess-confirm oracle surface"
+            "the standard does not forbid it, but a caller can "
+            "confirm a guess of the value this way"
         ),
     )
 
@@ -4847,17 +4867,17 @@ class TestSealedFindObjects:
                 label=_SEALED_FIND_CONTROL_LABEL,
             )
         except CkrAssertionError as exc:
-            _grade_seed_import_rv(exc.rv, label="QC1b sealed AES find")
+            _grade_seed_import_rv(exc.rv, label="sealed AES find")
             skip_refused(
                 exc.rv,
-                f"QC1b: fixture import refused ({ckr_name(exc.rv)}); matrix owns import verdicts",
-                label="QC1b sealed AES find",
+                f"fixture import refused ({ckr_name(exc.rv)}); another test judges the import",
+                label="sealed AES find",
                 operation="C_CreateObject",
             )
         try:
-            _assert_sealed_flags_or_skip(rs, sealed, label="QC1b sealed AES find")
+            _assert_sealed_flags_or_skip(rs, sealed, label="sealed AES find")
             _skip_unless_sealed_unreadable(
-                rs, sealed, CKA_VALUE, label="QC1b sealed AES find", attr_name="CKA_VALUE"
+                rs, sealed, CKA_VALUE, label="sealed AES find", attr_name="CKA_VALUE"
             )
             sealed_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
@@ -4886,22 +4906,20 @@ class TestSealedFindObjects:
             sealed_out = _find_page(rs.raw, rs.sh, sealed_tmpl, pair)
             control_out = _find_page(rs.raw, rs.sh, control_tmpl, pair)
             wrong_out = _find_page(rs.raw, rs.sh, wrong_tmpl, pair)
-            _fail_undefined_find_rv("QC1b sealed AES find", sealed_out)
-            _fail_undefined_find_rv("QC1b control find", control_out)
-            _fail_undefined_find_rv("QC1b wrong-value find", wrong_out)
+            _fail_undefined_find_rv("sealed AES find", sealed_out)
+            _fail_undefined_find_rv("control find", control_out)
+            _fail_undefined_find_rv("wrong-value find", wrong_out)
             for outcome in (sealed_out, control_out, wrong_out):
                 for retained in outcome.retained:
                     classification.raise_for_record(retained)
-            _judge_wrong_value_find(outcome=wrong_out, label="QC1b wrong-value find")
-            _judge_find_control(outcome=control_out, handle=control, label="QC1b control find")
+            _judge_wrong_value_find(outcome=wrong_out, label="wrong-value find")
+            _judge_find_control(outcome=control_out, handle=control, label="control find")
             _screen_sealed_find(
                 outcome=sealed_out,
                 handle=sealed,
-                label="QC1b sealed AES find",
+                label="sealed AES find",
             )
-            _judge_sealed_negative(
-                outcome=sealed_out, label="QC1b sealed AES find", control_proved=True
-            )
+            _judge_sealed_negative(outcome=sealed_out, label="sealed AES find", control_proved=True)
         finally:
             destroy_quietly(rs.raw, rs.sh, sealed)
             destroy_quietly(rs.raw, rs.sh, control)
@@ -4909,7 +4927,7 @@ class TestSealedFindObjects:
     def test_mldsa_seed_find(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("ML_DSA_KEY_PAIR_GEN"):
-            pytest.skip("QC1b: ML-DSA unsupported; seed-find leg untestable")
+            pytest.skip("ML-DSA unsupported; seed-find leg untestable")
         seed = _matrix_pattern(32)
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY),
@@ -4925,11 +4943,11 @@ class TestSealedFindObjects:
         handle = CK_OBJECT_HANDLE(0)
         rv = int(rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle)))
         if rv != int(CKR_OK):
-            _grade_seed_import_rv(rv, label="QC1b sealed seed find")
+            _grade_seed_import_rv(rv, label="sealed seed find")
             skip_refused(
                 rv,
-                f"QC1b: ML-DSA seed import refused ({ckr_name(rv)}); capability absent",
-                label="QC1b sealed seed find",
+                f"ML-DSA seed import refused ({ckr_name(rv)}); capability absent",
+                label="sealed seed find",
                 operation="C_CreateObject",
             )
         seed_alt = _matrix_pattern(40)[8:]
@@ -4951,21 +4969,21 @@ class TestSealedFindObjects:
             )
         )
         if crv != int(CKR_OK):
-            _grade_seed_import_rv(crv, label="QC1b ML-DSA control find")
+            _grade_seed_import_rv(crv, label="ML-DSA control find")
             destroy_quietly(rs.raw, rs.sh, int(handle.value))
             skip_refused(
                 crv,
-                f"QC1b: ML-DSA control import refused ({ckr_name(crv)}); untestable",
-                label="QC1b ML-DSA control find",
+                f"ML-DSA control import refused ({ckr_name(crv)}); untestable",
+                label="ML-DSA control find",
                 operation="C_CreateObject",
             )
         try:
-            _assert_sealed_flags_or_skip(rs, int(handle.value), label="QC1b sealed seed find")
+            _assert_sealed_flags_or_skip(rs, int(handle.value), label="sealed seed find")
             _skip_unless_sealed_unreadable(
                 rs,
                 int(handle.value),
                 CKA_SEED,
-                label="QC1b sealed seed find",
+                label="sealed seed find",
                 attr_name="CKA_SEED",
             )
             seed_tmpl = template(
@@ -4987,24 +5005,24 @@ class TestSealedFindObjects:
             out = _find_page(rs.raw, rs.sh, seed_tmpl, pair)
             ctrl_out = _find_page(rs.raw, rs.sh, ctrl_search_tmpl, pair)
             wrong_out = _find_page(rs.raw, rs.sh, wrong_tmpl, pair)
-            _fail_undefined_find_rv("QC1b sealed seed find", out)
-            _fail_undefined_find_rv("QC1b ML-DSA control find", ctrl_out)
-            _fail_undefined_find_rv("QC1b ML-DSA wrong-value find", wrong_out)
+            _fail_undefined_find_rv("sealed seed find", out)
+            _fail_undefined_find_rv("ML-DSA control find", ctrl_out)
+            _fail_undefined_find_rv("ML-DSA wrong-value find", wrong_out)
             for outcome in (out, ctrl_out, wrong_out):
                 for retained in outcome.retained:
                     classification.raise_for_record(retained)
-            _judge_wrong_value_find(outcome=wrong_out, label="QC1b ML-DSA wrong-value find")
+            _judge_wrong_value_find(outcome=wrong_out, label="ML-DSA wrong-value find")
             _judge_find_control(
                 outcome=ctrl_out,
                 handle=int(control_handle.value),
-                label="QC1b ML-DSA control find",
+                label="ML-DSA control find",
             )
             _screen_sealed_find(
                 outcome=out,
                 handle=int(handle.value),
-                label="QC1b sealed seed find",
+                label="sealed seed find",
             )
-            _judge_sealed_negative(outcome=out, label="QC1b sealed seed find", control_proved=True)
+            _judge_sealed_negative(outcome=out, label="sealed seed find", control_proved=True)
         finally:
             destroy_quietly(rs.raw, rs.sh, int(handle.value))
             destroy_quietly(rs.raw, rs.sh, int(control_handle.value))

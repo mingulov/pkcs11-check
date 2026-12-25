@@ -1582,3 +1582,17 @@ def test_check_corpus_pins_unparseable_fails_closed(tmp_path: Path) -> None:
         assert exc.exit_code == 2
     else:
         raise AssertionError("expected planner refusal")
+
+
+def test_a_wrong_corpus_receipt_names_the_command_that_repairs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import typer
+
+    monkeypatch.setattr(shard_cmd, "_pin_manifest", lambda: {"acvp": {"commit": "a" * 40}})
+    receipt = {"acvp": {"commit": "b" * 40, "fetched": "2026-01-01"}}
+    (tmp_path / "versions.json").write_text(json.dumps(receipt), encoding="utf-8")
+    monkeypatch.setattr(shard_cmd, "_fetched_receipt", lambda entry: entry)
+    with pytest.raises(typer.Exit):
+        shard_cmd._check_corpus_pins(tmp_path)
+    assert "run pkcs11-check fetch-data" in " ".join(capsys.readouterr().err.split())

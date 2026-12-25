@@ -18,6 +18,7 @@ from rich.console import Console
 
 from pkcs11_check.core import child_progress, file_runner
 from pkcs11_check.core._crash_classify import _analyze_report_jsonl
+from pkcs11_check.core._report_records import _LOGICAL_TEST_OUTCOMES
 from pkcs11_check.core._unit_tests import culprit_entries
 from pkcs11_check.core.file_runner import IsolatedReportConfig, run_isolated_pytest_units
 
@@ -87,11 +88,13 @@ def _classified(tmp_path: Path) -> list[str]:
 @pytest.mark.parametrize("code", [0, 1, 7])
 def test_module_exit_in_the_first_setup_is_a_crash_of_that_test(tmp_path: Path, code: int) -> None:
     payload = _run(tmp_path, code, "def test_1(module): pass\ndef test_2(): pass\n", "file")
-    assert _classified(tmp_path) == ["crash"]
     assert _records(tmp_path, "HarnessError") == []
     (unit,) = payload["units"]
-    assert [test["nodeid"].rpartition("::")[2] for test in unit["tests"]] == ["test_1"]
-    assert (payload["summary"]["failed"], payload["summary"]["error"]) == (1, 0)
+    said = unit["stderr"].partition("\n")[0]
+    assert f"ended the test process with exit code {code} in " in said
+    assert said.endswith("test_a.py::test_1.")
+    summary = payload["summary"]
+    assert (summary["crashed"], summary["failed"], summary["error"]) == (1, 0, 0)
     # The other test did not run; the one that ended the process is not among them.
     assert [name.rpartition("::")[2] for name in payload["unfinished_tests"]] == ["test_2"]
 
@@ -105,8 +108,8 @@ def test_exit_without_the_module_stays_a_harness_error(tmp_path: Path) -> None:
 
 def test_module_exit_while_the_tests_are_collected_is_a_crash(tmp_path: Path) -> None:
     body = "loader.RawPKCS11 = Module\nloader.load_module(Path(__file__))\ndef test_1(): pass\n"
-    _run(tmp_path, 0, body, granularity="file")
-    assert _classified(tmp_path) == ["crash"]
+    summary = _run(tmp_path, 0, body, granularity="file")["summary"]
+    assert (summary["crashed"], summary["failed"], summary["error"]) == (1, 0, 0)
 
 
 def test_module_exit_in_a_later_test_counts_once(tmp_path: Path) -> None:
@@ -142,7 +145,9 @@ from pathlib import Path
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session):
-    if "{phase}" == "finalize": os._exit(int(Path(session.items[0].path).stem[-1]))
+    from pkcs11_check.core import child_progress
+    if "{phase}" == "finalize" and child_progress.module_was_loaded():
+        os._exit(int(Path(session.items[0].path).stem[-1]))
 """
 
 # As on Windows when the tests and the working folder are on two drives.
@@ -188,14 +193,14 @@ def test_every_exit_code_of_the_module_is_a_crash(
     code, units = _run_phase(tmp_path, phase, conftest)
     assert code == 1
     assert _records(tmp_path, "HarnessError") == []
-    assert _classified(tmp_path) == ["crash"] * 5
     for number, unit in units.items():
         (test,) = unit["tests"]
         file, _, running = test["nodeid"].partition("::")
         assert running == ("" if phase == "finalize" else "test_second")
         # The id is the one that pytest gives; without a file, the unit still names it.
         assert Path(file).name == f"test_code{number}.py" or (running and not file)
-        assert (test["outcome"], unit["incomplete"]) == ("failed", True)
+        assert test["outcome"] == unit["status"] == "crashed"
+        assert f"exit code {number}" in test["longrepr"]
 
 
 def test_another_exit_code_after_the_tests_is_never_a_good_result(tmp_path: Path) -> None:
@@ -335,6 +340,29 @@ def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
         stderr="B",
     )
     assert "B" in entry["longrepr"] and "in file" in entry["longrepr"]
+
+
+def test_a_test_that_passed_alone_before_its_process_failed_has_passed() -> None:
+    """The process can fail after the test, for example in the last C_Finalize."""
+
+    def told(outcome: str) -> str:
+        entries = culprit_entries(
+            "a.py::t",
+            "crashed",
+            "in file",
+            alone="failed",
+            detail={"counts": {}, "tests": [], _LOGICAL_TEST_OUTCOMES: {"a.py::t": outcome}},
+            verified=True,
+            died_with=-11,
+            returncode=1,
+            stdout="",
+            stderr="",
+        )
+        assert entries[0]["outcome"] == "crashed"
+        return str(entries[0]["isolation_outcome"])
+
+    assert told("passed") == "passed-in-isolation"
+    assert told("failed") == "failed-in-isolation"
 
 
 @pytest.fixture

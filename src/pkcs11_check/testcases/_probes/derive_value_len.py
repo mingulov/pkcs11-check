@@ -150,7 +150,7 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
 def _finding(which: str, detail: str) -> None:
     emit_provider_finding(
         reason="wrong_result",
-        kind="crypto",
+        kind="metadata",  # as for a key generation that ignores the length
         operation="C_DeriveKey",
         mechanism=f"CKM_{which}",
         detail=detail,

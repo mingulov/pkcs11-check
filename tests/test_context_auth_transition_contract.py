@@ -922,13 +922,17 @@ def test_decrypt_failure_other_clean_xfails_premise() -> None:
     assert rec.actual_ckr == ckr_name(_CLEAN_REFUSAL)
 
 
-def test_decrypt_garbage_accepted_xfails_premise() -> None:
-    """OK on invalid padding stages no failure: the leg is untestable, never a pass."""
+def test_decrypt_garbage_accepted_is_a_skip() -> None:
+    """OK on invalid padding (implicit rejection) stages no failure: never a pass, no deviation."""
     fake = _CtxAuthRaw()
     fake.decrypt_script = [_OK]
-    assert_xfails(_run, "test_context_decrypt_failure_terminates_grant", _rs(fake), _config())
-    rec = _assert_xfail_record("not_operational")
-    assert rec.operation == "C_Decrypt"
+    assert_skips(
+        _run,
+        "test_context_decrypt_failure_terminates_grant",
+        _rs(fake),
+        _config(),
+        match="C_Decrypt",
+    )
 
 
 @pytest.mark.parametrize("method", _ALL_NODES)
@@ -1046,11 +1050,16 @@ def test_sign_update_error_operation_still_live_fails() -> None:
     assert rec.detail["function"] == "sign"
 
 
-def test_sign_update_ok_has_no_error_to_judge_xfails() -> None:
-    """A clean Update run carries no error: the termination premise is unmet."""
+def test_sign_update_ok_has_no_error_to_judge_and_skips() -> None:
+    """A right Update has no error, so there is nothing that could end the operation."""
     fake = _CtxAuthRaw()
-    assert_xfails(_run, "test_context_sign_update_error_terminates_operation", _rs(fake), _config())
-    _assert_xfail_record("not_operational")
+    assert_skips(
+        _run,
+        "test_context_sign_update_error_terminates_operation",
+        _rs(fake),
+        _config(),
+        match="C_SignUpdate",
+    )
 
 
 # --- update-error node staging parity (explicit: its judged call differs) ---

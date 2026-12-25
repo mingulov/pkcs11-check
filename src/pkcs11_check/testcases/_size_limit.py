@@ -34,9 +34,12 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_HOST_MEMORY,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
 )
 
-_NO_MEMORY = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
+#: The last one is also the answer of a token that has to keep all data of an operation and
+#: cannot (PKCS#11 v3.2, EdDSA mechanisms).
+_NO_MEMORY = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_TOKEN_RESOURCE_EXCEEDED)
 _TOO_LONG = (CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_LEN_RANGE, *_NO_MEMORY)
 #: C_GenerateRandom has no data, and no code for a length that it does not like.
 _TOO_MUCH_RANDOM = (CKR_ARGUMENTS_BAD, *_TOO_LONG)

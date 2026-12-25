@@ -31,6 +31,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKA_CLASS,
     CKA_DERIVE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -66,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKM_BLAKE2B_512_HMAC_GENERAL,
     CKM_BLAKE2B_512_KEY_DERIVE,
     CKM_BLAKE2B_512_KEY_GEN,
+    CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -1202,6 +1204,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_KEY_TYPE: CKK_GENERIC_SECRET,
                         CKA_VALUE_LEN: case.digest_len,
                         CKA_TOKEN: False,
@@ -1258,6 +1261,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_TOKEN: False,
                         CKA_SENSITIVE: False,
                         CKA_EXTRACTABLE: True,
@@ -1332,6 +1336,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_VALUE_LEN: requested_len,
                         CKA_TOKEN: False,
                         CKA_SENSITIVE: False,
@@ -1404,6 +1409,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_KEY_TYPE: CKK_AES,
                         CKA_VALUE_LEN: 32,
                         CKA_TOKEN: False,
@@ -1447,6 +1453,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_KEY_TYPE: CKK_AES,
                         CKA_TOKEN: False,
                         CKA_SENSITIVE: False,
@@ -1490,6 +1497,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_VALUE_LEN: requested_len,
                         CKA_TOKEN: False,
                         CKA_SENSITIVE: False,
@@ -1532,6 +1540,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_VALUE_LEN: 0,
                         CKA_TOKEN: False,
                         CKA_SENSITIVE: False,
@@ -1574,6 +1583,7 @@ class TestBlake2bKeyed:
                     base,
                     case.key_derive_mech,
                     attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
                         CKA_KEY_TYPE: CKK_GENERIC_SECRET,
                         CKA_VALUE_LEN: case.digest_len,
                         CKA_VALUE: injected,

@@ -1970,7 +1970,7 @@ def test_shape_premise_malformed_voids_without_accept() -> None:
 def test_shape_unknown_shape_is_programmer_error() -> None:
     """I12: an unknown shape name fails loud (no silent pass-through)."""
     mod = _mutability_table()
-    with pytest.raises(ValueError, match="unknown QC3 shape"):
+    with pytest.raises(ValueError, match="unknown shape"):
         mod.validate_qc3_shape(True, "nope", attr_name="CKA_X", label="t", premise=False)
 
 
@@ -2502,7 +2502,7 @@ def test_qc3b_sensitive_set_garbage_setup_fails_with_setup_attribution() -> None
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_VALUE)): _GARBAGE_VALUE})
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "premise void" in (record.summary or ""), record.summary
+    assert "another ciphertext" in (record.summary or ""), record.summary
     assert fake.set_calls == []
 
 
@@ -2511,7 +2511,7 @@ def test_qc3b_sensitive_set_flag_not_persisted_voids() -> None:
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_SENSITIVE)): b"\x00"})
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "premise void" in (record.summary or ""), record.summary
+    assert "this check is not possible" in (record.summary or ""), record.summary
     assert fake.set_calls == []
 
 
@@ -2684,7 +2684,7 @@ def test_qc3b_extractable_set_flag_not_persisted_voids() -> None:
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_EXTRACTABLE)): b"\x01"})
     assert_xfails(_qc3b, "set", "extractable_escalate", _rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "premise void" in (record.summary or ""), record.summary
+    assert "this check is not possible" in (record.summary or ""), record.summary
     assert fake.set_calls == []
 
 
@@ -3116,7 +3116,7 @@ def test_qc3b_reauth_premise_use_completes_voids() -> None:
     fake = _CopyFake(copy_mode="ignore", sign_script=[_OK])
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "without re-authentication" in (record.summary or ""), record.summary
+    assert "works without a new login" in (record.summary or ""), record.summary
     assert fake.login_calls == [], "no login attempted once the premise voids"
 
 
@@ -3686,7 +3686,7 @@ def test_fixround2_f04_empty_premise_value_voids() -> None:
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_VALUE)): b""})
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "premise void" in (record.summary or ""), record.summary
+    assert "this check is not possible" in (record.summary or ""), record.summary
     assert fake.set_calls == []
 
 
@@ -3695,7 +3695,7 @@ def test_fixround2_f04_unrelated_premise_value_voids() -> None:
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_VALUE)): _GARBAGE_VALUE})
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "premise void" in (record.summary or ""), record.summary
+    assert "another ciphertext" in (record.summary or ""), record.summary
     assert fake.set_calls == []
 
 
@@ -3890,9 +3890,9 @@ def test_fixround2_f07_two_byte_flag_is_unproved() -> None:
     )
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     record = _assert_xfail_record("not_operational")
-    assert "premise void" in (record.summary or "") or "malformed" in (record.summary or ""), (
-        record.summary
-    )
+    assert "this check is not possible" in (record.summary or "") or "malformed" in (
+        record.summary or ""
+    ), record.summary
 
 
 def test_fixround2_f07_dropped_flag_voids() -> None:
@@ -4350,7 +4350,7 @@ def test_fixround3_g03b_witness_use_refusal_voids() -> None:
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
     record = _assert_xfail_record("not_operational")
     assert record.kind == "policy", record.kind
-    assert "witness unavailable" in (record.summary or ""), record.summary
+    assert "the key cannot be used" in (record.summary or ""), record.summary
     assert "CKR_DEVICE_ERROR" in (record.summary or ""), record.summary
     assert (record.detail or {}).get("value_len") == 16, record.detail
     assert (record.detail or {}).get("matches_original") is False, record.detail
@@ -5004,7 +5004,7 @@ def _compare_captures(
 
 _COMPARE_LABEL = "empty/restated compare"
 _COMPARE_OPERATION = "C_CopyObject"
-_COMPARE_SPEC = "QC6b #58.3 empty-vs-unchanged compare"
+_COMPARE_SPEC = "empty-vs-unchanged compare"
 _COMPARE_SOURCE = b"source-public-value"
 
 

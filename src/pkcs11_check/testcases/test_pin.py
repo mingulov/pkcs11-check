@@ -597,7 +597,7 @@ def _run_lockout_judges(
 
 def _prescan_lockout_fails(trace: token_admin.AdminTrace, *, role: str) -> None:
     """FAIL-grade half of the lockout judge; xfail tiers suppressed, never raised."""
-    label = f"QC11a {role} countdown"
+    label = f"{role} countdown"
     detail: dict[str, Any] = {"role": role, "attempts": _qc11a_attempt_entries(trace, role)}
     # F3: mid-run token-info reads that went undefined FAIL, even when the
     # functional legs passed (same doctrine as R19-04 phase-two snapshots).
@@ -608,11 +608,11 @@ def _prescan_lockout_fails(trace: token_admin.AdminTrace, *, role: str) -> None:
 def _judge_lockout_trace(trace: token_admin.AdminTrace, *, role: str) -> None:
     """Judge one burn trace for countdown consistency (acceptance/contradiction fail)."""
     low, final, locked = _qc11a_role_flags(role)
-    label = f"QC11a {role} countdown"
+    label = f"{role} countdown"
     initial = dict(trace.flags).get("initial")
     if initial is not None:
         assert not (initial & (low | final | locked)), (
-            f"{label}: burn premise broken: initial flags not pristine ({initial:#x})"
+            f"{label}: the PIN counter is not fresh at the start ({initial:#x})"
         )
     # R14-03: FAIL-grade observations (acceptance, undefined RVs, flag
     # contradictions) preempt earlier xfail tiers — prescan first, then tier.
@@ -629,7 +629,7 @@ def _judge_lockout_enforced(trace: token_admin.AdminTrace, *, role: str) -> None
     wrongs, _ = _qc11a_wrong_steps(trace, role)
     rvs = ", ".join(ckr_name(step.rv) for step in wrongs) or "no attempts"
     pytest.skip(
-        f"QC11a {role} lockout unreached within {len(wrongs)} attempts ({rvs}) "
+        f"{role} lockout unreached within {len(wrongs)} attempts ({rvs}) "
         "and no threshold declared; lockout MUST untestable"
     )
 
@@ -693,7 +693,7 @@ def _judge_independence_fails(
 def _judge_independence(trace: token_admin.AdminTrace, *, burned_role: str) -> None:
     """Burned-role failures must not consume the other role's retry counter."""
     other = "so" if burned_role == "user" else "user"
-    label = f"QC11a {burned_role}/{other} independence"
+    label = f"{burned_role}/{other} independence"
     detail: dict[str, Any] = {
         "burned_role": burned_role,
         "attempts": _qc11a_attempt_entries(trace, burned_role),
@@ -754,7 +754,7 @@ def _judge_independence(trace: token_admin.AdminTrace, *, burned_role: str) -> N
 def _judge_success_reset(trace: token_admin.AdminTrace, *, role: str) -> None:
     """A success must restart the counter: post-success wear below pre-success wear."""
     _judge_lockout_trace(trace, role=role)
-    label = f"QC11a {role} success reset"
+    label = f"{role} success reset"
     detail: dict[str, Any] = {"role": role, "attempts": _qc11a_attempt_entries(trace, role)}
     correct = next((s for s in trace.steps if s.name == f"login:{role}:correct"), None)
     if correct is None or correct.rv != int(CKR_OK):
@@ -851,7 +851,7 @@ def _judge_restart_persistence(
     first: token_admin.AdminTrace, second: token_admin.AdminTrace, *, role: str
 ) -> None:
     """Restart must not contradict counter state; persistence itself is not a MUST."""
-    label = f"QC11a {role} restart persistence"
+    label = f"{role} restart persistence"
     detail: dict[str, Any] = {
         "role": role,
         "first_attempts": _qc11a_attempt_entries(first, role),
@@ -883,8 +883,7 @@ def _judge_restart_persistence(
     first_initial = dict(first.flags).get("initial")
     if first_initial is not None:
         assert not (first_initial & (low | final | locked)), (
-            f"QC11a {role} countdown: burn premise broken: "
-            f"initial flags not pristine ({first_initial:#x})"
+            f"{role} countdown: the PIN counter is not fresh at the start ({first_initial:#x})"
         )
     _prescan_lockout_fails(first, role=role)
     if escalated:
@@ -911,7 +910,7 @@ def _judge_restart_persistence(
     _run_lockout_judges(
         first,
         role=role,
-        label=f"QC11a {role} countdown",
+        label=f"{role} countdown",
         detail={"role": role, "attempts": _qc11a_attempt_entries(first, role)},
         fails_only=False,
     )
@@ -982,7 +981,7 @@ def _run_qc11a_burn_node(
             },
             p11_config=p11_config,
         )
-        trace = token_admin.check_child_output(rc, out, err, label=f"QC11a {role} {mode}")
+        trace = token_admin.check_child_output(rc, out, err, label=f"{role} {mode}")
         if mode == "lockout":
             _judge_lockout_enforced(trace, role=role)
         else:
@@ -1010,9 +1009,7 @@ def _run_qc11a_independence_node(
             },
             p11_config=p11_config,
         )
-        trace = token_admin.check_child_output(
-            rc, out, err, label=f"QC11a {burned_role} independence"
-        )
+        trace = token_admin.check_child_output(rc, out, err, label=f"{burned_role} independence")
         _judge_independence(trace, burned_role=burned_role)
 
 
@@ -1038,7 +1035,7 @@ def _run_qc11a_reset_node(
             },
             p11_config=p11_config,
         )
-        trace = token_admin.check_child_output(rc, out, err, label=f"QC11a {role} reset")
+        trace = token_admin.check_child_output(rc, out, err, label=f"{role} reset")
         _judge_success_reset(trace, role=role)
 
 
@@ -1063,7 +1060,7 @@ def _run_qc11a_persistence_node(
             },
             p11_config=p11_config,
         )
-        first = token_admin.check_child_output(rc1, out1, err1, label=f"QC11a {role} persist/1")
+        first = token_admin.check_child_output(rc1, out1, err1, label=f"{role} persist/1")
         rc2, out2, err2 = _launch(
             minted,
             "qc11a_read",
@@ -1072,21 +1069,19 @@ def _run_qc11a_persistence_node(
         )
         # R19-02 collect-then-judge: when phase two would skip, phase-one FAIL
         # grades (and phase-two undefined snapshots) preempt the skip.
-        second_raw = token_admin.parse_child_output(
-            rc2, out2, err2, label=f"QC11a {role} persist/2"
-        )
+        second_raw = token_admin.parse_child_output(rc2, out2, err2, label=f"{role} persist/2")
         if token_admin.trace_skip_reason(second_raw) is not None:
             _prescan_lockout_fails(first, role=role)
             token_admin.fail_on_undefined_snapshots(
                 second_raw,
-                label=f"QC11a {role} restart persistence",
+                label=f"{role} restart persistence",
                 detail={
                     "role": role,
                     "first_attempts": _qc11a_attempt_entries(first, role),
                     "second_attempts": _qc11a_attempt_entries(second_raw, role),
                 },
             )
-        second = token_admin.gate_child_trace(second_raw, label=f"QC11a {role} persist/2")
+        second = token_admin.gate_child_trace(second_raw, label=f"{role} persist/2")
         _judge_restart_persistence(first, second, role=role)
 
 
@@ -1098,7 +1093,7 @@ def _run_qc11a_same_process_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    label = f"QC11a {role} same-process restart"
+    label = f"{role} same-process restart"
     with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
         rc, out, err = _launch(
             minted,
@@ -1140,14 +1135,14 @@ def _run_qc11a_same_process_node(
         if token_admin.trace_skip_reason(second) is not None:
             token_admin.fail_on_undefined_snapshots(
                 second,
-                label=f"QC11a {role} restart persistence",
+                label=f"{role} restart persistence",
                 detail={
                     "role": role,
                     "first_attempts": _qc11a_attempt_entries(first, role),
                     "second_attempts": _qc11a_attempt_entries(second, role),
                 },
             )
-        second_gated = token_admin.gate_child_trace(second, label=f"QC11a {role} persist/2")
+        second_gated = token_admin.gate_child_trace(second, label=f"{role} persist/2")
         _judge_restart_persistence(first, second_gated, role=role)
 
 

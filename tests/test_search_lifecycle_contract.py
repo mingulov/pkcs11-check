@@ -962,7 +962,7 @@ def test_reuse_missing_premise_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     assert_xfails(_run_reuse, raw)
     record = _assert_xfail_record("not_operational")
     assert record.operation == "C_FindObjects"
-    assert "premise" in record.summary
+    assert "old handle would show nothing" in record.summary
     assert record.actual_ckr == "CKR_OK"
     assert record.expected_ckr == ["CKR_OK"]
     assert record.detail is not None
@@ -1136,7 +1136,8 @@ def test_reuse_survivor_under_a_new_number_fails(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(Failed) as ei:
         _run_reuse(raw)
     assert not isinstance(ei.value, XFailed)
-    assert "persist" in _assert_fail_record("self_contradiction", "lifecycle").summary.lower()
+    record = _assert_fail_record("self_contradiction", "lifecycle")
+    assert "outlived its session" in record.summary
     assert raw.destroyed == [(_S2_REUSED, _OTHER)]
 
 
@@ -1168,8 +1169,7 @@ def test_reuse_persistence_fails_as_persistence(monkeypatch: pytest.MonkeyPatch)
     assert not isinstance(ei.value, XFailed)
     record = _assert_fail_record("self_contradiction", "lifecycle")
     assert record.operation == "C_CloseSession"
-    assert "persist" in record.summary.lower()
-    assert "QC9b" in record.summary
+    assert "outlived its session" in record.summary
     assert "not resurrected" in record.summary.lower()
     assert "resurrected [" not in record.summary
     assert record.expected_ckr == ["session object destroyed by C_CloseSession"]
@@ -1658,7 +1658,7 @@ def test_dsa_public_staging_imports_public_only(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(dsa_case, "create_object_negotiated", _create)
     assert dsa_case._stage_fixed_dsa_public(_dsa_public_session(), copyable=True) == _QC6_PUB
-    assert purposes == ["QC6b fixed DSA-2048 public-only import"], purposes
+    assert purposes == ["fixed DSA-2048 public-only import"], purposes
 
 
 def test_dsa_public_staging_ignores_encoding_divergence(

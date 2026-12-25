@@ -77,6 +77,7 @@ from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases.conftest import fail_for_a_vendor_code, is_known_error
 
 pytestmark = [pytest.mark.access]
@@ -92,6 +93,25 @@ def _pin_bytes(p11_config: Any) -> bytes | None:
 def _context_specific_login(raw: Any, sh: int, pin: bytes) -> int:
     pin_buf = (CK_UTF8CHAR * len(pin))(*pin)
     return int(raw.C_Login(sh, CKU_CONTEXT_SPECIFIC, pin_buf, len(pin)))
+
+
+def _must_work(rv: int, call: str) -> None:
+    """Fail if a step of a signature with a CKA_ALWAYS_AUTHENTICATE key is refused.
+
+    The module made the key and says that it has this attribute.
+    """
+    if rv != CKR_OK:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"CKA_ALWAYS_AUTHENTICATE key: {call}",
+            operation=call.partition("(")[0],
+            mechanism="CKM_SHA256_RSA_PKCS",
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{call} with a CKA_ALWAYS_AUTHENTICATE key: {ckr_name(rv)}, but the key "
+            "cannot be used without this step",
+        )
 
 
 def _try_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
@@ -111,6 +131,7 @@ def _try_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         )
     except CkrAssertionError as exc:
         if is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv):
+            require_rsa_pair(rs, exc.rv, 2048, {CKA_SIGN: True})
             xfail_as(
                 "not_operational",
                 kind="metadata",
@@ -126,7 +147,8 @@ def _try_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 },
                 summary=(
                     "CKM_RSA_PKCS_KEY_PAIR_GEN is advertised, but the provider "
-                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation"
+                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation; "
+                    "it makes the same pair without that attribute"
                 ),
             )
         fail_as(
@@ -296,13 +318,13 @@ class TestAlwaysAuthenticateEnforcement:
 
         keypair = _try_gen_always_auth_keypair(rs)
         if keypair is None:
-            pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+            pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            assert rv_init == CKR_OK, f"C_SignInit failed: {ckr_name(rv_init)}"
+            _must_work(rv_init, "C_SignInit")
 
             # Attempt to sign without first calling CKU_CONTEXT_SPECIFIC login.
             # Spec: must return CKR_USER_NOT_LOGGED_IN.
@@ -355,13 +377,13 @@ class TestAlwaysAuthenticateEnforcement:
 
         keypair = _try_gen_always_auth_keypair(rs)
         if keypair is None:
-            pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+            pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            assert rv_init == CKR_OK, f"C_SignInit (sign-with-reauth): {ckr_name(rv_init)}"
+            _must_work(rv_init, "C_SignInit")
 
             # Context-specific re-auth
             rv_ctx = _context_specific_login(rs.raw, rs.sh, pin)
@@ -373,7 +395,7 @@ class TestAlwaysAuthenticateEnforcement:
                     actual=rv_ctx,
                     summary="Module does not implement CKU_CONTEXT_SPECIFIC login",
                 )
-            assert rv_ctx == CKR_OK, f"CKU_CONTEXT_SPECIFIC login failed: {ckr_name(rv_ctx)}"
+            _must_work(rv_ctx, "C_Login(CKU_CONTEXT_SPECIFIC)")
 
             # Sign should now succeed
             msg = b"always-auth-with-reauth"
@@ -381,9 +403,7 @@ class TestAlwaysAuthenticateEnforcement:
             sig_buf = (ctypes.c_ubyte * 256)()
             sig_len = CK_ULONG(256)
             rv_sign = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
-            assert rv_sign == CKR_OK, (
-                f"C_Sign after CKU_CONTEXT_SPECIFIC login failed: {ckr_name(rv_sign)}"
-            )
+            _must_work(rv_sign, "C_Sign")
             assert sig_len.value == 256, f"Unexpected sig length: {sig_len.value}"
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -407,7 +427,7 @@ class TestAlwaysAuthenticateEnforcement:
 
         keypair = _try_gen_always_auth_keypair(rs)
         if keypair is None:
-            pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+            pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
         pub, priv = keypair
 
         def attempt_sign() -> tuple[str, int]:
@@ -425,7 +445,7 @@ class TestAlwaysAuthenticateEnforcement:
             # First sign: re-auth + sign should succeed.
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            assert rv_init == CKR_OK
+            _must_work(rv_init, "C_SignInit")
             rv_ctx = _context_specific_login(rs.raw, rs.sh, pin)
             if rv_ctx == int(CKR_FUNCTION_NOT_SUPPORTED):
                 xfail_as(
@@ -435,14 +455,14 @@ class TestAlwaysAuthenticateEnforcement:
                     actual=rv_ctx,
                     summary="Module does not implement CKU_CONTEXT_SPECIFIC login",
                 )
-            assert rv_ctx == CKR_OK
+            _must_work(rv_ctx, "C_Login(CKU_CONTEXT_SPECIFIC)")
 
             msg = b"first-sign"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
             sig_buf = (ctypes.c_ubyte * 256)()
             sig_len = CK_ULONG(256)
             rv1 = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
-            assert rv1 == CKR_OK, f"First C_Sign failed: {ckr_name(rv1)}"
+            _must_work(rv1, "C_Sign")
 
             # Second sign without a fresh re-auth: must fail.
             function, rv2 = attempt_sign()
@@ -1085,7 +1105,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
     an unproved delta stays alive, and only a zero delta keeps the premise
     xfail. Both halves carry a unique setup label as the proof anchor.
     """
-    setup_label = "CKA_ALWAYS_AUTHENTICATE setup inventory (QC10b)"
+    setup_label = "CKA_ALWAYS_AUTHENTICATE setup inventory"
     before = _qc10b_setup_inventory_or_xfail(rs, phase="setup-before", label=setup_label)
     key_label = _qc10b_unique_label("setup-key")
     pub_attempt: dict[Any, Any] = {CKA_VERIFY: True, CKA_LABEL: key_label}
@@ -1115,7 +1135,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             label=setup_label,
             pending_op_rv=int(exc.rv),
             pending_operation="C_GenerateKeyPair",
-            pending_label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+            pending_label="CKA_ALWAYS_AUTHENTICATE key generation",
             known=tuple(before),
         )
         proved, unproved = partition_proved_new(
@@ -1133,7 +1153,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 fail_as(
                     "self_contradiction",
                     kind="metadata",
-                    label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+                    label="CKA_ALWAYS_AUTHENTICATE key generation",
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     expected=CKR_OK,
@@ -1157,7 +1177,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 xfail_as(
                     "honest_deviation",
                     kind="metadata",
-                    label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+                    label="CKA_ALWAYS_AUTHENTICATE key generation",
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     expected=CKR_OK,
@@ -1178,10 +1198,11 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                         "delta; left alive"
                     ),
                 )
+            require_rsa_pair(rs, exc.rv, 2048, {CKA_SIGN: True})
             xfail_as(
                 "not_operational",
                 kind="metadata",
-                label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE key generation",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1193,13 +1214,14 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 },
                 summary=(
                     "CKM_RSA_PKCS_KEY_PAIR_GEN is advertised, but the provider "
-                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation"
+                    "rejected CKA_ALWAYS_AUTHENTICATE=True at key generation; "
+                    "it makes the same pair without that attribute"
                 ),
             )
         fail_as(
             "self_contradiction",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE key generation",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             expected=CKR_OK,
@@ -1228,7 +1250,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         fail_as(
             "self_contradiction",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1265,7 +1287,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "self_contradiction",
                 kind="metadata",
-                label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup ownership",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 actual=CKR_OK,
@@ -1320,7 +1342,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         fail_as(
             "self_contradiction",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1359,7 +1381,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         xfail_as(
             "honest_deviation",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1372,7 +1394,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         xfail_as(
             "honest_deviation",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1401,7 +1423,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 classification.record_as(
                     "not_operational",
                     kind="metadata",
-                    label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                    label="CKA_ALWAYS_AUTHENTICATE setup readback",
                     operation="C_GetAttributeValue",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     expected=CKR_OK,
@@ -1423,7 +1445,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "self_contradiction",
                 kind="metadata",
-                label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup readback",
                 operation="C_GetAttributeValue",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1443,7 +1465,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             attrs,
             CKA_ALWAYS_AUTHENTICATE,
             label=(
-                "CKA_ALWAYS_AUTHENTICATE setup readback (QC10b) "
+                "CKA_ALWAYS_AUTHENTICATE setup readback "
                 "(producer_operation=C_GenerateKeyPair, "
                 "producer_mechanism=CKM_RSA_PKCS_KEY_PAIR_GEN)"
             ),
@@ -1469,7 +1491,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "wrong_result",
                 kind="policy",
-                label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup readback",
                 operation="C_GetAttributeValue",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1489,7 +1511,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "wrong_result",
                 kind="policy",
-                label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup readback",
                 operation="C_GetAttributeValue",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1817,7 +1839,7 @@ def _qc10b_bts_stage_or_judge(rv: int, *, operation: str, mechanism: str, label:
             actual=rv,
             summary=(
                 f"{label}: {operation} into a 1-byte buffer refused with "
-                f"{ckr_name(rv)}; BTS-preservation premise unmet"
+                f"{ckr_name(rv)}, so this check is not possible"
             ),
         )
     fail_as(
@@ -1837,7 +1859,10 @@ def _qc10b_failure_stage_or_judge(rv: int, *, label: str) -> None:
     """Garbage decrypt must fail canonically; other outcomes xfail the premise."""
     if rv in _QC10B_BAD_CIPHERTEXT_RVS:
         return
-    if _qc10b_is_clean(rv) or rv == int(CKR_OK):
+    if rv == int(CKR_OK):
+        # Allowed: implicit rejection gives random data for a bad padding.
+        pytest.skip("C_Decrypt of a wrong ciphertext returned CKR_OK, so no failure ended it")
+    if _qc10b_is_clean(rv):
         xfail_as(
             "not_operational",
             label=label,
@@ -1846,8 +1871,8 @@ def _qc10b_failure_stage_or_judge(rv: int, *, label: str) -> None:
             expected=CKR_ENCRYPTED_DATA_INVALID,
             actual=rv,
             summary=(
-                f"{label}: C_Decrypt of invalid padding returned {ckr_name(rv)}; "
-                "failure-terminates premise unmet"
+                f"{label}: C_Decrypt of invalid padding returned {ckr_name(rv)}, "
+                "so there is no failure that could end the operation"
             ),
         )
     fail_as(
@@ -1887,7 +1912,7 @@ def _qc10b_setup_keypair_or_skip(rs: Any) -> tuple[int, int]:
     """Generate one QC10b always-auth keypair; skip when unsupported."""
     keypair = _qc10b_gen_always_auth_keypair(rs)
     if keypair is None:
-        pytest.skip("Module does not support CKA_ALWAYS_AUTHENTICATE=True keys")
+        pytest.skip("Module does not keep CKA_ALWAYS_AUTHENTICATE=True keys")
     return keypair
 
 
@@ -2362,15 +2387,8 @@ class TestContextAuthTransitions:
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
             rv_u = _qc10b_sign_update_raw(rs.raw, rs.sh, part)
             if rv_u == int(CKR_OK):
-                xfail_as(
-                    "not_operational",
-                    label=label,
-                    operation="C_SignUpdate",
-                    mechanism="CKM_SHA256_RSA_PKCS",
-                    actual=rv_u,
-                    summary=(
-                        f"{label}: Update returned CKR_OK; no update error to judge termination on"
-                    ),
+                pytest.skip(
+                    "C_SignUpdate returned CKR_OK, so there is no error to end the operation"
                 )
             # No BTS exception: v3.2 §5.13.3 gives SignUpdate errors no
             # BUFFER_TOO_SMALL carve-out, so BTS routes through the termination

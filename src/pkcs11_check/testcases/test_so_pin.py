@@ -365,7 +365,7 @@ def _assess_provision_journey(
     by_name = _qc11c_step_map(trace)
     by_flag = dict(trace.flags)
     records: list[Classification] = []
-    label = "QC11c provisioning journey"
+    label = "provisioning journey"
     detail: dict[str, Any] = {
         "steps": {step.name: ckr_name(step.rv) for step in trace.steps},
         "inv": list(trace.inv_objects),
@@ -536,7 +536,7 @@ def _assess_journey_refusal_fallout(
     detail: dict[str, Any],
 ) -> None:
     """No-mutation checks for the refused provisioning step (refused ops stay inert)."""
-    label = "QC11c provisioning journey"
+    label = "provisioning journey"
     if refused_name == "init_pin":
         after = by_flag.get("after_init_pin")
         if after is not None and (after & int(CKF_USER_PIN_INITIALIZED)):
@@ -649,7 +649,7 @@ def _assess_provision_persistence(
     """Assess the restart re-verification trace (new PIN works, old rejected, canary kept)."""
     by_name = _qc11c_step_map(trace)
     records: list[Classification] = []
-    label = "QC11c provisioning persistence"
+    label = "provisioning persistence"
     detail: dict[str, Any] = {
         "steps": {step.name: ckr_name(step.rv) for step in trace.steps},
         "inv": list(trace.inv_objects),
@@ -734,7 +734,7 @@ def _gate_journey_phase_trace(
     if token_admin.trace_skip_reason(raw) is not None:
         token_admin.fail_on_undefined_snapshots(
             raw,
-            label="QC11c provisioning journey",
+            label="provisioning journey",
             detail=_qc11c_snapshot_detail(raw),
         )
     return token_admin.gate_child_trace(raw, label=gate_label)
@@ -752,19 +752,19 @@ def _run_qc11c_journey_node(
         # R20-01a collect-then-judge (same trace): when phase one would skip,
         # its own undefined-snapshot FAIL grades preempt the skip (shared
         # journey-leg gate).
-        phase1 = _gate_journey_phase_trace(rc1, out1, err1, gate_label="QC11c journey")
+        phase1 = _gate_journey_phase_trace(rc1, out1, err1, gate_label="journey")
         records1, reached = _assess_provision_journey(phase1)
         if not reached:
-            assert records1, "QC11c journey: unreached without any record"
+            assert records1, "journey: unreached without any record"
             raise_strongest(records1)
             return
         rc2, out2, err2 = _launch(minted, "qc11c_verify", {}, p11_config=p11_config)
         # R19-02 collect-then-judge: when phase two would skip, phase-one FAIL
         # grades preempt the skip.
-        phase2_raw = token_admin.parse_child_output(rc2, out2, err2, label="QC11c verify")
+        phase2_raw = token_admin.parse_child_output(rc2, out2, err2, label="verify")
         if token_admin.trace_skip_reason(phase2_raw, no_slots="fail") is not None:
             _raise_qc11c_fail_grades(records1)
-        phase2 = token_admin.gate_child_trace(phase2_raw, label="QC11c verify", no_slots="fail")
+        phase2 = token_admin.gate_child_trace(phase2_raw, label="verify", no_slots="fail")
         records2 = _assess_provision_persistence(
             phase2, canary_established=_canary_established(phase1)
         )
@@ -796,7 +796,7 @@ def _judge_concurrent_pin_trace(trace: token_admin.AdminTrace, *, fails_only: bo
     RVs fail loud; with no successful write the race is untestable
     (skip). With fails_only, only FAIL grades raise (prescan).
     """
-    label = "QC11c concurrent PIN"
+    label = "concurrent PIN"
     # Observed evidence grades BEFORE completeness (R2C5c/R3F6): a
     # truncated tail (e.g. final_open refused) must never mask a
     # proved double write or login contradiction with an assertion.
@@ -1025,9 +1025,9 @@ def _run_qc11c_concurrent_node(
         # R19-02 collect-then-judge: observed writes and logins grade
         # before the gate, so a final setup refusal can never hide a
         # proved double write or login contradiction behind a skip.
-        raw = token_admin.parse_child_output(rc, out, err, label="QC11c concurrent PIN")
+        raw = token_admin.parse_child_output(rc, out, err, label="concurrent PIN")
         _prescan_concurrent_pin_fails(raw)
-        trace = token_admin.gate_child_trace(raw, label="QC11c concurrent PIN")
+        trace = token_admin.gate_child_trace(raw, label="concurrent PIN")
         _judge_concurrent_pin_trace(trace)
 
 

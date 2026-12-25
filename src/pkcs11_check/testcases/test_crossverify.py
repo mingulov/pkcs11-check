@@ -6,6 +6,7 @@ import hashlib
 from typing import Any
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
@@ -546,7 +547,10 @@ class TestRSAKeySizeCrossVerify:
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA1_RSA_PKCS, data)
             pub_crypto = self._export_rsa_pubkey(rs, pub)
             # Intentional CKM_SHA1_RSA_PKCS compatibility coverage for legacy modules.
-            pub_crypto.verify(signature, data, padding.PKCS1v15(), hashes.SHA1())  # nosec B303
+            try:
+                pub_crypto.verify(signature, data, padding.PKCS1v15(), hashes.SHA1())  # nosec B303
+            except UnsupportedAlgorithm:
+                pytest.skip("this host cannot check SHA-1 signatures, so nothing was compared")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

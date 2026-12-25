@@ -194,8 +194,8 @@ class TestPssParamMismatch:
     that a conformant module MUST reject.
 
     Three-state classification:
-    - Module rejects with a clean CKR -> xfail(not_operational) -- correct
-      behaviour, recorded as a policy deviation rather than a finding.
+    - Module rejects the parameters -> pass. Another clean CKR is no answer to them
+      -> xfail(not_operational).
     - Module signs and the signature is cryptographically valid -> use the
       established fidelity oracle (rsa_pss_local_recover_mgf +
       recover_pss_salt_len) to recover what param it actually used:
@@ -232,6 +232,8 @@ class TestPssParamMismatch:
                     rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS_PSS, _MSG, mech_param=mech_param
                 )
             except AssertionError as exc:
+                if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
+                    return  # v3.2, 6.1.10: hashAlg "must match the hash algorithm"
                 _xfail_pss_param_refused(exc, label)
             # Module signed despite the mismatch: recover the actual param used.
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)

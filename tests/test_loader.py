@@ -76,7 +76,7 @@ class TestLoadModule:
         mock_raw.C_Initialize.return_value = 0x00000001  # CKR_CANCEL — unexpected
         with patch("pkcs11_check.core.loader.RawPKCS11") as mock_cls:
             mock_cls.from_lib.return_value = mock_raw
-            with pytest.raises(RuntimeError, match="C_Initialize failed"):
+            with pytest.raises(RuntimeError, match=r"failed: CKR_CANCEL \(0x00000001\)"):
                 load_module(fake_so)
 
     @pytest.mark.parametrize("iface", ["2.40", "3.0", "3.1", "3.2", "auto"])

@@ -2164,14 +2164,14 @@ class TestDHPeerEncoding:
         try:
             priv = _dh_setup_or_xfail(
                 lambda: _import_dh_private_key(rs.raw, rs.sh, _DH_RFC3526_GROUP14_ALICE_PRIVATE),
-                "QC9a ordinary peer-encoding leg",
+                "ordinary peer-encoding leg",
             )
             _qc9a_run_allowed_leg(
                 rs,
                 priv,
                 peer=_QC9A_PEER_ORDINARY,
                 leg="ordinary",
-                label="CKM_DH_PKCS_DERIVE:ordinary peer encoding (QC9a)",
+                label="CKM_DH_PKCS_DERIVE:ordinary peer encoding",
             )
         finally:
             if priv:
@@ -2191,14 +2191,14 @@ class TestDHPeerEncoding:
         try:
             priv = _dh_setup_or_xfail(
                 lambda: _import_dh_private_key(rs.raw, rs.sh, _DH_RFC3526_GROUP14_ALICE_PRIVATE),
-                "QC9a leading-zero peer-encoding leg",
+                "leading-zero peer-encoding leg",
             )
             _qc9a_run_allowed_leg(
                 rs,
                 priv,
                 peer=_QC9A_PEER_LZ_PADDED,
                 leg="leading-zero",
-                label="CKM_DH_PKCS_DERIVE:leading-zero peer encoding (QC9a)",
+                label="CKM_DH_PKCS_DERIVE:leading-zero peer encoding",
             )
         finally:
             if priv:
@@ -2218,14 +2218,14 @@ class TestDHPeerEncoding:
         try:
             priv = _dh_setup_or_xfail(
                 lambda: _import_dh_private_key(rs.raw, rs.sh, _DH_RFC3526_GROUP14_ALICE_PRIVATE),
-                "QC9a full-width peer truncation-detector leg",
+                "full-width peer truncation-detector leg",
             )
             _qc9a_run_allowed_leg(
                 rs,
                 priv,
                 peer=_QC9A_PEER_FULL,
                 leg="full-width",
-                label="CKM_DH_PKCS_DERIVE:full-width peer truncation detector (QC9a)",
+                label="CKM_DH_PKCS_DERIVE:full-width peer truncation detector",
                 suffix=_QC9A_PEER_SUFFIX,
             )
         finally:
@@ -2241,14 +2241,14 @@ class TestDHPeerEncoding:
         try:
             priv = _dh_setup_or_xfail(
                 lambda: _import_dh_private_key(rs.raw, rs.sh, _DH_RFC3526_GROUP14_ALICE_PRIVATE),
-                "QC9a overlong peer-encoding leg",
+                "overlong peer-encoding leg",
             )
             _qc9a_run_malformed_leg(
                 rs,
                 priv,
                 peer=_QC9A_OVERLONG,
                 leg="overlong",
-                label="CKM_DH_PKCS_DERIVE:overlong peer encoding refusal (QC9a)",
+                label="CKM_DH_PKCS_DERIVE:overlong peer encoding refusal",
             )
         finally:
             if priv:
@@ -2263,14 +2263,14 @@ class TestDHPeerEncoding:
         try:
             priv = _dh_setup_or_xfail(
                 lambda: _import_dh_private_key(rs.raw, rs.sh, _DH_RFC3526_GROUP14_ALICE_PRIVATE),
-                "QC9a empty peer-encoding leg",
+                "empty peer-encoding leg",
             )
             _qc9a_run_malformed_leg(
                 rs,
                 priv,
                 peer=_QC9A_EMPTY,
                 leg="empty",
-                label="CKM_DH_PKCS_DERIVE:empty peer encoding refusal (QC9a)",
+                label="CKM_DH_PKCS_DERIVE:empty peer encoding refusal",
             )
         finally:
             if priv:
@@ -2355,7 +2355,7 @@ class TestDHPublicCopyCompare:
         outcomes; a value-changing copy fails.
         """
         rs = p11_module_session
-        label = "C_CopyObject DH public empty-vs-restated (QC6b compare)"
+        label = "C_CopyObject DH public empty-vs-restated"
         pub = _stage_fixed_dh_public(rs, label=label)
         try:
             source_value = _read_dh_public_value_or_void(rs, pub, label=label)

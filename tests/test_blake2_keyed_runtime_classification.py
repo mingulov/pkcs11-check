@@ -12,6 +12,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_SENSITIVE,
@@ -22,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKK_AES,
     CKK_GENERIC_SECRET,
+    CKO_SECRET_KEY,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
@@ -378,6 +380,7 @@ def test_blake2b_key_derive_overlong_aes256_request_is_expected_reject(
 
     assert derive_attrs == [
         {
+            CKA_CLASS: CKO_SECRET_KEY,
             CKA_KEY_TYPE: CKK_AES,
             CKA_VALUE_LEN: 32,
             CKA_TOKEN: False,
@@ -418,6 +421,7 @@ def test_blake2b_key_derive_aes_without_length_is_expected_reject(
 
     assert derive_attrs == [
         {
+            CKA_CLASS: CKO_SECRET_KEY,
             CKA_KEY_TYPE: CKK_AES,
             CKA_TOKEN: False,
             CKA_SENSITIVE: False,
@@ -455,6 +459,7 @@ def test_blake2b_key_derive_length_only_overlong_is_expected_reject(
 
     assert derive_attrs == [
         {
+            CKA_CLASS: CKO_SECRET_KEY,
             CKA_VALUE_LEN: case.digest_len + 1,
             CKA_TOKEN: False,
             CKA_SENSITIVE: False,
@@ -492,6 +497,7 @@ def test_blake2b_key_derive_length_only_zero_is_expected_reject(
 
     assert derive_attrs == [
         {
+            CKA_CLASS: CKO_SECRET_KEY,
             CKA_VALUE_LEN: 0,
             CKA_TOKEN: False,
             CKA_SENSITIVE: False,
@@ -532,6 +538,7 @@ def test_blake2b_key_derive_value_injection_is_expected_reject(
 
     assert derive_attrs == [
         {
+            CKA_CLASS: CKO_SECRET_KEY,
             CKA_KEY_TYPE: CKK_GENERIC_SECRET,
             CKA_VALUE_LEN: case.digest_len,
             CKA_VALUE: b"\xa5" * case.digest_len,

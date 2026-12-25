@@ -1533,7 +1533,7 @@ def _qc6a_staging_refusal(exc: CkrAssertionError, *, label: str, operation: str)
         actual=exc.rv,
         summary=(
             f"{label}: {operation} refused with {ckr_name(exc.rv)}; "
-            "the derived-EC search premise never established"
+            "the search for the derived key was not possible"
         ),
     )
 
@@ -1558,7 +1558,7 @@ def _qc6a_staging_record(exc: CkrAssertionError, *, label: str, operation: str) 
         actual=exc.rv,
         summary=(
             f"{label}: {operation} refused with {ckr_name(exc.rv)}; "
-            "the derived-EC search premise never established"
+            "the search for the derived key was not possible"
         ),
     )
 

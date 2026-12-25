@@ -754,7 +754,10 @@ def _check_corpus_pins(data_dir: Path, *, facts: dict[str, tuple[int, str]] | No
         if pin is None:
             _planner_fail(f"corpus package {name!r} has no sources.toml pin (mismatch)")
         if not matches_source_pin(pin, entry):
-            _planner_fail(f"corpus package {name!r} receipt does not match its pin (mismatch)")
+            _planner_fail(
+                f"corpus package {name!r} receipt does not match its pin (mismatch): "
+                "run pkcs11-check fetch-data"
+            )
         if DIGEST_FIELD in entry and (
             not payloads.get(name) or payload_digest(payloads[name]) != entry[DIGEST_FIELD]
         ):

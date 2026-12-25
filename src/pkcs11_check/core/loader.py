@@ -19,7 +19,7 @@ from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import UnconfirmedSlotListError, get_slot_ids, resolve_slot_id
 from pkcs11_check.raw.mechanism_evidence import MechanismListEvidence, observe_mechanism_list
 from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence, observe_mechanism_info
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_ULONG,
@@ -383,7 +383,7 @@ class P11Module:
                 }
             )
             if rv not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
-                raise RuntimeError(f"re-C_Initialize failed: 0x{rv:08x}")
+                raise RuntimeError(f"re-C_Initialize failed: {ckr_name(rv)} (0x{rv:08x})")
             # ALREADY does not transfer ownership. A failed finalize may
             # have left our original initialization active.
             if rv == CKR_OK:
@@ -543,7 +543,7 @@ def load_module(
         # process already initialized it -- that is acceptable.
         rv = raw.C_Initialize(None)
         if rv not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
-            raise RuntimeError(f"C_Initialize failed: 0x{rv:08x}")
+            raise RuntimeError(f"C_Initialize failed: {ckr_name(rv)} (0x{rv:08x})")
 
         return P11Module(
             path=path, _raw=raw, owns_initialization=rv == CKR_OK, requested_interface=interface

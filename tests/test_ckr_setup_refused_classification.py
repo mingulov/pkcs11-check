@@ -937,7 +937,7 @@ def test_grouped_buffer_measurement_credits_target_context_when_it_runs(
         "src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::Test::wrap_guard_ran",
     )
     assert len(groups) == 1
-    assert groups[0]["operation"] == context
+    assert groups[0]["operation"] == "C_WrapKey"
     assert groups[0]["reason"] == "honest_deviation"
     assert groups[0]["outcome"] == "xfail"
 

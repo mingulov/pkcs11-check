@@ -74,6 +74,9 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 # Keyed by OID bytes; avoids redundant probe calls for unsupported Montgomery curves.
 _UNSUPPORTED_CURVE_OIDS: set[bytes] = set()
 
+# Curves of which the module took a private key.
+_IMPORTED_CURVE_OIDS: set[bytes] = set()
+
 _CURVE_UNSUPPORTED_CKRS = (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
@@ -285,6 +288,15 @@ def test_xdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[st
         if isinstance(exc, CkrAssertionError) and is_known_refusal(
             exc, _MONTGOMERY_PRIVATE_IMPORT_UNSUPPORTED_CKRS
         ):
+            if not rs.has_mechanism("EC_MONTGOMERY_KEY_PAIR_GEN") and (
+                oid not in _IMPORTED_CURVE_OIDS
+            ):
+                # CKM_ECDH1_DERIVE says nothing about these curves, and nothing else does.
+                _UNSUPPORTED_CURVE_OIDS.add(oid)
+                pytest.skip(
+                    "no mechanism for Montgomery curves is listed, and the key was refused "
+                    f"with {ckr_name(exc.rv)}"
+                )
             # ECDH1_DERIVE is advertised (gate passed above) and modules that
             # hit this branch operationally derive XDH/ECDH -- the canonical
             # private-key import of a VALID vector is the only gap. That is
@@ -297,6 +309,7 @@ def test_xdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[st
                 summary=not_operational_reason("ECDH:Montgomery-private-import", ckr_name(exc.rv)),
             )
         raise
+    _IMPORTED_CURVE_OIDS.add(oid)
 
     # Derive shared secret
     ecdh_param = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=public_bytes)

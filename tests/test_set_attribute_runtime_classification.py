@@ -8,7 +8,6 @@ A write to a read-only attribute via C_SetAttributeValue is classified by effect
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_GENERAL_ERROR,
 )
 from pkcs11_check.testcases import test_set_attribute as tsa
@@ -300,21 +300,26 @@ def test_positive_label_post_unavailable_or_malformed_is_get_finding(
         ({CKA_LABEL: "before"}, post),
     )
 
-    if post:
-        with pytest.raises(Failed):
-            tsa.TestSetAttributePositive().test_change_label(session)
-    else:
+    with pytest.raises(Failed) as failed:
         tsa.TestSetAttributePositive().test_change_label(session)
 
     records = classification.get_records()
-    assert records[-1].operation == "C_GetAttributeValue"
+    if post:
+        assert records[-1].operation == "C_GetAttributeValue"
+    else:
+        # The label could be read before the write and is gone after it.
+        assert [record.operation for record in records] == [
+            "C_GetAttributeValue",
+            "C_SetAttributeValue",
+        ]
+        assert "it changed the object: CKA_LABEL" in str(failed.value)
     assert records[-1].detail is not None
     assert records[-1].detail["attribute"]["id"] == int(CKA_LABEL)
     assert len(setters) == 1
     assert destroyed == [1]
 
 
-def test_positive_label_reader_ckr_is_get_finding_and_setter_continues(
+def test_positive_label_that_cannot_be_read_after_the_write_is_a_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session, destroyed, setters = _positive_label_setup(
@@ -325,16 +330,42 @@ def test_positive_label_reader_ckr_is_get_finding_and_setter_continues(
         ),
     )
 
-    with pytest.raises(XFailed):
+    with pytest.raises(Failed, match="C_GetAttributeValue answers CKR_GENERAL_ERROR now"):
         tsa.TestSetAttributePositive().test_change_label(session)
 
     records = classification.get_records()
-    assert len(records) == 1
+    assert [record.outcome for record in records] == ["xfail", "fail"]
     assert records[0].operation == "C_GetAttributeValue"
     assert records[0].actual_ckr == "CKR_GENERAL_ERROR"
-    assert records[0].outcome == "xfail"
+    assert records[1].operation == "C_SetAttributeValue"
     assert len(setters) == 1
     assert destroyed == [1]
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("case", list(_CASES))
+@pytest.mark.parametrize("after", [{}, CkrAssertionError("read", int(CKR_ATTRIBUTE_VALUE_INVALID))])
+def test_an_attribute_that_a_write_makes_unreadable_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, case: str, accepted: bool, after: Any
+) -> None:
+    method, cls, attr, _new = _CASES[case]
+    before = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES}.get(attr, b"before the write")
+    _setup(monkeypatch, accepted=accepted, readback={})
+    reads: list[Any] = [{attr: before}, after]
+
+    def _read(*_a: object, **_k: object) -> dict[int, Any]:
+        value = reads.pop(0)
+        if isinstance(value, CkrAssertionError):
+            raise value
+        return dict(value)
+
+    monkeypatch.setattr(tsa, "read_attributes", _read)
+    with pytest.raises(Failed, match="but it changed the object: CKA_") as failed:
+        getattr(getattr(tsa, cls)(), method)(_session())
+    assert "before the write" not in str(failed.value)
+    record = classification.get_records()[-1]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_SetAttributeValue")
+    assert record.actual_ckr == ("CKR_OK" if accepted else "CKR_ATTRIBUTE_READ_ONLY")
 
 
 def test_missing_readback_is_visible_without_claiming_noop(
@@ -842,7 +873,7 @@ def test_atomicity_retains_setter_ckr_alongside_hard_read(
 
 
 @pytest.mark.parametrize(
-    ("reader_rv", "exception", "raises"),
+    ("reader_rv", "exception", "undefined"),
     [
         (
             int(CKR_GENERAL_ERROR),
@@ -856,7 +887,7 @@ def test_atomicity_post_reader_ckr_preserves_setter_effect_evidence(
     monkeypatch: pytest.MonkeyPatch,
     reader_rv: int,
     exception: CkrAssertionError,
-    raises: bool,
+    undefined: bool,
 ) -> None:
     monkeypatch.setattr(tsa, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
     monkeypatch.setattr(tsa, "destroy_quietly", lambda *_a, **_k: None)
@@ -883,23 +914,24 @@ def test_atomicity_post_reader_ckr_preserves_setter_effect_evidence(
         sh=1,
     )
 
-    context = pytest.raises(Failed) if raises else nullcontext()
-    with context:
+    with pytest.raises(Failed):
         tsa.TestSetAttributeAtomicity().test_set_attribute_mixed_template_is_atomic(session)
 
     records = classification.get_records()
     assert [record.operation for record in records] == [
         "C_GetAttributeValue",
         "C_SetAttributeValue",
+        "C_SetAttributeValue",
     ]
-    reader_record, setter_record = records
+    reader_record, *setter_records = records
     assert reader_record.operation == "C_GetAttributeValue"
     assert reader_record.actual_ckr == (
         "CKR_GENERAL_ERROR" if reader_rv == int(CKR_GENERAL_ERROR) else "0x7fffffff"
     )
-    assert reader_record.outcome == ("xfail" if not raises else "fail")
-    assert setter_record.reason == "honest_deviation"
-    assert setter_record.actual_ckr == "CKR_OK"
+    assert reader_record.outcome == ("fail" if undefined else "xfail")
+    for setter_record in setter_records:
+        assert setter_record.reason == "self_contradiction"
+        assert setter_record.actual_ckr == "CKR_OK"
 
 
 def test_set_attribute_access_slice_is_analyzer_clean() -> None:

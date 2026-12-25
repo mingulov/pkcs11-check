@@ -86,6 +86,11 @@ def note_module_load() -> None:
     _progress.save(module_loaded=True)
 
 
+def module_was_loaded() -> bool:
+    """In the test process: whether it has begun to load the module."""
+    return _progress.state.get("module_loaded") is True
+
+
 def note_after_tests() -> None:
     """Say that no test is left: the parent now gives the process a limit of its own."""
     _progress.save(after_tests=True)

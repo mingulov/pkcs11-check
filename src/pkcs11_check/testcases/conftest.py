@@ -92,6 +92,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_NOT_PRESENT,
     CKR_TOKEN_WRITE_PROTECTED,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
@@ -672,6 +674,29 @@ def skip_without_function(rs: Any, function: str, mechanism: Any = None, flag: i
     pytest.skip(f"{function} not supported by this module")
 
 
+#: Codes by which a token can say that it does not do an operation with a mechanism.
+_OPERATION_NOT_OFFERED_RVS = (
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
+)
+
+
+def skip_if_use_not_offered(rs: Any, exc: BaseException, mechanism: int, flag: int) -> None:
+    """Skip after a refusal, if C_GetMechanismInfo does not offer that use of ``mechanism``.
+
+    ``flag`` is the CKF_ flag of the refused function. A token need not do everything that a
+    mechanism is good for. It is asked only now, so an operation that the token does without the
+    flag is still judged by its result.
+    """
+    if isinstance(exc, CkrAssertionError) and exc.rv in _OPERATION_NOT_OFFERED_RVS:
+        skip_unless_mechanism_flag(rs, mechanism, flag)
+
+
 def skip_without_dual_operations(raw: Any, slot_id: int, function: str, why: str) -> None:
     """Skip after ``function`` was refused, unless the token has CKF_DUAL_CRYPTO_OPERATIONS.
 
@@ -1163,7 +1188,10 @@ def gen_rsa_keypair_or_xfail(
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
                 actual=exc.rv,
-                summary=(f"advertised RSA keypair generation rejected setup: {ckr_name(exc.rv)}"),
+                summary=(
+                    f"advertised RSA keypair generation rejected setup: {ckr_name(exc.rv)}"
+                    f"{asked_for(exc)}"
+                ),
             )
         raise
     except AssertionError as exc:
@@ -1234,7 +1262,10 @@ def gen_ec_keypair_or_xfail(
                 mechanism="CKM_EC_KEY_PAIR_GEN",
                 expected=CKR_OK,
                 actual=exc.rv,
-                summary=(f"advertised EC keypair generation rejected setup: {ckr_name(exc.rv)}"),
+                summary=(
+                    f"advertised EC keypair generation rejected setup: {ckr_name(exc.rv)}"
+                    f"{asked_for(exc)}"
+                ),
             )
         raise
     except AssertionError as exc:
@@ -1437,6 +1468,14 @@ def _matched_ckr_name(exc: BaseException, known_ckrs: Any) -> str | None:
     return ckr_name(exc.rv)
 
 
+def asked_for(exc: BaseException) -> str:
+    """The attributes of a refused key generation, as an addition to a text, or nothing."""
+    from pkcs11_check.raw.recipes import ASKED_FOR
+
+    notes = [note for note in getattr(exc, "__notes__", ()) if note.startswith(ASKED_FOR)]
+    return f" ({notes[0]})" if notes else ""
+
+
 def xfail_if_known_ckr(
     exc: Exception,
     known_ckrs: set[Any] | tuple[Any, ...] | frozenset[Any],
@@ -1473,7 +1512,7 @@ def xfail_if_known_ckr(
             "not_operational",
             label=msg,
             actual=rv if rv is not None else matched,
-            summary=f"{msg}: {matched}",
+            summary=f"{msg}: {matched}{asked_for(exc)}",
         )
         return  # classify() raises XFailed; defensive
     raise  # Not a known CKR -- propagate as real failure
@@ -1533,6 +1572,12 @@ def _negative_rv_unexpected_arm(
             "self_contradiction",
             "metadata",
             f"{label}: rejected with undefined CK_RV {ckr_name(rv)}, expected {expected_names}",
+        )
+    if not expected_names:
+        return (
+            "nonspec_reject",
+            kind,
+            f"{label}: refused with {ckr_name(rv)}, which does not fit this request",
         )
     return ("nonspec_reject", kind, None)
 
@@ -1985,7 +2030,9 @@ def require_key_handle(handle: int) -> int:
     return handle
 
 
-def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, label: str) -> None:
+def classify_lifecycle_effect(
+    *, claimed_success: bool, effect_observed: bool, label: str, label_tells_all: bool = False
+) -> None:
     """Lifecycle/state self-contradiction classifier.
 
     Args:
@@ -1995,6 +2042,8 @@ def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, l
         effect_observed: the contradicting effect was seen (e.g. the destroyed
             object's tagged content survived, or the read-only value actually
             changed).
+        label_tells_all: the label says already what contradicts what. The usual text speaks
+            of claimed success, which is wrong after a call that returned an error.
 
     - not ``claimed_success`` -> ``xfail`` (prior op did not claim success; the
       module honestly declined, so no contradiction).
@@ -2018,7 +2067,9 @@ def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, l
         "self_contradiction",
         kind="lifecycle",
         label=label,
-        summary=f"{label}: success claimed then contradicted (self-contradiction)",
+        summary=label
+        if label_tells_all
+        else f"{label}: success claimed then contradicted (self-contradiction)",
     )
 
 

@@ -243,10 +243,10 @@ def _classify_generated_key_origin_invariant(
     """Classify linked generated-key origin attributes.
 
     A generated key should report ``CKA_LOCAL=True`` and identify the mechanism
-    that created it. If the module honestly omits either attribute, or reports
-    only the isolated, ABI-valid ``CKA_LOCAL`` value wrong, this test cannot
+    that created it. If the module honestly omits either attribute, this test cannot
     evaluate the linked-origin contradiction and records xfail. A malformed
-    present Boolean is a hard wrong-result finding. Once the module claims the
+    present Boolean is a hard wrong-result finding, and CK_FALSE contradicts the
+    call that made the key ("if and only if", v3.2 section 4.8). Once the module claims the
     key is local, a wrong ``CKA_KEY_GEN_MECHANISM`` contradicts the generated
     key's known origin and is a failure. Each present field is evaluated
     independently so one omitted field cannot hide a contradiction in the other.
@@ -292,14 +292,14 @@ def _classify_generated_key_origin_invariant(
                 )
             )
         elif local_value is not True:
-            deviations.append(
+            hard_results.append(
                 record_as(
-                    "honest_deviation",
+                    "self_contradiction",
                     kind="metadata",
                     label=label,
                     operation="C_GetAttributeValue",
                     mechanism="CKM_AES_KEY_GEN",
-                    summary=f"{label}: CKA_LOCAL is not True (isolated wrong value)",
+                    summary=f"{label}: CKA_LOCAL is False, but the module generated the key",
                     detail={
                         "attribute": {"name": "CKA_LOCAL", "id": int(CKA_LOCAL)},
                         "expected": True,
@@ -386,6 +386,7 @@ def _read_ulong_attr_state(
     raw: Any, session: int, handle: int, attr_type: int
 ) -> tuple[_UlongAttrState, int | None]:
     """Read a CK_ULONG-like attribute while preserving unsupported/unavailable states."""
+    name = ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}")
     query = CK_ATTRIBUTE()
     query.type = attr_type
     query.pValue = None
@@ -398,15 +399,15 @@ def _read_ulong_attr_state(
         xfail_as(
             "not_operational",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             expected=CKR_OK,
             actual=rv,
-            summary=f"C_GetAttributeValue({attr_type:#x}) returned {ckr_name(rv)}",
+            summary=f"C_GetAttributeValue({name}) returned {ckr_name(rv)}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
             },
@@ -417,13 +418,13 @@ def _read_ulong_attr_state(
         fail_as(
             "wrong_result",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
-            summary=f"attribute {attr_type:#x}: malformed CK_ULONG length {query.ulValueLen}",
+            summary=f"{name}: malformed CK_ULONG length {query.ulValueLen}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
                 "expected": ctypes.sizeof(CK_ULONG),
@@ -444,15 +445,15 @@ def _read_ulong_attr_state(
         xfail_as(
             "not_operational",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             expected=CKR_OK,
             actual=rv,
-            summary=f"C_GetAttributeValue({attr_type:#x}) returned {ckr_name(rv)}",
+            summary=f"C_GetAttributeValue({name}) returned {ckr_name(rv)}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
             },
@@ -461,13 +462,13 @@ def _read_ulong_attr_state(
         fail_as(
             "wrong_result",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
-            summary=f"attribute {attr_type:#x}: malformed CK_ULONG length {attr.ulValueLen}",
+            summary=f"{name}: malformed CK_ULONG length {attr.ulValueLen}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
                 "expected": ctypes.sizeof(CK_ULONG),
@@ -533,14 +534,14 @@ def _classify_imported_key_origin_invariant(
                     )
                 )
         elif local_value is not False:
-            deviations.append(
+            hard_results.append(
                 record_as(
-                    "honest_deviation",
+                    "self_contradiction",
                     kind="metadata",
                     label=label,
                     operation="C_GetAttributeValue",
                     inherit_mechanism=False,
-                    summary=f"{label}: CKA_LOCAL is not False (isolated wrong value)",
+                    summary=f"{label}: CKA_LOCAL is True, but the module did not generate the key",
                     detail={
                         "attribute": {"name": "CKA_LOCAL", "id": int(CKA_LOCAL)},
                         "expected": False,

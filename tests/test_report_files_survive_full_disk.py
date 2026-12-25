@@ -45,7 +45,7 @@ def _fill_the_disk(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
 
 
 def _late_end(path: Path) -> None:
-    test_cmd._add_late_end(Path("m.so"), 1, "changed its exit code", "json", str(path), None)
+    test_cmd._add_late_end(Path("m.so"), 1, "changed its exit code", "json", str(path), None, True)
 
 
 WRITERS: list[tuple[str, str, Callable[[Path], None]]] = [

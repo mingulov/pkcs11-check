@@ -154,10 +154,14 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
             env={**os.environ, RUN_ENV: raw},
             close_fds=False,  # a shell gives ``<(...)`` to the command as an open file
         )
-        stopped_by, interrupted = _wait(process)
+        stopped_by, interrupted, killed = _wait(process)
         returncode = process.returncode
         # An ordinary exit after Ctrl-C is the answer to it, not a decision of the module.
-        stopped = stopped_by is not None or (interrupted and _is_answer_to_interrupt(returncode))
+        stopped = (
+            stopped_by is not None
+            or killed
+            or (interrupted and _is_answer_to_interrupt(returncode))
+        )
         planned = None
         for path in Path(raw).glob(f"{_EXIT}*"):
             planned = int(path.name.removeprefix(_EXIT))
@@ -189,16 +193,30 @@ def _is_answer_to_interrupt(returncode: int) -> bool:
     return returncode in (-signal.SIGINT, control_c_exit) or 0 <= returncode < 256
 
 
-def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool]:
+def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
     """Wait for the run and pass on signals.
 
-    Return the signal that was sent to end it, and whether there was a Ctrl-C.
+    Return the signal that was sent to end it, whether there was a Ctrl-C, and whether it took a
+    second one: Python cannot react to the first while a call of the module does not return, so
+    the second ends the process.
     """
     stopped_by: list[int] = []
-    interrupts: list[int] = []
+    interrupts: list[float] = []
+    killed: list[bool] = []
 
     def pass_on(number: int, _frame: Any) -> None:
-        (interrupts if number == signal.SIGINT else stopped_by).append(number)
+        if number == signal.SIGINT:
+            now = time.monotonic()
+            if interrupts and now - interrupts[0] >= _ONE_INTERRUPT_S:
+                killed.append(True)
+                process.kill()
+                return
+            if not interrupts:
+                with contextlib.suppress(OSError):
+                    os.write(2, b"\nInterrupted. Press Ctrl+C again to end a call that hangs.\n")
+            interrupts.append(now)
+        else:
+            stopped_by.append(number)
         if sys.platform != "win32":  # Windows gives Ctrl-C to both processes
             process.send_signal(number)
 
@@ -215,7 +233,11 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool]:
             signal.signal(number, handler)
     # A run that still reached its end was not stopped by the signal.
     ended = bool(stopped_by) and process.returncode == -stopped_by[0]
-    return stopped_by[0] if ended else None, bool(interrupts)
+    return stopped_by[0] if ended else None, bool(interrupts), bool(killed)
+
+
+#: Two interrupts in this time are one Ctrl-C that arrived twice.
+_ONE_INTERRUPT_S = 1.0
 
 
 def _take_one_interrupt() -> None:
@@ -226,7 +248,7 @@ def _take_one_interrupt() -> None:
 
     def interrupt(number: int, frame: Any) -> None:
         now = time.monotonic()
-        if now - last[0] >= 1:
+        if now - last[0] >= _ONE_INTERRUPT_S:
             last[0] = now
             signal.default_int_handler(number, frame)
 

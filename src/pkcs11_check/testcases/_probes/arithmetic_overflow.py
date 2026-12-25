@@ -252,11 +252,11 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
     _set_ulong_attr(pub_tmpl[1], CKA_PARAMETER_SET, param_set)
     _set_bool_attr(pub_tmpl[2], CKA_TOKEN, pub_token)
 
-    priv_tmpl = (CK_ATTRIBUTE * 4)()
+    # The standard forbids CKA_PARAMETER_SET for the private key (v3.2 table 288, footnote 4).
+    priv_tmpl = (CK_ATTRIBUTE * 3)()
     _set_bool_attr(priv_tmpl[0], CKA_DECAPSULATE, priv_decapsulate)
-    _set_ulong_attr(priv_tmpl[1], CKA_PARAMETER_SET, param_set)
-    _set_bool_attr(priv_tmpl[2], CKA_TOKEN, priv_token)
-    _set_bool_attr(priv_tmpl[3], CKA_EXTRACTABLE, priv_extractable)
+    _set_bool_attr(priv_tmpl[1], CKA_TOKEN, priv_token)
+    _set_bool_attr(priv_tmpl[2], CKA_EXTRACTABLE, priv_extractable)
 
     keygen = CK_MECHANISM()
     keygen.mechanism = CKM_ML_KEM_KEY_PAIR_GEN

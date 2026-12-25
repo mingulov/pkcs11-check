@@ -182,7 +182,7 @@ _ORIGIN_INVARIANT_ARMS = [
             "mechanism_state": "unavailable",
             "mechanism_value": None,
         },
-        "honest_deviation",
+        "self_contradiction",
     ),
     (
         "absent-local-unsupported-mechanism",

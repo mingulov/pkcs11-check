@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -24,6 +25,7 @@ from pkcs11_check.classification import (
     record_as,
     xfail_as,
 )
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_bytes, mech_gcm, mech_oaep, mech_pss
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -69,7 +71,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
-from pkcs11_check.testcases._local_verify import rsa_pss_local_any_salt
+from pkcs11_check.testcases._local_verify import rsa_pss_local_any_salt, rsa_pss_local_recover_mgf
 from pkcs11_check.testcases._rsa_export import (
     read_rsa_private_key_or_xfail,
     read_rsa_public_key_or_xfail,
@@ -361,8 +363,28 @@ def _sign_pss_and_check(
             mechanism=f"CKM_{case.name}",
             actual=exc.rv,
         )
-    if rsa_pss_local_any_salt(host_key, data, sig, case.host, case.host):
-        return None  # test_pss_parameter_fidelity.py looks at the length of the salt
+    # test_pss_parameter_fidelity.py looks at the length of the salt.
+    try:
+        if rsa_pss_local_any_salt(host_key, data, sig, case.host, case.host):
+            return None
+    except UnsupportedAlgorithm:
+        note(f"CKM_{case.name}: the host cannot verify the signature", ComplianceLevel.STANDARD)
+        return None
+    asked = f"MGF1-{case.host.name.upper()}"
+    try:
+        used = rsa_pss_local_recover_mgf(host_key, data, sig, case.host)
+        found = used and f"is valid with MGF1-{used.name.upper()}, but {asked} was requested"
+    except UnsupportedAlgorithm:
+        found = f"is not valid with {asked}, and the host cannot try every other hash for MGF1"
+    if found:
+        return record_as(
+            "honest_deviation",
+            kind="metadata",
+            label=f"CKM_{case.name}:MGF1 hash",
+            operation="C_Sign",
+            mechanism=f"CKM_{case.name}",
+            summary=f"the signature of CKM_{case.name} {found}",
+        )
     return record_as(
         "wrong_result",
         kind="crypto",

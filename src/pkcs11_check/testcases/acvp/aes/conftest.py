@@ -60,6 +60,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     detection = _probe_cts_variant(config)
 
+    if detection.status is _CtsDetectionStatus.LENGTH_REFUSED:
+        _skip_vectors_of_refused_lengths(detection, cts_variant_items, sentinel_selected)
+        return
+
     if detection.status is not _CtsDetectionStatus.DETECTED:
         # A standalone exact selection may contain only a vector node.  Do not
         # turn that selected test into a collection-time skip: its normal
@@ -98,6 +102,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(
                 pytest.mark.skip(reason=f"Module implements CS{variant}, skipping CS{v} vectors")
             )
+
+
+def _skip_vectors_of_refused_lengths(
+    detection: _CtsDetectionResult, by_variant: dict[str, list[pytest.Item]], reported: bool
+) -> None:
+    """Leave the vectors that can be judged, and one other as reporter if there is none."""
+    for variant, items in by_variant.items():
+        for item in items:
+            if variant not in detection.possible_variants:
+                item.add_marker(pytest.mark.skip(reason=f"Module does not implement CS{variant}"))
+                continue
+            params: dict[str, Any] = getattr(getattr(item, "callspec", None), "params", {})
+            vector = params.get("vec", {})
+            if detection.fits(variant, vector.get("pt", vector.get("ct", b"x"))):
+                continue
+            if reported:
+                reason = "CKM_AES_CTS refuses a length that is not a multiple of 16"
+                item.add_marker(pytest.mark.skip(reason=f"{reason}: see test_cts_variant_detected"))
+            reported = True
 
 
 def _detection_skip_reason(detection: _CtsDetectionResult) -> str:

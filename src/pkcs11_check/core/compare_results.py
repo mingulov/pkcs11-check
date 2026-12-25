@@ -47,7 +47,7 @@ from pkcs11_check.core.report_log import (
     map_report_record_outcome,
     marker_attempt_scope,
 )
-from pkcs11_check.core.run_metrics import run_is_incomplete
+from pkcs11_check.core.run_metrics import run_is_incomplete, unit_has_no_test
 
 StatusClass = Literal["failure", "skipped", "pass", "unknown"]
 
@@ -178,6 +178,8 @@ def project_results(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, 
     merged = bool(data.get("shards"))
     target_map: dict[str, str] = {}
     for unit in units:
+        if unit_has_no_test(unit):
+            continue
         target = normalize_target(str(unit.get("target", "")))
         status = str(unit.get("status", "unknown"))
         if merged and target in target_map:

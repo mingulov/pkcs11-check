@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
+from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -698,8 +699,8 @@ def _raise_unproven_close(*, label: str, handle: int, close_rv: int) -> NoReturn
         actual=close_rv,
         summary=(
             f"{label}: C_CloseSession returned {ckr_name(close_rv)} instead of "
-            "CKR_OK, so the session was never proven closed and the stale "
-            "premise is unproven"
+            "CKR_OK, so the session may still be open and "
+            "a use of the old handle would show nothing"
         ),
         detail={"handle": handle},
     )
@@ -1006,7 +1007,7 @@ class TestActiveSearchInvalidation:
                     actual=rv_init,
                     summary=(
                         f"{label}: pre-close C_FindObjectsInit returned "
-                        f"{ckr_name(rv_init)}, so the resurrection premise is unproven"
+                        f"{ckr_name(rv_init)}, so a use of the old handle would show nothing"
                     ),
                     detail={"handle": s1, "staged_handle": key},
                 )
@@ -1049,7 +1050,7 @@ class TestActiveSearchInvalidation:
                     summary=(
                         f"{label}: pre-close search returned {ckr_name(rv_pre)} with "
                         f"hits {pre_hits} instead of the staged object {key}, so the "
-                        "resurrection premise is unproven"
+                        "use of the old handle would show nothing"
                     ),
                     detail={
                         "handle": s1,
@@ -1202,8 +1203,8 @@ class TestActiveSearchInvalidation:
                             summary=(
                                 f"{label}: staged session object {staged} survived "
                                 f"C_CloseSession({s1}) and is still live on reopened "
-                                f"session {s2} (object-lifetime persistence, QC9b "
-                                "territory; not resurrected search state)"
+                                f"session {s2} (the object outlived its session; "
+                                "this is not resurrected search state)"
                             ),
                             detail={
                                 "stale_handle": s1,
@@ -1427,6 +1428,8 @@ class TestSessionEdgeRegressions:
             # rather than passing CKR_OK (0) which would mis-route to accepted_invalid.
             if not hasattr(exc, "rv"):
                 raise
+            if exc.rv not in (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID):
+                require_rsa_pair(rs, exc.rv, 2048, {})  # else the size was not the reason
             classify_negative_rv(
                 exc.rv,
                 (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID),
