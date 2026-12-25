@@ -26,7 +26,6 @@ Phase G remaining:
 
 Tier 1 stragglers:
 - CKM_AES_CMAC_GENERAL
-- CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS
 
 Most modules do not support these - tests skip cleanly.
 """
@@ -1358,15 +1357,11 @@ class TestShakeXof:
 
 
 class TestMlDsaExternalMu:
-    """CKM_ML_DSA_EXTERNAL_MU and CKM_ML_DSA_EXTERNAL_MU_GEN."""
+    """CKM_ML_DSA_EXTERNAL_MU. test_uncommon_mechanisms.py has CKM_ML_DSA_EXTERNAL_MU_GEN."""
 
     def test_external_mu_availability(self, p11_raw_session: Any) -> None:
         if not p11_raw_session.has_mechanism("ML_DSA_EXTERNAL_MU"):
             pytest.skip("CKM_ML_DSA_EXTERNAL_MU not supported")
-
-    def test_external_mu_gen_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("ML_DSA_EXTERNAL_MU_GEN"):
-            pytest.skip("CKM_ML_DSA_EXTERNAL_MU_GEN not supported")
 
 
 # ---------------------------------------------------------------------------
@@ -1441,11 +1436,6 @@ class TestTier1Stragglers:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-
-    def test_ec_key_pair_gen_w_extra_bits_availability(self, p11_raw_session: Any) -> None:
-        """CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS."""
-        if not p11_raw_session.has_mechanism("EC_KEY_PAIR_GEN_W_EXTRA_BITS"):
-            pytest.skip("CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS not supported")
 
 
 # ---------------------------------------------------------------------------
