@@ -661,11 +661,11 @@ def _note_staging_refusal(
         return C.record_as(
             "wrong_result",
             kind="crypto",
-            label=f"QC7c {leg} staging",
+            label=f"{leg} staging",
             operation=operation,
             inherit_mechanism=False,
             actual=exc.rv,
-            summary=f"QC7c {leg} staging: {verdict_text(exc)}",
+            summary=f"{leg} staging: {verdict_text(exc)}",
         )
     if not is_standard_ckr(exc.rv) and not is_vendor_defined_ckr(exc.rv):
         return C.record_as(
