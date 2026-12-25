@@ -25,6 +25,7 @@ from _pytest.outcomes import Failed
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_simple,
@@ -72,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._tls_recorders import (
     _record_relation_mismatch as _record_relation_mismatch,
 )
@@ -505,20 +507,15 @@ def _derive_wtls_key_material_invalid_digest(
         server_random=_SERVER_RANDOM,
         iv_size_bits=64,
     )
-
-    def operation() -> None:
-        _derive_key_material_to_params(
-            rs,
-            base_key,
-            _wtls_derived_secret_attrs(),
-            mech,
-        )
-
-    try:
-        _classify_invalid_wtls_digest(operation, label=label)
-    finally:
-        out = mech.key_mat_out
-        destroy_returned_handles(rs, out.hMacSecret, out.hKey)
+    attrs = _wtls_derived_secret_attrs()
+    judge_refused_key_material(
+        rs,
+        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        mech.key_mat_out,
+        _WTLS_INVALID_DIGEST_REJECT_RVS,
+        label=label,
+        mechanism=ckm_name(mechanism),
+    )
 
 
 def _derive_wtls_key_material_template_conflict(
@@ -535,30 +532,20 @@ def _derive_wtls_key_material_template_conflict(
         client_random=_CLIENT_RANDOM,
         server_random=_SERVER_RANDOM,
     )
-    exc: AssertionError | None = None
-    try:
-        _derive_key_material_to_params(
-            rs,
-            base_key,
-            {
-                CKA_CLASS: CKO_SECRET_KEY,
-                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                CKA_SENSITIVE: True,
-                CKA_EXTRACTABLE: True,
-                CKA_TOKEN: False,
-            },
-            mech,
-        )
-    except AssertionError as caught:
-        exc = caught
-    finally:
-        out = mech.key_mat_out
-        destroy_returned_handles(rs, out.hMacSecret, out.hKey)
-
-    reject_or_classify(
-        exc,
+    attrs = {
+        CKA_CLASS: CKO_SECRET_KEY,
+        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+        CKA_SENSITIVE: True,
+        CKA_EXTRACTABLE: True,
+        CKA_TOKEN: False,
+    }
+    judge_refused_key_material(
+        rs,
+        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        mech.key_mat_out,
         _WTLS_TEMPLATE_CONFLICT_REJECT_RVS,
         label=label,
+        mechanism=ckm_name(mechanism),
     )
 
 

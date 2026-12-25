@@ -26,6 +26,7 @@ from _pytest.outcomes import Failed
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_ssl3_key_mat,
@@ -89,6 +90,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._tls_recorders import (
@@ -103,7 +105,6 @@ from pkcs11_check.testcases._tls_recorders import (
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     is_known_refusal,
-    reject_or_classify,
 )
 
 pytestmark = pytest.mark.keymgmt
@@ -460,36 +461,20 @@ def _derive_tls_key_material_template_conflict(
     label: str,
 ) -> None:
     """Verify TLS key material rejects template protection values that differ."""
-    exc: AssertionError | None = None
-    try:
-        _derive_key_material_to_params(
-            rs,
-            base_key,
-            {
-                CKA_CLASS: CKO_SECRET_KEY,
-                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                CKA_SENSITIVE: True,
-                CKA_EXTRACTABLE: True,
-                CKA_TOKEN: False,
-            },
-            mech,
-        )
-    except AssertionError as caught:
-        exc = caught
-    finally:
-        out = mech.key_mat_out
-        destroy_returned_handles(
-            rs,
-            out.hClientMacSecret,
-            out.hServerMacSecret,
-            out.hClientKey,
-            out.hServerKey,
-        )
-
-    reject_or_classify(
-        exc,
+    attrs = {
+        CKA_CLASS: CKO_SECRET_KEY,
+        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+        CKA_SENSITIVE: True,
+        CKA_EXTRACTABLE: True,
+        CKA_TOKEN: False,
+    }
+    judge_refused_key_material(
+        rs,
+        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        mech.key_mat_out,
         _TLS_TEMPLATE_CONFLICT_REJECT_RVS,
         label=label,
+        mechanism=ckm_name(mech.ck.mechanism),
     )
 
 

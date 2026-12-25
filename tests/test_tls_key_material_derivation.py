@@ -34,7 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases import test_tls12
+from pkcs11_check.testcases import _left_keys, test_tls12
 
 _TLS10_KDF_EXPECTED_HEX = "023d49a0cea8ad8071bf64519dc8f45bd302c1db3e33d39d1f21c548d05194aa"
 _TLS12_KDF_CONTEXT_EXPECTED_HEX = "5c0125c5f281488f681349499f252df0d29934469aabc15136b0a6a78a4b39d7"
@@ -275,7 +275,8 @@ def test_tls_key_material_rejects_template_protection_conflict(
         classifier_calls.append((exc, expected_rvs, label))
 
     monkeypatch.setattr(test_tls12, "_derive_key_material_to_params", _rejecting_key_material)
-    monkeypatch.setattr(test_tls12, "reject_or_classify", _reject_or_classify, raising=False)
+    monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
+    monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 
     test_tls12.TestTLS10PreMasterKeyGen().test_tls_key_and_mac_rejects_template_protection_conflict(
         _tls_key_material_session(_FakeRaw())
