@@ -87,7 +87,7 @@ def test_a_fault_of_the_preflight_itself_is_not_laid_on_the_module(
     assert manifest.error == "preflight exited with code 1"
 
 
-@pytest.mark.parametrize("output", ["json", "text"])
+@pytest.mark.parametrize("output", ["json", "rich"])
 def test_test_command_reports_a_module_that_exits_while_loaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
 ) -> None:
@@ -117,7 +117,7 @@ def test_a_module_that_changes_directory_leaves_relative_paths_usable(
     manifest = run_preflight_subprocess(
         module, interface="auto", slot=0, timeout=60, output_path=Path("manifest.json")
     )
-    result = PlainCliRunner().invoke(app, ["test", "-m", str(module), "--output", "text"])
+    result = PlainCliRunner().invoke(app, ["test", "-m", str(module), "--output", "rich"])
 
     # The answer is about the module, not about a file that the harness cannot find.
     assert manifest.reason == "module_unloadable", manifest.error
