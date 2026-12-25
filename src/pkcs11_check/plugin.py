@@ -259,6 +259,7 @@ from pkcs11_check._vector_effect import (
 )
 from pkcs11_check.core import child_progress, device_gone
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
+from pkcs11_check.core.bounded_output import shorten
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
@@ -1223,6 +1224,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         _name_missing_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)
+        report.sections = [(name, shorten(name, text)) for name, text in report.sections]
     if report.when == "setup" and report.failed:
         # Also with a session for a whole file: pytest tries that only for the first test.
         device_gone.note_failed_test(item.nodeid, report.start)

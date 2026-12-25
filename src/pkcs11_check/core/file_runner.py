@@ -16,7 +16,6 @@ import tempfile
 import threading
 import time
 import warnings
-from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -473,6 +472,7 @@ from pkcs11_check.core._unit_tests import (
     tests_in_unit,
     tests_with_a_result,
 )
+from pkcs11_check.core.bounded_output import BoundedCapture
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
 from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
@@ -1658,64 +1658,6 @@ def _join_readers_bounded(threads: list[threading.Thread], *, grace: float) -> N
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
 
-_CAPTURE_MAX_BYTES = 1024 * 1024
-_CAPTURE_HEAD_BYTES = 512 * 1024
-
-
-class _BoundedCapture:
-    """Retain at most ``max_bytes`` of a child stream: head + tail (F-021).
-
-    The pump keeps draining (a capped reader must never block the child), but
-    retention is the first ``head_bytes`` plus the last ``max_bytes -
-    head_bytes``. Past the cap, ``getvalue`` splices in a marker with explicit
-    omitted/total counts. The diagnostic tail -- the evidence that explains a
-    timeout -- always survives.
-    """
-
-    def __init__(
-        self,
-        label: str,
-        *,
-        max_bytes: int = _CAPTURE_MAX_BYTES,
-        head_bytes: int = _CAPTURE_HEAD_BYTES,
-    ) -> None:
-        self._label = label
-        self._max_bytes = max_bytes
-        self._head_bytes = min(head_bytes, max_bytes)
-        self._head = bytearray()
-        self._tail: deque[bytes] = deque()
-        self._tail_bytes = 0
-        self._total = 0
-
-    def write(self, chunk: bytes) -> None:
-        if not chunk:
-            return
-        self._total += len(chunk)
-        if len(self._head) < self._head_bytes:
-            room = self._head_bytes - len(self._head)
-            self._head += chunk[:room]
-            chunk = chunk[room:]
-            if not chunk:
-                return
-        self._tail.append(chunk)
-        self._tail_bytes += len(chunk)
-        tail_cap = self._max_bytes - self._head_bytes
-        while self._tail_bytes > tail_cap:
-            self._tail_bytes -= len(self._tail.popleft())
-
-    def getvalue(self) -> bytes:
-        if self._total <= self._max_bytes:
-            return bytes(self._head) + b"".join(self._tail)
-        tail = b"".join(self._tail)
-        shown = len(self._head) + len(tail)
-        marker = (
-            f"\n... [pkcs11-check: {self._label} truncated, "
-            f"{self._total - shown} bytes omitted "
-            f"(showing {shown} of {self._total} bytes)] ...\n"
-        ).encode("ascii")
-        return bytes(self._head) + marker + tail
-
-
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
     """SIGKILL a unit child's whole process group/tree (F-022).
 
@@ -1934,8 +1876,8 @@ def _run_subprocess_tee(
     )
     if lane is not None:
         lane.attach(proc)
-    stdout_buf = _BoundedCapture("stdout")
-    stderr_buf = _BoundedCapture("stderr")
+    stdout_buf = BoundedCapture("stdout")
+    stderr_buf = BoundedCapture("stderr")
 
     # Drain each pipe in its own thread rather than selecting over the pipe fds:
     # selectors.select() on an OS pipe is POSIX-only (Windows select() accepts
@@ -1944,7 +1886,7 @@ def _run_subprocess_tee(
     # pipe buffer cannot deadlock the child.
     console_lock = threading.Lock()
 
-    def _pump(stream: IO[bytes], buf: _BoundedCapture, is_stdout: bool) -> None:
+    def _pump(stream: IO[bytes], buf: BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
         display_gone = False
         try:
