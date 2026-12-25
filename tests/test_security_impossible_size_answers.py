@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import types_std as t
 from pkcs11_check.testcases._probes import arithmetic_overflow as probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
@@ -142,8 +143,23 @@ def test_right_answer_passes(name: str, monkeypatch: pytest.MonkeyPatch) -> None
 @pytest.mark.parametrize("name", [name for name, case in _CASES.items() if not case[2]])
 def test_accepted_size_fails(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     _answer(monkeypatch, "rv=0\n")
-    with pytest.raises(pytest.fail.Exception, match="accepted invalid"):
+    C.clear()
+    # The key type fixes the length of a DES3 key, so nothing got a wrong size there.
+    ignored = name == "des3_size"
+    with pytest.raises(pytest.fail.Exception, match="ignored" if ignored else "accepted invalid"):
         assert_runs(_CASES[name][0])
+    found = C.strongest_record(C.get_records())
+    assert found is not None and found.outcome == "fail"
+    assert found.severity == ("MEDIUM" if ignored else "CRITICAL")
+
+
+def test_a_crash_after_the_answer_is_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module may accept the size, and only then use the memory that it did not get."""
+    crashed = ProbeResult(-11, "rv=0\n", "")
+    monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: crashed)
+    C.clear()
+    with pytest.raises(pytest.fail.Exception, match="signal 11"):
+        assert_runs(_key_size("DES3"))
 
 
 @pytest.mark.parametrize("name", _CASES)

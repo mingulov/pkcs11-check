@@ -100,6 +100,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_TYPE_INVALID,
 )
+from pkcs11_check.testcases._asked_attributes import (
+    fail_if_made_differently,
+    told_before_a_failure,
+)
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._closed_value import read_closed
@@ -870,6 +874,10 @@ class TestKeyUsageRestrictions:
             # there is no absence branch left to fabricate a value.
             value_present = CKA_VALUE in attrs
             if value_present:
+                # One of the two is enough to protect the value.
+                sensitive = told_before_a_failure(rs, key_h, CKA_SENSITIVE)
+                if sensitive is False:
+                    fail_if_made_differently(rs, key_h, CKA_EXTRACTABLE, False, "C_GenerateKey")
                 fail_as(
                     "self_contradiction",
                     kind="policy",

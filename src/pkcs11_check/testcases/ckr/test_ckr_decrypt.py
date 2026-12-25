@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._well_formed import fail_if_start_contradicts, judge_valid_start
@@ -318,6 +319,7 @@ class TestDecryptDataErrors:
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
             if rv == CKR_OK:
                 if not exp.allow_success:
+                    fail_if_made_differently(rs, key, CKA_DECRYPT, False, "C_GenerateKey")
                     classify(
                         "accepted_invalid",
                         kind="policy",

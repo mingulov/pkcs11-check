@@ -282,10 +282,15 @@ def share_requests(write: Callable[[dict[str, Any]], object] | None, worker: str
 
 
 def note_request(field: str, *kinds: tuple[object, ...]) -> None:
-    """Add ``kinds`` to the report log of this process, if it has one."""
+    """Add ``kinds`` to the report log of this process, if it has one.
+
+    A refusal may have a reason that is gone later, but a function that the module does not
+    have cannot appear. So a call of one is compared with the whole run.
+    """
     if _request_log is not None:
         for kind in kinds:
-            _request_log.add(field, kind)
+            missing = field == ASSUMED_NEW and isinstance(kind, ObjectCall)
+            _request_log.add(ASSUMED_NEVER if missing else field, kind)
 
 
 def _is_operation(asked: Asked) -> bool:

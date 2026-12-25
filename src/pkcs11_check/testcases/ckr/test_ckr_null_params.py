@@ -29,8 +29,6 @@ pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 def _null_result(func_name: str, rc: int, out: str, err: str) -> int:
     """The code that ``func_name`` gave for a NULL argument. A crash of the module is a failure."""
     assert_subprocess_completed(rc, out, err, context=f"{func_name}(NULL)")
-    if any(line.startswith("CKR:") and line.endswith(":not_exported") for line in out.splitlines()):
-        pytest.skip(f"{func_name} is not an exported symbol, so the call was not made")
     ckr = printed_rv(out)
     assert ckr is not None, f"{func_name}: unexpected output: {out} | stderr: {err}"
     return ckr
@@ -79,19 +77,12 @@ class TestNullParameters:
     def test_open_session_null_handle(self, p11_config: Any) -> None:
         """C_OpenSession with NULL phSession -> CKR_ARGUMENTS_BAD or segfault.
 
-        Most modules don't export C_OpenSession as a direct symbol - only via
-        CK_FUNCTION_LIST. The probe runs at Level.SESSION (init + slot discovery,
-        no login), then resolves the direct exported symbol and calls it with a
-        NULL output handle; a module that doesn't export it emits ``:not_exported``.
+        The probe runs at Level.SESSION (init + slot discovery, no login), then makes
+        the call through the function list of the module.
         """
-        module = str(p11_config.module)
         result = run_probe(
             "ckr_null_params_session",
-            {
-                "module_path": module,
-                "slot_id": p11_config.slot,
-                "extra": {"module_path": module},
-            },
+            {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -104,17 +95,12 @@ class TestNullParameters:
 
         Runs at Level.LOGIN: the probe infra opens a logged-in session (the PIN
         travels only via the ``_P11CHECK_PIN`` env var, never embedded in source or
-        params -- Invariant I3), then the probe calls the direct exported symbol with
-        a NULL buffer.
+        params -- Invariant I3), then the probe calls the function of the function list
+        with a NULL buffer.
         """
-        module = str(p11_config.module)
         result = run_probe(
             "ckr_null_params_login",
-            {
-                "module_path": module,
-                "slot_id": p11_config.slot,
-                "extra": {"module_path": module},
-            },
+            {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
             pin=pin_from_config(p11_config),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),

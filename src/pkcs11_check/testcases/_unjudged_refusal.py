@@ -216,7 +216,7 @@ class MissingCall(NamedTuple):
     """A call for which the module said that it has no function."""
 
     call: ObjectCall
-    #: The module had accepted the same before. What it accepts later says nothing about it.
+    #: The module had accepted the same before. The end of the run looks at the later tests.
     worked: bool
 
 

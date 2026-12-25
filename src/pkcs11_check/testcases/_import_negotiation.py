@@ -14,7 +14,9 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.raw.known_state import session_state
+from pkcs11_check.core.call_counters import probes_started
+from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.known_state import content, session_state
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     Kind,
@@ -136,6 +138,7 @@ def reset_import_negotiation_cache() -> None:
     _ACCEPTED_SIZES.clear()
     _TAKEN_TYPES.clear()
     _UNLESS_TAKEN.clear()
+    _IN_THE_WAY.clear()
 
 
 def _next_import_label() -> bytes:
@@ -243,11 +246,19 @@ def _is_secret_key(attrs: Mapping[Any, Any]) -> bool:
     return attrs.get(CKA_CLASS) == CKO_SECRET_KEY and isinstance(attrs.get(CKA_VALUE), bytes)
 
 
-def _may_be_in_use(rs: Any, attrs: Mapping[Any, Any]) -> bool:
+#: What the searches of `_may_be_in_use` found, for the present content of the token only.
+_IN_THE_WAY: dict[object, dict[object, bool]] = {}
+
+
+def _may_be_in_use(rs: Any, attrs: Mapping[Any, Any], *, ask_again: bool = True) -> bool:
     """Whether an object may exist that is a good reason to refuse ``attrs``.
 
     A module may allow a label, an ID or a value only once. How it compares values is its own
     affair, so any object of the class counts. Private objects are seen by the user only.
+
+    Without ``ask_again`` an earlier answer is used while no call changed the token since then.
+    That is not enough for a request that was accepted before: whether it is a failure now
+    depends on the answer, and somebody else may use the token too.
     """
     from pkcs11_check.raw.pack import template
     from pkcs11_check.raw.recipes import find_objects, pack_attrs
@@ -255,12 +266,21 @@ def _may_be_in_use(rs: Any, attrs: Mapping[Any, Any]) -> bool:
     state = session_state(rs.sh)
     if state is None or state[2] != CKU_USER:
         return True
-    names = [name for name in (CKA_CLASS, CKA_LABEL, CKA_ID) if name in attrs]
+    now = (state, content(), probes_started())
+    if ask_again or now not in _IN_THE_WAY or not isinstance(rs.raw, RawPKCS11):
+        _IN_THE_WAY.clear()
+    known = _IN_THE_WAY.setdefault(now, {})
+
+    def exists(name: Any) -> bool:
+        wanted = (name, attrs[name])
+        if wanted not in known:
+            known[wanted] = bool(
+                find_objects(rs.raw, rs.sh, template(*pack_attrs({name: attrs[name]})))
+            )
+        return known[wanted]
+
     try:
-        return any(
-            find_objects(rs.raw, rs.sh, template(*pack_attrs({name: attrs[name]})))
-            for name in names
-        )
+        return any(exists(name) for name in (CKA_CLASS, CKA_LABEL, CKA_ID) if name in attrs)
     except CkrAssertionError:
         return True
 
@@ -570,13 +590,16 @@ def create_object_negotiated(
         if takes_new is False:
             excused, kinds = False, _refused_kinds(rs, forms, order)
         else:
-            excused = _may_be_in_use(rs, base)
+            excused = _may_be_in_use(rs, base, ask_again=False)
             kinds = tuple(kind for each in refusals for kind in each.unless_before)
         # What this process had accepted may still exist, so that this one is a duplicate.
         kinds = tuple(kind for kind in dict.fromkeys(kinds) if kind not in ever_accepted)
-        unless = () if excused else kinds
         proven_working = takes_new or _still_takes_what_it_took(rs, base, purpose)
-        stopped = seen_accepted and not proven_working and not excused
+        stopped = seen_accepted and not proven_working
+        if stopped and takes_new is not False:
+            excused = _may_be_in_use(rs, base)  # an earlier answer neither blames nor excuses
+            stopped = not excused
+        unless = () if excused else kinds
         for each in refusals:
             each.unless_before = ()  # `refused` below speaks for all of them
         exc.accepted_before = stopped

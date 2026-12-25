@@ -36,7 +36,7 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, gives_no_reason, is_standard_ckr
 from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
 
 if TYPE_CHECKING:
@@ -124,7 +124,7 @@ def _probe_profile_login(
                 int(CKR_PIN_LOCKED): "pin_locked",
                 int(CKR_TOKEN_NOT_RECOGNIZED): "token_not_recognized",
             }.get(rv, "error")
-            result = LoginProbe(status, f"C_Login returned 0x{rv:08x}")
+            result = _unclear_login(rv) if status == "error" else LoginProbe(status, _said(rv))
     except ProfileAuthenticationError as exc:
         result = LoginProbe("error", str(exc))
     except Exception as exc:
@@ -138,6 +138,19 @@ def _probe_profile_login(
             if result.status == "ok":
                 result = LoginProbe("error", str(exc))
     return result
+
+
+def _said(rv: int) -> str:
+    return f"C_Login returned {ckr_name(rv)} (0x{rv:08x})"
+
+
+def _unclear_login(rv: int) -> LoginProbe:
+    """The login failed with a code that is not about the PIN.
+
+    Some modules answer a wrong PIN with an error that gives no reason, or one of their own.
+    """
+    names_a_reason = is_standard_ckr(rv) and not gives_no_reason(rv)
+    return LoginProbe("error", _said(rv) + ("" if names_a_reason else "; the PIN may be wrong"))
 
 
 def _pin_refusal(rv: int) -> LoginProbe | None:
@@ -310,7 +323,7 @@ def probe_login(
             return protected
         if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
             return LoginProbe("token_not_recognized")
-        return LoginProbe("error", f"C_Login returned {ckr_name(rv)} (0x{rv:08x})")
+        return _unclear_login(rv)
     finally:
         try:
             raw.C_Finalize(None)

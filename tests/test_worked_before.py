@@ -336,7 +336,7 @@ def test_only_the_same_request_contradicts(
     assert (rv.request_digest(call) in told) is same
     assert refused.value.accepted_before is same
     if not same:
-        assert notes[-1][rv.ASSUMED_NEW] == rv.request_digest(call)
+        assert notes[-1][rv.ASSUMED_NEVER] == rv.request_digest(call)
 
 
 def test_an_object_of_somebody_else_says_nothing() -> None:
@@ -493,7 +493,7 @@ def test_a_step_that_can_be_left_out_is_compared(worked: bool) -> None:
     rv.share_requests(notes.append)
     clear_notes()
     assert recipes.function_is_missing(NO, call) is not worked
-    assert [rv.ASSUMED_NEW in note for note in notes] == ([] if worked else [True])
+    assert [rv.ASSUMED_NEVER in note for note in notes] == ([] if worked else [True])
     assert len(get_notes()) == (not worked)
 
 
@@ -605,7 +605,7 @@ def _by_route(rs: Any) -> None:
 def test_a_remembered_refusal_is_judged_once(
     monkeypatch: pytest.MonkeyPatch, skip: _Step, worked: str
 ) -> None:
-    """What the module takes after the refusal does not contradict it."""
+    """The refusal is judged where it came, and not again in each test that remembers it."""
     for cache in ("_CERT_STORAGE_SUPPORTED", "_CERT_STORAGE_MISSING", "_CERT_STORAGE_VENDOR_CODE"):
         monkeypatch.setattr(x509_conftest, cache, {})
     monkeypatch.setattr(_provisioning, "_PROFILE_CACHE", {})
@@ -631,9 +631,8 @@ def test_a_remembered_refusal_is_judged_once(
         assert "CKR_FUNCTION_NOT_SUPPORTED]" in str(skipped.value)
         records = [each.reason for each in classification.get_records()]
         assert records == (["self_contradiction"] if worked == "before" else [])
-        # An earlier file may contradict the refusal where it came, and only there: a file may
-        # have had it accepted after that, and before the next test that remembers it.
-        told = any(rv.ASSUMED_NEW in note for note in notes)
+        # Another test may contradict the refusal where it came, and only there.
+        told = any(rv.ASSUMED_NEVER in note for note in notes)
         assert told is (turn == 0 and worked != "before")
         if worked == "after" and turn == 0:
             for call in accepted:

@@ -110,6 +110,10 @@ class Token(LimitedToken):
             and (self.logged_in or not attrs.get(CKA_PRIVATE))
         ]
 
+    def told(self, _raw: Any, sh: int, handle: int, attribute: int) -> Any:
+        assert handle in self.find(sh, {}), "an attribute of an object that is not there"
+        return self.objects[handle][0].get(attribute)
+
 
 def _fake(monkeypatch: pytest.MonkeyPatch, token: Token) -> None:
     def make_key(_rs: Any, _bits: int = 128, *, sh: int, attrs: Any = None, **_: Any) -> int:
@@ -149,6 +153,7 @@ def _fake(monkeypatch: pytest.MonkeyPatch, token: Token) -> None:
     monkeypatch.setattr(machine, "gen_aes_key_or_xfail", make_key)
     monkeypatch.setattr(machine, "_raw_create_object", lambda _r, sh, a: token.make(sh, a))
     monkeypatch.setattr(machine, "get_session_info", info)
+    monkeypatch.setattr(machine, "told_attribute", token.told)
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, token: Token, cls: type, name: str) -> None:

@@ -52,6 +52,7 @@ from pkcs11_check.raw.recipes import (
     get_session_info,
     read_attributes,
     to_ubyte_buf,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -104,6 +105,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
+from pkcs11_check.testcases._asked_attributes import fail_if_other, fail_if_public
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -193,6 +195,16 @@ def _create_public_object(rs: Any, sh: int, label: str, *, token: bool) -> tuple
             "session-state data object setup rejected by the provider",
         )
     raise
+
+
+def _told_private(raw: Any, sh: int, handle: int) -> Any:
+    """CKA_PRIVATE, or None if the module does not tell it."""
+    try:
+        return told_attribute(raw, sh, handle, CKA_PRIVATE)
+    except CkrAssertionError as exc:
+        if is_refusal_without_a_reason(exc.rv):
+            raise
+        return None
 
 
 def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
@@ -337,11 +349,14 @@ class TestLoginStateTransitions:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        key_h = 0
+        # A label of its own: a run that failed may have left an object of this test.
+        label = f"after-logout-{uuid.uuid4().hex[:12]}"
+        tmpl = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: label})
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
 
             # Create a private token object while logged in
-            label = "state-machine-logout-test"
             key_h = gen_aes_key_or_xfail(
                 rs,
                 attrs={
@@ -357,20 +372,12 @@ class TestLoginStateTransitions:
             rs.raw.C_Logout(test_sh)
 
             # Private objects should no longer be visible
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_LABEL: label,
-                }
-            )
             found = find_objects(rs.raw, test_sh, tmpl)
+            fail_if_public(rs, test_sh, found, label)
             assert len(found) == 0, "Private object visible after logout - still in user state"
-
-            # Re-login to clean up
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            tmpl2 = template_from_dict({CKA_LABEL: label})
-            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
+            if key_h:
+                _cleanup_owned_token_object(rs.raw, test_sh, pin_bytes, tmpl, label)
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
@@ -540,12 +547,14 @@ class TestConcurrentSessionLogin:
             s1,
             s2,
         ):
+            key_h = 0
+            label = f"logout-shared-{uuid.uuid4().hex[:12]}"
+            tmpl = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: label})
             try:
                 _login_user_raw(rs.raw, s1, pin_bytes)
 
                 # Create private token object
-                label = "logout-shared-test"
-                gen_aes_key_or_xfail(
+                key_h = gen_aes_key_or_xfail(
                     rs,
                     attrs={
                         CKA_TOKEN: True,
@@ -559,20 +568,12 @@ class TestConcurrentSessionLogin:
                 rs.raw.C_Logout(s1)
 
                 # s2 should also lose access to private objects
-                tmpl = template_from_dict(
-                    {
-                        CKA_CLASS: CKO_SECRET_KEY,
-                        CKA_LABEL: label,
-                    }
-                )
                 found = find_objects(rs.raw, s2, tmpl)
+                fail_if_public(rs, s2, found, label)
                 assert len(found) == 0, "Private object visible in s2 after logout via s1"
-
-                # Re-login to clean up
-                _login_user_raw(rs.raw, s1, pin_bytes)
-                tmpl2 = template_from_dict({CKA_LABEL: label})
-                destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl2), label)
             finally:
+                if key_h:
+                    _cleanup_owned_token_object(rs.raw, s1, pin_bytes, tmpl, label)
                 _logout_safe(rs.raw, s1)
 
 
@@ -1247,7 +1248,7 @@ class TestLogoutEffects:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            label = "priv-logout-session"
+            label = f"priv-logout-{uuid.uuid4().hex[:12]}"
             gen_aes_key_or_xfail(
                 rs,
                 attrs={
@@ -1266,6 +1267,7 @@ class TestLogoutEffects:
 
             # Should be invisible now
             found = find_objects(rs.raw, test_sh, tmpl)
+            fail_if_public(rs, test_sh, found, label)
             assert len(found) == 0, "Private session key visible after logout"
         finally:
             # Session key is gone after logout (or session close)
@@ -1287,6 +1289,9 @@ class TestLogoutEffects:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             made, kind = _create_public_object(rs, test_sh, label, token=True)
             wanted = template_from_dict({CKA_CLASS: kind, CKA_LABEL: label})
+            # Afterwards the object may be hidden, if it is a private one.
+            maker = "C_CreateObject" if kind == CKO_DATA else "C_GenerateKey"
+            fail_if_other(_told_private(rs.raw, test_sh, made), CKA_PRIVATE, False, maker)
             _logout(rs.raw, test_sh)
             if not find_objects(rs.raw, test_sh, wanted):
                 fail_as(

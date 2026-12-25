@@ -2021,6 +2021,11 @@ def assign_probe_seq() -> int:
         return seq
 
 
+def probes_started() -> int:
+    """How many probe processes this one has started. Their calls are not seen here."""
+    return _probe_seq
+
+
 def current_receipts() -> list[dict[str, Any]]:
     """Return the folded-probe receipts accumulated so far (sorted, detached)."""
     with _lock:
@@ -2199,6 +2204,7 @@ __all__ = [
     "pending_marker",
     "persistence_pending",
     "probes_lost",
+    "probes_started",
     "publish_test_window",
     "record_call",
     "record_direct_call",

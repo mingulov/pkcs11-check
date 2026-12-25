@@ -272,15 +272,15 @@ creates, copies, changes, destroys or searches objects is therefore known as an 
 - the types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`
   (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
 
-If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one before,
-in this file or in an earlier one, the test fails with `self_contradiction`. If the two calls
+If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one
+in any test of the run, the test fails with `self_contradiction`. If the two calls
 differ in any of these, or something about a call is not known, the test is a skip that names
 the call. No request is sent to a working module to find out more. A call in a probe process is
 known only if the probe or its test says what it was, and a success there is not noted.
 
-A refusal that a test remembers for later ones (`missing_call`) is compared once, with what the
-module accepted before the refusal. The end of the run does the same for the earlier files, and
-changes the test in which the refusal came. `function_is_missing` is for a step that a test can
+The end of the run compares the call with all files and tests, also with later ones: a function
+that is not there cannot appear. That changes only the test in which the refusal came, and not
+the later ones that remember it (`missing_call`). `function_is_missing` is for a step that a test can
 leave out. It needs the call too, and says in its note if nobody can compare it.
 
 `skip_unless_create_object_supported` makes a trial import with an empty template. It is only

@@ -9,6 +9,7 @@ in? Only then the module contradicts itself, because anything else may be a good
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -164,8 +165,12 @@ class ObjectFacts(NamedTuple):
 #: The objects that recipes made, by handle. One of an unknown class is not here.
 object_facts: dict[int, ObjectFacts] = {}
 
-#: The session in which each object was made: closing it may free the handle.
-_key_sessions: dict[int, int] = {}
+#: The session in which each object was made: closing it may free the handle. The number tells
+#: the object from a later one with the same handle.
+_key_sessions: dict[int, tuple[int, int]] = {}
+_object_numbers = itertools.count()
+#: The last change of the token that `_key_sessions` does not show.
+_other_change = 0
 
 #: The objects that were there before, as far as a search returned them, with their slot.
 #: Like every handle, theirs is good for as long as the token has a session.
@@ -253,6 +258,19 @@ def made_here(handle: int) -> bool:
     return handle in _key_sessions
 
 
+def content() -> object:
+    """Equal as long as no call changed which objects a search can find, or their attributes.
+
+    An object that was made and destroyed since then leaves the token as it was.
+    """
+    return _other_change, frozenset(number for _, number in list(_key_sessions.values()))
+
+
+def _changed() -> None:
+    global _other_change
+    _other_change = next(_object_numbers)
+
+
 def objects_found(session: int, handles: Iterable[int]) -> None:
     """A search returned ``handles``: what was not made here was there before."""
     slot = _slot(session)
@@ -272,8 +290,7 @@ def facts_of(session: int, handle: int) -> ObjectFacts | None:
 
     Two slots may use the same number. Only the newest object of a number is known here.
     """
-    home = _key_sessions.get(handle)
-    if home is not None and _slot(home) != _slot(session):
+    if made_here(handle) and _home(handle) != _slot(session):
         return None
     return object_facts.get(handle)
 
@@ -282,21 +299,35 @@ def _slot(session: int | None) -> int | None:
     return sessions[session][0] if session in sessions else None
 
 
+def _home(handle: int) -> int | None:
+    """The slot in which the object of ``handle`` was made."""
+    session, _ = _key_sessions.get(handle, (None, 0))
+    return _slot(session)
+
+
 def forget_key(handle: int) -> None:
-    """What was known about the key of ``handle`` is no longer true."""
+    """An attribute was set: what was known about the key of ``handle`` is no longer true."""
+    _changed()
     key_facts.pop(handle, None)
     key_rules.pop(handle, None)
 
 
 def new_handle(session: int, handle: int) -> None:
     """The module made an object: what was known about an older one with its handle is over."""
-    handle_gone(handle)
-    _key_sessions[handle] = session
+    _forget_handle(handle)
+    _key_sessions[handle] = session, next(_object_numbers)
 
 
 def handle_gone(handle: int) -> None:
     """The object of ``handle`` was destroyed: the next one may get its number."""
-    forget_key(handle)
+    if not made_here(handle):
+        _changed()
+    _forget_handle(handle)
+
+
+def _forget_handle(handle: int) -> None:
+    key_facts.pop(handle, None)
+    key_rules.pop(handle, None)
     object_facts.pop(handle, None)
     _key_sessions.pop(handle, None)
     _found_objects.pop(handle, None)
@@ -313,8 +344,9 @@ def session_closed(session: int) -> None:
     ``session`` nobody knows whether it was the last one.
     """
     # Other threads may add keys and sessions meanwhile: list() copies in one step.
-    for handle in [h for h, home in list(_key_sessions.items()) if home == session]:
-        handle_gone(handle)
+    for handle in [h for h, (home, _) in list(_key_sessions.items()) if home == session]:
+        _changed()  # its token objects are still there
+        _forget_handle(handle)
     slot, _ = sessions.pop(session, (None, False))
     if slot is None or any(other == slot for other, _ in list(sessions.values())):
         return
@@ -327,6 +359,7 @@ def all_sessions_closed(slot: int | None) -> None:
     """Every session of ``slot`` was closed, or of all slots with None."""
     for session in [s for s, (its, _) in list(sessions.items()) if slot in (None, its)]:
         session_closed(session)
+    _changed()
     for facts in (key_facts, key_rules, object_facts, _key_sessions):
         facts.clear()
     if slot is None:
@@ -340,10 +373,11 @@ def logged_in(session: int, user: int | None) -> None:
         return
     slot = sessions[session][0]
     if user is None:
+        _changed()  # the private session objects are gone
         logins.pop(slot, None)
         # The private session objects are gone, and another object may get their numbers.
         for handle, facts in list(object_facts.items()):
-            if not facts.token and facts.private != 0 and _slot(_key_sessions.get(handle)) == slot:
+            if not facts.token and facts.private != 0 and _home(handle) == slot:
                 object_facts.pop(handle, None)
     else:
         logins[slot] = user
