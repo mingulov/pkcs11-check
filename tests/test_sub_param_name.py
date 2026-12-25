@@ -71,7 +71,9 @@ def test_every_packed_parameter_that_names_a_mechanism_is_shown_as_one() -> None
     names = {
         name
         for path in files
-        for part in re.findall(r"sub_mechanisms\s*=\s*\{(.*?)\}", path.read_text("utf-8"), re.S)
+        for part in re.findall(
+            r"sub_mechanisms\s*=\s*\{(.*?)\}", path.read_text(encoding="utf-8"), re.S
+        )
         for name in re.findall(r'"(\w+)":', part)
     }
     assert {"prf", "hashAlg", "tagLen", "kdfMechanism"} <= names
