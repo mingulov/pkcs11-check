@@ -189,6 +189,12 @@ the fixed SO PIN `1234`. Without a configured SO PIN: none.
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
+**A good PIN that is refused later.** If the token accepted the PIN and then answers
+`CKR_PIN_INCORRECT` or `CKR_PIN_LOCKED` to the login before a test, no other test logs in, with any
+`--isolation` and on any worker: each login would be one more wrong try. The run ends with exit code
+2 and says which test met it, as [after a changed PIN](#what---destructive-changes-on-a-token). The
+tests that send a wrong PIN on purpose do not count for this.
+
 **PIN reader.** Some tokens take the PIN only at their own reader. They set
 `CKF_PROTECTED_AUTHENTICATION_PATH` and refuse a PIN in the call. `pkcs11-check` cannot log in
 there: a login without a PIN would make the token wait for a person, so it is never tried.

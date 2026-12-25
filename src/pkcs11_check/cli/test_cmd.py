@@ -3804,6 +3804,8 @@ def _run_planned_shard(
                 if refusal is not None:
                     console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                     return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
+                if pin and login_probe.status == "ok":
+                    os.environ[changed_pins.ACCEPTED_ENV] = "1"
             if worker_set is not None and worker_set.parallel:
 
                 def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
@@ -3828,8 +3830,10 @@ def _run_planned_shard(
                     console.print(f"[red]✗[/red] worker {worker_set.failed}: preflight failed")
                     return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
 
+                accepted: list[bool] = []
+
                 def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
-                    return run_login_probe_subprocess(
+                    result = run_login_probe_subprocess(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=ready.slot,
@@ -3841,6 +3845,8 @@ def _run_planned_shard(
                         expected_slot_id=ready.manifest.selected_slot_id,
                         **_so_pin_check_of_worker(so_check),
                     )
+                    accepted.append(bool(own_pin) and result.status == "ok")
+                    return result
 
                 try:
                     refused = worker_set.check_logins(login, so_pin=bool(so_check))
@@ -3855,6 +3861,8 @@ def _run_planned_shard(
                     )
                     console.print(f"[red]✗[/red] {escape(f'worker {failed}: {why}')}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
+                if accepted and all(accepted):
+                    os.environ[changed_pins.ACCEPTED_ENV] = "1"
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
 
@@ -5500,11 +5508,13 @@ def _watch_changed_pins() -> Iterator[None]:
         yield  # another process of this command waits for this one, and does it
         return
     os.environ[changed_pins.FOLDER_ENV] = str(changed_pins.new_folder())
+    os.environ.pop(changed_pins.ACCEPTED_ENV, None)
     try:
         yield
     finally:
         changed = _tell_changed_pins()
         del os.environ[changed_pins.FOLDER_ENV]
+        os.environ.pop(changed_pins.ACCEPTED_ENV, None)
         if changed:
             raise typer.Exit(2)
 
@@ -7186,6 +7196,8 @@ def test_command(
             if refusal is not None and not profile_user:
                 console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
+            if effective_pin and login_probe.status == "ok":
+                os.environ[changed_pins.ACCEPTED_ENV] = "1"
             if login_probe.status in {"crashed", "timeout", "target_unconfirmed"}:
                 # A provider that dies or hangs on a single login cannot
                 # produce a meaningful suite result; refusing to run beats a

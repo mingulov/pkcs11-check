@@ -16,7 +16,7 @@ import pytest
 
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import load_config
-from pkcs11_check.core import device_gone
+from pkcs11_check.core import changed_pins, device_gone
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
@@ -240,9 +240,17 @@ def _open_raw_session(
     Returns (raw, session_handle, slot_id, logged_in).
     Caller is responsible for logout and close.
     """
+    from pkcs11_check.core.process_observation import active_item
     from pkcs11_check.raw.bootstrap import login_user, resolve_slot_id, slot_positions
     from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-    from pkcs11_check.raw.types_std import CKF_RW_SESSION, CKF_SERIAL_SESSION, CKU_USER
+    from pkcs11_check.raw.rv import ckr_name
+    from pkcs11_check.raw.types_std import (
+        CKF_RW_SESSION,
+        CKF_SERIAL_SESSION,
+        CKR_PIN_INCORRECT,
+        CKR_PIN_LOCKED,
+        CKU_USER,
+    )
 
     raw = p11_module.raw
     _apply_rv_trace(raw, p11_config)
@@ -264,7 +272,10 @@ def _open_raw_session(
         try:
             login_user(raw, sh, CKU_USER, pin.encode("utf-8"))
             logged_in = True
+            changed_pins.accepted()
         except Exception as login_exc:
+            if (answer := getattr(login_exc, "rv", None)) in (CKR_PIN_INCORRECT, CKR_PIN_LOCKED):
+                changed_pins.refused(ckr_name(int(answer)), active_item())
             # IN12: retain the login failure itself BEFORE cleanup -- a
             # crashing close would otherwise replace it as the propagated
             # exception and erase the original evidence.
