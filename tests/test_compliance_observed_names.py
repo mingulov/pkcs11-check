@@ -88,10 +88,11 @@ def test_direct_observation_survives_without_verdict(
     data = _read(tmp_path, monkeypatch, name)
     row = data["functions"].get(name)
     assert row is not None, f"observed standard name omitted: {name}"
-    assert row.get("calls", row.get("tests")) == 3
-    assert row["passed"] == row["failed"] == row["xfailed"] == 0
-    assert row["status"] == "NOT_TESTED"
-    assert data["aggregate"]["functions_tested"] == 0
+    assert row["calls"] == 3
+    assert row["tests"] is row["passed"] is row["failed"] is row["xfailed"] is None
+    assert row["status"] == "CALLED"
+    assert data["aggregate"]["functions_called"] == 1
+    assert data["aggregate"]["functions_tested"] is None
 
 
 @pytest.mark.parametrize("name", ["C_GetSessionValidationFlags", "C_GetSessionInfo"])

@@ -1,17 +1,16 @@
 # Round evidence toolkit (status and honest scope)
 
 Small repo-side toolkit for gating CI provider rounds. It ships in the
-package, but it currently has **no active CI consumer**: end-to-end
-release-job wiring (E5) waits on p11lab publishing `checker-round.yml`.
-Until then the toolkit is diagnostic-only -- useful for local
-experimentation, not enforcing anything.
+package, but **no CI job uses it yet**. It is diagnostic-only: useful for
+local experiments, it enforces nothing.
 
 ## Commands
 
 - `pkcs11-check evidence-export <report.jsonl> <ledger.jsonl>` -- fold one
   lane's raw report stream into a canonical `ledger.jsonl`, stamping the
   lane/provider identity headers (`--lane/--lane-os/--lane-arch`,
-  `--framework-sha`, `--p11lab-sha`, `--image-digest`). See
+  `--framework-sha`, `--image-digest`; `--p11lab-sha` is the commit of the
+  repository that starts the lanes). See
   `evidence-export --help` for the full option list.
 - `pkcs11-check evidence-admit <ledger.jsonl> --roster <roster.json>
   --obligations <catalog.json>` -- admit a lane ledger against its
@@ -38,8 +37,7 @@ It deliberately performs **no artifact I/O**: it never downloads a
 `ledger.jsonl` and never recomputes an `evidence_digest` from ledger
 bytes. A receipt whose digests don't match the uploaded artifacts still
 passes as long as the shapes and the binding are self-consistent.
-Ledger-byte recomputation enforcement is E5 release-job wiring and does
-not exist yet. See the script's own docstring for the pinned contract.
+Nothing recomputes the ledger bytes yet. See the script's own docstring for the pinned contract.
 
 ## Relationship to the 0.3.0 changelog
 

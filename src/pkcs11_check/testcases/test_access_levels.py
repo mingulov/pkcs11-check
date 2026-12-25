@@ -19,7 +19,6 @@ from pkcs11_check import classification
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
-    login_user,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -103,22 +102,14 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
-    CKR_PIN_INVALID,
-    CKR_PIN_LEN_RANGE,
-    CKR_PIN_TOO_WEAK,
     CKR_SESSION_READ_ONLY,
     CKR_SESSION_READ_ONLY_EXISTS,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-    CKR_TOKEN_NOT_INITIALIZED,
-    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_ANOTHER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
@@ -131,6 +122,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_public
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._further_session import (
     further_or_own_session,
     open_in_place,
@@ -194,24 +186,6 @@ _ALWAYS_AUTH_TEMPLATE_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-)
-
-_INIT_PIN_POLICY_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_PIN_INVALID,
-    CKR_PIN_LEN_RANGE,
-    CKR_PIN_TOO_WEAK,
-    CKR_SESSION_READ_ONLY,
-    CKR_TOKEN_NOT_INITIALIZED,
-    CKR_TOKEN_WRITE_PROTECTED,
-)
-
-_INIT_PIN_RUNTIME_REJECT_RVS = (
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
-    CKR_GENERAL_ERROR,
-    CKR_USER_NOT_LOGGED_IN,
 )
 
 _ALWAYS_AUTH_EXPECTED_SIGN_REJECT_RVS = (CKR_USER_NOT_LOGGED_IN,)
@@ -889,40 +863,20 @@ class TestSOSessionCapabilities:
     @pytest.mark.destructive
     def test_so_can_init_pin(self, p11_raw_session: Any, p11_config: Any) -> None:
         """SO session can set USER PIN via C_InitPIN (or skip if unsupported)."""
-        from pkcs11_check.raw.recipes import init_pin, set_pin
+        from pkcs11_check.raw.recipes import init_pin
 
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        new_pin = pin_bytes + b"X"
-
-        entered = False
-        try:
+        with ChangedPin(rs, p11_config, pin_bytes) as pin:
             with so_session(rs, p11_config) as s1:
-                entered = True
                 try:
-                    init_pin(rs.raw, s1, new_pin)
+                    pin.set(s1, lambda new: init_pin(rs.raw, s1, new))
                 except CkrAssertionError as exc:
-                    if is_known_error(exc, _INIT_PIN_POLICY_REJECT_RVS):
-                        pytest.skip(f"C_InitPIN not usable with configured token policy: {exc}")
-                    xfail_if_known_ckr(
-                        exc,
-                        _INIT_PIN_RUNTIME_REJECT_RVS,
-                        "C_InitPIN rejected valid SO PIN setup",
-                    )
-                    raise  # unreachable
-        finally:
-            if entered:
-                # Restore original PIN: login USER with new PIN, set back
-                with further_or_own_session(
-                    rs, opener=raw_open_session, closer=close_session_quietly
-                ) as restore_sh:
-                    try:
-                        login_user(rs.raw, restore_sh, CKU_USER, new_pin)
-                        set_pin(rs.raw, restore_sh, new_pin, pin_bytes)
-                    finally:
-                        _logout_safe(rs.raw, restore_sh)
+                    judge_refused_change(rs, s1, exc, "C_InitPIN")
+            with further_or_own_session(rs, opener=raw_open_session) as user_sh:
+                expect_rv(pin.login(user_sh), CKR_OK)
 
     @pytest.mark.destructive
     def test_so_cannot_use_private_crypto_keys(self, p11_raw_session: Any, p11_config: Any) -> None:

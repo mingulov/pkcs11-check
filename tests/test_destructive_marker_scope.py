@@ -122,6 +122,7 @@ _REASONS = {
         "pin",
         (
             "test_null_bytes_in_pin",
+            "test_pin_with_an_extra_character",
             "test_unicode_pin",
             "test_very_long_pin",
         ),

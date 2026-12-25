@@ -20,13 +20,15 @@ from rich.console import Console
 from rich.markup import escape
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
+from pkcs11_check.cli._selection import warn_unknown_variables
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
-from pkcs11_check.config_layers import find_unknown_variables, load_config
+from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
 from pkcs11_check.core.preflight import asking_for_token_flags, run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
-from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED
+from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_PROTECTED_AUTHENTICATION_PATH
+from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 
 console = Console()
@@ -125,8 +127,7 @@ def doctor_command(
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from None
-    for text in find_unknown_variables(os.environ):
-        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
+    warn_unknown_variables(console)
     console.print(f"[bold]pkcs11-check doctor[/bold] — {escape(str(module))}\n")
     ok = True
 
@@ -290,8 +291,9 @@ def doctor_command(
         ok = False
         _line(_BAD, what, probe.detail or "login probe error")
     pin_missing = ok and bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
+    at_reader = bool((manifest.token_flags or 0) & CKF_PROTECTED_AUTHENTICATION_PATH)
     if pin_missing:
-        _line(_WARN, "PIN", NO_PIN_REASON)
+        _line(_WARN, "PIN", NO_PIN_AT_READER if at_reader else NO_PIN_REASON)
     elif not pin_value:
         _line(_SKIP, "PIN", "not checked — pass --pin (or set P11TEST_PIN) to verify login")
     if probe.write_protected:
@@ -315,7 +317,8 @@ def doctor_command(
     if ok and pin_missing:
         console.print(
             "[yellow]The module works, but without a user PIN[/yellow] `pkcs11-check test ...` "
-            "skips every test that needs a login. Set P11TEST_PIN or give --pin to run them.",
+            "skips every test that needs a login."
+            + ("" if at_reader else " Set P11TEST_PIN or give --pin to run them."),
             soft_wrap=True,
         )
     if not ok:

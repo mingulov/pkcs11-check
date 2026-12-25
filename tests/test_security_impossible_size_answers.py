@@ -158,7 +158,8 @@ def test_a_crash_after_the_answer_is_a_crash(monkeypatch: pytest.MonkeyPatch) ->
     crashed = ProbeResult(-11, "rv=0\n", "")
     monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: crashed)
     C.clear()
-    with pytest.raises(pytest.fail.Exception, match="signal 11"):
+    # "signal 11", or on Windows an exception with its number.
+    with pytest.raises(pytest.fail.Exception, match="module crashed with"):
         assert_runs(_key_size("DES3"))
 
 

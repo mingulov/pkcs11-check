@@ -198,7 +198,10 @@ def resolve_slot_id[T](slots: Sequence[T], slot_index: int | None) -> T:
         raise ValueError("no present-token slot to resolve config.slot against")
     idx = slot_index if slot_index is not None else 0
     if not 0 <= idx < len(slots):
-        raise IndexError(f"slot {idx} not found (token-present slots: {len(slots)})")
+        raise IndexError(
+            f"slot {idx} not found: this is an index, and the module has {len(slots)} slot(s) "
+            "with a token (0 is the first, `pkcs11-check info` lists them)"
+        )
     selected = slots[idx]
     if selected is None:
         raise UnconfirmedSlotListError(f"slot index {idx} was not confirmed; reselect the token")

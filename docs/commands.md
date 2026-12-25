@@ -39,7 +39,7 @@ uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A
 
 `info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
 
-`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when `C_GetMechanismInfo` returns `CKR_OK` for a mechanism but leaves a field unset. The text then names each missing part. Wrong options give 2.
+`info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when a call fails or `C_GetMechanismInfo` returns `CKR_OK` but does not set a key size. The text then names each missing part. Mechanism flags that the module does not set are only a warning, because `info` does not show flags. Wrong options give 2.
 
 | Attribute | Matches |
 |---|---|
@@ -88,7 +88,7 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 **What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
 
-**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. A test that was skipped because the module said that it has no such function becomes an expected failure if the function worked for another request in any file. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
+**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. A test that was skipped because the module said that it has no such function becomes an expected failure if the function worked for another request in any file. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For an operation such as a digest or a signature the amount of data counts instead: such an error is a failure if the same kind of operation worked with as much data before. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
 
 **A module that stops taking objects.** After a refused import, an object like one that the same token accepted earlier in the run is sent, and the test fails if it is refused now. It gets a new label and ID, and a secret key a new value, because a module may allow each of them only once. That finding belongs to the token where it happened. **With several workers a module that stops taking objects at some point can pass**, because each token then sees fewer objects: if no such object was accepted on that token before, there is nothing to compare with. Test such a module with one worker. With `--isolation none` it can fail more tests, because one process also remembers the private keys, which are never written down for another one. A module that answers the same request in the same way every time gets the same results with any number of tokens.
 
@@ -109,8 +109,9 @@ serializing commands does not isolate objects on a shared token.
   a shared-use allowlist or a guarantee of a nonempty selection. Inspect
   the selected cases before scheduling work.
 * CLI `--destructive` (pytest `--p11-destructive`) enables tests marked
-  `destructive`: they change PINs or spend PIN attempts, initialize a
-  token, work as the security officer, or test stored objects.
+  `destructive`: they change PINs or spend PIN attempts, try to
+  initialize a token, work as the security officer, or test stored
+  objects. See [What `--destructive` changes on a token](#what---destructive-changes-on-a-token).
   Leaving it off **does not make other tests read-only**.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
@@ -172,28 +173,74 @@ A correct module counts nothing else. A module that also counts the following as
 can see one more, so two in the worst case: `C_LoginUser` with the right PIN and an empty user
 name. It is sent once, and not while a `CKF_USER_PIN_*` counter flag is set.
 
-**Destructive run** (`--destructive`). Up to 66 wrong user tries: the wrong-PIN test above (1),
+**Destructive run** (`--destructive`). Up to 67 wrong user tries: the wrong-PIN test above (1),
 the same through `C_LoginUser` (1),
-the PIN timing test (50), six PIN content tests (6), five unknown user names (5), and the
+the PIN timing test (50), seven PIN content tests (7), five unknown user names (5), and the
 empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
 that counts them). With `--isolation test` the empty user name goes out three times instead of
-once, so up to 68. A good login follows each try of a login test, so a token that resets its
+once, so up to 69. A good login follows each try, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
 With a configured SO PIN, up to 4 wrong SO tries: the wrong SO PIN test (1, followed by a
 good SO login) and three crash probes with NULL arguments (3, only on a module that counts
-them; no login follows). Without a configured SO PIN: none.
+them; a good SO login follows each one). One of them, `C_InitToken` with a NULL label, sends
+the fixed SO PIN `1234`. Without a configured SO PIN: none.
 
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
-**PIN reader.** The wrong-PIN tests and the tests that send the configured SO PIN skip on a token
-with `CKF_PROTECTED_AUTHENTICATION_PATH`: it may ignore the PIN of the call.
+**PIN reader.** Some tokens take the PIN only at their own reader. They set
+`CKF_PROTECTED_AUTHENTICATION_PATH` and refuse a PIN in the call. `pkcs11-check` cannot log in
+there: a login without a PIN would make the token wait for a person, so it is never tried.
+
+* With `--pin`, the run ends before the first test with one message and exit code 2, if the
+  token refuses the PIN with `CKR_ARGUMENTS_BAD`.
+* Without a PIN, the run tests what needs no login. Its last message says that the token wants
+  the PIN at its reader and that the tests with a login did not run.
+* A module that sets the flag and still accepts the PIN of the call is tested as usual. Only the
+  wrong-PIN tests and the tests that send the configured SO PIN skip, because such a module may
+  ignore the PIN.
 
 **Crash or hang.** A crash or hang during one of these calls repeats it once, because the
 runner runs that test again alone to confirm it. The setup of that rerun logs the user in, but
-nothing resets the count of a wrong SO PIN in between. An
+nothing resets the count of a wrong SO PIN in between. After a crash probe with a NULL argument
+that ended in the call, another process sends the good logins. An
 interrupted run that is started again can send it again.
+
+### What `--destructive` changes on a token
+
+Two tests change the user PIN for a moment: `test_set_pin_changes_pin` (`C_SetPIN`) and, with a
+configured SO PIN, `test_so_can_init_pin` (`C_InitPIN`). The other PIN is random. It has the
+length and the kinds of characters of the configured one, so digits stay digits, and it is
+neither a sequence nor a repetition. The length is adapted only if it is outside of
+`ulMinPinLen` and `ulMaxPinLen`. The test logs in with it only after the module accepted it.
+
+The test then sets the configured PIN back and checks it with a login. A token that keeps a PIN
+history can refuse its former PIN. With a configured SO PIN, the security officer then sets it
+once with `C_InitPIN`.
+
+**If the PIN stays another one, the run stops.** This also holds when a test process ends between
+the change and the way back: a crash, a time limit or Ctrl+C. No other test logs in, on any
+worker, because each login would be a wrong try. The run ends with exit code 2, the results are
+incomplete if tests are left, and the last message on stderr says which PIN the token has now:
+
+```text
+INCOMPLETE The user PIN in slot 0 is 8024 now. A destructive test changed the PIN, and the token does not take the configured one back: C_SetPIN returned CKR_PIN_INVALID; no SO PIN is configured for C_InitPIN. ...
+```
+
+This is the only place where `pkcs11-check` prints a PIN: one that it made itself. It never
+prints a PIN that you gave. A planned shard gets the receipt state `incomplete` with the reason
+`pin_changed`. If the command itself is killed, it cannot print the text. It is then in a file
+in the folder `pkcs11-check-pins-*` in the directory for temporary files; only your user can read it.
+
+Five tests call `C_InitPIN`, `C_SetPIN` or `C_InitToken` with a NULL argument on your token. A
+correct module refuses them. A module that accepts one can change a PIN or erase the token. A
+login with the configured PINs follows each call, and the run stops in the same way if the token
+refuses them; nobody knows the new PIN then.
+
+Tests that initialize a token or lock a PIN on purpose need a throwaway token of their own, with
+all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CMD` and
+`PKCS11_CHECK_TOKEN_CONF_ENV`. If one is missing, they skip.
 
 ### Test profiles (marker selection)
 
@@ -301,7 +348,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 
 | Option | Meaning |
 |---|---|
-| `--ckr-strict` | A return code that differs from the specification is a failure, not a note |
+| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
 | `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 
@@ -360,6 +407,20 @@ selectors. A nonempty `--match` wins over `--category`, while `--marker` filters
 separately. A bare keyword such as `256` can catch a vector number from another curve,
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
+
+### Name one test file
+
+`test` and `list-tests` take paths and node-ids of tests. A name that does not
+exist as a path is looked for in the installed test cases, with or without
+`testcases/`, so these work in any folder:
+
+```bash
+uv run pkcs11-check list-tests test_digest.py
+uv run pkcs11-check test --module ./module.so testcases/test_slot.py wycheproof
+```
+
+If your current folder has a file or folder with that name, it is used. A node-id
+from `results.json` or a report, which has no slash at the start, works too.
 
 ### When a test file moves to another directory
 
@@ -554,9 +615,17 @@ For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff
 uv run pkcs11-check compliance-report --module /path/to/module.so --results results.json
 ```
 
-The report lists the standard mechanisms and functions, and says which of them the module supports and the run used. JSON is the default, `--output summary` prints tables.
+The report lists the standard mechanisms and functions, and says which of them the module supports and the run called. Its list of mechanisms is a selection: `other_mechanisms` names the mechanisms of the token that are not in it. JSON is the default, `--output summary` prints tables.
 
-When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of tested functions is a lower bound, for example because a test process crashed.
+`calls` is the number of calls that the run made to a function. A normal run does not record which test made a call. Such a function has the status `CALLED`, and the numbers of its tests and `aggregate.functions_tested` are `null` (`?` in the table). Run the tests with `--rv-trace` to see how many tests of each function passed or failed:
+
+```bash
+uv run pkcs11-check test --module /path/to/module.so --rv-trace --output json --output-file results.json
+```
+
+`UNKNOWN` is a function without a recorded call in a run that lost some of its records. Without `--results` nothing is known about the functions.
+
+When the module cannot be asked for its mechanisms, the report is still printed, but `mechanisms_error` gives the reason, `aggregate.mechanisms_supported` is `null` and every mechanism has the status `ERROR`. The exit code is then 2 if the selected slot does not exist, and 3 if the module refused the question, did not load or crashed. `coverage_gap` is `null`, or says why the number of called functions is a lower bound, for example because a test process crashed.
 
 ## Deterministic-test verdict comparison
 
@@ -597,7 +666,8 @@ conformance reports. Run after a test run that produced a `report.jsonl` (the `t
 JSON path passes `--report-log` so the report plugin writes one).
 
 ```bash
-# Single provider (bare paths; --provider names it; --results-json adds crash findings):
+# Single provider (bare paths; --provider names it; --results-json adds the totals and
+# the crashes that ended a test process):
 pkcs11-check-report --report-log /path/report.jsonl \
     --results-json /path/results.json --provider <name> --out <dir>
 
@@ -607,9 +677,16 @@ pkcs11-check-report \
 ```
 
 Flags: `--report-log` (path, or `NAME=path`, repeatable), `--results-json` (optional, same
-forms, for crash/timeout findings), `--provider` (names the provider for the single bare-path
-form), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
-`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
+forms, for the totals and for crash and timeout findings; without it the report says
+"passed unknown"), `--provider` (names the provider for the single bare-path
+form; a plain name, because the files get it), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
+`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2).
+
+Writes for each provider `<provider>.md`, the report; `<provider>.fail.md`, every different text
+of the failures and crashes with a test of each test function (the report shortens long groups);
+`<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
+shows the most frequent ones); and
+`<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
@@ -626,7 +703,8 @@ pkcs11-check-report checks --report-log new/report.jsonl --before old/report.jso
 
 With `--before`, every test that passed before is looked up in the new report. It is listed,
 and the exit code is 1, when it checks less than before, no longer passes or is not there. So
-use reports of the same selection and the same module. A comparison with another input or
+use reports of the same selection and the same module. The folders in which the package was
+installed may differ, and a test file that moved in a newer version is found again. A comparison with another input or
 another reference does not replace a lost one. `--json` prints every name and every check.
 
 A test that ran more than once has the outcome that the other reports show: a later pass does

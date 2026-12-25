@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.core._report_records import _outcome_is_higher
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.nodeids import name_across_runs, normalize_nodeid
 from pkcs11_check.core.report_log import map_report_record_outcome
 from pkcs11_check.provenance import data_commit
 
@@ -224,7 +224,7 @@ def load_provider_attempts(
         raw_outcome = rec.get("outcome")
         if not isinstance(raw_nodeid, str) or not isinstance(raw_outcome, str):
             continue
-        nodeid = normalize_nodeid(raw_nodeid).strip()
+        nodeid = name_across_runs(raw_nodeid.strip())
         if not nodeid:
             continue
         when = rec.get("when")

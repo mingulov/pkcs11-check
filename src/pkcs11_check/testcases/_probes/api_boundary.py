@@ -4,9 +4,7 @@ Ports the f-string child-script bodies from security/test_api_boundary.py into
 dispatchable probe functions.  Output protocol lines are byte-identical to the
 originals so the parent classifiers require no changes.
 
-All probes run at Level.LOGIN.  The parent passes ``pin=None`` for the
-``login_null_pin`` probe so that no auto-login occurs before the explicit
-``C_Login(NULL-pin)`` call.
+All probes run at Level.LOGIN.
 
 Dispatch on ``params.extra["which"]``:
 
@@ -35,7 +33,6 @@ Zero-length data (extra: ``operation``, ``mech_name``):
   ``"zero_length_ecdsa"`` -- C_Sign(CKM_ECDSA_SHA256) with zero-length data
 
 Standalone boundary probes:
-  ``"login_null_pin"`` -- C_Login(sh, CKU_USER, NULL, 8); parent passes pin=None
   ``"generate_rsa_extreme"`` -- C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)
   ``"generate_rsa_zero"`` -- C_GenerateKeyPair(CKA_MODULUS_BITS=0)
   ``"generate_aes_extreme"`` -- C_GenerateKey(CKA_VALUE_LEN=ULONG_MAX)
@@ -80,10 +77,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
-    CKU_USER,
 )
 from pkcs11_check.testcases._probes._emit import refusals_go_to_the_parent
-from pkcs11_check.testcases._probes.ffi_null_pointer import tell_pin_path
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 # CK_ULONG max for the host ABI (2^64-1 on LP64, 2^32-1 on Win64 LLP64).
@@ -429,27 +424,6 @@ def _run_zero_length_ecdsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Login NULL pin probe
-# ---------------------------------------------------------------------------
-
-
-def _run_login_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_Login(sh, CKU_USER, NULL, 8) -- NULL pin pointer with non-zero length.
-
-    Parent passes ``pin=None`` to ``run_probe`` so no auto-login occurs before
-    this call (mirrors the original ``subprocess_session_preamble(pin=None)``).
-
-    Prints ``rv:<int>`` unconditionally.
-    """
-    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
-    sh: int = ctx.sh
-
-    rv = ctx.raw.C_Login(sh, int(CKU_USER), None, 8)
-    print(f"rv={int(rv)}")
-    tell_pin_path(ctx, rv)
-
-
-# ---------------------------------------------------------------------------
 # RSA extreme / zero key-size probes
 # ---------------------------------------------------------------------------
 
@@ -637,7 +611,6 @@ _DISPATCH = {
     "zero_length_aes": _run_zero_length_aes,
     "zero_length_rsa": _run_zero_length_rsa,
     "zero_length_ecdsa": _run_zero_length_ecdsa,
-    "login_null_pin": _run_login_null_pin,
     "generate_rsa_extreme": _run_generate_rsa_extreme,
     "generate_rsa_zero": _run_generate_rsa_zero,
     "generate_aes_extreme": _run_generate_aes_extreme,

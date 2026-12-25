@@ -1,9 +1,7 @@
 """Request negotiation (Pillar 1): adapt a positive request to a module's accepted shape.
 
 The module's own clean reject tells us our request shape is wrong; we retry with a
-spec-equivalent variant. No provider identity. See the design spec (workspace
-docs/superpowers/specs/2026-06-09-behavioral-module-adaptation-design.md),
-negotiation guardrails G1-G6.
+spec-equivalent variant. No provider identity.
 """
 
 from __future__ import annotations

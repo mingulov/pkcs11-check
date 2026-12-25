@@ -182,6 +182,19 @@ def _report_text(report: Any) -> str:
     return str(longrepr or "")
 
 
+def _failure_text(report: Any, excinfo: Any) -> str:
+    """The message of the exception first, then the text of the report with the traceback."""
+    text = _report_text(report)
+    if not isinstance(excinfo, pytest.ExceptionInfo):
+        return text
+    exc = excinfo.value
+    if isinstance(exc, (AssertionError, OutcomeException)):
+        message = str(exc) or type(exc).__name__
+    else:
+        message = excinfo.exconly()
+    return message if text in message else f"{message}\n{text}"
+
+
 def _is_previous_item_setup_failure(report: Any) -> bool:
     return getattr(
         report, "when", None
@@ -495,7 +508,7 @@ def _synthetic_unclassified_record(
                 outcome="fail",
                 severity="HIGH",
                 label=item_nodeid(item),
-                summary=_report_text(report) or "ctypes access violation",
+                summary=_failure_text(report, excinfo) or "ctypes access violation",
                 detail=_detail,
             )
 
@@ -504,7 +517,7 @@ def _synthetic_unclassified_record(
         outcome="fail",
         severity="HIGH",
         label=item_nodeid(item),
-        summary=_report_text(report) or "raw pytest.fail/xfail with no classification",
+        summary=_failure_text(report, excinfo) or "raw pytest.fail/xfail with no classification",
         detail={"raw": True},
     )
 

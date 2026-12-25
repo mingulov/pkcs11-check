@@ -133,7 +133,6 @@ def _print_summary(report: dict[str, object]) -> None:
         if isinstance(incomplete, bool):
             tail = f" Incomplete: {'yes' if incomplete else 'no'}."
         console.print(f"  {head}{', '.join(parts)}.{tail}")
-        console.print("  Per-function attribution needs a trace; counts above are run-level.")
 
     # Mechanism summary
     mechs_sup = agg.get("mechanisms_supported", 0)
@@ -152,19 +151,34 @@ def _print_summary(report: dict[str, object]) -> None:
         mech_table.add_row(name, f"[{style}]{status}[/{style}]")
     if not error:
         console.print(mech_table)
+    if isinstance(others := report.get("other_mechanisms"), list) and others:
+        console.print(
+            f"  The token has {len(others)} more that are not in this table: "
+            + escape(", ".join(map(str, others)))
+        )
 
     # Function summary
-    funcs_tested = agg.get("functions_tested", 0)
+    functions: dict[str, dict[str, object]] = report.get("functions", {})  # type: ignore[assignment]
+    called, tested = agg.get("functions_called"), agg.get("functions_tested")
     funcs_total = agg.get("functions_total", 0)
     gap = report.get("coverage_gap")
     more = f" or more: {escape(str(gap))}" if gap else ""
-    console.print(f"\n[bold]Functions:[/bold] {funcs_tested}/{funcs_total} tested{more}")
-
-    functions: dict[str, dict[str, object]] = report.get("functions", {})  # type: ignore[assignment]
+    if called is not None:
+        console.print(f"\n[bold]Functions:[/bold] {called}/{funcs_total} called{more}")
+    elif tested is not None:
+        console.print(f"\n[bold]Functions:[/bold] {tested}/{funcs_total} tested{more}")
+    else:
+        console.print("\n[bold]Functions:[/bold] unknown without --results")
+    if called and any(info.get("status") == "CALLED" for info in functions.values()):
+        console.print(
+            "  CALLED: what the tests found with this function is unknown. A run with "
+            "--rv-trace records it.",
+            soft_wrap=True,
+        )
     func_table = Table(show_header=True)
     func_table.add_column("Function", style="cyan")
     func_table.add_column("Status")
-    func_table.add_column("Tests", justify="right")
+    func_table.add_column("Calls", justify="right")
     func_table.add_column("Passed", justify="right")
     func_table.add_column("Failed", justify="right")
     func_table.add_column("XFailed", justify="right")
@@ -179,16 +193,17 @@ def _print_summary(report: dict[str, object]) -> None:
             "XFAIL": "yellow",
             "XPASS": "yellow",
             "SKIP": "yellow",
+            "UNKNOWN": "yellow",
             "NOT_TESTED": "dim",
         }
         style = style_map.get(status, "white")
         func_table.add_row(
             name,
             f"[{style}]{status}[/{style}]",
-            str(info.get("tests", 0)),
-            str(info.get("passed", 0)),
-            str(info.get("failed", 0)),
-            str(info.get("xfailed", 0)),
+            *(
+                "?" if info.get(column) is None else str(info[column])
+                for column in ("calls", "passed", "failed", "xfailed")
+            ),
         )
     console.print(func_table)
 

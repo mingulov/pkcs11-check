@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_PIN_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases._changed_pin import run_null_pin_probe
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
@@ -462,23 +463,14 @@ class TestZeroLengthData:
 class TestLoginNullPin:
     """Probe C_Login with NULL PIN pointer but non-zero length.
 
-    Destructive: a module may count it as a wrong try, and no good login follows it.
+    Destructive: a module may count it as a wrong try. A good login follows it.
 
     This mismatch (NULL pointer + non-zero length) can cause crashes in
     modules that memcpy the PIN without checking the pointer first.
     """
 
     def test_login_null_pin_nonzero_length(self, p11_config: Any) -> None:
-        result = run_probe(
-            "api_boundary",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "which": "login_null_pin",
-            },
-            pin=None,  # Don't auto-login -- we're testing C_Login directly
-            interface=getattr(p11_config, "interface", "auto"),
-        )
+        result = run_null_pin_probe("login_null_pin", p11_config, so=False)
         context = "C_Login(pin=NULL, pin_len=8)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
         judge_null_pin(

@@ -256,6 +256,16 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "cts variant detection failed",
             "detection reporter is retained by the selected cts item",
             "skipping cs",
+            # What a test needs or knows, not what the module has.
+            "mechanism params are not required",
+            "registered mechanism -- tested elsewhere",
+            "needs a mechanism parameter, so",
+            "follows from the mechanism parameter",
+            "mechanism requires c_digestxof",
+            "not in test map",
+            "no ec params for curve",
+            "no ec params mapping",
+            "no hash mechanism mapping",
         )
     ):
         return "framework_constraint"

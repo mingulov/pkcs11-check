@@ -1424,9 +1424,9 @@ def test_process_observations_survive_replacement_and_resume(
         )
         == 1
     )
-    # The line about incomplete units is only for a run without a finding.
+    # Also a run with a finding says that it is incomplete.
     flat = " ".join(console_out.getvalue().split())
-    assert "reported units are incomplete" not in flat
+    assert flat.count("INCOMPLETE reported units are incomplete: test_demo.py") == 2
     assert "durable isolated state is not green" in flat
     assert load_run_state(state_file).process_observations == resumed.process_observations  # type: ignore[union-attr]
     assert calls == [str(target), confirmation_target, str(target)]

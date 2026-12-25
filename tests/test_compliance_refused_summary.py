@@ -93,7 +93,7 @@ def _read(module: Path, summary: Path) -> tuple[str, int, tuple[str, ...]]:
     functions = report["functions"]
     return (
         functions["C_Digest"]["status"],
-        functions["C_GetInfo"]["tests"],
+        functions["C_GetInfo"]["calls"],
         tuple(note["description"] for note in report["compliance_notes"]),
     )
 
@@ -195,7 +195,7 @@ def test_refused_collection_cannot_borrow_previous_provider_results(
     alone.write_bytes(refused.read_bytes())
     standalone = _read(b, alone)
     assert standalone[0] == "NOT_TESTED"
-    assert standalone[1] == 0
+    assert standalone[1] is None
     assert _OWN_NOTE not in standalone[2]
     assert set(standalone[2]) <= set(baseline)
     assert _read(b, refused) == standalone

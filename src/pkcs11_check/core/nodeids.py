@@ -408,6 +408,17 @@ def testcases_tail(nodeid: str) -> str:
     return head + sep + tail
 
 
+def name_across_runs(nodeid: str) -> str:
+    """The name of a test in every installation: a shipped test begins with ``testcases/``.
+
+    Only a path through ``pkcs11_check/testcases`` is surely a shipped test. Others keep
+    their whole name, so the tests of two own ``testcases`` folders stay two tests.
+    """
+    name = normalize_nodeid(nodeid)
+    shipped = "/pkcs11_check/testcases/" in f"/{name.partition('::')[0]}"
+    return testcases_tail(name) if shipped else name
+
+
 def files_without_collected_ids(collected: set[str], testcases_root: Path) -> list[Path]:
     """Test files under ``testcases_root`` with zero collected ids.
 

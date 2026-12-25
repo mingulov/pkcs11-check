@@ -215,9 +215,9 @@ def test_observed_coverage_prevents_filename_heuristic_overstatement(tmp_path: P
         observed,
     )
 
-    assert functions["C_GetInfo"]["status"] == "NOT_TESTED"
-    assert functions["C_GetInfo"]["tests"] == 1
-    assert functions["C_GetInfo"]["passed"] == 0
+    assert functions["C_GetInfo"]["status"] == "CALLED"
+    assert functions["C_GetInfo"]["calls"] == 1
+    assert functions["C_GetInfo"]["tests"] is functions["C_GetInfo"]["passed"] is None
     assert functions["C_Encrypt"]["status"] == "NOT_TESTED"
     assert functions["C_Encrypt"]["tests"] == 0
 
@@ -253,9 +253,9 @@ def test_observed_coverage_only_counts_do_not_imply_pass(tmp_path: Path) -> None
     assert observed == {"C_Encrypt": {"tests": 2}}
 
     functions = _classify_functions_from_observed_coverage(observed)
-    assert functions["C_Encrypt"]["status"] == "NOT_TESTED"
-    assert functions["C_Encrypt"]["tests"] == 2
-    assert functions["C_Encrypt"]["passed"] == 0
+    assert functions["C_Encrypt"]["status"] == "CALLED"
+    assert functions["C_Encrypt"]["calls"] == 2
+    assert functions["C_Encrypt"]["tests"] is functions["C_Encrypt"]["passed"] is None
 
 
 def test_observed_coverage_can_come_from_sibling_report_jsonl_trace(tmp_path: Path) -> None:

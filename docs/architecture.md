@@ -335,6 +335,20 @@ imports an object. From a function that only goes on, such as `C_Encrypt`, `C_Si
 it is a failure. A test with its own list of codes decides by itself.
 `skip_refused` never skips for one of the four.
 
+The calls that carry out an operation, such as `C_Digest`, `C_SignUpdate` or `C_EncryptMessage`, do
+not name the mechanism or the key. `raw/operations.py` remembers the start of each operation, and
+for each function and start the most data that worked. A standard code of the four for no more data
+than that is a failure if the test calls it `not_operational`, also if its own list has the code.
+What is compared: the function, the mechanism, the kind of key and the numbers of the parameter as
+for the start, and all data of the operation so far. More data may be beyond a limit of the module,
+and no data at all is a case of its own. A vendor-defined code stays an expected failure, because
+the data are not compared: it may mean that a key was used too often, or that somebody has to touch
+the token. Nothing is compared for a request that has to be refused or for data that are wrong on
+purpose: a vector for which `set_mechanism` does not say `expect_success`, a changed signature
+(`signature_rejected_or_xfail`), and a key with `CKA_ALWAYS_AUTHENTICATE`. The end of the run compares the files:
+each process writes one line for each kind (`most_data`) when it ends, so one that dies tells the
+others nothing. Operations in probe processes are not compared.
+
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
 import, or ends as an expected failure that names the code. It is no reason for a skip, and the
@@ -470,9 +484,10 @@ never fabricated).
 ### Report generator (`pkcs11_check.report` / `pkcs11-check-report`)
 
 Rolls the records up into per-provider reports: `<provider>.md` (compact, severity-first, grouped by
-`kind`) + `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
+`kind`), `<provider>.fail.md` (every different text of a failure or crash), `<provider>.xfail.md`
+(all expected failures) and `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
 fail-closed provider evidence rendered in the relevant severity section and retained as a separately
-labeled migration-backlog count; with more than one
+labeled count; with more than one
 provider it also writes `_index.md` (counts table + top themes) and `_universal.md` (cross-provider
 correlation). See [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md) and
 [commands.md](commands.md) for invocation.

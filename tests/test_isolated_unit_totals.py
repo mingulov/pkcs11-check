@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from pkcs11_check.cli import test_cmd
 from pkcs11_check.core import file_runner as runner
 from pkcs11_check.core._report_records import _isolated_unit_report
 from pkcs11_check.core._run_units import FileRunResult, FileRunState
@@ -76,18 +75,17 @@ def test_report_counts_explain_static_skips_without_counting_phases(
     assert code == 0
     assert "Report counters: 2 passed, 4 skipped" in text
     assert "Pre-execution: 3 skipped cases, 1 proved-empty unit" in text
-    assert "3 passed" not in text
+    assert "Scheduler units | Totals: 3 passed (3 total)" in text
+    assert text.count("3 passed") == 1
 
 
-def test_scheduler_totals_identify_the_unit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unit_totals_count_each_status_as_it_is_written(tmp_path: Path) -> None:
+    """A status from a changed state file is shown, not read as markup."""
     state = _example()
-    monkeypatch.setattr(test_cmd, "load_run_state", lambda path: state)
-    buf = io.StringIO()
-    monkeypatch.setattr(test_cmd, "console", Console(file=buf, width=160, force_terminal=False))
-    test_cmd._print_run_totals(tmp_path / "state")
-    assert "Scheduler units | Totals: 3 passed (3 total)" in buf.getvalue()
+    pairs = zip(state.units, ("a", "b", "[/red]"), strict=True)
+    state.results = [FileRunResult(unit, status, 0, 0.1) for unit, status in pairs]
+    text, _code = _display(state, tmp_path)
+    assert "Scheduler units | Totals: 1 [/red], 1 a, 1 b (3 total)" in text
 
 
 def test_unknown_skip_is_incomplete_not_a_skipped_case(tmp_path: Path) -> None:
@@ -110,7 +108,8 @@ def test_missing_detail_does_not_invent_cases(tmp_path: Path) -> None:
     text, code = _display(state, tmp_path)
     assert code == 0  # Best-effort rendering is not a new verdict gate.
     assert "Report counters: unavailable" in text
-    assert "0 skipped" not in text and "passed" not in text
+    counters = next(line for line in text.splitlines() if line.startswith("Report counters"))
+    assert "skipped" not in counters and "passed" not in counters
 
 
 def test_pre_execution_skips_do_not_absorb_runtime_skips_in_the_same_file(tmp_path: Path) -> None:

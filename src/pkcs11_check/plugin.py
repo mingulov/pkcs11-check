@@ -257,7 +257,7 @@ from pkcs11_check._vector_effect import p11_vector as p11_vector
 from pkcs11_check._vector_effect import (
     pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
-from pkcs11_check.core import child_progress
+from pkcs11_check.core import changed_pins, child_progress
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
@@ -725,7 +725,7 @@ def pytest_configure(config: pytest.Config) -> None:
             # the last call. The module did nothing wrong if the log cannot be written.
             if (log := getattr(config, "_report_log_plugin", None)) is not None:
                 if (place := config.stash.get(_PLACE_OF_TEST, None)) is not None:
-                    record = record | {"place": place}
+                    record = {"place": place} | record
                 with contextlib.suppress(OSError, ValueError):
                     log._write_json_data(record)
 
@@ -1227,6 +1227,8 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     _attach_check_evidence_to_report(item, report)
     _attach_classification_to_report(item, report, call=call)
     if getattr(report, "when", None) == "teardown":
+        if (reason := changed_pins.why_stopped()) is not None:
+            item.session.shouldstop = reason  # no further test may log in
         item.stash[_CLASSIFICATION_CURSOR] = 0
         item.stash[_PENDING_CLASSIFICATIONS] = []
         from pkcs11_check.classification import clear as clear_classifications
@@ -1481,6 +1483,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if config.getoption("p11_module", default=None) is None:
         return
 
+    from pkcs11_check.raw.rv import share_most_data
+
+    share_most_data()
     selection_telemetry = config.stash.get(_SELECTION_TELEMETRY_KEY, {})
     if selection_telemetry:
         selection_report = {

@@ -72,6 +72,32 @@ def test_a_right_so_pin_costs_one_login_after_the_user_left(
     assert token.said == [*_USER_LOGIN, _SO_LOGIN, "logout"]
 
 
+READER = int(ck.CKF_PROTECTED_AUTHENTICATION_PATH)
+BAD_ARGUMENTS = int(ck.CKR_ARGUMENTS_BAD)
+
+
+@pytest.mark.parametrize(
+    ("flags", "answer", "status"),
+    [
+        (READER, BAD_ARGUMENTS, "pin_unusable"),
+        (READER, OK, "ok"),  # it sets the flag and takes the PIN of the call
+        (READER, int(ck.CKR_DEVICE_ERROR), "error"),
+        (0, BAD_ARGUMENTS, "error"),
+    ],
+)
+def test_a_token_that_takes_the_pin_only_at_its_reader_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, flags: int, answer: int, status: str
+) -> None:
+    token = _Token(flags=flags, user=answer)
+    found = _probe(monkeypatch, token)
+    assert found.status == status
+    assert [each for each in token.said if each != "logout" and each[0] == USER] == [
+        (USER, b"1234")
+    ]
+    refusal = test_cmd._login_refusal(found, 0)
+    assert (refusal is not None and "at its own reader" in refusal) is (status == "pin_unusable")
+
+
 def test_a_token_without_a_user_pin(monkeypatch: pytest.MonkeyPatch) -> None:
     token = _Token(so=int(ck.CKR_PIN_INCORRECT))
     assert _probe(monkeypatch, token, b"").status == "so_pin_incorrect"

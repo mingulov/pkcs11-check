@@ -4,10 +4,6 @@ This module owns the worker-side shard binding, the schema-2 receipt
 contract, and static admission validation shared by ``test`` planned
 mode. The lifecycle wiring (started/terminal receipts around dispatch)
 is CI4 core; the seam pieces here are inert when no binding is present.
-
-Design agreement (2026-12-15): Claude tier-2 R2 (C1-C9 + 7 corrections),
-Codex tier-2 R4 AGREE, tier-1 AGREE-WITH-CHANGES (10 pins). Durable record:
-ws docs/execution/2026-12-15-040-task0/admission-record.md CI4 addendum.
 """
 
 from __future__ import annotations
