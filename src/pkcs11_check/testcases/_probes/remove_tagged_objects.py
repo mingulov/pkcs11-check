@@ -15,7 +15,14 @@ from typing import Any
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 from pkcs11_check.raw.recipes import destroy_quietly, find_objects
 from pkcs11_check.raw.same_object import read_or_none
-from pkcs11_check.raw.types_std import CKA_CLASS, CKA_ID, CKA_LABEL, CKA_TOKEN, CKO_SECRET_KEY
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKA_CLASS,
+    CKA_ID,
+    CKA_LABEL,
+    CKA_TOKEN,
+    CKO_SECRET_KEY,
+)
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 
@@ -35,13 +42,22 @@ def remove(raw: Any, session: int, tag: bytes) -> int:
     ours, unknown = look()
     for handle in ours:
         destroy_quietly(raw, session, handle)
+    known = find_objects(raw, session, wanted)
     left = len(look()[0]) + unknown if ours else unknown
-    for handle in find_objects(raw, session):
-        if read_or_none(raw, session, handle, CKA_TOKEN) != b"\1":
-            left += not any(
-                read_or_none(raw, session, handle, each) for each in (CKA_LABEL, CKA_ID)
-            )
-    return left
+    others = [each for each in find_objects(raw, session) if each not in known]
+    return left + sum(_is_half_an_object(raw, session, each) for each in others)
+
+
+def _is_half_an_object(raw: Any, session: int, handle: int) -> bool:
+    """A secret key that is none of the token and has no name, or an object that tells nothing."""
+    kind, token, *names = (
+        read_or_none(raw, session, handle, each)
+        for each in (CKA_CLASS, CKA_TOKEN, CKA_LABEL, CKA_ID)
+    )
+    if any(names):
+        return False
+    is_secret_key = kind == bytes(CK_ULONG(int(CKO_SECRET_KEY)))
+    return token == b"\0" if is_secret_key else kind is None and token is None
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:

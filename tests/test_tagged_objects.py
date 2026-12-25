@@ -13,6 +13,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_LABEL,
     CKA_TOKEN,
+    CKO_CERTIFICATE,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_FUNCTION_FAILED,
@@ -83,6 +84,14 @@ def test_what_cannot_be_removed_or_told_apart_counts_as_left() -> None:
     assert _remove(_token(keeps=True)) == 2
     token = _token(hidden=(_LABEL, _ID))
     assert _remove(token) == 4 and len(token.objects) == 4
+
+
+@pytest.mark.parametrize("kind", [CKO_SECRET_KEY, CKO_CERTIFICATE])
+def test_an_object_that_hides_only_whether_it_is_of_the_token_is_not_counted(kind: int) -> None:
+    token = _token()
+    token.objects[5] = {int(CKA_CLASS): ulong(int(kind)), _LABEL: b"", _ID: b""}
+    assert _remove(token) == 0
+    assert 5 in token.objects
 
 
 @pytest.mark.parametrize("shown", [True, False])
