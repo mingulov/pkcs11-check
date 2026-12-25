@@ -386,6 +386,7 @@ def _read_ulong_attr_state(
     raw: Any, session: int, handle: int, attr_type: int
 ) -> tuple[_UlongAttrState, int | None]:
     """Read a CK_ULONG-like attribute while preserving unsupported/unavailable states."""
+    name = ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}")
     query = CK_ATTRIBUTE()
     query.type = attr_type
     query.pValue = None
@@ -398,15 +399,15 @@ def _read_ulong_attr_state(
         xfail_as(
             "not_operational",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             expected=CKR_OK,
             actual=rv,
-            summary=f"C_GetAttributeValue({attr_type:#x}) returned {ckr_name(rv)}",
+            summary=f"C_GetAttributeValue({name}) returned {ckr_name(rv)}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
             },
@@ -417,13 +418,13 @@ def _read_ulong_attr_state(
         fail_as(
             "wrong_result",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
-            summary=f"attribute {attr_type:#x}: malformed CK_ULONG length {query.ulValueLen}",
+            summary=f"{name}: malformed CK_ULONG length {query.ulValueLen}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
                 "expected": ctypes.sizeof(CK_ULONG),
@@ -444,15 +445,15 @@ def _read_ulong_attr_state(
         xfail_as(
             "not_operational",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             expected=CKR_OK,
             actual=rv,
-            summary=f"C_GetAttributeValue({attr_type:#x}) returned {ckr_name(rv)}",
+            summary=f"C_GetAttributeValue({name}) returned {ckr_name(rv)}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
             },
@@ -461,13 +462,13 @@ def _read_ulong_attr_state(
         fail_as(
             "wrong_result",
             kind="metadata",
-            label=f"CKA_{attr_type:#x}:C_GetAttributeValue",
+            label=f"{name}:C_GetAttributeValue",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
-            summary=f"attribute {attr_type:#x}: malformed CK_ULONG length {attr.ulValueLen}",
+            summary=f"{name}: malformed CK_ULONG length {attr.ulValueLen}",
             detail={
                 "attribute": {
-                    "name": ATTR_NAMES.get(int(attr_type), f"0x{int(attr_type):08x}"),
+                    "name": name,
                     "id": int(attr_type),
                 },
                 "expected": ctypes.sizeof(CK_ULONG),
