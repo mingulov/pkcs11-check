@@ -108,6 +108,7 @@ from pkcs11_check.testcases._local_verify import rsa_pss_local
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -378,6 +379,7 @@ class TestGcmFullTagEnforcedOnVerify:
                     retry_on_buffer_too_small=True,
                 )
             except AssertionError as exc:
+                note_unverified_plaintext(exc, pt, mechanism="CKM_AES_GCM", function="C_Decrypt")
                 rv_on_reject = getattr(exc, "rv", None)
                 if rv_on_reject is None:
                     raise

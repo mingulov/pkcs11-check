@@ -529,6 +529,18 @@ _MAY_BE_ABOUT_THE_BUFFER = (
 )
 
 
+def _keep_output(refused: CkrAssertionError, function: str, buffer: Any) -> None:
+    """Keep what a refused decryption wrote: before the call the buffer was zero."""
+    if function == "C_Decrypt":
+        refused.__dict__["output_left"] = bytes(buffer)
+
+
+def output_left_by(refused: BaseException | None) -> bytes:
+    """The output buffer of a refused C_Decrypt, empty if ``refused`` is about something else."""
+    left = getattr(refused, "output_left", b"")
+    return left if isinstance(left, bytes) else b""
+
+
 def _two_call_output(
     raw: RawPKCS11,
     call_fn: str,
@@ -591,7 +603,11 @@ def _two_call_output(
             out_len = CK_ULONG(size)
             rv = fn(*args, out_buf, byref(out_len))
         _note_output_result(session, call_fn, rv)
-        expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+        try:
+            expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+        except CkrAssertionError as exc:
+            _keep_output(exc, call_fn, out_buf)
+            raise
         if out_len.value > len(out_buf):
             # N-003: CKR_OK claiming more bytes than capacity -- malformed
             # provider output. Surface it typed (with both lengths) instead
@@ -623,6 +639,7 @@ def _two_call_output(
         expect_rv(rv, CKR_OK, context=context, operation=call_fn)
     except CkrAssertionError as exc:
         exc.own_size = size
+        _keep_output(exc, call_fn, out_buf)
         raise
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed

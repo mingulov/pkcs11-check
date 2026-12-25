@@ -31,6 +31,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_or_generate,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     AEAD_CHANGED_DATA_RVS,
@@ -264,6 +265,9 @@ class TestAESGCMCrossVerify:
                 )
             except AssertionError as exc:
                 refused = exc
+            note_unverified_plaintext(
+                refused, plaintext, mechanism="CKM_AES_GCM", function="C_Decrypt"
+            )
             reject_or_classify(
                 refused,
                 AEAD_CHANGED_DATA_RVS,
@@ -306,6 +310,9 @@ class TestAESGCMCrossVerify:
                 )
             except AssertionError as exc:
                 refused = exc
+            note_unverified_plaintext(
+                refused, plaintext, mechanism="CKM_AES_GCM", function="C_Decrypt"
+            )
             reject_or_classify(
                 refused,
                 AEAD_CHANGED_DATA_RVS,
