@@ -78,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = pytest.mark.full
@@ -453,14 +454,17 @@ class TestCTKIP:
                 h_key=key,
                 seed=None,
             )
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_KIP_MAC,
-                data,
-                mac,
-                mech_param=verify_param,
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_KIP_MAC,
+                    data,
+                    mac,
+                    mech_param=verify_param,
+                ),
+                mechanism=CKM_KIP_MAC,
             )
         except AssertionError as exc:
             _xfail_kip_reject(exc, "CKM_KIP_MAC advertised but sign/verify is not operational")

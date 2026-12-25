@@ -67,6 +67,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import (
@@ -271,7 +272,9 @@ class TestRapidOperations:
         try:
             for _ in timed_rounds(100, "sign and verify"):
                 sig = _sign_or_xfail(rs, priv, data)
-                assert _verify_or_xfail(rs, pub, data, sig) is True
+                require_verified(
+                    _verify_or_xfail(rs, pub, data, sig), mechanism=CKM_SHA256_RSA_PKCS
+                )
             # No wall-clock budget here: see the module note on hang detection.
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

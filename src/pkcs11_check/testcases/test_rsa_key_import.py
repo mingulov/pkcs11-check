@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
@@ -146,8 +147,10 @@ class TestRSAPublicKeyImport:
         try:
             # Verify with PKCS#11
             with use_of_imported_key("RSA public key"):
-                assert (
-                    verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig) is True
+                require_verified(
+                    verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig),
+                    mechanism=CKM_SHA256_RSA_PKCS,
+                    made_by="this host",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, imported)

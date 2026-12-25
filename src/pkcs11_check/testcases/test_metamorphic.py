@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
@@ -135,7 +136,10 @@ class TestRoundTripInvariants:
         try:
             data = b"sign-verify roundtrip"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig) is True
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

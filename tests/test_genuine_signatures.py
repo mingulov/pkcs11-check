@@ -6,7 +6,9 @@ expected failures. The vectors with a wrong signature are judged as before.
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -306,3 +308,70 @@ def test_a_module_that_refuses_every_form_says_so(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(AssertionError) as refused:
         eddsa_keys.select_eddsa_public_key_encoding(object(), 1, **_GIVEN)
     assert getattr(refused.value, "rv", None) == _REFUSED
+
+
+# --- No test judges a verification with a plain assert ----------------------------------------
+
+
+def _asserts_on_a_verification(tree: ast.AST) -> Iterator[int]:
+    """The lines of ``assert verify_...(...)`` and of an assert on a name that got its answer."""
+
+    def verifies(node: ast.AST | None) -> bool:
+        return isinstance(node, ast.Call) and "verify" in ast.unparse(node.func).lower()
+
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        assigned: list[tuple[int, str, bool]] = [
+            (node.lineno, name.id, verifies(node.value))
+            for node in ast.walk(function)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            for name in ast.walk(target)
+            if isinstance(name, ast.Name)
+        ]
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Assert):
+                continue
+            test = node.test
+            if isinstance(test, ast.Compare) and ast.unparse(test.comparators[0]) == "True":
+                test = test.left
+            if isinstance(test, ast.Name):
+                earlier = [
+                    each for each in assigned if each[0] < node.lineno and each[1] == test.id
+                ]
+                if earlier and max(earlier)[2]:
+                    yield node.lineno
+            elif verifies(test):
+                yield node.lineno
+
+
+def test_the_rule_about_asserts_finds_them() -> None:
+    found = """
+def test_a():
+    assert verify_single(1)
+    ok = verify_multipart(1)
+    assert ok is True, "text"
+    ok, data = verify_recover_single(1)
+    assert ok
+    ok = other(1)
+    assert ok
+    assert not verify_single(1)
+"""
+    assert sorted(_asserts_on_a_verification(ast.parse(found))) == [3, 5, 7]
+
+
+#: These tests name the module's own refusal in another way until they are changed.
+_LATER = frozenset({"test_eddsa.py"})
+
+
+def test_no_test_judges_a_genuine_signature_with_a_plain_assert() -> None:
+    """Such a failure has no reason, no function and no code: use `require_verified`."""
+    folder = Path(str(genuine.__file__)).parent
+    found = [
+        f"{path.relative_to(folder).as_posix()}:{line}"
+        for path in sorted(folder.rglob("test_*.py"))
+        if path.name not in _LATER
+        for line in _asserts_on_a_verification(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+    assert found == []

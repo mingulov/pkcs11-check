@@ -52,6 +52,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
     select_eddsa_public_key_encoding,
     verify_eddsa_signature_with_supported_params,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
 from pkcs11_check.testcases._signature_policy import (
@@ -244,7 +245,7 @@ class TestEdDsaKeyGen:
                 verified = verify_single(rs.raw, rs.sh, pub_key, CKM_EDDSA, test_msg, sig)
             except AssertionError as exc:
                 _xfail_if_eddsa_runtime_reject(exc, vec_id)
-            assert verified, f"{vec_id}: Roundtrip sign/verify failed"
+            require_verified(verified, mechanism=CKM_EDDSA, label=vec_id)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_key)
             destroy_quietly(rs.raw, rs.sh, priv_key)

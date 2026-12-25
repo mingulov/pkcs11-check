@@ -90,6 +90,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -685,7 +686,7 @@ class TestRSASignVerifyLifecycle:
             data = b"rsa lifecycle test message" * 4
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             ok = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
-            assert ok, "RSA SHA256-RSA-PKCS verify failed after sign"
+            require_verified(ok, mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             for h in (pub, priv):
                 if h:
@@ -716,7 +717,7 @@ class TestECSignVerifyLifecycle:
             data = b"ecdsa lifecycle test" * 3
             sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA_SHA256, data)
             ok = verify_single(rs.raw, rs.sh, pub, CKM_ECDSA_SHA256, data, sig)
-            assert ok, "ECDSA SHA256 verify failed after sign"
+            require_verified(ok, mechanism=CKM_ECDSA_SHA256)
         finally:
             for h in (pub, priv):
                 if h:

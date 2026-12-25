@@ -67,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKZ_DATA_SPECIFIED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
@@ -266,7 +267,7 @@ class TestRSAX931:
                 mechanism="CKM_RSA_X9_31",
             )
             result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, sign_input, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_RSA_X9_31)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -300,7 +301,7 @@ class TestRSAX931:
                 mechanism="CKM_RSA_X9_31",
             )
             result = verify_single(rs.raw, rs.sh, pub, CKM_RSA_X9_31, sign_input, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_RSA_X9_31)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -447,7 +448,7 @@ class TestRSAX931KeyPairGen:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             assert len(sig) == 256
             result = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

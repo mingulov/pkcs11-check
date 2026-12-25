@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
@@ -696,7 +697,7 @@ def test_slhdsa_keygen(
             _xfail_if_slhdsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip")
         # The roundtrip has a decision, even if it is the wrong one.
         p11_vector.checked()
-        assert verified, f"{vec_id}: Sign/verify roundtrip failed for imported keypair"
+        require_verified(verified, mechanism=CKM_SLH_DSA, label=vec_id)
     finally:
         if pub_key:
             destroy_quietly(rs.raw, rs.sh, pub_key)

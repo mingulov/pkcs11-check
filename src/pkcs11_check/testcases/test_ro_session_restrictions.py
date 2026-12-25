@@ -82,7 +82,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
@@ -664,7 +664,7 @@ class TestROCryptoOperations:
             sig = sign_single(rs.raw, ro_sh, key_h, CKM_SHA256_HMAC, data)
             assert len(sig) > 0
             result = verify_single(rs.raw, ro_sh, key_h, CKM_SHA256_HMAC, data, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SHA256_HMAC)
             destroy_quietly(rs.raw, ro_sh, key_h)
         finally:
             close_session_quietly(rs.raw, ro_sh)
@@ -698,7 +698,7 @@ class TestROCryptoOperations:
                 found = find_objects(rs.raw, ro_sh, tmpl)
                 assert len(found) >= 1, "Public key not found in RO session"
                 result = verify_single(rs.raw, ro_sh, found[0], CKM_SHA256_RSA_PKCS, data, sig)
-                assert result is True
+                require_verified(result, mechanism=CKM_SHA256_RSA_PKCS)
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:

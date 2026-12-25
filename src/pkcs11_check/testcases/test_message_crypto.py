@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -744,7 +745,7 @@ class TestMessageSignVerify:
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             result = _message_verify(rs, pub, CKM_SHA256_RSA_PKCS, data, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SHA256_RSA_PKCS, operation="C_VerifyMessage")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -851,7 +852,11 @@ class TestMessageSignVerify:
         parts = [b"part one ", b"part two ", b"part three"]
         try:
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
-            assert _message_verify_multipart(rs, pub, CKM_SHA256_RSA_PKCS, parts, signature) is True
+            require_verified(
+                _message_verify_multipart(rs, pub, CKM_SHA256_RSA_PKCS, parts, signature),
+                mechanism=CKM_SHA256_RSA_PKCS,
+                operation="C_VerifyMessageNext",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
