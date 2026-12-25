@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKC_X_509,
     CKO_CERTIFICATE,
+    CKO_DATA,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.x509.conftest import (
@@ -175,13 +176,12 @@ def test_exhaustive_crl_import_no_crash(
     """
     rs = p11_module_session
     try:
-        # Use a generic class value for CRL
-        crl_class = 0x00000004
+        # PKCS#11 has no object class for a CRL, so the bytes go into a data object.
         h = create_object(
             rs.raw,
             rs.sh,
             {
-                CKA_CLASS: crl_class,
+                CKA_CLASS: CKO_DATA,
                 CKA_VALUE: der_bytes,
             },
         )
