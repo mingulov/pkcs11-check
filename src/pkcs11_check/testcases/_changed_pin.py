@@ -45,7 +45,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._login_state import skip_at_pin_reader
-from pkcs11_check.testcases._probes._good_logins import PIN_REFUSED
+from pkcs11_check.testcases._probes._good_logins import (
+    PIN_NOT_CHANGED,
+    PIN_POLICY,
+    PIN_REFUSED,
+)
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._so_login import (
     note_so_pin_refused,
@@ -64,14 +68,6 @@ _DIGITS, _LOWER, _UPPER, _OTHER = (
     "-_.+",
 )
 
-#: A token may refuse a PIN that it had before, or one that its rules do not allow.
-_POLICY = (
-    CKR_ARGUMENTS_BAD,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_PIN_INVALID,
-    CKR_PIN_LEN_RANGE,
-    CKR_PIN_TOO_WEAK,
-)
 _RUNTIME = (CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR)
 
 #: The token does not have the function, or its rules do not allow this PIN.
@@ -88,17 +84,6 @@ _DENIES_THE_LOGIN = (
     CKR_PIN_LOCKED,
     CKR_SESSION_READ_ONLY,
     CKR_TOKEN_NOT_INITIALIZED,
-    CKR_USER_NOT_LOGGED_IN,
-)
-
-#: With one of these answers to C_SetPIN or C_InitPIN the PIN is the one before.
-_NOT_CHANGED = (
-    *_POLICY,
-    CKR_PIN_INCORRECT,
-    CKR_PIN_LOCKED,
-    CKR_SESSION_READ_ONLY,
-    CKR_TOKEN_NOT_INITIALIZED,
-    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
 )
 
@@ -204,15 +189,12 @@ class ChangedPin:
     def set(self, sh: int, change: Callable[[bytes], None]) -> None:
         """Call ``change`` with the new PIN. A refusal goes on to the caller."""
         name = self.new.decode()
-        maybe = (
-            f"{self._where} may be {name} now: the test ended while it changed the PIN. If the "
-            f"token refuses {name}, it still has the configured one. {WAY_OUT}."
-        )
+        maybe = self._maybe()
         changed_pins.note(maybe)
         try:
             change(self.new)
         except CkrAssertionError as exc:
-            if exc.rv not in _NOT_CHANGED:
+            if exc.rv not in PIN_NOT_CHANGED:
                 self._check_old(sh, f"after a change to {name} that returned {ckr_name(exc.rv)}")
             if changed_pins.why_stopped() is None:
                 changed_pins.clear()
@@ -220,12 +202,45 @@ class ChangedPin:
         except BaseException:  # a time limit or Ctrl-C: nobody knows how far the call came
             changed_pins.give_up(maybe)
             raise
+        self._is_changed()
+
+    def _maybe(self) -> str:
+        name = self.new.decode()
+        return (
+            f"{self._where} may be {name} now: the test ended while it changed the PIN. If the "
+            f"token refuses {name}, it still has the configured one. {WAY_OUT}."
+        )
+
+    def _is_changed(self) -> None:
+        name = self.new.decode()
         self._now = (
             f"{self._where} is {name} now: the test ended before it had set the configured PIN "
             f"back. {WAY_OUT}, or give --pin {name}."
         )
         changed_pins.note(self._now)
         self._accepted = True
+
+    def set_elsewhere(self, change: Callable[[bytes], str]) -> None:
+        """Let other processes change the PIN to the new one, and set it back if they can.
+
+        ``change`` tells which PIN the token has after that: ``configured``, ``other`` (the new
+        one), or anything else if nobody knows. No further login finds that out: the security
+        officer sets the configured PIN if there is one, or the run ends.
+        """
+        maybe = self._maybe()
+        changed_pins.note(maybe)
+        try:
+            now = change(self.new)
+        except BaseException:
+            changed_pins.give_up(maybe)
+            raise
+        if now == "configured":
+            changed_pins.clear()
+            return
+        self._is_changed()
+        if now != "other":
+            self._now, self._new_works, self._claimed = maybe, False, True
+            changed_pins.note(maybe)
 
     def login(self, sh: int) -> int:
         """The answer to a login with the new PIN, which the module has accepted before."""
@@ -280,7 +295,7 @@ class ChangedPin:
                 set_pin(self._rs.raw, sh, self.new, self._old)
             except CkrAssertionError as exc:
                 tried.append(f"C_SetPIN returned {ckr_name(exc.rv)}")
-                finding = None if exc.rv in _POLICY else exc
+                finding = None if exc.rv in PIN_POLICY else exc
             else:
                 rv = self._log_in_with_old(sh)
                 if rv == CKR_OK:
@@ -290,7 +305,7 @@ class ChangedPin:
                 tried.append(text)
                 finding, self._claimed = CkrAssertionError(text, rv), True
         else:
-            tried.append("C_Login refuses the new PIN")
+            tried.append("C_Login refuses the new PIN, or nobody could ask")
         if self._officer_sets_old(sh, tried):
             changed_pins.clear()
             compliance_note(
