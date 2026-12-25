@@ -414,6 +414,13 @@ Commands and options:
 - `test --worker-config FILE --workers N` shares the test files among several
   independent tokens of one module. `results.json` names the token of each
   file, and `lost_targets` when a token was lost.
+- `test --other-slot INDEX|URI` (also `P11TEST_OTHER_SLOT`, or `other_slot` in
+  a `--worker-config`) names a second token. New tests then check that
+  sessions, logins, objects, handles, operations and threads of the two stay
+  apart. Without it they are skipped. Its PINs are `P11TEST_OTHER_PIN` and
+  `P11TEST_OTHER_SO_PIN`. With `--destructive`, a test changes its user PIN
+  and sets it back, and with its SO PIN another one initializes it, which
+  erases it. `doctor` says when there is a slot for this.
 - `--expected-failures` compares a reviewed list with a run, without changing
   outcomes. `--fail-on-now-passing` fails when a listed case passes.
 - `pkcs11-check-report` writes `<provider>.fail.md` with every different text of
