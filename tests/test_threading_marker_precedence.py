@@ -210,6 +210,10 @@ class _Module:
         return 0
 
     def C_OpenSession(self, _slot: Any, flags: int, _app: Any, _notify: Any, out: Any) -> int:
+        if self.fault == "one session" and self.open:
+            return int(CKR_GENERAL_ERROR)
+        if self._wrong("no session"):
+            return int(CKR_GENERAL_ERROR)
         if self.fault == "read-only" and flags & CKF_RW_SESSION:
             return int(CKR_TOKEN_WRITE_PROTECTED)
         with self._lock:
@@ -336,6 +340,9 @@ def test_a_good_module_passes(
         ("refuses", "digest", "self_contradiction/lifecycle"),
         ("bad end", "random", "honest_deviation/None"),
         ("cannot lock", "random", "skip"),
+        # One thread alone gets no further session either, so this says nothing about threads.
+        ("one session", "random", "not_operational/None"),
+        ("no session", "random", "self_contradiction/lifecycle"),
     ],
 )
 def test_a_fault_gives_its_verdict(

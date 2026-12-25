@@ -229,6 +229,8 @@ def judge(workload: str, result: dict[str, Any]) -> None:
 
     for function, rv in sorted(refused, key=lambda it: (not broken(it[1]), not promised(*it))):
         when = "after the threads" if function == "C_Finalize" else "but not to one thread alone"
+        if function == "C_OpenSession":
+            when = "but one thread alone got a further session"
         text = f"{label}: {function} returned {ckr_name(rv)}, {when}"
         if promised(function, rv):
             fail_as(
