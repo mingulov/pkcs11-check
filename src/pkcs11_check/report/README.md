@@ -40,8 +40,8 @@ report.jsonl + results.json
   each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations · xfail`
   section (for each xfail reason the 15 most frequent functions, mechanisms and return codes with
   one test each; all of them are in `<provider>.xfail.md`), and `⚪`
-  one-liners for sanctioned-refusal compliance and the migration backlog; unclassified finding
-  details remain in the severity-ranked fail sections rather than being folded into that count.
+  one-liners for sanctioned-refusal compliance and the number of records without a reason code;
+  the details of those records are in the fail sections.
 - **correlate** (`correlate.py`) - `enrich()` annotates each group in place with a triage
   `category` / `routing` (provider fails, including unclassified fail-closed evidence, map to
   `PROVIDER_BUG`/`PROVIDER_REPORT`; xfails map to reason-specific deviation routes; passes map to
@@ -75,13 +75,15 @@ In `<provider>.jsonl` the list is `texts`: `text`, `count` and `tests` (`nodeid`
 groups and their other fields do not depend on it: the comparison of several modules uses
 `reason`, `kind` and `mechanism`.
 
+An arrow (`->`) in the report says what to do with a record. It stands for the field `routing`.
+
 ## Record schema
 
 Each finding is one serialized `pkcs11_check.classification.Classification` (`schema: 1`):
 
 | field | meaning |
 |---|---|
-| `reason` | one of the 10 reasons (`wrong_result`, `accepted_invalid`, `self_contradiction`, `oracle`, `crash`, `not_operational`, `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `sanctioned_refusal`) plus the reserved `unclassified` runtime-gate marker; `unclassified` is provider-fail evidence and a separately counted migration backlog |
+| `reason` | one of the 10 reasons (`wrong_result`, `accepted_invalid`, `self_contradiction`, `oracle`, `crash`, `not_operational`, `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `sanctioned_refusal`) plus the reserved `unclassified` runtime-gate marker; `unclassified` is provider-fail evidence and is also counted separately |
 | `outcome` | `pass` / `xfail` / `fail`, derived from `reason` |
 | `severity` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW` / `INFO`, derived from `(reason, kind)` |
 | `kind` | `crypto`=A / `policy`=B / `lifecycle`=C / `metadata`=D (or `null`) |

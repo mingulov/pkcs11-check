@@ -35,11 +35,11 @@ def test_capability_gaps_splits_never_invoked_coverage_gap() -> None:
         {"mechanism": "CKM_AES_CTR", "advertised": True, "invoked": True},
     ]
     out = render_capability_gaps(mc, [], mf)
-    assert "never invoked this run" in out
-    nline = next(line for line in out.splitlines() if "never invoked this run" in line)
+    assert "no test of this run called it" in out
+    nline = next(line for line in out.splitlines() if "no test of this run called it" in line)
     assert "CKM_DES3_CBC_ENCRYPT_DATA" in nline
     assert "CKM_AES_CTR" not in nline  # it WAS invoked - not a coverage gap
-    assert "invoked but no canonical accept/reject" in out
+    assert "called, but neither accepted nor cleanly refused" in out
 
 
 MC = {
@@ -118,9 +118,9 @@ def test_render_capability_gaps_content() -> None:
         [{"reason": "AES_CCM not supported", "category": "missing_capability", "count": 8398}],
     )
     assert "## capability gaps" in out
-    assert "advertised with non-OK return(s), no CKR_OK recorded (1): CKM_RSA_PKCS" in out
-    assert "advertised but CRASHED on probe (1): CKM_DSA" in out
-    assert "no canonical accept/reject observed (1): CKM_AES_CMAC" in out
+    assert "advertised, but no call returned CKR_OK (1): CKM_RSA_PKCS" in out
+    assert "advertised, the call crashed (1): CKM_DSA" in out
+    assert "advertised, but neither accepted nor cleanly refused (1): CKM_AES_CMAC" in out
     assert "AES_CCM not supported (x8398)" in out
 
 

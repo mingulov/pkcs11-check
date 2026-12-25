@@ -2,7 +2,7 @@
 
 passed unknown (give --results-json)
 
-records, also in brackets below (a test can have several): fail 8 (CRITICAL 4 · HIGH 4) · crash 1 or more · xfail 3 · unclassified 1 (migration backlog)
+records, also in brackets below (a test can have several): fail 8 (CRITICAL 4 · HIGH 4) · crash 1 or more · xfail 3 · unclassified 1 (no reason code)
 
 ## before you report
 
@@ -44,7 +44,7 @@ This report is produced by an automated suite and is not hand-verified: it can b
 
 ### other · unclassified
 [1] test_legacy_unmigrated.py - raw pytest.fail with no classification
-  -> MANUAL_REVIEW · tests/test_legacy_unmigrated.py::test_old
+  -> read the message of the test · tests/test_legacy_unmigrated.py::test_old
 
 ## capability gaps
 
@@ -52,20 +52,20 @@ This report is produced by an automated suite and is not hand-verified: it can b
 
 ## deviations (xfail) (3 records)
 
-[1] not_operational -> CAPABILITY_AUDIT
+[1] not_operational -> the module advertises it, but it does not work
 
 - 1 x C_Encrypt CKM_AES_GCM: CKR_FUNCTION_FAILED - tests/test_mech_gcm.py::test_encrypt
 
-[1] nonspec_reject -> SPEC_REVIEW
+[1] nonspec_reject -> refused, but with an unexpected return code
 
 - 1 x C_Decrypt CKM_RSA_PKCS: CKR_DEVICE_ERROR - tests/test_ckr_decrypt.py::test_malformed
 
-[1] honest_deviation -> INVESTIGATE
+[1] honest_deviation -> find out if it is intended
 
 - 1 x C_Sign CKM_RSA_PKCS_PSS: CKR_ARGUMENTS_BAD - tests/test_mech_pss.py::test_distinct_hash
 
 ## appendix
 
 - compliance: 1 sanctioned refusals (CKR_OPERATION_NOT_VALIDATED)
-- migration backlog: 1 unclassified fail/xfail (framework debt)
+- 1 failures and expected failures without a reason code (unclassified)
 - full detail (raw stdout/stderr, full traces, full hex): see <provider>.jsonl

@@ -64,6 +64,19 @@ _FAIL_SECTIONS: list[str] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 # information beyond "this is a fail" and is omitted.
 _HIDDEN_ROUTING = frozenset({"PROVIDER_REPORT"})
 
+# What a reader does with a record, for each ``routing`` of the .jsonl file.
+_NEXT_STEP = {
+    "CAPABILITY_AUDIT": "the module advertises it, but it does not work",
+    "DEVIATION_REVIEW": "compare with the specification",
+    "DOCS_ONLY": "already known",
+    "EVIDENCE_RERUN": "not decided, run it again",
+    "HARNESS_FIX": "to fix in pkcs11-check",
+    "INVESTIGATE": "find out if it is intended",
+    "MANUAL_REVIEW": "read the message of the test",
+    "METADATA_REVIEW": "it works, but the module does not advertise it",
+    "SPEC_REVIEW": "refused, but with an unexpected return code",
+}
+
 _THREAT_NOTE = (
     "A PKCS#11 module runs in-process, inside the calling application's trust boundary,"
     " and is generally built assuming the application calls the API as documented."
@@ -257,7 +270,7 @@ def _finding_lines(g: dict[str, Any], shorten_for: str | None = None) -> list[st
         detail.append(str(spec_ref))
     routing = g.get("routing")
     if routing and routing not in _HIDDEN_ROUTING:
-        detail.append(f"-> {routing}")
+        detail.append(f"-> {_NEXT_STEP.get(str(routing), routing)}")
     if g.get("soft_token_caveat"):
         detail.append("(soft-token caveat)")
     if len(texts) == 1 and shorten_for is not None and (test := _tests_of(texts)):
@@ -452,7 +465,7 @@ def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
         n = sum(int(g.get("count", 0)) for g in members)
         top = max(members, key=lambda g: int(g.get("count", 0)))
         routing = str(top.get("routing") or "")
-        line = f"[{n}] {reason}" + (f" -> {routing}" if routing else "")
+        line = f"[{n}] {reason}" + (f" -> {_NEXT_STEP.get(routing, routing)}" if routing else "")
         agg: Counter[str] = Counter()
         for member in members:
             for key, value in (member.get("param_breakdown") or {}).items():
@@ -526,7 +539,7 @@ def _appendix(groups: list[dict[str, Any]]) -> list[str]:
         lines.append(vendor_codes)
     if unclassified:
         lines.append(
-            f"- migration backlog: {unclassified} unclassified fail/xfail (framework debt)"
+            f"- {unclassified} failures and expected failures without a reason code (unclassified)"
         )
     lines.append("- full detail (raw stdout/stderr, full traces, full hex): see <provider>.jsonl")
     return ["## appendix", "", *lines]
@@ -590,15 +603,13 @@ def _in_range_contradiction_line(groups: list[dict[str, Any]]) -> str:
         return ""
     labels = []
     if total:
-        labels.append(
-            f"IN_RANGE-tagged {total} (size recorded {recorded}, size unrecorded {unrecorded})"
-        )
+        labels.append(f"{total} records (key size recorded {recorded}, not recorded {unrecorded})")
     if legacy:
-        labels.append(f"legacy representative tagged, group weight {legacy}")
+        labels.append(f"about {legacy} records of an older version")
     examples = ", ".join(sorted(mechanisms)[:6]) or "see .jsonl"
     return (
-        f"- contradiction candidates: {'; '.join(labels)}: {examples}; "
-        "not proof of size or curve support"
+        "- refused although the module lists the mechanism for the operation: "
+        f"{'; '.join(labels)}: {examples}; the size or curve may still be unsupported"
     )
 
 
@@ -643,7 +654,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
     if not isinstance(block, dict):
         return []
 
-    out = ["## classification observability", ""]
+    out = ["## records without a reason code", ""]
     contract_version = block.get("contract_version")
     status = block.get("status")
     if contract_version != F11_CONTRACT_VERSION or status not in {
@@ -652,8 +663,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
         "unavailable",
     }:
         out.append(
-            f"- status: -- (unsupported or legacy classification_observability contract"
-            f"{contract_version!r})"
+            f"- status: -- (quality.json has an unsupported or legacy format {contract_version!r})"
         )
         out.append("")
         return out
@@ -664,7 +674,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
 
     unclassified = block.get("unclassified")
     if status == "unavailable" or not isinstance(unclassified, dict):
-        out.append("- unclassified occurrences: --")
+        out.append("- unclassified records: --")
         out.append("")
         return out
 
@@ -673,7 +683,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
     unique = _format_observability_count(
         unclassified.get("unique_testcases"), lower_bound=lower_bound
     )
-    out.append(f"- unclassified occurrences: {occ} across {unique} logical testcase(s)")
+    out.append(f"- unclassified records: {occ} in {unique} test(s)")
 
     phase_counts = unclassified.get("phase_counts")
     if isinstance(phase_counts, dict) and phase_counts:
@@ -686,9 +696,9 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
     dup = unclassified.get("exact_duplicate_occurrences")
     unattributed = unclassified.get("unattributed_occurrences")
     out.append(
-        "- exact duplicate occurrences: "
+        "- exact duplicates: "
         f"{_format_observability_count(dup, lower_bound=lower_bound)}"
-        " · unattributed (no isolation marker) occurrences: "
+        " · records that name no test process: "
         f"{_format_observability_count(unattributed, lower_bound=lower_bound)}"
     )
 
@@ -698,7 +708,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
         limit=_MAX_OBSERVABILITY_TOP_ITEMS,
     )
     if top_targets:
-        out.append(f"- top retry targets: {top_targets}")
+        out.append(f"- most of them in the runs of: {top_targets}")
 
     top_files = _top_count_items(
         unclassified.get("per_file_counts"),
@@ -706,7 +716,7 @@ def _classification_observability_section(quality: dict[str, Any] | None) -> lis
         limit=_MAX_OBSERVABILITY_TOP_ITEMS,
     )
     if top_files:
-        out.append(f"- top files: {top_files}")
+        out.append(f"- most of them in the files: {top_files}")
 
     out.append("")
     return out

@@ -66,11 +66,10 @@ def render_capability_section(audit: dict[str, int]) -> str:
         "## capability audit",
         "",
         f"- advertised-but-not-operational (xfail) records: **{total}**",
-        f"- claimed-refused review weight: **{claimed}** "
-        "(IN_RANGE tags; legacy groups use representative weights; size not implied)",
+        f"- refused although the module lists the mechanism for this operation: **{claimed}** "
+        "(records; the key size was not always compared)",
         "",
-        "_Genuine-absence (mechanism not advertised) counts come from the coverage "
-        "meta-check, not this summary._",
+        "_Mechanisms that the module does not advertise are not counted here._",
     ]
     return "\n".join(lines) + "\n"
 
@@ -206,11 +205,11 @@ def render_capability_gaps(
     lines = ["## capability gaps", ""]
     rows = [
         (
-            "advertised with non-OK return(s), no CKR_OK recorded",
+            "advertised, but no call returned CKR_OK",
             gaps["rejected_cleanly"],
         ),
-        ("advertised but CRASHED on probe", gaps["crashed"]),
-        ("advertised but TIMED OUT on probe", gaps["timeout"]),
+        ("advertised, the call crashed", gaps["crashed"]),
+        ("advertised, the call did not return in time", gaps["timeout"]),
     ]
     never = set(never_invoked_advertised(mechanism_findings))
     explicit_never = set(gaps["limbo_explicit_never"])
@@ -240,14 +239,18 @@ def render_capability_gaps(
         limbo_never = [m for m in gaps["limbo"] if m in never and m not in conflict]
         limbo_conflict = [m for m in gaps["limbo"] if m in conflict]
         limbo_other = [m for m in gaps["limbo"] if m not in never and m not in conflict]
-        label = "advertised but never invoked this run (coverage gap, not a module defect)"
+        label = "advertised, but no test of this run called it (not a fault of the module)"
         if coverage_gap:
             label = f"advertised, not known whether invoked: {coverage_gap}"
         rows.append((label, limbo_never))
-        rows.append(("advertised, conflicting invocation evidence (uncertain)", limbo_conflict))
-        rows.append(("advertised, invoked but no canonical accept/reject", limbo_other))
+        rows.append(
+            ("advertised, but the records disagree on whether it was called", limbo_conflict)
+        )
+        rows.append(
+            ("advertised and called, but neither accepted nor cleanly refused", limbo_other)
+        )
     else:
-        rows.append(("advertised, no canonical accept/reject observed", gaps["limbo"]))
+        rows.append(("advertised, but neither accepted nor cleanly refused", gaps["limbo"]))
     any_row = False
     for label, names in rows:
         if names:

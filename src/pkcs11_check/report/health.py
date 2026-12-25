@@ -24,7 +24,7 @@ def fail_severity_counts(groups: list[dict[str, Any]]) -> dict[str, int]:
     """Sum ``count`` per severity for provider-attributed fails.
 
     ``unclassified`` is a provider-fail subset and remains separately counted as
-    migration backlog; only crashes and harness errors stay outside these totals.
+    records without a reason code; only crashes and harness errors stay outside these totals.
     """
     out = {sev: 0 for sev in _FAIL_SEVERITIES}
     for g in groups:
@@ -164,11 +164,11 @@ def health_lines(
         f"xfail {counts['xfail']}",
     ]
     if counts["unclassified"]:
-        parts.append(f"unclassified {counts['unclassified']} (migration backlog)")
+        parts.append(f"unclassified {counts['unclassified']} (no reason code)")
     if counts["harness_error"]:
-        # F-035: the computed subtotal is header-visible, explicitly outside
+        # The computed subtotal is header-visible, explicitly outside
         # the provider fail total (see outcome_counts partition).
-        parts.append(f"harness-error {counts['harness_error']} (not provider failures)")
+        parts.append(f"errors of pkcs11-check {counts['harness_error']} (not of the module)")
 
     lines = [
         _tests_line(summary) if measured else "passed unknown (give --results-json)",

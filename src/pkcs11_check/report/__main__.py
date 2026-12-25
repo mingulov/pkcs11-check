@@ -495,12 +495,12 @@ def _write_index(
         "",
         "# conformance index",
         "",
-        "| provider | failed | xfailed | crashed | migration backlog |",
+        "| provider | failed | xfailed | crashed | failed without a reason code |",
         "|---|---|---|---|---|",
     ]
     for provider in sorted(provider_groups):
         # Tests as results.json counts them. Without it there are only records, see the report.
-        # `unclassified` is a separately visible migration-backlog subset of the fail records.
+        # `unclassified` records have their own column and are also among the fail records.
         c = health.outcome_counts(provider_groups[provider])
         summary = (summaries or {}).get(provider) or {}
         cells = [
@@ -512,21 +512,21 @@ def _write_index(
             f"{health.records(c['unclassified'])} |"
         )
     lines.append("")
-    lines.append("## top universal themes")
+    lines.append("## found in the most modules")
     for theme in correlation["universal_themes"][:10]:
         mech = theme["mechanism"] or "-"
         lines.append(
             f"- {theme['providers']}x · {theme['reason']} · {theme['kind'] or '-'} · {mech}"
         )
     lines.append("")
-    lines.append("See [_universal.md](_universal.md) for the full correlation.")
+    lines.append("See [_universal.md](_universal.md) for the complete list.")
     (out_dir / "_index.md").write_text(
         "\n".join(lines) + "\n", encoding="utf-8", errors=UNENCODABLE
     )
 
 
 def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
-    lines = ["# universal themes (shared by >=2 providers)", ""]
+    lines = ["# found in two or more modules", ""]
     for theme in correlation["universal_themes"]:
         mech = theme["mechanism"] or "-"
         names = ", ".join(theme["provider_names"])
@@ -535,7 +535,7 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
             f"- {names}"
         )
     lines.append("")
-    lines.append("## single-provider outliers")
+    lines.append("## found in one module only")
     for theme in correlation["outliers"]:
         mech = theme["mechanism"] or "-"
         names = ", ".join(theme["provider_names"])
