@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import mech_oaep
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
@@ -35,12 +34,9 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKF_DECRYPT,
     CKF_ENCRYPT,
-    CKG_MGF1_SHA1,
     CKK_AES,
     CKM_AES_ECB,
-    CKM_RSA_PKCS_OAEP,
     CKM_SHA256_RSA_PKCS,
-    CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -54,6 +50,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import oaep_decrypt, oaep_encrypt
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -106,7 +103,7 @@ class TestAESKeySizes:
     def test_aes_generate(self, p11_raw_session: Any, key_bits: int) -> None:
         """Generate AES key at each standard size."""
         rs = p11_raw_session
-        key = gen_aes_key_or_xfail(rs, key_bits, purpose="key-size coverage")
+        key = gen_aes_key_or_xfail(rs, key_bits, purpose="key-size coverage", exact=True)
         try:
             assert key != 0
             attrs = read_attributes(rs.raw, rs.sh, key, [CKA_KEY_TYPE])
@@ -180,7 +177,7 @@ class TestRSAKeySizes:
     def test_rsa_generate(self, p11_raw_session: Any, key_bits: int) -> None:
         """Generate RSA key pair at each size."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, key_bits)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, key_bits, exact=True)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS])
             modulus = attr_or_record(
@@ -206,6 +203,7 @@ class TestRSAKeySizes:
             rs,
             key_bits,
             KeyUse.SIGN,
+            exact=True,
             public_attrs={CKA_VERIFY: True},
             private_attrs={CKA_SIGN: True},
         )
@@ -230,33 +228,15 @@ class TestRSAKeySizes:
             rs,
             key_bits,
             KeyUse.DECRYPT,
+            exact=True,
             public_attrs={CKA_ENCRYPT: True},
             private_attrs={CKA_DECRYPT: True},
         )
         try:
             plaintext = f"OAEP-{key_bits}".encode()
-            mp = mech_oaep(
-                CKM_RSA_PKCS_OAEP,
-                hash_mech=CKM_SHA_1,
-                mgf=CKG_MGF1_SHA1,
-            )
             try:
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=mp,
-                )
-                pt = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    priv,
-                    CKM_RSA_PKCS_OAEP,
-                    ct,
-                    mech_param=mp,
-                )
+                oaep, ct = oaep_encrypt(rs, pub, plaintext)
+                pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
                 xfail_if_op_not_operational(exc, "CKM_RSA_PKCS_OAEP")
             assert pt == plaintext
