@@ -254,6 +254,11 @@ class ShardReceiptV2:
             and _terminal_consistent(self.worker_exit_code, self.public_exit_class, "completed")
         )
 
+    @property
+    def every_test_has_a_result(self) -> bool:
+        """Also of a shard that is not completed because a crash hid the cleanup."""
+        return self.completion_evidence == "complete" and self.unaccounted_count == 0
+
     def identity_tuple(self) -> tuple[Any, ...]:
         return (
             self.plan_id,
@@ -781,6 +786,11 @@ def _is_results_tmp_name(results_file_name: str | None, candidate_name: str) -> 
     )
 
 
+def _is_benchmark_folder(entry: Path) -> bool:
+    """The empty folder that pytest-benchmark makes in the current folder of every run."""
+    return entry.name == ".benchmarks" and entry.is_dir() and not any(entry.iterdir())
+
+
 def admit_attempt_dir(
     path: Path,
     *,
@@ -803,7 +813,7 @@ def admit_attempt_dir(
         return "new"
     if not path.is_dir():
         raise ShardAdmissionError(f"attempt path is not a directory: {path}")
-    entries = {entry.name for entry in path.iterdir()}
+    entries = {entry.name for entry in path.iterdir() if not _is_benchmark_folder(entry)}
     receipt_path = path / RECEIPT_FILENAME
     if receipt_path.name in entries:
         existing = load_shard_receipt(receipt_path)
@@ -828,6 +838,7 @@ def admit_attempt_dir(
             _entry.name
             for _entry in path.iterdir()
             if _entry.name not in _allowed
+            and not _is_benchmark_folder(_entry)
             and not (_entry.name.startswith(".shard-receipt-") and _entry.name.endswith(".tmp"))
             and not _is_results_tmp_name(results_file_name, _entry.name)
             and not _is_owned_counters_name(state_file_name, _entry.name)

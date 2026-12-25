@@ -32,6 +32,7 @@ from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS as _OUTCOME_KEYS
 from pkcs11_check.core.run_metrics import (
     coverage_gap,
     run_is_incomplete,
+    unit_has_no_test,
     unit_is_evidence_only,
 )
 from pkcs11_check.raw.bootstrap import resolve_slot_id
@@ -773,6 +774,8 @@ def _counts_from_results_data(
             units = []
         for unit in units:
             if not isinstance(unit, Mapping):
+                continue
+            if unit_has_no_test(unit):
                 continue
             target = unit.get("target", "")
             base = _file_base(str(target))

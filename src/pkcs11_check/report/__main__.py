@@ -156,8 +156,17 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
             returncode = -abs(unit_code)
 
     def finding(name: str, code: int | None) -> dict[str, Any]:
+        seen = own
+        if (
+            seen is None
+            and kind == "crashed"
+            and code is not None
+            and not is_crash_returncode(code)
+        ):
+            # Only the module can have ended the process with an exit code and count as crashed.
+            seen = {"termination": {"kind": "abrupt_exit", "raw_code": code}}
         return crash_classification(
-            returncode=code, target=name, timed_out=kind == "timeout", observation=own
+            returncode=code, target=name, timed_out=kind == "timeout", observation=seen
         )
 
     found = []
@@ -190,7 +199,7 @@ def _outer_execution(
     if status is None:
         return executions[0] if executions else None
     if status == "crashed":
-        desired_kinds = {"signal", "exception", "external-kill"}
+        desired_kinds = {"signal", "exception", "external-kill", "abrupt_exit"}
     elif status == "timeout":
         desired_kinds = {"timeout"}
     else:

@@ -35,6 +35,8 @@ from pkcs11_check.cli._choices import (
     slow_selection_conflict,
 )
 from pkcs11_check.cli._expected import Review, request_review
+from pkcs11_check.cli._first_failure import StopAtFirstFailure, stopped_text
+from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
@@ -66,7 +68,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import changed_pins, metadata_probe
+from pkcs11_check.core import changed_pins, device_gone, metadata_probe
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -104,6 +106,7 @@ from pkcs11_check.core._run_units import (
     _nodeid_spellings,
     _reports_line,
 )
+from pkcs11_check.core._unit_discovery import files_with_tests
 from pkcs11_check.core._unit_tests import restore_deaths
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
@@ -117,6 +120,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
 from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
+    module_was_loaded,
     progress_file_for,
     running_test,
     settle,
@@ -142,6 +146,7 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
     is_external_kill,
 )
+from pkcs11_check.core.device_gone import DEVICE_GONE_ENV
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
     disabled_content_digest,
@@ -167,6 +172,7 @@ from pkcs11_check.core.file_runner import (
     _identify_crash_culprit,
     _is_foreign_state,
     _is_owned_counters_dir,
+    _is_report_file,
     _merge_special_entries_into_detail,
     _module_terminated_process,
     _print_lines,
@@ -185,7 +191,6 @@ from pkcs11_check.core.file_runner import (
     extract_quality_report_evidence_from_jsonl,
     extract_quality_report_records_from_jsonl,
     load_run_state,
-    module_exit_record,
     postprocess_jsonl_to_unified,
     run_isolated_pytest_units,
     save_run_state,
@@ -207,6 +212,10 @@ from pkcs11_check.core.preflight import (
     asking_for_token_flags,
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
+)
+from pkcs11_check.core.process_observation import (
+    SUBPROCESS_ABRUPT_EXIT_MARKER,
+    build_process_observation,
 )
 from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.core.report_log import (
@@ -2264,13 +2273,15 @@ def _ensure_nonisolated_completion_record(
     completion = SessionCompletionTracker()
     first_target: str | None = None
     running: str | None = None
-    has_harness_error = False
+    has_harness_error = finalize_refused = False
     for record in iter_report_log_records(report_path, on_invalid=completion.invalidate):
         completion.observe(record)
         report_type = record.get("$report_type")
         running = running or running_test([record])
         if report_type == "HarnessError":
             has_harness_error = True
+        elif report_type == "TeardownFinalize":
+            finalize_refused = record.get("outcome") not in (None, "ok")
         elif first_target is None and report_type in {"TestReport", "CollectReport"}:
             nodeid = record.get("nodeid")
             if isinstance(nodeid, str) and nodeid:
@@ -2280,7 +2291,11 @@ def _ensure_nonisolated_completion_record(
         and completion.complete
         and completion.starts == 1
         and completion.finishes == 1
-        and completion.single_exitstatus == returncode
+        # A refused final C_Finalize has its own record and changes the exit code to 1.
+        and (
+            completion.single_exitstatus == returncode
+            or (finalize_refused and (returncode, completion.single_exitstatus) == (1, 0))
+        )
     )
     if verified:
         return True
@@ -2570,6 +2585,20 @@ def _none_guard_paths(output: str, output_file: str | None, junit_file: str | No
     return [Path(output_file or "pkcs11-check-results.xml")] if output == "junit" else []
 
 
+def _name_old_reports(output: str, output_file: str | None, junit_file: str | None) -> None:
+    """Say which reports a run that could not start has left as they were."""
+    if output not in {"json", "junit"}:
+        return
+    default = "pkcs11-check-results.json" if output == "json" else "pkcs11-check-results.xml"
+    old = [name for name in (output_file or default, junit_file) if name and Path(name).is_file()]
+    if old:
+        console.print(
+            f"[yellow]Warning:[/yellow] the run did not start; still from an earlier run: "
+            f"{escape(', '.join(old))}",
+            soft_wrap=True,
+        )
+
+
 class _EarlierReports:
     """The JSON reports of an earlier run, out of the way while the tests run.
 
@@ -2660,13 +2689,6 @@ _DIED_KINDS = frozenset({"signal", "external-kill", "exception", "abrupt_exit"})
 _RESULT_SIBLINGS = ("coverage", "provisioning", "quality")
 
 
-def _is_report_file(path: Path) -> bool:
-    """Whether ``path`` is a file or a link to one, and not for example ``/dev/stdout``."""
-    if path.absolute().parent == Path("/dev"):
-        return False
-    return path.is_file() or (path.is_symlink() and not path.exists())
-
-
 def _add_late_end(
     module: Path,
     returncode: int,
@@ -2674,25 +2696,27 @@ def _add_late_end(
     output: str,
     output_file: str | None,
     junit_file: str | None,
+    module_loaded: bool,
 ) -> bool:
     """Add to finished reports that the process then crashed or changed its exit code.
 
-    A crash is one of the module. For another exit code the answer is the one of a run with
-    isolation: pytest had ended normally, so nothing shows whose exit handler it was, and the
-    run is incomplete. Return whether the reports have a finding on the module.
+    pytest had ended normally, so only code that runs while the process ends can have done
+    that: a crash of the module, also with an exit code, if the process had loaded it. Return
+    whether the reports have a finding on the module.
     """
+    crashed = module_loaded or is_crash_returncode(returncode)
     if output == "junit":
         append_junit_incomplete_case(
             Path(output_file or "pkcs11-check-results.xml"), f"the test process {what}"
         )
     if output != "json":
-        return is_crash_returncode(returncode)
+        return crashed
     results = Path(output_file or "pkcs11-check-results.json")
     payload = json.loads(results.read_text(encoding="utf-8"))
     summary = payload["summary"]
     log = _early_jsonl_path(output_file)
     has_log = not _early_jsonl_collides(output_file) and log.exists()
-    if is_crash_returncode(returncode):
+    if crashed:
         _add_death(payload, _death(str(module), "crashed", returncode, what))
     else:
         units = payload["units"]
@@ -2723,6 +2747,8 @@ def _add_late_end(
         )
     if junit_file is not None:
         write_junit_from_results_payload(Path(junit_file), payload)
+        if summary.get("incomplete"):
+            append_junit_incomplete_case(Path(junit_file), f"the test process {what}")
     return any(summary.get(key, 0) > 0 for key in ("failed", "crashed", "timeout"))
 
 
@@ -2739,11 +2765,24 @@ def _add_death(payload: dict[str, Any], death: Mapping[str, Any]) -> None:
             unit["status"] = "failed"
     elif unit.get("status") != "timeout":
         unit.update(status=kind, returncode=abs(death["returncode"]))
+        if kind == "crashed" and not is_crash_returncode(death["returncode"]):
+            unit.setdefault("executions", []).append(_exit_of_the_module(unit, death))
     counts = unit.setdefault("counts", _empty_counts())
     counts[kind] = counts.get(kind, 0) + 1
     unit.setdefault("tests", []).append(dict(death))
     for key in (kind, "total"):
         payload["summary"][key] = payload["summary"].get(key, 0) + 1
+
+
+def _exit_of_the_module(unit: Mapping[str, Any], death: Mapping[str, Any]) -> dict[str, object]:
+    """The record of a process that the module ended with an exit code."""
+    return build_process_observation(
+        str(unit["target"]),
+        "unit",
+        0,
+        death["returncode"],
+        stderr=SUBPROCESS_ABRUPT_EXIT_MARKER,
+    )
 
 
 def _write_incomplete_none_junit(
@@ -2813,7 +2852,15 @@ def _finish_cut_off_run(
         code = 2 if returncode in {2, 3, 4} else 1
         if returncode is not None and facts.get("reported"):
             try:
-                found = _add_late_end(module, returncode, what, output, output_file, junit_file)
+                found = _add_late_end(
+                    module,
+                    returncode,
+                    what,
+                    output,
+                    output_file,
+                    junit_file,
+                    facts.get("module_loaded") is True,
+                )
             except (OSError, ValueError) as exc:
                 console.print(f"[red]Error:[/red] the reports do not show this: {exc}")
                 return 1
@@ -2830,17 +2877,19 @@ def _finish_cut_off_run(
         settle(log)
     test = None if raised else _identify_crash_culprit(log)[0]
     death: dict[str, Any] | None = None
-    record: dict[str, Any] | None = None
     if returncode is None:
         pass
-    elif crashed or hung:
+    elif (
+        crashed
+        or hung
+        or not raised
+        and _module_terminated_process(
+            returncode=returncode, session_exitstatus=None, stdout="", stderr="", jsonl_path=log
+        )
+    ):
         kind = "timeout" if hung else "crashed"
         code = _TIMEOUT_RETURN_CODE if hung else returncode
         death = _death(test or str(module), kind, code, what)
-    elif not raised and _module_terminated_process(
-        returncode=returncode, session_exitstatus=None, stdout="", stderr="", jsonl_path=log
-    ):
-        record = module_exit_record(test or str(module), returncode, f"The test process {what}.")
     if hung:
         what = "timed out"
     end = f"the test process {what}{f' in {test}' if test else ''}; the remaining tests did not run"
@@ -2854,10 +2903,7 @@ def _finish_cut_off_run(
     temporary = [log, *facts.get("temporary", ())]
     try:
         with run_artifact_guard(*_none_guard_paths(output, output_file, junit_file)):
-            if record is not None:
-                with log.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(record) + "\n")
-            elif returncode is not None and death is None:
+            if returncode is not None and death is None:
                 _ensure_nonisolated_completion_record(
                     log, returncode=returncode, stdout="", stderr=f"The test process {what}."
                 )
@@ -2948,6 +2994,7 @@ def _assemble_json_artifacts_from_jsonl(
     on_summary_saved: Callable[[], None] | None = None,
     review: Review | None = None,
     death: Mapping[str, Any] | None = None,
+    not_run: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
@@ -2961,7 +3008,8 @@ def _assemble_json_artifacts_from_jsonl(
     pre-run bytes -- dangling pre-run links recreated with the created
     target removed (NX1) -- and re-raises (LX2): the hook fires only
     after the stream commits, so the sidecar is never dropped on that
-    path. ``death`` is the entry of a test whose process crashed or hung.
+    path. ``death`` is the entry of a test whose process crashed or hung, and ``not_run``
+    names the tests after a failure that stopped the run.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3046,9 +3094,13 @@ def _assemble_json_artifacts_from_jsonl(
             results_payload["summary"]["incomplete"] = True
         if death is not None:
             _add_death(results_payload, death)
+        if not_run:
+            results_payload["summary"]["incomplete"] = True
+            results_payload["unfinished_units"] = len(not_run)
+            results_payload["unfinished_tests"] = list(not_run)
         if review is not None:
             review.attach(results_payload, jsonl_p)
-        if incomplete or death is not None or review is not None:
+        if incomplete or death is not None or not_run or review is not None:
             write_whole_text(
                 unified_path, json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n"
             )
@@ -3114,6 +3166,10 @@ def _assemble_json_artifacts_from_jsonl(
     )
     if junit_path is not None:
         write_junit_from_results_payload(junit_path, {**results_payload, "coverage": coverage_data})
+        if not_run:
+            append_junit_incomplete_case(junit_path, stopped_text(not_run))
+        elif incomplete:
+            append_junit_incomplete_case(junit_path, "the test process did not end normally")
     announce_run_limits(results_payload.get("units", ()), coverage_data)
     return results_payload
 
@@ -5057,7 +5113,21 @@ def _run_planned_shard(
                             )
                         )
                     )
-                    if not _has_evidence:
+                    # The summary counts each test that crashed or hung, and not one for a file.
+                    _file_nodes = {
+                        node
+                        for unit, nodes in assigned_by_unit.items()
+                        if unit.partition("::")[0] == _file_key
+                        for node in nodes
+                    }
+                    _named = 0
+                    for _kind in ("crashed", "timeout"):
+                        _lost = sum(accounted.get(node) == _kind for node in _file_nodes)
+                        _lost -= _group_counts.get(_kind, 0) + _specials_added.get(_kind, 0)
+                        if _lost > 0:
+                            _named += _lost
+                            published_projection[_kind] = published_projection.get(_kind, 0) + _lost
+                    if not _has_evidence and not _named:
                         published_projection[_eff] = published_projection.get(_eff, 0) + 1
                 # Diagnostic delta (tier-2 R7 C2 + R8 C2): diag_counts
                 # now carries builder-additive per-unit sums (see
@@ -5181,6 +5251,7 @@ def _run_planned_shard(
             # above, so no complete receipt can bypass it. Completion
             # additionally requires incomplete to be explicitly False.
             _published_summary_incomplete = True
+            _published_problems = False
             try:
                 _published = json.loads(results_path.read_text(encoding="utf-8"))
                 _pub_summary = _published.get("summary") if isinstance(_published, dict) else None
@@ -5243,6 +5314,9 @@ def _run_planned_shard(
                 _published_summary_incomplete = not (
                     _pub_summary.get("incomplete") is False and _pub_counts_ok
                 )
+                _published_problems = any(
+                    _adj_summary.get(_okey) for _okey in ("failed", "error", "crashed", "timeout")
+                )
             # --- verdict ---
             if invalid_evidence:
                 return _terminal(
@@ -5277,13 +5351,16 @@ def _run_planned_shard(
                 outcome not in {"passed", "skipped", "xfailed", "xpassed"}
                 for outcome in accounted.values()
             )
-            if (
+            results_complete = (
                 not unaccounted
                 and not detail_incomplete
-                and cleanup_evidence == "verified"
                 and all(v is not None for v in artifacts.values())
-                and not (runner_rc == 1 and not findings)
                 and not _published_summary_incomplete
+            )
+            if (
+                results_complete
+                and cleanup_evidence == "verified"
+                and not (runner_rc == 1 and not findings)
             ):
                 code = 1 if findings else 0
                 return _terminal(
@@ -5304,11 +5381,18 @@ def _run_planned_shard(
                 if cleanup_evidence == "failed" and not unaccounted and not detail_incomplete
                 else "incomplete_evidence"
             )
-            # "complete" evidence is reserved for the completed state:
-            # an incomplete row claiming every completed-shape field
+            # An incomplete row claiming every completed-shape field
             # would contradict itself at the receipt constructor
             # (tier-2 B3). Prefix truthfully bounds salvageable evidence.
             evidence_name = "prefix" if accounted else "none"
+            if (
+                results_complete
+                and cleanup_evidence == "unknown"
+                and (findings or _published_problems)
+            ):
+                # The module ended the last process of a target, so nobody saw its cleanup.
+                # Every test has its result all the same, and the merge needs to know that.
+                reason, evidence_name = "cleanup_unknown", "complete"
             code = 1
             return _terminal(
                 reason=reason,
@@ -5518,7 +5602,7 @@ def test_command(
     stop_on_failure: bool = typer.Option(
         False,
         "--stop-on-failure",
-        help="Stop isolated mode at the first failing/crashing unit",
+        help="Stop at the first failing or crashing unit; without isolation at the first test",
         rich_help_panel="Isolation",
     ),
     state_file: Path = typer.Option(
@@ -6142,9 +6226,31 @@ def test_command(
             "in place. Run again without --resume to start over."
         )
         raise typer.Exit(code=2)
+    choice = choice_of_run(
+        isolation=isolation,
+        targets=targets,
+        match=match,
+        category=category,
+        marker=marker,
+        skip_slow=skip_slow,
+        only_slow=only_slow,
+    )
+    saved_run = load_run_state(state_file) if resume else None
+    if saved_run is not None and saved_run.units:
+        if other := why_not_the_saved_run(saved_run, choice):
+            console.print(
+                f"[red]Error:[/red] state file {escape(str(state_file))} {escape(other)}",
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=2)
+        if saved_run.choice and not targets and (saved_files := saved_run.choice.get("files")):
+            targets = list(saved_files)
+            run_selection["targets"] = targets
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")
+        if not resume:
+            _name_old_reports(output, output_file, junit_file)
         raise typer.Exit(code=_resume_exit_code(state_file, 3) if resume else 3)
 
     if isolation not in {"none", "auto", "file", "test"}:
@@ -6834,6 +6940,7 @@ def test_command(
                     preflight_evidence_pre_identity,
                     console,
                 )
+            written: Path | None = None
             if manifest.status in {"crashed", "timeout"}:
                 observation = manifest.process_observation
                 raw_code = (
@@ -6942,6 +7049,8 @@ def test_command(
                         prior_state=prior_state,
                         pre_size=preflight_evidence_pre_size,
                     )
+            if not resume and written is None:
+                _name_old_reports(output, output_file, junit_file)
             if manifest.status in {"crashed", "timeout"}:
                 preflight_exit_code = 1
             elif manifest.reason == "module_unloadable":
@@ -7166,6 +7275,8 @@ def test_command(
                         f"[bold]{login_written}[/bold] (the requested output path "
                         "holds the other run's summary and was left in place)"
                     )
+                if not resume and login_written is None:
+                    _name_old_reports(output, output_file, junit_file)
                 # C7: a refused state is foreign evidence; it must not
                 # upgrade this run's exit code (base 1 stands on its own).
                 raise typer.Exit(
@@ -7502,6 +7613,15 @@ def test_command(
                     empty_exit_code = _resume_exit_code(state_file, 2) if resume else 2
                     raise typer.Exit(code=empty_exit_code)
                 collection_phase = False
+                by_test = match or category or marker or skip_slow or only_slow
+                if isolation == "file" and by_test and collected_items and shard_binding is None:
+                    # No process for a file without a chosen test, as in the auto mode.
+                    selection_plan = _dataclass_replace(
+                        selection_plan,
+                        units=files_with_tests(
+                            selection_plan.units, collected_items, collection_skips or ()
+                        ),
+                    )
                 try:
                     recovery_config = build_recovery_config(
                         mode=recover_mode, recover_cmd=recover_cmd
@@ -7565,6 +7685,7 @@ def test_command(
                         provenance=run_provenance,
                         recovery_config=recovery_config,
                         counters_barrier_plan=counters_barrier_plan,
+                        choice=choice,
                         **bound,
                         # JX3: commit at summary save (the runner fires
                         # at each durable-summary point, before its
@@ -7809,9 +7930,21 @@ def test_command(
         if _supervise.is_run():
             os.environ[PROGRESS_ENV] = str(progress_file_for(jsonl_path))
             in_supervised_pytest = True
-        exit_code = pytest.main(args)
+        os.environ[DEVICE_GONE_ENV] = device_gone.ONE_PROCESS
+        first_failure = StopAtFirstFailure()
+        try:
+            if stop_on_failure:
+                exit_code = pytest.main(args, plugins=[first_failure])
+            else:
+                exit_code = pytest.main(args)
+        finally:
+            losses = device_gone.end()
         in_supervised_pytest = False
+        not_run = list(first_failure.left) if exit_code == pytest.ExitCode.TESTS_FAILED else []
         os.environ.pop(PROGRESS_ENV, None)
+        device_gone.print_losses(console, [("", losses)])
+        if not_run:
+            console.print(f"[red]INCOMPLETE[/red] {stopped_text(not_run)}")
         earlier_reports.put_back()
         if disabled_nodeids:
             _print_none_baseline_actual(baseline_fingerprint, disabled_nodeids)
@@ -7884,6 +8017,7 @@ def test_command(
                 # the quality.json/JUnit secondaries can fail.
                 on_summary_saved=_on_summary_saved,
                 review=review,
+                not_run=not_run,
             )
             # HX1: the assembly replaced the canonical summary -- the new
             # manifest belongs (non-JSON none-paths restore in the finally).
@@ -7914,6 +8048,8 @@ def test_command(
             announce_run_limits([detail], coverage)
             if output == "junit":  # a report of an incomplete run gets it when it is written
                 append_junit_run_limits(junit_path, [detail], coverage)
+                if not_run and evidence_complete:
+                    append_junit_incomplete_case(junit_path, stopped_text(not_run))
             if (
                 not evidence_complete
                 and output == "junit"
@@ -7925,7 +8061,9 @@ def test_command(
             ):
                 _write_incomplete_none_junit(junit_path, detail, int(exit_code))
         with suppress(OSError):  # the reports are complete, also if this note is not
-            _supervise.hand_off({**none_facts, "reported": True})
+            _supervise.hand_off(
+                {**none_facts, "reported": True, "module_loaded": module_was_loaded()}
+            )
         raw_exit_code = int(exit_code)
         public_exit_code = raw_exit_code if raw_exit_code in {0, 1} else 1
         if raw_exit_code in {2, 3, 4, 5}:

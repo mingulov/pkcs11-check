@@ -87,7 +87,7 @@ def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
     assert sorted(path.name for path in crash.iterdir()) == ["a-call", "b-setup"]
     assert worker.exit_code == 1, worker.output
     receipt = json.loads((attempt / "shard-receipt.json").read_text(encoding="utf-8"))
-    assert receipt["state"] == "incomplete"
+    assert receipt["state"] == "completed"  # every test has a result
     assert receipt["worker_exit_code"] == 1
     assert receipt["public_exit_class"] == "finding_or_incomplete"
     assert receipt["unaccounted_count"] == 0
@@ -119,4 +119,4 @@ def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
     # The merged pass counter is a record projection (it can include the
     # confirmation run of the crashed test), so it is deliberately not pinned
     # here; the exact outcome map above is the contract.
-    assert summary["incomplete"] is True
+    assert summary["incomplete"] is False

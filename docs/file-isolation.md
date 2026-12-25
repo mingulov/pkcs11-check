@@ -54,8 +54,8 @@ Mode summary:
   an exit of the module ends the run. The command waits for that process, so the crash is still
   reported, the run is incomplete, and the exit code is not `0`. It does not stop a module that
   hangs: on Linux and macOS the per-test `--timeout` cannot interrupt a call that stays inside it,
-  and no limit applies while the module is closed or unloaded, so the run may not end. Set your own
-  time limit around the command, or use another isolation mode.
+  and no limit applies while the module is closed or unloaded, so the run may not end. A second
+  Ctrl+C ends it. Set your own time limit around the command, or use another isolation mode.
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with
@@ -98,6 +98,13 @@ Only targets missing from saved results run. Failed, crashed, timed-out, unverif
 `escalated`, and `crash_limited` targets are not retried by `--resume`; use a fresh run without
 `--resume` when those targets must be revalidated. An escalated parent remains in the saved
 results while any missing expanded child still runs.
+
+Without test files on the command line, `--resume` continues the saved run, whatever files that
+run had. With other test files, another `--isolation` or another choice of tests (`--match`,
+`--category`, `--marker`, `--skip-slow`, `--only-slow`) than the saved run, the command ends with
+exit code 2 before the module is loaded and says what differs. The saved run stays as it is:
+repeat its command, or start again without `--resume`. This includes files that you only want to
+add; run them on their own with another `--state-file` and `--output-file`.
 
 > **Warning -- back up reports before resuming.** If a resumed run fails its
 > startup checks, the failure is merged into the prior results (a resume
@@ -160,7 +167,8 @@ uv run pkcs11-check test \
 
 The stop boundary is an **isolation unit**, which need not be one test.
 In file mode the tests after the failure in the same file still run; in
-test mode the next item need not run. A unit holding only passes and
+test mode the next item need not run. With `--isolation none` the run
+stops after the first failing test. A unit holding only passes and
 XFAILs reports status `passed`, so keep those XFAILs in review.
 
 For the complete finding list, leave early stopping off. After a fresh
@@ -287,10 +295,10 @@ uv run pkcs11-check state --output json .pkcs11-check-isolation-state.json
 
 ### Tests without a final result
 
-A test process that ends early can leave tests that never started. With `--isolation file` or
-`--stop-on-failure` these are the tests after a crash or timeout. With every isolation mode they
-are also the tests after a module that ends the process with an exit code of its own. A test can
-also have run in a process whose report log was lost. The run says how many tests have no final
+A test process that ends early can leave tests that never started. With `--isolation file`,
+`--isolation none` or `--stop-on-failure` these are the tests after a crash or timeout. A module
+that ends the process with an exit code, in a call or while it is unloaded, counts as a crash with
+that code. A test can also have run in a process whose report log was lost. The run says how many tests have no final
 result, and:
 
 - `unfinished_tests` in the JSON report has their names, and `unfinished_units` counts them;

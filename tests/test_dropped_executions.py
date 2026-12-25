@@ -1019,6 +1019,7 @@ def test_executions_producers_are_exactly_the_known_set() -> None:
                     if isinstance(key, ast.Constant) and key.value == "executions":
                         _record(node)
     assert found == {
+        ("pkcs11_check.cli.test_cmd", "_add_death"): 1,
         ("pkcs11_check.core._jsonl_extract", "_assemble_none_units"): 1,
         ("pkcs11_check.core._report_records", "_build_detail_from_report_records"): 1,
         ("pkcs11_check.core._report_writers", "_build_isolated_json_payload"): 2,
@@ -1027,6 +1028,17 @@ def test_executions_producers_are_exactly_the_known_set() -> None:
         ("pkcs11_check.core._unit_details", "_merge_attempt_details"): 1,
         ("pkcs11_check.core._unit_details", "_merge_supplemental_special_details"): 1,
     }
+
+
+def test_the_exit_of_a_run_in_one_process_is_an_outer_row() -> None:
+    """The row of the whole test process needs no occurrence key: only nested rows have one."""
+    from pkcs11_check.cli.test_cmd import _add_death
+
+    payload: dict[str, Any] = {"units": [], "summary": {}}
+    _add_death(payload, {"nodeid": "a.py::test_x", "outcome": "crashed", "returncode": 7})
+    (row,) = _unit(payload, "a.py")["executions"]
+    assert (row["role"], row["parent_nodeid"], "occurrence_id" in row) == ("unit", None, False)
+    assert row["termination"]["kind"] == "abrupt_exit"
 
 
 def test_canonical_executions_never_stamps_but_copies_through() -> None:

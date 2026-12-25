@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from pkcs11_check.core._json_input import read_json_object
@@ -770,6 +770,20 @@ def discover_auto_isolation_units(
 
     validate_subprocess_per_test_expansion(units, collected_items)
     return units
+
+
+def files_with_tests(
+    units: Iterable[str], items: Iterable[CollectedPytestItem], skips: Iterable[CollectedSkip]
+) -> list[str]:
+    """The units whose file has a collected test, or was skipped as a whole."""
+    files = {normalize_policy_file_key(item.file_path) for item in items}
+    skipped = {Path(skip.nodeid).name for skip in skips}
+    return [
+        unit
+        for unit in units
+        if normalize_policy_file_key(path := unit.partition("::")[0]) in files
+        or Path(path).name in skipped
+    ]
 
 
 def load_isolation_policy(path: Path) -> dict[str, BackendIsolationPolicy]:
