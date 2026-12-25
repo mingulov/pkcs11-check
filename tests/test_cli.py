@@ -10257,7 +10257,8 @@ def test_cli_none_failed_stream_replace_restores_prior_shard(
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "coverage.json").read_bytes() == prior_coverage
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -10366,7 +10367,8 @@ def test_cli_none_failed_stream_replace_restores_symlinked_summary(
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "coverage.json").read_bytes() == prior_coverage
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -10475,7 +10477,8 @@ def test_cli_none_failed_stream_replace_restores_hardlinked_summary(
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "coverage.json").read_bytes() == prior_coverage
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -10590,7 +10593,8 @@ def test_cli_none_failed_stream_replace_restores_dangling_symlinked_summary(
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "coverage.json").read_bytes() == prior_coverage
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -10711,7 +10715,8 @@ def test_cli_none_failed_stream_replace_restores_symlink_chain(
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "coverage.json").read_bytes() == prior_coverage
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -10825,7 +10830,8 @@ def test_cli_none_failed_stream_replace_restores_link_in_symlinked_dir(
     assert (real / "selection.json").read_bytes() == prior_selection
     assert (real / "coverage.json").read_bytes() == prior_coverage
     assert (real / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(real.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = real.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
     warnings: list[str] = []
     payload = _load_shard_payload(real, warnings)
     assert payload is not None
@@ -11228,7 +11234,8 @@ def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -11704,7 +11711,8 @@ def test_cli_none_denied_summary_write_refuses_missing_parent_target_after_stat_
     assert summary.is_symlink()
     assert os.readlink(summary) == link_target
     added = {p.name for p in shard.iterdir()} - before_names
-    assert all(name.endswith(".lock") for name in added)
+    # The new records stay: nothing else has the results of these tests.
+    assert all(name.endswith(".lock") or name.startswith("pkcs11-check-jsonl-") for name in added)
     assert list(shard.glob("*.tmp-*")) == []
 
 
@@ -11815,7 +11823,8 @@ def test_cli_none_denied_summary_write_refuses_file_ancestor_target_after_stat_f
     assert summary.is_symlink()
     assert os.readlink(summary) == link_target
     added = {p.name for p in shard.iterdir()} - before_names
-    assert all(name.endswith(".lock") for name in added)
+    # The new records stay: nothing else has the results of these tests.
+    assert all(name.endswith(".lock") or name.startswith("pkcs11-check-jsonl-") for name in added)
     assert list(shard.glob("*.tmp-*")) == []
 
 
@@ -12080,7 +12089,8 @@ def test_cli_none_failed_stream_replace_restores_flipped_chain_links(
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -12186,7 +12196,8 @@ def test_cli_none_failed_stream_replace_restores_live_link_flips(
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     try:
         _load_shard_payload(shard, [])
     except ValueError as post_exc:
@@ -12278,7 +12289,8 @@ def test_cli_none_failed_stream_replace_restores_file_link_flip(
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None
@@ -12441,7 +12453,8 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
     assert (shard / "results.json").read_bytes() == truncated
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
 
 
 def test_cli_none_failed_stream_replace_skips_restored_write_through(
@@ -12535,7 +12548,8 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through(
     assert (shard / "results.json").read_bytes() == truncated
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
 
 
 def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity(
@@ -12668,7 +12682,8 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity
     assert (shard / "results.json").read_bytes() == truncated
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
 
 
 def _zero_ino_os_stat(shard: Path, names: frozenset[str]) -> Callable[..., os.stat_result]:
@@ -12820,7 +12835,8 @@ def test_cli_none_failed_stream_replace_zero_ino_distinct_paths_write_through(
     assert (shard / "results.json").read_bytes() == truncated
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
 
 
 def test_cli_none_failed_stream_replace_zero_ino_same_path_skips(
@@ -12921,7 +12937,8 @@ def test_cli_none_failed_stream_replace_zero_ino_same_path_skips(
     assert (shard / "results.json").read_bytes() == truncated
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
 
 
 def test_cli_none_failed_stream_replace_zero_ino_aliased_paths_write_through(
@@ -13045,7 +13062,8 @@ def test_cli_none_failed_stream_replace_zero_ino_aliased_paths_write_through(
     assert (shard / "results.json").read_bytes() == truncated
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
 
 
 def test_cli_none_failed_stream_replace_relink_warning_names_absence(
@@ -13132,7 +13150,8 @@ def test_cli_none_failed_stream_replace_relink_warning_names_absence(
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
     assert (shard / "selection.json").read_bytes() == prior_selection
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert "test_beta" in records.read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
@@ -13213,7 +13232,8 @@ def test_cli_none_failed_stream_replace_restores_prior_modes(
     assert (shard / "provisioning.json").read_bytes() == prior_provisioning
     for name in ("results.json", "coverage.json", "provisioning.json"):
         assert stat.S_IMODE(os.stat(shard / name).st_mode) == 0o600
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    (records,) = shard.glob("pkcs11-check-jsonl-*")  # the only place with the new results
+    assert records.stat().st_size > 0
     warnings: list[str] = []
     payload = _load_shard_payload(shard, warnings)
     assert payload is not None

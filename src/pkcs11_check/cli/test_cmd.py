@@ -2568,6 +2568,14 @@ def _where_the_results_are(
     return text
 
 
+def _where_the_records_are(log: Path) -> str:
+    """What to tell a user whose reports of a run without isolation could not be written."""
+    return (
+        f"The records of the tests are in {log}. When the cause is gone, "
+        f"`pkcs11-check-report --provider module --report-log {log} --out report` makes a report of them."
+    )
+
+
 def _none_guard_paths(output: str, output_file: str | None, junit_file: str | None) -> list[Path]:
     """The files that a run without isolation writes; no other run may use them meanwhile."""
     if output == "json":
@@ -2941,12 +2949,10 @@ def _finish_cut_off_run(
                         Path(output_file or "pkcs11-check-results.xml"), detail, code
                     )
             written = True
-    except RunArtifactsLockedError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
-    except OSError as exc:
-        console.print(f"[red]Error:[/red] the reports could not be written: {exc}")
+    except (RunArtifactsLockedError, OSError) as exc:
+        console.print(f"[red]Error:[/red] the reports could not be written: {escape(str(exc))}")
         if log.exists():
-            console.print(f"The records of the tests are in {escape(str(log))}", soft_wrap=True)
+            console.print(escape(_where_the_records_are(log)), soft_wrap=True)
             temporary = [path for path in temporary if Path(path) not in (log, log.parent)]
     finally:
         for raw in temporary:
@@ -3145,13 +3151,7 @@ def _assemble_json_artifacts_from_jsonl(
             replace_when_free(jsonl_p, report_path)
         except OSError:
             _prior_shard.rollback()
-            try:
-                jsonl_p.unlink(missing_ok=True)
-            except OSError:
-                # The caller cleanup retries this unlink; never mask
-                # the replace error.
-                pass
-            raise
+            raise  # the caller keeps the records and says where they are
     if on_summary_saved is not None:
         # KX1: the replacement summary AND its stream are durable --
         # drop the stale sidecar now, before the secondaries below
@@ -6312,6 +6312,9 @@ def test_command(
     deselect_path: Path | None = None
     earlier_reports = _EarlierReports()
     in_supervised_pytest = False
+    # From the end of the tests until their reports are written, only the log has the results.
+    unreported: Path | None = None
+    keep_records = False
     preflight_evidence_path: Path | None = None
     # C1: the --isolation none counters tempdir, owned by this run and
     # removed in cleanup_owned_resources. Isolated runs use a retained
@@ -6458,11 +6461,11 @@ def test_command(
                 artifact_guard_stack.close()
             return
         earlier_reports.discard()
-        for path in (manifest_path, jsonl_path, deselect_path):
+        for path in (manifest_path, None if keep_records else jsonl_path, deselect_path):
             if path is not None:
                 with suppress(Exception):
                     path.unlink(missing_ok=True)
-        if log_folder is not None:
+        if log_folder is not None and not keep_records:
             shutil.rmtree(log_folder, ignore_errors=True)
         # The none-path evidence temp is owned here; the isolated evidence
         # file is a retained state sibling and is never cleaned up.
@@ -7939,6 +7942,7 @@ def test_command(
                 exit_code = pytest.main(args)
         finally:
             losses = device_gone.end()
+        unreported = jsonl_path
         in_supervised_pytest = False
         not_run = list(first_failure.left) if exit_code == pytest.ExitCode.TESTS_FAILED else []
         os.environ.pop(PROGRESS_ENV, None)
@@ -8037,7 +8041,6 @@ def test_command(
             )
             none_scan = (file_counts, markers_by_target, completion)
             coverage = extract_coverage_from_jsonl(jsonl_path)
-            jsonl_path.unlink(missing_ok=True)
             # Damaged preflight evidence also makes the run incomplete.
             evidence_complete = completion_verified and completion.complete
             if completion_verified and not completion.complete:
@@ -8060,6 +8063,7 @@ def test_command(
                 )
             ):
                 _write_incomplete_none_junit(junit_path, detail, int(exit_code))
+        unreported = None
         with suppress(OSError):  # the reports are complete, also if this note is not
             _supervise.hand_off(
                 {**none_facts, "reported": True, "module_loaded": module_was_loaded()}
@@ -8115,6 +8119,19 @@ def test_command(
         if review is not None:
             public_exit_code = review.exit_code(public_exit_code)
         raise typer.Exit(code=public_exit_code)
+    except OSError as exc:
+        if unreported is not None and unreported.exists():
+            keep_records = True
+            with suppress(OSError):
+                _supervise.hand_off({})  # the tests have ended: nothing is left to finish
+            exc.add_note("The reports of this run could not be written.")
+            exc.add_note(_where_the_records_are(unreported))
+        elif unreported is not None:
+            exc.add_note(
+                f"{output_file or 'pkcs11-check-results.json'} and report.jsonl have all results "
+                "of this run. The reports that are written after them can be missing."
+            )
+        raise
     finally:
         if (
             canonical_selection_path is not None

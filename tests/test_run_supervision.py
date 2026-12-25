@@ -326,6 +326,54 @@ def test_a_report_that_cannot_be_written_does_not_look_complete(
     assert (code, summary["passed"], summary["incomplete"]) == (1, 0, True)
 
 
+def _full_disk_at(folder: Path, writer: str) -> None:
+    """Let the function ``writer`` of the command find the disk full."""
+    (folder / "conftest.py").write_text(
+        "from pkcs11_check.cli import test_cmd\n"
+        "def full(*args, **kwargs): raise OSError(28, 'No space left on device')\n"
+        f"test_cmd.{writer} = full\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("output", "writer"),
+    [
+        ("json", "postprocess_jsonl_to_unified"),
+        ("json", "replace_when_free"),
+        ("json", "_ensure_nonisolated_completion_record"),
+        ("junit", "append_junit_run_limits"),
+    ],
+)
+def test_the_records_stay_if_no_report_can_be_written_after_the_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, writer: str
+) -> None:
+    from pkcs11_check.report.__main__ import main
+
+    _full_disk_at(tmp_path, writer)
+    done = _run(tmp_path, CLEAN, "-o", output, "--output-file", f"out/results.{output}")
+    assert done.returncode == 1
+    said = done.stderr
+    assert "No space left on device" in said and "could not be written" in said
+    log = said.partition("records of the tests are in ")[2].partition(". When")[0]
+    command = said.partition("`pkcs11-check-report ")[2].partition("`")[0]
+    assert command == f"--provider module --report-log {log} --out report"
+    # All tests have ended, and the message comes once.
+    assert "remaining tests" not in done.stdout + said
+    assert (done.stdout + said).count("records of the tests") == 1
+    monkeypatch.chdir(tmp_path)
+    assert main(command.split(" ")) == 0
+    assert "test_second" in Path(log).read_text(encoding="utf-8")
+
+
+def test_the_main_reports_are_named_if_a_later_one_cannot_be_written(tmp_path: Path) -> None:
+    _full_disk_at(tmp_path, "write_quality_json_report")
+    done = _run(tmp_path, CLEAN, "-o", "json", "--output-file", "out/results.json")
+    assert done.returncode == 1
+    assert "out/results.json and report.jsonl have all results of this run" in done.stderr
+    assert _leftovers(tmp_path) == []
+
+
 # After this the process cannot write to any file, as on a full disk.
 FULL = "import resource; resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))"
 
