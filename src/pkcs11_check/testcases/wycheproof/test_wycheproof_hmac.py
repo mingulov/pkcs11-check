@@ -19,7 +19,12 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
@@ -86,10 +91,10 @@ from pkcs11_check.testcases.wycheproof._origin import identified_rows
 pytestmark = pytest.mark.wycheproof
 
 # Cache of (mechanism, key_size_bytes) pairs for which the module rejected all
-# key import attempts (both typed and GENERIC_SECRET fallback). Populated on
-# first total failure; subsequent tests with the same pair skip immediately
-# without attempting C_CreateObject probes.
-_UNSUPPORTED_HMAC_KEYS: set[tuple[int, int]] = set()
+# key import attempts (both typed and GENERIC_SECRET fallback), with the codes it
+# gave. Populated on first total failure; subsequent tests with the same pair skip
+# immediately without attempting C_CreateObject probes.
+_UNSUPPORTED_HMAC_KEYS: dict[tuple[int, int], str] = {}
 
 _HMAC_KEY_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -303,13 +308,17 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
 
     cache_key = (fixed_mechanism, len(key_bytes))
     if cache_key in _UNSUPPORTED_HMAC_KEYS:
-        pytest.skip(f"{mech_display} {len(key_bytes)}-byte key not supported (cached)")
+        pytest.skip(
+            f"{mech_display}: the module refused an earlier key of {len(key_bytes)} bytes "
+            f"with {_UNSUPPORTED_HMAC_KEYS[cache_key]}"
+        )
 
     # Try typed key, fall back to GENERIC_SECRET
     key = None
     saw_permanent_rejection = False
     last_exc_msg = ""
     last_exc: CkrAssertionError | None = None
+    refused_with: list[str] = []
     faults: list[Classification] = []
     for kt in (vec["_key_type"], vec["_fallback_type"]):
         try:
@@ -333,6 +342,8 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
                 raise
             last_exc = exc
             last_exc_msg = str(exc)
+            if (code := ckr_name(exc.rv)) not in refused_with:
+                refused_with.append(code)
             fault = typed_key_fault(exc, kt)
             if fault is not None:
                 faults.append(fault)
@@ -345,7 +356,7 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
     if key is None:
         # Only cache permanent key rejections, not transient errors.
         if saw_permanent_rejection:
-            _UNSUPPORTED_HMAC_KEYS.add(cache_key)
+            _UNSUPPORTED_HMAC_KEYS[cache_key] = " and ".join(refused_with)
         xfail_as(
             "not_operational",
             label="HMAC:key-import",

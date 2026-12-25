@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
+    CKR_TEMPLATE_INCONSISTENT,
     CKR_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases.wycheproof import test_wycheproof as wycheproof
@@ -122,6 +123,25 @@ def test_hmac_invalid_key_import_rejection_is_visible_xfail(
     assert len(records) == 1
     assert records[0]["reason"] == "not_operational"
     assert records[0]["actual_ckr"] == "CKR_KEY_SIZE_RANGE"
+
+
+def test_the_skips_after_a_refused_key_name_the_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module is asked once per key length, but every later vector says what it answered."""
+    asked: list[int] = []
+
+    def refuse(_raw: Any, _sh: int, key_type: int, *_a: Any, **_k: Any) -> int:
+        asked.append(key_type)
+        code = CKR_KEY_SIZE_RANGE if key_type == CKK_SHA_1_HMAC else CKR_TEMPLATE_INCONSISTENT
+        raise CkrAssertionError("refused", int(code), operation="C_CreateObject")
+
+    monkeypatch.setattr(hmac, "import_secret_key", refuse)
+    with pytest.raises(XFailed):
+        hmac.test_hmac_wycheproof(_HmacSession(), "first", _vector("valid"))
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        hmac.test_hmac_wycheproof(_HmacSession(), "second", _vector("valid"))
+    assert len(asked) == 2
+    assert "CKR_KEY_SIZE_RANGE" in str(skipped.value)
+    assert "CKR_TEMPLATE_INCONSISTENT" in str(skipped.value)
 
 
 def test_hmac_non_ckr_key_import_failure_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
