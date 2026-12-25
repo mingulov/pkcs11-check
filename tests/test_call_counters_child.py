@@ -1031,6 +1031,10 @@ _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "loader: C_GetInterface/C_GetFunctionList recorded as pairs at the call site",
     ),
+    ("raw/forbidden_pages.py", "_libc"): (
+        1,
+        "the C library's mincore and munlock; no PKCS#11 module",
+    ),
     ("testcases/_probes/honeypot.py", "_repeat_memory"): (
         1,
         "the C library's mmap; no PKCS#11 module",

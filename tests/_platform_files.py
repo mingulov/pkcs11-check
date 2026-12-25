@@ -14,9 +14,10 @@ import sys
 from pathlib import Path
 
 _TESTS = Path(__file__).resolve().parent
-#: ctypes layouts, integer widths and natively built modules: they follow the word size.
+#: ctypes layouts, integer widths, memory pages and natively built modules: they follow the
+#: word size.
 LAYOUT_WORDS = frozenset(
-    {"abi", "ctypes", "layout", "native", "pack", "struct", "width", "windows"}
+    {"abi", "ctypes", "layout", "native", "pack", "pages", "struct", "width", "windows"}
 )
 #: What additionally follows the operating system: processes, files and text.
 OS_WORDS = frozenset(
