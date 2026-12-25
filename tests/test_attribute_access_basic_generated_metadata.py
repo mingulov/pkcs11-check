@@ -29,6 +29,8 @@ from pkcs11_check.testcases import (
     test_token_objects,
 )
 
+pytestmark = pytest.mark.usefixtures("usual_sizes")
+
 _SPEC_REF = "PKCS#11 v3.2 · C_GetAttributeValue"
 
 

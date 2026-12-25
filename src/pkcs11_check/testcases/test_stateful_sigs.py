@@ -84,7 +84,14 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._stateful_known_answer import (
+    SCHEMES,
+    VERIFY_FUNCTIONS,
+    check_published_signature,
+    require_hss_signature,
+)
 from pkcs11_check.testcases.conftest import negative_rv_record, skip_if_token_write_protected
+from pkcs11_check.testcases.mechanism_vectors import load_vectors
 
 pytestmark = [pytest.mark.pqc]
 
@@ -780,6 +787,41 @@ class TestHSSKeyGeneration:
             _destroy_pair(rs, pub, priv)
 
 
+_PUBLISHED = load_vectors("stateful_signatures.json")
+
+
+class TestPublishedSignatures:
+    """CKM_HSS, CKM_XMSS and CKM_XMSSMT with a signature from outside.
+
+    The two of HSS are the test cases of RFC 8554, appendix F: keys with two levels. The others
+    are from the reference code that comes with RFC 8391.
+    """
+
+    @pytest.mark.parametrize("function", VERIFY_FUNCTIONS)
+    @pytest.mark.parametrize("message", ["genuine", "changed"])
+    @pytest.mark.parametrize("vector", _PUBLISHED, ids=[v["id"] for v in _PUBLISHED])
+    def test_published_signature(
+        self, p11_raw_session: Any, vector: dict[str, Any], message: str, function: str
+    ) -> None:
+        """The signature is accepted for its message, and for no other one."""
+        signed = bytes.fromhex(vector["message_hex"])
+        if message == "changed":
+            signed = signed[:-1] + bytes([signed[-1] ^ 1])
+        check_published_signature(
+            p11_raw_session,
+            function,
+            scheme=SCHEMES[vector["scheme"]],
+            parameter_set=vector.get("parameter_set"),
+            public_key=bytes.fromhex(vector["public_key_hex"]),
+            message=signed,
+            signature=bytes.fromhex(vector["signature_hex"]),
+            genuine=message == "genuine",
+            label=f"{vector['id']}, {message} message",
+            source=vector["source"].partition(" (")[0],
+            vector_id=vector["id"],
+        )
+
+
 class TestHSSSignVerify:
     """CKM_HSS - HSS sign/verify (RFC 8554)."""
 
@@ -799,6 +841,7 @@ class TestHSSSignVerify:
                 name="HSS",
                 mechanism="CKM_HSS",
             )
+            require_hss_signature(rs, pub, _MESSAGE, sig)
             _require_valid_verification(
                 _try_verify(rs, pub, CKM_HSS, _MESSAGE, sig, name="HSS"),
                 name="HSS",

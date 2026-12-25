@@ -38,7 +38,7 @@ from pkcs11_check.raw.mechanism_evidence import observe_mechanism_list
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_bytes, mech_simple
 from pkcs11_check.raw.pack import template as make_template
-from pkcs11_check.raw.recipes import destroy_quietly, gen_ec_keypair, gen_rsa_keypair
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.struct_evidence import (
     OutputEvidence,
@@ -90,10 +90,13 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import AES, EC, RSA, normal_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_refusal,
     gen_aes_key_or_xfail,
+    gen_nist_keypair_or_xfail,
     skip_unless_generate_random_supported,
     xfail_if_known_ckr,
 )
@@ -557,7 +560,9 @@ class TestCountAndHandleOutputsWritten:
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES_KEY_GEN not supported")
         mech = mech_simple(CKM_AES_KEY_GEN)
-        tmpl = make_template(attr_bool(CKA_TOKEN, False), attr_ulong(CKA_VALUE_LEN, 16))
+        tmpl = make_template(
+            attr_bool(CKA_TOKEN, False), attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8)
+        )
         _handle_call(
             "C_GenerateKey",
             ("phKey",),
@@ -571,11 +576,13 @@ class TestCountAndHandleOutputsWritten:
         public = [attr_bool(CKA_TOKEN, False), attr_bool(CKA_VERIFY, True)]
         if rs.has_mechanism("EC_KEY_PAIR_GEN"):
             mech = mech_simple(CKM_EC_KEY_PAIR_GEN)
-            public.append(attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters("secp256r1")))
+            public.append(
+                attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters(normal_size(rs, EC)))
+            )
         elif rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
             public += [
-                attr_ulong(CKA_MODULUS_BITS, 2048),
+                attr_ulong(CKA_MODULUS_BITS, normal_size(rs, RSA)),
                 attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
             ]
         else:
@@ -713,9 +720,9 @@ def _signing_key(rs: Any) -> Iterator[tuple[int, int, bool]]:
         else:
             try:
                 if name == "ECDSA":
-                    pair = gen_ec_keypair(rs.raw, rs.sh, encode_named_curve_parameters("secp256r1"))
+                    pair = [*gen_nist_keypair_or_xfail(rs)]
                 else:
-                    pair = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+                    pair = list(gen_rsa_keypair(rs.raw, rs.sh, 2048))
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(
                     exc, KEYPAIR_RUNTIME_REJECT_RVS, f"{name}: key pair setup is not operational"

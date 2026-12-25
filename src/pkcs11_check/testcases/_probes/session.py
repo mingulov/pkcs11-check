@@ -87,6 +87,7 @@ from pkcs11_check.testcases._probes._emit import (
 )
 from pkcs11_check.testcases._probes._survival import Survival
 from pkcs11_check.testcases._probes.params import ProbeParams
+from pkcs11_check.testcases._usable_sizes import start_probe_with
 
 
 class Level(StrEnum):
@@ -478,6 +479,7 @@ def probe_main(
     atexit.register(teardown)
     survival: Survival | None = None
 
+    start_probe_with(params.extra.pop("key_sizes", None))
     try:
         slot_id = params.slot_id
         ctx = ProbeContext(

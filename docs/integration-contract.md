@@ -71,13 +71,14 @@ the evidence through resume and merge, which exit `1` the same way.
   incomplete after `--resume`. A merge adds the numbers up. The key is absent when every unit
   has a final result.
 - `unfinished_tests` names the tests without a final result because their test process crashed,
-  timed out or ended early and was not started again. This is what happens with `--isolation file`
-  and `--stop-on-failure`, and when a module ends the process with an exit code of its own.
+  timed out or ended early and was not started again. This is what happens with `--isolation file`,
+  `--isolation none` and `--stop-on-failure`. `auto` starts a new process for the other tests of the
+  file, also when the module ends the process with an exit code.
   Nearly always these tests did not run. Each of them counts in `unfinished_units` and none of them in
   `summary.total`. A unit whose tests cannot be collected counts once and has no names. In a
   planned shard the list has the same tests as `unaccounted_nodeids` of the receipt when a file
-  ends early. Only a test that was running when the module ended the process with an exit code is
-  not in the list: `summary` already counts it as failed. A merge joins the lists.
+  ends early. The test that was running when the process ended is not in the list: `summary`
+  counts it as crashed or timed out. A merge joins the lists.
 - When a test process ends early, the runner adds a `ProcessCutOff` record to `report.jsonl`:
   `nodeid` is the test that was running, if one was, and `module_loaded` says whether the process
   had begun to load the module. A process that ends itself with an exit code is a `crash` finding

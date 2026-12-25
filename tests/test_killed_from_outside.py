@@ -503,16 +503,17 @@ class TestRun:
     pytestmark = runs
 
     def test_a_kill_that_does_not_come_back(self, tmp_path: Path) -> None:
-        """The test has its own result then, but the run stays a failed one."""
+        """The test passed alone, but the run stays a failed one."""
         run = _Run(tmp_path, once={"b": 9})
         assert run.code == 1
-        assert run.summary == {"passed": 6, "crashed": 1, "total": 7}
+        assert run.summary == {"passed": 5, "crashed": 1, "total": 6}
         assert run.unit["status"] == "crashed"
         dead = run.dead()["b"]
         assert dead["returncode"] == -9
         assert "was killed from outside with signal 9" in dead["longrepr"]
         assert "the test passed in isolation" in dead["longrepr"]
         assert "crash" not in dead["longrepr"]
+        assert dead["other_results"] == [{"outcome": "passed"}]
         assert run.findings() == {"b": "probe_incomplete"}
         assert "KILLED" in run.output and "CRASHED" not in run.output
 
@@ -548,7 +549,7 @@ class TestRun:
 
     def test_kills_leave_the_allowance_for_crashes_alone(self, tmp_path: Path) -> None:
         run = _Run(tmp_path, once={"a": 9, "c": 6}, max_crashes_per_file=2)
-        assert run.summary == {"passed": 6, "crashed": 2, "total": 8}
+        assert run.summary == {"passed": 4, "crashed": 2, "total": 6}
         assert run.findings() == {"a": "probe_incomplete", "c": "crash"}
 
     @pytest.mark.parametrize("granularity", ["mixed", "test"])

@@ -30,22 +30,21 @@ from collections.abc import Callable
 from typing import Any
 
 from pkcs11_check.raw import CK_ATTRIBUTE_PTR, CK_MECHANISM, CK_OBJECT_HANDLE
-from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import attr_bool, attr_ulong
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
     CKA_TOKEN,
-    CKA_VALUE_LEN,
     CKK_AES,
     CKM_AES_CBC,
-    CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKO_SECRET_KEY,
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key
 
 
 def _template_ptr(attrs: Any) -> Any:
@@ -57,20 +56,17 @@ def _byte_array(data: bytes) -> Any:
 
 
 def _generate_key(raw: Any, sh: int) -> Any | None:
-    """Generate a session AES-256 key and report clean provider refusals."""
-    attrs = template(
+    """Generate a session AES key and report clean provider refusals."""
+    h_key = CK_OBJECT_HANDLE(0)
+    rv, h_key.value = ask_for_aes_key(
+        raw,
+        sh,
+        256,
         attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
         attr_ulong(CKA_KEY_TYPE, CKK_AES),
-        attr_ulong(CKA_VALUE_LEN, 32),
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
-    )
-    kg_mech = mech_simple(CKM_AES_KEY_GEN)
-
-    h_key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(
-        sh, kg_mech.byref(), _template_ptr(attrs), attrs.count, ctypes.byref(h_key)
     )
     if rv != CKR_OK:
         print(f"CKR:GenerateKey:0x{rv:08x}")

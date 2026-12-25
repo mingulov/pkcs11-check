@@ -76,6 +76,7 @@ PQC (v3.2): ML-KEM, ML-DSA, SLH-DSA
 Key management: import, export, copy, wrap/unwrap, derive, KEM
 Security: attribute fuzz, Tookan vectors, handle reuse, padding oracle, ECDSA nonce, RNG stats
 CVE regression: regression tests for publicly-documented CVEs and known issues
+Two tokens at once: sessions, logins, objects, object handles, operations and threads of one token stay apart from those of another (`test_two_slots.py`, only with [a second token](commands.md#a-second-token-for-the-tests-that-use-two))
 CKR spec compliance: exact return code verification per PKCS#11 standard
 Interop: OpenSSL pkcs11-provider, p11-kit proxy
 Stress: 1000-cycle ops, threading, resource exhaustion, DB concurrent writes

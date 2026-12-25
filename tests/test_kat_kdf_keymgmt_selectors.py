@@ -231,7 +231,7 @@ def test_keymgmt_setup_failure_preserves_partial_cleanup_and_original_error(
         except StopIteration as exc:
             raise RuntimeError("second keypair failed") from exc
 
-    monkeypatch.setattr(keymgmt, "gen_ec_keypair_or_xfail", generate)
+    monkeypatch.setattr(keymgmt, "gen_nist_keypair_or_xfail", generate)
     monkeypatch.setattr(
         keymgmt,
         "destroy_quietly",

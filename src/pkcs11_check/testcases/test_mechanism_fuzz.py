@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import AES, normal_size, rsa_len
 from pkcs11_check.testcases._well_formed import judge_valid_request, require_mechanism
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
@@ -201,7 +202,7 @@ class TestSignParameterFuzz:
                     mechanism="CKM_SHA256_RSA_PKCS",
                 )
                 if rv2 == CKR_OK:
-                    assert out_len.value == 256
+                    assert out_len.value == rsa_len()
             # Any non-crash result is acceptable
             good = mech_simple(CKM_SHA256_RSA_PKCS)
             require_mechanism(
@@ -242,7 +243,7 @@ class TestKeyGenParameterFuzz:
 
         rs = p11_raw_session
         mech = mech_bytes(CKM_AES_KEY_GEN, bad_param)
-        tmpl = template(attr_ulong(CKA_VALUE_LEN, 32))
+        tmpl = template(attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8))
         key_h = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))
         if rv == CKR_OK:

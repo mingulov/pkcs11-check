@@ -488,7 +488,7 @@ def test_rsa_exp_other_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _run_ecdh(monkeypatch: pytest.MonkeyPatch, *, accepted: bool, rv: int = 0) -> None:
-    monkeypatch.setattr(pv, "gen_ec_keypair", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(pv, "gen_nist_keypair", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
     key = ec.derive_private_key(7, ec.SECP256R1()).public_key()
     provider = key.public_bytes(
@@ -565,7 +565,7 @@ def test_ecdh_selects_advertised_form_before_crafting_and_passes_exact_bytes(
         has_mechanism=lambda name: True,
         has_mechanism_flag=_has_flag,
     )
-    monkeypatch.setattr(pv, "gen_ec_keypair", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(pv, "gen_nist_keypair", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(pv, "read_conventional_ec_point_or_xfail", lambda *_a, **_k: conventional)
     monkeypatch.setattr(pv, "select_ecdh_point_form", lambda point, **_k: selected)
@@ -616,7 +616,7 @@ def test_ecdh_negative_vectors_reach_mechanism_exactly(
         has_mechanism=lambda _name: True,
         has_mechanism_flag=_has_flag,
     )
-    monkeypatch.setattr(pv, "gen_ec_keypair", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(pv, "gen_nist_keypair", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(pv, "read_conventional_ec_point_or_xfail", lambda *_a, **_k: conventional)
     monkeypatch.setattr(pv, "select_ecdh_point_form", lambda *_a, **_k: selected)

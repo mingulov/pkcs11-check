@@ -50,7 +50,7 @@ def _setup(
     if rsa:
         monkeypatch.setattr(kpc, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (11, 12))
     if ec:
-        monkeypatch.setattr(kpc, "gen_ec_keypair_or_xfail", lambda *_a, **_k: (11, 12))
+        monkeypatch.setattr(kpc, "gen_nist_keypair_or_xfail", lambda *_a, **_k: (11, 12))
     if reads is not None:
         monkeypatch.setattr(kpc, "read_attributes", reads)
     if destroyed is not None:

@@ -27,7 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
 )
-from pkcs11_check.testcases import test_encrypt, test_key_sizes
+from pkcs11_check.testcases import _oaep, test_encrypt, test_key_sizes
 from pkcs11_check.testcases.security import test_cve_regression, test_padding_oracle
 from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_decrypt
 from tests._skip_assert import assert_skips
@@ -241,7 +241,7 @@ def test_encrypt_rsa_oaep_roundtrip_xfails_when_advertised_but_not_operational(
 ) -> None:
     """Advertised OAEP + clean runtime refusal -> not_operational xfail."""
     monkeypatch.setattr(test_encrypt, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
-    monkeypatch.setattr(test_encrypt, "encrypt_single", _ckr_mechanism_invalid)
+    monkeypatch.setattr(_oaep, "encrypt_single", _ckr_mechanism_invalid)
     monkeypatch.setattr(test_encrypt, "destroy_quietly", lambda *_a, **_k: None)
     rs = _session(flags={int(CKF_ENCRYPT), int(CKF_DECRYPT)})
 
@@ -254,7 +254,7 @@ def test_encrypt_rsa_ciphertext_random_break_stays_a_hard_failure(
 ) -> None:
     """Identical OAEP ciphertexts (real case: pkcs11-mock) must NOT become xfail."""
     monkeypatch.setattr(test_encrypt, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
-    monkeypatch.setattr(test_encrypt, "encrypt_single", lambda *_a, **_k: b"same-ct")
+    monkeypatch.setattr(_oaep, "encrypt_single", lambda *_a, **_k: b"same-ct")
     monkeypatch.setattr(test_encrypt, "destroy_quietly", lambda *_a, **_k: None)
     rs = _session(flags={int(CKF_ENCRYPT)})
 
@@ -290,7 +290,7 @@ def test_key_sizes_oaep_unknown_ckr_stays_a_hard_failure(
         )
 
     monkeypatch.setattr(test_key_sizes, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
-    monkeypatch.setattr(test_key_sizes, "encrypt_single", _key_handle_invalid)
+    monkeypatch.setattr(_oaep, "encrypt_single", _key_handle_invalid)
     monkeypatch.setattr(test_key_sizes, "destroy_quietly", lambda *_a, **_k: None)
     rs = _session(flags={int(CKF_ENCRYPT), int(CKF_DECRYPT)})
 

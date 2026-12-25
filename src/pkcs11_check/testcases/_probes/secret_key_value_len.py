@@ -41,7 +41,7 @@ import ctypes
 import hashlib
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.recipes import wrap_key as wrap_key_recipe
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -97,6 +97,7 @@ from pkcs11_check.testcases._probes._emit import (
     emit_setup_xfail,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import AES_KEYGEN_RUNTIME_REJECT_RVS
 from pkcs11_check.testcases.security.conftest import child_setup_reject_known
 

@@ -21,7 +21,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
     import_secret_key,
     input_random_bytes,
     read_attributes,
@@ -47,6 +46,7 @@ from pkcs11_check.testcases._attribute_values import (
     token_default_property,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,

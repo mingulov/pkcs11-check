@@ -43,7 +43,6 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     find_objects,
-    gen_aes_key,
     pack_attrs,
     read_attributes,
     wrap_key,
@@ -139,6 +138,7 @@ from pkcs11_check.testcases._operability import (
     probe_operability,
     xfail_vacuous_reject,
 )
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,

@@ -43,6 +43,9 @@ key_inject = "unwrap"
 | `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
 | `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. It is tried once before the run, and a wrong one ends the run there. When unset, no test logs in as the user. `--pin` bridges into the child environment. |
 | `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. A run with destructive tests that can use it checks it once before the first test, see [commands.md](commands.md#wrong-pins-that-a-run-sends). |
+| `other_slot` | `P11TEST_OTHER_SLOT` | none | CLI > env > TOML | A second token of the module, for the tests that use two at once: a slot index or a PKCS#11 URI. Without it those tests skip; no other slot is ever chosen for you. See [commands.md](commands.md#a-second-token-for-the-tests-that-use-two). |
+| `other_pin` | `P11TEST_OTHER_PIN` | none | env > TOML | User PIN of the second token. It is tried once before the run. `pin` is never tried on that token. |
+| `other_so_pin` | `P11TEST_OTHER_SO_PIN` | none | env > TOML | SO PIN of the second token, for the destructive test that initializes it. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
 PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).

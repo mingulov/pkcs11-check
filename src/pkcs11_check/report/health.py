@@ -216,7 +216,8 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
         counts = unit.get("counts") or {}
         crash_limited = int(counts.get("crash_limited", 0) or 0)
         timed_out = unit.get("status") == "timeout" or int(counts.get("timeout", 0) or 0) > 0
-        if crash_limited <= 0 and not timed_out:
+        ended_early = unit.get("incomplete") is True and not timed_out and crash_limited <= 0
+        if crash_limited <= 0 and not timed_out and not ended_early:
             continue
         name = os.path.basename(str(unit.get("target", ""))) or "?"
         causes: list[str] = []
@@ -224,6 +225,8 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
             causes.append(f"{crash_limited} crash-limited")
         if timed_out:
             causes.append("timed out")
+        if ended_early:
+            causes.append("ended early")
         duration = float(unit.get("duration_s", 0) or 0)
         abandoned.append(f"{name} ({', '.join(causes)}, {duration:.0f}s)")
 
@@ -243,7 +246,7 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
     if status_only_timed_out_units:
         noun = "unit" if status_only_timed_out_units == 1 else "units"
         summary_causes.append(f"{status_only_timed_out_units} {noun} timed out")
-    causes_text = " + ".join(summary_causes) or "unit execution abandoned"
+    causes_text = " + ".join(summary_causes) or "a test process ended early"
     detail = "; ".join(abandoned) if abandoned else "see results.json units"
     return (
         f"INCOMPLETE COVERAGE: {causes_text}. Affected: {detail}. "

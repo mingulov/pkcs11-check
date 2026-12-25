@@ -110,6 +110,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     ingest_subprocess_coverage,
 )
 from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe
+from pkcs11_check.testcases._usable_sizes import sizes_for_a_probe, take_sizes_of_probe
 
 
 @dataclass(frozen=True)
@@ -1185,6 +1186,8 @@ def _launch_probe(
         serialized_params["slot_id"] = _selected_slot
     if (block_cipher := known_choice()) is not None:
         serialized_params.setdefault("block_cipher", block_cipher)
+    if other_sizes := sizes_for_a_probe():
+        serialized_params.setdefault("key_sizes", other_sizes)
     existing_interface = "interface" in serialized_params
     normalized_existing = (
         _normalize_interface_selector(serialized_params["interface"])
@@ -1465,7 +1468,9 @@ def _launch_probe(
         return ProbeResult(
             returncode=rc,
             stdout=without_login.take_from_probe(
-                take_from_probe(take_generated_key_of_probe(take_choice_of_probe(out)))
+                take_from_probe(
+                    take_generated_key_of_probe(take_choice_of_probe(take_sizes_of_probe(out)))
+                )
             ),
             stderr=err,
             observation=observation,

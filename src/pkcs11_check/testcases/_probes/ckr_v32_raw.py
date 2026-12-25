@@ -55,18 +55,14 @@ from pkcs11_check.raw.types_std import (
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_SHA256,
 )
-from pkcs11_check.testcases._probe_key import (
-    ML_KEM_CIPHERTEXT_LEN,
-    SECRET_KEY,
-    probe_aes_key,
-    probe_ml_kem_keys,
-)
+from pkcs11_check.testcases._probe_key import SECRET_KEY, probe_aes_key, probe_ml_kem_keys
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
     mechanism_advertised,
     probe_main,
 )
+from pkcs11_check.testcases._usable_sizes import ml_kem_ciphertext_len
 
 
 def _emit_result(phase: str, rv: int) -> None:
@@ -103,7 +99,7 @@ def _encapsulate(
     """C_EncapsulateKey with a good key and template; None and ``length=False`` give NULL."""
     mech = None if mechanism is None else mech_simple(mechanism).byref()
     secret = template_from_dict(SECRET_KEY)
-    ct = (ctypes.c_ubyte * ML_KEM_CIPHERTEXT_LEN)()
+    ct = (ctypes.c_ubyte * ml_kem_ciphertext_len())()
     ct_len = ctypes.byref(ctypes.c_ulong(len(ct))) if length else None
     new = ctypes.c_ulong(0)
     rv = ctx.raw.C_EncapsulateKey(
@@ -144,7 +140,8 @@ def _decapsulate(
     """
     mech = None if mechanism is None else mech_simple(mechanism).byref()
     secret = template_from_dict(SECRET_KEY)
-    ct = (ctypes.c_ubyte * ML_KEM_CIPHERTEXT_LEN)(*([0xFF] * ML_KEM_CIPHERTEXT_LEN))
+    size = ml_kem_ciphertext_len()
+    ct = (ctypes.c_ubyte * size)(*([0xFF] * size))
     new = ctypes.c_ulong(0)
     rv = ctx.raw.C_DecapsulateKey(
         ctx.sh,
@@ -153,7 +150,7 @@ def _decapsulate(
         secret.ptr,
         secret.count,
         ct if ciphertext else None,
-        ML_KEM_CIPHERTEXT_LEN,
+        size,
         ctypes.byref(new) if new_key else None,
     )
     _emit_result(phase, rv)

@@ -60,7 +60,7 @@ def test_access_aes_setup_does_not_route_generic_assertion_to_xfail(
 def test_ecdsa_low_s_does_not_route_generic_sign_assertion_to_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(test_ecdsa_low_s, "gen_ec_keypair_or_xfail", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(test_ecdsa_low_s, "gen_nist_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(
         test_ecdsa_low_s,
         "sign_single",

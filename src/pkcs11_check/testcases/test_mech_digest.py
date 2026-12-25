@@ -11,7 +11,7 @@ Tests:
 
 XOF mechanisms (SHAKE-128/256) that require C_DigestXof* are skipped here --
 they use a different API not covered by digest_single.
-Mechanisms with param_required=True and no factory (SHA-512/t) are skipped.
+CKM_SHA512_T has a parameter and its own tests in test_sha512_t.py.
 """
 
 from __future__ import annotations
