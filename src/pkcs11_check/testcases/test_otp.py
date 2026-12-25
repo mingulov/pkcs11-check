@@ -19,6 +19,7 @@ OASIS PKCS#11 v3.2 spec: OTP mechanisms and CT-KIP.
 from __future__ import annotations
 
 import ctypes
+import time
 from typing import Any
 
 import pytest
@@ -29,17 +30,28 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     gen_aes_key,
+    gen_secret_key,
+    get_mechanism_info,
+    read_attributes,
     sign_single,
     verify_single,
     wrap_key,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_KIP_PARAMS,
+    CK_OTP_COUNTER,
+    CK_OTP_PARAM,
+    CK_OTP_PARAM_MANDATORY,
+    CK_OTP_PARAMS,
+    CK_OTP_TIME,
     CK_VOID_PTR,
     CKA_CLASS,
     CKA_DERIVE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_OTP_COUNTER_REQUIREMENT,
+    CKA_OTP_TIME_REQUIREMENT,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -65,6 +77,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -81,6 +95,17 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = pytest.mark.full
+
+# RFC 4226 recommends 160 bits for HOTP; a SecurID seed has 128.
+_OTP_KEY_BYTES = {int(CKK_HOTP): 20, int(CKK_SECURID): 16, int(CKK_ACTI): 20}
+
+_LENGTH_NOT_WANTED_CKRS = (
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_KEY_SIZE_RANGE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
 
 _OTP_OPERATIONAL_ERROR_CKRS = (
     CKR_ARGUMENTS_BAD,
@@ -113,22 +138,66 @@ def _xfail_kip_reject(exc: AssertionError, msg: str) -> None:
     raise exc
 
 
-def _gen_otp_key(rs: Any, key_type: int, mechanism: int) -> int:
-    """Generate an OTP key with minimal template."""
-    return gen_aes_key(
-        rs.raw,
-        rs.sh,
-        0,
-        attrs={
-            CKA_CLASS: CKO_SECRET_KEY,
-            CKA_KEY_TYPE: key_type,
-            CKA_TOKEN: False,
-            CKA_SENSITIVE: False,
-            CKA_EXTRACTABLE: True,
-            CKA_SIGN: True,
-        },
-        mechanism=mechanism,
-    )
+def gen_otp_key(rs: Any, key_type: int, mechanism: int) -> int:
+    """Generate an OTP key, with a length that the token says it can make.
+
+    PKCS#11 v3.2 section 6.53: the generation mechanism contributes the class. It also
+    contributes "at least" CKA_VALUE_LEN, so a module may refuse a length of the caller: then
+    the request goes out without one.
+    """
+    attrs: dict[Any, Any] = {
+        CKA_KEY_TYPE: key_type,
+        CKA_TOKEN: False,
+        CKA_SENSITIVE: False,
+        CKA_EXTRACTABLE: True,
+        CKA_SIGN: True,
+    }
+    info = get_mechanism_info(rs.raw, rs.slot_id, mechanism)
+    length = max(_OTP_KEY_BYTES[int(key_type)], int(info["min_key_size"]))
+    if info["max_key_size"]:
+        length = min(length, int(info["max_key_size"]))
+    try:
+        return gen_secret_key(rs.raw, rs.sh, mechanism, {**attrs, CKA_VALUE_LEN: length})
+    except CkrAssertionError as exc:
+        if exc.rv not in _LENGTH_NOT_WANTED_CKRS:
+            raise
+        try:
+            return gen_secret_key(rs.raw, rs.sh, mechanism, attrs)
+        except CkrAssertionError:
+            raise exc from None
+
+
+def _mech_otp(rs: Any, key: int, mechanism: int, counter: int) -> PackedMechanism:
+    """CK_OTP_PARAMS with what the key asks for, and always the counter for HOTP.
+
+    A key says in CKA_OTP_COUNTER_REQUIREMENT and CKA_OTP_TIME_REQUIREMENT what a caller has to
+    give. CKM_HOTP works with "the current internal counter, or a provided counter", so the
+    provided one is right for every module.
+    """
+    given: list[tuple[int, bytes]] = []
+    asks = (CKA_OTP_COUNTER_REQUIREMENT, CKA_OTP_TIME_REQUIREMENT)
+    told = read_attributes(rs.raw, rs.sh, key, asks)
+    if mechanism == CKM_HOTP or told.get(CKA_OTP_COUNTER_REQUIREMENT) == CK_OTP_PARAM_MANDATORY:
+        given.append((CK_OTP_COUNTER, counter.to_bytes(8, "big")))
+    if told.get(CKA_OTP_TIME_REQUIREMENT) == CK_OTP_PARAM_MANDATORY:
+        given.append((CK_OTP_TIME, time.strftime("%Y%m%d%H%M%S", time.gmtime()).encode()))
+    keepalive: list[Any] = []
+    entries = (CK_OTP_PARAM * len(given))()
+    for entry, (kind, value) in zip(entries, given, strict=True):
+        entry.type = kind
+        entry.pValue, entry.ulValueLen = _bytes_pointer(value, keepalive)
+    keepalive.append(entries)
+    params = CK_OTP_PARAMS()
+    if given:
+        params.pParams = ctypes.cast(entries, CK_VOID_PTR)
+    params.ulCount = len(given)
+    return _mech_struct(mechanism, params, "mech_otp", keepalive)
+
+
+def _sign_otp(rs: Any, key: int, mechanism: int, counter: int = 0) -> bytes:
+    """One OTP. The standard wants no data: the parameters say what is computed."""
+    mech = _mech_otp(rs, key, mechanism, counter)
+    return sign_single(rs.raw, rs.sh, key, mechanism, b"", mech_param=mech)
 
 
 def _bytes_pointer(data: bytes | None, keepalive: list[Any]) -> tuple[Any, int]:
@@ -235,7 +304,7 @@ class TestHOTP:
             pytest.skip("CKM_HOTP_KEY_GEN not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
+            key = gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
             assert key != 0
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_HOTP_KEY_GEN advertised but keygen rejected")
@@ -251,8 +320,8 @@ class TestHOTP:
             pytest.skip("CKM_HOTP not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
-            otp = sign_single(rs.raw, rs.sh, key, CKM_HOTP, b"")
+            key = gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
+            otp = _sign_otp(rs, key, CKM_HOTP)
             assert len(otp) > 0
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_HOTP advertised but sign is not operational")
@@ -268,12 +337,12 @@ class TestHOTP:
             pytest.skip("CKM_HOTP not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
-            otp1 = sign_single(rs.raw, rs.sh, key, CKM_HOTP, b"")
-            otp2 = sign_single(rs.raw, rs.sh, key, CKM_HOTP, b"")
-            assert otp1 != otp2, "Consecutive HOTP values must differ"
+            key = gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
+            otp1 = _sign_otp(rs, key, CKM_HOTP, counter=0)
+            otp2 = _sign_otp(rs, key, CKM_HOTP, counter=1)
+            assert otp1 != otp2, "HOTP values for the counters 0 and 1 must differ"
         except AssertionError as exc:
-            if "Consecutive" in str(exc):
+            if "must differ" in str(exc):
                 raise
             _xfail_otp_reject(exc, "CKM_HOTP advertised but sign is not operational")
         finally:
@@ -290,7 +359,7 @@ class TestSecurID:
             pytest.skip("CKM_SECURID_KEY_GEN not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_SECURID, CKM_SECURID_KEY_GEN)
+            key = gen_otp_key(rs, CKK_SECURID, CKM_SECURID_KEY_GEN)
             assert key != 0
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_SECURID_KEY_GEN advertised but keygen rejected")
@@ -306,8 +375,8 @@ class TestSecurID:
             pytest.skip("CKM_SECURID not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_SECURID, CKM_SECURID_KEY_GEN)
-            otp = sign_single(rs.raw, rs.sh, key, CKM_SECURID, b"")
+            key = gen_otp_key(rs, CKK_SECURID, CKM_SECURID_KEY_GEN)
+            otp = _sign_otp(rs, key, CKM_SECURID)
             assert len(otp) > 0
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_SECURID advertised but sign is not operational")
@@ -325,7 +394,7 @@ class TestACTI:
             pytest.skip("CKM_ACTI_KEY_GEN not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_ACTI, CKM_ACTI_KEY_GEN)
+            key = gen_otp_key(rs, CKK_ACTI, CKM_ACTI_KEY_GEN)
             assert key != 0
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_ACTI_KEY_GEN advertised but keygen rejected")
@@ -341,8 +410,8 @@ class TestACTI:
             pytest.skip("CKM_ACTI not supported")
         key = 0
         try:
-            key = _gen_otp_key(rs, CKK_ACTI, CKM_ACTI_KEY_GEN)
-            otp = sign_single(rs.raw, rs.sh, key, CKM_ACTI, b"")
+            key = gen_otp_key(rs, CKK_ACTI, CKM_ACTI_KEY_GEN)
+            otp = _sign_otp(rs, key, CKM_ACTI)
             assert len(otp) > 0
         except AssertionError as exc:
             _xfail_otp_reject(exc, "CKM_ACTI advertised but sign is not operational")

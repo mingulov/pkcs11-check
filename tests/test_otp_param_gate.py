@@ -8,18 +8,41 @@ parameter must be refused, so the test that omits it skips these mechanisms.
 from __future__ import annotations
 
 import ctypes
+import sys
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from pkcs11_check.raw.pack import mech_bytes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_OTP_COUNTER,
+    CK_OTP_PARAM,
+    CK_OTP_PARAM_MANDATORY,
     CK_OTP_PARAMS,
+    CK_OTP_TIME,
+    CKA_CLASS,
+    CKA_OTP_COUNTER_REQUIREMENT,
+    CKA_OTP_TIME_REQUIREMENT,
+    CKA_VALUE_LEN,
+    CKK_ACTI,
+    CKK_HOTP,
+    CKK_SECURID,
     CKM_ACTI,
+    CKM_ACTI_KEY_GEN,
     CKM_HOTP,
+    CKM_HOTP_KEY_GEN,
     CKM_SECURID,
+    CKM_SECURID_KEY_GEN,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
 )
+from pkcs11_check.testcases import test_otp
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
@@ -108,3 +131,89 @@ def test_otp_explicit_param_rejection_classifies(mech_id: int, mech_name: str) -
         _MALFORMED_REQUIRED_PARAM_RVS,
         label=f"{mech_name} C_VerifyInit with explicit non-NULL params",
     )
+
+
+class _OtpRaw:
+    """A token that makes OTP keys; ``refuses`` answers a request with these attributes."""
+
+    def __init__(self, refuses: dict[bool, int], sizes: tuple[int, int] = (16, 64)) -> None:
+        self.refuses = refuses
+        self.sizes = sizes
+        self.asked: list[dict[int, bytes]] = []
+
+    def C_GetMechanismInfo(self, _slot: int, _mech: int, info: Any) -> int:  # noqa: N802
+        info._obj.ulMinKeySize, info._obj.ulMaxKeySize = self.sizes
+        info._obj.flags = 0
+        return int(CKR_OK)
+
+    def C_GenerateKey(  # noqa: N802
+        self, _session: int, _mech: Any, sent: Any, count: int, handle: Any
+    ) -> int:
+        asked = {
+            int(sent[i].type): ctypes.string_at(sent[i].pValue, sent[i].ulValueLen)
+            for i in range(count)
+        }
+        self.asked.append(asked)
+        rv = self.refuses.get(int(CKA_VALUE_LEN) in asked, int(CKR_OK))
+        handle._obj.value = 5 if rv == int(CKR_OK) else 0
+        return rv
+
+
+@pytest.mark.parametrize(
+    ("sizes", "length"), [((16, 64), 20), ((0, 0), 20), ((32, 64), 32), ((1, 8), 8)]
+)
+def test_an_otp_key_is_asked_for_with_a_length_that_the_token_offers(
+    sizes: tuple[int, int], length: int
+) -> None:
+    raw = _OtpRaw({}, sizes)
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=0)
+    assert test_otp.gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN) == 5
+    (asked,) = raw.asked
+    assert int.from_bytes(asked[int(CKA_VALUE_LEN)], sys.byteorder) == length
+    assert int(CKA_CLASS) not in asked  # the mechanism contributes it
+
+
+def test_a_token_that_sets_the_length_itself_is_asked_again_without_one() -> None:
+    raw = _OtpRaw({True: int(CKR_ATTRIBUTE_VALUE_INVALID)})
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=0)
+    assert test_otp.gen_otp_key(rs, CKK_ACTI, CKM_ACTI_KEY_GEN) == 5
+    assert [int(CKA_VALUE_LEN) in asked for asked in raw.asked] == [True, False]
+
+
+def test_the_first_refusal_of_an_otp_key_is_the_one_that_counts() -> None:
+    raw = _OtpRaw({True: int(CKR_KEY_SIZE_RANGE), False: int(CKR_TEMPLATE_INCOMPLETE)})
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=0)
+    with pytest.raises(CkrAssertionError) as refused:
+        test_otp.gen_otp_key(rs, CKK_SECURID, CKM_SECURID_KEY_GEN)
+    assert refused.value.rv == CKR_KEY_SIZE_RANGE
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "told", "kinds"),
+    [
+        (CKM_HOTP, {}, [CK_OTP_COUNTER]),
+        (CKM_SECURID, {}, []),
+        (CKM_SECURID, {CKA_OTP_TIME_REQUIREMENT: CK_OTP_PARAM_MANDATORY}, [CK_OTP_TIME]),
+        (
+            CKM_ACTI,
+            {
+                CKA_OTP_COUNTER_REQUIREMENT: CK_OTP_PARAM_MANDATORY,
+                CKA_OTP_TIME_REQUIREMENT: CK_OTP_PARAM_MANDATORY,
+            },
+            [CK_OTP_COUNTER, CK_OTP_TIME],
+        ),
+    ],
+)
+def test_an_otp_request_gives_what_the_key_asks_for(
+    monkeypatch: pytest.MonkeyPatch, mechanism: int, told: dict[int, int], kinds: list[int]
+) -> None:
+    monkeypatch.setattr(test_otp, "read_attributes", lambda *_args: told)
+    rs = SimpleNamespace(raw=None, sh=1)
+    packed = test_otp._mech_otp(rs, 5, mechanism, 7)
+    assert packed.ck.ulParameterLen == ctypes.sizeof(CK_OTP_PARAMS)
+    sent = CK_OTP_PARAMS.from_address(packed.ck.pParameter)
+    entries = (CK_OTP_PARAM * sent.ulCount).from_address(sent.pParams) if kinds else ()
+    given = {int(one.type): ctypes.string_at(one.pValue, one.ulValueLen) for one in entries}
+    assert list(given) == [int(kind) for kind in kinds]
+    assert given.get(int(CK_OTP_COUNTER), bytes(7) + b"\7") == bytes(7) + b"\7"
+    assert len(given.get(int(CK_OTP_TIME), b"YYYYMMDDhhmmss")) == 14
