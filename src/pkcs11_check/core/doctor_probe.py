@@ -170,7 +170,7 @@ def _check_so_pin(raw: RawPKCS11, session: int, slot_id: int, so_pin: bytes) -> 
 
     ``session`` is a read/write one, the only one of this process, and nobody is logged in:
     a token may refuse the login otherwise. Nothing is sent where a PIN reader would ask
-    somebody, or where the token has one try left, as the tests do not log in then either.
+    somebody, or where the token has one try left: the tests do not log in then either.
     Any answer that is not about the PIN is left to the tests.
     """
     from pkcs11_check.raw.types_std import (

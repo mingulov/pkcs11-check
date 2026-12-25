@@ -177,6 +177,7 @@ from pkcs11_check.core.file_runner import (
     postprocess_jsonl_to_unified,
     run_isolated_pytest_units,
     save_run_state,
+    units_remaining_for_resume,
     validate_subprocess_per_test_expansion,
     write_isolated_json_report,
     write_isolated_junit_report,
@@ -334,14 +335,28 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
     return False
 
 
-def _so_pin_check(so_pin: str | None, targets: Iterable[str]) -> dict[str, Any]:
-    """The option for the login probe that tries the SO PIN once, if a test may use it.
+def _so_pin_check(
+    so_pin: str | None, targets: Iterable[str], *, destructive: bool
+) -> dict[str, Any]:
+    """The option for the login probe that tries the SO PIN once, if a test may log in with it.
 
-    Otherwise each test file would try a wrong one, and a locked SO PIN is often final.
+    Otherwise each test file would try a wrong one, and a locked SO PIN is often final. Only
+    destructive tests log in with it, so any other run goes on without a look at it.
     """
-    if so_pin and may_use_so_pin(targets):
+    if so_pin and destructive and may_use_so_pin(targets):
         return {"so_pin": so_pin.encode("utf-8", "surrogateescape")}
     return {}
+
+
+def _files_to_run(targets: Sequence[str], state_file: Path, *, resume: bool) -> Sequence[str]:
+    """The test files of a run, for a resumed one those that it did not finish.
+
+    The state of another run does not matter here: it is refused before the first test.
+    """
+    state = load_run_state(state_file) if resume else None
+    if state is not None and state.units:
+        return units_remaining_for_resume(state.units, state)
+    return targets or [_TESTCASES_DIR]
 
 
 def _so_pin_check_of_worker(first: Mapping[str, Any]) -> dict[str, Any]:
@@ -359,7 +374,9 @@ def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
         next_step = "check --so-pin or P11TEST_SO_PIN" if of_so else "run `pkcs11-check doctor`"
         return f"{what} incorrect for slot {slot}{said} — {next_step}"
     if status == "pin_locked":
-        next_step = "the tests that need it cannot run" if of_so else "unlock the token first"
+        next_step = "unlock the token first"
+        if of_so:
+            next_step += ", or remove --so-pin or P11TEST_SO_PIN to run the tests without it"
         why = said or " (too many wrong tries)"
         return f"{what} locked for slot {slot}{why} — {next_step}"
     if status == "pin_unusable":
@@ -3630,7 +3647,11 @@ def _run_planned_shard(
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
             uninitialized = _announce_missing_pin(manifest.token_flags)
             suite = get_testcases_root()
-            so_check = _so_pin_check(so_pin, (str(suite / name) for name in assignment.files))
+            so_check = _so_pin_check(
+                so_pin,
+                (str(suite / name) for name in assignment.files),
+                destructive=selection.destructive,
+            )
             if (pin or uninitialized or so_check) and not several_workers:
                 # One try before the run, as without a plan: a wrong PIN would otherwise be
                 # tried in every test. A module that breaks here is judged by the tests.
@@ -3692,10 +3713,12 @@ def _run_planned_shard(
                     console.print(f"[red]Error:[/red] {escape(str(exc))}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
                 if refused is not None:
-                    console.print(
-                        f"[red]✗[/red] worker {worker_set.failed}: login {refused.status}"
-                        f" ({escape(refused.detail)})"
+                    failed = worker_set.failed or worker_set.first.id
+                    slot = worker_set.slot_of(failed)
+                    why = _login_refusal(refused, slot) or (
+                        f"login probe {refused.status} for slot {slot} ({refused.detail})"
                     )
+                    console.print(f"[red]✗[/red] {escape(f'worker {failed}: {why}')}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
@@ -6850,7 +6873,11 @@ def test_command(
         # Without a PIN the token info tells whether one is missing. A token that does not
         # call itself initialized is asked for a session, which decides.
         uninitialized = _announce_missing_pin(manifest.token_flags)
-        so_check = _so_pin_check(_merged(so_pin, settings.so_pin), targets)
+        so_check = _so_pin_check(
+            _merged(so_pin, settings.so_pin),
+            _files_to_run(targets, state_file, resume=resume),
+            destructive=destructive,
+        )
         if effective_pin or so_check or (uninitialized and not profile_user):
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
