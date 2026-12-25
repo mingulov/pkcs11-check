@@ -25,8 +25,6 @@ from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template, template_ptr_count
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_aes_key,
-    gen_keypair,
     read_attributes,
     to_ubyte_buf,
     unwrap_key,
@@ -48,7 +46,6 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_MODULUS,
-    CKA_PARAMETER_SET,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_SIGN,
@@ -89,6 +86,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, ml_kem_ciphertext_len
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_refusal,
@@ -884,7 +883,6 @@ class TestCapabilityReadback:
 # ML-KEM shared-secret size used in encapsulation templates (FIPS 203)
 # ---------------------------------------------------------------------------
 _ML_KEM_SHARED_SECRET_BYTES = 32
-_ML_KEM_768_CIPHERTEXT_BYTES = 1088
 _ML_KEM_MAX_CIPHERTEXT_BYTES = 1568
 
 _ML_KEM_SETUP_REJECT_RVS = (
@@ -958,7 +956,7 @@ def _gen_ml_kem_keypair(
     encapsulate: bool = True,
     decapsulate: bool = True,
 ) -> tuple[int, int]:
-    """Generate an ML-KEM-768 keypair with the given usage flags.
+    """Generate an ML-KEM keypair with the given usage flags, of ML-KEM-768 if possible.
 
     Returns ``(pub_handle, priv_handle)``.  The caller owns both objects and
     must destroy them in a ``finally`` block.
@@ -966,27 +964,16 @@ def _gen_ml_kem_keypair(
     If the module does not support ``CKM_ML_KEM_KEY_PAIR_GEN`` the caller
     should guard with ``rs.has_mechanism("ML_KEM")`` before calling this.
     """
-    pub, priv = gen_keypair(
+    # NOTE (fw#117): no CKA_SENSITIVE request -- the key is used for encaps/decaps ops only
+    # (flags stay readable on sensitive keys), so the token chooses sensitivity.
+    return gen_pqc_keypair(
         rs.raw,
         rs.sh,
         CKM_ML_KEM_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768)],
-        priv_base=[],
-        public_attrs={
-            CKA_TOKEN: False,
-            CKA_ENCAPSULATE: encapsulate,
-        },
-        # NOTE (fw#117): no CKA_SENSITIVE request -- the key is used for
-        # encaps/decaps ops only (flags stay readable on sensitive keys),
-        # so the token chooses sensitivity.
-        private_attrs={
-            CKA_TOKEN: False,
-            CKA_EXTRACTABLE: False,
-            CKA_DECAPSULATE: decapsulate,
-        },
-        pub_skip={CKA_PARAMETER_SET},
+        CKP_ML_KEM_768,
+        {CKA_TOKEN: False, CKA_ENCAPSULATE: encapsulate},
+        {CKA_TOKEN: False, CKA_EXTRACTABLE: False, CKA_DECAPSULATE: decapsulate},
     )
-    return pub, priv
 
 
 def _ml_kem_secret_template() -> dict[int, Any]:
@@ -1083,9 +1070,9 @@ def _record_kem_length(
 ) -> classification.Classification | None:
     """Record a malformed ML-KEM ciphertext length without consuming it."""
     if rv == CKR_BUFFER_TOO_SMALL:
-        valid = length in (0, _ML_KEM_768_CIPHERTEXT_BYTES)
+        valid = length in (0, ml_kem_ciphertext_len())
     else:
-        valid = length == _ML_KEM_768_CIPHERTEXT_BYTES
+        valid = length == ml_kem_ciphertext_len()
     if valid and length <= capacity:
         return None
     return classification.record_as(
@@ -1098,7 +1085,7 @@ def _record_kem_length(
         actual=rv,
         detail={
             "phase": phase,
-            "expected_length": _ML_KEM_768_CIPHERTEXT_BYTES,
+            "expected_length": ml_kem_ciphertext_len(),
             "actual_length": length,
             "capacity": capacity,
             "return_value": rv,
@@ -1247,7 +1234,7 @@ class TestKEMKeyUsagePolicy:
 
             reported_query_len = int(query_len.value)
             query_capacity = min(
-                max(reported_query_len, _ML_KEM_768_CIPHERTEXT_BYTES),
+                max(reported_query_len, ml_kem_ciphertext_len()),
                 _ML_KEM_MAX_CIPHERTEXT_BYTES,
             )
             query_length_record = (
@@ -1500,7 +1487,7 @@ class TestKEMKeyUsagePolicy:
             if query_handle_record is not None:
                 deferred_records.append(query_handle_record)
             query_capacity = min(
-                max(int(query_len.value), _ML_KEM_768_CIPHERTEXT_BYTES),
+                max(int(query_len.value), ml_kem_ciphertext_len()),
                 _ML_KEM_MAX_CIPHERTEXT_BYTES,
             )
             query_length_record = (

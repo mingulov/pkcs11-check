@@ -46,10 +46,15 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
-    CKP_ML_KEM_768,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+)
+from pkcs11_check.testcases._usable_sizes import (
+    ML_KEM,
+    SIZES,
+    ml_kem_ciphertext_len,
+    with_usable_size,
 )
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_KEM, assert_ckr
@@ -60,7 +65,6 @@ pytestmark = [pytest.mark.access, pytest.mark.pqc]
 _HANDLE_SENTINEL = 0x51515151
 #: Fixed sentinel-shaped never-issued handle, below 2**32 (LP64/LLP64-safe).
 _NEVER_ISSUED_HANDLE = 0x5EEDF00D
-_CT_LEN = 1088
 
 
 def _secret_key_template() -> Any:
@@ -359,11 +363,36 @@ def _generate_ml_kem_keypair(
     priv_list: list[int] | None = None,
     tag: str | None = None,
 ) -> tuple[int, int]:
-    """Generate ML-KEM-768 keypair for tests. Returns (pub_handle, priv_handle)."""
+    """Generate an ML-KEM keypair for tests. Returns (pub_handle, priv_handle).
+
+    It is of ML-KEM-768, or of another set if the token does not have that one.
+    """
+    asked = (tuple(pub_list or ()), tuple(priv_list or ()))
+    _set, pair = with_usable_size(
+        ML_KEM,
+        SIZES[ML_KEM][0],
+        lambda parameter_set: _generate_pair_of_set(
+            raw, sh, parameter_set, pub_list=pub_list, priv_list=priv_list, tag=tag
+        ),
+        asked=asked,
+        discard=lambda pair: [destroy_quietly(raw, sh, key) for key in pair],
+    )
+    return pair
+
+
+def _generate_pair_of_set(
+    raw: Any,
+    sh: int,
+    parameter_set: int,
+    *,
+    pub_list: list[int] | None,
+    priv_list: list[int] | None,
+    tag: str | None,
+) -> tuple[int, int]:
     mech = mech_simple(CKM_ML_KEM_KEY_PAIR_GEN)
     pub_packed = [
         attr_bool(CKA_ENCAPSULATE, True),
-        attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
+        attr_ulong(CKA_PARAMETER_SET, parameter_set),
         attr_bool(CKA_TOKEN, False),
     ]
     # NOTE (#72): no CKA_SENSITIVE request -- KEM tests never read the
@@ -449,7 +478,7 @@ class TestEncapsulateKeyErrors:
         rs = p11_raw_session
         if not rs.has_mechanism("ML_KEM"):
             pytest.skip("ML_KEM not supported")
-        from pkcs11_check.raw.recipes import gen_rsa_keypair
+        from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 
         pub, _priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         try:
@@ -517,8 +546,8 @@ class TestEncapsulateKeyErrors:
                 canonical=int(CKR_KEY_HANDLE_INVALID),
             )
             mech = mech_simple(CKM_ML_KEM)
-            ct_buf = (ctypes.c_ubyte * _CT_LEN)()
-            ct_len = CK_ULONG(_CT_LEN)
+            ct_buf = (ctypes.c_ubyte * ml_kem_ciphertext_len())()
+            ct_len = CK_ULONG(len(ct_buf))
             secret = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)
             secret_tmpl = _secret_key_template()
             C.set_mechanism("CKM_ML_KEM", "C_EncapsulateKey", expect_success=False)
@@ -570,7 +599,8 @@ class TestDecapsulateKeyErrors:
         _pub, priv = _generate_ml_kem_keypair(rs.raw, rs.sh)
         try:
             mech = mech_simple(CKM_AES_ECB)  # Wrong: not a KEM mechanism
-            ct_buf = (ctypes.c_ubyte * 1088)(*([0] * 1088))  # ML-KEM-768 ct size
+            size = ml_kem_ciphertext_len()
+            ct_buf = (ctypes.c_ubyte * size)()
             secret = CK_OBJECT_HANDLE(0)
             secret_tmpl = _secret_key_template()
             rv = rs.raw.C_DecapsulateKey(
@@ -580,7 +610,7 @@ class TestDecapsulateKeyErrors:
                 secret_tmpl.ptr,
                 secret_tmpl.count,
                 ct_buf,
-                1088,
+                size,
                 byref(secret),
             )
             if rv == CKR_OK:
@@ -607,8 +637,8 @@ class TestDecapsulateKeyErrors:
         try:
             exp = CKR_KEM["decap_ciphertext_invalid"]
             mech = mech_simple(CKM_ML_KEM)
-            # ML-KEM-768 ciphertext = 1088 bytes. Provide garbage.
-            ct_buf = (ctypes.c_ubyte * 1088)(*([0xFF] * 1088))
+            size = ml_kem_ciphertext_len()
+            ct_buf = (ctypes.c_ubyte * size)(*([0xFF] * size))
             secret = CK_OBJECT_HANDLE(0)
             secret_tmpl = _secret_key_template()
             rv = rs.raw.C_DecapsulateKey(
@@ -618,7 +648,7 @@ class TestDecapsulateKeyErrors:
                 secret_tmpl.ptr,
                 secret_tmpl.count,
                 ct_buf,
-                1088,
+                size,
                 byref(secret),
             )
             if rv == CKR_OK:
@@ -659,8 +689,8 @@ class TestDecapsulateKeyErrors:
         try:
             # Stage a real ciphertext with a single raw encapsulate call.
             mech = mech_simple(CKM_ML_KEM)
-            stage_buf = (ctypes.c_ubyte * _CT_LEN)()
-            stage_len = CK_ULONG(_CT_LEN)
+            stage_buf = (ctypes.c_ubyte * ml_kem_ciphertext_len())()
+            stage_len = CK_ULONG(len(stage_buf))
             stage_secret = CK_OBJECT_HANDLE(0)
             stage_tmpl = _secret_key_template()
             stage_before = _staging_inventory(rs)
@@ -796,7 +826,7 @@ class TestDecapsulateKeyErrors:
                     ),
                     detail={"handle_after": stage_handle},
                 )
-            if not (0 < int(stage_len.value) <= _CT_LEN):
+            if not (0 < int(stage_len.value) <= len(stage_buf)):
                 proved, new_handles, part_inv_rv = _staging_partition(
                     rs, stage_before, stage_handle, int(rv)
                 )
