@@ -34,9 +34,12 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Mapping
+import tempfile
+import unicodedata
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from pkcs11_check.core._file_replace import UNENCODABLE
 from pkcs11_check.core.compare_results import missing_results
@@ -64,6 +67,9 @@ from pkcs11_check.report.render import (
     render_xfails,
     xfail_file_name,
 )
+
+#: Written beside the files of the providers when there is more than one.
+_OVERVIEW_FILES = ("_index.md", "_universal.md")
 
 _DISCLAIMER = (
     "> These are pkcs11-check's observations under a software-token threat model"
@@ -461,6 +467,57 @@ def _resolve_module_issues_text(explicit: Path | None) -> str:
         raise ValueError(f"{source} file {str(path)!r} unreadable ({exc})") from exc
 
 
+def _provider_file_names(provider: str) -> tuple[str, str, str, str]:
+    """Every file that :func:`_write_provider` writes for one provider."""
+    return (
+        f"{provider}.md",
+        fail_file_name(provider),
+        xfail_file_name(provider),
+        f"{provider}.jsonl",
+    )
+
+
+def _one_file_for_both(out_dir: Path, first: str, second: str) -> bool:
+    """Whether the file system of the output folder takes two spellings for one file.
+
+    Upper and lower case, and the two forms of an accented letter, are the same name on some
+    file systems and not on others, so this asks the file system and does not guess.
+    """
+    folder = out_dir.absolute()
+    while not folder.is_dir() and folder != folder.parent:
+        folder = folder.parent
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".pkcs11-check-names-") as trial:
+        (Path(trial) / first).touch()
+        return (Path(trial) / second).exists()
+
+
+def _output_name_problem(
+    providers: Iterable[str], out_dir: Path, inputs: Iterable[Path]
+) -> str | None:
+    """Return why the planned output files would overwrite each other or an input, or None."""
+    planned = [
+        (name, f"provider {provider!r}")
+        for provider in providers
+        for name in _provider_file_names(provider)
+    ]
+    if len(planned) > len(_provider_file_names("")):
+        planned += [(name, "the overview of all providers") for name in _OVERVIEW_FILES]
+    seen: dict[str, list[tuple[str, str]]] = {}
+    sources = [path for path in inputs if path.exists()]
+    for name, owner in planned:
+        folded = unicodedata.normalize("NFD", name).upper().casefold()
+        alike = seen.setdefault(unicodedata.normalize("NFD", folded), [])
+        for other, other_owner in alike:
+            if name == other or _one_file_for_both(out_dir, other, name):
+                return f"{other_owner} and {owner} would both write {str(out_dir / name)!r}"
+        alike.append((name, owner))
+        target = out_dir / name
+        for source in sources:
+            if target.exists() and target.samefile(source):
+                return f"{owner} would overwrite the input {str(source)!r}"
+    return None
+
+
 def _write_provider(
     provider: str,
     groups: list[dict[str, Any]],
@@ -521,7 +578,7 @@ def _write_index(
             for key, records in (("failed", "fail"), ("xfailed", "xfail"), ("crashed", "crash"))
         ]
         lines.append(
-            f"| [{provider}]({provider}.md) | {' | '.join(cells)} | "
+            f"| [{provider}]({quote(os.fsencode(f'{provider}.md'))}) | {' | '.join(cells)} | "
             f"{health.records(c['unclassified'])} |"
         )
     lines.append("")
@@ -622,6 +679,18 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    out_dir = Path(args.out)
+    explicit_mi = Path(args.module_issues) if args.module_issues else None
+    inputs = [*report_logs.values(), *results_jsons.values()]
+    if issues_file := explicit_mi or os.environ.get("PKCS11_CHECK_MODULE_ISSUES"):
+        inputs.append(Path(issues_file))
+    try:
+        problem = _output_name_problem(report_logs, out_dir, inputs)
+    except OSError as exc:
+        problem = f"cannot write to {str(out_dir)!r}: {exc}"
+    if problem is not None:
+        print(f"pkcs11-check-report: error: {problem}", file=sys.stderr)
+        return 2
     payloads: dict[str, dict[str, Any]] = {}
     crashes: dict[str, list[dict[str, Any]]] = {}
     skipped_lines: dict[str, int] = {}
@@ -664,14 +733,12 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    explicit_mi = Path(args.module_issues) if args.module_issues else None
     try:
         module_issues = _resolve_module_issues_text(explicit=explicit_mi)
     except ValueError as exc:
         print(f"pkcs11-check-report: error: {exc}", file=sys.stderr)
         return 2
 
-    out_dir = Path(args.out)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
 
