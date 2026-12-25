@@ -31,7 +31,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from _pytest.outcomes import Failed, Skipped, XFailed
+from _pytest.outcomes import Failed, XFailed
 
 import pkcs11_check.compliance as compliance
 from pkcs11_check import classification as C  # noqa: N812 - matches project convention
@@ -1465,15 +1465,15 @@ def test_cross_token_short_inv_breaks_contract() -> None:
         tssm._judge_cross_token_trace(_cross_token_trace(inv=(0,)))
 
 
-def test_cross_token_target_find_failed_skips() -> None:
-    with pytest.raises(Skipped):
+def test_cross_token_target_find_failed_is_an_expected_failure() -> None:
+    with pytest.raises(XFailed):
         tssm._judge_cross_token_trace(
             _cross_token_trace(target_find_rv=int(CKR_DEVICE_ERROR), inv=(1,))
         )
 
 
-def test_cross_token_control_find_failed_skips() -> None:
-    with pytest.raises(Skipped):
+def test_cross_token_control_find_failed_is_an_expected_failure() -> None:
+    with pytest.raises(XFailed):
         tssm._judge_cross_token_trace(
             _cross_token_trace(control_find_rv=int(CKR_DEVICE_ERROR), inv=(0,))
         )

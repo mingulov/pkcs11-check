@@ -88,9 +88,9 @@ HMAC_SHA256_FORMS: tuple[tuple[dict[int, Any], int], ...] = tuple(
 )
 
 #: Printed by a probe process that used a generated key, followed by the code of the refusal.
-_PROBE_PREFIX = "GENERATED_KEY:"
+PROBE_PREFIX = "GENERATED_KEY:"
 #: Printed instead if that key has a wrong size: the mechanism, the size and the size asked for.
-_SIZE_PREFIX = "GENERATED_KEY_SIZE:"
+SIZE_PREFIX = "GENERATED_KEY_SIZE:"
 
 
 class _WrongSizeError(Exception):
@@ -157,7 +157,7 @@ def _generate(raw: Any, sh: int, key_type: int, size: int, attrs: Mapping[Any, A
         if is_clean_refusal(exc):
             return None
         raise
-    _note_key("C_GenerateKey", key.value, asked)
+    _note_key("C_GenerateKey", key.value, asked, object_class=CKO_SECRET_KEY)
     if CKA_VALUE_LEN in asked:
         made: Any = None
         try:
@@ -341,12 +341,12 @@ def secret_key_for_mechanism(
 
 
 def _announce(rv: int) -> None:
-    print(f"{_PROBE_PREFIX}{int(rv)}", flush=True)
+    print(f"{PROBE_PREFIX}{int(rv)}", flush=True)
 
 
 def _end_probe(wrong: _WrongSizeError) -> NoReturn:
     """The parent reports the size; the probe has no key to go on with."""
-    print(_SIZE_PREFIX + ":".join(str(int(each)) for each in wrong.found), flush=True)
+    print(SIZE_PREFIX + ":".join(str(int(each)) for each in wrong.found), flush=True)
     raise SystemExit(0)
 
 
@@ -417,11 +417,11 @@ def take_generated_key_of_probe(stdout: str) -> str:
     """Note what a probe process replaced. Returns its output without those lines."""
     kept = []
     for line in stdout.splitlines(keepends=True):
-        if line.startswith(_SIZE_PREFIX):
-            mechanism, made, size = map(int, line.removeprefix(_SIZE_PREFIX).split(":"))
+        if line.startswith(SIZE_PREFIX):
+            mechanism, made, size = map(int, line.removeprefix(SIZE_PREFIX).split(":"))
             _report_size(mechanism, made, size)
-        code = line.strip().removeprefix(_PROBE_PREFIX)
-        if line.startswith(_PROBE_PREFIX) and code.isdigit():
+        code = line.strip().removeprefix(PROBE_PREFIX)
+        if line.startswith(PROBE_PREFIX) and code.isdigit():
             _note(int(code))
         else:
             kept.append(line)

@@ -75,7 +75,6 @@ def test_curve(monkeypatch: pytest.MonkeyPatch, code: int, outcome: Any) -> None
 @pytest.mark.parametrize(("code", "outcome"), [(0x30, XFAILS), (CKR_CURVE_NOT_SUPPORTED, SKIPS)])
 def test_curve_import(monkeypatch: pytest.MonkeyPatch, code: int, outcome: Any) -> None:
     module = test_ec_import_coherence
-    monkeypatch.setattr(module, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(module, "import_ec_public_key_negotiated", _refuse(code))
     token = _token("", 0)
     test = module.test_ec_public_key_import_is_coherent

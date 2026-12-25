@@ -15,7 +15,6 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     is_refusal,
-    is_vendor_defined_ckr,
     refusal_name,
 )
 from pkcs11_check.raw.types_std import (
@@ -45,6 +44,7 @@ from pkcs11_check.testcases._probes._emit import (
 )
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._well_formed import skip_missing_function
 from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
@@ -211,7 +211,7 @@ def judge_bad_argument(
     """
     rv = _answer(stdout, steps, context)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
-        pytest.skip(f"{function} is not supported by the module")
+        skip_missing_function(function)
     classify_negative_rv(
         rv,
         (*expected, *BAD_ARGUMENT_RVS),
@@ -321,17 +321,17 @@ def child_setup_reject_known(
     """Classify a setup reject inside a crash-isolated child script.
 
     If ``exc`` matches one of ``known_ckrs`` (a clean, advertised-but-not-
-    operational reject) or carries a vendor-defined code, emit a ``SETUP_XFAIL``
-    marker on stdout and return True so the caller can stop the probe cleanly; the
-    parent's ``assert_subprocess_no_crash`` turns the marker into a classified
+    operational reject; see `lists_refusal` for a vendor-defined code), emit a
+    ``SETUP_XFAIL`` marker on stdout and return True so the caller can stop the probe
+    cleanly; the parent's ``assert_subprocess_no_crash`` turns the marker into a classified
     ``not_operational`` xfail.
     Otherwise return False so the caller re-raises -- an unexpected error or
     crash must still surface, never be hidden by the setup guard.
     """
-    from pkcs11_check.testcases.conftest import is_known_error
+    from pkcs11_check.testcases.conftest import is_known_refusal
 
     rv = getattr(exc, "rv", None)
-    if is_known_error(exc, known_ckrs) or (rv is not None and is_vendor_defined_ckr(rv)):
+    if is_known_refusal(exc, known_ckrs):
         detail = refusal_name(rv) if rv is not None else str(exc)
         print(f"{SETUP_XFAIL_PREFIX}{purpose}: {detail}", flush=True)
         return True

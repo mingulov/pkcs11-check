@@ -91,7 +91,6 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     import_ec_private_key_negotiated,
     is_known_error,
-    skip_unless_create_object_supported,
     skip_unless_mechanism,
     xfail_if_known_ckr,
 )
@@ -455,7 +454,6 @@ class TestKeyImportExport:
     def test_import_rsa_public_key(self, p11_raw_session: Any) -> None:
         """Import an RSA public key from modulus + exponent."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
@@ -522,7 +520,6 @@ class TestKeyImportExport:
     def test_imported_key_verifies_signature(self, p11_raw_session: Any) -> None:
         """Sign with generated key, verify with imported copy of pubkey."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
@@ -1320,7 +1317,6 @@ def _import_unsealed_private_or_xfail(rs: Any, family: str) -> tuple[int, bytes,
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec, ed25519, x25519
 
-    skip_unless_create_object_supported(rs)
     _qc7_skip_unless_family_import_supported(rs, family)
     if family == "ml_dsa_44":
         from pkcs11_check.testcases.test_sensitivity import _MATRIX_MLDSA44_SK
@@ -1437,7 +1433,6 @@ class TestAttributeValueEncodings:
         )
 
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         try:
             pub, priv = _import_fixed_dsa_keypair(rs)
         except AssertionError as exc:
@@ -1508,7 +1503,6 @@ class TestAttributeValueEncodings:
         from pkcs11_check.testcases.test_dh_key_agreement import DH_GEN, DH_PRIME_2048
 
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         p_int = int.from_bytes(DH_PRIME_2048, "big")
         g_int = int.from_bytes(DH_GEN, "big")
         x_int = int.from_bytes(_QC7_DH_PRIVATE_X, "big")
@@ -1723,7 +1717,6 @@ class TestAttributeValueEncodings:
         re-import is attempted).
         """
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         curve_oid = encode_named_curve_parameters("secp256r1")
         pub, priv = gen_ec_keypair_or_xfail(
             rs,

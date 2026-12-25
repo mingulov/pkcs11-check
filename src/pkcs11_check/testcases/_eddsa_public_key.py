@@ -153,16 +153,17 @@ def _is_profile_reject(exc: AssertionError) -> bool:
     return isinstance(exc, CkrAssertionError) and is_vendor_defined_ckr(exc.rv)
 
 
-def _judge_vendor_code(refusal: AssertionError | None) -> None:
-    """No profile worked: name the code, since the caller only sees that none did."""
-    if isinstance(refusal, CkrAssertionError) and is_vendor_defined_ckr(refusal.rv):
-        classify_rv_validity_or_none(
-            refusal.rv,
-            label="EDDSA:public-key-encoding",
-            operation=refusal.operation or "C_Verify",
-            kind="crypto",
-            mechanism="CKM_EDDSA",
-        )
+def _judge_vendor_code(refusals: list[AssertionError]) -> None:
+    """No profile worked: name a vendor code, since the caller only sees that none did."""
+    for refusal in refusals:
+        if isinstance(refusal, CkrAssertionError) and is_vendor_defined_ckr(refusal.rv):
+            classify_rv_validity_or_none(
+                refusal.rv,
+                label="EDDSA:public-key-encoding",
+                operation=refusal.operation or "C_Verify",
+                kind="crypto",
+                mechanism="CKM_EDDSA",
+            )
 
 
 def probe_eddsa_public_key_encodings(
@@ -176,7 +177,7 @@ def probe_eddsa_public_key_encodings(
 ) -> dict[EdDsaPointEncoding, bool]:
     """Return which Edwards public-key encodings verify a known-good signature."""
     result: dict[EdDsaPointEncoding, bool] = {"raw": False, "der": False}
-    refusal: AssertionError | None = None
+    refusals: list[AssertionError] = []
     for profile in _PREFERRED_PROFILES:
         try:
             verified = _try_verify_with_profile(
@@ -191,11 +192,11 @@ def probe_eddsa_public_key_encodings(
         except AssertionError as exc:
             if not _is_profile_reject(exc):
                 raise
-            refusal = refusal or exc
+            refusals.append(exc)
             verified = False
         result[profile.point_encoding] = result[profile.point_encoding] or verified
     if not any(result.values()):
-        _judge_vendor_code(refusal)
+        _judge_vendor_code(refusals)
     return result
 
 
@@ -214,7 +215,7 @@ def select_eddsa_public_key_profile(
     if cached is not None:
         return cached
 
-    first_exc: AssertionError | None = None
+    refusals: list[AssertionError] = []
 
     for profile in _PREFERRED_PROFILES:
         try:
@@ -230,16 +231,15 @@ def select_eddsa_public_key_profile(
         except AssertionError as exc:
             if not _is_profile_reject(exc):
                 raise
-            if first_exc is None:
-                first_exc = exc
+            refusals.append(exc)
             continue
         if verified:
             _PROFILE_CACHE[cache_key] = profile
             return profile
 
-    if first_exc is not None:
-        _judge_vendor_code(first_exc)
-        raise first_exc
+    if refusals:
+        _judge_vendor_code(refusals)
+        raise refusals[0]
 
     profile = _PREFERRED_PROFILES[0]
     _PROFILE_CACHE[cache_key] = profile

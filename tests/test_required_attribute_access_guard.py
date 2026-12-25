@@ -654,6 +654,17 @@ def test_compound_presence_guards_are_safe(source: str) -> None:
     assert _kinds(source) == ["unstructured_absence"]
 
 
+def test_the_read_of_a_closed_value_is_a_read_like_any_other() -> None:
+    source = """
+from pkcs11_check.testcases._closed_value import read_closed
+
+def check(rs, handle):
+    return read_closed(rs, handle, CKA_VALUE).get(CKA_VALUE)
+"""
+
+    assert _kinds(source) == ["unsafe_get"]
+
+
 def test_recursive_helpers_are_bounded_and_deterministic() -> None:
     source = """
 from pkcs11_check.raw.recipes import read_attributes

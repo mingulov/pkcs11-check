@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from _pytest.skipping import xfailed_key
 
+from pkcs11_check.testcases.acvp import acvp_loader
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
 from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_addoption_ci_part,
@@ -56,6 +58,21 @@ if _SIM_LLP64:
     )
 
     _apply_sim_patch()
+
+if not ACVP_DIR.exists():
+    # The ACVP test files skip themselves as a whole then, and with them every file here that
+    # imports one. Without that they load no vectors, and most tests here bring their own.
+    acvp_loader.ACVP_AVAILABLE = True
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Any:
+    """In CI a file that skips itself as a whole is an error: none of its tests has run."""
+    report = yield
+    if report.skipped and isinstance(collector, pytest.Module) and "GITHUB_ACTIONS" in os.environ:
+        report.outcome = "failed"
+        report.longrepr = f"{collector.nodeid} skipped itself as a whole: {report.longrepr}"
+    return report
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -125,6 +142,7 @@ def _every_fake_module_is_new() -> None:
     rv.ever_accepted.clear()
     rv.share_requests(None)
     shared_objects.share_objects(None)
+    shared_objects.forget_told_objects()  # a value that was given counts as in use
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()
@@ -212,6 +230,12 @@ _MIXED_VECTOR_MODULES: dict[str, tuple[Path, ...]] = {
     # Raw-PSS leg: digest/wiring pins run without vendor data; the
     # corpus-shape pins carry the mixed_module_vectors marker.
     "test_rsa_pss_raw_leg.py": (WYCHEPROOF_DIR,),
+    "test_acvp_eddsa_keyver_classification.py": (ACVP_DIR,),
+    "test_acvp_gcm_siv_decrypt_guards.py": (ACVP_DIR,),
+    "test_acvp_keygen_duplicate_guards.py": (ACVP_DIR,),
+    "test_acvp_mldsa_mechanism_resolution.py": (ACVP_DIR,),
+    "test_acvp_xts_loader.py": (ACVP_DIR,),
+    "test_mldsa_signatures_are_verified.py": (ACVP_DIR,),
 }
 _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
     "test_acvp_ecdh_loader.py": (WYCHEPROOF_DIR,),
@@ -363,10 +387,13 @@ def pytest_terminal_summary(
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_makereport(item: pytest.Item) -> Any:
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
     """Fail a meta-test that ends as "xfailed" without an xfail marker: it has checked nothing."""
     report = yield
-    if report.skipped and hasattr(report, "wasxfail") and not item.get_closest_marker("xfail"):
+    marked = item.stash.get(xfailed_key, None)  # only a marker whose condition holds
+    called = call.excinfo is not None and call.excinfo.errisinstance(pytest.xfail.Exception)
+    expected = marked is not None and not (called and marked.raises)
+    if report.skipped and hasattr(report, "wasxfail") and not expected:
         report.outcome = "failed"
         report.longrepr = f"unexpected xfail, catch and compare it: {report.wasxfail}"
         del report.wasxfail

@@ -19,8 +19,8 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_OK,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.aes import base_cts, base_runner_simple
+from pkcs11_check.testcases.data import ACVP_DIR
 
 _ACVP_AES_ROOT = Path("src/pkcs11_check/testcases/acvp/aes")
 
@@ -306,7 +306,7 @@ def test_acvp_aes_mct_encrypt_uses_multipart_update_fast_path(
     assert raw.final_calls == 1
 
 
-@pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
+@pytest.mark.skipif(not ACVP_DIR.exists(), reason="ACVP vectors not cloned")
 @pytest.mark.parametrize(
     ("vector_name", "mech_name", "mech_constant"),
     [

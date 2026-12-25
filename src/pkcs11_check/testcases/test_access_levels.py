@@ -129,6 +129,7 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_public
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import (
     further_or_own_session,
@@ -527,7 +528,6 @@ def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None
 
 def _create_access_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
     """Create a setup data object for access-level visibility tests."""
-    skip_unless_create_object_supported(rs)
     try:
         return create_object(rs.raw, sh, attrs)
     except CkrAssertionError as exc:
@@ -555,7 +555,6 @@ def _skip_or_xfail_always_auth_keygen_reject(exc: CkrAssertionError) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestPublicSessionVisibility:
     """Verify what a public (no-login) session can and cannot see/do."""
 
@@ -659,6 +658,7 @@ class TestPublicSessionVisibility:
                 }
             )
             found = find_objects(rs.raw, pub_sh, tmpl)
+            fail_if_public(rs, pub_sh, found, label)
             assert len(found) == 0, "CKA_PRIVATE=True object visible in public session"
         finally:
             close_session_quietly(rs.raw, pub_sh)
@@ -2443,6 +2443,7 @@ class TestAccessLevelMatrix:
                 }
             )
             found = find_objects(rs.raw, s2, tmpl)
+            fail_if_public(rs, s2, found, label)
             assert len(found) == 0, "Token-private object visible in public session"
         finally:
             close_session_quietly(rs.raw, s2)
@@ -2495,6 +2496,7 @@ class TestAccessLevelMatrix:
 
             # Should be invisible
             found = find_objects(rs.raw, s1, tmpl)
+            fail_if_public(rs, s1, found, label)
             assert len(found) == 0, "Session-private object visible after logout"
         finally:
             _logout_safe(rs.raw, s1)
@@ -2588,7 +2590,6 @@ class TestSOOnROSession:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestPublicSessionRestrictions:
     """Public session operational restrictions."""
 
@@ -2738,7 +2739,6 @@ class TestPublicSessionRestrictions:
     ) -> None:
         """Public session may create CKA_PRIVATE=False data objects."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         label = new_object_label()

@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, TypedDict
 
 import pytest
@@ -22,9 +24,10 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ObjectCall,
     is_standard_ckr,
     is_vendor_defined_ckr,
-    object_kind,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_CATEGORY,
@@ -47,18 +50,26 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_NOT_PRESENT,
     CKR_USER_TYPE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
-from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
+from pkcs11_check.testcases._import_negotiation import refusal_codes
+from pkcs11_check.testcases._unjudged_refusal import MissingCall, missing_call, skip_missing
 from pkcs11_check.testcases.data import X509_LIMBO_DIR, load_json_cached
 
 _LIMBO_FILE = X509_LIMBO_DIR / "limbo.json"
@@ -94,9 +105,28 @@ _CERT_STORAGE_SUPPORTED: dict[int, bool] = {}
 # slot_id -> the vendor-defined code with which the module refused every certificate.
 _CERT_STORAGE_VENDOR_CODE: dict[int, int] = {}
 # slot_id -> the module said for a certificate that it has no C_CreateObject.
-_CERT_STORAGE_MISSING: dict[int, bool] = {}
+_CERT_STORAGE_MISSING: dict[int, list[MissingCall]] = {}
 # slot_id -> does the module take the subject from CKA_VALUE itself.
 _PARSES_SUBJECT: dict[int, bool] = {}
+
+# Refusals of an object that name its template, its value or its size, or give no reason.
+_NOT_STORED_RVS: tuple[int, ...] = refusal_codes(
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+# These are no refusal of a certificate: the module has an error, or the session is gone.
+_NO_REFUSAL_RVS: tuple[int, ...] = (
+    int(CKR_CRYPTOKI_NOT_INITIALIZED),
+    int(CKR_DEVICE_ERROR),
+    int(CKR_DEVICE_REMOVED),
+    int(CKR_GENERAL_ERROR),
+    int(CKR_SESSION_CLOSED),
+    int(CKR_SESSION_HANDLE_INVALID),
+    int(CKR_TOKEN_NOT_PRESENT),
+)
 
 # C_GetAttributeValue may report these cleanly when a derived attribute is not
 # available.  Any other CK_RV is an unexpected provider/harness failure.
@@ -115,12 +145,13 @@ def classify_positive_ckr(exc: CkrAssertionError, *, label: str, summary: str) -
             actual=exc.rv,
             summary=f"{summary}: undefined CK_RV {exc.rv:#x}",
         )
+    code = f" ({exc.rv:#x})" if is_standard_ckr(exc.rv) else ""  # a vendor code is named by it
     xfail_as(
         "not_operational",
         kind="metadata",
         label=label,
         actual=exc.rv,
-        summary=f"{summary}: clean refusal with CK_RV {exc.rv:#x}",
+        summary=f"{summary}: the answer was {refusal_name(exc.rv)}{code}",
     )
 
 
@@ -211,10 +242,13 @@ def cert_storage_templates(der: bytes) -> list[tuple[str, dict[int, Any]]]:
     ]
 
 
-def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, int | None]:
+def attempt_store_cert(
+    rs: Any, template: dict[int, Any], missing: list[ObjectCall] | None = None
+) -> tuple[int | None, int | None]:
     """Try to store one cert object. Returns ``(handle, None)`` on success (caller
     destroys), or ``(None, rv)`` on a CLEAN cert-storage refusal. A non-refusal CKR or
-    a crash propagates (real finding, never swallowed). Shared by probe and suite."""
+    a crash propagates (real finding, never swallowed). Shared by probe and suite.
+    ``missing`` gets the call if the module says that it has no function for it."""
     from pkcs11_check.raw.recipes import create_object as _create_object
     from pkcs11_check.raw.rv import CkrAssertionError as _CkrAssertionError
 
@@ -224,6 +258,8 @@ def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, i
         # A vendor-defined code is a refusal too: nothing says it means a fault.
         if exc.rv not in _CERT_STORAGE_REFUSAL_CKRS and not is_vendor_defined_ckr(exc.rv):
             raise
+        if missing is not None and exc.missing is not None:
+            missing.append(exc.missing)
         return None, exc.rv
 
 
@@ -246,18 +282,19 @@ def cert_storage_supported(rs: Any) -> bool:
     candidates.append(_minimal_cert_template(der))  # last-resort fallback
     supported = False
     _CERT_STORAGE_VENDOR_CODE.pop(rs.slot_id, None)
-    _CERT_STORAGE_MISSING.pop(rs.slot_id, None)
+    missing: list[ObjectCall] = []
     for tmpl in candidates:
-        handle, rv = attempt_store_cert(rs, tmpl)
+        handle, rv = attempt_store_cert(rs, tmpl, missing)
         if handle is not None:
             _destroy_quietly(rs.raw, rs.sh, handle)
             supported = True
             break
         if rv is not None and is_vendor_defined_ckr(rv):
             _CERT_STORAGE_VENDOR_CODE[rs.slot_id] = rv
-        if rv == CKR_FUNCTION_NOT_SUPPORTED:
-            _CERT_STORAGE_MISSING[rs.slot_id] = True
     _CERT_STORAGE_SUPPORTED[rs.slot_id] = supported
+    _CERT_STORAGE_MISSING[rs.slot_id] = [
+        missing_call(each) for each in dict.fromkeys(missing if not supported else [])
+    ]
     return supported
 
 
@@ -296,8 +333,8 @@ def skip_unless_cert_storage(rs: Any) -> None:
         )
     if not supported:
         reason = "module cannot store CKO_CERTIFICATE objects (cert-storage probe)"
-        if _CERT_STORAGE_MISSING.get(rs.slot_id):
-            skip_missing(reason, object_kind(int(CKO_CERTIFICATE), int(CKC_X_509)))
+        if missing := _CERT_STORAGE_MISSING.get(rs.slot_id):
+            skip_missing(reason, *missing)
         _pytest.skip(reason)
 
 
@@ -581,19 +618,56 @@ def portable_label(raw_label: str) -> str:
     return "limbo-" + hashlib.sha256(raw_label.encode()).hexdigest()[:16]
 
 
-def judge_refused_failure_cert(exc: AssertionError, case_id: str) -> None:
-    """Note why a module did not store a certificate that Limbo expects to fail.
+def is_not_stored(rv: int) -> bool:
+    """Whether ``rv`` refuses an object for its template, its value or its size."""
+    return rv in _NOT_STORED_RVS
 
-    It may look at the certificate and refuse it. Any other answer goes on to the common rule:
-    it says nothing about the certificate.
+
+def judge_refused_certificate(
+    exc: AssertionError, case_id: str, *, valid: bool, needed: bool = False
+) -> None:
+    """Judge the refusal ``exc`` of a certificate that is ``valid`` for Limbo or not.
+
+    A module may store any certificate or only some, and it need not say whether the content or
+    the size was the reason. So only a refusal of a bad one is as good as storing it: that gets
+    a note. An answer that says nothing about the certificate, such as a lack of memory, is the
+    same expected failure for both. A code that is undefined, that says that the session is
+    gone, or that reports an error of the device or a general one, is a failure for both.
+
+    With ``needed`` the test cannot go on without the certificate, so there is never a pass.
     """
-    if is_known_error(exc, {CKR_TEMPLATE_INCONSISTENT, CKR_ATTRIBUTE_VALUE_INVALID}):
-        text = f"Module rejected {case_id} ({str(exc).split(';')[0]}) - validates on import"
-    elif is_known_refusal(exc, {CKR_FUNCTION_FAILED}):
-        text = f"Module gave no reason for {case_id} ({str(exc).split(';')[0]})"
-    else:
+    if not isinstance(exc, CkrAssertionError) or exc.rv in _NO_REFUSAL_RVS:
         raise exc
-    note(f"[FAILURE cert] {text}", ComplianceLevel.VENDOR)
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:  # the common rule knows whether it worked before
+        raise exc
+    if is_not_stored(exc.rv) and not valid and not needed:
+        text = f"The module did not store {case_id} ({refusal_name(exc.rv)}), which is no fault"
+        note(f"[FAILURE cert] {text}", ComplianceLevel.VENDOR)
+        return
+    what = "a certificate that Limbo considers valid" if valid else "a certificate"
+    classify_positive_ckr(
+        exc,
+        label=f"X509:import Limbo certificate {case_id}",
+        summary=f"the module did not store {what}: {case_id}",
+    )
+
+
+@contextmanager
+def _remembered_certificate(sh: int, template: dict[int, Any]) -> Iterator[None]:
+    """`remembered_request` for a certificate, whatever its label or ID.
+
+    A device or general error is not about those. Any other answer may be: a module may store
+    an equal certificate only once, and say so with a vendor code or CKR_FUNCTION_FAILED.
+    """
+    from pkcs11_check.testcases._well_formed import remembered_request
+
+    content = hashlib.sha256(template.get(CKA_VALUE, b"")).hexdigest()
+    rest = {attr: value for attr, value in template.items() if attr not in (CKA_LABEL, CKA_ID)}
+    errors = (int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR))
+    with remembered_request(
+        sh, "import", content, templates=(rest,), is_error=lambda rv: rv in errors
+    ):
+        yield
 
 
 class CertImportAttempt(TypedDict):
@@ -606,15 +680,16 @@ class CertImportAttempt(TypedDict):
 def _create_cert(
     raw: Any, sh: int, template: dict[int, Any], attempts: list[CertImportAttempt] | None
 ) -> int:
-    if attempts is None:
-        return create_object(raw, sh, template)
     supplied = sorted(ATTR_NAMES.get(int(key), f"{key:#x}") for key in template)
     try:
-        handle = create_object(raw, sh, template)
+        with _remembered_certificate(sh, template):
+            handle = create_object(raw, sh, template)
     except CkrAssertionError as exc:
-        attempts.append({"supplied": supplied, "rv": exc.rv})
+        if attempts is not None:
+            attempts.append({"supplied": supplied, "rv": exc.rv})
         raise
-    attempts.append({"supplied": supplied, "rv": int(CKR_OK)})
+    if attempts is not None:
+        attempts.append({"supplied": supplied, "rv": int(CKR_OK)})
     return handle
 
 

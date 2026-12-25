@@ -27,11 +27,13 @@ from .rv import OBJECT_REFUSED, OBJECT_TAKEN, Kind, ever_accepted, note_request
 from .types_std import (
     CKA_CHECK_VALUE,
     CKA_CLASS,
+    CKA_EC_PARAMS,
     CKA_EC_POINT,
     CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
+    CKA_PARAMETER_SET,
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES_XTS,
@@ -174,12 +176,17 @@ def is_unobjectionable(attrs: Mapping[Any, Any]) -> bool:
 
 
 def _similar(session: int, attrs: Mapping[Any, Any]) -> Kind | None:
-    """What similar objects have in common: class, key type, attributes and session state."""
+    """What similar objects have in common: class, key type, attributes, curve and session state.
+
+    A module that has one curve, or one set of parameters, need not have the next one.
+    """
     state = session_state(session)
     if state is None:
         return None
     names = tuple(sorted(int(attr) for attr in attrs))
-    return ("object", state, attrs.get(CKA_CLASS), attrs.get(CKA_KEY_TYPE), names)
+    given = [attrs.get(attr) for attr in (CKA_EC_PARAMS, CKA_PARAMETER_SET)]
+    curve = tuple(int(each) if isinstance(each, int) else repr(each) for each in given)
+    return ("object", state, attrs.get(CKA_CLASS), attrs.get(CKA_KEY_TYPE), names, curve)
 
 
 def object_size(attrs: Mapping[Any, Any]) -> int:

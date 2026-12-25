@@ -18,15 +18,16 @@ import pytest
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import template
-from pkcs11_check.raw.recipes import destroy_quietly, pack_attrs, read_attributes
+from pkcs11_check.raw.recipes import destroy_quietly, import_call, pack_attrs, read_attributes
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ObjectCall,
     ckr_name,
+    gives_no_reason,
     is_standard_ckr,
     is_undefined_ckr,
     is_vendor_defined_ckr,
-    note_object_accepted,
-    object_kind,
+    note_object_call,
 )
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -48,7 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
+from pkcs11_check.testcases._unjudged_refusal import missing_call, skip_missing
 from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, skip_refused
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
@@ -71,9 +72,9 @@ _REF = "PKCS#11 v3.2 · 4.1.1 · Table 13 footnote 2 · Tables 103 and 105"
 _COMMON: dict[str, Any] = {"mechanism": None, "inherit_mechanism": False, "spec_ref": _REF}
 
 
-def _call(rs: Any, key_type: int, length: int | None) -> tuple[int, int]:
-    """One C_CreateObject call. Returns the code and the handle."""
-    attrs = {
+def _call(rs: Any, key_type: int, length: int | None) -> tuple[int, int, ObjectCall]:
+    """One C_CreateObject call. Returns the code, the handle and what it was about."""
+    attrs: dict[Any, Any] = {
         CKA_CLASS: CKO_SECRET_KEY,
         CKA_KEY_TYPE: key_type,
         CKA_TOKEN: False,
@@ -86,17 +87,16 @@ def _call(rs: Any, key_type: int, length: int | None) -> tuple[int, int]:
     packed = template(*pack_attrs(attrs))
     handle = CK_OBJECT_HANDLE(0)
     rv = int(rs.raw.C_CreateObject(rs.sh, packed.ptr, packed.count, ctypes.byref(handle)))
-    return rv, int(handle.value)
+    return rv, int(handle.value), import_call(rs.sh, attrs)
 
 
 def _create(rs: Any, key_type: int, length: int | None) -> tuple[int, int]:
     """The request that a test is about."""
-    rv, handle = _call(rs, key_type, length)
+    rv, handle, call = _call(rs, key_type, length)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
-        kind = object_kind(int(CKO_SECRET_KEY), int(key_type))
-        skip_missing("the module does not implement C_CreateObject", kind)
+        skip_missing("the module does not implement C_CreateObject", missing_call(call))
     if rv == CKR_OK:
-        note_object_accepted(object_kind(int(CKO_SECRET_KEY), int(key_type)))
+        note_object_call(call)
     if rv != CKR_OK and not is_standard_ckr(rv) and not is_vendor_defined_ckr(rv):
         fail_as(
             "self_contradiction",
@@ -167,20 +167,20 @@ def _judge_key(found: Mapping[Any, Any], label: str) -> None:
 
 def _answer(rs: Any, key_type: int, length: int | None) -> int:
     """The code for another template, for comparison only: another test judges it."""
-    rv, handle = _call(rs, key_type, length)
+    rv, handle, _ = _call(rs, key_type, length)
     if rv == CKR_OK:
         destroy_quietly(rs.raw, rs.sh, handle)
     return rv
 
 
 def _skip_if_refused_anyway(label: str, reason: str, *codes: int) -> None:
-    """Skip, but an undefined code among ``codes`` fails, and a vendor code or an error of the
-    module is an expected failure."""
+    """Skip, but an undefined code among ``codes`` fails, and an error of the module or one
+    without a reason is an expected failure."""
     worst = max(
         codes,
         key=lambda rv: (
             is_undefined_ckr(rv),
-            is_refusal_without_a_reason(rv) or is_vendor_defined_ckr(rv),
+            is_refusal_without_a_reason(rv) or gives_no_reason(rv),
         ),
     )
     skip_refused(worst, reason, label=label, operation="C_CreateObject")

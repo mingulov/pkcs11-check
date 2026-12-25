@@ -18,7 +18,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import known_state, metadata_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import Asked, ckr_name, last_call, note_accepted
+from .rv import ABOUT_OBJECTS, Asked, ObjectCall, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -279,8 +279,58 @@ def _handle(value: Any) -> int:
     return value if isinstance(value, int) else -1
 
 
+def _about(name: str, args: tuple[Any, ...]) -> ObjectCall | None:
+    """What a call about an object asks for, or None if that is not known here.
+
+    The recipes describe a new object and a copy: only they know its template by value.
+    """
+    session = _handle(args[0])
+    state = known_state.session_state(session)
+    if name == "C_FindObjectsInit":
+        types = _attribute_types(args[1], args[2])
+        its_class = _class_in(args[1])
+        if types is None or (its_class is None and int(CKA_CLASS) in types):
+            return None
+        return ObjectCall(
+            name,
+            object_class=its_class,
+            session=state,
+            attributes=known_state.unusual(types),
+        )
+    if name not in ("C_DestroyObject", "C_SetAttributeValue"):
+        return None
+    facts = known_state.facts_of(session, _handle(args[1]))
+    types = () if name == "C_DestroyObject" else _attribute_types(args[2], args[3])
+    if facts is None or types is None:
+        return None
+    return ObjectCall(name, None, *facts, session=state, attributes=types)
+
+
+def _attribute_types(template: Any, count: Any) -> tuple[int, ...] | None:
+    """The attribute types in a template, or None if it is not an array of that length.
+
+    Only memory that Python owns is read: a test may pass any address.
+    """
+    count = _handle(count)
+    if template is None and count == 0:
+        return ()
+    if not isinstance(template, ctypes.Array) or template._type_ is not CK_ATTRIBUTE:
+        return None
+    return tuple(sorted(int(each.type) for each in template)) if count == len(template) else None
+
+
+def _class_in(template: Any) -> int | None:
+    """The CKA_CLASS in a template that `pack` made."""
+    for each in getattr(template, "_parts", ()):
+        if each.attribute.type == CKA_CLASS and isinstance(each.storage, CK_ULONG):
+            return int(each.storage.value)
+    return None
+
+
 def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     """What this call asks for, from arguments that are safe to read."""
+    if name in ABOUT_OBJECTS and name != "C_CreateObject":
+        return Asked(name, mechanism, about=_about(name, args))
     if name not in _KEY_ARGS and name not in _MECHANISM_ARG_FUNCS and name != "C_CreateObject":
         return Asked(name, mechanism)
     handles = [_handle(args[i]) if i < len(args) else -1 for i in _KEY_ARGS.get(name, ())]
@@ -1052,6 +1102,8 @@ class RawPKCS11:
             self._rv_trace_total += 1
         if without_login.is_watching():
             without_login.seen(self, name, args, result)
+        elif name == "C_GenerateRandom" and result == CKR_OK:
+            without_login.random_worked(args)
         return ckr
 
     # C_* methods (C_Initialize, C_GenerateKey, C_OpenSession, ...) are attached

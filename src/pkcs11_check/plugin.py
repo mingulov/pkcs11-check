@@ -1009,6 +1009,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
 
     destructive_enabled = config.getoption("p11_destructive", default=False)
+    if destructive_enabled:
+        from pkcs11_check.raw import without_login
+
+        without_login.token_may_have_changed()
     thread_safe_enabled = config.getoption("p11_thread_safe", default=False)
 
     for item in items:

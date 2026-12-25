@@ -238,13 +238,6 @@ def test_null_argument(
     assert len(get_notes()) == notes
 
 
-def test_null_argument_of_a_function_that_is_not_exported(monkeypatch: pytest.MonkeyPatch) -> None:
-    _prints(monkeypatch, test_ckr_null_params, "CKR:0x00000000:not_exported\n")
-
-    assert _verdict(lambda: NULL_TESTS[2](CONFIG)) == "skip"
-    assert not get_notes()
-
-
 @pytest.mark.parametrize(
     ("rv", "has_generator", "verdict"),
     [

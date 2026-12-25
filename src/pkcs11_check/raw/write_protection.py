@@ -19,7 +19,6 @@ costs a call on a token that opens read/write sessions.
 from __future__ import annotations
 
 import ctypes
-import json
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -27,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import known_state
+from .probe_lines import take, take_only, tell
 from .rv import CkrAssertionError, ckr_name
 from .types_std import (
     CK_ATTRIBUTE,
@@ -308,8 +308,8 @@ def forget_everything() -> None:
 
 # -- probe processes: the child tells what happened, the parent judges --------------------
 
-_LINE = "WRITE_PROTECTION:"
-_END_LINE = "ENDED_AT_A_WRITE:"
+LINE = "WRITE_PROTECTION:"
+END_LINE = "ENDED_AT_A_WRITE:"
 
 
 def tell_parent() -> None:
@@ -319,30 +319,22 @@ def tell_parent() -> None:
 
 def _tell(**what: object) -> None:
     if _state.telling:
-        # One write, so that threads do not mix their lines.
-        print(f"{_LINE}{json.dumps(what)}\n", end="", flush=True)
+        tell(LINE, what)
 
 
 def tell_the_end(exc: BaseException) -> bool:
     """Tell the parent that the probe stopped at a write, if it did."""
     if excuse(exc) is None or not isinstance(exc, CkrAssertionError):
         return False
-    print(_END_LINE + json.dumps([exc.called or exc.operation, int(exc.rv)]), flush=True)
+    tell(END_LINE, [exc.called or exc.operation, int(exc.rv)])
     return True
 
 
 def take_from_probe(stdout: str) -> str:
     """Note what a probe process told. Returns its output without those lines."""
-    kept = []
-    for line in stdout.splitlines(keepends=True):
-        if not line.startswith(_LINE):
-            kept.append(line)
-            continue
-        try:
-            ((what, value),) = json.loads(line.removeprefix(_LINE)).items()
-            first, second = value
-        except (ValueError, TypeError, AttributeError):
-            continue  # cut off by a crash, which has its own verdict
+    told, rest = take(LINE, stdout)
+    for line in told:
+        ((what, (first, second)),) = line.items()
         if what == "token":
             _state.told.append(second)
         elif what == "refused":
@@ -351,18 +343,14 @@ def take_from_probe(stdout: str) -> str:
             _state.unfounded.append(Refusal(first, second))
         elif what == "accepted":
             _state.accepted.append(Accepted(first, second))
-    return "".join(kept)
+    return rest
 
 
 def refused_write_from(stdout: str) -> CkrAssertionError | None:
     """The refused write that ended a probe process, if that is all it reported."""
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    if len(lines) != 1 or not lines[0].startswith(_END_LINE):
+    if (told := take_only(END_LINE, stdout)) is None:
         return None
-    try:
-        function, rv = json.loads(lines[0].removeprefix(_END_LINE))
-    except (ValueError, TypeError):
-        return None
+    function, rv = told
     return CkrAssertionError(f"probe process: {function} returned {ckr_name(rv)}", rv, function)
 
 

@@ -58,7 +58,6 @@ from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
     skip_if_token_write_protected,
-    skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
 
@@ -139,9 +138,7 @@ def _create_data_obj(
     modifiable: bool | None = None,
 ) -> int:
     """Create a CKO_DATA object."""
-    from types import SimpleNamespace
 
-    skip_unless_create_object_supported(SimpleNamespace(raw=raw, sh=sh))
     attrs: dict[int, Any] = {
         CKA_CLASS: CKO_DATA,
         CKA_LABEL: label,
@@ -385,7 +382,6 @@ class TestPrivateVisibility:
             _remove_data(rs.raw, sh_cleanup, label, h)
             close_session_quietly(rs.raw, sh_cleanup)
 
-    @pytest.mark.login_state
     def test_public_object_visible_without_login(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:

@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._probes import finalize_live_threads as child_probe
 from pkcs11_check.testcases._probes.finalize_live_threads import (
@@ -689,6 +690,7 @@ def _run_worker(
     code: int | None,
     pace: child_probe.Pace | None = None,
     left_out: child_probe.LeftOut | None = None,
+    pin: bytes | None = None,
 ) -> list[str]:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         if code is None:
@@ -703,7 +705,7 @@ def _run_worker(
         0,
         _ScriptedRngRaw(token_flags=0, probe_random_rv=0, probe_close_rv=0),  # type: ignore[arg-type]
         1,
-        None,
+        pin,
         {"aes": call == "gen_aes_key", "rsa": call == "gen_rsa_keypair"}
         | {"digest": False, "random": True},
         threading.Barrier(1),
@@ -756,11 +758,15 @@ def test_keys_that_cannot_be_destroyed_end_with_their_session(
 ) -> None:
     left = list(codes)
     monkeypatch.setattr(rv, "ever_accepted", set())
+    monkeypatch.setattr(rv.last_call, "seen", None)
+    key = rv.ObjectCall("C_DestroyObject", None, 3, session=(0, True, None))
+    asked = rv.Asked("C_DestroyObject", None, about=key)
 
-    def destroy(*_args: Any) -> int:
+    def destroy(*_args: Any) -> int:  # and what raw.api does after each call
         code = int(left.pop(0))
-        if code == CKR_OK:  # as raw.api does after each call
-            rv.note_accepted(rv.Asked("C_DestroyObject", None))
+        rv.last_call.seen = (asked, code)
+        if code == CKR_OK:
+            rv.note_accepted(asked)
         return code
 
     monkeypatch.setattr(child_probe, "destroy_quietly", destroy)
@@ -774,14 +780,34 @@ def test_what_another_thread_could_do_is_not_missing(
 ) -> None:
     """The first key of this thread was refused; what the module lacks shows at the end."""
     monkeypatch.setattr(rv, "ever_accepted", set())
+    monkeypatch.setattr(rv.last_call, "seen", None)
     left_out = child_probe.LeftOut()
-    refused = lambda *_a: int(CKR_FUNCTION_NOT_SUPPORTED)  # noqa: E731
+    key = rv.ObjectCall("C_DestroyObject", None, 3, session=(0, True, None))
+    asked = rv.Asked("C_DestroyObject", None, about=key)
+
+    def refused(*_args: Any) -> int:
+        code = int(CKR_FUNCTION_NOT_SUPPORTED)
+        rv.last_call.seen = (asked, code)  # as raw.api does after each call
+        return code
+
     monkeypatch.setattr(child_probe, "destroy_quietly", refused)
     assert _run_worker(monkeypatch, "gen_rsa_keypair", None, left_out=left_out) == []
     assert left_out.worked_elsewhere() == []
     if worked:
-        rv.note_accepted(rv.Asked("C_DestroyObject", None))
+        rv.note_accepted(asked)
     assert left_out.worked_elsewhere() == (["0:destroy"] if worked else [])
+
+
+def test_the_threads_are_compared_before_the_finalize(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(child_probe.LeftOut, "worked_elsewhere", lambda _self: ["0:destroy"])
+    lines = _run_rng_child(monkeypatch, capsys, token_flags=0, probe_random_rv=0, probe_close_rv=0)
+    assert lines[-2:] == [
+        "WORKER_FAILED:0:destroy:0x00000054",
+        "BARRIER_BROKEN:worker0:destroy:0x00000054",
+    ]
+    assert "FINALIZE_ENTER" not in lines
 
 
 @pytest.mark.parametrize("call", ["gen_aes_key", "gen_rsa_keypair"])
@@ -835,3 +861,24 @@ def test_a_race_in_the_first_calls_is_seen(
     failed = [line for line in lines if line.startswith("WORKER_FAILED:")]
     assert failed and all(line.endswith(":aes_keygen:0x00000005") for line in failed)
     assert any(line.startswith("BARRIER_BROKEN:") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("code", "pin", "lines"),
+    [
+        (CKR_USER_NOT_LOGGED_IN, None, ["STIMULUS_SKIPPED:random:0x00000101", "WORKER_DONE:0"]),
+        (CKR_USER_NOT_LOGGED_IN, b"1234", ["WORKER_FAILED:0:random:0x00000101"]),
+        (CKR_DEVICE_ERROR, None, ["WORKER_FAILED:0:random:0x00000030"]),
+    ],
+    ids=["no PIN", "with a PIN", "fault"],
+)
+def test_without_a_pin_a_thread_leaves_out_what_wants_a_login(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    code: int,
+    pin: bytes | None,
+    lines: list[str],
+) -> None:
+    monkeypatch.setattr(child_probe, "login_user", lambda *_args: None)
+    _run_worker(monkeypatch, "generate_random", int(code), pin=pin)
+    assert capsys.readouterr().out.splitlines() == lines

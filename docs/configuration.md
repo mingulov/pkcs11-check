@@ -42,7 +42,7 @@ key_inject = "unwrap"
 | `module` | `P11TEST_MODULE` | *(required)* | CLI only | Path to the PKCS#11 shared library. Required `--module` flag; env/TOML are never read. |
 | `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
 | `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. It is tried once before the run, and a wrong one ends the run there. When unset, no test logs in as the user. `--pin` bridges into the child environment. |
-| `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. |
+| `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. A run with destructive tests that can use it checks it once before the first test, see [commands.md](commands.md#wrong-pins-that-a-run-sends). |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
 PINs are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only.
@@ -183,8 +183,14 @@ absent at the configuration boundary, so every layer agrees:
 Explicit empty still wins over the environment (as absent): `--pin ""`
 with a set `P11TEST_PIN` does not inherit the env value. There is no way
 to log in with a literally empty user PIN; genuine empty-PIN tokens are
-not supported (no test path ever logged in with one). The same
-holds for the SO PIN: without one, or with an empty one, the SO tests skip.
+not supported (no test path ever logged in with one). An empty SO PIN
+means "not configured" too: the SO tests skip and nothing is sent.
+
+An empty `state_file`, `policy_file` or `disabled_tests_file`, in a variable
+or in the file, means "not set": the next layer or the default applies.
+
+A PIN must be UTF-8 text, as PKCS#11 requires. Any other bytes in a variable are an error
+(exit code 2), and nothing is sent.
 
 ## Environment variables that are not settings
 
@@ -227,7 +233,7 @@ the authoritative inventory is always
 1. Check the `Layers` column above -- or run with `--show-config`. A CLI-only key (`slot`, `interface`, `module`, `output`, `log_level`) never reads env/TOML, and a dead key (`timeout_operation`, `timeout_test`, `max_sessions`, `skip_unsupported`) is read from nowhere; `test` warns when it sees one provided, naming the live knob to use instead.
 2. Check precedence among the *live* layers -- a CLI flag beats the env var, which beats the TOML file. An old `P11TEST_*` exported in your shell silently wins over the file you are editing.
 3. Check the working directory -- `pkcs11_check.toml` is read from the directory you run in, and nowhere else.
-4. Check the spelling -- an unknown key in the file is an error that names it (exit code 2). A `P11TEST_*` variable that no setting has is a warning, because it may belong to another program; its value is not shown.
+4. Check the spelling -- an unknown key in the file is an error (exit code 2). It is named if it is close to a real one, otherwise only its line is given: with the two sides of a line exchanged, the key is the PIN. A `P11TEST_*` variable that no setting has is a warning, because it may belong to another program; its value is not shown. `test`, `list-tests` and `plan-shards` check all settings of the file and of the variables in the same way.
 5. For anything collection-related, re-run with `PKCS11_CHECK_NO_COLLECTION_CACHE=1`.
 
 Note: `max_sessions` has no table row because it has no live layer and no live knob -- nothing reads it, and the `--sessions` flag is likewise ignored. It is kept only so old TOML files still parse.

@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_WRITE_PROTECTED,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import (
     expected_among_record,
@@ -176,6 +177,8 @@ class TestCertificateLifecycle:
                 )
             except CkrAssertionError as exc:
                 refusal = exc
+            if refusal is None:
+                fail_if_made_differently(rs, h, CKA_MODIFIABLE, False, "C_CreateObject")
             reject_or_classify(
                 refusal,
                 _LABEL_CHANGE_REFUSALS,

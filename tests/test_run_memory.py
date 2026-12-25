@@ -131,7 +131,9 @@ def _generate(code: int, bits: int = 256, **more: Any) -> Any:
     return None
 
 
-@pytest.mark.parametrize("code", sorted(rv.REFUSAL_RVS))
+@pytest.mark.parametrize(
+    "code", [*sorted(rv.REFUSAL_RVS), *sorted(rv.NO_REASON_RVS), 0x80000010], ids=hex
+)
 def test_a_module_that_breaks_between_two_files_is_found(tmp_path: Path, code: int) -> None:
     _another_process(tmp_path)
     assert _init(ck.CKR_OK, mech_simple(ck.CKM_AES_ECB)) is None
@@ -670,6 +672,21 @@ def test_a_public_object_is_compared_with_its_value(tmp_path: Path, key_class: A
     assert not _refused_import(tmp_path, broken, one, CKA_CLASS=key_class, CKA_TOKEN=True)
 
 
+@pytest.mark.parametrize("name", ["CKA_EC_PARAMS", "CKA_PARAMETER_SET"])
+def test_a_key_of_another_curve_is_not_similar(tmp_path: Path, name: str) -> None:
+    """That the token knows one curve says nothing about the next one."""
+    one, other = (b"\x06\x01\x01", b"\x06\x01\x02") if name == "CKA_EC_PARAMS" else (1, 2)
+    key = {"CKA_CLASS": ck.CKO_PUBLIC_KEY, "CKA_KEY_TYPE": ck.CKK_EC}
+    _another_process(tmp_path)
+    _import(_Importer(), ORDINARY, **key, **{name: one})
+    _another_process(tmp_path)
+    broken = _Importer(broken=True)
+    assert not _refused_import(tmp_path, broken, b"another key", **key, **{name: other})
+    assert _changes(tmp_path) == []
+    assert not _refused_import(tmp_path, broken, b"another key", **key, **{name: one})
+    assert not _last_change(tmp_path).fails
+
+
 def test_another_login_state_proves_nothing(tmp_path: Path) -> None:
     _another_process(tmp_path)
     _import(_Importer(), ORDINARY)
@@ -1005,7 +1022,8 @@ def test_another_session_state_contradicts_nothing(tmp_path: Path, change: str) 
         assert _contradicts(tmp_path, _init(ck.CKR_KEY_TYPE_INCONSISTENT, ECB))
 
 
-def test_the_call_layer_follows_sessions_and_logins() -> None:
+def test_the_call_layer_follows_sessions_and_logins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(known_state, "tested_slot", None)  # another test may have chosen one
     _another_process(None)
     known_state.forget_everything()
     handle = ck.CK_SESSION_HANDLE(4)

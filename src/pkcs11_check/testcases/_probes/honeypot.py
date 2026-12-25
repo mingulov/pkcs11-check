@@ -18,6 +18,8 @@ import ctypes
 import mmap
 from dataclasses import dataclass
 
+from pkcs11_check.testcases._probes._emit import note_large_region
+
 SETUP_XFAIL_PREFIX = "SETUP_XFAIL:"
 
 # Demand-zero mmap sizes: try 1 TiB down to 1 GiB. MAP_NORESERVE (Linux) reserves no
@@ -114,6 +116,7 @@ def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
         _honeypot_size = size
         one = (ctypes.c_ubyte * 1).from_buffer(mm)
         _honeypot_ptr = ctypes.cast(one, ctypes.POINTER(ctypes.c_ubyte))
+        note_large_region()
         return ZeroRegion(ptr=_honeypot_ptr, mapped_length=size, honest=1)
     if last_exc is None:
         raise HoneypotUnavailable(

@@ -355,6 +355,7 @@ def test_a_key_of_a_wrong_length_does_not_blame_the_signature(
     assert "only the length of the signature" in note.description
 
 
+@pytest.mark.mixed_module_vectors
 def test_the_message_representative_of_a_pre_hash_signature() -> None:
     """The host computes mu, so that it can verify the pre-hash signatures of the data."""
     rows = [row for _id, row in test_acvp_mldsa._SIGGEN_VECTORS if row["pre_hash"] == "preHash"]
@@ -411,6 +412,7 @@ def test_each_nist_row_goes_to_its_mechanism(
     assert token.asked == [int(mechanism)]
 
 
+@pytest.mark.mixed_module_vectors
 def test_nist_rows_with_mu_need_the_mechanism_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
     token = _Token(ck.CKP_ML_DSA_44, "ML_DSA_EXTERNAL_MU")
     assert_skips(_run_siggen_with_mu, token, monkeypatch, match="ML_DSA_EXTERNAL_MU")
@@ -438,6 +440,7 @@ def _run_sigver(token: _Token, monkeypatch: pytest.MonkeyPatch, row: dict[str, A
     test_acvp_mldsa.TestMlDsaSigVer().test_acvp_mldsa_sigver(token, "made:tc1", row)
 
 
+@pytest.mark.mixed_module_vectors
 @pytest.mark.parametrize("answer", ["right", "always yes", "always no"])
 def test_nist_rows_with_mu_are_verified_as_mu(answer: str, monkeypatch: pytest.MonkeyPatch) -> None:
     rows = _mu_rows()
@@ -466,6 +469,7 @@ def test_nist_rows_with_mu_are_verified_as_mu(answer: str, monkeypatch: pytest.M
     assert failed == wanted[answer]
 
 
+@pytest.mark.mixed_module_vectors
 def test_the_nist_rows_with_mu_are_right_for_the_host() -> None:
     rows = [row for _id, row in test_acvp_mldsa._SIGGEN_VECTORS if row.get("is_mu")]
     assert len(rows) == 90

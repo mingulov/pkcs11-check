@@ -31,9 +31,10 @@ from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_rsa_aes_key_wrap
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
-    object_kind,
+    refusal_name,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_TYPE,
@@ -67,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP_KWP,
     CKM_RSA_AES_KEY_WRAP,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKM_SHA_1,
@@ -94,7 +96,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
+from pkcs11_check.testcases._unjudged_refusal import MissingCall, missing_call, skip_missing
 
 _ATTRIBUTE_REFUSALS = (
     CKR_ATTRIBUTE_SENSITIVE,
@@ -447,11 +449,19 @@ class ProvisioningProfile:
     rsa_pub_der_probe: bytes | None = None
     _verdicts: dict[str, str] = field(default_factory=dict)
     _verdict_rvs: dict[str, int] = field(default_factory=dict)
+    #: The refused creations for which the module said that it has no C_CreateObject.
+    missing: dict[str, MissingCall] = field(default_factory=dict)
 
     def create_verdict_detail(self, obj_class: str) -> tuple[str, int | None]:
         """Return the create verdict and the probe CKR, when a probe was refused."""
         verdict = self.create_verdict(obj_class)
         return verdict, self._verdict_rvs.get(obj_class)
+
+    def _refused(self, obj_class: str, exc: CkrAssertionError) -> None:
+        """Remember how the module refused the probe of ``obj_class``."""
+        self._verdict_rvs[obj_class] = int(exc.rv)
+        if exc.missing is not None:
+            self.missing[obj_class] = missing_call(exc.missing)
 
     def supports_unwrap_mech(self, mech: int) -> bool:
         """True iff the RS advertises ``mech`` with the unwrap operation flag."""
@@ -498,7 +508,7 @@ class ProvisioningProfile:
                 },
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["secret"] = int(exc.rv)
+            self._refused("secret", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -563,7 +573,7 @@ class ProvisioningProfile:
                 shape_rejects=IMPORT_STORAGE_SHAPE_REJECTS,
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs[obj_class] = int(exc.rv)
+            self._refused(obj_class, exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -604,7 +614,7 @@ class ProvisioningProfile:
                 ec_point=ec_point,
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["public"] = int(exc.rv)
+            self._refused("public", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -664,7 +674,7 @@ class ProvisioningProfile:
                 },
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["cert"] = int(exc.rv)
+            self._refused("cert", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -697,7 +707,7 @@ class ProvisioningProfile:
                 },
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["data"] = int(exc.rv)
+            self._refused("data", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -731,16 +741,6 @@ def wrap_context_for(rs: Any, cfg: Any) -> WrapContext | None:
     return _WRAP_CONTEXT_CACHE[sh]
 
 
-#: What the probe of each class sends.
-_PROBED_KINDS = {
-    "secret": object_kind(int(CKO_SECRET_KEY), int(CKK_AES)),
-    "private": object_kind(int(CKO_PRIVATE_KEY), int(CKK_EC)),
-    "public": object_kind(int(CKO_PUBLIC_KEY), int(CKK_EC)),
-    "cert": object_kind(int(CKO_CERTIFICATE), int(CKC_X_509)),
-    "data": object_kind(int(CKO_DATA)),
-}
-
-
 def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     """Skip cleanly when the module cannot create *obj_class* objects via C_CreateObject.
 
@@ -748,12 +748,13 @@ def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     probe).  ``create_available`` returns (the caller creates normally and any failure
     surfaces as a real finding); ``create_absent``/``create_prohibited`` skip.
     """
-    verdict = profile_for(rs).create_verdict(obj_class)
+    profile = profile_for(rs)
+    verdict = profile.create_verdict(obj_class)
     if verdict in ("create_absent", "create_prohibited"):
         record_provisioning_event(obj_class, "skipped_no_path")
         reason = f"Module does not support C_CreateObject for {obj_class} objects ({verdict})"
-        if verdict == "create_absent":
-            skip_missing(reason, _PROBED_KINDS[obj_class])
+        if verdict == "create_absent" and obj_class in profile.missing:
+            skip_missing(reason, profile.missing[obj_class])
         pytest.skip(reason)
 
 
@@ -813,12 +814,22 @@ _RSA_SIZE_REFUSED: frozenset[int] = frozenset(
 )
 
 
-def _bootstrap_rsa_unwrap_key(rs: Any, start_bits: int) -> tuple[int, int, int] | None:
+#: What the bootstrap was refused: function, mechanism, code, and what it was for.
+_BootstrapRefusal = tuple[str, str | None, int, str]
+_RSA_BOOTSTRAP = "RSA wrapping key pair generation"
+
+
+def _bootstrap_rsa_unwrap_key(
+    rs: Any, start_bits: int, refusals: list[_BootstrapRefusal]
+) -> tuple[int, int, int] | None:
     """Generate an RSA wrap/unwrap keypair, escalating size if the provider refuses.
 
     Returns ``(pub_handle, priv_handle, bits)`` on success or ``None`` if every
     candidate size is refused by the provider.  An unexpected keygen CKR (not a
     size-refusal code) is re-raised immediately so it surfaces as a finding.
+    A code that gives no reason is added to ``refusals``, so it is named when no
+    other way works either: another size is worth a try, but nothing says that
+    the size was the reason.
     """
     from pkcs11_check.raw.recipes import gen_rsa_keypair
 
@@ -839,6 +850,9 @@ def _bootstrap_rsa_unwrap_key(rs: Any, start_bits: int) -> tuple[int, int, int] 
             return pub, priv, bits
         except CkrAssertionError as exc:
             if lists_refusal(exc.rv, _RSA_SIZE_REFUSED):
+                if gives_no_reason(exc.rv):
+                    mechanism = ckm_name(CKM_RSA_PKCS_KEY_PAIR_GEN)
+                    refusals.append(("C_GenerateKeyPair", mechanism, exc.rv, _RSA_BOOTSTRAP))
                 continue  # try a larger size
             raise  # an unexpected keygen error is a real finding
     return None
@@ -1230,7 +1244,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
     rsa_bootstrapped = False
     aes_bootstrapped = False
     trial_refusals: list[tuple[str, int, str, int]] = []
-    bootstrap_refusals: list[tuple[str, str | None, int, str]] = []
+    bootstrap_refusals: list[_BootstrapRefusal] = []
 
     for strategy in DEFAULT_STRATEGIES:
         if not strategy.usable(profile_for(rs)):
@@ -1241,7 +1255,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
         # ------------------------------------------------------------------
         if strategy.name in ("rsa_aes_key_wrap", "rsa_oaep") and not rsa_bootstrapped:
             rsa_bootstrapped = True
-            result = _bootstrap_rsa_unwrap_key(rs, start_bits)
+            result = _bootstrap_rsa_unwrap_key(rs, start_bits, bootstrap_refusals)
             if result is not None:
                 from pkcs11_check.raw.recipes import read_attributes
 
@@ -1415,16 +1429,19 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
         )
         if bootstrap_refusals:
             bootstrap_attempts = ", ".join(
-                f"{label}:{ckr_name(rv)}"
-                for _operation, _mechanism, rv, label in bootstrap_refusals
+                dict.fromkeys(
+                    f"{label}:{refusal_name(rv)}"
+                    for _operation, _mechanism, rv, label in bootstrap_refusals
+                )
             )
             attempts = (
                 f"{attempts}; bootstrap: {bootstrap_attempts}" if attempts else bootstrap_attempts
             )
+        which = "RSA" if refusal_label == _RSA_BOOTSTRAP else "AES-KWP"
         summary = (
             f"Every advertised provisioning unwrap trial was refused ({attempts})"
             if trial_refusals
-            else f"AES-KWP bootstrap was refused ({attempts})"
+            else f"{which} bootstrap was refused ({attempts})"
         )
         classify(
             "not_operational",
@@ -1446,12 +1463,14 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
                 ]
                 + [
                     {
-                        "strategy": "aes_kwp_bootstrap",
+                        "strategy": (
+                            "rsa_bootstrap" if label == _RSA_BOOTSTRAP else "aes_kwp_bootstrap"
+                        ),
                         "operation": bootstrap_operation,
                         "mechanism": bootstrap_mechanism,
                         "ckr": ckr_name(bootstrap_rv),
                     }
-                    for bootstrap_operation, bootstrap_mechanism, bootstrap_rv, _label in (
+                    for bootstrap_operation, bootstrap_mechanism, bootstrap_rv, label in (
                         bootstrap_refusals
                     )
                 ],
@@ -2210,8 +2229,8 @@ def _external_or_skip(
                         "Module prohibits plaintext key import via C_CreateObject",
                     ).replace("no C_CreateObject", "C_CreateObject prohibited")
                 skip_msg = f"{skip_msg} [C_CreateObject: {probe_rv}; {verdict}]"
-                if verdict == "create_absent":
-                    skip_missing(skip_msg, _PROBED_KINDS[obj_class])
+                if verdict == "create_absent" and obj_class in profile.missing:
+                    skip_missing(skip_msg, profile.missing[obj_class])
     pytest.skip(skip_msg)
 
 

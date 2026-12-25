@@ -92,12 +92,15 @@ from pkcs11_check.raw import without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
+from pkcs11_check.testcases._probes import _progress
 from pkcs11_check.testcases._probes._emit import (
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
+    PROBE_PHASE_LARGE,
     PROBE_PHASE_MARKER,
     PROBE_PHASE_SLOW,
     PROBE_PHASES,
+    PROBE_PROGRESS_MARKER,
 )
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._raw_subprocess import ingest_raw_subprocess_coverage
@@ -925,6 +928,8 @@ _test_started: float | None = None
 _clock = time.monotonic
 #: The test files of this process in which a probe did not return from a call.
 _hung_files: set[str] = set()
+#: Those in which a probe with ``watch_memory`` got nowhere until its limit.
+_stuck_files: set[str] = set()
 
 
 def set_test_timeout(seconds: float | None, test_file: str | None = None) -> None:
@@ -974,22 +979,73 @@ def _budget_note(limit: int) -> str:
     )
 
 
-def _read_phase(path: str, limit: float) -> str:
+def _read_phase(path: str, limit: float) -> tuple[str, str]:
     """How far a probe child says it got before ``limit``; "unknown" if it says nothing.
 
+    The second value names the call with a very large request that was running, and for how long.
+
     A call that ran for less than half of the limit is no proof of a hang: the time went to
-    the calls before it, and those returned.
+    the calls before it, and those returned. Nor is one that works on a very large request.
     """
     now = time.monotonic()
     try:
         with open(path, encoding="ascii") as handle:
-            phase, _, since = handle.read().strip().partition(" ")
+            phase, since, *call = handle.read().split()
         running = now - float(since)
     except (OSError, ValueError):
-        return "unknown"
+        return "unknown", ""
     if phase not in PROBE_PHASES:
-        return "unknown"
-    return PROBE_PHASE_SLOW if phase == "call" and 0 <= running < limit / 2 else phase
+        return "unknown", ""
+    if phase == "call" and 0 <= running < limit / 2:
+        return PROBE_PHASE_SLOW, ""
+    if phase == "call" and call:
+        return PROBE_PHASE_LARGE, f"{call[0]} had been running for {running:.0f} s"
+    return phase, ""
+
+
+class _TookTooMuchMemoryError(Exception):
+    """A probe was ended before its limit, because it had taken ``memory`` bytes."""
+
+    def __init__(self, seconds: int, memory: int) -> None:
+        super().__init__(seconds, memory)
+        self.seconds = seconds
+        self.memory = memory
+
+
+def _wait_for(
+    proc: subprocess.Popen[str],
+    timeout: float,
+    samples: list[_progress.Sample],
+    *,
+    watch_memory_after: float | None = None,
+) -> tuple[Any, Any]:
+    """Wait for the child like ``communicate``, and measure it on the way.
+
+    With ``watch_memory_after`` its memory is measured every second from then on, and
+    :class:`_TookTooMuchMemoryError` ends the wait. The output must go to files.
+    """
+    begun = time.monotonic()
+    first = (timeout if watch_memory_after is None else min(timeout, watch_memory_after)) / 2
+    stop = first
+    while True:
+        try:
+            return proc.communicate(timeout=max(0.0, begun + stop - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            sample = _progress.take_sample(proc.pid)
+            if sample is not None:
+                samples.append(sample)
+            if stop >= timeout:
+                raise
+        if watch_memory_after is None:
+            stop = timeout
+            continue
+        if (
+            sample is not None
+            and stop >= watch_memory_after
+            and sample.memory_bytes > _progress.MEMORY_LIMIT_BYTES
+        ):
+            raise _TookTooMuchMemoryError(round(stop), sample.memory_bytes)
+        stop = min(timeout, max(watch_memory_after, stop + 1))
 
 
 def run_probe(
@@ -998,7 +1054,7 @@ def run_probe(
     *,
     pin: str | None = None,
     timeout: int | None = None,
-    refused_at_once: bool = False,
+    watch_memory: bool = False,
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
 ) -> ProbeResult:
@@ -1007,8 +1063,12 @@ def run_probe(
     ``timeout`` is in seconds; give one only for a probe that needs longer than the common
     limit, ``default_probe_timeout()``. After a probe of a test file did not return from a
     call, the others of that file that ask for no limit get ``HUNG_PROBE_TIMEOUT_SECONDS``.
-    So does a probe that says ``refused_at_once``: its last call asks for something so large
-    that a module which starts to work on it takes more memory every second.
+
+    ``watch_memory`` is for a call that asks for something so large that a module which starts
+    to work on it may take more memory every second. Its process is ended after
+    ``HUNG_PROBE_TIMEOUT_SECONDS`` if it has taken a lot by then, and at any time later. The
+    same limit holds where memory cannot be measured, and after another such probe of the file
+    got nowhere. Otherwise the call has the common limit: it may only be slow.
     """
     launch = partial(_launch_probe, probe, params, pin=pin, coverage=coverage, interface=interface)
     if timeout is not None:
@@ -1018,19 +1078,27 @@ def run_probe(
     left = _time_for_probes()
     # A short launch may have to be repeated. If the test has no time for a repeat that is at
     # least as long, one launch with the full limit is the better use of it.
-    if not (refused_at_once or _test_file in _hung_files) or (
-        short >= full or (left is not None and left < 2 * short)
-    ):
-        return launch(timeout=full, limit_note=_budget_note(full))
-    why = (
-        "a module must refuse this at once"
-        if refused_at_once
-        else "an earlier probe of this test file did not return from a call"
-    )
+    why = ""
+    if _test_file in _hung_files:
+        why = "an earlier probe of this test file did not return from a call"
+    elif watch_memory and _test_file in _stuck_files:
+        why = "an earlier probe of this test file got nowhere with such a request"
+    elif watch_memory and not _progress.can_measure():
+        why = (
+            "a module that works on such a request may take more memory every second, and this "
+            "system does not say how much"
+        )
+    if not why or short >= full or (left is not None and left < 2 * short):
+        return launch(
+            timeout=full,
+            limit_note=_budget_note(full),
+            watch_memory_after=short if watch_memory and short < full else None,
+        )
     note = f"the limit was {short} s instead of {full} s, because {why}"
     result = launch(timeout=short, limit_note=note)
-    if result.returncode != SUBPROCESS_TIMEOUT_RC or (
-        f"{PROBE_PHASE_MARKER}call\n{PROBE_LIMIT_MARKER}" in result.stderr
+    final = ("call", PROBE_PHASE_LARGE) if watch_memory else ("call",)
+    if result.returncode != SUBPROCESS_TIMEOUT_RC or any(
+        f"{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}" in result.stderr for phase in final
     ):
         return result
     # Not stopped in one long call, for example still in its setup: the short limit proves
@@ -1046,6 +1114,7 @@ def _launch_probe(
     pin: str | None = None,
     timeout: int,
     limit_note: str = "",
+    watch_memory_after: float | None = None,
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
 ) -> ProbeResult:
@@ -1060,6 +1129,8 @@ def _launch_probe(
         timeout: Subprocess timeout in seconds.  Exceeded -> rc 124 + timeout marker (I8), and
             a line with the phase that the child had reached.
         limit_note: Why the limit is shorter than the common one, for the verdict's text.
+        watch_memory_after: End the child from this time on (in seconds) when it has taken more
+            than ``_progress.MEMORY_LIMIT_BYTES``.
         coverage: ``"session"`` routes ingested coverage to the preamble accumulators
             (``ingest_subprocess_coverage``); ``"raw"`` routes to the raw accumulators
             (``ingest_raw_subprocess_coverage``) — Invariant I6.
@@ -1101,8 +1172,7 @@ def _launch_probe(
         env["_P11CHECK_PIN"] = pin
     else:
         env.pop("_P11CHECK_PIN", None)
-    if without_login.is_watching():
-        env[without_login.NO_PIN_ENV] = "1"
+    env |= without_login.environment()
 
     # Probe children ride the receipt channel (coverage + probe sidecar),
     # never the registry: strip the counters identity so a grandchild can
@@ -1222,21 +1292,39 @@ def _launch_probe(
                     proc.kill()
                     proc.wait()
                     raise
+            samples: list[_progress.Sample] = []
             try:
-                out, err = files.decoded(proc.communicate(timeout=timeout))
+                out, err = files.decoded(
+                    _wait_for(proc, timeout, samples, watch_memory_after=watch_memory_after)
+                )
                 rc = proc.returncode
                 if is_external_kill(rc):
                     # No limit ran out, so a short call is no sign of a slow module either.
-                    err += f"\n{PROBE_PHASE_MARKER}{_read_phase(phase_path, limit=0)}\n"
-            except subprocess.TimeoutExpired as exc:
+                    phase, _ = _read_phase(phase_path, limit=0)
+                    err += f"\n{PROBE_PHASE_MARKER}{phase}\n"
+            except (subprocess.TimeoutExpired, _TookTooMuchMemoryError) as exc:
                 proc.kill()
                 proc.wait()
                 timed_out = True
-                out, err = files.decoded((exc.stdout, exc.stderr))
-                # Always written, so that only this last line counts and not one from a module.
-                phase = _read_phase(phase_path, timeout)
-                if phase == "call" and _test_file is not None:
-                    _hung_files.add(_test_file)
+                if isinstance(exc, _TookTooMuchMemoryError):
+                    out, err = files.decoded((None, None))
+                    limit_note = (
+                        f"the limit was {exc.seconds} s instead of {timeout} s, because the "
+                        f"process had taken {exc.memory >> 20} MiB of memory"
+                    )
+                    timeout = exc.seconds
+                else:
+                    out, err = files.decoded((exc.stdout, exc.stderr))
+                # Always written, so that only these last lines count and not one from a module.
+                phase, call = _read_phase(phase_path, timeout)
+                done = _progress.progress(samples) if call else None
+                if _test_file is not None:
+                    if phase == "call":
+                        _hung_files.add(_test_file)
+                    elif watch_memory_after is not None and done and not done.is_advancing:
+                        _stuck_files.add(_test_file)
+                doing = f"{call}; {done or 'what it did cannot be measured on this system'}"
+                err += f"\n{PROBE_PROGRESS_MARKER}{doing if call else ''}"
                 err += f"\n{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}{limit_note}\n"
                 err += f"{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC

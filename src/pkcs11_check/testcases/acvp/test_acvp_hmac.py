@@ -64,7 +64,6 @@ from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_ve
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
-    skip_unless_create_object_supported,
 )
 
 pytestmark = [pytest.mark.kat, pytest.mark.acvp]
@@ -180,6 +179,7 @@ def _sign_hmac_with_key_fallback(
     *,
     on_first_attempt: Callable[[], None] | None = None,
     on_negotiation: Callable[[str, int, int], None] | None = None,
+    on_unsupported: Callable[[str, str], None] | None = None,
 ) -> bytes:
     """Try another key type only after explicit clean setup or Init rejection."""
     candidates = _hmac_key_type_candidates(vec["key_type"])
@@ -197,6 +197,7 @@ def _sign_hmac_with_key_fallback(
                     CKA_SENSITIVE: False,
                 },
                 purpose="ACVP HMAC key import",
+                on_unsupported=None if operation_started else on_unsupported,
             )
         except CkrAssertionError as exc:
             if can_retry and exc.operation == "C_CreateObject" and exc.rv in _HMAC_SETUP_RETRY_RVS:
@@ -371,7 +372,6 @@ def test_acvp_hmac(
     standard SHA-2 and SHA-3 algorithms with truncated output (macLen in bits).
     """
     rs = p11_module_session
-    skip_unless_create_object_supported(rs, on_unsupported=p11_vector.unsupported_function)
     if not rs.has_mechanism(vec["mech_display"]):
         p11_vector.unsupported_mechanism(vec["mech_display"], int(vec["mechanism"]))
 
@@ -385,7 +385,11 @@ def test_acvp_hmac(
 
     try:
         mac = _sign_hmac_with_key_fallback(
-            rs, vec, on_first_attempt=p11_vector.begin, on_negotiation=note
+            rs,
+            vec,
+            on_first_attempt=p11_vector.begin,
+            on_negotiation=note,
+            on_unsupported=p11_vector.unsupported_function,
         )
     finally:
         if negotiation:

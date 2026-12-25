@@ -22,7 +22,13 @@ from pkcs11_check.classification import (
     record_as,
 )
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr, object_kind
+from pkcs11_check.raw.rv import (
+    ObjectCall,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
     CKF_SIGN,
     CKK_GENERIC_SECRET,
@@ -42,7 +48,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
+from pkcs11_check.testcases._unjudged_refusal import missing_call, probe_session, skip_missing
 from pkcs11_check.testcases.ckr._subprocess import (
     names_undefined_code,
     parse_setup_refused_payload,
@@ -854,6 +860,20 @@ def _collect_buffer_measurement(
                 "(expected CKR_BUFFER_TOO_SMALL)"
             ),
         )
+    elif (
+        ckr is not None
+        and is_vendor_defined_ckr(ckr)
+        and schema.expected_ckr in (None, int(CKR_BUFFER_TOO_SMALL))
+    ):
+        # A caller learns only from this code that a larger buffer helps.
+        add(
+            "self_contradiction",
+            kind="lifecycle",
+            summary=(
+                f"{context}: refused with {refusal_name(ckr)}, so a caller cannot know that the "
+                "buffer was too small (CKR_BUFFER_TOO_SMALL)"
+            ),
+        )
     elif ckr is not None and schema.expected_ckr is not None and ckr != schema.expected_ckr:
         add(
             "honest_deviation",
@@ -871,7 +891,7 @@ def _collect_buffer_measurement(
             int(CKR_OK),
         )
     ):
-        if not is_standard_ckr(ckr) and not is_vendor_defined_ckr(ckr):
+        if not is_standard_ckr(ckr):
             add(
                 "self_contradiction",
                 kind="metadata",
@@ -1509,7 +1529,15 @@ class TestBufferTooSmall:
         if rc == 0 and f"SETUP_REFUSED:C_CreateObject:0x{CKR_FUNCTION_NOT_SUPPORTED:08x}" in out:
             skip_missing(
                 "C_CreateObject is not supported by the module, nor another route to a key",
-                object_kind(int(CKO_SECRET_KEY), int(CKK_GENERIC_SECRET)),
+                missing_call(
+                    ObjectCall(
+                        "C_CreateObject",
+                        object_class=int(CKO_SECRET_KEY),
+                        object_type=int(CKK_GENERIC_SECRET),
+                        token=0,
+                        session=probe_session(pin_from_config(p11_config)),
+                    )
+                ),
             )
         _check_buffer_probe(
             rc,

@@ -55,7 +55,6 @@ def test_unwrap_mismatch_attributes_producer_operation_and_mechanism(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     C.set_mechanism(_STALE_MECHANISM, operation="C_Stale")
-    monkeypatch.setattr(keymgmt, "skip_unless_create_object_supported", lambda rs: None)
     monkeypatch.setattr(keymgmt, "_aes_keymgmt_key", lambda rs, **kw: 11)
     monkeypatch.setattr(keymgmt, "import_secret_key_negotiated", lambda *a, **k: 12)
     monkeypatch.setattr(keymgmt, "wrap_key", lambda *a, **k: b"wrapped")

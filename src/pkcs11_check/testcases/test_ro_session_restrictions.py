@@ -84,6 +84,7 @@ from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -93,7 +94,6 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
     require_operational_aes_keygen,
     skip_if_token_write_protected,
-    skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
 
@@ -391,7 +391,6 @@ class TestROSessionObjectsAllowed:
     ) -> None:
         """C_CreateObject with CKA_TOKEN=False in RO session succeeds."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         pin_bytes = get_pin_bytes(p11_config)
         ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
         _login_ro(rs.raw, ro_sh, pin_bytes)
@@ -565,10 +564,17 @@ class TestROTokenObjectMutation:
                     )
                     assert False, "C_CopyObject succeeded on token object in RO session"
                 except AssertionError as e:
-                    if "C_CopyObject succeeded" in str(e):
+                    if not isinstance(e, CkrAssertionError):
                         raise
-                    if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
+                    if not is_known_error(e, _RO_MUTATION_REJECT_RVS) and not is_clean_refusal(e):
                         raise
+                    classify_negative_rv(
+                        e.rv,
+                        _RO_MUTATION_REJECT_RVS,
+                        label="copy of a token object to the token in a read-only session",
+                        operation="C_CopyObject",
+                        kind="policy",
+                    )
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:
@@ -802,7 +808,6 @@ class TestROWrapUnwrapRestrictions:
         """Unwrap with TOKEN=True template in RO session must fail."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("AES_KEY_WRAP"):
             if not rs.has_mechanism("AES_CBC_PAD"):
                 pytest.skip("No AES wrap mechanism supported")
@@ -879,7 +884,6 @@ class TestROWrapUnwrapRestrictions:
         """Unwrap with TOKEN=False template in RO session succeeds."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("AES_KEY_WRAP"):
             if not rs.has_mechanism("AES_CBC_PAD"):
                 pytest.skip("No AES wrap mechanism supported")

@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._subprocess_result import probe_progress
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
@@ -74,6 +75,7 @@ def fail_probe_incomplete_on_typed_timeout(
     context: str,
     observation: dict[str, object] | None,
     timeout_s: int,
+    stderr: str = "",
 ) -> None:
     """Fail ``probe_incomplete`` when a 4 GiB probe hit its typed timeout.
 
@@ -86,7 +88,8 @@ def fail_probe_incomplete_on_typed_timeout(
     provider-controlled stderr text (including a copied timeout marker) can
     never trigger this. Any other termination -- or a missing observation --
     returns quietly so the generic ``assert_subprocess_no_crash`` classifier
-    still owns those verdicts.
+    still owns those verdicts. ``stderr`` only adds what the runner measured
+    until then (CPU time and memory).
     """
     termination: dict[str, object] = {}
     if isinstance(observation, dict):
@@ -95,6 +98,7 @@ def fail_probe_incomplete_on_typed_timeout(
             termination = maybe
     if termination.get("kind") != "timeout":
         return
+    progress = probe_progress(stderr)
     fail_as(
         "probe_incomplete",
         label=context,
@@ -102,8 +106,13 @@ def fail_probe_incomplete_on_typed_timeout(
             f"{context}: probe timed out after {timeout_s} s without returning -- "
             "completion/progress unknown (PKCS #11 sets no completion bound for "
             "this request; a slow provider may still be honoring it)"
+            f"{f'. {progress}' if progress else ''}"
         ),
-        detail={"termination": dict(termination), "timeout_s": timeout_s},
+        detail={
+            "termination": dict(termination),
+            "timeout_s": timeout_s,
+            **({"progress": progress} if progress else {}),
+        },
     )
 
 
@@ -158,6 +167,7 @@ class TestGenerateRandomLengthTruncation:
             context=f"C_GenerateRandom(ptr, len=0x{_OVERSIZE_LEN:x})",
             observation=result.observation,
             timeout_s=_PROBE_TIMEOUT_S,
+            stderr=result.stderr,
         )
         assert_subprocess_no_crash(
             result.returncode,
@@ -242,6 +252,7 @@ class TestSeedRandomLengthTruncation:
             context=f"C_SeedRandom(ptr, len=0x{_OVERSIZE_LEN:x})",
             observation=result.observation,
             timeout_s=_PROBE_TIMEOUT_S,
+            stderr=result.stderr,
         )
         assert_subprocess_no_crash(
             result.returncode,

@@ -87,6 +87,7 @@ def _build_plan(
     isolation: str = "file",
     admitted: tuple[str, ...] | None = None,
     exclusions: dict[str, str] | None = None,
+    destructive: bool = False,
 ):
     manifest_path = tmp_path / "manifest.json"
     manifest = run_preflight_subprocess(
@@ -166,7 +167,7 @@ def _build_plan(
         disabled_baseline_sha256=None,
         isolation=isolation,
         isolation_policy_sha256=isolation_policy_sha256(isolation),
-        destructive=False,
+        destructive=destructive,
         ckr_strict=False,
     )
     if affinity_groups is None:
@@ -1624,7 +1625,7 @@ def test_worker_output_symlink_to_custom_results_admitted(
 
 
 @pytest.mark.timeout(180)
-@pytest.mark.parametrize("place", ["option", "file"])
+@pytest.mark.parametrize("place", ["option", "file", "SO PIN"])
 def test_a_wrong_pin_is_tried_once(tmp_path, tiny_root, qe3_so, monkeypatch, place) -> None:
     """A planned shard ends before its tests, which would each try the wrong PIN again."""
     import pkcs11_check.cli.test_cmd as tc
@@ -1632,24 +1633,57 @@ def test_a_wrong_pin_is_tried_once(tmp_path, tiny_root, qe3_so, monkeypatch, pla
 
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
     monkeypatch.delenv("P11TEST_PIN", raising=False)
-    _build_plan(tmp_path, qe3_so, tiny_root)
+    of_so = place == "SO PIN"
+    if of_so:
+        with (tiny_root / "test_one.py").open("a", encoding="utf-8") as file:
+            file.write("# uses the so_pin\n")
+    _build_plan(tmp_path, qe3_so, tiny_root, destructive=of_so)
     tried = []
+    status = "so_pin_incorrect" if of_so else "pin_incorrect"
 
     def refuse(_module, **options):
-        tried.append(options["pin"])
-        return LoginProbe("pin_incorrect")
+        tried.append(options["so_pin" if of_so else "pin"])
+        return LoginProbe(status)
 
     monkeypatch.setattr(tc, "run_login_probe_subprocess", refuse)
     if place == "file":
         (tmp_path / "work").mkdir()
         monkeypatch.chdir(tmp_path / "work")
         Path("pkcs11_check.toml").write_text('pin = "98765"\n', encoding="utf-8")
-    result, attempt_dir = _invoke(
-        tmp_path, tiny_root, qe3_so, extra=("--pin", "98765") if place == "option" else ()
-    )
+    of_plan = ("--destructive", "--so-pin", "98765")
+    given = {"option": ("--pin", "98765"), "SO PIN": of_plan}.get(place, ())
+    result, attempt_dir = _invoke(tmp_path, tiny_root, qe3_so, extra=given)
     assert result.exit_code == 2, result.output
-    assert tried == [b"98765"]
+    assert tried == [b"98765"] and "not refreshed" not in result.output
     assert "PIN incorrect for slot 0" in result.output and "98765" not in result.output
     receipt = _receipt(attempt_dir)
-    assert (receipt.state, receipt.terminal_reason) == ("incomplete", "pin_incorrect")
+    assert (receipt.state, receipt.terminal_reason) == ("incomplete", status)
     assert receipt.outcome_count == 0
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize(("destructive", "uses_it"), [(False, True), (True, False)])
+def test_a_plan_that_cannot_use_the_so_pin_does_not_check_it(
+    tmp_path, tiny_root, qe3_so, monkeypatch, destructive, uses_it
+) -> None:
+    import pkcs11_check.cli.test_cmd as tc
+    from pkcs11_check.core.doctor_probe import LoginProbe
+
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    monkeypatch.delenv("P11TEST_PIN", raising=False)
+    # A file outside of the shard does not count.
+    name = tiny_root / ("test_one.py" if uses_it else "not_a_test.py")
+    with name.open("a", encoding="utf-8") as file:
+        file.write("# uses the so_pin\n")
+    _build_plan(tmp_path, qe3_so, tiny_root, destructive=destructive)
+    tried = []
+
+    def login(_module, **options):
+        tried.append(options.get("so_pin"))
+        return LoginProbe("so_pin_locked")
+
+    monkeypatch.setattr(tc, "run_login_probe_subprocess", login)
+    given = ("--so-pin", "98765", *(["--destructive"] if destructive else []))
+    result, attempt_dir = _invoke(tmp_path, tiny_root, qe3_so, extra=given)
+    assert result.exit_code == 0 and tried == [], result.output
+    assert _receipt(attempt_dir).state == "completed"

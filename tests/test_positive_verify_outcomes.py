@@ -84,7 +84,6 @@ def test_positive_roundtrip_requires_the_real_verify_result(
         monkeypatch.setattr(gost, "_gost_key", lambda *_a: 31)
         monkeypatch.setattr(gost, "import_secret_key", lambda *_a, **_kw: 32)
     else:
-        monkeypatch.setattr(obj, "skip_unless_create_object_supported", lambda *_a: None)
         monkeypatch.setattr(obj, "gen_rsa_keypair_or_xfail", lambda *_a, **_kw: (11, 12))
         monkeypatch.setattr(
             obj,

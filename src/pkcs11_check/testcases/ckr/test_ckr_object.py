@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
@@ -511,7 +512,7 @@ class TestGetAttributeErrors:
                 claimed = True
             else:
                 claimed = sensitive_readback is True
-            val_attrs = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
+            val_attrs = read_closed(rs, key, CKA_VALUE, label="CKA_VALUE of a sensitive key")
             violated = CKA_VALUE in val_attrs
             classify_policy_enforcement(
                 claimed=claimed,
@@ -575,7 +576,6 @@ class TestSetAttributeErrors:
     def test_set_readonly_class(self, p11_raw_session: Any) -> None:
         """Setting CKA_CLASS -> CKR_ATTRIBUTE_READ_ONLY."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         handle = create_object(
             rs.raw,
             rs.sh,
@@ -685,7 +685,6 @@ class TestCopyObjectErrors:
     def test_copy_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
         """C_CopyObject must reject CK_ULONG-sized CKA_TOKEN template value."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         source = create_object(
             rs.raw,
             rs.sh,
@@ -740,7 +739,6 @@ class TestFindObjectsErrors:
     ) -> None:
         """C_FindObjectsInit(NULL_PTR, 0) is a valid match-all search."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         handle = create_object(
             rs.raw,
             rs.sh,
@@ -822,7 +820,6 @@ class TestFindObjectsErrors:
     def test_find_by_class(self, p11_raw_session: Any) -> None:
         """FindObjects with CKA_CLASS filter works correctly."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         handle = create_object(
             rs.raw,
             rs.sh,
@@ -942,7 +939,6 @@ class TestDerivePermission:
         name = str(mechanism)
         label = f"{name}: {use} with CKA_DERIVE=FALSE"
         skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_DERIVE))
-        skip_unless_create_object_supported(rs)
         handles: list[int] = []
 
         def secret(value: bytes, derive: bool) -> int:
@@ -1105,7 +1101,6 @@ class TestConcatenateSecondKeyClass:
         name = str(mechanism)
         label = f"{name}: {family.upper()} private key as the second key"
         skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_DERIVE))
-        skip_unless_create_object_supported(rs)
         base_value, other_value = bytes(range(32)), bytes(range(0x80, 0xA0))
         readable = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
         handles: list[int] = []

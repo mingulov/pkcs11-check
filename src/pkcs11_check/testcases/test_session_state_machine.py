@@ -52,11 +52,13 @@ from pkcs11_check.raw.recipes import (
     get_session_info,
     read_attributes,
     to_ubyte_buf,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
     expect_rv,
+    gives_no_reason,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -103,6 +105,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
+from pkcs11_check.testcases._asked_attributes import fail_if_other, fail_if_public
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -127,6 +130,7 @@ from pkcs11_check.testcases._login_state import (
     login_after_logout,
     logout_after_login,
     require_state,
+    skip_if_random_wants_a_login,
 )
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -146,6 +150,7 @@ from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
     get_pin_bytes,
+    is_refusal_without_a_reason,
     negative_rv_record,
     reject_or_classify,
     skip_refused,
@@ -190,6 +195,16 @@ def _create_public_object(rs: Any, sh: int, label: str, *, token: bool) -> tuple
             "session-state data object setup rejected by the provider",
         )
     raise
+
+
+def _told_private(raw: Any, sh: int, handle: int) -> Any:
+    """CKA_PRIVATE, or None if the module does not tell it."""
+    try:
+        return told_attribute(raw, sh, handle, CKA_PRIVATE)
+    except CkrAssertionError as exc:
+        if is_refusal_without_a_reason(exc.rv):
+            raise
+        return None
 
 
 def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
@@ -257,10 +272,10 @@ def _cleanup_owned_token_object(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestLoginStateTransitions:
     """Verify login state transitions per OASIS spec."""
 
+    @pytest.mark.login_state
     def test_open_session_is_public(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Newly opened session (no login) is in public state.
 
@@ -334,11 +349,14 @@ class TestLoginStateTransitions:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        key_h = 0
+        # A label of its own: a run that failed may have left an object of this test.
+        label = f"after-logout-{uuid.uuid4().hex[:12]}"
+        tmpl = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: label})
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
 
             # Create a private token object while logged in
-            label = "state-machine-logout-test"
             key_h = gen_aes_key_or_xfail(
                 rs,
                 attrs={
@@ -354,20 +372,12 @@ class TestLoginStateTransitions:
             rs.raw.C_Logout(test_sh)
 
             # Private objects should no longer be visible
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_LABEL: label,
-                }
-            )
             found = find_objects(rs.raw, test_sh, tmpl)
+            fail_if_public(rs, test_sh, found, label)
             assert len(found) == 0, "Private object visible after logout - still in user state"
-
-            # Re-login to clean up
-            _login_user_raw(rs.raw, test_sh, pin_bytes)
-            tmpl2 = template_from_dict({CKA_LABEL: label})
-            destroy_labeled(rs.raw, test_sh, find_objects(rs.raw, test_sh, tmpl2), label)
         finally:
+            if key_h:
+                _cleanup_owned_token_object(rs.raw, test_sh, pin_bytes, tmpl, label)
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
@@ -429,7 +439,6 @@ class TestSOLoginState:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestLoginConflicts:
     """Verify login conflict behaviour per OASIS spec."""
 
@@ -538,12 +547,14 @@ class TestConcurrentSessionLogin:
             s1,
             s2,
         ):
+            key_h = 0
+            label = f"logout-shared-{uuid.uuid4().hex[:12]}"
+            tmpl = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: label})
             try:
                 _login_user_raw(rs.raw, s1, pin_bytes)
 
                 # Create private token object
-                label = "logout-shared-test"
-                gen_aes_key_or_xfail(
+                key_h = gen_aes_key_or_xfail(
                     rs,
                     attrs={
                         CKA_TOKEN: True,
@@ -557,20 +568,12 @@ class TestConcurrentSessionLogin:
                 rs.raw.C_Logout(s1)
 
                 # s2 should also lose access to private objects
-                tmpl = template_from_dict(
-                    {
-                        CKA_CLASS: CKO_SECRET_KEY,
-                        CKA_LABEL: label,
-                    }
-                )
                 found = find_objects(rs.raw, s2, tmpl)
+                fail_if_public(rs, s2, found, label)
                 assert len(found) == 0, "Private object visible in s2 after logout via s1"
-
-                # Re-login to clean up
-                _login_user_raw(rs.raw, s1, pin_bytes)
-                tmpl2 = template_from_dict({CKA_LABEL: label})
-                destroy_labeled(rs.raw, s1, find_objects(rs.raw, s1, tmpl2), label)
             finally:
+                if key_h:
+                    _cleanup_owned_token_object(rs.raw, s1, pin_bytes, tmpl, label)
                 _logout_safe(rs.raw, s1)
 
 
@@ -1183,11 +1186,18 @@ def _judge_cross_token_trace(trace: Any) -> None:
     if xfails:
         raise_for_record(xfails[0])
     if refused:
-        # Only defined refusals (standard or vendor) void into the skip;
-        # undefined RVs failed above.
+        # A code that can be about the search voids into the skip. The other codes are
+        # expected failures, and undefined RVs failed above.
         unobservable = "; ".join(f"{leg} ({ckr_name(by_name[leg])})" for leg in refused)
-        pytest.skip(
-            f"{label}: post-logout finds unobservable ({unobservable}); find-count leg untestable"
+        worst = max(
+            (by_name[leg] for leg in refused),
+            key=lambda rv: gives_no_reason(rv) or is_refusal_without_a_reason(rv),
+        )
+        skip_refused(
+            worst,
+            f"{label}: post-logout finds unobservable ({unobservable}); find-count leg untestable",
+            label=f"{label}: post-logout find",
+            operation="C_FindObjects",
         )
 
 
@@ -1223,7 +1233,6 @@ def _run_qc9b_cross_token_node(
         _judge_cross_token_trace(trace)
 
 
-@pytest.mark.login_state
 class TestLogoutEffects:
     """Verify that logout makes private objects inaccessible."""
 
@@ -1239,7 +1248,7 @@ class TestLogoutEffects:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            label = "priv-logout-session"
+            label = f"priv-logout-{uuid.uuid4().hex[:12]}"
             gen_aes_key_or_xfail(
                 rs,
                 attrs={
@@ -1258,6 +1267,7 @@ class TestLogoutEffects:
 
             # Should be invisible now
             found = find_objects(rs.raw, test_sh, tmpl)
+            fail_if_public(rs, test_sh, found, label)
             assert len(found) == 0, "Private session key visible after logout"
         finally:
             # Session key is gone after logout (or session close)
@@ -1279,6 +1289,9 @@ class TestLogoutEffects:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             made, kind = _create_public_object(rs, test_sh, label, token=True)
             wanted = template_from_dict({CKA_CLASS: kind, CKA_LABEL: label})
+            # Afterwards the object may be hidden, if it is a private one.
+            maker = "C_CreateObject" if kind == CKO_DATA else "C_GenerateKey"
+            fail_if_other(_told_private(rs.raw, test_sh, made), CKA_PRIVATE, False, maker)
             _logout(rs.raw, test_sh)
             if not find_objects(rs.raw, test_sh, wanted):
                 fail_as(
@@ -1516,7 +1529,7 @@ class TestLogoutEffects:
     def test_generate_random_works_after_logout(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:
-        """C_GenerateRandom does not require login - works in public state."""
+        """C_GenerateRandom works in public state, unless the token wants a login for it."""
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
@@ -1524,14 +1537,20 @@ class TestLogoutEffects:
         skip_unless_generate_random_supported(rs, length=4)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
+        refused = None
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
             _logout(rs.raw, test_sh)
-            # Random generation should work without login
             rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes
+        except CkrAssertionError as exc:
+            refused = exc
         finally:
             close_session_quietly(rs.raw, test_sh)
+        if refused is not None:
+            if refused.called == "C_GenerateRandom":
+                skip_if_random_wants_a_login(rs, refused.rv, p11_config)
+            raise refused
 
     @pytest.mark.destructive
     def test_logout_cross_token_control_usable(self, p11_config: Any) -> None:
@@ -1810,7 +1829,6 @@ class TestROvsRWSessionState:
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
-    @pytest.mark.login_state
     def test_ro_session_can_digest(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/O session can perform digest (no key needed)."""
         rs = p11_raw_session
@@ -1994,7 +2012,6 @@ class TestSessionContextManager:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.login_state
 class TestLoginTypeSpecificity:
     """Verify that different login types result in appropriate state."""
 
@@ -2022,7 +2039,7 @@ class TestLoginTypeSpecificity:
             close_session_quietly(rs.raw, test_sh)
 
     def test_generate_random_without_login(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """C_GenerateRandom works in public state (no login required)."""
+        """C_GenerateRandom works in public state, unless the token wants a login for it."""
         rs = p11_raw_session
         skip_unless_generate_random_supported(rs, length=16)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
@@ -2034,7 +2051,7 @@ class TestLoginTypeSpecificity:
             close_session_quietly(rs.raw, test_sh)
 
     def test_digest_without_login(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """C_Digest works in public state (no login required)."""
+        """C_Digest works in public state, unless the token wants a login for it."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256")
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION

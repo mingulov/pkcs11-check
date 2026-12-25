@@ -18,7 +18,7 @@ explicit values.
 from __future__ import annotations
 
 import difflib
-import os
+import re
 import tomllib
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -27,7 +27,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from pkcs11_check.config import TOML_FILENAME, ConfigurationError, P11TestConfig
+from pkcs11_check.config import (
+    TOML_FILENAME,
+    ConfigurationError,
+    Environment,
+    P11TestConfig,
+)
 
 _PREFIX = "P11TEST_"
 
@@ -136,6 +141,31 @@ def load_config(module: Path | str, **given: Any) -> P11TestConfig:
     raise ConfigurationError(text)
 
 
+def load_selection_config() -> P11TestConfig:
+    """The settings of a command that only selects tests, with the same check as for a run."""
+    return load_config("no module")
+
+
+def _unknown(key: str) -> str:
+    """Say which key of the file is no setting, by its name only if that is a misspelt one.
+
+    With the two sides of a line exchanged, the key is the PIN.
+    """
+    if guess := _closest(key, (each.key for each in TEST_LAYER_TRUTH)):
+        return f"{TOML_FILENAME}: there is no setting `{key}`{guess}"
+    try:
+        text = Path(TOML_FILENAME).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        text = ""
+    quoted = re.escape(key)
+    at = re.search(rf"^[ \t]*\[*[ \t]*[\"']?{quoted}[\"']?[ \t]*[=.\]]", text, re.MULTILINE)
+    where = f"line {text.count(chr(10), 0, at.start()) + 1}" if at else "one of its keys"
+    return (
+        f"{TOML_FILENAME}: {where} is not a setting; each line is `name = value`, without a "
+        "[section], and the names are in docs/configuration.md"
+    )
+
+
 def _explain(location: tuple[int | str, ...], message: str, given: Mapping[str, Any]) -> str:
     message = message.removeprefix("Value error, ")
     if not location:
@@ -143,12 +173,11 @@ def _explain(location: tuple[int | str, ...], message: str, given: Mapping[str, 
     key = str(location[0])
     truth = next((each for each in TEST_LAYER_TRUTH if each.key == key), None)
     if truth is None:
-        guess = _closest(key, (each.key for each in TEST_LAYER_TRUTH))
-        return f"{TOML_FILENAME}: there is no setting `{key}`{guess}"
+        return _unknown(key)
     message = message[:1].lower() + message[1:]
     if key in given:
         return f"{truth.cli_flag or key}: {message}"
-    if any(name.upper() == truth.env_var for name in os.environ):
+    if key in Environment(P11TestConfig)():
         return f"{truth.env_var}: {message}"
     hint = "; put it in quotes" if message.endswith("a valid string") else ""
     return f"{TOML_FILENAME}: {key}: {message}{hint}"

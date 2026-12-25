@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -35,6 +36,7 @@ from pkcs11_check.cli._selection import (
     _opt_arg,
     effective_keyword,
     follow_moved_targets,
+    may_use_so_pin,
     print_unresolved_moves,
     pytest_filter_args,
 )
@@ -49,7 +51,7 @@ from pkcs11_check.cli._worker_targets import (
     WorkerSet,
     open_worker_set,
 )
-from pkcs11_check.config import ConfigurationError, P11TestConfig
+from pkcs11_check.config import TOML_FILENAME, ConfigurationError, P11TestConfig
 from pkcs11_check.config_layers import (
     TEST_LAYER_TRUTH,
     find_ignored_settings,
@@ -163,6 +165,7 @@ from pkcs11_check.core.file_runner import (
     announce_provisioning,
     announce_run_limits,
     append_junit_incomplete_case,
+    append_junit_run_limits,
     discover_auto_isolation_units,
     discover_pytest_units,
     extract_call_counters_from_jsonl,
@@ -175,6 +178,7 @@ from pkcs11_check.core.file_runner import (
     postprocess_jsonl_to_unified,
     run_isolated_pytest_units,
     save_run_state,
+    units_remaining_for_resume,
     validate_subprocess_per_test_expansion,
     write_isolated_json_report,
     write_isolated_junit_report,
@@ -199,6 +203,7 @@ from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
     iter_report_log_records,
 )
+from pkcs11_check.core.request_history import describe_changes, settle_log
 from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.core.test_selection import (
     CaseSelection,
@@ -271,6 +276,16 @@ def _is_on_the_command_line(ctx: typer.Context | None, name: str) -> bool:
     return source is not None and source.name == "COMMANDLINE"
 
 
+def _where_set(ctx: typer.Context | None, name: str) -> str:
+    """How the user knows the setting ``name`` that is in the way: by the place it is set."""
+    variable = f"P11TEST_{name.upper()}"
+    if _is_on_the_command_line(ctx, name):
+        return f"--{name.replace('_', '-')}"
+    if any(each.upper() == variable for each in os.environ):
+        return variable
+    return f"{name} in {TOML_FILENAME}"
+
+
 def _given_settings(ctx: typer.Context | None, **options: Any) -> dict[str, Any]:
     """The options that win over the environment and the TOML file.
 
@@ -292,6 +307,10 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
         if _is_on_the_command_line(ctx, "recover_cmd"):
             raise ConfigurationError("--recover-cmd cannot be used with --recover-mode off")
         return None  # switched off for this run; the command is from the environment
+    try:
+        shlex.split(command or "")
+    except ValueError as exc:
+        raise ConfigurationError(f"{_where_set(ctx, 'recover_cmd')}: {exc}") from None
     try:
         build_recovery_config(mode=mode, recover_cmd=command)
     except ValueError as exc:
@@ -318,13 +337,52 @@ def _announce_missing_pin(token_flags: int | None) -> bool:
     return False
 
 
+def _so_pin_check(
+    so_pin: str | None, targets: Iterable[str], *, destructive: bool
+) -> dict[str, Any]:
+    """The option for the login probe that tries the SO PIN once, if a test may log in with it.
+
+    Otherwise each test file would try a wrong one, and a locked SO PIN is often final. Only
+    destructive tests log in with it, so any other run goes on without a look at it.
+    """
+    if so_pin and destructive and may_use_so_pin(targets):
+        return {"so_pin": so_pin.encode("utf-8", "surrogateescape")}
+    return {}
+
+
+def _files_to_run(targets: Sequence[str], state_file: Path, *, resume: bool) -> Sequence[str]:
+    """The test files of a run, for a resumed one those that it did not finish.
+
+    The state of another run does not matter here: it is refused before the first test.
+    """
+    state = load_run_state(state_file) if resume else None
+    if state is not None and state.units:
+        return units_remaining_for_resume(state.units, state)
+    return targets or [_TESTCASES_DIR]
+
+
+def _so_pin_check_of_worker(first: Mapping[str, Any]) -> dict[str, Any]:
+    """The same option as for the ``first`` worker, with the SO PIN of the current one."""
+    own = os.environ.get("P11TEST_SO_PIN", "").encode("utf-8", "surrogateescape")
+    return {name: own for name in first}
+
+
 def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
     """Why no test could log in, so that none of them has to try the PIN again."""
-    if probe.status == "pin_incorrect":
-        said = f" ({probe.detail})" if probe.detail else ""
-        return f"PIN incorrect for slot {slot}{said} — run `pkcs11-check doctor`"
-    if probe.status == "pin_locked":
-        return f"PIN locked for slot {slot} (too many wrong tries) — unlock the token first"
+    of_so = probe.status.startswith("so_")
+    what, status = "SO PIN" if of_so else "PIN", probe.status.removeprefix("so_")
+    said = f" ({probe.detail})" if probe.detail else ""
+    if status == "pin_incorrect":
+        next_step = "check --so-pin or P11TEST_SO_PIN" if of_so else "run `pkcs11-check doctor`"
+        return f"{what} incorrect for slot {slot}{said} — {next_step}"
+    if status == "pin_locked":
+        next_step = "unlock the token first"
+        if of_so:
+            next_step += ", or remove --so-pin or P11TEST_SO_PIN to run the tests without it"
+        why = said or " (too many wrong tries)"
+        return f"{what} locked for slot {slot}{why} — {next_step}"
+    if status == "pin_unusable":
+        return f"{what} for slot {slot}: {probe.detail}"
     if probe.status == "token_not_recognized":
         return f"token in slot {slot}: {TOKEN_NOT_INITIALIZED}"
     return None
@@ -2805,7 +2863,7 @@ def _finish_cut_off_run(
         console.print(f"[red]Error:[/red] the reports could not be written: {exc}")
         if log.exists():
             console.print(f"The records of the tests are in {escape(str(log))}", soft_wrap=True)
-            temporary.remove(log)
+            temporary = [path for path in temporary if Path(path) not in (log, log.parent)]
     finally:
         for raw in temporary:
             path = Path(raw)
@@ -3009,7 +3067,7 @@ def _assemble_json_artifacts_from_jsonl(
         quality_report_evidence=quality_report_evidence,
     )
     if junit_path is not None:
-        write_junit_from_results_payload(junit_path, results_payload)
+        write_junit_from_results_payload(junit_path, {**results_payload, "coverage": coverage_data})
     announce_run_limits(results_payload.get("units", ()), coverage_data)
     return results_payload
 
@@ -3342,7 +3400,9 @@ def _run_planned_shard(
                         _pre_fold_size = report_config.jsonl_path.stat().st_size
                     except OSError:
                         _pre_fold_size = None
-                _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+                has_results = report_config is not None and report_config.output_path.exists()
+                output = "json" if has_results else "none"
+                _fold_preflight_evidence(report_config, _preflight_evidence_path, output, console)
             except Exception:  # noqa: BLE001 - publishing never blocks the terminal
                 _pre_fold_size = None
         # Bind the report artifact when the fold actually published
@@ -3588,7 +3648,13 @@ def _run_planned_shard(
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
             uninitialized = _announce_missing_pin(manifest.token_flags)
-            if (pin or uninitialized) and not several_workers:
+            suite = get_testcases_root()
+            so_check = _so_pin_check(
+                so_pin,
+                (str(suite / name) for name in assignment.files),
+                destructive=selection.destructive,
+            )
+            if (pin or uninitialized or so_check) and not several_workers:
                 # One try before the run, as without a plan: a wrong PIN would otherwise be
                 # tried in every test. A module that breaks here is judged by the tests.
                 login_probe = run_login_probe_subprocess(
@@ -3599,6 +3665,7 @@ def _run_planned_shard(
                     timeout=60,
                     counters=_dataclass_replace(census_counters, attempt=1),
                     expected_slot_id=manifest.selected_slot_id,
+                    **so_check,
                 )
                 refusal = _login_refusal(login_probe, plan.slot_selector_value)
                 if refusal is not None:
@@ -3639,18 +3706,21 @@ def _run_planned_shard(
                             census_counters, attempt=len(worker_set.targets) + position
                         ),
                         expected_slot_id=ready.manifest.selected_slot_id,
+                        **_so_pin_check_of_worker(so_check),
                     )
 
                 try:
-                    refused = worker_set.check_logins(login)
+                    refused = worker_set.check_logins(login, so_pin=bool(so_check))
                 except WorkerConfigError as exc:
                     console.print(f"[red]Error:[/red] {escape(str(exc))}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
                 if refused is not None:
-                    console.print(
-                        f"[red]✗[/red] worker {worker_set.failed}: login {refused.status}"
-                        f" ({escape(refused.detail)})"
+                    failed = worker_set.failed or worker_set.first.id
+                    slot = worker_set.slot_of(failed)
+                    why = _login_refusal(refused, slot) or (
+                        f"login probe {refused.status} for slot {slot} ({refused.detail})"
                     )
+                    console.print(f"[red]✗[/red] {escape(f'worker {failed}: {why}')}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
@@ -5632,8 +5702,8 @@ def test_command(
         if worker_set.parallel:
             for given, option in (
                 (isolation == "none", "--isolation none"),
-                (resume, "--resume"),
-                (stop_on_failure, "--stop-on-failure"),
+                (resume, _where_set(ctx, "resume")),
+                (stop_on_failure, _where_set(ctx, "stop_on_failure")),
                 (recover_mode != "off" or recover_cmd is not None, "--recover-mode"),
                 (wrap_key_handle is not None, "--wrap-key-handle"),
             ):
@@ -5907,7 +5977,8 @@ def test_command(
     if isolation == "none" and resume:
         console.print(
             "[red]Error:[/red] --isolation none cannot be combined with "
-            "--resume (resume is isolated-only)"
+            f"{_where_set(ctx, 'resume')} (resume is isolated-only)",
+            soft_wrap=True,
         )
         raise typer.Exit(code=2)
     if junit_file is not None and output != "json":
@@ -6049,6 +6120,7 @@ def test_command(
     # removed in cleanup_owned_resources. Isolated runs use a retained
     # state sibling instead (resume continuity), never a temp.
     owned_counters_dir: Path | None = None
+    log_folder: Path | None = None
     # C2: the resume-barrier plan, computed before preflight and threaded
     # to the runner (None on fresh runs and --isolation none).
     counters_barrier_plan: CountersBarrierPlan | None = None
@@ -6193,6 +6265,8 @@ def test_command(
             if path is not None:
                 with suppress(Exception):
                     path.unlink(missing_ok=True)
+        if log_folder is not None:
+            shutil.rmtree(log_folder, ignore_errors=True)
         # The none-path evidence temp is owned here; the isolated evidence
         # file is a retained state sibling and is never cleaned up.
         if isolation == "none" and preflight_evidence_path is not None:
@@ -6804,7 +6878,12 @@ def test_command(
         # Without a PIN the token info tells whether one is missing. A token that does not
         # call itself initialized is asked for a session, which decides.
         uninitialized = _announce_missing_pin(manifest.token_flags)
-        if effective_pin or (uninitialized and not profile_user):
+        so_check = _so_pin_check(
+            _merged(so_pin, settings.so_pin),
+            _files_to_run(targets, state_file, resume=resume and destructive),
+            destructive=destructive,
+        )
+        if effective_pin or so_check or (uninitialized and not profile_user):
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
             # probe's 8 calls join the session instead of vanishing.
@@ -6818,6 +6897,7 @@ def test_command(
             selected: dict[str, Any] = dict(bound)
             if manifest.selected_slot_id is not None:
                 selected["expected_slot_id"] = manifest.selected_slot_id
+            selected.update(so_check)
             login_slot = slot
             try:
                 login_probe = run_login_probe_subprocess(
@@ -6846,9 +6926,10 @@ def test_command(
                             counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
                             expected_slot_id=ready.manifest.selected_slot_id,
                             target_binding=ready.binding,
+                            **_so_pin_check_of_worker(so_check),
                         )
 
-                    refused = worker_set.check_logins(login, login_probe)
+                    refused = worker_set.check_logins(login, login_probe, so_pin=bool(so_check))
                     if refused is not None and worker_set.failed is not None:
                         login_probe = refused
                         login_slot = worker_set.slot_of(worker_set.failed)
@@ -7558,10 +7639,14 @@ def test_command(
         # C2: the guard was acquired once at startup (same paths as the
         # isolated layout for json, the xml for junit, none for rich);
         # nothing to acquire here.
+        else:
+            # Others can write to the common folder for temporary files, and some files have a
+            # name that anybody can derive from the one of the log.
+            log_folder = Path(tempfile.mkdtemp(prefix="pkcs11-check-log-"))
         jsonl_fd, jsonl_raw = tempfile.mkstemp(
             prefix="pkcs11-check-jsonl-",
             suffix=".jsonl",
-            dir=str(results_path.parent) if output == "json" else None,
+            dir=log_folder or results_path.parent,
         )
         jsonl_path = Path(jsonl_raw)
         os.close(jsonl_fd)
@@ -7625,6 +7710,7 @@ def test_command(
                     deselect_path,
                     preflight_evidence_path,
                     owned_counters_dir,
+                    log_folder,
                 )
                 if path is not None
             ],
@@ -7652,6 +7738,16 @@ def test_command(
             stdout="",
             stderr="",
         )
+        try:
+            changes = settle_log(jsonl_path)
+        except OSError as exc:
+            console.print(f"[red]ERROR:[/red] the tests were not compared: {escape(str(exc))}")
+            exit_code = exit_code or 1
+        else:
+            for line in describe_changes(changes):
+                console.print(escape(line), highlight=False, soft_wrap=True)
+            if any(change.fails for change in changes):
+                exit_code = exit_code or 1
         if preflight_evidence_path is not None:
             try:
                 splice_preflight_evidence(jsonl_path, preflight_evidence_path)
@@ -7711,6 +7807,7 @@ def test_command(
                 jsonl_path
             )
             none_scan = (file_counts, markers_by_target, completion)
+            coverage = extract_coverage_from_jsonl(jsonl_path)
             jsonl_path.unlink(missing_ok=True)
             # Damaged preflight evidence also makes the run incomplete.
             evidence_complete = completion_verified and completion.complete
@@ -7722,6 +7819,9 @@ def test_command(
             if not evidence_complete and output == "rich":
                 console.print(f"[red]INCOMPLETE[/red] non-isolated pytest run: {incomplete_cause}")
             junit_path = Path(output_file or "pkcs11-check-results.xml")
+            announce_run_limits([detail], coverage)
+            if output == "junit":  # a report of an incomplete run gets it when it is written
+                append_junit_run_limits(junit_path, [detail], coverage)
             if (
                 not evidence_complete
                 and output == "junit"

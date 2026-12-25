@@ -31,7 +31,13 @@ from pkcs11_check.raw.recipes import (
     partition_proved_new,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.same_object import returned
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -954,6 +960,19 @@ class TestOmittedUsageFlagDefaults:
                             f"derive refusal {ckr_name(rv)} with an unproved "
                             "inventory delta; zero-delta unproved"
                         ),
+                    )
+                )
+            elif is_vendor_defined_ckr(rv):
+                records.append(
+                    C.record_as(
+                        "nonspec_reject",
+                        label="CKA_DERIVE=False derive refusal",
+                        operation="C_DeriveKey",
+                        inherit_mechanism=False,
+                        actual=rv,
+                        detail=judge_detail,
+                        summary=f"derive refused with {refusal_name(rv)}, "
+                        "so the reason is unproven",
                     )
                 )
             elif not is_refusal_without_a_reason(rv):

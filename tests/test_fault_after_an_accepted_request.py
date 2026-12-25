@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Callable, Iterator
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DEVICE_REMOVED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
@@ -30,7 +33,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa, test_cctv_rfc6979
 from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
 from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases.ckr import _ckr_spec as spec
 from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_encrypt, test_ckr_verify
+from pkcs11_check.testcases.security import test_cve_regression
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 ED25519 = bytes.fromhex("06032b6570")
@@ -58,16 +63,19 @@ class _Token:
     def __init__(self) -> None:
         self.rv = int(CKR_OK)
         self.raw = SimpleNamespace(
-            C_GenerateKey=self._make,
-            C_GenerateKeyPair=self._make,
-            C_CreateObject=self._make,
+            C_GenerateKey=partial(self._make, "C_GenerateKey"),
+            C_GenerateKeyPair=partial(self._make, "C_GenerateKeyPair"),
+            C_CreateObject=partial(self._make, "C_CreateObject"),
             C_DestroyObject=lambda *_args: 0,
             available_function_names=lambda: frozenset({"C_CreateObject"}),
         )
         self.sh = SESSION
         self.slot_id = 0
 
-    def _make(self, *args: Any) -> int:
+    def _make(self, function: str, *args: Any) -> int:
+        state = known_state.sessions.get(SESSION)
+        whole = () if state is None else (state,)
+        raw_rv.last_call.seen = (raw_rv.Asked(function, None, whole=whole), self.rv)
         if self.rv == CKR_OK:
             for each in args[-2:]:
                 if hasattr(each, "_obj") and isinstance(each._obj, ctypes.c_ulong):
@@ -88,6 +96,12 @@ GENERATORS: dict[str, Callable[[Any], object]] = {
     "RSA one use": lambda rs: conftest.gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN),
     "EC": lambda rs: conftest.gen_ec_keypair_or_xfail(rs, P256),
     "Edwards": lambda rs: conftest.gen_edwards_keypair_or_xfail(rs, ED25519),
+    "AES of a past bug": lambda rs: test_cve_regression._gen_cve_aes_key_or_xfail(
+        rs, 256, purpose="setup"
+    ),
+    "RSA of a past bug": lambda rs: test_cve_regression._gen_cve_rsa_keypair_or_xfail(
+        rs, 2048, KeyUse.SIGN
+    ),
 }
 
 
@@ -122,11 +136,32 @@ def test_generator_that_worked_before(name: str, rv: int) -> None:
     _is_the_contradiction()
 
 
-def test_ml_dsa_generator_that_worked_before(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ec_generator_of_the_timing_test_that_worked_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _Token()
+    monkeypatch.setattr(test_cve_regression, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(test_cve_regression, "sign_single", lambda *_args: pytest.skip("made"))
+    test = test_cve_regression.TestECDSATimingBasic().test_ecdsa_timing_variance
+
+    token.rv = int(CKR_DEVICE_ERROR)
+    assert _judged(lambda: test(token)) == "xfail", "the first answer"
+    token.rv = int(CKR_OK)
+    assert _judged(lambda: test(token)) == "skip"
+    token.rv = int(CKR_DEVICE_ERROR)
+    assert _judged(lambda: test(token)) == "fail"
+    _is_the_contradiction()
+
+
+def test_ml_dsa_generator_that_worked_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     token = _Token()
     monkeypatch.setattr(test_cctv_mldsa, "destroy_quietly", lambda *_args: None)
     monkeypatch.setattr(test_cctv_mldsa, "sign_single", lambda *_args: pytest.skip("made"))
-    name, vector = test_cctv_mldsa._ALL_VECTORS[0]
+    monkeypatch.setattr(test_cctv_mldsa, "_BENCHMARK_DIR", tmp_path)  # the data may be missing
+    name, param_set, _path = test_cctv_mldsa._PARAM_CONFIGS[0]
+    vector = {"param_name": name, "param_set": param_set, "msg": b"a message"}
 
     def test() -> None:
         test_cctv_mldsa.test_cctv_mldsa_sign_verify(token, name, vector)
@@ -286,6 +321,41 @@ def test_key_that_was_just_made_does_not_exist(
     assert outcome == "fail"
     record = classification.get_records()[-1]
     assert (record.reason, record.operation) == ("self_contradiction", function)
+
+
+def _every_expectation(*functions: str) -> list[Any]:
+    tables = (
+        spec.CKR_ENCRYPT,
+        spec.CKR_DECRYPT,
+        spec.CKR_SIGN,
+        spec.CKR_VERIFY,
+        spec.CKR_DERIVE,
+        spec.CKR_WRAP,
+        spec.CKR_KEM,
+    )
+    return [each for table in tables for each in table.values() if each.function in functions]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_new_key_does_not_exist_for_a_request_that_has_to_fail(strict: bool) -> None:
+    """The module may refuse the request, but not because it does not know its own key."""
+    for each in _every_expectation("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit"):
+        classification.clear()
+        verdict = _judged(
+            lambda each=each: spec.assert_ckr(each, int(CKR_OBJECT_HANDLE_INVALID), strict)
+        )
+        record = classification.get_records()[-1]
+        if each.spec_ckr == CKR_KEY_HANDLE_INVALID:  # the test gives a handle that is not valid
+            assert verdict == ("fail" if strict else "xfail"), each
+            assert record.reason != "self_contradiction" or strict
+            continue
+        assert verdict == "fail", each
+        assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
+
+
+def test_a_call_without_a_key_may_not_know_an_object() -> None:
+    each = next(iter(spec.CKR_KEYGEN.values()))
+    assert _judged(lambda: spec.assert_ckr(each, int(CKR_OBJECT_HANDLE_INVALID), False)) == "xfail"
 
 
 def test_generation_does_not_use_a_handle() -> None:

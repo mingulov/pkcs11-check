@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
 import subprocess
 import sys
 import textwrap
@@ -27,7 +29,7 @@ from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker
-from pkcs11_check.raw import recipes, rv
+from pkcs11_check.raw import known_state, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from tests._child_crash import CRASH
 
@@ -332,8 +334,106 @@ def test_merged_shards_say_the_same(
     assert capsys.readouterr().err.count(": the module accepted the same request") == 5
 
 
+_ACCEPTS = """
+from pkcs11_check.raw import rv
+def test_accepted():
+    rv.note_kind_accepted(("worked", "a thing"))
+"""
+_REFUSES = """
+import pytest
+from pkcs11_check.raw import rv
+def test_refused():
+    rv.note_request(rv.ASSUMED_NEVER, ("worked", "a thing"))
+    pytest.skip("no PIN")
+def test_other():
+    rv.note_request(rv.ASSUMED_NEVER, ("worked", "another thing"))
+    pytest.skip("no PIN")
+"""
+
+
+@pytest.fixture(name="logins")
+def _logins(units: list[str]) -> list[str]:
+    """Two files: the second one gets what the first one was refused for want of a login."""
+    for unit, text in zip(units, (_REFUSES, _ACCEPTS), strict=False):
+        Path(unit).write_text(text, encoding="utf-8")
+    return units[:2]
+
+
+def _says_so(out: Path, when: str) -> None:
+    results = _load(out / "results.json")
+    verdicts = _verdicts(results, out / "report.jsonl")
+    assert verdicts["test_a.py::test_refused"] == "failed"
+    assert verdicts["test_a.py::test_other"] == "skipped"
+    assert f"accepted the same request {when} in this run, in " in json.dumps(results)
+    summary = results["summary"]
+    assert (summary["failed"], summary["skipped"], summary["passed"]) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_refusal_for_want_of_a_login_is_compared_with_later_files_too(
+    tmp_path: Path, logins: list[str], workers: int, backwards: bool
+) -> None:
+    out = tmp_path / "out"
+    code, shown = _run(out, logins[:: -1 if backwards else 1], workers)
+    assert code == 1 and shown.count(": the module accepted the same request") == 1
+    _says_so(out, "earlier" if backwards else "later")
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_so_it_is_with_merged_shards(tmp_path: Path, logins: list[str], backwards: bool) -> None:
+    outs = [tmp_path / "shard0", tmp_path / "shard1"]
+    for out, unit in zip(outs, logins, strict=True):
+        assert _run(out, [unit])[0] == 0
+    merge_shard_dirs(outs[:: -1 if backwards else 1], tmp_path / "merged")
+    _says_so(tmp_path / "merged", "later")
+
+
+def test_so_it_is_in_one_process(tmp_path: Path, logins: list[str]) -> None:
+    out = tmp_path / "out"
+    _run_plain(out, *logins)
+    texts = set()
+    for _ in range(2):  # nothing changes the second time
+        (change,) = history.settle_log(out / "report.jsonl")
+        assert change.fails and "later in this run" in change.text
+        texts.add((out / "report.jsonl").read_bytes())
+    assert len(texts) == 1
+    postprocess_jsonl_to_unified(out / "report.jsonl", out / "results.json")
+    _says_so(out, "later")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs links and the rights of POSIX")
+@pytest.mark.parametrize("mode", [0o600, 0o644, 0o640])
+def test_the_new_log_has_the_rights_of_the_old_one_and_follows_no_link(
+    tmp_path: Path, logins: list[str], mode: int
+) -> None:
+    """The report can be in a folder where others can write and could prepare a link."""
+    out = tmp_path / "out"
+    _run_plain(out, *logins)
+    log, other = out / "report.jsonl", tmp_path / "other"
+    log.chmod(mode)
+    other.write_text("not ours", encoding="utf-8")
+    (out / "report.jsonl.settled").symlink_to(other)
+    names = sorted(path.name for path in out.iterdir())
+    assert len(history.settle_log(log)) == 1
+    assert other.read_text(encoding="utf-8") == "not ours"
+    assert not log.is_symlink() and stat.S_IMODE(log.stat().st_mode) == mode
+    assert sorted(path.name for path in out.iterdir()) == names
+
+
 def _record(outcome: str, when: str = "call", **more: Any) -> dict[str, Any]:
     return {"$report_type": "TestReport", "nodeid": "t", "outcome": outcome, "when": when, **more}
+
+
+def _refused(reason: str) -> dict[str, Any]:
+    """An expected failure with a classification."""
+    found = [{"reason": reason, "summary": "refused"}]
+    return _record(
+        "skipped",
+        wasxfail="reason: refused",
+        longrepr="_pytest.outcomes.XFailed: refused",
+        user_properties=[["pkcs11_classification", found]],
+    )
 
 
 NOTE = history.Change("t", "test_a.py::test_one", fails=False)
@@ -346,6 +446,10 @@ NOTE = history.Change("t", "test_a.py::test_one", fails=False)
         (_record("skipped", "setup", longrepr=["test_t.py", 3, "Skipped: no"]), True),
         (_record("passed"), False),
         (_record("failed", longrepr="no"), False),
+        (_refused("not_operational"), True),
+        # Here the test wanted a refusal, and only the code is another one.
+        (_refused("nonspec_reject"), False),
+        (_refused("honest_deviation"), False),
     ],
 )
 def test_a_similar_object_is_only_mentioned(record: dict[str, Any], shown: bool) -> None:
@@ -354,15 +458,22 @@ def test_a_similar_object_is_only_mentioned(record: dict[str, Any], shown: bool)
         assert history._change_record(record, NOTE) is shown
         assert record["outcome"] == before["outcome"]
         assert (record != before) is shown
-        assert json.dumps(record).count("took a similar object") == (
-            0 if not shown else 1 + ("wasxfail" in record)
-        )
+        places = 1 + ("wasxfail" in record) + ("user_properties" in before)
+        assert json.dumps(record).count("took a similar object") == places * shown
+
+
+@pytest.mark.parametrize("reason", ["not_operational", "nonspec_reject", "honest_deviation"])
+def test_a_contradiction_is_a_failure_whatever_the_test_said(reason: str) -> None:
+    record = _refused(reason)
+    assert history._change_record(record, replace(NOTE, fails=True))
+    assert record["outcome"] == "failed" and "wasxfail" not in record
 
 
 def test_many_changes_are_counted_and_not_listed() -> None:
     lines = list(history.describe_changes([replace(NOTE, fails=True)] * 25 + [NOTE]))
     assert len(lines) == 22 and "5 more" in lines[20]
     assert lines[21].startswith("NOTE t: the token took a similar object")
+    assert "same class, key type, curve and names of attributes" in lines[21]
 
 
 def test_a_large_run_is_compared_quickly(tmp_path: Path) -> None:
@@ -383,10 +494,11 @@ def _kinds_of_object(attrs: dict[Any, Any]) -> set[str]:
     raw: Any = SimpleNamespace(C_CreateObject=lambda *_args: int(ck.CKR_OK))
     notes: list[dict[str, str]] = []
     rv.ever_accepted.clear()
+    known_state.session_opened(1, 0, True)
     rv.share_requests(notes.append)
     recipes.create_object(raw, 1, attrs)
     accepted = {note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note}
-    its_class = _noted(rv.note_object_accepted, recipes.kind_of_object(attrs))
+    its_class = _noted(rv.note_object_call, recipes.import_call(1, attrs))
     assert its_class < accepted
     return accepted - its_class
 
@@ -423,47 +535,3 @@ def test_one_object_has_one_hash_however_it_is_written() -> None:
     for other in ({ck.CKA_VALUE: value[::-1]}, {ck.CKA_LABEL: "other"}):
         assert len(_kinds_of_object(usual) & _kinds_of_object(usual | other)) == 1
     assert not _kinds_of_object(usual) & _kinds_of_object(usual | {ck.CKA_TOKEN: True})
-
-
-_FUNCTIONS = ("C_DestroyObject", "C_FindObjectsInit", "C_SetAttributeValue", "C_CopyObject")
-_CALLS = f"""
-import pytest
-from pkcs11_check.raw import rv
-from pkcs11_check.raw import types_std as ck
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
-FUNCTIONS = {_FUNCTIONS!r}
-def call(function, code):
-    asked = rv.Asked(function, None)
-    if code == ck.CKR_OK: rv.note_accepted(asked)  # as raw.api does after each call
-    rv.last_call.seen = (asked, int(code))
-    rv.expect_rv(int(code), ck.CKR_OK, operation=function)
-def refuse(function):
-    try:
-        call(function, ck.CKR_FUNCTION_NOT_SUPPORTED)
-    except rv.CkrAssertionError as exc:
-        skip_missing("not offered", exc.missing)
-"""
-
-
-@pytest.mark.parametrize("workers", [0, 2])
-def test_a_function_that_worked_in_another_file_is_not_missing(
-    tmp_path: Path, workers: int
-) -> None:
-    """Destroy, search, set and copy have no mechanism, and are still compared."""
-    bodies = {
-        "test_a.py": """
-            def test_works():
-                for function in FUNCTIONS[1:]: call(function, ck.CKR_OK)
-            """,
-        "test_b.py": """
-            @pytest.mark.parametrize("function", FUNCTIONS)
-            def test_refused(function): refuse(function)
-            """,
-    }
-    for name, body in bodies.items():
-        (tmp_path / name).write_text(_CALLS + textwrap.dedent(body), encoding="utf-8")
-    out = tmp_path / "out"
-    _run(out, [str(tmp_path / name) for name in bodies], workers)
-    found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
-    refused = {name.split("[")[1][:-1]: end for name, end in found.items() if "[" in name}
-    assert refused == dict.fromkeys(_FUNCTIONS[1:], "failed") | {_FUNCTIONS[0]: "skipped"}

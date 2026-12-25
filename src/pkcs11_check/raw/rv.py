@@ -21,8 +21,11 @@ from .types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
+    CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
@@ -39,8 +42,8 @@ _VENDOR_DEFINED_RV_START = int(CKR_VENDOR_DEFINED)
 type Kind = tuple[object, ...]
 
 #: The functions that tests need to get an object to work with, or to handle one. A module may
-#: lack one of them as a whole (CKR_FUNCTION_NOT_SUPPORTED). C_CreateObject is known by the
-#: class and type of the object too, see `object_kind`.
+#: lack one of them as a whole (CKR_FUNCTION_NOT_SUPPORTED), or for some objects or sessions
+#: only: a call of them is known as an `ObjectCall`.
 ABOUT_OBJECTS = (
     "C_CopyObject",
     "C_CreateObject",
@@ -50,6 +53,32 @@ ABOUT_OBJECTS = (
 )
 #: The module accepted some object, whatever its class.
 ANY_OBJECT: Kind = ("C_CreateObject", "any object")
+
+
+class ObjectCall(NamedTuple):
+    """What a call of one of `ABOUT_OBJECTS` was about, as far as a module may choose by it.
+
+    Two calls that differ in one of these are different requests: a module that has the
+    function for one of them does not contradict itself when it lacks it for the other.
+    """
+
+    function: str
+    mechanism: None = None
+    #: Class of the object, and its key or certificate type. For a search: the class it is for.
+    object_class: object = None
+    object_type: object = None
+    #: CKA_TOKEN and CKA_PRIVATE as the object was asked for. CKA_PRIVATE is None if that is
+    #: left to the module; CKA_TOKEN is false then. A copy has what it does not ask for from
+    #: the object it is of, which is described in ``source``.
+    token: object = None
+    private: object = None
+    source: tuple[object, ...] = ()
+    #: State of the session, see `known_state.session_state`. None also stands for a call of
+    #: which something else is not known: it equals no other one, not even another None.
+    session: tuple[object, ...] | None = None
+    #: The types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`. For
+    #: C_SetAttributeValue those of all: a module may let some of them be changed only.
+    attributes: tuple[int, ...] = ()
 
 
 class CkrAssertionError(AssertionError):
@@ -76,8 +105,8 @@ class CkrAssertionError(AssertionError):
     unless_contradicts: tuple[Kind, ...] = ()
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
     same_object: Kind | None = None
-    #: One of `ABOUT_OBJECTS` that the module says it does not have, or `object_kind`.
-    missing: Kind | None = None
+    #: The call of one of `ABOUT_OBJECTS` for which the module says that it has no function.
+    missing: ObjectCall | None = None
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
@@ -108,15 +137,18 @@ class CkrAssertionError(AssertionError):
     @property
     def contradicts(self) -> bool:
         """The module accepted exactly this request earlier in the run, as far as it matters
-        to a module, and now says that it does not offer it. To read it is to rely on it."""
+        to a module, and now refuses it, or gives no reason. To read it is to rely on it."""
         if not self._contradicts:
             note_request(ASSUMED_NEW, *self.unless_contradicts)
         return self._contradicts
 
     def set_contradicts(self, kind: Kind) -> None:
-        """Compare with the accepted requests that were the same as ``kind`` in every respect."""
-        self._contradicts = kind in ever_accepted
-        self.unless_contradicts = () if self._contradicts else (kind,)
+        """Compare with the accepted requests that were the same as ``kind`` in every respect.
+
+        A second ``kind`` is another name of the same request: one of them is enough.
+        """
+        self._contradicts = self._contradicts or kind in ever_accepted
+        self.unless_contradicts = () if self._contradicts else (*self.unless_contradicts, kind)
         self._accepted_before = self._accepted_before or self._contradicts
 
 
@@ -136,6 +168,18 @@ class Asked(NamedTuple):
     forbidden: bool = False
     #: The mechanism parameter has data that is not compared, such as an IV.
     has_data: bool = False
+    #: What a call of one of `ABOUT_OBJECTS` was about.
+    about: ObjectCall | None = None
+
+    @property
+    def function_kind(self) -> Kind | None:
+        """What the module has if it accepts this: the function for this mechanism or object.
+
+        None if that is not known: such a call says nothing about any other one.
+        """
+        if self.function not in ABOUT_OBJECTS:
+            return self[:2]
+        return self.about if self.about is not None and self.about.session is not None else None
 
 
 class _LastCall(threading.local):
@@ -178,6 +222,15 @@ REFUSAL_RVS = frozenset(
     )
 )
 
+#: Standard codes that say that a call failed, but not why. A real limit has codes of its own,
+#: such as CKR_DEVICE_MEMORY or CKR_SESSION_COUNT, and these are not here.
+NO_REASON_RVS = frozenset({int(CKR_DEVICE_ERROR), int(CKR_FUNCTION_FAILED), int(CKR_GENERAL_ERROR)})
+
+
+def request_digest(kind: Kind) -> str:
+    """The same text for the same ``kind`` in every process."""
+    return hashlib.sha256(json.dumps(kind, default=repr).encode()).hexdigest()[:24]
+
 
 class _RequestLog:
     """Writes what the module accepted, and what a verdict assumed, to the report log.
@@ -194,14 +247,9 @@ class _RequestLog:
         self._lock = threading.Lock()
         self._assumed: tuple[str, set[tuple[str, str]]] = ("", set())
 
-    @staticmethod
-    def digest(kind: tuple[object, ...]) -> str:
-        text = json.dumps(kind, default=repr)
-        return hashlib.sha256(text.encode()).hexdigest()[:24]
-
     def add(self, field: str, kind: tuple[object, ...]) -> None:
         test = os.environ.get("PYTEST_CURRENT_TEST", "").rsplit(" (", 1)[0]
-        digest = self.digest(kind)
+        digest = request_digest(kind)
         record = {"$report_type": REQUEST_REPORT, "nodeid": test, field: digest, **self._worker}
         with self._lock:
             if field not in (ACCEPTED, OBJECT_TAKEN):  # those are given once in a process
@@ -218,6 +266,8 @@ REQUEST_REPORT = "RequestReport"
 ACCEPTED = "accepted"
 #: A verdict assumes that no earlier file had this request accepted.
 ASSUMED_NEW = "assumed_new"
+#: A verdict assumes that no file at all had this request accepted, not even a later one.
+ASSUMED_NEVER = "assumed_never"
 #: An object of this class, key type and set of attributes was accepted, or refused.
 OBJECT_TAKEN = "object_taken"
 OBJECT_REFUSED = "object_refused"
@@ -232,10 +282,15 @@ def share_requests(write: Callable[[dict[str, Any]], object] | None, worker: str
 
 
 def note_request(field: str, *kinds: tuple[object, ...]) -> None:
-    """Add ``kinds`` to the report log of this process, if it has one."""
+    """Add ``kinds`` to the report log of this process, if it has one.
+
+    A refusal may have a reason that is gone later, but a function that the module does not
+    have cannot appear. So a call of one is compared with the whole run.
+    """
     if _request_log is not None:
         for kind in kinds:
-            _request_log.add(field, kind)
+            missing = field == ASSUMED_NEW and isinstance(kind, ObjectCall)
+            _request_log.add(ASSUMED_NEVER if missing else field, kind)
 
 
 def _is_operation(asked: Asked) -> bool:
@@ -259,21 +314,37 @@ def _names_the_object(request: tuple[object, ...]) -> bool:
     )
 
 
-def object_kind(object_class: object, object_type: object = None) -> Kind:
-    """C_CreateObject for a class, and a key or certificate type: a module may take only some."""
-    return ("C_CreateObject", None, object_class, object_type)
+def note_object_call(call: ObjectCall) -> None:
+    """Note that the module accepted ``call``, one that only its recipe can describe."""
+    if call.function == "C_CreateObject":
+        ever_accepted.add(ANY_OBJECT)
+    if call.session is not None and call not in ever_accepted:
+        _add(call)
 
 
-def note_object_accepted(kind: Kind) -> None:
-    """Note that C_CreateObject took an object of ``kind``, see `object_kind`."""
-    ever_accepted.add(ANY_OBJECT)
-    if kind not in ever_accepted:
+def note_kind_accepted(kind: Kind) -> bool:
+    """Note a kind that only its caller knows, see `same_was_accepted`. Whether it is new."""
+    if new := kind not in ever_accepted:
         _add(kind)
+    return new
 
 
 def _add(kind: tuple[object, ...]) -> None:
     ever_accepted.add(kind)
     note_request(ACCEPTED, kind)
+
+
+def last_asked(function: str, mechanism: int | None, rv: int) -> Asked:
+    """The last call of this thread if ``function`` returned ``rv``, or what is known without."""
+    seen = last_call.seen
+    if seen is not None and seen[0][:2] == (function, mechanism) and seen[1] == int(rv):
+        return seen[0]
+    return Asked(function, mechanism)
+
+
+def last_object_call(function: str, rv: int) -> ObjectCall:
+    """What ``function`` was asked for, if it was the last call of this thread and gave ``rv``."""
+    return last_asked(function, None, rv).about or ObjectCall(function)
 
 
 def note_accepted(asked: Asked) -> None:
@@ -282,9 +353,10 @@ def note_accepted(asked: Asked) -> None:
     if kind in ever_accepted:
         return
     ever_accepted.update({kind, asked[:3]})
+    as_function = asked.function_kind
     is_told = asked.mechanism is not None or asked.function in ABOUT_OBJECTS
-    if is_told and asked[:2] not in ever_accepted:
-        _add(asked[:2])
+    if is_told and as_function is not None and as_function not in ever_accepted:
+        _add(as_function)
     ever_accepted.add(asked[:2])
     if _is_operation(asked) and all(is_known_key(facts) for facts in asked.keys):
         if asked[:4] not in ever_accepted:
@@ -303,12 +375,33 @@ def is_refusal(rv: int) -> bool:
     return int(rv) in REFUSAL_RVS or is_vendor_defined_ckr(rv)
 
 
+def gives_no_reason(rv: int) -> bool:
+    """Whether ``rv`` is a defined error that does not say why: `NO_REASON_RVS`, a vendor code.
+
+    This is another question than `is_refusal`. Such an error of a valid request is a failure
+    after the module accepted the same request. Before that, the common rule excuses only a
+    vendor code (`is_refusal`): a standard code of these may be a fault of the module.
+    """
+    return int(rv) in NO_REASON_RVS or is_vendor_defined_ckr(rv)
+
+
+def may_contradict(rv: int) -> bool:
+    """Whether ``rv`` contradicts an earlier CKR_OK for the same request."""
+    return is_refusal(rv) or gives_no_reason(rv)
+
+
 def _may_be_about_the_parameter(rv: int) -> bool:
+    """Whether the module may refuse the data of the parameter with ``rv``, such as a used IV.
+
+    A vendor code may mean just that. The standard errors without a reason do not.
+    """
     return int(rv) == int(CKR_MECHANISM_PARAM_INVALID) or is_vendor_defined_ckr(rv)
 
 
 def same_was_accepted(kind: Kind) -> bool:
     """Whether the module accepted exactly ``kind``. False is noted, as in `was_accepted`."""
+    if isinstance(kind, ObjectCall) and kind.session is None:
+        return False
     if kind in ever_accepted:
         return True
     note_request(ASSUMED_NEW, kind)
@@ -330,10 +423,10 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
     """The answer of `was_accepted`, and the kinds of which one would turn False into True."""
     kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
-        kind = None if asked.forbidden else asked[:2]
+        kind = None if asked.forbidden else asked.function_kind
     elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
         return True, ()
-    elif is_refusal(rv) and _is_operation(asked):
+    elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]
     if kind is None or kind in ever_accepted:
         return kind is not None, ()
@@ -412,18 +505,19 @@ def expect_rv(
     if seen is not None and seen[1] == int(rv):
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
-        if request is None and is_refusal(rv) and _is_operation(seen[0]):
+        if request is None and may_contradict(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.
             of_the_data = seen[0].has_data and _may_be_about_the_parameter(rv)
             if seen[0].whole and not of_the_data:
                 error.set_contradicts(tuple(seen[0]))
     function = operation or error.called
     if rv == CKR_FUNCTION_NOT_SUPPORTED and function in ABOUT_OBJECTS:
-        error.missing = (function, None)
+        about = seen[0].about if seen is not None and seen[0].function == function else None
+        error.missing = about or ObjectCall(function)
     if request is not None:
         if int(rv) not in _ABOUT_THE_MECHANISM:
             error.accepted_before, error.unless_before = False, ()
-        if is_refusal(rv):
+        if may_contradict(rv):
             if request in ever_accepted:
                 error.accepted_before = True
             error.unless_before = (*error.unless_before, request)
@@ -438,20 +532,26 @@ def expect_rv(
 __all__ = [
     "ABOUT_OBJECTS",
     "ANY_OBJECT",
-    "object_kind",
-    "note_object_accepted",
+    "ObjectCall",
+    "last_asked",
+    "note_object_call",
     "CkrAssertionError",
     "Asked",
+    "NO_REASON_RVS",
     "REFUSAL_RVS",
     "share_requests",
     "note_request",
     "ckr_name",
     "ever_accepted",
     "expect_rv",
+    "gives_no_reason",
     "is_refusal",
     "is_standard_ckr",
     "last_call",
+    "may_contradict",
     "note_accepted",
+    "note_kind_accepted",
+    "request_digest",
     "same_was_accepted",
     "is_undefined_ckr",
     "is_vendor_defined_ckr",

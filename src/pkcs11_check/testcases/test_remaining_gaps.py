@@ -96,6 +96,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_PARALLEL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -117,6 +118,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -446,7 +448,7 @@ class TestTemplateConstraintAttributes:
         )
         try:
             try:
-                vals = read_attributes(rs.raw, rs.sh, key, [CKA_WRAP_TEMPLATE])
+                vals = read_closed(rs, key, CKA_WRAP_TEMPLATE)
             except CkrAssertionError as exc:
                 if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
                     raise
@@ -483,7 +485,7 @@ class TestTemplateConstraintAttributes:
         )
         try:
             try:
-                vals = read_attributes(rs.raw, rs.sh, key, [CKA_UNWRAP_TEMPLATE])
+                vals = read_closed(rs, key, CKA_UNWRAP_TEMPLATE)
             except CkrAssertionError as exc:
                 if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
                     raise
@@ -519,7 +521,7 @@ class TestTemplateConstraintAttributes:
         )
         try:
             try:
-                vals = read_attributes(rs.raw, rs.sh, key, [CKA_DERIVE_TEMPLATE])
+                vals = read_closed(rs, key, CKA_DERIVE_TEMPLATE)
             except CkrAssertionError as exc:
                 if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
                     raise
@@ -1133,6 +1135,13 @@ class TestLegacyParallelFunctions:
         # Spec says CKR_FUNCTION_NOT_PARALLEL (0x51).
         # Some modules return CKR_OPERATION_NOT_INITIALIZED (0x91) - module quirk.
         acceptable = {"0x00000051", "0x00000091", "0x00000054"}
+        if is_vendor_defined_ckr(int(rv_hex, 16)):
+            classify_negative_rv(
+                int(rv_hex, 16),
+                (CKR_FUNCTION_NOT_PARALLEL,),
+                label="C_GetFunctionStatus return code",
+                operation="C_GetFunctionStatus",
+            )
         if rv_hex not in acceptable:
             classify(
                 "self_contradiction",
@@ -1165,6 +1174,13 @@ class TestLegacyParallelFunctions:
         assert cf_line is not None, f"No CF output: {stdout!r}"
         rv_hex = cf_line.split(":")[1]
         acceptable = {"0x00000051", "0x00000091", "0x00000054"}
+        if is_vendor_defined_ckr(int(rv_hex, 16)):
+            classify_negative_rv(
+                int(rv_hex, 16),
+                (CKR_FUNCTION_NOT_PARALLEL,),
+                label="C_CancelFunction return code",
+                operation="C_CancelFunction",
+            )
         if rv_hex not in acceptable:
             classify(
                 "self_contradiction",

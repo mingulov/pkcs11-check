@@ -256,8 +256,16 @@ before the run, and `doctor` too. Everything that works without a login is teste
 that ends because the module answered `CKR_USER_NOT_LOGGED_IN` is skipped; the reason starts with
 "no user PIN is configured" and names the refused call. Set `P11TEST_PIN` to run the rest.
 
+A module must not do something without a login at one time and want a login for the same request at
+another. Such a test fails, also if the other answer came in another file, worker or shard, and
+whichever came first. The same request means: the same function and mechanism, keys of the same type,
+size and use, the same templates, and the same login flags of the token. Not compared are templates
+that a test builds by hand in memory, copies and changes of objects that the call layer did not see
+being made, and what comes later in a plain `pytest` run.
+
 `CKR_USER_NOT_LOGGED_IN` stays a finding when any of these is true: a PIN is configured, the token
-does not set `CKF_LOGIN_REQUIRED`, somebody was logged in during the test, the standard does not
+does not set `CKF_LOGIN_REQUIRED`, the module did the same without a login at another time,
+somebody was logged in during the test, the standard does not
 list this code for the function (`C_FindObjectsInit`, for example), or the test is about the login
 state itself (marker `login_state`).
 

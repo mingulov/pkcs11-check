@@ -62,6 +62,7 @@ from pkcs11_check.testcases import test_mech_wrap as mw
 from pkcs11_check.testcases import test_remaining_gaps as rg
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MechConfig
+from tests._replaced_read import replace_read
 
 _SPEC_REF = "PKCS#11 v3.2 · C_GetAttributeValue"
 
@@ -269,7 +270,7 @@ def test_wrap_template_enforcement_missing_readback_stays_claimed_true(
     real enforcement check (C_WrapKey) still drives its own, separate
     classify_policy_enforcement() call as a proven self-contradiction."""
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", _sequential_handles([601, 602]))
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda *_a, **_k: None)
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(rg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
@@ -337,7 +338,7 @@ def test_unwrap_template_enforcement_missing_readback_stays_claimed_true(
     CKA_UNWRAP_TEMPLATE -- a distinct site from the wrap-template one above, so it
     needs its own regression."""
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 702)
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     calls: list[dict[str, Any]] = []
@@ -390,7 +391,7 @@ def test_derive_template_enforcement_missing_readback_stays_claimed_true(
 ) -> None:
     """F7 claim-sweep fix to the identical inline guard, independently copied for
     CKA_DERIVE_TEMPLATE."""
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     calls: list[dict[str, Any]] = []
@@ -432,7 +433,7 @@ def test_wrap_template_readable_missing_is_recorded_and_key_destroyed(
     ``finally`` still destroys the key (the F7 contract's "handles still clean up" rule)."""
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
@@ -452,9 +453,7 @@ def test_wrap_template_readable_present_passes_without_recording(
 ) -> None:
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
-    monkeypatch.setattr(
-        rg, "read_attributes", lambda *_a, **_k: {CKA_WRAP_TEMPLATE: b"template-bytes"}
-    )
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {CKA_WRAP_TEMPLATE: b"template-bytes"})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
@@ -473,7 +472,7 @@ def test_unwrap_template_readable_missing_is_recorded_and_key_destroyed(
     variant's coverage."""
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 556)
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
@@ -494,7 +493,7 @@ def test_derive_template_readable_missing_is_recorded_and_key_destroyed(
     """Same guard shape again, independently copied for CKA_DERIVE_TEMPLATE."""
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 557)
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
@@ -526,7 +525,7 @@ def test_otp_attribute_loop_missing_both_records_each_and_completes(
     omission independently (one missing attribute must not swallow the other) and
     still destroy the generated key."""
     destroyed: list[int] = []
-    monkeypatch.setattr(rg, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(
         raw=_HotpRaw(), has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
@@ -548,9 +547,9 @@ def test_otp_attribute_loop_present_values_pass_without_recording(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     destroyed: list[int] = []
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         rg,
-        "read_attributes",
         lambda _raw, _sh, _handle, attr_types: {attr_types[0]: 4},
     )
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))

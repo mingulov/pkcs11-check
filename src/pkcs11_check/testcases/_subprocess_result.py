@@ -20,8 +20,10 @@ from pkcs11_check.core.subprocess_trace import (
 from pkcs11_check.testcases._probes._emit import (
     HARNESS_ERROR_MARKER,
     PROBE_LIMIT_MARKER,
+    PROBE_PHASE_LARGE,
     PROBE_PHASE_MARKER,
     PROBE_PHASE_SLOW,
+    PROBE_PROGRESS_MARKER,
 )
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
@@ -74,8 +76,11 @@ def _harness_error_line(stdout: str, stderr: str) -> str | None:
 
 
 def _is_dispatcher_capability_error(stderr: str) -> bool:
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-    return bool(lines and _MISSING_FUNCTION_ERROR.fullmatch(lines[-1]))
+    """Whether Python ended because the module lacks a function. The module may write after it."""
+    _, traceback, rest = stderr.rpartition("Traceback (most recent call last):")
+    lines = [line for line in rest.splitlines() if line.strip() and not line[0].isspace()]
+    raised = lines[0 if traceback else -1] if lines else ""
+    return _MISSING_FUNCTION_ERROR.fullmatch(raised.strip()) is not None
 
 
 _OBSERVED_TERMINATION_KINDS = frozenset(
@@ -173,17 +178,28 @@ def _report_probe_incomplete(
     fail_as("probe_incomplete", label=context, summary=summary, detail=classification_detail)
 
 
+def _last_note(stderr: str, marker: str) -> str | None:
+    """What the runner wrote behind ``marker``: the last such line, or ``None``."""
+    for line in reversed(stderr.splitlines()):
+        if line.startswith(marker):
+            return line.removeprefix(marker)
+    return None
+
+
 def _probe_phase(stderr: str) -> str | None:
     """The phase the runner recorded for a probe that it had to end, or ``None``."""
-    for line in reversed(stderr.splitlines()):
-        if line.startswith(PROBE_PHASE_MARKER):
-            return line.removeprefix(PROBE_PHASE_MARKER)
-    return None
+    return _last_note(stderr, PROBE_PHASE_MARKER)
+
+
+def probe_progress(stderr: str) -> str:
+    """What a call with a very large request was doing when its probe was ended, or ``""``."""
+    return _last_note(stderr, PROBE_PROGRESS_MARKER) or ""
 
 
 _KILLED_DURING = {
     "setup": " before the call under test was made (loading, C_Initialize, session or login)",
     "call": " while the call under test was running",
+    PROBE_PHASE_LARGE: " while the call under test was running",
     "closing": " after the calls of the probe had returned, while it was closing",
 }
 
@@ -211,11 +227,8 @@ def _report_killed_from_outside(
 
 def _probe_limit_note(stderr: str) -> str:
     """Why the runner gave a probe less than the common limit, as a suffix for the headline."""
-    for line in reversed(stderr.splitlines()):
-        if line.startswith(PROBE_LIMIT_MARKER):
-            note = line.removeprefix(PROBE_LIMIT_MARKER)
-            return f" ({note})" if note else ""
-    return ""
+    note = _last_note(stderr, PROBE_LIMIT_MARKER)
+    return f" ({note})" if note else ""
 
 
 def _crash_headline(
@@ -393,6 +406,26 @@ def assert_subprocess_completed(
             stderr=stderr,
             context=context,
             classification_detail={"probe_incomplete": True, "termination": termination},
+        )
+    if (
+        termination_kind == "timeout"
+        and crash_phase is None
+        and _probe_phase(stderr) == PROBE_PHASE_LARGE
+    ):
+        # The memory is really there, so the module may work on it, for as long as it needs.
+        doing = probe_progress(stderr)
+        fail_as(
+            "probe_incomplete",
+            label=context,
+            summary=(
+                f"{context}: the call did not return within the time limit, and how it would "
+                f"have ended is unknown{_probe_limit_note(stderr)}. {doing}. PKCS#11 sets no "
+                "time limit for such a large request, so this alone is no proof of a "
+                "hang\n"
+                f"stdout: {_format_subprocess_stream(stdout)}\n"
+                f"stderr: {_format_subprocess_stream(stderr)}"
+            ),
+            detail={"probe_incomplete": True, "termination": termination, "progress": doing},
         )
     if termination_kind in {"signal", "exception", "timeout", "abrupt_exit"}:
         # The module hung on the probe input (subprocess timed out without

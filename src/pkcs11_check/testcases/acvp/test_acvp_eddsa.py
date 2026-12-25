@@ -26,7 +26,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
     CKA_SIGN,
@@ -59,6 +59,7 @@ from pkcs11_check.testcases._signature_policy import (
     SIGNATURE_REJECT_RVS,
     signature_rejected_or_xfail,
 )
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp._eddsa_helpers import (
     load_eddsa_keygen_vectors,
@@ -278,6 +279,19 @@ class TestEdDsaKeyVer:
                 if not vec["expected_pass"]:
                     if is_known_error(e, _KEYVER_IMPORT_REJECT_RVS):
                         return
+                    if isinstance(e, CkrAssertionError) and is_clean_refusal(e):
+                        # The key is invalid, so this is no refusal of a valid request.
+                        label = f"{vec_id}: invalid EdDSA public key"
+                        xfail_as(
+                            "nonspec_reject",
+                            kind="crypto",
+                            label=label,
+                            operation="C_CreateObject",
+                            inherit_mechanism=False,
+                            actual=e.rv,
+                            summary=f"{label} refused with {refusal_name(e.rv)}, "
+                            "so the reason is unproven",
+                        )
                 else:
                     xfail_if_known_ckr(
                         e,

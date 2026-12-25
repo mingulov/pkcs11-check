@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
@@ -2123,6 +2124,8 @@ class TestMessageEncrypt:
                 # init — usage enforcement bypass on the v3.0 message API.
                 from pkcs11_check.compliance import ComplianceLevel, note
 
+                _end_message_operation(rs, "C_MessageEncryptFinal")
+                fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
                 note(
                     "C_MessageEncryptInit accepted CKA_ENCRYPT=False key — "
                     "key-usage enforcement bypass on the v3.0 message-"
@@ -2131,7 +2134,6 @@ class TestMessageEncrypt:
                     ComplianceLevel.CRITICAL,
                     reference="PKCS#11 v3.2 (CKA_ENCRYPT enforcement for message-based encryption)",
                 )
-                _end_message_operation(rs, "C_MessageEncryptFinal")
                 classify(
                     "self_contradiction",
                     kind="policy",

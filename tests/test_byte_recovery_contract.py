@@ -697,7 +697,8 @@ def test_control_digest_unsupported_skip_names_rv() -> None:
 @pytest.mark.parametrize(
     ("rv", "wanted"),
     [
-        (int(CKR_FUNCTION_FAILED), Skipped),
+        (int(CKR_KEY_SIZE_RANGE), Skipped),
+        (int(CKR_FUNCTION_FAILED), XFailed),
         (int(CKR_DEVICE_ERROR), XFailed),
         (0x80000010, XFailed),
         (0x1234, Failed),

@@ -770,7 +770,6 @@ class TestRSAModulusBits:
     def test_imported_known_modulus_bits(self, p11_raw_session: Any) -> None:
         """Imported known RSA public key reports MODULUS_BITS (bits omitted)."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         n, n_bytes, e_bytes = _known_rsa_public()
         handle = _import_known_rsa_public_or_xfail(
             rs, n_bytes, e_bytes, purpose="QC7b known RSA public import"
@@ -795,7 +794,6 @@ class TestRSAModulusBits:
         RV; acceptance requires bits/modulus integer equality.
         """
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         n, n_bytes, e_bytes = _known_rsa_public()
         handle = _import_known_rsa_public_or_xfail(
             rs, b"\x00" + n_bytes, e_bytes, purpose="QC7b padded RSA public import"

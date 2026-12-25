@@ -150,6 +150,8 @@ def test_disposable_native_receipt_is_private_scoped_and_transient(tmp_path: Pat
         assert args[args.index("--recover-mode") + 1] == "off"
         assert args[args.index("--pin") + 1] == ""
         assert args[args.index("--so-pin") + 1] == ""
+        # Given, so that no variable and no file changes how much is measured.
+        assert args[args.index("--max-crashes-per-file") + 1] == "10"
         assert len(args[args.index("--") + 1 :]) == 2
         assert {_case_tail(n) for n in args[-2:]} == {_CTS, _SINGLE}
         (run / "report.jsonl").write_bytes(raw)

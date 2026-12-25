@@ -27,7 +27,8 @@ import os
 import sys
 import threading
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from typing import Any, NoReturn
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
@@ -46,7 +47,7 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair,
     generate_random,
 )
-from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, was_accepted
+from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, last_asked, was_accepted
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
@@ -71,6 +72,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_RANDOM_NO_RNG,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
 from pkcs11_check.testcases._probes._emit import emit_harness_error, mark_python_finalized
@@ -208,7 +210,7 @@ class LeftOut:
 
     def is_missing(self, step: str, rv: int, function: str, mechanism: int | None = None) -> bool:
         """Whether ``step`` may be left out after ``function`` returned ``rv``."""
-        asked = Asked(function, mechanism)
+        asked = last_asked(function, mechanism, rv)
         if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(asked, rv):
             return False
         self._steps.append((step, asked))
@@ -218,6 +220,20 @@ class LeftOut:
         """The steps left out by one thread that the module accepted from another."""
         code = int(CKR_FUNCTION_NOT_SUPPORTED)
         return [step for step, asked in self._steps if was_accepted(asked, code)]
+
+
+@contextmanager
+def _may_want_a_login(step: str, pin: bytes | None) -> Iterator[None]:
+    """Leave out what a token refuses for want of a login that nobody can do.
+
+    The parent judges the refusal: it knows what worked without a login elsewhere.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if pin is not None or exc.rv != CKR_USER_NOT_LOGGED_IN:
+            raise
+        _say(f"STIMULUS_SKIPPED:{step}:0x{exc.rv:08x}")
 
 
 def _worker(
@@ -242,7 +258,8 @@ def _worker(
             login_user(raw, sh, CKU_USER, pin)
         if stimulus["random"]:
             op = "random"
-            generate_random(raw, sh, 64)
+            with _may_want_a_login(op, pin):
+                generate_random(raw, sh, 64)
         handles: list[int] = []
         if stimulus["aes"] and _in_time(pace.time_left() > 0, "aes"):
             op = "aes_keygen"
@@ -283,7 +300,8 @@ def _worker(
             # stimulus -- mirroring the RSA precedent, which excludes
             # CKR_MECHANISM_INVALID from capability refusals.
             op = "digest"
-            digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)
+            with _may_want_a_login(op, pin):
+                digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)
         for handle in handles:
             op = "destroy"
             drv = destroy_quietly(raw, sh, handle)
@@ -528,8 +546,8 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             # which would contradict this terminal).
             _say(f"CLEANUP_FAILED:close:0x{probe_close_rv:08x}:random=0x{probe_rv:08x}")
             return
-        if probe_rv == int(CKR_OK):
-            pass  # The flag lies but the RNG works.
+        if probe_rv == int(CKR_OK) or (pin is None and probe_rv == int(CKR_USER_NOT_LOGGED_IN)):
+            pass  # The flag lies but the RNG works, or the threads meet the refusal again.
         elif probe_rv in _RNG_ABSENCE_RVS:
             # Random numbers are only one way to give the threads something to do.
             stimulus["random"] = False

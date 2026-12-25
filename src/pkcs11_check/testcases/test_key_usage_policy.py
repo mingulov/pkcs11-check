@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases.conftest import (
@@ -289,6 +290,8 @@ class TestAESKeyUsagePolicy:
             # DecryptInit should fail with KEY_FUNCTION_NOT_PERMITTED
             mech = cipher.packed()
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_DECRYPT, False, "C_GenerateKey")
             _classify_policy_negative_rv(
                 rv,
                 operation="C_DecryptInit",
@@ -338,6 +341,8 @@ class TestAESKeyUsagePolicy:
 
             mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
@@ -367,6 +372,8 @@ class TestAESKeyUsagePolicy:
         try:
             mech = cipher.packed()
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
@@ -432,13 +439,17 @@ class TestGivenKeyUsagePolicy:
             block = bytes(16)
             if allowed == "encrypt":
                 cipher.encrypt(rs, key, block)
-                refused, init = "decrypt", rs.raw.C_DecryptInit
+                refused, init, attribute = "decrypt", rs.raw.C_DecryptInit, CKA_DECRYPT
             else:
                 cipher.decrypt(rs, key, block)
-                refused, init = "encrypt", rs.raw.C_EncryptInit
+                refused, init, attribute = "encrypt", rs.raw.C_EncryptInit, CKA_ENCRYPT
             operation = f"C_{refused.capitalize()}Init"
+            rv = init(rs.sh, cipher.packed().byref(), key)
+            if rv == CKR_OK:
+                maker = "C_CreateObject" if way == "imported" else "C_UnwrapKey"
+                fail_if_made_differently(rs, key, attribute, False, maker)
             _classify_policy_negative_rv(
-                init(rs.sh, cipher.packed().byref(), key),
+                rv,
                 operation=operation,
                 mechanism=name,
                 label=f"{operation} on an {way} AES key with CKA_{refused.upper()}=FALSE",
@@ -550,6 +561,8 @@ class TestRSAKeyUsagePolicy:
                 # Without CKF_ENCRYPT this refusal says nothing about the key policy.
                 classification.raise_strongest(hard_records)
                 skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_ENCRYPT)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, pub, CKA_ENCRYPT, False, "C_GenerateKeyPair")
             _classify_policy_negative_rv(
                 rv,
                 operation="C_EncryptInit",
@@ -634,6 +647,8 @@ class TestRSAKeyUsagePolicy:
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), priv)
+            if rv == CKR_OK:
+                fail_if_made_differently(rs, priv, CKA_SIGN, False, "C_GenerateKeyPair")
             _classify_policy_negative_rv(
                 rv,
                 operation="C_SignInit",

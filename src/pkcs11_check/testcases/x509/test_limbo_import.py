@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify
-from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
@@ -24,17 +23,14 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_FUNCTION_FAILED,
-    CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._import_negotiation import RefusalCodes
-from pkcs11_check.testcases.conftest import assert_correct, is_known_error, is_known_refusal
+from pkcs11_check.testcases.conftest import assert_correct, is_known_error
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_raw,
-    judge_refused_failure_cert,
+    judge_refused_certificate,
     load_limbo_testcases,
     pem_to_der,
     portable_label,
@@ -128,7 +124,6 @@ class TestLimboCertImport:
         if not der:
             pytest.skip("Failed to decode peer certificate PEM")
 
-        h = None
         try:
             h = import_cert_raw(
                 rs,
@@ -138,6 +133,10 @@ class TestLimboCertImport:
                     CKA_TOKEN: False,
                 },
             )
+        except AssertionError as e:
+            judge_refused_certificate(e, tc["id"], valid=tc["expected_result"] != "FAILURE")
+            return
+        try:
             # Sanity: label round-trips
             attrs = read_attributes(rs.raw, rs.sh, h, [CKA_LABEL])
             label = attr_or_record(
@@ -157,39 +156,8 @@ class TestLimboCertImport:
                     inherit_mechanism=False,
                     kind="metadata",
                 )
-
-        except AssertionError as e:
-            if is_known_refusal(
-                e,
-                {
-                    CKR_TEMPLATE_INCONSISTENT,
-                    CKR_ATTRIBUTE_VALUE_INVALID,
-                    CKR_FUNCTION_FAILED,
-                },
-            ):
-                if tc["expected_result"] == "FAILURE":
-                    note(
-                        f"Module rejected {tc['id']} on import "
-                        f"({str(e).split(';')[0]}) - above spec for storage",
-                        ComplianceLevel.VENDOR,
-                    )
-                else:
-                    # Phase 5 P1a: a clean CKR rejection of a Limbo-valid cert is
-                    # provider-incompleteness (stricter than required for storage)
-                    # -> xfail, not a hard fail. Non-CKR errors re-raise below.
-                    classify(
-                        "not_operational",
-                        kind="metadata",
-                        summary=(
-                            f"module cleanly rejected a Limbo-valid cert"
-                            f" {tc['id']} on raw import: {e}"
-                        ),
-                    )
-            else:
-                raise
         finally:
-            if h is not None:
-                destroy_quietly(rs.raw, rs.sh, h)
+            destroy_quietly(rs.raw, rs.sh, h)
 
     @pytest.mark.parametrize(
         "tc",
@@ -237,20 +205,8 @@ class TestLimboCertImport:
                         raise
 
             except AssertionError as e:
-                if is_known_refusal(
-                    e,
-                    {
-                        CKR_TEMPLATE_INCONSISTENT,
-                        CKR_ATTRIBUTE_VALUE_INVALID,
-                        CKR_FUNCTION_FAILED,
-                    },
-                ):
-                    note(
-                        f"Module rejected trusted CA cert {label} ({str(e).split(';')[0]})",
-                        ComplianceLevel.VENDOR,
-                    )
-                else:
-                    raise
+                # Nobody says which certificate of a rejected chain is the bad one.
+                judge_refused_certificate(e, label, valid=False)
             finally:
                 if h is not None:
                     destroy_quietly(rs.raw, rs.sh, h)
@@ -269,7 +225,6 @@ def test_import_limbo_failure_cert_raw(
     if not der:
         pytest.skip("Failed to decode PEM")
 
-    h = None
     try:
         h = import_cert_raw(
             rs,
@@ -279,6 +234,10 @@ def test_import_limbo_failure_cert_raw(
                 CKA_TOKEN: False,
             },
         )
+    except AssertionError as e:
+        judge_refused_certificate(e, tc["id"], valid=False)
+        return
+    try:
         # Cert stored - verify VALUE round-trips
         attrs = read_attributes(rs.raw, rs.sh, h, [CKA_VALUE])
         stored_value = attr_or_record(
@@ -300,8 +259,5 @@ def test_import_limbo_failure_cert_raw(
                 ),
             )
 
-    except AssertionError as e:
-        judge_refused_failure_cert(e, tc["id"])
     finally:
-        if h is not None:
-            destroy_quietly(rs.raw, rs.sh, h)
+        destroy_quietly(rs.raw, rs.sh, h)
