@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.raw.recipes import RSAUsage
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -19,10 +20,13 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_RSA_PKCS,
     CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SIGNATURE_INVALID,
 )
-from pkcs11_check.testcases import test_verify_signature
+from pkcs11_check.testcases import _unjudged_refusal, test_verify_signature
 from tests._skip_assert import assert_skips
 
 
@@ -183,3 +187,67 @@ def test_verify_signature_wrong_sig_device_error_is_xfail(
 
     with pytest.raises(pytest.xfail.Exception, match="CKR_DEVICE_ERROR"):
         test_verify_signature.TestVerifySignatureRoundtrip().test_verify_signature_wrong_sig(rs)
+
+
+_INIT, _VERIFY = "C_VerifySignatureInit", "C_VerifySignature"
+_UPDATE, _FINAL = "C_VerifySignatureUpdate", "C_VerifySignatureFinal"
+
+
+def _genuine(monkeypatch: pytest.MonkeyPatch, test: str, answers: dict[str, int]) -> None:
+    """Run ``test`` on a module that gives ``answers``, and CKR_OK for every other call."""
+    calls = {
+        name: lambda *_args, rv=int(answers.get(name, CKR_OK)): rv
+        for name in (_INIT, _VERIFY, _UPDATE, _FINAL)
+    }
+    rs = SimpleNamespace(
+        raw=SimpleNamespace(available_function_names=lambda: set(calls), **calls),
+        sh=1,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda _m, _f: True,
+    )
+    monkeypatch.setattr(test_verify_signature, "gen_rsa_keypair", lambda *_a, **_k: (10, 11))
+    monkeypatch.setattr(test_verify_signature, "sign_single", lambda *_a, **_k: b"\x01" * 256)
+    monkeypatch.setattr(test_verify_signature, "destroy_quietly", lambda *_args: None)
+    getattr(test_verify_signature.TestVerifySignatureRoundtrip(), test)(rs)
+
+
+_SINGLE, _PARTS = "test_verify_signature_single_shot", "test_verify_signature_multipart"
+
+
+@pytest.mark.parametrize("test", [_SINGLE, _PARTS])
+def test_a_mechanism_that_is_not_offered_there_is_no_failure(
+    monkeypatch: pytest.MonkeyPatch, test: str
+) -> None:
+    """No flag speaks for C_VerifySignatureInit, so the common rule judges the refusal."""
+    with pytest.raises(CkrAssertionError) as caught:
+        _genuine(monkeypatch, test, {_INIT: int(CKR_MECHANISM_INVALID)})
+    assert caught.value.operation == _INIT
+    verdict = _unjudged_refusal.judge(caught.value, lambda _mechanism: True)
+    assert verdict is not None
+    assert verdict[0] == "xfail"
+    assert _INIT in verdict[1]
+
+
+@pytest.mark.parametrize(
+    ("test", "function"), [(_SINGLE, _VERIFY), (_PARTS, _UPDATE), (_PARTS, _FINAL)]
+)
+def test_a_later_step_names_its_function(
+    monkeypatch: pytest.MonkeyPatch, test: str, function: str
+) -> None:
+    """A clean refusal is an expected failure, and a genuine signature is never invalid."""
+    expected = {
+        int(CKR_FUNCTION_NOT_SUPPORTED): ("not_operational", "xfail"),
+        int(CKR_SIGNATURE_INVALID): ("wrong_result", "fail"),
+        int(CKR_OPERATION_NOT_INITIALIZED): ("self_contradiction", "fail"),
+        0x1234: ("self_contradiction", "fail"),
+    }
+    seen = {}
+    for rv in expected:
+        classification.clear()
+        with pytest.raises((pytest.fail.Exception, pytest.xfail.Exception)):
+            _genuine(monkeypatch, test, {function: rv})
+        (record,) = classification.get_records()
+        assert record.operation == function
+        seen[rv] = (record.reason, record.outcome)
+    classification.clear()
+    assert seen == expected
