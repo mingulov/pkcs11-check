@@ -54,6 +54,14 @@ def test_runs_wait_in_one_queue_and_none_is_dropped(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", _AUTOMATIC)
+def test_a_run_may_only_read_the_repository(name: str) -> None:
+    workflow = _workflow(_WORKFLOWS / name)
+    only_read = {"contents": "read"}
+    assert workflow["permissions"] == only_read
+    assert all(job.get("permissions", only_read) == only_read for job in workflow["jobs"].values())
+
+
+@pytest.mark.parametrize("name", _AUTOMATIC)
 def test_a_run_has_few_jobs_at_a_time(name: str) -> None:
     jobs = _workflow(_WORKFLOWS / name)["jobs"]
     first = {job for job, body in jobs.items() if "needs" not in body}
