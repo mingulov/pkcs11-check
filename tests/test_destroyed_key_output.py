@@ -239,6 +239,11 @@ def test_a_wrong_result_with_ckr_ok_fails(monkeypatch: pytest.MonkeyPatch, name:
     assert _outcome(monkeypatch, name, "garbage") == ("fail", reason)
     record = C.get_records()[-1]
     assert (record.kind, record.severity) == ("crypto", "CRITICAL")
+    assert "corrupted" not in f"{record.label} {record.summary}"  # nobody knows the cause
+    if name not in _ACCEPTED_WRONG_INPUT:
+        live = name in ("encrypt_ECB", "decrypt_ECB")
+        assert ("differs from that of the live key" in record.label) == live
+        assert ("not asked" in record.label) != live
 
 
 def test_a_genuine_rsa_ciphertext_called_invalid_is_no_pass(

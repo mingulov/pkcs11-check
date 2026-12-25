@@ -135,14 +135,11 @@ def _parse_line(output: str, prefix: str) -> str | None:
     return None
 
 
-def _fail_wrong_output(label: str, operation: str, mechanism: str) -> None:
+def _fail_wrong_output(label: str, wrong: str, operation: str, mechanism: str) -> None:
     fail_as(
         "self_contradiction",
         kind="crypto",
-        label=(
-            f"{label} after C_DestroyObject produced output differing"
-            " from the output of the live key (use-after-free corrupted the key)"
-        ),
+        label=f"{label} finished after C_DestroyObject with {wrong}",
         operation=operation,
         mechanism=mechanism,
         actual=CKR_OK,
@@ -153,7 +150,11 @@ def _check_output(out: str, prefix: str, *, label: str, operation: str, mechanis
     """An operation that finishes after the destroy must give what the live key gives."""
     expected, output = _parse_line(out, "EXPECTED:"), _parse_line(out, prefix)
     if expected is not None and output is not None and expected != output:
-        _fail_wrong_output(label, operation, mechanism)
+        live = _parse_line(out, "EXPECTED_FROM:") == "live key"
+        wrong = "an output that differs from that of the live key"
+        if not live:
+            wrong = "a wrong output; the module was not asked for it with the live key"
+        _fail_wrong_output(label, wrong, operation, mechanism)
 
 
 def _check_ecdsa_signature(out: str) -> None:
@@ -184,7 +185,8 @@ def _check_ecdsa_signature(out: str) -> None:
     except MalformedSignature:
         valid = False
     if not valid:
-        _fail_wrong_output(label, "C_Sign", "CKM_ECDSA")
+        wrong = "a wrong signature; the module was not asked for one with the live key"
+        _fail_wrong_output(label, wrong, "C_Sign", "CKM_ECDSA")
 
 
 # ---------------------------------------------------------------------------

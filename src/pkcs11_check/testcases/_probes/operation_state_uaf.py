@@ -8,7 +8,8 @@ state.  A conformant module either refuses the destroy, returns a clean error, o
 (snapshot-based) completes normally -- the one hard requirement is no crash.
 
 Output protocol lines: ``DESTROY_RV:0x...``, ``SIGN_RV:0x...``, ``ENCRYPT_RV:0x...``,
-``SETUP_XFAIL:...`` etc.; ``EXPECTED:<hex>`` is the right output, ``SIGN_OUT:<hex>``,
+``SETUP_XFAIL:...`` etc.; ``EXPECTED:<hex>`` is the right output (with
+``EXPECTED_FROM:live key`` if the module itself gave it), ``SIGN_OUT:<hex>``,
 ``ENCRYPT_CT:<hex>`` and ``DECRYPT_OUT:<hex>`` the output after the destroy, and
 ``EC_POINT:<hex>`` the public key of an ECDSA signature (empty: not readable).
 
@@ -171,6 +172,7 @@ def _live_output(raw: Any, sh: int, op: str, mech: CK_MECHANISM, key: int, data:
     buffer = (ctypes.c_ubyte * length.value)()
     if call(sh, data, len(data), buffer, ctypes.byref(length)) == CKR_OK:
         print("EXPECTED:" + bytes(buffer[: length.value]).hex())
+        print("EXPECTED_FROM:live key")
 
 
 def _expect_hmac(raw: Any, sh: int, mech: CK_MECHANISM, key: int, value: Any, data: Any) -> None:
