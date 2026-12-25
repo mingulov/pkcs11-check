@@ -153,6 +153,15 @@ def test_accepted_size_fails(name: str, monkeypatch: pytest.MonkeyPatch) -> None
     assert found.severity == ("MEDIUM" if ignored else "CRITICAL")
 
 
+def test_a_crash_after_the_answer_is_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module may accept the size, and only then use the memory that it did not get."""
+    crashed = ProbeResult(-11, "rv=0\n", "")
+    monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: crashed)
+    C.clear()
+    with pytest.raises(pytest.fail.Exception, match="signal 11"):
+        assert_runs(_key_size("DES3"))
+
+
 @pytest.mark.parametrize("name", _CASES)
 def test_undefined_code_fails(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     _answer(monkeypatch, f"rv={_UNDEFINED}\n")

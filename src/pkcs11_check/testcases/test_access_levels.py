@@ -658,7 +658,7 @@ class TestPublicSessionVisibility:
                 }
             )
             found = find_objects(rs.raw, pub_sh, tmpl)
-            fail_if_public(rs, pub_sh, found)
+            fail_if_public(rs, pub_sh, found, label)
             assert len(found) == 0, "CKA_PRIVATE=True object visible in public session"
         finally:
             close_session_quietly(rs.raw, pub_sh)
@@ -2443,7 +2443,7 @@ class TestAccessLevelMatrix:
                 }
             )
             found = find_objects(rs.raw, s2, tmpl)
-            fail_if_public(rs, s2, found)
+            fail_if_public(rs, s2, found, label)
             assert len(found) == 0, "Token-private object visible in public session"
         finally:
             close_session_quietly(rs.raw, s2)
@@ -2496,7 +2496,7 @@ class TestAccessLevelMatrix:
 
             # Should be invisible
             found = find_objects(rs.raw, s1, tmpl)
-            fail_if_public(rs, s1, found)
+            fail_if_public(rs, s1, found, label)
             assert len(found) == 0, "Session-private object visible after logout"
         finally:
             _logout_safe(rs.raw, s1)

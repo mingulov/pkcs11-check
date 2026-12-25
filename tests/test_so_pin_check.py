@@ -98,12 +98,28 @@ def test_what_the_one_so_login_finds(
     assert token.said == [*_USER_LOGIN, _SO_LOGIN]
 
 
-@pytest.mark.parametrize("answer", [ck.CKR_FUNCTION_FAILED, ck.CKR_GENERAL_ERROR, 0x1234], ids=str)
-def test_a_login_that_fails_without_a_reason(monkeypatch: pytest.MonkeyPatch, answer: int) -> None:
+@pytest.mark.parametrize(
+    ("answer", "may_be_the_pin"),
+    [
+        (ck.CKR_FUNCTION_FAILED, True),
+        (ck.CKR_GENERAL_ERROR, True),
+        (ck.CKR_DEVICE_ERROR, True),
+        (0x1234, True),
+        (0x80000001, True),
+        (ck.CKR_USER_TYPE_INVALID, False),
+        (ck.CKR_FUNCTION_NOT_SUPPORTED, False),
+        (ck.CKR_SESSION_HANDLE_INVALID, False),
+    ],
+    ids=str,
+)
+def test_a_login_that_fails_without_a_reason(
+    monkeypatch: pytest.MonkeyPatch, answer: int, may_be_the_pin: bool
+) -> None:
     """Some modules give a wrong PIN such a code, so the warning has to say what to check."""
     found = _probe(monkeypatch, _Token(user=int(answer)))
     assert found.status == "error"
-    assert ckr_name(int(answer)) in found.detail and "the PIN may be wrong" in found.detail
+    assert ckr_name(int(answer)) in found.detail
+    assert ("the PIN may be wrong" in found.detail) is may_be_the_pin
 
 
 @pytest.mark.parametrize(

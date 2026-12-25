@@ -257,7 +257,8 @@ def _may_be_in_use(rs: Any, attrs: Mapping[Any, Any], *, ask_again: bool = True)
     affair, so any object of the class counts. Private objects are seen by the user only.
 
     Without ``ask_again`` an earlier answer is used while no call changed the token since then.
-    That is not enough for a failure: somebody else may use the token too.
+    That is not enough for a request that was accepted before: whether it is a failure now
+    depends on the answer, and somebody else may use the token too.
     """
     from pkcs11_check.raw.pack import template
     from pkcs11_check.raw.recipes import find_objects, pack_attrs
@@ -594,9 +595,9 @@ def create_object_negotiated(
         # What this process had accepted may still exist, so that this one is a duplicate.
         kinds = tuple(kind for kind in dict.fromkeys(kinds) if kind not in ever_accepted)
         proven_working = takes_new or _still_takes_what_it_took(rs, base, purpose)
-        stopped = seen_accepted and not proven_working and not excused
+        stopped = seen_accepted and not proven_working
         if stopped and takes_new is not False:
-            excused = _may_be_in_use(rs, base)
+            excused = _may_be_in_use(rs, base)  # an earlier answer neither blames nor excuses
             stopped = not excused
         unless = () if excused else kinds
         for each in refusals:

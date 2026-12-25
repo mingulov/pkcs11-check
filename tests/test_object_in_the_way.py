@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import itertools
 from collections import Counter
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,6 +33,7 @@ class _Token:
         self.asked: Counter[str] = Counter()
         self.found: list[int] = []
         self.search_code = int(ck.CKR_OK)
+        self.takes_nothing = False
         self.handles = itertools.count(7)
         table = ctypes.create_string_buffer(8192)
         self.raw = RawPKCS11(funclist_ptr=ctypes.addressof(table))
@@ -49,7 +51,11 @@ class _Token:
     def C_CreateObject(self, _sh: int, attrs: Any, count: int, out: Any) -> int:  # noqa: N802
         sent = _read(attrs, count)
         points = [each.get(int(ck.CKA_EC_POINT)) for each in self.live.values()]
-        if sent[int(ck.CKA_EC_PARAMS)] != GOOD or sent[int(ck.CKA_EC_POINT)] in points:
+        if (
+            self.takes_nothing
+            or sent[int(ck.CKA_EC_PARAMS)] != GOOD
+            or sent[int(ck.CKA_EC_POINT)] in points
+        ):
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
         out._obj.value = next(self.handles)
         self.live[out._obj.value] = sent
@@ -57,6 +63,15 @@ class _Token:
 
     def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
         del self.live[handle]
+        return int(ck.CKR_OK)
+
+    def C_SetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+        return int(ck.CKR_OK)
+
+    def C_CloseSession(self, _sh: int) -> int:  # noqa: N802
+        return int(ck.CKR_OK)
+
+    def C_CloseAllSessions(self, _slot: int) -> int:  # noqa: N802
         return int(ck.CKR_OK)
 
     def C_Logout(self, _sh: int) -> int:  # noqa: N802
@@ -130,31 +145,102 @@ def test_an_object_in_the_way_excuses_every_refusal_while_it_is_there(token: _To
     """The reason of the search: this token has the key already, and takes no second one."""
     point = b"\x04" + bytes(range(16))
     handle = recipes.create_object(token.raw, 1, _key(point, GOOD))
-    assert [token.refuse(point, GOOD) for _ in range(20)] == [True] * 20
+    assert [token.refuse(point) for point in _points(20)] == [True] * 20
     assert token.asked[SEARCH] == 1
+    assert token.refuse(point, GOOD)
     recipes.destroy_quietly(token.raw, 1, handle)
-    assert not token.refuse(b"another point", UNKNOWN), "nothing is in the way any more"
-    assert token.asked[SEARCH] == 2
+    searches = token.asked[SEARCH]
+    assert not token.refuse(b"another point"), "nothing is in the way any more"
+    assert token.asked[SEARCH] == searches + 1
+
+
+def test_no_failure_is_excused_with_a_remembered_answer(token: _Token) -> None:
+    """Another program removed the object, and the token does not take the key any more."""
+    point = b"\x04" + bytes(range(16))
+    handle = recipes.create_object(token.raw, 1, _key(point, GOOD))
+    assert token.refuse(b"another point")
+    del token.live[handle]
+    token.takes_nothing = True
+    with pytest.raises(negotiation.RefusedImportError) as caught:
+        negotiation.create_object_negotiated(token.rs, _key(point, GOOD))
+    assert caught.value.accepted_before, "it took this key earlier, and nothing is in the way"
 
 
 def test_an_object_that_comes_later_is_seen(token: _Token) -> None:
     point = b"\x04" + bytes(range(16))
     assert not token.refuse(point)
     recipes.create_object(token.raw, 1, _key(point, GOOD))
-    assert token.refuse(point, GOOD)
+    assert token.refuse(b"another point")
     assert token.asked[SEARCH] == 2
+
+
+def test_an_object_in_the_way_is_no_excuse_if_no_new_key_is_taken(token: _Token) -> None:
+    """A new secret key can be tried, with a new name and value, and that says more."""
+    key = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_GENERIC_SECRET}
+    key |= {ck.CKA_TOKEN: False, ck.CKA_VALUE: bytes(range(16)), ck.CKA_EC_PARAMS: GOOD}
+    key |= {ck.CKA_EC_POINT: b"", ck.CKA_LABEL: b"a name"}
+    recipes.create_object(token.raw, 1, key)
+    token.takes_nothing = True
+    with pytest.raises(negotiation.RefusedImportError) as caught:
+        negotiation.create_object_negotiated(token.rs, key)
+    assert token.live, "the first key is still there"
+    assert caught.value.accepted_before
 
 
 def test_a_name_in_use_is_looked_up_for_each_name(token: _Token) -> None:
     assert not token.refuse(b"a", CKA_LABEL=b"one")
-    recipes.create_object(token.raw, 1, {**_key(b"b", GOOD), ck.CKA_CLASS: ck.CKO_PRIVATE_KEY})
-    recipes.create_object(
-        token.raw,
-        1,
-        {**_key(b"c", GOOD, CKA_LABEL=b"two"), ck.CKA_CLASS: ck.CKO_PRIVATE_KEY},
-    )
+    token.live[99] = {int(ck.CKA_LABEL): b"two"}  # by another program, before the first search
     found = [token.refuse(b"a", CKA_LABEL=name) for name in (b"one", b"two", b"one", b"two")]
     assert found == [False, True, False, True]
+
+
+def _set_an_attribute(token: _Token, handle: int) -> None:
+    token.raw.C_SetAttributeValue(1, handle, None, 0)
+
+
+def _destroy_a_found_object(token: _Token, _handle: int) -> None:
+    token.live[99] = {}
+    token.raw.C_DestroyObject(1, 99)
+
+
+def _close_the_session_of_an_object(token: _Token, _handle: int) -> None:
+    """A token object made there stays, although nothing knows its handle any more."""
+    known_state.session_opened(2, 0, True)
+    recipes.create_object(token.raw, 2, _key(b"c", GOOD))
+    token.raw.C_CloseSession(2)
+
+
+def _close_all_sessions(token: _Token, _handle: int) -> None:
+    token.raw.C_CloseAllSessions(0)
+    known_state.session_opened(1, 0, True)
+    known_state.logged_in(1, int(ck.CKU_USER))
+
+
+def _put_another_object_in_its_place(token: _Token, handle: int) -> None:
+    recipes.destroy_quietly(token.raw, 1, handle)
+    token.handles = iter([handle])
+    assert recipes.create_object(token.raw, 1, _key(b"d", GOOD)) == handle
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _set_an_attribute,
+        _destroy_a_found_object,
+        _close_the_session_of_an_object,
+        _close_all_sessions,
+        _put_another_object_in_its_place,
+    ],
+)
+def test_the_token_is_asked_again_after(
+    token: _Token, change: Callable[[_Token, int], None]
+) -> None:
+    handle = recipes.create_object(token.raw, 1, _key(b"b", GOOD))
+    token.refuse(b"a")
+    change(token, handle)
+    searches = token.asked[SEARCH]
+    token.refuse(b"a")
+    assert token.asked[SEARCH] == searches + 1
 
 
 def test_what_a_child_process_left_is_seen(token: _Token) -> None:

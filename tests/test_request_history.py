@@ -373,6 +373,13 @@ def test_a_similar_object_is_only_mentioned(record: dict[str, Any], shown: bool)
         assert json.dumps(record).count("took a similar object") == places * shown
 
 
+@pytest.mark.parametrize("reason", ["not_operational", "nonspec_reject", "honest_deviation"])
+def test_a_contradiction_is_a_failure_whatever_the_test_said(reason: str) -> None:
+    record = _refused(reason)
+    assert history._change_record(record, replace(NOTE, fails=True))
+    assert record["outcome"] == "failed" and "wasxfail" not in record
+
+
 def test_many_changes_are_counted_and_not_listed() -> None:
     lines = list(history.describe_changes([replace(NOTE, fails=True)] * 25 + [NOTE]))
     assert len(lines) == 22 and "5 more" in lines[20]

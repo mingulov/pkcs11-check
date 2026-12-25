@@ -13,7 +13,7 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import told_attribute
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_PRIVATE, CKA_SENSITIVE
+from pkcs11_check.raw.types_std import CKA_LABEL, CKA_PRIVATE, CKA_SENSITIVE
 
 #: These protect an object if they are true. The others allow something.
 _PROTECTIONS = (CKA_PRIVATE, CKA_SENSITIVE)
@@ -41,9 +41,16 @@ def fail_if_made_differently(
     fail_if_other(told, attribute, asked, maker)
 
 
-def fail_if_public(rs: Any, session: int, keys: Iterable[int]) -> None:
-    """Before a search is blamed that shows ``keys``, which were generated as private ones."""
-    for key in keys:
+def fail_if_public(rs: Any, session: int, found: Iterable[int], label: str) -> None:
+    """Before a search is blamed that shows ``found``: was the key with ``label`` made public?
+
+    The test generated it as a private one, under a label of its own. A search that ignores its
+    template also shows what somebody else made.
+    """
+    for key in found:
+        its = told_before_a_failure(rs, key, CKA_LABEL, session=session)
+        if its not in (label, label.encode()):
+            continue
         fail_if_made_differently(rs, key, CKA_PRIVATE, True, "C_GenerateKey", session=session)
 
 

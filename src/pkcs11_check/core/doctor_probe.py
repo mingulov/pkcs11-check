@@ -36,7 +36,7 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, is_standard_ckr
 from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
 
 if TYPE_CHECKING:
@@ -145,8 +145,15 @@ def _said(rv: int) -> str:
 
 
 def _unclear_login(rv: int) -> LoginProbe:
-    """The login failed with a code that is not about the PIN: some modules say no more."""
-    return LoginProbe("error", f"{_said(rv)}; the PIN may be wrong")
+    """The login failed with a code that is not about the PIN.
+
+    Some modules answer a wrong PIN with an error that gives no reason, or one of their own.
+    """
+    from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR
+
+    no_reason = (CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR)
+    names_a_reason = is_standard_ckr(rv) and rv not in no_reason
+    return LoginProbe("error", _said(rv) + ("" if names_a_reason else "; the PIN may be wrong"))
 
 
 def _pin_refusal(rv: int) -> LoginProbe | None:

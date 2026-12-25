@@ -39,6 +39,7 @@ class _Token(FakeToken):
         self.user = True
         self.reads: Counter[int] = Counter()
         self.found: list[int] = []
+        self.ended: list[int] = []
 
     def _store(self, attrs: Any, out: Any) -> int:
         kept = {name: value for name, value in self.instead.items() if name in attrs}
@@ -77,7 +78,8 @@ class _Token(FakeToken):
         self.found = [
             handle
             for handle, its in self.objects.items()
-            if wanted <= {k: v for k, v in its.items() if isinstance(v, bytes)}.items()
+            if "search_ignores_template" in self.bugs
+            or wanted <= {k: v for k, v in its.items() if isinstance(v, bytes)}.items()
             and not (hidden and its.get(private) == b"\x01")
             and not ("search_hides_public" in self.bugs and not self.user)
         ]
@@ -161,7 +163,7 @@ _CASES = [
     _Case(_MESSAGE, ck.CKA_ENCRYPT, "C_MessageEncryptInit"),
     _Case(_CERTIFICATE, ck.CKA_MODIFIABLE, None, (b"der", "3.0"), "C_CreateObject"),
 ]
-_CASES += [
+_AFTER_LOGOUT = [
     _Case(test, ck.CKA_PRIVATE, None, (_CONFIG,), asked=True, bug="search_shows_private")
     for test in (
         _LOGIN.test_logout_returns_to_public,
@@ -172,6 +174,7 @@ _CASES += [
         _MATRIX.test_session_private_object_invisible_after_logout,
     )
 ]
+_CASES += _AFTER_LOGOUT
 _REMAINS = _Case(
     _LOGOUT.test_public_object_remains_after_logout,
     ck.CKA_PRIVATE,
@@ -205,7 +208,7 @@ def _one_kind_of_keys(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("pkcs11_check.raw.recipes.get_mechanism_info", lambda *_args: flags)
     monkeypatch.setattr(x509, "import_cert_object", _store_certificate)
     monkeypatch.setattr(message, "_require_message_functions", lambda *_args: None)
-    monkeypatch.setattr(message, "_end_message_operation", lambda *_args: None)
+    monkeypatch.setattr(message, "_end_message_operation", lambda rs, _name: rs.ended.append(1))
     C.clear()
     yield
     C.clear()
@@ -250,9 +253,44 @@ def _check_the_blame(case: _Case, token: _Token) -> None:
         assert (finding.outcome, finding.operation) == ("fail", case.other)
 
 
+def test_the_operation_is_ended_before_the_test_fails() -> None:
+    """Other tests use the same session."""
+    case = next(each for each in _CASES if each.test == _MESSAGE)
+    token = _Token({case.attribute: True})
+    assert isinstance(_run(case, token), C.Classification)
+    assert token.ended == [1]
+
+
 @_names(_CASES)
 def test_an_object_as_asked_for_leaves_the_blame_where_it_was(case: _Case) -> None:
     _check_the_blame(case, _Token({}, case.bug))
+
+
+@_names(_AFTER_LOGOUT)
+def test_an_object_of_somebody_else_is_not_the_one_that_was_made(case: _Case) -> None:
+    """The search ignores its template, so it also shows a public key of another application."""
+    token = _Token({}, "search_ignores_template")
+    label = {int(ck.CKA_LABEL): b"of another application", int(ck.CKA_PRIVATE): b"\x00"}
+    token._store(label, SimpleNamespace(_obj=ck.CK_ULONG()))
+    _check_the_blame(case, token)
+
+
+@_names([case for case in _AFTER_LOGOUT if case.test.__name__.startswith("test_logout_")])
+def test_a_failed_run_does_not_disturb_the_next_one(case: _Case) -> None:
+    """A token object survives the run, and the module may be a corrected one next time."""
+    token = _Token({case.attribute: False})
+    assert isinstance(_run(case, token), C.Classification)
+    assert not token.objects, "the object of the test is removed after a failure too"
+    C.clear()
+    labels = []
+    store = token._store
+    token._store = lambda attrs, out: (labels.append(attrs[int(ck.CKA_LABEL)]), store(attrs, out))[
+        1
+    ]  # type: ignore[method-assign]
+    token.instead = {}
+    assert _run(case, token) is None and _run(case, token) is None
+    assert len(set(labels)) == 2, "each run has a label of its own"
+    assert max(map(len, labels)) <= 32, "some modules take no longer one"
 
 
 @_names([case for case in _CASES if case.test not in _READ_MORE])
