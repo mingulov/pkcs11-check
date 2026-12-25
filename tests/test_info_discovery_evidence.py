@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import info_cmd
 from pkcs11_check.cli.app import app
@@ -13,6 +12,7 @@ from pkcs11_check.core.loader import P11Module, RawSlot, decode_token_field
 from pkcs11_check.core.target_binding import _text
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.bootstrap import get_slot_ids
+from tests._plain_cli_runner import PlainCliRunner
 
 
 class Raw:
@@ -160,7 +160,7 @@ def test_info_exit_status_for_a_reordered_interface_list(monkeypatch, second, ex
     monkeypatch.setattr(info_cmd, "load_module", lambda *a, **k: module)
     monkeypatch.setattr(info_cmd, "positioned_slots", lambda *a, **k: [])
     monkeypatch.setattr(info_cmd, "_run_isolated", lambda fn, *args, **kwargs: fn(*args))
-    result = CliRunner().invoke(app, ["info", "--module", __file__])
+    result = PlainCliRunner().invoke(app, ["info", "--module", __file__])
     assert result.exit_code == (exit_code or 0), result.output
 
 

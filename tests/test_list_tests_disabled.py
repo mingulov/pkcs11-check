@@ -13,11 +13,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import list_tests_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from tests._plain_cli_runner import PlainCliRunner
 
 
 def _baseline(tmp_path: Path, *nodeids: str) -> Path:
@@ -296,7 +296,7 @@ def test_list_tests_refuses_invalid_settings_before_collection(
         lambda *a, **k: collected.append(a) or [],
     )
     (tmp_path / "test_sample.py").write_text("def test_one():\n    pass\n", encoding="utf-8")
-    result = CliRunner().invoke(app, ["list-tests", *audit, "test_sample.py"])
+    result = PlainCliRunner().invoke(app, ["list-tests", *audit, "test_sample.py"])
     assert result.exit_code == 2, result.output
     assert result.stdout == ""
     assert not collected
