@@ -355,6 +355,15 @@ def fail_if_start_contradicts(
     )
 
 
+def fail_if_last_start_contradicts(rv: int, *, label: str) -> None:
+    """`fail_if_start_contradicts` for the last call, if that started an operation."""
+    if last_call.seen is None or last_call.seen[1] != rv:
+        return
+    function, mechanism = last_call.seen[0][:2]
+    if mechanism is not None and function.endswith("Init"):
+        fail_if_start_contradicts(rv, function, ckm_name(mechanism), label=label)
+
+
 _STARTS_WITH_A_KEY = ("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit")
 
 

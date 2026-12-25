@@ -18,11 +18,13 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import known_state, rv
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import Asked, CkrAssertionError
 from pkcs11_check.testcases import _login_state as login_state
 from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import test_always_authenticate as always_authenticate
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv_ed25519
+from pkcs11_check.testcases import test_mech_message as mech_message
+from pkcs11_check.testcases import test_message_crypto as message_crypto
 from pkcs11_check.testcases import test_misc_kdf as misc_kdf
 from pkcs11_check.testcases import test_remaining_gaps as remaining_gaps
 from pkcs11_check.testcases import test_sensitivity as sensitivity
@@ -264,3 +266,32 @@ def test_every_import_of_a_fixed_object_allows_for_an_equal_one() -> None:
                 bare.append(f"{path.name}:{node.lineno}")
     assert found >= 6
     assert bare == []
+
+
+# --- The message API --------------------------------------------------------------------------
+
+
+def _start(judge: Any, code: int, function: str = "C_MessageDecryptInit") -> str:
+    asked = Asked(function, int(ck.CKM_AES_GCM), (("AES", 256),), (), ("the key", "session"))
+    rv.last_call.seen = (asked, code)
+    if not code:
+        rv.note_accepted(asked)
+        return "pass"
+    return outcome(lambda: judge(code))
+
+
+@pytest.mark.parametrize(
+    "judge",
+    [
+        lambda code: mech_message._xfail_if_message_init_rejected(code, label="the start"),
+        lambda code: message_crypto._handle_message_rv(code, "C_MessageDecryptInit"),
+    ],
+    ids=["mech_message", "message_crypto"],
+)
+@pytest.mark.parametrize("code", [FAILED, DEVICE, VENDOR, int(ck.CKR_FUNCTION_NOT_SUPPORTED)])
+def test_a_start_of_the_message_api_that_worked_before(judge: Any, code: int) -> None:
+    assert _start(judge, code) == "xfail", "the first answer"
+    _start(judge, int(ck.CKR_OK))
+    assert _start(judge, code) == "fail"
+    assert "accepted the same request earlier" in str(C.get_records()[-1].summary)
+    assert _start(judge, code, "C_MessageEncryptInit") == "xfail", "another function"
