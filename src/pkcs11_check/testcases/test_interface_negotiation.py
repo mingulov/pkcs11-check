@@ -16,6 +16,7 @@ from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import CKA_TOKEN, CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
+from pkcs11_check.testcases._interface_version import check_interface_version
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
 pytestmark = pytest.mark.smoke
@@ -35,17 +36,12 @@ def load_only_raw(p11_config: Any) -> RawPKCS11:
     return _load_only_raw(p11_config)
 
 
-def _check_version(version: str) -> None:
-    assert isinstance(version, str)
-    assert version in ("2.40", "3.0", "3.1", "3.2"), f"Unexpected version: {version}"
-
-
 class TestInterfaceVersion:
     """Test interface_version property and negotiation."""
 
     def test_interface_version_is_string(self, p11_interface_version: str) -> None:
         """interface_version returns a recognized version string."""
-        _check_version(p11_interface_version)
+        check_interface_version(p11_interface_version)
 
     @pytest.mark.parametrize("name", tuple(metadata_std.FUNCTION_INDICES))
     def test_selected_function_table_entry(self, load_only_raw: RawPKCS11, name: str) -> None:
@@ -71,7 +67,7 @@ class TestInterfaceVersion:
         raw = RawPKCS11.from_lib(str(module_path), interface="auto")
         # A callable inventory cannot distinguish 3.0 from 3.1, and an
         # auto fallback need not have chosen the highest possible table.
-        _check_version(raw.interface_version)
+        check_interface_version(raw.interface_version)
         rv = raw.C_Initialize(None)
         assert rv in (  # audit-ok: positive-op init idempotency
             CKR_OK,

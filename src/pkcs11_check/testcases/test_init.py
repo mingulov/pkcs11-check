@@ -13,6 +13,7 @@ import pytest
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import resolve_slot_id
+from pkcs11_check.testcases._interface_version import check_interface_version
 
 pytestmark = pytest.mark.access
 
@@ -31,7 +32,7 @@ class TestLibraryInit:
     def test_library_version_available(self, p11_module: Any) -> None:
         """Library reports an interface version."""
         ver = p11_module.interface_version
-        assert ver in ("2.40", "3.0", "3.1", "3.2")
+        check_interface_version(ver)
 
     def test_library_description_available(self, p11_module: Any, p11_config: Any) -> None:
         """Library has readable token info (label/model) for the selected slot."""

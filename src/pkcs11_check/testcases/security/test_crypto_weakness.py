@@ -22,6 +22,8 @@ from statistics import median
 from typing import Any
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -63,6 +65,8 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases.conftest import (
@@ -246,6 +250,26 @@ class TestDeprecatedMechanism:
         )
 
 
+def _check_weak_signature(rs: Any, pub: int, name: str, data: bytes, signature: bytes) -> None:
+    """A weak signature must still be the right one; only the host can tell."""
+    digest = hashes.MD5() if name == "MD5_RSA_PKCS" else hashes.SHA1()  # nosec B303
+    host_key = read_rsa_public_key_or_xfail(rs, pub)
+    try:
+        valid = rsa_pkcs15_local(host_key, data, signature, digest)
+    except UnsupportedAlgorithm:
+        note(f"{name}: the host cannot verify the signature", ComplianceLevel.STANDARD)
+        return
+    if not valid:
+        classification.fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"CKM_{name}:cross-verify",
+            operation="C_Sign",
+            mechanism=f"CKM_{name}",
+            summary=f"the host does not accept the signature that CKM_{name} made",
+        )
+
+
 class TestDeprecatedMechanismOperation:
     """Attempt actual operations with deprecated signing mechanisms."""
 
@@ -282,6 +306,7 @@ class TestDeprecatedMechanismOperation:
                         ComplianceLevel.VENDOR,
                         reference=f"CKM_{mech_name} uses a weak hash algorithm",
                     )
+                    _check_weak_signature(rs, pub, mech_name, data, sig)
                 except CkrAssertionError as exc:
                     if not is_known_refusal(exc, CIPHER_OP_RUNTIME_REJECT_RVS):
                         raise

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CK_UNAVAILABLE_INFORMATION, CKR_FUNCTION_FAILED
 from pkcs11_check.testcases import test_object_size
@@ -42,3 +43,15 @@ def test_safe_get_size_keeps_unavailable_sentinel_as_none(
     monkeypatch.setattr(test_object_size, "get_object_size", lambda *_args: reported_size)
 
     assert test_object_size._safe_get_size(object(), 1, 2) is None
+
+
+@pytest.mark.parametrize(("large", "notes"), [(200, 0), (100, 1)])
+def test_a_size_may_be_the_same_for_every_object(large: int, notes: int) -> None:
+    compliance.clear_notes()
+    test_object_size._judge_larger("large", large, "small", 100)
+    assert len(compliance.get_notes()) == notes
+
+
+def test_the_larger_object_must_not_be_the_smaller_one() -> None:
+    with pytest.raises(AssertionError, match="large 99, small 100"):
+        test_object_size._judge_larger("large", 99, "small", 100)

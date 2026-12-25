@@ -339,6 +339,27 @@ def _record_setter_result(
     )
 
 
+def _record_change_without_effect(
+    *, attr: int, after: bool | None, label: str
+) -> classification.Classification:
+    """Record CKR_OK for a forbidden change that did not happen, or that nobody can check."""
+    seen = "it could not be checked whether the value changed"
+    if after is not None:
+        seen = f"the value did not change: it still reads back {after}"
+    return classification.record_as(
+        "honest_deviation",
+        kind="policy",
+        label=label,
+        operation="C_SetAttributeValue",
+        mechanism=None,
+        inherit_mechanism=False,
+        expected=_RESTRICTED_MUTATION_REJECT_RVS,
+        actual=CKR_OK,
+        detail=_attribute_detail(attr),
+        summary=f"{label}: answered CKR_OK to the forbidden change; {seen}",
+    )
+
+
 def _record_baseline_deviation(
     *,
     value: bool,
@@ -432,7 +453,10 @@ def _run_restricted_boolean_mutation(
             if malformed is not None:
                 deferred.append(malformed)
 
-        if initial is not None and after is not None and after is not initial:
+        changed = initial is not None and after is not None and after is not initial
+        if rv == CKR_OK and not changed and initial is not target:
+            deferred.append(_record_change_without_effect(attr=attr, after=after, label=label))
+        if changed:
             deferred.append(
                 classification.record_as(
                     "self_contradiction",

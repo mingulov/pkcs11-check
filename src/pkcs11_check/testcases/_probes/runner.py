@@ -940,6 +940,13 @@ def set_test_timeout(seconds: float | None, test_file: str | None = None) -> Non
     _test_started = _clock()
 
 
+def half_of_the_time_is_gone() -> bool:
+    """Whether the running test used half of its time limit. Without a limit it never does."""
+    if not _test_timeout or _test_started is None:
+        return False
+    return _clock() - _test_started > _test_timeout / 2
+
+
 def _time_for_probes() -> float | None:
     """What is left of the running test's time for its probes, or ``None`` without a limit."""
     if not _test_timeout:

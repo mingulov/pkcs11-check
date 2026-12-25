@@ -244,6 +244,12 @@ Helpers for a means:
 A test of the cipher, the generator, the template or the refusal itself names it
 directly and does not use these.
 
+A test with much data in one call sends it with `large_request` or `random_data`
+(`testcases/_size_limit.py`). The standard names no length that every module must take, so a
+refusal for the length is an expected failure if the same request with little data works. A test
+with hundreds of calls counts its rounds with `timed_rounds` (`testcases/_timed_rounds.py`), so
+that a slow token does not run into the time limit.
+
 A refusal of a bad request shows something only if the module takes the same request
 without the defect. After such a refusal, call `require_import`, `require_generator` or
 `require_mechanism` (`testcases/_well_formed.py`). They use what the module has already

@@ -66,6 +66,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
     judge_valid_start,
@@ -444,7 +445,12 @@ class TestCKRMultipartCompliance:
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
         data = b"multipart digest compliance test" * 100
-        p11_digest = digest_single(rs.raw, rs.sh, CKM_SHA256, data)
+        p11_digest = large_request(
+            lambda size: digest_single(rs.raw, rs.sh, CKM_SHA256, data[:size]),
+            len(data),
+            "C_Digest",
+            mechanism=CKM_SHA256,
+        )
         py_digest = hashlib.sha256(data).digest()
         assert_correct(
             actual=p11_digest,

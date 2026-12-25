@@ -20,7 +20,8 @@ would trip these thresholds the same way.
 The per-unit ``--timeout`` (default 180s) already terminates a genuinely hung unit and
 records it as a crash/timeout finding, which is both stronger than an aggregate budget
 (it catches any hang, not only one that pushes the total past a constant) and free of
-the hardware assumption.
+the hardware assumption. A loop starts no new round after half of that time (see
+``_timed_rounds``), so a slow token does not look like a hang.
 """
 
 from __future__ import annotations
@@ -67,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -228,7 +230,7 @@ class TestRapidOperations:
         plaintext = b"rapid cycling!!!"  # 16 bytes
 
         try:
-            for _ in range(1000):
+            for _ in timed_rounds(1000, "encrypt and decrypt"):
                 ct = _encrypt_or_xfail(rs, key, plaintext)
                 pt = _decrypt_or_xfail(rs, key, ct)
                 assert pt == plaintext
@@ -242,7 +244,7 @@ class TestRapidOperations:
         data = b"rapid digest test data"
         expected = _digest_or_xfail(rs, data)
 
-        for _ in range(1000):
+        for _ in timed_rounds(1000, "digest"):
             result = _digest_or_xfail(rs, data)
             assert result == expected
         # No wall-clock budget here: see the module note on hang detection.
@@ -252,10 +254,11 @@ class TestRapidOperations:
         rs = p11_raw_session
         skip_unless_generate_random_supported(rs, length=32)
         seen: set[bytes] = set()
-        for _ in range(1000):
+        done = 0
+        for done in timed_rounds(1000, "random data"):
             data = generate_random(rs.raw, rs.sh, 32)
             seen.add(data)
-        assert len(seen) == 1000, "Random generation produced duplicates"
+        assert len(seen) == done + 1, "Random generation produced duplicates"
         # No wall-clock budget here: see the module note on hang detection.
 
     def test_rapid_sign_verify_100(self, p11_raw_session: Any) -> None:
@@ -266,7 +269,7 @@ class TestRapidOperations:
         data = b"rapid sign test"
 
         try:
-            for _ in range(100):
+            for _ in timed_rounds(100, "sign and verify"):
                 sig = _sign_or_xfail(rs, priv, data)
                 assert _verify_or_xfail(rs, pub, data, sig) is True
             # No wall-clock budget here: see the module note on hang detection.
@@ -287,7 +290,7 @@ class TestSessionStress:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        for _i in range(100):
+        for _i in timed_rounds(100, "open and close a session"):
             sh = open_session(rs.raw, rs.slot_id, flags)
             closed = False
             try:
@@ -305,6 +308,6 @@ class TestSessionStress:
     def test_create_destroy_cycle(self, p11_raw_session: Any) -> None:
         """Create and destroy 500 keys rapidly."""
         rs = p11_raw_session
-        for _i in range(500):
+        for _i in timed_rounds(500, "create and destroy a key"):
             key = _aes_stress_key(rs)
             destroy_quietly(rs.raw, rs.sh, key)
