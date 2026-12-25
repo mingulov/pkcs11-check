@@ -253,10 +253,10 @@ def test_only_the_same_request_contradicts(
     assert call is not None and call.function == function
     # The other files of the run are told of both, so that they come to the same answer.
     told = [note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note]
-    assert (rv._RequestLog.digest(call) in told) is same
+    assert (rv.request_digest(call) in told) is same
     assert refused.value.accepted_before is same
     if not same:
-        assert notes[-1][rv.ASSUMED_NEW] == rv._RequestLog.digest(call)
+        assert notes[-1][rv.ASSUMED_NEW] == rv.request_digest(call)
 
 
 def test_an_object_of_somebody_else_says_nothing() -> None:
