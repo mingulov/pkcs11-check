@@ -1556,6 +1556,7 @@ def write_isolated_junit_report(
             str(event.get("label") or "provider became unreachable")
         )
 
+    _append_run_limits(suite, details.values(), None)  # this report has no coverage
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
     _write_whole_xml(path, tree)
@@ -1601,6 +1602,16 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
         suite.set(name, str(total))
     _write_whole_xml(path, tree)
     return True
+
+
+def _append_run_limits(
+    suite: ET.Element, units: Iterable[object], coverage: Mapping[str, Any] | None
+) -> None:
+    """Add what the token could not do, as the console says it."""
+    known = [unit for unit in units if isinstance(unit, Mapping)]
+    texts = (describe_skips(known), describe_missing_functions(known, coverage))
+    if limits := [text for text in texts if text]:
+        ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text("\n".join(limits))
 
 
 def _junit_detail_text(record: Mapping[str, Any]) -> str:
@@ -1810,13 +1821,7 @@ def write_junit_from_results_payload(
                     errors += 1
                 elif bucket == "skipped":
                     skipped += 1
-    known = [unit for unit in units if isinstance(unit, Mapping)]
-    if limits := [
-        t
-        for t in (describe_skips(known), describe_missing_functions(known, payload.get("coverage")))
-        if t
-    ]:
-        ET.SubElement(suite, "system-out").text = _junit_sanitize_xml_text("\n".join(limits))
+    _append_run_limits(suite, units, payload.get("coverage"))
     suite.set("tests", str(len(suite.findall("testcase"))))
     suite.set("failures", str(failures))
     suite.set("errors", str(errors))

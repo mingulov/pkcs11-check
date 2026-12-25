@@ -136,7 +136,6 @@ from pkcs11_check.testcases.conftest import (
     classify_refusal,
     create_object_negotiated,
     is_known_error,
-    skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
 
@@ -1588,7 +1587,6 @@ class TestDSABoundedWidth:
         rs = p11_module_session
         if not rs.has_mechanism("DSA"):
             pytest.skip("CKM_DSA not supported")
-        skip_unless_create_object_supported(rs)
 
         try:
             pub, priv = _import_fixed_dsa_keypair(rs)
@@ -1822,7 +1820,6 @@ def _stage_fixed_dsa_pair(
     """
     if not rs.has_mechanism("DSA"):
         pytest.skip("CKM_DSA not supported")
-    skip_unless_create_object_supported(rs)
     try:
         pub, priv = _import_fixed_dsa_keypair(rs, label=label, copyable=copyable)
     except AssertionError as exc:
@@ -1851,7 +1848,6 @@ def _stage_fixed_dsa_public(
     gate (R3-A3): the row uses copy/read-only operations, so a DSA-less
     provider surfaces as a graded import refusal, never a skip.
     """
-    skip_unless_create_object_supported(rs)
     try:
         return _import_fixed_dsa_public(rs, label=label, copyable=copyable)
     except AssertionError as exc:

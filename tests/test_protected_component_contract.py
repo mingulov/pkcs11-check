@@ -199,9 +199,10 @@ class _MatrixFake:
         return self.captured[attr]
 
     def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
-        if tmpl is None:
-            # Capability probe from skip_unless_create_object_supported.
-            return self._probe_rv()
+        if self._no_create_object:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
+        if tmpl is None:  # the trial of skip_unless_create_object_supported
+            return int(CKR_TEMPLATE_INCOMPLETE)
         self.create_calls += 1
         rv = self._create_script.pop(0) if self._create_script else _OK
         if rv != _OK:
@@ -211,11 +212,6 @@ class _MatrixFake:
         self._capture(tmpl, count, handle)
         _fill_handle(out, handle)
         return _OK
-
-    def _probe_rv(self) -> int:
-        if self._no_create_object:
-            return int(CKR_FUNCTION_NOT_SUPPORTED)
-        return int(CKR_TEMPLATE_INCOMPLETE)
 
     def C_GenerateKey(self, _sh: int, _mech: Any, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
         rv = self._gen_script.pop(0) if self._gen_script else _OK

@@ -24,10 +24,10 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ObjectCall,
     ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
-    object_kind,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_CATEGORY,
@@ -68,7 +68,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._import_negotiation import refusal_codes
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
+from pkcs11_check.testcases._unjudged_refusal import MissingCall, missing_call, skip_missing
 from pkcs11_check.testcases.data import X509_LIMBO_DIR, load_json_cached
 
 _LIMBO_FILE = X509_LIMBO_DIR / "limbo.json"
@@ -104,7 +104,7 @@ _CERT_STORAGE_SUPPORTED: dict[int, bool] = {}
 # slot_id -> the vendor-defined code with which the module refused every certificate.
 _CERT_STORAGE_VENDOR_CODE: dict[int, int] = {}
 # slot_id -> the module said for a certificate that it has no C_CreateObject.
-_CERT_STORAGE_MISSING: dict[int, bool] = {}
+_CERT_STORAGE_MISSING: dict[int, list[MissingCall]] = {}
 # slot_id -> does the module take the subject from CKA_VALUE itself.
 _PARSES_SUBJECT: dict[int, bool] = {}
 
@@ -238,10 +238,13 @@ def cert_storage_templates(der: bytes) -> list[tuple[str, dict[int, Any]]]:
     ]
 
 
-def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, int | None]:
+def attempt_store_cert(
+    rs: Any, template: dict[int, Any], missing: list[ObjectCall] | None = None
+) -> tuple[int | None, int | None]:
     """Try to store one cert object. Returns ``(handle, None)`` on success (caller
     destroys), or ``(None, rv)`` on a CLEAN cert-storage refusal. A non-refusal CKR or
-    a crash propagates (real finding, never swallowed). Shared by probe and suite."""
+    a crash propagates (real finding, never swallowed). Shared by probe and suite.
+    ``missing`` gets the call if the module says that it has no function for it."""
     from pkcs11_check.raw.recipes import create_object as _create_object
     from pkcs11_check.raw.rv import CkrAssertionError as _CkrAssertionError
 
@@ -251,6 +254,8 @@ def attempt_store_cert(rs: Any, template: dict[int, Any]) -> tuple[int | None, i
         # A vendor-defined code is a refusal too: nothing says it means a fault.
         if exc.rv not in _CERT_STORAGE_REFUSAL_CKRS and not is_vendor_defined_ckr(exc.rv):
             raise
+        if missing is not None and exc.missing is not None:
+            missing.append(exc.missing)
         return None, exc.rv
 
 
@@ -273,18 +278,19 @@ def cert_storage_supported(rs: Any) -> bool:
     candidates.append(_minimal_cert_template(der))  # last-resort fallback
     supported = False
     _CERT_STORAGE_VENDOR_CODE.pop(rs.slot_id, None)
-    _CERT_STORAGE_MISSING.pop(rs.slot_id, None)
+    missing: list[ObjectCall] = []
     for tmpl in candidates:
-        handle, rv = attempt_store_cert(rs, tmpl)
+        handle, rv = attempt_store_cert(rs, tmpl, missing)
         if handle is not None:
             _destroy_quietly(rs.raw, rs.sh, handle)
             supported = True
             break
         if rv is not None and is_vendor_defined_ckr(rv):
             _CERT_STORAGE_VENDOR_CODE[rs.slot_id] = rv
-        if rv == CKR_FUNCTION_NOT_SUPPORTED:
-            _CERT_STORAGE_MISSING[rs.slot_id] = True
     _CERT_STORAGE_SUPPORTED[rs.slot_id] = supported
+    _CERT_STORAGE_MISSING[rs.slot_id] = [
+        missing_call(each) for each in dict.fromkeys(missing if not supported else [])
+    ]
     return supported
 
 
@@ -323,8 +329,8 @@ def skip_unless_cert_storage(rs: Any) -> None:
         )
     if not supported:
         reason = "module cannot store CKO_CERTIFICATE objects (cert-storage probe)"
-        if _CERT_STORAGE_MISSING.get(rs.slot_id):
-            skip_missing(reason, object_kind(int(CKO_CERTIFICATE), int(CKC_X_509)))
+        if missing := _CERT_STORAGE_MISSING.get(rs.slot_id):
+            skip_missing(reason, *missing)
         _pytest.skip(reason)
 
 

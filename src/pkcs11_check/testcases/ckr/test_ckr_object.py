@@ -575,7 +575,6 @@ class TestSetAttributeErrors:
     def test_set_readonly_class(self, p11_raw_session: Any) -> None:
         """Setting CKA_CLASS -> CKR_ATTRIBUTE_READ_ONLY."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         handle = create_object(
             rs.raw,
             rs.sh,
@@ -685,7 +684,6 @@ class TestCopyObjectErrors:
     def test_copy_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
         """C_CopyObject must reject CK_ULONG-sized CKA_TOKEN template value."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         source = create_object(
             rs.raw,
             rs.sh,
@@ -740,7 +738,6 @@ class TestFindObjectsErrors:
     ) -> None:
         """C_FindObjectsInit(NULL_PTR, 0) is a valid match-all search."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         handle = create_object(
             rs.raw,
             rs.sh,
@@ -822,7 +819,6 @@ class TestFindObjectsErrors:
     def test_find_by_class(self, p11_raw_session: Any) -> None:
         """FindObjects with CKA_CLASS filter works correctly."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         handle = create_object(
             rs.raw,
             rs.sh,
@@ -942,7 +938,6 @@ class TestDerivePermission:
         name = str(mechanism)
         label = f"{name}: {use} with CKA_DERIVE=FALSE"
         skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_DERIVE))
-        skip_unless_create_object_supported(rs)
         handles: list[int] = []
 
         def secret(value: bytes, derive: bool) -> int:
@@ -1105,7 +1100,6 @@ class TestConcatenateSecondKeyClass:
         name = str(mechanism)
         label = f"{name}: {family.upper()} private key as the second key"
         skip_unless_mechanism_flag(rs, int(mechanism), int(CKF_DERIVE))
-        skip_unless_create_object_supported(rs)
         base_value, other_value = bytes(range(32)), bytes(range(0x80, 0xA0))
         readable = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
         handles: list[int] = []

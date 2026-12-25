@@ -126,6 +126,7 @@ def _every_fake_module_is_new() -> None:
     rv.ever_accepted.clear()
     rv.share_requests(None)
     shared_objects.share_objects(None)
+    shared_objects.forget_told_objects()  # a value that was given counts as in use
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()

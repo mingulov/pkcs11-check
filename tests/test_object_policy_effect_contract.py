@@ -3993,8 +3993,12 @@ def test_cleanup_without_a_destroy_function_is_noted_and_no_finding(
     monkeypatch: pytest.MonkeyPatch, worked_before: bool
 ) -> None:
     monkeypatch.setattr(rv, "ever_accepted", set())
+    monkeypatch.setattr(rv.last_call, "seen", None)
+    call = rv.ObjectCall("C_DestroyObject", None, 0, session=(0, True, None))
     if worked_before:
-        rv.note_accepted(rv.Asked("C_DestroyObject", None))
+        rv.note_object_call(call)
+        code = int(CKR_FUNCTION_NOT_SUPPORTED)
+        rv.last_call.seen = (rv.Asked("C_DestroyObject", None, about=call), code)
     clear_notes()
     fake = _PolicyFake(destroy_script=[int(CKR_FUNCTION_NOT_SUPPORTED)] * 2)
     handles = [fake._store({int(CKA_LABEL): b"kept"}, role="create") for _ in range(2)]

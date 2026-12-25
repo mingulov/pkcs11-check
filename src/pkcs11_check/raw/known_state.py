@@ -45,6 +45,18 @@ class KeyRules(NamedTuple):
 
 key_rules: dict[int, KeyRules] = {}
 
+
+class ObjectFacts(NamedTuple):
+    """What an object was asked for with, None for the choice of the module."""
+
+    object_class: object
+    token: object
+    private: object
+
+
+#: The objects that recipes made, by handle. One of an unknown class is not here.
+object_facts: dict[int, ObjectFacts] = {}
+
 #: The session in which each object was made: closing it may free the handle.
 _key_sessions: dict[int, int] = {}
 
@@ -160,6 +172,7 @@ def new_handle(session: int, handle: int) -> None:
 def handle_gone(handle: int) -> None:
     """The object of ``handle`` was destroyed: the next one may get its number."""
     forget_key(handle)
+    object_facts.pop(handle, None)
     _key_sessions.pop(handle, None)
     _found_objects.pop(handle, None)
 
@@ -189,7 +202,7 @@ def all_sessions_closed(slot: int | None) -> None:
     """Every session of ``slot`` was closed, or of all slots with None."""
     for session in [s for s, (its, _) in list(sessions.items()) if slot in (None, its)]:
         session_closed(session)
-    for facts in (key_facts, key_rules, _key_sessions):
+    for facts in (key_facts, key_rules, object_facts, _key_sessions):
         facts.clear()
     if slot is None:
         logins.clear()

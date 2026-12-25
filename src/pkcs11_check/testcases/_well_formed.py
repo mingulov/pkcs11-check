@@ -29,6 +29,7 @@ from pkcs11_check.raw.recipes import create_object, describe_request, destroy_qu
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ObjectCall,
     _add,
     _may_be_about_the_parameter,
     ckr_name,
@@ -405,7 +406,7 @@ def skip_missing_function(function: str) -> None:
     the code does not name the fault of the request.
     """
     if not any(kind[0] == function for kind in ever_accepted):
-        pytest.skip(f"{function} is not supported by the module {tag((function, None))}")
+        pytest.skip(f"{function} is not supported by the module {tag(ObjectCall(function))}")
 
 
 def require_mechanism(

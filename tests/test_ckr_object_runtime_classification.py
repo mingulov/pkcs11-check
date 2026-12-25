@@ -17,7 +17,7 @@ import pytest
 from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.raw import recipes as raw_recipes
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_SENSITIVE,
@@ -253,7 +253,7 @@ def test_a_module_without_destroy_is_told_by_the_refusal(monkeypatch: pytest.Mon
     """The plugin judges it: not a deviation of the second call, which never came."""
     with pytest.raises(CkrAssertionError) as refused:
         _run_double_destroy(monkeypatch, first_rv=int(CKR_FUNCTION_NOT_SUPPORTED), survives=True)
-    assert refused.value.missing == ("C_DestroyObject", None)
+    assert refused.value.missing == ObjectCall("C_DestroyObject")
 
 
 # --- lifecycle: read-only setattr (CKA_CLASS) ---------------------------------

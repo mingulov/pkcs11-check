@@ -22,7 +22,7 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check import fixtures, plugin
 from pkcs11_check._plugin_report_attach import _attach_classification_to_report
 from pkcs11_check.cli import doctor_cmd
-from pkcs11_check.core._jsonl_extract import announce_run_limits
+from pkcs11_check.core._jsonl_extract import announce_run_limits, postprocess_jsonl_to_unified
 from pkcs11_check.core._report_writers import write_junit_from_results_payload
 from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
@@ -1078,12 +1078,33 @@ _UNITS = [
 
 
 def test_the_run_says_what_was_not_tested(capsys: pytest.CaptureFixture[str]) -> None:
-    announce_run_limits(_UNITS)
+    announce_run_limits(_UNITS, None)
     said = " ".join(capsys.readouterr().err.split())
     assert "the token is write-protected" in said and "6 tests" in said
     assert "C_CreateObject 5, C_SetPIN 1" in said
-    announce_run_limits([{"skip_reasons": {"no AES": 9}}, {}])
+    announce_run_limits([{"skip_reasons": {"no AES": 9}}, {}], None)
     assert capsys.readouterr().err == ""
+
+
+def test_a_run_in_one_process_has_the_reasons_of_each_file(tmp_path: Path) -> None:
+    log = tmp_path / "report.jsonl"
+    records = [
+        {
+            "$report_type": "TestReport",
+            "nodeid": f"{name}::test_{number}",
+            "when": "call",
+            "outcome": "skipped",
+            "longrepr": [name, 1, f"Skipped: {reason}"],
+        }
+        for name, reasons in (("a.py", ("no AES", "no RSA", "no AES")), ("b.py", ("no AES",)))
+        for number, reason in enumerate(reasons)
+    ]
+    log.write_text("".join(json.dumps(each) + "\n" for each in records), encoding="utf-8")
+    units = postprocess_jsonl_to_unified(log, tmp_path / "results.json")["units"]
+    assert {unit["target"]: unit.get("skip_reasons") for unit in units} == {
+        "a.py": {"no AES": 2, "no RSA": 1},
+        "b.py": {"no AES": 1},
+    }
 
 
 def test_the_report_says_what_was_not_tested() -> None:

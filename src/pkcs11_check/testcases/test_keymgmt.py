@@ -132,7 +132,6 @@ from pkcs11_check.testcases.conftest import (
     import_rsa_private_key_negotiated,
     import_secret_key_negotiated,
     skip_refused,
-    skip_unless_create_object_supported,
     skip_unless_mechanism,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
@@ -237,10 +236,6 @@ def _wrong_attribute(
 
 
 class TestKeyImport:
-    @pytest.fixture(autouse=True)
-    def _skip_if_no_create_object(self, p11_raw_session: Any) -> None:
-        skip_unless_create_object_supported(p11_raw_session)
-
     def test_import_aes_key(self, p11_raw_session: Any) -> None:
         """Import raw AES key material and verify attributes."""
         rs = p11_raw_session

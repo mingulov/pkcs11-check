@@ -46,7 +46,7 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair,
     generate_random,
 )
-from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, was_accepted
+from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, last_asked, was_accepted
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
@@ -208,7 +208,7 @@ class LeftOut:
 
     def is_missing(self, step: str, rv: int, function: str, mechanism: int | None = None) -> bool:
         """Whether ``step`` may be left out after ``function`` returned ``rv``."""
-        asked = Asked(function, mechanism)
+        asked = last_asked(function, mechanism, rv)
         if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(asked, rv):
             return False
         self._steps.append((step, asked))

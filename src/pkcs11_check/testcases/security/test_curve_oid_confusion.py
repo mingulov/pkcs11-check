@@ -311,7 +311,6 @@ class TestMalformedECPoint:
         the outer DER length wrong, verifying the genuine signature shows the key is right.
         """
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
         curve, order = _POINT_CURVES[curve_name]

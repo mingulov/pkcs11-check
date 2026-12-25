@@ -756,11 +756,15 @@ def test_keys_that_cannot_be_destroyed_end_with_their_session(
 ) -> None:
     left = list(codes)
     monkeypatch.setattr(rv, "ever_accepted", set())
+    monkeypatch.setattr(rv.last_call, "seen", None)
+    key = rv.ObjectCall("C_DestroyObject", None, 3, session=(0, True, None))
+    asked = rv.Asked("C_DestroyObject", None, about=key)
 
-    def destroy(*_args: Any) -> int:
+    def destroy(*_args: Any) -> int:  # and what raw.api does after each call
         code = int(left.pop(0))
-        if code == CKR_OK:  # as raw.api does after each call
-            rv.note_accepted(rv.Asked("C_DestroyObject", None))
+        rv.last_call.seen = (asked, code)
+        if code == CKR_OK:
+            rv.note_accepted(asked)
         return code
 
     monkeypatch.setattr(child_probe, "destroy_quietly", destroy)
@@ -774,14 +778,34 @@ def test_what_another_thread_could_do_is_not_missing(
 ) -> None:
     """The first key of this thread was refused; what the module lacks shows at the end."""
     monkeypatch.setattr(rv, "ever_accepted", set())
+    monkeypatch.setattr(rv.last_call, "seen", None)
     left_out = child_probe.LeftOut()
-    refused = lambda *_a: int(CKR_FUNCTION_NOT_SUPPORTED)  # noqa: E731
+    key = rv.ObjectCall("C_DestroyObject", None, 3, session=(0, True, None))
+    asked = rv.Asked("C_DestroyObject", None, about=key)
+
+    def refused(*_args: Any) -> int:
+        code = int(CKR_FUNCTION_NOT_SUPPORTED)
+        rv.last_call.seen = (asked, code)  # as raw.api does after each call
+        return code
+
     monkeypatch.setattr(child_probe, "destroy_quietly", refused)
     assert _run_worker(monkeypatch, "gen_rsa_keypair", None, left_out=left_out) == []
     assert left_out.worked_elsewhere() == []
     if worked:
-        rv.note_accepted(rv.Asked("C_DestroyObject", None))
+        rv.note_accepted(asked)
     assert left_out.worked_elsewhere() == (["0:destroy"] if worked else [])
+
+
+def test_the_threads_are_compared_before_the_finalize(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(child_probe.LeftOut, "worked_elsewhere", lambda _self: ["0:destroy"])
+    lines = _run_rng_child(monkeypatch, capsys, token_flags=0, probe_random_rv=0, probe_close_rv=0)
+    assert lines[-2:] == [
+        "WORKER_FAILED:0:destroy:0x00000054",
+        "BARRIER_BROKEN:worker0:destroy:0x00000054",
+    ]
+    assert "FINALIZE_ENTER" not in lines
 
 
 @pytest.mark.parametrize("call", ["gen_aes_key", "gen_rsa_keypair"])

@@ -527,7 +527,6 @@ def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None
 
 def _create_access_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
     """Create a setup data object for access-level visibility tests."""
-    skip_unless_create_object_supported(rs)
     try:
         return create_object(rs.raw, sh, attrs)
     except CkrAssertionError as exc:
@@ -2736,7 +2735,6 @@ class TestPublicSessionRestrictions:
     ) -> None:
         """Public session may create CKA_PRIVATE=False data objects."""
         rs = p11_raw_session
-        skip_unless_create_object_supported(rs)
         flags_rw = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         label = new_object_label()

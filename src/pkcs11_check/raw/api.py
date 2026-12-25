@@ -18,7 +18,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import known_state, metadata_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .rv import Asked, ckr_name, last_call, note_accepted
+from .rv import ABOUT_OBJECTS, Asked, ObjectCall, ckr_name, last_call, note_accepted
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
 
@@ -279,8 +279,23 @@ def _handle(value: Any) -> int:
     return value if isinstance(value, int) else -1
 
 
+def _about(name: str, args: tuple[Any, ...]) -> ObjectCall | None:
+    """What a call about an object asks for. A template is known to its recipe only."""
+    if name == "C_FindObjectsInit":
+        return ObjectCall(name, session=known_state.session_state(_handle(args[0])))
+    if name not in ("C_DestroyObject", "C_SetAttributeValue"):
+        return None
+    facts = known_state.object_facts.get(_handle(args[1]))
+    if facts is None:
+        return None
+    state = known_state.session_state(_handle(args[0]))
+    return ObjectCall(name, object_class=facts[0], token=facts[1], private=facts[2], session=state)
+
+
 def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     """What this call asks for, from arguments that are safe to read."""
+    if name in ABOUT_OBJECTS and name != "C_CreateObject":
+        return Asked(name, mechanism, about=_about(name, args))
     if name not in _KEY_ARGS and name not in _MECHANISM_ARG_FUNCS and name != "C_CreateObject":
         return Asked(name, mechanism)
     handles = [_handle(args[i]) if i < len(args) else -1 for i in _KEY_ARGS.get(name, ())]
