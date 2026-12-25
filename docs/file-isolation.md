@@ -56,6 +56,8 @@ Mode summary:
   hangs: on Linux and macOS the per-test `--timeout` cannot interrupt a call that stays inside it,
   and no limit applies while the module is closed or unloaded, so the run may not end. A second
   Ctrl+C ends it. Set your own time limit around the command, or use another isolation mode.
+  If the reports cannot be written after the tests, for example on a full disk, the command names
+  the file with the records of the tests and leaves it there; `pkcs11-check-report` reads it.
 
 An explicit `path::node` target remains that exact node unit in `auto`, even if collection finds
 the module-level `subprocess` marker. After a crash or timeout in a class or function target with

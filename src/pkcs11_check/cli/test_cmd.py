@@ -2572,7 +2572,8 @@ def _where_the_records_are(log: Path) -> str:
     """What to tell a user whose reports of a run without isolation could not be written."""
     return (
         f"The records of the tests are in {log}. When the cause is gone, "
-        f"`pkcs11-check-report --provider module --report-log {log} --out report` makes a report of them."
+        f"`pkcs11-check-report --provider module --report-log {log} --out report` makes a report "
+        "of them."
     )
 
 
