@@ -8,6 +8,7 @@ import os
 import shlex
 import shutil
 import stat
+import sys
 import tempfile
 import time
 import tomllib
@@ -7949,6 +7950,8 @@ def test_command(
                 exit_code = pytest.main(args)
         finally:
             losses = device_gone.end()
+            with suppress(OSError, ValueError):
+                sys.stdout.flush()  # in a file or pipe, our lines would come before pytest's
         unreported = jsonl_path
         in_supervised_pytest = False
         not_run = list(first_failure.left) if exit_code == pytest.ExitCode.TESTS_FAILED else []

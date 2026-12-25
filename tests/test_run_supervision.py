@@ -129,6 +129,16 @@ def test_a_refused_last_c_finalize_is_said_in_every_output(tmp_path: Path, outpu
         assert (case.get("name"), error.get("message")) == ("C_Finalize::teardown", said)
 
 
+def test_the_lines_of_the_command_come_after_those_of_pytest_in_a_file(tmp_path: Path) -> None:
+    command, env = _command(tmp_path, CLEAN, "-o", "json", "--output-file", "results.json")
+    with (tmp_path / "said.txt").open("wb") as said:
+        subprocess.run(command, cwd=tmp_path, env=env, stdout=said, stderr=said, timeout=240)
+    lines = (tmp_path / "said.txt").read_text(encoding="utf-8").splitlines()
+    (summary,) = [index for index, line in enumerate(lines) if "2 passed" in line]
+    (reports,) = [index for index, line in enumerate(lines) if line.startswith("Reports: ")]
+    assert summary < reports
+
+
 def _leftovers(folder: Path) -> list[str]:
     names = [path.name for path in (folder / "out").iterdir()]
     return [name for name in names if name.startswith(("pkcs11-check-jsonl", "pkcs11-check-prev"))]
