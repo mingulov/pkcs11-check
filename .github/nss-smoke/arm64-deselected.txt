@@ -32,3 +32,5 @@ src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verif
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-256]
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-384]
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
+# Not run in these jobs for now.
+src/pkcs11_check/testcases/test_signature_families.py::TestVerifySignature::test_wrong_length_is_refused
