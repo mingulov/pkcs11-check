@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_crash import CRASH
 from tests.test_report_failures import RUNS, command, folder  # noqa: F401  # a fixture
 
-CRASHES = """
-import os
+CRASHES = f"""
 def test_good(): pass
 def test_wrong(): assert 0
-def test_abort(): os.abort()
+def test_crash(): {CRASH}
 def test_after(): pass
 """
 OUTPUTS = {
@@ -67,7 +67,7 @@ def test_a_run_with_isolation_ends_with_the_result(
             "json": ["out/results.json", "out/report.jsonl", "out/more.xml"],
             "junit": ["out/results.xml"],
         }[kind]
-        wanted = f"Reports: {', '.join(files)}"
+        wanted = f"Reports: {', '.join(str(Path(name)) for name in files)}"
         assert all((folder / name).is_file() for name in files)
     assert end[6:] == [wanted]
 
@@ -82,8 +82,8 @@ def test_a_crash_without_isolation_ends_with_the_result(
     end = lines[lines.index("Failed and crashed tests (2):") :]
     assert [line.split()[0] for line in end[1:3]] == ["FAILED", "CRASHED"]
     assert end[3] == "Report counters (incomplete): 1 passed, 1 failed, 1 crashed"
-    assert end[4].startswith("INCOMPLETE the test process crashed with SIGABRT in ")
-    assert end[4].endswith("::test_abort; the remaining tests did not run")
+    assert end[4].startswith("INCOMPLETE the test process crashed with ")
+    assert end[4].endswith("::test_crash; the remaining tests did not run")
     assert len([line for line in lines if "INCOMPLETE" in line]) == 1
     assert len(end) == 6 and end[5].startswith("Reports: ")
 
@@ -96,7 +96,7 @@ def test_a_normal_run_without_isolation_names_its_reports(
     """pytest itself has already shown the totals and the failed tests."""
     (folder / "test_c.py").write_text("def test_wrong(): assert 0\n", encoding="utf-8")
     lines = _end(folder, kind, *RUNS["none"], "test_c.py")
-    assert lines[-1].startswith("Reports: out/results.")
+    assert lines[-1].startswith(f"Reports: {Path('out/results.')}")
     assert not any(line.startswith("Failed and crashed") for line in lines)
 
 
