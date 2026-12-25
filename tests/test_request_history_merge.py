@@ -247,6 +247,19 @@ def test_an_unknown_place_is_not_judged_within_a_file(tmp_path: Path) -> None:
     same = [_note("test_v.py::b", taken, place=[1]), {"$report_type": "SessionStart"}, later]
     assert _judge(tmp_path, same) == {"test_v.py::b"}
     assert not _judge(tmp_path, same[:1], same[2:])
+    assert not _judge(tmp_path, same[:1], same[1:]), "the number of a process is of its own shard"
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_of_two_changes_of_a_test_the_failure_counts(tmp_path: Path, order: int) -> None:
+    known = {rv.ACCEPTED: "k", rv.OBJECT_TAKEN: "o"}
+    before = {"$report_type": rv.REQUEST_REPORT, "nodeid": "test_a.py::a", "place": [0], **known}
+    relied = [("k", rv.ASSUMED_NEW), ("o", rv.OBJECT_REFUSED)][::order]
+    notes = [_note("test_b.py::b", field, kind, place=[0]) for kind, field in relied]
+    log = tmp_path / "log.jsonl"
+    log.write_text("".join(json.dumps(each) + "\n" for each in [before, *notes]), encoding="utf-8")
+    ((change,),) = [each.values() for each in history._compare(history._processes(log)).values()]
+    assert change.fails is True
 
 
 def test_no_trace_is_kept_for_the_totals_of_a_unit(tmp_path: Path) -> None:

@@ -72,6 +72,7 @@ def test_a_test_that_got_worse_keeps_its_name_beside_such_a_unit(tmp_path: Path)
     code, report = _compare(before, _results(tmp_path / "after", unit, outcome="xfailed"))
     assert code == 1
     assert [each["target"] for each in report["no_longer_passing"]] == ["test_a.py::test_0"]
+    assert "without test counts" not in json.dumps(report)
 
 
 def test_a_failure_of_the_whole_run_stays_a_regression(tmp_path: Path) -> None:

@@ -251,6 +251,19 @@ def _cases(path: Path) -> list[ET.Element]:
     return list(ET.parse(path).iter("testcase"))  # noqa: S314  # written by the runner
 
 
+def test_a_run_that_could_not_be_compared_does_not_end_well(
+    tmp_path: Path, units: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    Path(units[0]).write_text(_ASK + "def test_yes(): ask(ck.CKR_OK, 0)\n", encoding="utf-8")
+    assert _run(tmp_path / "good", units[:1])[0] == 0
+    monkeypatch.setattr(file_runner, "settle_run", full)
+    code, shown = _run(tmp_path / "bad", units[:1])
+    assert code == 1 and "the files were not compared" in shown
+
+
 def test_only_a_contradiction_fails_the_run(tmp_path: Path, units: list[str]) -> None:
     """The first file is clean here, and nothing else in the run fails."""
     Path(units[0]).write_text(_ASK + "def test_yes(): ask(ck.CKR_OK, 0)\n", encoding="utf-8")
