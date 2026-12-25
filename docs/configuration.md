@@ -21,6 +21,10 @@ $ pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --show-config
 It prints every key with its effective value and the winning source, then exits
 without touching the module. Secrets render as `set`/`unset`, never values.
 
+All settings are read and checked before the module is loaded. A mistake (an
+impossible value, an unknown key, a file that is not valid TOML) is one line and exit
+code 2. The line names the option, variable or key, never its value.
+
 The TOML file is read from `pkcs11_check.toml` **in the current working directory**. There is no `--config` flag and no search of parent directories or home: if the file is not in the directory you run from, it is not read. That is the single most common reason a TOML setting appears to be ignored. (The next most common: the key's layers are CLI-only -- see below.)
 
 A minimal file (only live TOML keys -- `module` and `slot` in TOML would be
@@ -37,7 +41,7 @@ key_inject = "unwrap"
 |---|---|---|---|---|
 | `module` | `P11TEST_MODULE` | *(required)* | CLI only | Path to the PKCS#11 shared library. Required `--module` flag; env/TOML are never read. |
 | `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
-| `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. When unset, `C_Login` is never called. `--pin` bridges into the child environment. |
+| `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. It is tried once before the run, and a wrong one ends the run there. When unset, no test logs in as the user. `--pin` bridges into the child environment. |
 | `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
@@ -101,6 +105,21 @@ report never reads a harness limitation as a module gap:
   vendor-registered): the plain `CKM_<name> not supported` skip, i.e.
   genuine lack of support.
 
+## Isolation and resuming
+
+See [file-isolation.md](file-isolation.md) for what they do.
+
+| Setting | Env | Default | Layers | Meaning |
+|---|---|---|---|---|
+| `isolation` | `P11TEST_ISOLATION` | `auto` | CLI > env > TOML | `auto`, `file`, `test`, or `none`. |
+| `resume` | `P11TEST_RESUME` | `false` | CLI > env > TOML | Continue the run in the state file. The flag can only switch it on. |
+| `stop_on_failure` | `P11TEST_STOP_ON_FAILURE` | `false` | CLI > env > TOML | Stop after the first failed unit. The flag can only switch it on. |
+| `state_file` | `P11TEST_STATE_FILE` | `.pkcs11-check-isolation-state.json` | CLI > env > TOML | Where a run keeps what `--resume` needs. |
+| `policy_file` | `P11TEST_POLICY_FILE` | `.pkcs11-check-isolation-policy.json` | CLI > env > TOML | Where `auto` keeps which files crashed. |
+| `max_crashes_per_file` | `P11TEST_MAX_CRASHES_PER_FILE` | `10` | CLI > env > TOML | With `auto` or `test`: skip the rest of a file after this many crashes; `0` is no limit. |
+
+`profile` always runs all of its cases: it refuses `resume` and `stop_on_failure` from the environment or the file, and does not use `max_crashes_per_file`.
+
 ## Timeouts
 
 | Setting | Env | Default | Layers | Meaning |
@@ -108,7 +127,7 @@ report never reads a harness limitation as a module gap:
 | `timeout_operation` | `P11TEST_TIMEOUT_OPERATION` | `30` | none (no reader) | Dead key: nothing reads it; per-operation timeouts are unimplemented. |
 | `timeout_test` | `P11TEST_TIMEOUT_TEST` | `180` | none (no reader) | Dead key: nothing reads it. The live knob is the `--timeout` flag (default 180), which coincidentally equals this default. |
 
-The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a cap on slow work: the slowest legitimate tests (ACVP AES MCT, ~100k chained operations) take around 110s on transport-bound modules.
+The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a cap on slow work: the slowest legitimate tests (ACVP AES MCT, ~100k chained operations) take around 110s on transport-bound modules. It is at least 1; there is no value for "no limit".
 
 ## Output and diagnostics
 
@@ -117,7 +136,7 @@ The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a ca
 | `output` | `P11TEST_OUTPUT` | `rich` | CLI only | `rich`, `json`, or `junit`. Only `--output` applies. |
 | `log_level` | `P11TEST_LOG_LEVEL` | `INFO` | CLI only | Standard Python level name. Only the global `--log-level` flag applies. |
 | `rv_trace` | `P11TEST_RV_TRACE` | `false` | CLI > env > TOML | Record every `CK_RV` per test. See [rv-trace-design.md](rv-trace-design.md). The `PKCS11_CHECK_RV_TRACE` switch (below) also enables it. |
-| `rv_trace_compact` | `P11TEST_RV_TRACE_COMPACT` | none | CLI > env > TOML | Keep only the last N trace entries instead of all. |
+| `rv_trace_compact` | `P11TEST_RV_TRACE_COMPACT` | none | CLI > env > TOML | Keep only the last N trace entries instead of all; at least 1. |
 
 ## Key provisioning
 
@@ -126,12 +145,12 @@ Only relevant when importing key material rather than generating it on-token. Fu
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
 | `key_inject` | `P11TEST_KEY_INJECT` | `off` | CLI > env > TOML | `off`, `unwrap`, or `force-unwrap`. Anything else fails validation. |
-| `wrap_key_source` | `P11TEST_WRAP_KEY_SOURCE` | `bootstrap` | CLI > env > TOML | `bootstrap` generates a KEK; `configured` uses one you supply. |
+| `wrap_key_source` | `P11TEST_WRAP_KEY_SOURCE` | `bootstrap` | CLI > env > TOML | `bootstrap` generates a KEK; `configured` uses one you supply, and needs `wrap_key_label` or `wrap_key_handle`. |
 | `wrap_key_label` | `P11TEST_WRAP_KEY_LABEL` | none | CLI > env > TOML | Find the configured KEK by `CKA_LABEL`. |
 | `wrap_key_handle` | `P11TEST_WRAP_KEY_HANDLE` | none | CLI > env > TOML | Find the configured KEK by object handle. |
 | `wrap_key_value` | `P11TEST_WRAP_KEY_VALUE` | none | CLI > env > TOML | Symmetric KEK as hex; must decode to 16, 24 or 32 bytes, validated when the config is built. |
 | `wrap_mech` | `P11TEST_WRAP_MECH` | auto | CLI > env > TOML | Override the negotiated unwrap mechanism, e.g. `CKM_RSA_AES_KEY_WRAP`. |
-| `wrap_rsa_bits` | `P11TEST_WRAP_RSA_BITS` | `2048` | CLI > env > TOML | RSA KEK size. |
+| `wrap_rsa_bits` | `P11TEST_WRAP_RSA_BITS` | `2048` | CLI > env > TOML | RSA KEK size, 1024 to 16384. |
 | `wrap_oaep_hash` | `P11TEST_WRAP_OAEP_HASH` | `auto` | CLI > env > TOML | `auto`, `sha1`, or `sha256`. |
 | `allow_external_provision` | `P11TEST_ALLOW_EXTERNAL_PROVISION` | `false` | CLI > env > TOML | Opt-in acknowledgement for external-tool provisioning. |
 | `external_provision_cmd` | `P11TEST_EXTERNAL_PROVISION_CMD` | none | CLI > env > TOML | Command template; placeholders `{keyfile}`, `{label}`, `{key_type}`, `{key_class}`. |
@@ -143,7 +162,7 @@ CLI flags only (`--recover-mode`, `--recover-cmd`); off by default, and a defaul
 | Flag | Default | Meaning |
 |---|---|---|
 | `--recover-mode` | `off` | `off`, `wait` (pause for an external supervisor to restart the daemon), or `cmd` (run `--recover-cmd`). |
-| `--recover-cmd` | none | Command to restart the provider. Run as an argument list, never through a shell. Supplying it implies `--recover-mode cmd`. Also reads `P11TEST_RECOVER_CMD`. |
+| `--recover-cmd` | none | Command to restart the provider. Run as an argument list, never through a shell. Supplying it implies `--recover-mode cmd`. Also reads `P11TEST_RECOVER_CMD`, which `--recover-mode off` switches off; the two flags together are refused. |
 
 Detection is a liveness probe between test units, never a list of error codes: modules return `CKR_DEVICE_ERROR` and similar during normal operation, so an error-code trigger would fire constantly on healthy modules. Configured hint RVs only decide *when* to probe, never that the daemon is dead. Units that failed while the daemon was going down are re-run against the restarted daemon and their false failures dropped; a unit that repeatedly kills the daemon is quarantined instead of retried forever. The daemon death itself is always recorded as a finding.
 
@@ -156,7 +175,9 @@ empty string (`--pin ""`, `P11TEST_PIN=`, TOML `pin = ""`) normalizes to
 absent at the configuration boundary, so every layer agrees:
 
 - **Absent** (no PIN, or an empty one anywhere): nothing logs in; tests
-  that need a PIN skip with an explicit reason.
+  that need a PIN skip with an explicit reason, and so do tests that the
+  module refuses for want of a login, see
+  [interpreting-results.md](interpreting-results.md#a-token-that-needs-a-login-and-no-pin).
 - **Non-empty**: sessions log in; PIN-needing tests run.
 
 Explicit empty still wins over the environment (as absent): `--pin ""`
@@ -207,7 +228,7 @@ the authoritative inventory is always
 1. Check the `Layers` column above -- or run with `--show-config`. A CLI-only key (`slot`, `interface`, `module`, `output`, `log_level`) never reads env/TOML, and a dead key (`timeout_operation`, `timeout_test`, `max_sessions`, `skip_unsupported`) is read from nowhere; `test` warns when it sees one provided, naming the live knob to use instead.
 2. Check precedence among the *live* layers -- a CLI flag beats the env var, which beats the TOML file. An old `P11TEST_*` exported in your shell silently wins over the file you are editing.
 3. Check the working directory -- `pkcs11_check.toml` is read from the directory you run in, and nowhere else.
-4. Check the key spelling -- an unknown key is rejected with a validation error naming it, so a typo fails the run rather than being quietly dropped.
+4. Check the spelling -- an unknown key in the file is an error that names it (exit code 2). A `P11TEST_*` variable that no setting has is a warning, because it may belong to another program; its value is not shown.
 5. For anything collection-related, re-run with `PKCS11_CHECK_NO_COLLECTION_CACHE=1`.
 
 Note: `max_sessions` has no table row because it has no live layer and no live knob -- nothing reads it, and the `--sessions` flag is likewise ignored. It is kept only so old TOML files still parse.

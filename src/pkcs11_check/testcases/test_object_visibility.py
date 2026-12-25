@@ -384,6 +384,7 @@ class TestPrivateVisibility:
             _remove_data(rs.raw, sh_cleanup, label)
             close_session_quietly(rs.raw, sh_cleanup)
 
+    @pytest.mark.login_state
     def test_public_object_visible_without_login(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:

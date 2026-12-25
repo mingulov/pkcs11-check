@@ -219,6 +219,7 @@ _POLICY_IGNORED_ENV_KEYS = {
     # binding itself is carried explicitly in the state fingerprint.
     "PKCS11_CHECK_ATTEMPT_ID",
     "P11TEST_ISOLATION",
+    "P11TEST_MAX_CRASHES_PER_FILE",
     "P11TEST_POLICY_FILE",
     "P11TEST_RESUME",
     "P11TEST_STATE_FILE",

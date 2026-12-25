@@ -130,7 +130,8 @@ def test_targets_that_are_not_separate_end_the_shard_before_a_test_runs(
     [
         (["ok", "pin_incorrect"], "worker b: login pin_incorrect", 2),
         (["pin_incorrect"], "worker a: login pin_incorrect", 1),
-        (["ok", "pin_locked"], "answer a login differently", 2),
+        (["ok", "pin_locked"], "worker b: login pin_locked", 2),
+        (["ok", "write_protected"], "answer a login differently", 2),
         (["ok", "ok"], None, 2),
     ],
 )

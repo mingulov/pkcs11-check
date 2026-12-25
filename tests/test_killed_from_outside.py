@@ -60,6 +60,7 @@ from pkcs11_check.testcases.security import (
 )
 from tests.test_probe_phases import stand_in as stand_in
 
+pytestmark = pytest.mark.independent_tests
 posix = pytest.mark.skipif(sys.platform == "win32", reason="a process there has no signals")
 
 KILLS = {-9: "SIGKILL", -15: "SIGTERM"}
@@ -417,7 +418,7 @@ def test_one(name):
     _end(name, ALWAYS, "always")
 """
 
-runs = [posix, pytest.mark.timeout(300), pytest.mark.independent_tests]
+runs = [posix, pytest.mark.timeout(300)]
 
 
 class _Run:

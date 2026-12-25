@@ -256,6 +256,7 @@ def _cleanup_owned_token_object(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLoginStateTransitions:
     """Verify login state transitions per OASIS spec."""
 
@@ -427,6 +428,7 @@ class TestSOLoginState:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLoginConflicts:
     """Verify login conflict behaviour per OASIS spec."""
 
@@ -1220,6 +1222,7 @@ def _run_qc9b_cross_token_node(
         _judge_cross_token_trace(trace)
 
 
+@pytest.mark.login_state
 class TestLogoutEffects:
     """Verify that logout makes private objects inaccessible."""
 
@@ -1805,6 +1808,7 @@ class TestROvsRWSessionState:
             _logout_safe(rs.raw, test_sh)
             close_session_quietly(rs.raw, test_sh)
 
+    @pytest.mark.login_state
     def test_ro_session_can_digest(self, p11_raw_session: Any, p11_config: Any) -> None:
         """R/O session can perform digest (no key needed)."""
         rs = p11_raw_session
@@ -1849,6 +1853,7 @@ class TestROvsRWSessionState:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLogoutWithoutLogin:
     """Verify behaviour when logout is called without prior login."""
 
@@ -1987,6 +1992,7 @@ class TestSessionContextManager:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.login_state
 class TestLoginTypeSpecificity:
     """Verify that different login types result in appropriate state."""
 

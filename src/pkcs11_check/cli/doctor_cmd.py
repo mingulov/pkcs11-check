@@ -19,11 +19,15 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
-from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
-from pkcs11_check.core.preflight import run_preflight_subprocess
+from pkcs11_check.config import ConfigurationError
+from pkcs11_check.config_layers import find_unknown_variables, load_config
+from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
+from pkcs11_check.core.preflight import asking_for_token_flags, run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
+from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED
+from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
 
 console = Console()
 
@@ -99,7 +103,9 @@ def _strip_exception_class(message: str) -> str:
 
 
 def doctor_command(
-    module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
+    module: Path = typer.Option(
+        ..., "--module", "-m", callback=absolute_path, help="Path to PKCS#11 module"
+    ),
     interface: InterfaceChoice = typer.Option(
         "auto", "--interface", "-i", help="Interface version"
     ),
@@ -107,12 +113,20 @@ def doctor_command(
     pin: str | None = typer.Option(
         None, "--pin", help="PIN to verify login (prefer P11TEST_PIN env). Single attempt."
     ),
-    timeout: int = typer.Option(30, "--timeout", "-t", help="Per-probe timeout (seconds)"),
+    timeout: int = typer.Option(30, "--timeout", "-t", min=1, help="Per-probe timeout (seconds)"),
     uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
     ctx: typer.Context = None,  # type: ignore[assignment]  # injected by typer
 ) -> None:
     """Diagnose a PKCS#11 module setup and print the next step for any problem."""
     target_uri = canonical_uri(ctx, uri) if uri is not None else None
+    try:
+        # The same settings that `test` would use, a PIN in pkcs11_check.toml included.
+        settings = load_config(module, slot=slot, **({} if pin is None else {"pin": pin}))
+    except ConfigurationError as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    for text in find_unknown_variables(os.environ):
+        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
     console.print(f"[bold]pkcs11-check doctor[/bold] — {escape(str(module))}\n")
     ok = True
 
@@ -129,15 +143,17 @@ def doctor_command(
     manifest_path = Path(manifest_raw)
     # Passed only when set, so both probes are called as before without --uri.
     request: dict[str, Any] = {} if target_uri is None else {"target_uri": target_uri}
+    pin_value = settings.pin.get_secret_value() if settings.pin is not None else None
     try:
-        manifest = run_preflight_subprocess(
-            module,
-            interface=interface,
-            slot=slot,
-            timeout=max(10, min(timeout, 60)),
-            output_path=manifest_path,
-            **request,
-        )
+        with asking_for_token_flags(not pin_value):
+            manifest = run_preflight_subprocess(
+                module,
+                interface=interface,
+                slot=slot,
+                timeout=max(10, min(timeout, 60)),
+                output_path=manifest_path,
+                **request,
+            )
     finally:
         manifest_path.unlink(missing_ok=True)
 
@@ -246,7 +262,6 @@ def doctor_command(
             _line(_SKIP, label, f"state unknown ({corpus_dir})")
 
     # 4. Session and PIN (a single, lockout-aware login attempt; none without a PIN).
-    pin_value = pin if pin is not None else os.environ.get("P11TEST_PIN")
     what = "token + PIN" if pin_value else "session"
     probe = run_login_probe_subprocess(
         module,
@@ -260,25 +275,24 @@ def doctor_command(
         _line(_OK, what, "C_Login succeeded" if pin_value else "C_OpenSession succeeded")
     elif probe.status == "pin_incorrect":
         ok = False
-        _line(_BAD, "PIN", f"incorrect for slot {slot}")
+        said = f" ({probe.detail})" if probe.detail else ""
+        _line(_BAD, "PIN", f"incorrect for slot {slot}{said}")
     elif probe.status == "pin_locked":
         ok = False
         _line(_BAD, "PIN", "locked (too many wrong attempts) — re-initialize or unlock the token")
     elif probe.status == "token_not_recognized":
         ok = False
-        _line(
-            _BAD,
-            "token",
-            "not recognized / not initialized — initialize it "
-            "(softhsm2-util --init-token / certutil -N / pkcs11-tool --init-token)",
-        )
+        _line(_BAD, "token", TOKEN_NOT_INITIALIZED)
     elif probe.status in {"crashed", "timeout"}:
         ok = False
         _line(_BAD, what, probe.detail or probe.status)
     else:
         ok = False
         _line(_BAD, what, probe.detail or "login probe error")
-    if not pin_value:
+    pin_missing = ok and bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
+    if pin_missing:
+        _line(_WARN, "PIN", NO_PIN_REASON)
+    elif not pin_value:
         _line(_SKIP, "PIN", "not checked — pass --pin (or set P11TEST_PIN) to verify login")
     if probe.write_protected:
         _line(_WARN, "write access", probe.detail)
@@ -296,8 +310,14 @@ def doctor_command(
             "[yellow]The module works, but not every mechanism can be described[/yellow], see the "
             "item marked ! above. You can run `pkcs11-check test ...`."
         )
-    elif ok:
+    elif ok and not pin_missing:
         console.print("[green]All checks passed.[/green] You can run `pkcs11-check test ...`.")
-    else:
+    if ok and pin_missing:
+        console.print(
+            "[yellow]The module works, but without a user PIN[/yellow] `pkcs11-check test ...` "
+            "skips every test that needs a login. Set P11TEST_PIN or give --pin to run them.",
+            soft_wrap=True,
+        )
+    if not ok:
         console.print("[red]Some checks failed[/red] — fix the items marked above, then re-run.")
         raise typer.Exit(code=1)

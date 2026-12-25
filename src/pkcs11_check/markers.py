@@ -46,6 +46,10 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("kat", "Known-answer test vector"),
     MarkerDef("keymgmt", "Key management test"),
     MarkerDef("lab", "Lab profile including expensive or invasive tests"),
+    MarkerDef(
+        "login_state",
+        "What the module does before, at and after a login: never skipped for a missing PIN",
+    ),
     MarkerDef("mechflags", "Mechanism flags validation test"),
     MarkerDef("metamorphic", "Metamorphic relation test"),
     MarkerDef(

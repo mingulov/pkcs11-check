@@ -113,6 +113,9 @@ from pkcs11_check._plugin_report_attach import (
     _skip_refused_write as _skip_refused_write,
 )
 from pkcs11_check._plugin_report_attach import (
+    _skip_without_a_pin as _skip_without_a_pin,
+)
+from pkcs11_check._plugin_report_attach import (
     _synthetic_unclassified_record as _synthetic_unclassified_record,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1202,6 +1205,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     # downgrade their setup or call failures to checker capability gaps.
     if _is_testcase_item(item):
         _skip_refused_write(report, call)
+        _skip_without_a_pin(item, report, call)
         if report.failed:
             _convert_missing_function_to_skip(report, call)
             _judge_unjudged_refusal(item, report, call)

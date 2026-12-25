@@ -139,6 +139,7 @@ class TestLoginErrors:
         )
 
 
+@pytest.mark.login_state
 class TestLogoutErrors:
     """Error conditions for C_Logout (Sec.5.6.8)."""
 

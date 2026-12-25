@@ -26,6 +26,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _SELECTION_TELEMETRY_KEY as _SELECTION_TELEMETRY_KEY,
 )
+from pkcs11_check.config import ConfigurationError
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
     load_manifest,
@@ -64,13 +65,9 @@ def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
         except Exception as exc:
             pytest.exit(f"Unable to load p11 manifest: {exc}", returncode=2)
     else:
-        from tomllib import TOMLDecodeError
-
-        from pydantic import ValidationError
-
         try:
             merged = resolve_cli_settings(Path(module_path), config.getoption)
-        except (ValidationError, TOMLDecodeError) as exc:
+        except ConfigurationError as exc:
             raise pytest.UsageError(f"invalid pkcs11-check configuration: {exc}") from exc
         interface = merged.interface or "auto"
         slot = merged.slot

@@ -547,7 +547,8 @@ def test_installed_shard_plan_run_merge_roundtrip(tmp_path, _journey_so, monkeyp
         "per-RV counter values must be non-empty"
     )
     # Each worker preflights the fixture's single slot and empty mechanism
-    # list with a count and two fills per list. File isolation attributes
+    # list with a count and two fills per list. No PIN is configured, so it asks
+    # once whether the token needs a login. File isolation attributes
     # the test body's C_GetInfo to session_provisioning.
     assert counters_k1["by_bucket_fn_rv"] == {
         "module_init:C_GetFunctionList:0": 2,
@@ -555,10 +556,11 @@ def test_installed_shard_plan_run_merge_roundtrip(tmp_path, _journey_so, monkeyp
         "preflight:C_GetFunctionList:0": 2,
         "preflight:C_GetMechanismList:0": 6,
         "preflight:C_GetSlotList:0": 6,
+        "preflight:C_GetTokenInfo:0": 2,
         "preflight:C_Initialize:0": 2,
         "session_provisioning:C_GetInfo:0": 2,
     }
-    assert counters_k1["total_calls"] == 22
+    assert counters_k1["total_calls"] == 24
     assert any(
         key.startswith("preflight:") and value > 0
         for key, value in counters_k1["by_bucket_fn_rv"].items()

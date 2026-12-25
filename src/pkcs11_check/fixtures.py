@@ -15,12 +15,14 @@ from typing import Any, ClassVar
 import pytest
 
 from pkcs11_check.config import P11TestConfig
+from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
     P11Module,
     load_module,
 )
+from pkcs11_check.raw import without_login
 from pkcs11_check.raw.api import RawPKCS11
 
 _RV_TRACE_TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -151,7 +153,7 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     ext_cmd = getoption("p11_external_provision_cmd", default=None)
     if ext_cmd is not None:
         kwargs["external_provision_cmd"] = ext_cmd
-    cfg = P11TestConfig(**kwargs)
+    cfg = load_config(**kwargs)
     # The interface validates once, here, for both paths (#88R33-5):
     # collection and runtime must agree before either loads the
     # module. Empty normalizes to auto (explicitly unset); anything
@@ -177,6 +179,7 @@ def p11_config(request: pytest.FixtureRequest) -> P11TestConfig:
     from pkcs11_check.testcases._probes.runner import set_selected_slot
 
     set_selected_slot(settings.slot)
+    without_login.configured(pin=settings.pin is not None)
     return settings
 
 
@@ -214,6 +217,8 @@ def p11_module(p11_config: P11TestConfig, request: pytest.FixtureRequest) -> P11
             ):
                 raise ValueError("Selected slot discovery belongs to a different configuration")
             module.bound_slot = (manifest.slot_index, manifest.selected_slot_id)
+            if manifest.token_flags is not None:
+                without_login.flags_known(manifest.selected_slot_id, manifest.token_flags)
     return module
 
 

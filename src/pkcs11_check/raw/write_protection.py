@@ -41,6 +41,7 @@ from .types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
     CKU_SO,
 )
+from .verdict_code import ended_with
 
 if TYPE_CHECKING:
     from .api import RawPKCS11
@@ -245,40 +246,18 @@ def excuse(exc: BaseException | None) -> str | None:
     The codes in question were given to writes only, or nothing is excused. So a test that
     ended with one of them, in an error or in its own verdict, ended at a write.
     """
-    while exc is not None:
-        if (text := getattr(exc, "_needs_a_write", None)) is not None:
-            return str(text)
-        record = getattr(exc, "_pkcs11_check_classification", None)
-        if isinstance(exc, CkrAssertionError):
-            code: str | None = ckr_name(int(exc.rv))
-        else:
-            code = getattr(record, "actual_ckr", None)
-            # What a probe process reports about its setup is a text that ends with the code.
-            if code is None and (said := re.search(r"\bCKR_\w+$", getattr(record, "summary", ""))):
-                code = said[0]
-        if code is not None:
-            return _excuse(exc, code)
-        if isinstance(exc, AssertionError) or not isinstance(exc, _outcomes()):
-            return None
-        exc = exc.__context__  # a verdict that does not name the code it is about
-    return None
-
-
-def _outcomes() -> tuple[type[BaseException], ...]:
-    import pytest
-
-    return (pytest.fail.Exception, pytest.skip.Exception, pytest.xfail.Exception)
-
-
-def _excuse(exc: BaseException, code: str) -> str | None:
+    if (end := ended_with(exc)) is None:
+        return None
+    if (known := getattr(end.error, "_needs_a_write", None)) is not None:
+        return str(known)
     if not refused_only_writes():
         return None
     for refusal in reversed(_state.refused):
-        if ckr_name(refusal.rv) == code:
+        if ckr_name(refusal.rv) == end.code:
             text = f"{REASON}{FLAG_MISSING if _state.flag_missing else ''}"
-            text += f" ({refusal.function}: {code})"
+            text += f" ({refusal.function}: {end.code})"
             # pytest raises the error of a shared fixture again for its other tests.
-            setattr(exc, "_needs_a_write", text)
+            setattr(end.error, "_needs_a_write", text)
             return text
     return None
 

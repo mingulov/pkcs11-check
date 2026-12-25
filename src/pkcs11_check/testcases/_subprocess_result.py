@@ -443,10 +443,14 @@ def assert_subprocess_completed(
                 "implemented by the module (absent from the function list)"
             )
         if rc == 1 and not already_attributed:
+            from pkcs11_check.raw.without_login import refusal_from
             from pkcs11_check.raw.write_protection import refused_write_from
             from pkcs11_check.testcases._unjudged_refusal import refused_call_from
 
-            if (refusal := refused_write_from(stdout) or refused_call_from(stdout)) is not None:
+            refusal = (
+                refused_write_from(stdout) or refusal_from(stdout) or refused_call_from(stdout)
+            )
+            if refusal is not None:
                 raise refusal  # judged by the rule for every unjudged refusal
         if already_attributed:
             # The caller knows why this child died and has recorded it. Adding an
