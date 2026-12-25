@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import classify_refusal
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -64,10 +65,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     generate_key_for_sign,
     make_mech_param_or_skip,
 )
-from pkcs11_check.testcases.test_mech_message import (
-    _end_message_operation,
-    _message_init_mech_or_skip,
-)
+from pkcs11_check.testcases.test_mech_message import _message_init_mech_or_skip
 from pkcs11_check.testcases.test_mech_wrap import (
     _build_rsa_wrap_pair,
     _build_target_aes_key,
@@ -254,7 +252,7 @@ class TestMechFlags:
 def _abort_op(rs: RawSession, final_func_name: str) -> None:
     """Best-effort cleanup of a pending operation via the matching *Final."""
     if final_func_name.startswith("C_Message"):
-        _end_message_operation(rs, final_func_name)
+        end_message(rs.raw, rs.sh, final_func_name)
         return
     final_fn: Any = getattr(rs.raw, final_func_name, None)
     if final_fn is None:

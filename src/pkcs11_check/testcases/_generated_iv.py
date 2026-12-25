@@ -38,7 +38,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm_message_generated_nonce,
     mech_gcm_message_generated_iv,
 )
-from pkcs11_check.raw.recipes import _cancel_operation, to_ubyte_buf
+from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -51,7 +51,6 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
-    CKF_MESSAGE_ENCRYPT,
     CKF_SERIAL_SESSION,
     CKG,
     CKG_GENERATE,
@@ -74,6 +73,7 @@ from pkcs11_check.testcases._generated_key import (
     readable_key,
     secret_key_with_known_value,
 )
+from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, import_secret_key_negotiated
 
 IV_LEN = 12
@@ -329,7 +329,7 @@ def _encrypt(
 ) -> None:
     """Run one message operation and append its messages."""
     init = case.params(generator, fixed_bits)
-    rv = int(rs.raw.C_MessageEncryptInit(session, init.byref(), key))
+    rv = start_message(rs.raw, session, "C_MessageEncryptInit", init, key)
     if rv != CKR_OK:
         raise _RefusedError("C_MessageEncryptInit", rv)
     refused = None
@@ -355,9 +355,7 @@ def _encrypt(
             break
         output = bytes(out[: length.value]) + packed.buffer_bytes(case.tag_buffer)
         messages.append(Message(session, operation, packed.buffer_bytes(case.iv_buffer), output))
-    final = int(rs.raw.C_MessageEncryptFinal(session))
-    if final != CKR_OK:
-        _cancel_operation(rs.raw, session, int(CKF_MESSAGE_ENCRYPT))
+    final = end_message(rs.raw, session, "C_MessageEncryptFinal")
     if refused is not None:
         raise refused
     expect_rv(final, CKR_OK, operation="C_MessageEncryptFinal")

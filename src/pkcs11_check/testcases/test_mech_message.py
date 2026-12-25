@@ -36,7 +36,6 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_salsa20_poly1305_message,
 )
 from pkcs11_check.raw.recipes import (
-    _cancel_operation,
     destroy_quietly,
     encrypt_single,
     get_mechanism_info,
@@ -93,6 +92,7 @@ from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._well_formed import (
     fail_if_last_start_contradicts,
@@ -154,7 +154,7 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
     - ``CKR_OK`` -> return (pass; caller proceeds),
     - a start that the module accepted before in this run -> ``fail``,
     - a known clean reject code -> ``xfail`` (advertised but not operational),
-    - any other code -> caller's ``assert rv == CKR_OK`` fails (unexpected).
+    - any other code -> the caller fails (unexpected).
 
     Previously only ``CKR_MECHANISM_INVALID`` was treated as xfail; a different
     clean reject (e.g. CKR_FUNCTION_FAILED) wrongly hard-failed.
@@ -203,23 +203,6 @@ def _judge_message_start(rv: int, function: str, mechanism: str, *, worked: bool
     expect_rv(rv, CKR_OK, context=label, operation=function)
 
 
-_MESSAGE_FLAGS = {
-    "C_MessageEncryptFinal": CKF_MESSAGE_ENCRYPT,
-    "C_MessageDecryptFinal": CKF_MESSAGE_DECRYPT,
-    "C_MessageSignFinal": CKF_MESSAGE_SIGN,
-    "C_MessageVerifyFinal": CKF_MESSAGE_VERIFY,
-}
-
-
-def _end_message_operation(rs: RawSession, final_name: str) -> int:
-    """End the operation with its final function, or cancel it if that does not work."""
-    final = getattr(rs.raw, final_name, None)
-    rv = int(CKR_FUNCTION_NOT_SUPPORTED) if final is None else int(final(rs.sh))
-    if rv not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
-        _cancel_operation(rs.raw, rs.sh, int(_MESSAGE_FLAGS[final_name]))
-    return rv
-
-
 @contextmanager
 def _ended_on_failure(rs: RawSession, final_name: str) -> Iterator[None]:
     """End the message operation when the body does not get there itself.
@@ -231,7 +214,7 @@ def _ended_on_failure(rs: RawSession, final_name: str) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        _end_message_operation(rs, final_name)
+        end_message(rs.raw, rs.sh, final_name)
         raise
 
 
@@ -394,14 +377,13 @@ def _message_init_or_xfail(
     key: int,
     init_name: str,
 ) -> None:
-    init = getattr(rs.raw, init_name)
     mech = _message_init_mech_or_skip(entry)
-    rv = init(rs.sh, mech.byref(), key)
+    rv = start_message(rs.raw, rs.sh, init_name, mech, key)
     _judge_message_start(rv, init_name, f"CKM_{entry.mech_name}")
 
 
 def _message_final_or_fail(rs: RawSession, entry: MechEntry, *, final_name: str) -> None:
-    rv = _end_message_operation(rs, final_name)
+    rv = end_message(rs.raw, rs.sh, final_name)
     assert rv == CKR_OK, f"{final_name}(CKM_{entry.mech_name}) failed: 0x{rv:08x}"
 
 
@@ -416,11 +398,10 @@ def _message_permission_init_must_reject(
     label: str,
 ) -> None:
     _claim_false_or_xfail(rs, key, flag, label)
-    init = getattr(rs.raw, init_name)
     mech = _message_init_mech_or_skip(entry)
-    rv = init(rs.sh, mech.byref(), key)
+    rv = start_message(rs.raw, rs.sh, init_name, mech, key)
     if rv == CKR_OK:
-        _end_message_operation(rs, final_name)
+        end_message(rs.raw, rs.sh, final_name)
         classify_policy_enforcement(claimed=True, violated=True, label=label)
         return
     classify_negative_rv(rv, _MESSAGE_PERMISSION_RVS, label=label)
@@ -435,11 +416,10 @@ def _message_wrong_key_init_must_reject(
     final_name: str,
     label: str,
 ) -> None:
-    init = getattr(rs.raw, init_name)
     mech = _message_init_mech_or_skip(entry)
-    rv = init(rs.sh, mech.byref(), key)
+    rv = start_message(rs.raw, rs.sh, init_name, mech, key)
     if rv == CKR_OK:
-        _end_message_operation(rs, final_name)
+        end_message(rs.raw, rs.sh, final_name)
     classify_negative_rv(rv, _MESSAGE_WRONG_KEY_TYPE_RVS, label=label)
 
 
@@ -453,11 +433,10 @@ def _message_bad_param_init_must_reject(
     malformed: bool,
     label: str,
 ) -> None:
-    init = getattr(rs.raw, init_name)
     mech = mech_bytes(entry.mech_id, b"\x00") if malformed else mech_simple(CKM(entry.mech_id))
-    rv = init(rs.sh, mech.byref(), key)
+    rv = start_message(rs.raw, rs.sh, init_name, mech, key)
     if rv == CKR_OK:
-        _end_message_operation(rs, final_name)
+        end_message(rs.raw, rs.sh, final_name)
     expected = (
         _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _MESSAGE_MISSING_REQUIRED_PARAM_RVS
     )
@@ -601,7 +580,7 @@ def _check_aead_init_without_parameter(
         nonce = os.urandom(aead.nonce_len)
         sealed = _sealed_message(rs, entry, aead, key, value, nonce)
         mech = mech_bytes(entry.mech_id, b"\x00") if malformed else mech_simple(CKM(entry.mech_id))
-        rv = int(getattr(rs.raw, init_name)(rs.sh, mech.byref(), key))
+        rv = start_message(rs.raw, rs.sh, init_name, mech, key)
         if rv != CKR_OK:
             if not malformed:
                 _note_no_fallback(rv, f"{init_name} (CKM_{entry.mech_name})")
@@ -622,7 +601,7 @@ def _check_aead_init_without_parameter(
                 label=f"{function} with {problem}",
                 operation=function,
             )
-        _end_message_operation(rs, final_name)
+        end_message(rs.raw, rs.sh, final_name)
         if sealed is None:
             pytest.skip(
                 f"{function}: only the refusal of {problem} was checked, because the module "
@@ -947,7 +926,7 @@ class TestRegistryMessageBlake2GenericSecret:
         )
         try:
             retained_mech = _message_init_mech_or_skip(entry)
-            rv = rs.raw.C_MessageSignInit(rs.sh, retained_mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageSignInit", retained_mech, key)
             _judge_message_start(rv, "C_MessageSignInit", f"CKM_{case.name}")
             _message_final_or_fail(rs, entry, final_name="C_MessageSignFinal")
 
@@ -994,7 +973,7 @@ class TestRegistryMessageBlake2GenericSecret:
         )
         try:
             retained_mech = _message_init_mech_or_skip(entry)
-            rv = rs.raw.C_MessageVerifyInit(rs.sh, retained_mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageVerifyInit", retained_mech, key)
             _judge_message_start(rv, "C_MessageVerifyInit", f"CKM_{case.name}")
             _message_final_or_fail(rs, entry, final_name="C_MessageVerifyFinal")
 
@@ -1460,7 +1439,7 @@ def _decrypt_one_message(
 ) -> int:
     """One CKM_AES_GCM message decryption from Init to Final: the C_DecryptMessage answer."""
     mech = mech_gcm_message(CKM_AES_GCM, nonce, tag_bits=128)
-    rv = rs.raw.C_MessageDecryptInit(rs.sh, mech.byref(), key)
+    rv = start_message(rs.raw, rs.sh, "C_MessageDecryptInit", mech, key)
     _judge_message_start(rv, "C_MessageDecryptInit", "CKM_AES_GCM")
     nonce_buf, tag_buf = to_ubyte_buf(nonce), to_ubyte_buf(tag)
     params = CK_GCM_MESSAGE_PARAMS()
@@ -1485,7 +1464,7 @@ def _decrypt_one_message(
             )
         )
     finally:
-        _end_message_operation(rs, "C_MessageDecryptFinal")
+        end_message(rs.raw, rs.sh, "C_MessageDecryptFinal")
 
 
 class TestMessageEncrypt:
@@ -1539,7 +1518,7 @@ class TestMessageEncrypt:
             packed = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
             params = packed.params
 
-            rv = rs.raw.C_MessageEncryptInit(rs.sh, packed.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", packed, key)
             _judge_message_start(rv, "C_MessageEncryptInit", "CKM_AES_GCM")
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 aad_buf = to_ubyte_buf(aad)
@@ -1569,7 +1548,7 @@ class TestMessageEncrypt:
                 )
                 assert rv == CKR_OK, f"C_EncryptMessageNext failed: 0x{rv:08x}"
 
-                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             ciphertext = bytes(ciphertext_buf[: ciphertext_len.value])
@@ -1657,7 +1636,7 @@ class TestMessageEncrypt:
             evidence["encryption"] = "attempted"
             init_iv = os.urandom(12)
             init_mech = mech_gcm_message(CKM_AES_GCM, init_iv, tag_bits=128)
-            rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", init_mech, key)
             _judge_message_start(rv, "C_MessageEncryptInit", "CKM_AES_GCM")
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 # Build per-message CK_GCM_MESSAGE_PARAMS for C_EncryptMessage.
@@ -1713,7 +1692,7 @@ class TestMessageEncrypt:
                 ciphertext = bytes(ct_buf[: ct_len.value])
                 auth_tag = bytes(tag_buf)
 
-                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             evidence["encryption"] = "performed"
@@ -1737,7 +1716,7 @@ class TestMessageEncrypt:
             evidence["decryption"] = "attempted"
             dec_init_iv = os.urandom(12)
             dec_init_mech = mech_gcm_message(CKM_AES_GCM, dec_init_iv, tag_bits=128)
-            rv = rs.raw.C_MessageDecryptInit(rs.sh, dec_init_mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageDecryptInit", dec_init_mech, key)
             _judge_message_start(rv, "C_MessageDecryptInit", "CKM_AES_GCM", worked=True)
             with _ended_on_failure(rs, "C_MessageDecryptFinal"):
                 # Reconstruct the ciphertext+tag blob that the token expects.
@@ -1785,7 +1764,7 @@ class TestMessageEncrypt:
                 )
                 assert rv == CKR_OK, f"C_DecryptMessage failed: 0x{rv:08x}"
 
-                rv = rs.raw.C_MessageDecryptFinal(rs.sh)
+                rv = end_message(rs.raw, rs.sh, "C_MessageDecryptFinal")
                 assert rv == CKR_OK, f"C_MessageDecryptFinal failed: 0x{rv:08x}"
 
             evidence["decryption"] = "performed"
@@ -1909,7 +1888,7 @@ class TestMessageEncrypt:
         try:
             case = generated_iv.GCM
             init_mech = case.params(CKG_GENERATE, 0)
-            rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", init_mech, key)
             _judge_message_start(rv, "C_MessageEncryptInit", "CKM_AES_GCM")
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 msg_mech = case.params(CKG_GENERATE, 0)
@@ -1953,7 +1932,7 @@ class TestMessageEncrypt:
                 )
                 assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
 
-                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             iv_overwritten = sum(1 for byte in probe.iv_guard if byte != guard)
@@ -2023,7 +2002,7 @@ class TestMessageEncrypt:
         try:
             case = generated_iv.CCM
             init_mech = case.params(CKG_GENERATE, 0)
-            rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", init_mech, key)
             _judge_message_start(rv, "C_MessageEncryptInit", "CKM_AES_CCM")
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 msg_mech = case.params(CKG_GENERATE, 0)
@@ -2046,7 +2025,7 @@ class TestMessageEncrypt:
                 )
                 assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
 
-                rv = rs.raw.C_MessageEncryptFinal(rs.sh)
+                rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
             nonce = msg_mech.buffer_bytes("nonce")
@@ -2122,14 +2101,14 @@ class TestMessageEncrypt:
         try:
             iv = os.urandom(12)
             mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
-            rv = rs.raw.C_MessageEncryptInit(rs.sh, mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", mech, key)
 
             if rv == CKR_OK:
                 # Module accepted a decrypt-only key for message-encrypt
                 # init — usage enforcement bypass on the v3.0 message API.
                 from pkcs11_check.compliance import ComplianceLevel, note
 
-                _end_message_operation(rs, "C_MessageEncryptFinal")
+                end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
                 note(
                     "C_MessageEncryptInit accepted CKA_ENCRYPT=False key — "
@@ -2209,10 +2188,10 @@ class TestMessageEncrypt:
         try:
             iv = os.urandom(12)
             mech = mech_gcm(CKM_AES_GMAC, iv, tag_bits=128)
-            rv = rs.raw.C_MessageSignInit(rs.sh, mech.byref(), key)
+            rv = start_message(rs.raw, rs.sh, "C_MessageSignInit", mech, key)
             _judge_message_start(rv, "C_MessageSignInit", "CKM_AES_GMAC")
 
-            rv = _end_message_operation(rs, "C_MessageSignFinal")
+            rv = end_message(rs.raw, rs.sh, "C_MessageSignFinal")
             if hasattr(rs.raw, "C_MessageSignFinal"):
                 assert rv == CKR_OK, f"C_MessageSignFinal failed: 0x{rv:08x}"
         finally:

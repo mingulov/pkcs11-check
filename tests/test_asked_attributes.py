@@ -208,7 +208,7 @@ def _one_kind_of_keys(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("pkcs11_check.raw.recipes.get_mechanism_info", lambda *_args: flags)
     monkeypatch.setattr(x509, "import_cert_object", _store_certificate)
     monkeypatch.setattr(message, "_require_message_functions", lambda *_args: None)
-    monkeypatch.setattr(message, "_end_message_operation", lambda rs, _name: rs.ended.append(1))
+    monkeypatch.setattr(message, "end_message", lambda raw, *_args: raw.ended.append(1))
     C.clear()
     yield
     C.clear()
