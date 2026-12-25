@@ -14,6 +14,7 @@ from pkcs11_check.core import file_runner
 from pkcs11_check.core._crash_classify import _analyze_report_jsonl
 from pkcs11_check.core._run_state import load_run_state
 from pkcs11_check.core.file_runner import IsolatedReportConfig
+from pkcs11_check.report.__main__ import _crashes_from_payload
 
 # The process says that it loads the module, and then ends as the module could end it.
 HEAD = """
@@ -88,6 +89,23 @@ def test_an_exit_while_the_module_is_unloaded_is_a_crash(
     assert (status, summary["crashed"], summary["passed"]) == (1, 1, 2)
     assert (summary["failed"], summary["error"], summary["incomplete"]) == (0, 0, False)
     assert f"exit code {code}" in json.dumps(payload["units"])
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("granularity", ["mixed", "file", "test"])
+@pytest.mark.parametrize("last", ["def test_c(): pass", "def test_c(): os._exit(7)"])
+def test_the_report_command_names_the_exit_code(
+    tmp_path: Path, granularity: str, last: str
+) -> None:
+    """7 is also the number of a signal, but no signal came."""
+    body = f"def test_b(): os._exit(7)\n{last}\n"
+    _status, payload, _shown = _run(tmp_path, body, granularity)
+    findings = _crashes_from_payload(payload)
+    assert len(findings) == payload["summary"]["crashed"]
+    assert len(findings) == (2 if "exit" in last and granularity != "file" else 1)
+    for finding in findings:
+        text = json.dumps(finding)
+        assert finding["reason"] == "crash" and "exit code 7" in text and "SIG" not in text
 
 
 @pytest.mark.timeout(300)
