@@ -27,7 +27,7 @@ from pkcs11_check.raw.recipes import (
     gen_secret_key,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
@@ -48,10 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKO_DATA,
     CKO_SECRET_KEY,
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_STATE_UNSAVEABLE,
@@ -63,7 +60,6 @@ from pkcs11_check.testcases.conftest import skip_refused
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 DATA, SECRET, PAIR = "data object", "secret key", "key pair"
-_NO_REASON_RVS = (CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR, CKR_DEVICE_ERROR)
 #: One block, so that every mode of a block cipher takes it.
 _BLOCK = bytes(range(16))
 
@@ -89,7 +85,6 @@ class KeyWork:
     name: str
     mechanism: Callable[[], PackedMechanism]
     #: Of the secret keys that can do it.
-    generate: Callable[[Any, int, dict[Any, Any]], int]
     key_type: int
     uses: tuple[int, ...]
 
@@ -105,20 +100,12 @@ class KeyWork:
         return rv, bytes(out[: min(size.value, 128)]) if rv == CKR_OK else b""
 
 
-def _aes(raw: Any, session: int, attrs: dict[Any, Any]) -> int:
-    return gen_aes_key(raw, session, 256, attrs)
-
-
-def _generic(raw: Any, session: int, attrs: dict[Any, Any]) -> int:
-    return gen_secret_key(raw, session, CKM_GENERIC_SECRET_KEY_GEN, {CKA_VALUE_LEN: 32, **attrs})
-
-
 def mac_work(rs: Any) -> KeyWork | None:
     if not rs.has_mechanism("SHA256_HMAC"):
         return None
     uses = int(CKA_SIGN), int(CKA_VERIFY)
     kind = int(CKK_GENERIC_SECRET)
-    return KeyWork("Sign", lambda: mech_simple(CKM_SHA256_HMAC), _generic, kind, uses)
+    return KeyWork("Sign", lambda: mech_simple(CKM_SHA256_HMAC), kind, uses)
 
 
 def cipher_work(rs: Any, name: str = "Encrypt") -> KeyWork | None:
@@ -127,7 +114,7 @@ def cipher_work(rs: Any, name: str = "Encrypt") -> KeyWork | None:
     except pytest.skip.Exception:
         return None
     uses = int(CKA_ENCRYPT), int(CKA_DECRYPT)
-    return KeyWork(name, cipher.packed, _aes, int(CKK_AES), uses)
+    return KeyWork(name, cipher.packed, int(CKK_AES), uses)
 
 
 @dataclass
@@ -153,7 +140,7 @@ class OwnObjects:
     def _label(self) -> bytes:
         return new_label() if self.labels is None else next(self.labels)
 
-    def _attributes(self, label: bytes) -> dict[Any, Any]:
+    def _request(self, label: bytes) -> dict[Any, Any]:
         own: dict[Any, Any] = {CKA_TOKEN: self.token, CKA_LABEL: label}
         if self.private is not None:
             own[CKA_PRIVATE] = self.private
@@ -161,28 +148,32 @@ class OwnObjects:
 
     def _data(self) -> list[Own]:
         label = self._label()
-        attrs = {CKA_CLASS: CKO_DATA, **self._attributes(label), CKA_VALUE: label}
+        attrs = {CKA_CLASS: CKO_DATA, **self._request(label), CKA_VALUE: label}
         return [Own(create_object(self.rs.raw, self.rs.sh, attrs), label, DATA)]
 
     def _secret(self) -> list[Own]:
         label, work = self._label(), self.work
         raw, sh = self.rs.raw, self.rs.sh
-        attrs = self._attributes(label) | dict.fromkeys(work.uses if work else (), True)
+        wanted = self._request(label) | dict.fromkeys(work.uses if work else (), True)
         kind = work.key_type if work else int(CKK_GENERIC_SECRET)
         if not self._imports:
             try:
-                make = work.generate if work else _generic
-                return [Own(make(raw, sh, attrs), label, SECRET)]
+                if kind == CKK_AES:
+                    handle = gen_aes_key(raw, sh, 256, wanted)
+                else:
+                    sized = {CKA_VALUE_LEN: 32, **wanted}
+                    handle = gen_secret_key(raw, sh, CKM_GENERIC_SECRET_KEY_GEN, sized)
+                return [Own(handle, label, SECRET)]
             except CkrAssertionError as exc:
                 if exc.rv in NO_ROOM_RVS or not is_clean_refusal(exc):
                     raise
         value = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: kind, CKA_VALUE: secrets.token_bytes(32)}
-        handle = create_object(raw, sh, value | attrs)
+        handle = create_object(raw, sh, value | wanted)
         self._imports = True
         return [Own(handle, label, SECRET)]
 
     def _pair(self) -> list[Own]:
-        public, private = (self._attributes(self._label()) for _ in range(2))
+        public, private = (self._request(self._label()) for _ in range(2))
         public.pop(CKA_PRIVATE, None)  # a public key is what everybody may see
         if self.private is False:
             del private[CKA_PRIVATE]  # and a token may want its private keys to be private
@@ -217,7 +208,7 @@ class OwnObjects:
                     )
                 elif is_clean_refusal(exc):
                     self.refused[kind] = exc
-                elif kind in self.kinds_made and exc.rv in _NO_REASON_RVS:
+                elif kind in self.kinds_made and gives_no_reason(exc.rv):
                     self.full = True
                     # The objects made so far are enough for the question of the test.
                     record_as(

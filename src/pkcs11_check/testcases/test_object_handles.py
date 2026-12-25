@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CKM_HKDF_DERIVE,
     CKM_SHA256,
     CKO_SECRET_KEY,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKU_USER,
 )
@@ -602,7 +603,13 @@ class TestOldHandlesInsideSomethingElse:
             destroy_quietly(rs.raw, rs.sh, derived)
             return value
 
-        before = value_with(second)
+        try:
+            before = value_with(second)
+        except CkrAssertionError as refused:
+            # Which parameters of a mechanism work "can vary from token to token".
+            if refused.rv != CKR_MECHANISM_PARAM_INVALID:
+                raise
+            pytest.skip(f"CKM_{mechanism} does not support a key in its parameter here")
         destroy_object(rs.raw, rs.sh, second)
         made = _more(rs, make_key, 6)
         others = [each[0] for each in made]
