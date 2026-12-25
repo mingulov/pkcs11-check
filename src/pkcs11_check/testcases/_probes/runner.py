@@ -952,6 +952,11 @@ def stress_time(asked: int) -> tuple[float, int]:
     return seconds, math.ceil(limit)
 
 
+def time_limit_of_the_test() -> float | None:
+    """The seconds that the running test may take, if there is a limit."""
+    return _test_timeout
+
+
 def half_of_the_time_is_gone() -> bool:
     """Whether the running test used half of its time limit. Without a limit it never does."""
     if not _test_timeout or _test_started is None:

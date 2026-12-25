@@ -6038,6 +6038,7 @@ def test_command(
             "disabled_baseline_sha256": _disabled_digest,
             "max_sessions": int(settings.max_sessions),
             "stress_seconds": int(settings.stress_seconds),
+            "idle_seconds": int(settings.idle_seconds),
             "skip_unsupported": bool(settings.skip_unsupported),
             "timeout_operation": int(settings.timeout_operation),
             "key_inject": settings.key_inject,

@@ -118,6 +118,8 @@ class P11TestConfig(BaseSettings):
 
     # Tests with several threads or processes repeat their work for so long; 0: a few rounds.
     stress_seconds: int = Field(default=0, ge=0)
+    # One test makes no call for so long and then looks whether anything is lost; 0: skipped.
+    idle_seconds: int = Field(default=0, ge=0)
 
     # How `test` isolates and repeats; see docs/file-isolation.md.
     isolation: Literal["auto", "file", "test", "none"] = "auto"
