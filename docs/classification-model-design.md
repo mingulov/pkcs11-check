@@ -291,8 +291,11 @@ C_SignInit"); `CKR_OPERATION_NOT_VALIDATED` is the sanctioned validation-policy 
    data that ends with a code about the content of the data (`CKR_ENCRYPTED_DATA_INVALID`,
    `CKR_AEAD_DECRYPT_FAILED`, `CKR_DATA_INVALID`, `CKR_WRAPPED_KEY_INVALID`) is no refusal but
    a wrong answer → fail (`wrong_result`, crypto), whatever the canonical probe says. Codes
-   about the length, the parameters, the size or the key stay xfail. The rule and its limits
-   are in `testcases/_genuine_data.py`.
+   about the length, the parameters, the size or the key stay xfail. For a genuine signature
+   both `CKR_SIGNATURE_INVALID` and `CKR_SIGNATURE_LEN_RANGE` are the wrong answer, also if the
+   module gives it to every signature with one hash or key size: a module that does not take
+   those says so with a code about the mechanism, its parameters or the key. The rule and its
+   limits are in `testcases/_genuine_data.py`.
 
 The refinements are provider-general: discrimination is by return code, probe effect, and
 CKO_VALIDATION capability only.
