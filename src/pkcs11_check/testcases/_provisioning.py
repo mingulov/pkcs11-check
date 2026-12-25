@@ -5,27 +5,33 @@ create -> (opt-in) unwrap -> skip. See docs/.../key-provisioning-injection-desig
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import shlex
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, NoReturn, Protocol, runtime_checkable
 
 import pytest
 from asn1crypto.core import ObjectIdentifier as _Asn1OID  # type: ignore[import-untyped]
 from cryptography.exceptions import UnsupportedAlgorithm as _UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec as _crypto_ec
+from cryptography.hazmat.primitives.asymmetric import ed25519 as _crypto_ed25519
 from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 from cryptography.hazmat.primitives.serialization import Encoding as _Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat as _PublicFormat
 from cryptography.x509 import ObjectIdentifier as _CryptoObjectIdentifier
 from pydantic import SecretStr
 
-from pkcs11_check.classification import classify, raise_for_record, record_as
+from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.raw import sw_wrap
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.der import decode_ec_point
+from pkcs11_check.raw.ec import named_curve
+from pkcs11_check.raw.known_state import session_state
+from pkcs11_check.raw.metadata_std import KEY_TYPE_NAMES
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_rsa_aes_key_wrap
 from pkcs11_check.raw.rv import (
@@ -35,20 +41,30 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
     refusal_name,
+    worked_in,
 )
+from pkcs11_check.raw.shared_objects import is_ordinary, is_unobjectionable
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_TYPE,
     CKA_CLASS,
+    CKA_COEFFICIENT,
     CKA_DECRYPT,
     CKA_EC_PARAMS,
+    CKA_EC_POINT,
     CKA_ENCRYPT,
+    CKA_EXPONENT_1,
+    CKA_EXPONENT_2,
     CKA_EXTRACTABLE,
     CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
+    CKA_PRIME_1,
+    CKA_PRIME_2,
+    CKA_PRIVATE_EXPONENT,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
+    CKA_SIGN,
     CKA_SUBJECT,
     CKA_TOKEN,
     CKA_UNWRAP,
@@ -62,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA256,
     CKK_AES,
     CKK_EC,
+    CKK_EC_EDWARDS,
     CKK_GENERIC_SECRET,
     CKK_RSA,
     CKM,
@@ -77,18 +94,23 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
@@ -96,7 +118,16 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._unjudged_refusal import MissingCall, missing_call, skip_missing
+from pkcs11_check.testcases._import_negotiation import (
+    RefusedImportError,
+    create_object_negotiated,
+)
+from pkcs11_check.testcases._unjudged_refusal import (
+    MissingCall,
+    missing_call,
+    refuses_import,
+    skip_missing,
+)
 
 _ATTRIBUTE_REFUSALS = (
     CKR_ATTRIBUTE_SENSITIVE,
@@ -392,7 +423,7 @@ class AesKwp:
 DEFAULT_STRATEGIES: tuple[WrapStrategy, ...] = (RsaAesKeyWrap(), RsaOaep(), AesKwp())
 
 # ---------------------------------------------------------------------------
-# ProvisioningProfile — per-class create-availability probe
+# ProvisioningProfile — which objects C_CreateObject takes
 # ---------------------------------------------------------------------------
 
 _PROFILE_CACHE: dict[int, ProvisioningProfile] = {}
@@ -407,22 +438,31 @@ _PROFILE_CACHE: dict[int, ProvisioningProfile] = {}
 _WRAP_CONTEXT_CACHE: dict[int, WrapContext | None] = {}
 _WRAP_CONTEXT_COMPUTED: set[int] = set()
 
+#: Refusals that a token gives for its policy: it may allow no key to come in as plain text.
 _CREATE_PROHIBITED_RVS: frozenset[int] = frozenset(
     {
         CKR_TEMPLATE_INCONSISTENT,
         CKR_KEY_FUNCTION_NOT_PERMITTED,
         CKR_KEY_UNEXTRACTABLE,
         CKR_ATTRIBUTE_VALUE_INVALID,
-        # Safety net: if even the storage-shape-negotiated template (which already drops the
-        # benign policy attrs CKA_SENSITIVE/CKA_EXTRACTABLE) is still rejected read-only, the
-        # module prohibits this create shape — route to unwrap/external/skip rather than
-        # hard-failing. Some modules instead accept the dropped variant (so they never reach
-        # here); this only catches modules that forbid the minimal shape outright.
+        CKR_ACTION_PROHIBITED,
+        # The import of a private key was tried in every storage form before, also without
+        # CKA_SENSITIVE and CKA_EXTRACTABLE.
         CKR_ATTRIBUTE_READ_ONLY,
-        # A representative create probe runs as an already-authenticated CKU_USER.
-        # CKR_USER_TYPE_INVALID means that role cannot create this object class; it is
-        # not a storage-shape rejection and must not be added to import negotiation.
+        # The user who is logged in may not create objects of this class. This is no
+        # rejection of the storage form and must not be added to the import negotiation.
         CKR_USER_TYPE_INVALID,
+    }
+)
+
+#: Refusals that are about the curve, the size or the parameter set. The module does not have
+#: it, so no other way to load the key helps, and asking again does not either.
+_LIMIT_RVS: frozenset[int] = frozenset(
+    {
+        CKR_CURVE_NOT_SUPPORTED,
+        CKR_DOMAIN_PARAMS_INVALID,
+        CKR_KEY_SIZE_RANGE,
+        CKR_PARAMETER_SET_NOT_SUPPORTED,
     }
 )
 
@@ -437,31 +477,114 @@ _PROBE_ATTRS: dict[int, Any] = {
 }
 
 
+class KeyKind(NamedTuple):
+    """The objects for which a refusal of C_CreateObject counts.
+
+    A module without EC keys, or without one curve, says nothing about its RSA keys.
+    """
+
+    obj_class: str  # "secret" | "private" | "public" | "cert" | "data"
+    key_type: int | None = None
+    #: The curve (CKA_EC_PARAMS), or the size in bits.
+    limit: bytes | int | None = None
+
+    def __str__(self) -> str:
+        if self.key_type is None:
+            return {"cert": "certificate", "data": "data object"}[self.obj_class]
+        name = KEY_TYPE_NAMES.get(self.key_type, f"type 0x{self.key_type:x}").removeprefix("CKK_")
+        name = "EC" if self.key_type == CKK_EC else name  # not by its old name, ECDSA
+        if isinstance(self.limit, bytes):
+            limit = named_curve(self.limit) or f"curve {self.limit.hex()}"
+        else:
+            limit = f"{self.limit} bits"
+        return f"{name} {self.obj_class} key ({limit})"
+
+
+@dataclass
+class Refusal:
+    """How C_CreateObject refused an object."""
+
+    kind: KeyKind
+    exc: CkrAssertionError
+    #: For CKR_FUNCTION_NOT_SUPPORTED: the call, which the end of the run compares with others.
+    missing: MissingCall | None = None
+    #: The module may dislike just this key, so it may take others of the kind.
+    special: bool = False
+    #: The caller tries another type of key next, and judges the last refusal.
+    caller_judges: bool = False
+    #: The objects like this one that a test wanted so far, and whether the last one was sent.
+    wanted: int = 1
+    sent: bool = True
+
+    @property
+    def rv(self) -> int:
+        return int(self.exc.rv)
+
+    @property
+    def absent(self) -> bool:
+        """The module says that it has no such function, which is no answer about the key."""
+        return self.rv == CKR_FUNCTION_NOT_SUPPORTED
+
+    def __str__(self) -> str:
+        return f"{refusal_name(self.rv)} for {self.kind}"
+
+    def error(self) -> CkrAssertionError:
+        """The error for a test that needs the object."""
+        if self.sent:
+            return self.exc
+        return RefusedImportError(self.rv, f"import of {self.kind}", remembered=True)
+
+
+#: Some mechanisms of each key type: a token that lists none of them has no use for such keys.
+_MECHANISMS_OF: dict[int, tuple[str, ...]] = {
+    CKK_AES: ("AES_KEY_GEN", "AES_CBC", "AES_ECB", "AES_CTR", "AES_GCM", "AES_CMAC"),
+    CKK_EC: ("EC_KEY_PAIR_GEN", "ECDSA", "ECDSA_SHA256", "ECDH1_DERIVE"),
+    CKK_EC_EDWARDS: ("EC_EDWARDS_KEY_PAIR_GEN", "EDDSA"),
+    CKK_RSA: (
+        *("RSA_PKCS_KEY_PAIR_GEN", "RSA_PKCS", "SHA256_RSA_PKCS", "RSA_X_509"),
+        *("RSA_PKCS_OAEP", "RSA_PKCS_PSS", "SHA256_RSA_PKCS_PSS"),
+    ),
+}
+#: The public exponent of nearly all RSA keys. A module may dislike others, such as 3.
+_USUAL_EXPONENT = 65537
+_P256 = bytes.fromhex("06082a8648ce3d030107")
+_ED25519 = bytes.fromhex("06032b6570")
+#: The private value of the usual EC and Edwards keys: small enough for the curve.
+_USUAL_SCALAR = b"\x01" * 32
+#: Objects that a module should know, by class.
+_USUAL_OBJECTS: dict[str, tuple[KeyKind, ...]] = {
+    "secret": (KeyKind("secret", CKK_AES, 128), KeyKind("secret", CKK_GENERIC_SECRET, 256)),
+    "cert": (KeyKind("cert"),),
+    "data": (KeyKind("data"),),
+    **{
+        obj_class: (
+            KeyKind(obj_class, CKK_EC, _P256),
+            KeyKind(obj_class, CKK_RSA, 2048),
+            KeyKind(obj_class, CKK_EC_EDWARDS, _ED25519),
+        )
+        for obj_class in ("private", "public")
+    },
+}
+
+
 @dataclass
 class ProvisioningProfile:
-    """Per-session profile: caches per-class create verdicts + mechanism availability.
+    """What C_CreateObject and the mechanism list of one session showed so far.
 
     Keyed by ``rs.sh`` (session handle) in ``_PROFILE_CACHE``.
-    ``rsa_pub_der_probe`` is populated by Task 6; None here in Phase 1.
     """
 
     rs: Any
     rsa_pub_der_probe: bytes | None = None
     _verdicts: dict[str, str] = field(default_factory=dict)
-    _verdict_rvs: dict[str, int] = field(default_factory=dict)
-    #: The refused creations for which the module said that it has no C_CreateObject.
-    missing: dict[str, MissingCall] = field(default_factory=dict)
-
-    def create_verdict_detail(self, obj_class: str) -> tuple[str, int | None]:
-        """Return the create verdict and the probe CKR, when a probe was refused."""
-        verdict = self.create_verdict(obj_class)
-        return verdict, self._verdict_rvs.get(obj_class)
-
-    def _refused(self, obj_class: str, exc: CkrAssertionError) -> None:
-        """Remember how the module refused the probe of ``obj_class``."""
-        self._verdict_rvs[obj_class] = int(exc.rv)
-        if exc.missing is not None:
-            self.missing[obj_class] = missing_call(exc.missing)
+    #: By kind and use of the key. A refusal of one certain key has its digest in the name too.
+    _refusals: dict[tuple[object, ...], Refusal] = field(default_factory=dict)
+    #: The kinds and uses of keys that the module took.
+    _taken: set[tuple[object, ...]] = field(default_factory=set)
+    #: The classes for which the usual objects were sent.
+    _asked: set[str] = field(default_factory=set)
+    #: The classes for which the module says that it has no C_CreateObject.
+    _absent: dict[str, Refusal] = field(default_factory=dict)
 
     def supports_unwrap_mech(self, mech: int) -> bool:
         """True iff the RS advertises ``mech`` with the unwrap operation flag."""
@@ -470,251 +593,287 @@ class ProvisioningProfile:
         name = MECHANISM_NAMES.get(int(mech))
         return bool(name) and self.rs.has_mechanism_flag(name, int(CKF_UNWRAP))
 
-    def create_verdict(self, obj_class: str) -> str:
-        """Return a cached verdict ∈ {create_available, create_absent, create_prohibited}."""
-        if obj_class in self._verdicts:
-            return self._verdicts[obj_class]
-        if obj_class == "secret":
-            v = self._probe_secret()
-        elif obj_class == "private":
-            v = self._probe_private(obj_class)
-        elif obj_class == "public":
-            v = self._probe_public()
-        elif obj_class == "cert":
-            v = self._probe_cert()
-        elif obj_class == "data":
-            v = self._probe_data()
-        else:
-            v = self._probe_private(obj_class)
-        self._verdicts[obj_class] = v
-        return v
-
-    def _probe_secret(self) -> str:
-        """Probe AES-128 import; map outcome to a create verdict."""
-        from pkcs11_check.raw.recipes import destroy_quietly, import_secret_key
-
-        try:
-            h = import_secret_key(
-                self.rs.raw,
-                self.rs.sh,
-                CKK_AES,
-                b"\x00" * 16,
-                attrs={
-                    CKA_TOKEN: False,
-                    CKA_ENCRYPT: True,
-                    CKA_DECRYPT: True,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
-                },
-            )
-        except CkrAssertionError as exc:
-            self._refused("secret", exc)
-            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                return "create_absent"
-            if exc.rv in _CREATE_PROHIBITED_RVS:
-                return "create_prohibited"
-            raise
-        destroy_quietly(self.rs.raw, self.rs.sh, h)
-        return "create_available"
-
-    def _probe_private(self, obj_class: str) -> str:  # noqa: ARG002
-        """Probe EC P-256 private-key import; map outcome to a create verdict.
-
-        Attempts to import a throwaway EC P-256 private key via C_CreateObject.
-        Maps the outcome:
-        - success → destroy the key and return ``"create_available"``
-        - ``CKR_FUNCTION_NOT_SUPPORTED`` → ``"create_absent"``
-        - rv in ``_CREATE_PROHIBITED_RVS`` → ``"create_prohibited"``
-        - any other CKR → re-raise (real finding)
-
-        The ``obj_class`` parameter is unused (only ``"private"`` reaches this
-        method) but kept for API symmetry with the dispatch in ``create_verdict``.
-
-        The probe imports the throwaway key through the SAME storage-shape negotiation the
-        real KAT import uses (``_storage_variants`` + ``negotiate_request``), so its verdict
-        matches what ``import_ec_private_key_negotiated`` can actually achieve. A module that
-        rejects the canonical policy attrs on create (e.g. returning
-        CKR_ATTRIBUTE_READ_ONLY for CKA_EXTRACTABLE=true / CKA_SENSITIVE=false) but accepts
-        the dropped-policy variant probes as ``create_available`` — the throwaway object's
-        policy shape is irrelevant (it is destroyed immediately). The probe and the KAT EC
-        key share an ``_import_shape_key``, so this also warms ``_IMPORT_SHAPE_WINNERS``.
-        ``negotiate_request`` re-raises the final CKR on exhaustion (it does NOT skip), so the
-        verdict classification below stays intact for no-create / prohibited modules.
-        """
-        from pkcs11_check.raw.recipes import create_object, destroy_quietly
-        from pkcs11_check.testcases._negotiation import negotiate_request
-        from pkcs11_check.testcases.conftest import (
-            IMPORT_STORAGE_SHAPE_REJECTS,
-            _storage_variants,
-        )
-
-        # P-256 named-curve OID DER: 1.2.840.10045.3.1.7
-        ec_p256_params = bytes.fromhex("06082a8648ce3d030107")
-        # A valid P-256 private scalar (32 bytes, small but in-range)
-        ec_p256_scalar = b"\x01" * 32
-        base: dict[int, Any] = {
-            CKA_CLASS: CKO_PRIVATE_KEY,
-            CKA_KEY_TYPE: int(CKK_EC),
-            CKA_TOKEN: False,
-            CKA_SENSITIVE: False,
-            CKA_EXTRACTABLE: True,
-            CKA_EC_PARAMS: ec_p256_params,
-            CKA_VALUE: ec_p256_scalar,
+    def refusals(self, obj_class: str) -> list[Refusal]:
+        """The refusals of this class, one for each key type and curve or size."""
+        found = {
+            each.kind: each for each in self._refusals.values() if each.kind.obj_class == obj_class
         }
+        if obj_class in self._absent:
+            found[self._absent[obj_class].kind] = self._absent[obj_class]
+        return list(found.values())
 
-        def attempt(delta: Mapping[int, Any]) -> int:
-            return create_object(self.rs.raw, self.rs.sh, dict(delta))
+    def create(
+        self,
+        kind: KeyKind,
+        send: Callable[[], int],
+        *,
+        key: bytes = b"",
+        uses: Mapping[Any, Any] | None = None,
+        ordinary: Callable[[], bool] = lambda: True,
+    ) -> int | Refusal:
+        """Create an object with ``send`` and return its handle, or how the module refused it.
 
-        try:
-            h, _idx = negotiate_request(
-                attempt,
-                _storage_variants(base),
-                label="private create probe",
-                shape_rejects=IMPORT_STORAGE_SHAPE_REJECTS,
-            )
-        except CkrAssertionError as exc:
-            self._refused(obj_class, exc)
-            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                return "create_absent"
-            if exc.rv in _CREATE_PROHIBITED_RVS:
-                return "create_prohibited"
-            raise
-        destroy_quietly(self.rs.raw, self.rs.sh, h)
-        return "create_available"
+        No trial import comes first: the object of the test itself shows what the module takes.
+        A refusal is remembered, because thousands of vectors may need such a key, and each
+        request may be a round trip to a remote module. It counts for keys of the same class,
+        type, use, and curve or size. If the module may dislike just this key, which
+        ``ordinary`` tells, or took one like it, it counts for the same ``key`` only.
 
-    def _probe_public(self) -> str:
-        """Probe EC P-256 public-key import; map outcome to a create verdict.
-
-        Generates a throwaway P-256 key pair in software and imports only the
-        public key via ``import_ec_public_key`` (C_CreateObject).  Maps the
-        outcome:
-        - success → destroy the key and return ``"create_available"``
-        - ``CKR_FUNCTION_NOT_SUPPORTED`` → ``"create_absent"``
-        - rv in ``_CREATE_PROHIBITED_RVS`` → ``"create_prohibited"``
-        - any other CKR → re-raise (real finding)
+        An answer that is no clean refusal, such as a device error, is raised. So is one that
+        contradicts an earlier answer.
         """
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import ec
-
-        from pkcs11_check.raw.recipes import destroy_quietly, import_ec_public_key
-
-        pub = ec.generate_private_key(ec.SECP256R1()).public_key()
-        raw_point = pub.public_bytes(
-            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
-        )
-        # DER OCTET STRING wrapper: tag 0x04, length, value
-        ec_point = bytes([0x04, len(raw_point)]) + raw_point
-        ec_params = bytes.fromhex("06082a8648ce3d030107")  # P-256 named-curve OID
-
+        if kind.obj_class in self._absent:
+            return self._absent[kind.obj_class]
+        used = sorted((int(k), repr(v)) for k, v in (uses or {}).items() if k not in _NO_USE)
+        alike = (kind, session_state(self.rs.sh), *used)
+        same = (*alike, hashlib.sha256(key).digest())
+        earlier = self._refusals.get(alike) or self._refusals.get(same)
+        if earlier is not None:
+            earlier.wanted += 1
+            earlier.sent = self._ask_again(earlier)
+            if not earlier.sent:
+                return earlier
         try:
-            h = import_ec_public_key(
-                self.rs.raw,
-                self.rs.sh,
-                ec_params=ec_params,
-                ec_point=ec_point,
-            )
-        except CkrAssertionError as exc:
-            self._refused("public", exc)
-            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                return "create_absent"
-            if exc.rv in _CREATE_PROHIBITED_RVS:
-                return "create_prohibited"
-            raise
-        destroy_quietly(self.rs.raw, self.rs.sh, h)
-        return "create_available"
+            handle = send()
+        except (CkrAssertionError, _Skipped) as exc:
+            refusal = _refusal_in(kind, exc)
+            took_others = self._verdicts.get(kind.obj_class) == "create_available"
+            if refusal is None or (took_others and refusal.exc.accepted_before):
+                raise
+        else:
+            self._accepted(alike, same)
+            return handle
+        if refusal.absent and "C_CreateObject" not in worked_in:
+            # Nothing shows that there is such a function, so the other types need no request.
+            self._absent[kind.obj_class] = refusal
+            return refusal
+        refusal.wanted = 1 if earlier is None else earlier.wanted
+        refusal.special = alike in self._taken or not ordinary()
+        self._refusals[same if refusal.special else alike] = refusal
+        return refusal
 
-    def _probe_cert(self) -> str:
-        """Probe X.509 certificate import; map outcome to a create verdict.
+    def _ask_again(self, refusal: Refusal) -> bool:
+        """Whether to send a key like a refused one: the 2nd, 4th, 8th ... that a test wants.
 
-        Builds a minimal self-signed DER certificate in software and creates
-        it as a ``CKO_CERTIFICATE`` via ``create_object`` (C_CreateObject).
-        Maps the outcome:
-        - success → destroy the object and return ``"create_available"``
-        - ``CKR_FUNCTION_NOT_SUPPORTED`` → ``"create_absent"``
-        - rv in ``_CREATE_PROHIBITED_RVS`` → ``"create_prohibited"``
-        - any other CKR → re-raise (real finding)
+        The refusal may have been about something that passes. That is not worth a request if
+        the code is about the curve or the size, or if the module took no key of the class.
         """
-        import datetime
+        may_change = refusal.rv not in _LIMIT_RVS and not refusal.absent
+        took_others = self._verdicts.get(refusal.kind.obj_class) == "create_available"
+        return may_change and took_others and refusal.wanted & (refusal.wanted - 1) == 0
 
-        from cryptography import x509
-        from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import ec
-        from cryptography.x509.oid import NameOID
+    def _accepted(self, alike: tuple[object, ...], same: tuple[object, ...]) -> None:
+        from pkcs11_check.compliance import ComplianceLevel, note
 
-        from pkcs11_check.raw.recipes import create_object, destroy_quietly
+        kind = alike[0]
+        assert isinstance(kind, KeyKind)
+        self._taken.add(alike)
+        self._verdicts[kind.obj_class] = "create_available"
+        for name in (alike, same):
+            refusal = self._refusals.pop(name, None)
+            if refusal is not None:
+                note(
+                    f"C_CreateObject answered {refusal}, and later accepted such a key",
+                    ComplianceLevel.STANDARD,
+                    reference="PKCS#11 C_CreateObject",
+                )
 
-        key = ec.generate_private_key(ec.SECP256R1())
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "prov-probe")])
-        nb = datetime.datetime(2020, 1, 1)
-        na = datetime.datetime(2030, 1, 1)
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(name)
-            .issuer_name(name)
-            .public_key(key.public_key())
-            .serial_number(1)
-            .not_valid_before(nb)
-            .not_valid_after(na)
-            .sign(key, hashes.SHA256())
-        )
-        der = cert.public_bytes(serialization.Encoding.DER)
-        subject_der = name.public_bytes()
+    def usual_refusal(self, obj_class: str) -> Refusal | None:
+        """How the module refuses the usual object of ``obj_class``, or None if it takes it."""
+        kind = _USUAL_OBJECTS[obj_class][0]
+        if (kind, session_state(self.rs.sh)) in self._taken:
+            return None
+        return self._try(kind)
 
-        try:
-            h = create_object(
-                self.rs.raw,
-                self.rs.sh,
-                {
-                    CKA_CLASS: CKO_CERTIFICATE,
-                    CKA_CERTIFICATE_TYPE: CKC_X_509,
-                    CKA_VALUE: der,
-                    CKA_SUBJECT: subject_der,
-                    CKA_ID: b"\x01",
-                    CKA_TOKEN: False,
-                },
-            )
-        except CkrAssertionError as exc:
-            self._refused("cert", exc)
-            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                return "create_absent"
-            if exc.rv in _CREATE_PROHIBITED_RVS:
-                return "create_prohibited"
-            raise
-        destroy_quietly(self.rs.raw, self.rs.sh, h)
-        return "create_available"
+    def _try(self, kind: KeyKind) -> Refusal | None:
+        """Create an object that nobody needs, in the way in which `provision_*` does it."""
+        from pkcs11_check.raw.recipes import create_object, destroy_quietly, import_secret_key
 
-    def _probe_data(self) -> str:
-        """Probe CKO_DATA object creation; map outcome to a create verdict.
+        raw, sh = self.rs.raw, self.rs.sh
+        attrs = _usual_attributes(kind)
 
-        Creates a minimal ``CKO_DATA`` object via ``create_object``
-        (C_CreateObject).  Maps the outcome:
-        - success → destroy the object and return ``"create_available"``
-        - ``CKR_FUNCTION_NOT_SUPPORTED`` → ``"create_absent"``
-        - rv in ``_CREATE_PROHIBITED_RVS`` → ``"create_prohibited"``
-        - any other CKR → re-raise (real finding)
+        def send() -> int:
+            if isinstance(kind.limit, int) and kind.obj_class == "secret":
+                value = bytes(range(kind.limit // 8))
+                return import_secret_key(raw, sh, kind.key_type or CKK_AES, value, attrs)
+            if kind.key_type is None:
+                return create_object(raw, sh, attrs)
+            return create_object_negotiated(self.rs, attrs, purpose=f"import of {kind}")
+
+        made = self.create(kind, send)
+        if isinstance(made, Refusal):
+            return made
+        destroy_quietly(raw, sh, made)
+        return None
+
+    def create_verdict(self, obj_class: str, refused_type: int | None = None) -> str:
+        """Return a cached verdict ∈ {create_available, create_absent, create_prohibited}.
+
+        It is about the class as a whole: one key type that the module takes is enough for
+        create_available. Whether it takes the key of a test is what `create` finds out.
+        ``refused_type`` is the type of a key that it did not take.
         """
-        from pkcs11_check.raw.recipes import create_object, destroy_quietly
+        if obj_class not in self._verdicts:
+            self._verdicts[obj_class] = self._ask_for_class(obj_class, refused_type)
+        return self._verdicts[obj_class]
 
-        try:
-            h = create_object(
-                self.rs.raw,
-                self.rs.sh,
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: b"prov-probe",
-                    CKA_VALUE: b"\x00",
-                    CKA_TOKEN: False,
-                },
-            )
-        except CkrAssertionError as exc:
-            self._refused("data", exc)
-            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                return "create_absent"
-            if exc.rv in _CREATE_PROHIBITED_RVS:
-                return "create_prohibited"
-            raise
-        destroy_quietly(self.rs.raw, self.rs.sh, h)
-        return "create_available"
+    def forbids_all(self, refused: KeyKind) -> bool:
+        """Whether the policy of the token forbids plain keys of the whole class of ``refused``.
+
+        The usual keys are sent once. A device error for one of them fails the first test that
+        asks, and no other: it is no answer about the keys of the others.
+        """
+        obj_class = refused.obj_class
+        if obj_class in self._asked and obj_class not in self._verdicts:
+            return False
+        self._asked.add(obj_class)
+        if self.create_verdict(obj_class, refused.key_type) != "create_prohibited":
+            return False
+        return all(each.rv in _CREATE_PROHIBITED_RVS for each in self.refusals(obj_class))
+
+    def _ask_for_class(self, obj_class: str, refused_type: int | None) -> str:
+        """Send at most two usual objects of the class, until one is taken.
+
+        The type of the refused key comes first, and only types that the token has a mechanism
+        for. An ordinary key that was refused before is not sent again.
+        """
+        usual = _USUAL_OBJECTS[obj_class]
+        listed = [each for each in usual if self.lists(each.key_type)] or list(usual)
+        listed.sort(key=lambda each: each.key_type != refused_type)
+        for kind in listed[:2]:
+            refused = self.refusals(obj_class)
+            about_the_user = any(each.rv == CKR_USER_TYPE_INVALID for each in refused)
+            if about_the_user or obj_class in self._absent:
+                break
+            if any(each.kind == kind and not each.special for each in refused):
+                continue
+            if self._try(kind) is None:
+                return "create_available"
+        only_absent = all(each.absent for each in self.refusals(obj_class))
+        return "create_absent" if only_absent else "create_prohibited"
+
+    def lists(self, key_type: int | None) -> bool:
+        """Whether the token lists a mechanism for keys of ``key_type``, as far as known here."""
+        has_mechanism = getattr(self.rs, "has_mechanism", None)
+        names = _MECHANISMS_OF.get(-1 if key_type is None else key_type)
+        return names is None or has_mechanism is None or any(map(has_mechanism, names))
+
+
+_Skipped = pytest.skip.Exception
+#: Attributes that are no use of the key: its value, and its names.
+_NO_USE = frozenset({CKA_VALUE, CKA_VALUE_LEN, CKA_LABEL, CKA_ID})
+
+
+def _refusal_in(kind: KeyKind, exc: BaseException) -> Refusal | None:
+    """The clean refusal of ``kind`` that ``exc`` stands for, or None if it is something else."""
+    if isinstance(exc, _Skipped):  # the negotiated import: no C_CreateObject
+        behind = exc.__context__
+        exc = behind if behind is not None else exc
+        if not isinstance(exc, CkrAssertionError) or exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
+            return None
+    assert isinstance(exc, CkrAssertionError)
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        return Refusal(kind, exc, None if exc.missing is None else missing_call(exc.missing))
+    listed = _CREATE_PROHIBITED_RVS | _LIMIT_RVS | {CKR_KEY_TYPE_INCONSISTENT}
+    if exc.accepted_before or not (refuses_import(exc.rv) or exc.rv in listed):
+        return None
+    return Refusal(kind, exc)
+
+
+def _usual_attributes(kind: KeyKind) -> dict[Any, Any]:
+    """The attributes of an object in `_USUAL_OBJECTS`. A secret key has no CKA_VALUE here."""
+    if kind.obj_class == "secret":
+        attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
+        if kind.key_type == CKK_GENERIC_SECRET:
+            return {**attrs, CKA_SIGN: True}
+        return {**attrs, CKA_ENCRYPT: True, CKA_DECRYPT: True}
+    if kind.obj_class == "cert":
+        return _usual_cert()
+    if kind.key_type is None:
+        value = {CKA_LABEL: b"prov-probe", CKA_VALUE: b"\x00"}
+        return {CKA_CLASS: CKO_DATA, CKA_TOKEN: False, **value}
+    private = kind.obj_class == "private"
+    if kind.key_type == CKK_RSA:
+        return _usual_rsa_key(private)
+    return _usual_curve_key(kind.key_type, private)
+
+
+def _key_attributes(key_type: int, private: bool) -> dict[Any, Any]:
+    attrs: dict[Any, Any] = {
+        CKA_CLASS: CKO_PRIVATE_KEY if private else CKO_PUBLIC_KEY,
+        CKA_KEY_TYPE: key_type,
+        CKA_TOKEN: False,
+    }
+    return {**attrs, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True} if private else attrs
+
+
+def _usual_curve_key(key_type: int, private: bool) -> dict[Any, Any]:
+    """The attributes of a P-256 or an Ed25519 key."""
+    attrs = _key_attributes(key_type, private)
+    attrs[CKA_EC_PARAMS] = _P256 if key_type == CKK_EC else _ED25519
+    if private:
+        attrs[CKA_VALUE] = _USUAL_SCALAR
+    elif key_type == CKK_EC:
+        scalar = int.from_bytes(_USUAL_SCALAR, "big")
+        numbers = _crypto_ec.derive_private_key(scalar, _crypto_ec.SECP256R1()).public_key()
+        point = numbers.public_bytes(_Encoding.X962, _PublicFormat.UncompressedPoint)
+        attrs[CKA_EC_POINT] = bytes([0x04, len(point)]) + point
+    else:
+        edwards = _crypto_ed25519.Ed25519PrivateKey.from_private_bytes(_USUAL_SCALAR)
+        attrs[CKA_EC_POINT] = edwards.public_key().public_bytes_raw()
+    return attrs
+
+
+@functools.cache
+def _usual_rsa_numbers() -> _crypto_rsa.RSAPrivateNumbers:
+    return _crypto_rsa.generate_private_key(_USUAL_EXPONENT, 2048).private_numbers()
+
+
+def _usual_rsa_key(private: bool) -> dict[Any, Any]:
+    """The attributes of a 2048-bit RSA key."""
+    numbers = _usual_rsa_numbers()
+    values = {CKA_MODULUS: numbers.public_numbers.n, CKA_PUBLIC_EXPONENT: numbers.public_numbers.e}
+    if private:
+        values |= {
+            CKA_PRIVATE_EXPONENT: numbers.d,
+            CKA_PRIME_1: numbers.p,
+            CKA_PRIME_2: numbers.q,
+            CKA_EXPONENT_1: numbers.dmp1,
+            CKA_EXPONENT_2: numbers.dmq1,
+            CKA_COEFFICIENT: numbers.iqmp,
+        }
+    octets = {name: v.to_bytes((v.bit_length() + 7) // 8, "big") for name, v in values.items()}
+    return {**_key_attributes(CKK_RSA, private), **octets}
+
+
+def _usual_cert() -> dict[int, Any]:
+    """The attributes of a minimal self-signed certificate."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.x509.oid import NameOID
+
+    key = _crypto_ec.generate_private_key(_crypto_ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "prov-probe")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(datetime.datetime(2020, 1, 1))
+        .not_valid_after(datetime.datetime(2030, 1, 1))
+        .sign(key, hashes.SHA256())
+    )
+    return {
+        CKA_CLASS: CKO_CERTIFICATE,
+        CKA_CERTIFICATE_TYPE: CKC_X_509,
+        CKA_VALUE: cert.public_bytes(_Encoding.DER),
+        CKA_SUBJECT: name.public_bytes(),
+        CKA_ID: b"\x01",
+        CKA_TOKEN: False,
+    }
 
 
 def profile_for(rs: Any) -> ProvisioningProfile:
@@ -742,20 +901,41 @@ def wrap_context_for(rs: Any, cfg: Any) -> WrapContext | None:
 
 
 def skip_unless_can_create(rs: Any, obj_class: str) -> None:
-    """Skip cleanly when the module cannot create *obj_class* objects via C_CreateObject.
+    """Skip if C_CreateObject does not take the usual object of ``obj_class``.
 
-    Uses the valid-material per-class create probe (more robust than an empty-template
-    probe).  ``create_available`` returns (the caller creates normally and any failure
-    surfaces as a real finding); ``create_absent``/``create_prohibited`` skip.
+    That is an AES-128 key for a secret, and a P-256 key for a private or public one. The
+    answer is about this type only, and so is the reason of the skip.
     """
     profile = profile_for(rs)
-    verdict = profile.create_verdict(obj_class)
-    if verdict in ("create_absent", "create_prohibited"):
-        record_provisioning_event(obj_class, "skipped_no_path")
-        reason = f"Module does not support C_CreateObject for {obj_class} objects ({verdict})"
-        if verdict == "create_absent" and obj_class in profile.missing:
-            skip_missing(reason, profile.missing[obj_class])
-        pytest.skip(reason)
+    refusal = profile.usual_refusal(obj_class)
+    if refusal is None:
+        return
+    if refusal.absent:
+        reason = f"Module does not support C_CreateObject for {obj_class} objects (create_absent)"
+    elif not profile.lists(refusal.kind.key_type):
+        reason = f"The token lists no mechanism for such a key; C_CreateObject answered {refusal}"
+    elif refusal.rv in _CREATE_PROHIBITED_RVS:
+        reason = f"C_CreateObject answered {refusal} (create_prohibited)"
+    else:
+        _raise_refusal(refusal, f"{obj_class} import")
+    record_provisioning_event(obj_class, "skipped_no_path")
+    if refusal.missing is not None:
+        skip_missing(reason, refusal.missing)
+    pytest.skip(reason)
+
+
+def _raise_refusal(refusal: Refusal, label: str) -> NoReturn:
+    """End a test that needs the refused key: the test judges the code, or it is an xfail here."""
+    if refusal.caller_judges or refuses_import(refusal.rv) or refusal.rv in _LIMIT_RVS:
+        raise refusal.error()
+    xfail_as(
+        "not_operational",
+        label="object import refused",
+        operation="C_CreateObject",
+        inherit_mechanism=False,
+        actual=refusal.rv,
+        summary=f"{label}: C_CreateObject answered {refusal}; the test could not start",
+    )
 
 
 def select_strategy(
@@ -1497,16 +1677,16 @@ def provision_secret_key(
     attrs: dict[Any, Any],
     *,
     label: str,
+    caller_judges: bool = False,
 ) -> int:
     """Provision a secret key into the token by the best available means.
 
     Resolution order (per design §3.2):
 
-    1. If ``cfg.key_inject != "force-unwrap"``, probe create availability.
-       When the module supports C_CreateObject for secrets, call
-       ``import_secret_key`` directly and return the handle.
+    1. If ``cfg.key_inject != "force-unwrap"``, call ``import_secret_key`` and return the
+       handle. See `ProvisioningProfile.create` for a refusal.
 
-    2. If create is unavailable/prohibited OR ``cfg.key_inject == "force-unwrap"``:
+    2. If the module refused this type of key OR ``cfg.key_inject == "force-unwrap"``:
        - ``key_inject == "off"`` → ``pytest.skip`` (no injection path).
        - Build a ``WrapContext`` (bootstrap + multi-strategy negotiation);
          ``None`` → ``pytest.skip``.
@@ -1526,6 +1706,8 @@ def provision_secret_key(
                   include ``CKA_VALUE`` / ``CKA_VALUE_LEN`` for the unwrap
                   path (they are stripped automatically).
         label:    Human-readable label used in skip messages.
+        caller_judges: Raise each clean refusal of the key as a `CkrAssertionError`, because
+                  the caller tries another key type next.
 
     Returns:
         Object handle (int) of the provisioned key.
@@ -1543,13 +1725,24 @@ def provision_secret_key(
     mode: str = getattr(cfg, "key_inject", "off")
 
     # ------------------------------------------------------------------
-    # Fast path: create_available (unless caller forces the unwrap path)
+    # Fast path: C_CreateObject (unless caller forces the unwrap path)
     # ------------------------------------------------------------------
+    refusal: Refusal | None = None
     if mode != "force-unwrap":
-        verdict = profile_for(rs).create_verdict("secret")
-        if verdict == "create_available":
+        secret = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_VALUE: value}
+        made = profile_for(rs).create(
+            KeyKind("secret", int(key_type), len(value) * 8),
+            lambda: import_secret_key(rs.raw, rs.sh, key_type, value, attrs),
+            key=value,
+            uses=attrs,
+            ordinary=lambda: is_unobjectionable(secret),
+        )
+        if not isinstance(made, Refusal):
             record_provisioning_event("secret", "ran_via_create")
-            return import_secret_key(rs.raw, rs.sh, key_type, value, attrs)
+            return made
+        refusal = made
+        refusal.caller_judges = caller_judges
+        _raise_if_only_limited(refusal)
 
     # ------------------------------------------------------------------
     # Unwrap path (or forced)
@@ -1562,7 +1755,8 @@ def provision_secret_key(
             label=label,
             key_type=key_type,
             obj_class="secret",
-            skip_msg=f"{label}: Module does not implement C_CreateObject",
+            skip_msg=_NO_CREATE,
+            refusal=refusal,
         )
 
     ctx = wrap_context_for(rs, cfg)
@@ -1574,7 +1768,8 @@ def provision_secret_key(
             label=label,
             key_type=key_type,
             obj_class="secret",
-            skip_msg=f"{label}: no wrapping path",
+            skip_msg="no wrapping path",
+            refusal=refusal,
         )
 
     strategy = next((s for s in DEFAULT_STRATEGIES if s.name == ctx.strategy_name), None)
@@ -1586,7 +1781,8 @@ def provision_secret_key(
             label=label,
             key_type=key_type,
             obj_class="secret",
-            skip_msg=f"{label}: no wrapping path: resolved strategy not found",
+            skip_msg="no wrapping path: resolved strategy not found",
+            refusal=refusal,
         )
 
     cap = strategy.max_target_size(ctx)
@@ -1598,7 +1794,8 @@ def provision_secret_key(
             label=label,
             key_type=key_type,
             obj_class="secret",
-            skip_msg=f"{label}: no wrapping path: no usable wrap mechanism for this target size",
+            skip_msg="no wrapping path: no usable wrap mechanism for this target size",
+            refusal=refusal,
         )
 
     unwrap_handle = strategy.unwrapping_key_handle(ctx)
@@ -1610,7 +1807,8 @@ def provision_secret_key(
             label=label,
             key_type=key_type,
             obj_class="secret",
-            skip_msg=f"{label}: no wrapping path: resolved strategy has no unwrap handle",
+            skip_msg="no wrapping path: resolved strategy has no unwrap handle",
+            refusal=refusal,
         )
     blob = strategy.wrap(ctx, value)
     unwrap_template = {k: v for k, v in attrs.items() if k not in _VALUE_BEARING}
@@ -1687,16 +1885,15 @@ def provision_rsa_private_key(
 
     Resolution order (per design §3.2):
 
-    1. For ordinary two-prime keys, if ``cfg.key_inject != "force-unwrap"``, probe create
-       availability.
-       When the module supports C_CreateObject for private keys, call
-       ``import_rsa_private_key_negotiated`` directly and return the handle.
+    1. For ordinary two-prime keys, if ``cfg.key_inject != "force-unwrap"``, call
+       ``import_rsa_private_key_negotiated`` and return the handle. See
+       `ProvisioningProfile.create` for a refusal.
 
        A supplied ``pkcs8`` value is used only when ``n != p*q``. That is the
        multi-prime case, where the CRT arguments are incomplete and direct
        reconstruction is unsafe.
 
-    2. If create is unavailable/prohibited OR ``cfg.key_inject == "force-unwrap"``:
+    2. If the module refused this type of key OR ``cfg.key_inject == "force-unwrap"``:
        - ``key_inject == "off"`` → ``pytest.skip`` (no injection path).
        - Build a ``WrapContext`` (bootstrap + multi-strategy negotiation);
          ``None`` → ``pytest.skip``.
@@ -1740,18 +1937,29 @@ def provision_rsa_private_key(
     )
 
     # ------------------------------------------------------------------
-    # Fast path: create_available for ordinary two-prime keys (unless caller forces
+    # Fast path: C_CreateObject for ordinary two-prime keys (unless caller forces
     # the unwrap path). Multi-prime keys must retain all primes from exact PKCS#8.
     # ------------------------------------------------------------------
+    refusal: Refusal | None = None
     if mode != "force-unwrap" and not multiprime_pkcs8:
-        verdict = profile_for(rs).create_verdict("private")
-        if verdict == "create_available":
-            from pkcs11_check.testcases.conftest import import_rsa_private_key_negotiated
+        from pkcs11_check.testcases.conftest import import_rsa_private_key_negotiated
 
-            record_provisioning_event("private", "ran_via_create")
-            return import_rsa_private_key_negotiated(
+        made = profile_for(rs).create(
+            KeyKind("private", CKK_RSA, int.from_bytes(n, "big").bit_length()),
+            lambda: import_rsa_private_key_negotiated(
                 rs, n=n, e=e, d=d, p=p, q=q, dmp1=dmp1, dmq1=dmq1, iqmp=iqmp, attrs=attrs
-            )
+            ),
+            key=n + d,
+            uses=attrs,
+            ordinary=lambda: int.from_bytes(e, "big") == _USUAL_EXPONENT,
+        )
+        if not isinstance(made, Refusal):
+            record_provisioning_event("private", "ran_via_create")
+            return made
+        refusal = made
+        _raise_if_only_limited(refusal)
+        if mode == "off" and not _external_is_configured(cfg):
+            _stop_without(rs, refusal, label, _NO_CREATE)
 
     # ------------------------------------------------------------------
     # Unwrap path (or forced)
@@ -1774,11 +1982,11 @@ def provision_rsa_private_key(
         # C_CreateObject (issue #27).
         if multiprime_pkcs8:
             skip_msg = (
-                f"{label}: multi-prime RSA key requires PKCS#8-preserving injection "
-                f"(key_inject=off); C_CreateObject templates cannot express 3+ primes"
+                "multi-prime RSA key requires PKCS#8-preserving injection "
+                "(key_inject=off); C_CreateObject templates cannot express 3+ primes"
             )
         else:
-            skip_msg = f"{label}: Module does not implement C_CreateObject"
+            skip_msg = _NO_CREATE
         return _external_or_skip(
             rs,
             cfg,
@@ -1787,6 +1995,7 @@ def provision_rsa_private_key(
             key_type=CKK_RSA,
             obj_class="private",
             skip_msg=skip_msg,
+            refusal=refusal,
         )
 
     ctx = wrap_context_for(rs, cfg)
@@ -1798,7 +2007,8 @@ def provision_rsa_private_key(
             label=label,
             key_type=CKK_RSA,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path",
+            skip_msg="no wrapping path",
+            refusal=refusal,
         )
 
     strategy = next((s for s in DEFAULT_STRATEGIES if s.name == ctx.strategy_name), None)
@@ -1810,7 +2020,8 @@ def provision_rsa_private_key(
             label=label,
             key_type=CKK_RSA,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path: resolved strategy not found",
+            skip_msg="no wrapping path: resolved strategy not found",
+            refusal=refusal,
         )
 
     cap = strategy.max_target_size(ctx)
@@ -1822,7 +2033,8 @@ def provision_rsa_private_key(
             label=label,
             key_type=CKK_RSA,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path: no usable wrap mechanism for this target size",
+            skip_msg="no wrapping path: no usable wrap mechanism for this target size",
+            refusal=refusal,
         )
 
     unwrap_handle = strategy.unwrapping_key_handle(ctx)
@@ -1834,7 +2046,8 @@ def provision_rsa_private_key(
             label=label,
             key_type=CKK_RSA,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path: resolved strategy has no unwrap handle",
+            skip_msg="no wrapping path: resolved strategy has no unwrap handle",
+            refusal=refusal,
         )
 
     blob = strategy.wrap(ctx, pkcs8_material)
@@ -1887,11 +2100,10 @@ def provision_ec_private_key(
 
     Resolution order (per design §3.2):
 
-    1. If ``cfg.key_inject != "force-unwrap"``, probe create availability.
-       When the module supports C_CreateObject for private keys, call
-       ``import_ec_private_key_negotiated`` directly and return the handle.
+    1. If ``cfg.key_inject != "force-unwrap"``, call ``import_ec_private_key_negotiated`` and
+       return the handle. See `ProvisioningProfile.create` for a refusal.
 
-    2. If create is unavailable/prohibited OR ``cfg.key_inject == "force-unwrap"``:
+    2. If the module refused this type of key OR ``cfg.key_inject == "force-unwrap"``:
        - ``key_inject == "off"`` → ``pytest.skip`` (no injection path).
        - Build a ``WrapContext`` (bootstrap + multi-strategy negotiation);
          ``None`` → ``pytest.skip``.
@@ -1927,17 +2139,28 @@ def provision_ec_private_key(
     mode: str = getattr(cfg, "key_inject", "off")
 
     # ------------------------------------------------------------------
-    # Fast path: create_available (unless caller forces the unwrap path)
+    # Fast path: C_CreateObject (unless caller forces the unwrap path)
     # ------------------------------------------------------------------
+    refusal: Refusal | None = None
     if mode != "force-unwrap":
-        verdict = profile_for(rs).create_verdict("private")
-        if verdict == "create_available":
-            from pkcs11_check.testcases.conftest import import_ec_private_key_negotiated
+        from pkcs11_check.testcases.conftest import import_ec_private_key_negotiated
 
-            record_provisioning_event("private", "ran_via_create")
-            return import_ec_private_key_negotiated(
+        made = profile_for(rs).create(
+            KeyKind("private", int(key_type), ec_params),
+            lambda: import_ec_private_key_negotiated(
                 rs, ec_params=ec_params, value=value, key_type=key_type, attrs=attrs
-            )
+            ),
+            key=value,
+            uses=attrs,
+            ordinary=lambda: _is_usual_scalar(value),
+        )
+        if not isinstance(made, Refusal):
+            record_provisioning_event("private", "ran_via_create")
+            return made
+        refusal = made
+        _raise_if_only_limited(refusal)
+        if mode == "off" and not _external_is_configured(cfg):
+            _stop_without(rs, refusal, label, _NO_CREATE)
 
     # ------------------------------------------------------------------
     # Unwrap path (or forced)
@@ -1949,8 +2172,7 @@ def provision_ec_private_key(
 
         pkcs8: bytes = ec_pkcs8_from_private(scalar=value, ec_params=ec_params, key_type=key_type)
     except ValueError:
-        record_provisioning_event("private", "skipped_no_path")
-        pytest.skip(f"{label}: no PKCS#8 encoding for this key type")
+        _stop_without(rs, refusal, label, "no PKCS#8 encoding for this key type")
 
     if mode == "off":
         return _external_or_skip(
@@ -1960,7 +2182,8 @@ def provision_ec_private_key(
             label=label,
             key_type=key_type,
             obj_class="private",
-            skip_msg=f"{label}: Module does not implement C_CreateObject",
+            skip_msg=_NO_CREATE,
+            refusal=refusal,
         )
 
     ctx = wrap_context_for(rs, cfg)
@@ -1972,7 +2195,8 @@ def provision_ec_private_key(
             label=label,
             key_type=key_type,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path",
+            skip_msg="no wrapping path",
+            refusal=refusal,
         )
 
     strategy = next((s for s in DEFAULT_STRATEGIES if s.name == ctx.strategy_name), None)
@@ -1984,7 +2208,8 @@ def provision_ec_private_key(
             label=label,
             key_type=key_type,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path: resolved strategy not found",
+            skip_msg="no wrapping path: resolved strategy not found",
+            refusal=refusal,
         )
 
     cap = strategy.max_target_size(ctx)
@@ -1996,7 +2221,8 @@ def provision_ec_private_key(
             label=label,
             key_type=key_type,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path: no usable wrap mechanism for this target size",
+            skip_msg="no wrapping path: no usable wrap mechanism for this target size",
+            refusal=refusal,
         )
 
     unwrap_handle = strategy.unwrapping_key_handle(ctx)
@@ -2008,7 +2234,8 @@ def provision_ec_private_key(
             label=label,
             key_type=key_type,
             obj_class="private",
-            skip_msg=f"{label}: no wrapping path: resolved strategy has no unwrap handle",
+            skip_msg="no wrapping path: resolved strategy has no unwrap handle",
+            refusal=refusal,
         )
 
     blob = strategy.wrap(ctx, pkcs8)
@@ -2195,6 +2422,31 @@ def external_provision(
 # ---------------------------------------------------------------------------
 
 
+#: What a test says that has no other way to its key than C_CreateObject.
+_NO_CREATE = "Module does not implement C_CreateObject"
+
+
+def _external_is_configured(cfg: Any) -> bool:
+    return bool(
+        getattr(cfg, "allow_external_provision", False)
+        and getattr(cfg, "external_provision_cmd", None)
+    )
+
+
+def _raise_if_only_limited(refusal: Refusal) -> None:
+    """Raise a refusal for the curve or the size: no other way to load the key can help."""
+    if refusal.rv in _LIMIT_RVS:
+        raise refusal.error()
+
+
+def _is_usual_scalar(value: bytes) -> bool:
+    """Whether a private value is no special one, such as 1 or the order of the curve less 1.
+
+    A leading zero is special too: some modules refuse just such a value.
+    """
+    return len(value) >= 16 and value[0] != 0 and is_ordinary(value)
+
+
 def _external_or_skip(
     rs: Any,
     cfg: Any,
@@ -2204,34 +2456,49 @@ def _external_or_skip(
     key_type: int,
     obj_class: str,
     skip_msg: str,
+    refusal: Refusal | None = None,
 ) -> int:
-    """Try external provisioning; on success return the handle, else pytest.skip(skip_msg)."""
+    """Try external provisioning; on success return the handle, else end the test.
+
+    ``refusal`` is the answer of C_CreateObject for this object, if it was asked.
+    """
     handle = external_provision(
         rs, cfg, material=material, label=label, key_type=key_type, obj_class=obj_class
     )
     if handle is not None:
         return handle
-    record_provisioning_event(obj_class, "skipped_no_path")
+    _stop_without(rs, refusal, label, skip_msg, obj_class=obj_class)
 
-    # A cached create probe makes the dependent skip explainable.  Do not probe here:
-    # force-unwrap intentionally bypasses create, and this helper is also used after
-    # independent unwrap-path failures.  A policy refusal is not API absence, so keep
-    # its CKR and create classification visible in the dependent test's skip reason.
-    profile = _PROFILE_CACHE.get(rs.sh)
-    if getattr(cfg, "key_inject", "off") != "force-unwrap" and profile is not None:
-        if obj_class in profile._verdicts:
-            verdict, rv = profile.create_verdict_detail(obj_class)
-            if verdict != "create_available":
-                probe_rv = ckr_name(rv) if rv is not None else "CKR_UNKNOWN"
-                if verdict == "create_prohibited":
-                    skip_msg = skip_msg.replace(
-                        "Module does not implement C_CreateObject",
-                        "Module prohibits plaintext key import via C_CreateObject",
-                    ).replace("no C_CreateObject", "C_CreateObject prohibited")
-                skip_msg = f"{skip_msg} [C_CreateObject: {probe_rv}; {verdict}]"
-                if verdict == "create_absent" and obj_class in profile.missing:
-                    skip_missing(skip_msg, profile.missing[obj_class])
-    pytest.skip(skip_msg)
+
+def _stop_without(
+    rs: Any, refusal: Refusal | None, label: str, why: str, *, obj_class: str = "private"
+) -> NoReturn:
+    """End a test that has no way to its key.
+
+    It is a skip if nobody asked C_CreateObject, if there is no such function, or if the policy
+    of the token forbids plain keys of the whole class: `test_provisioning_capability` reports
+    that once. A module that takes other keys of the class gets the verdict of the test for the
+    refused one, and the test names the code.
+    """
+    if refusal is None:
+        reason = why
+    elif refusal.absent:
+        said = why if obj_class in profile_for(rs)._absent else "no way to import this key"
+        reason = f"{said} [C_CreateObject: {refusal}; create_absent]"
+    else:
+        profile = profile_for(rs)
+        if refusal.rv not in _CREATE_PROHIBITED_RVS or not profile.forbids_all(refusal.kind):
+            _raise_refusal(refusal, label)
+        refused = profile.refusals(obj_class)
+        answers = dict.fromkeys([str(refusal), *map(str, refused)])
+        several = len({each.kind.key_type for each in refused}) > 1
+        what = "Module prohibits plaintext key import via" if several else "Key refused by"
+        way = "" if why == _NO_CREATE else f"{why}; "
+        reason = f"{way}{what} C_CreateObject [{', '.join(answers)}; create_prohibited]"
+    record_provisioning_event(obj_class, "skipped_no_path")
+    if refusal is not None and refusal.missing is not None:
+        skip_missing(f"{label}: {reason}", refusal.missing)
+    pytest.skip(f"{label}: {reason}")
 
 
 # ---------------------------------------------------------------------------
@@ -2289,17 +2556,16 @@ def provision_public_key(
 
     Resolution order (create → external → skip):
 
-    1. Probe create availability.  When the module supports C_CreateObject for public
-       keys, call the negotiated public importer and return the handle.
+    1. Call the negotiated public importer and return the handle.
 
-    2. Else (create_absent / create_prohibited):
+    2. If the module refused it:
        - Build a SPKI DER blob from the supplied key material for the external tier.
          RSA: ``rsa_n`` / ``rsa_e`` → ``RSAPublicNumbers(...).public_key()``.
          EC:  ``ec_params`` / ``ec_point`` → decoded public key via *cryptography*.
          On any encoding failure the best-effort fallback is ``ec_point or b""``.
        - Attempt ``external_provision``; if it returns a handle, record and return it.
        - No handle → ``record_provisioning_event("public", "skipped_no_path")``
-         + ``pytest.skip``.
+         + ``pytest.skip``, or the refusal if it is about this object only.
 
     Public keys have NO unwrap path; ``force-unwrap`` mode does not apply.
 
@@ -2321,19 +2587,33 @@ def provision_public_key(
         pytest.skip.Exception: When the module has no create path and external
             provisioning is not configured or fails.
     """
-    verdict = profile_for(rs).create_verdict("public")
-    if verdict == "create_available":
-        record_provisioning_event("public", "ran_via_create")
-        if rsa_n is not None and rsa_e is not None:
-            from pkcs11_check.testcases.conftest import import_rsa_public_key_negotiated
+    from pkcs11_check.testcases import conftest
 
-            return import_rsa_public_key_negotiated(rs, n=rsa_n, e=rsa_e, attrs=attrs)
-        # EC (or other) path
-        from pkcs11_check.testcases.conftest import import_ec_public_key_negotiated
-
-        return import_ec_public_key_negotiated(
-            rs, ec_params=ec_params or b"", ec_point=ec_point or b"", key_type=key_type, attrs=attrs
+    if rsa_n is not None and rsa_e is not None:
+        n, e = rsa_n, rsa_e
+        made = profile_for(rs).create(
+            KeyKind("public", int(key_type), int.from_bytes(n, "big").bit_length()),
+            lambda: conftest.import_rsa_public_key_negotiated(rs, n=n, e=e, attrs=attrs),
+            key=n + e,
+            uses=attrs,
+            ordinary=lambda: int.from_bytes(e, "big") == _USUAL_EXPONENT,
         )
+    else:
+        params, point = ec_params or b"", ec_point or b""
+        made = profile_for(rs).create(
+            KeyKind("public", int(key_type), params),
+            lambda: conftest.import_ec_public_key_negotiated(
+                rs, ec_params=params, ec_point=point, key_type=key_type, attrs=attrs
+            ),
+            key=point,
+            uses=attrs,
+            # Only for a P-256 or similar key is it known here that the point is a good one.
+            ordinary=lambda: _ec_public_spki_or_none(params, point) is not None,
+        )
+    if not isinstance(made, Refusal):
+        record_provisioning_event("public", "ran_via_create")
+        return made
+    _raise_if_only_limited(made)
 
     # Build external material while preserving the supplied bytes whenever local
     # conversion cannot establish a supported key.  The conversion helpers catch
@@ -2363,10 +2643,8 @@ def provision_public_key(
         label=label,
         key_type=key_type,
         obj_class="public",
-        skip_msg=(
-            f"{label}: no provisioning path for public key"
-            " (no C_CreateObject; external not configured/failed)"
-        ),
+        skip_msg="no provisioning path for public key (external not configured/failed)",
+        refusal=made,
     )
 
 
@@ -2388,16 +2666,15 @@ def provision_certificate(
 
     Resolution order (create → external → skip):
 
-    1. Probe create availability.  When the module supports C_CreateObject for
-       certificate objects, call ``create_object`` with the canonical
+    1. Call ``create_object`` with the canonical
        ``{CKA_CLASS: CKO_CERTIFICATE, CKA_CERTIFICATE_TYPE: CKC_X_509,
        CKA_VALUE: value, CKA_TOKEN: False, **attrs}`` template and return the handle.
 
-    2. Else (create_absent / create_prohibited):
+    2. If the module refused it:
        - Pass ``value`` (the DER-encoded certificate) to the external tier.
        - On success record and return the handle.
        - No handle → ``record_provisioning_event("cert", "skipped_no_path")``
-         + ``pytest.skip``.
+         + ``pytest.skip``, or the refusal if it is about this object only.
 
     Certificate objects have NO unwrap path.
 
@@ -2418,20 +2695,23 @@ def provision_certificate(
     """
     from pkcs11_check.raw.recipes import create_object
 
-    verdict = profile_for(rs).create_verdict("cert")
-    if verdict == "create_available":
+    template: dict[Any, Any] = {
+        CKA_CLASS: CKO_CERTIFICATE,
+        CKA_CERTIFICATE_TYPE: CKC_X_509,
+        CKA_VALUE: value,
+        CKA_TOKEN: False,
+        **attrs,
+    }
+    made = profile_for(rs).create(
+        KeyKind("cert"),
+        lambda: create_object(rs.raw, rs.sh, template),
+        key=value,
+        uses=attrs,
+        ordinary=lambda: False,
+    )
+    if not isinstance(made, Refusal):
         record_provisioning_event("cert", "ran_via_create")
-        return create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_CERTIFICATE,
-                CKA_CERTIFICATE_TYPE: CKC_X_509,
-                CKA_VALUE: value,
-                CKA_TOKEN: False,
-                **attrs,
-            },
-        )
+        return made
 
     return _external_or_skip(
         rs,
@@ -2440,10 +2720,8 @@ def provision_certificate(
         label=label,
         key_type=0,
         obj_class="cert",
-        skip_msg=(
-            f"{label}: no provisioning path for cert"
-            " (no C_CreateObject; external not configured/failed)"
-        ),
+        skip_msg="no provisioning path for cert (external not configured/failed)",
+        refusal=made,
     )
 
 
@@ -2465,16 +2743,15 @@ def provision_data(
 
     Resolution order (create → external → skip):
 
-    1. Probe create availability.  When the module supports C_CreateObject for
-       data objects, call ``create_object`` with the canonical
+    1. Call ``create_object`` with the canonical
        ``{CKA_CLASS: CKO_DATA, CKA_VALUE: value, CKA_TOKEN: False, **attrs}``
        template and return the handle.
 
-    2. Else (create_absent / create_prohibited):
+    2. If the module refused it:
        - Pass ``value`` to the external tier.
        - On success record and return the handle.
        - No handle → ``record_provisioning_event("data", "skipped_no_path")``
-         + ``pytest.skip``.
+         + ``pytest.skip``, or the refusal if it is about this object only.
 
     Data objects have NO unwrap path.
 
@@ -2495,19 +2772,22 @@ def provision_data(
     """
     from pkcs11_check.raw.recipes import create_object
 
-    verdict = profile_for(rs).create_verdict("data")
-    if verdict == "create_available":
+    template: dict[Any, Any] = {
+        CKA_CLASS: CKO_DATA,
+        CKA_VALUE: value,
+        CKA_TOKEN: False,
+        **attrs,
+    }
+    made = profile_for(rs).create(
+        KeyKind("data"),
+        lambda: create_object(rs.raw, rs.sh, template),
+        key=value,
+        uses=attrs,
+        ordinary=lambda: False,
+    )
+    if not isinstance(made, Refusal):
         record_provisioning_event("data", "ran_via_create")
-        return create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_VALUE: value,
-                CKA_TOKEN: False,
-                **attrs,
-            },
-        )
+        return made
 
     return _external_or_skip(
         rs,
@@ -2516,8 +2796,6 @@ def provision_data(
         label=label,
         key_type=0,
         obj_class="data",
-        skip_msg=(
-            f"{label}: no provisioning path for data"
-            " (no C_CreateObject; external not configured/failed)"
-        ),
+        skip_msg="no provisioning path for data (external not configured/failed)",
+        refusal=made,
     )

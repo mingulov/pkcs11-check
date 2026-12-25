@@ -24,7 +24,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 import pkcs11_check.testcases._provisioning as _prov
-from pkcs11_check.raw.types_std import CKK_EC_EDWARDS, CKK_EC_MONTGOMERY
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKK_EC_EDWARDS,
+    CKK_EC_MONTGOMERY,
+    CKR_FUNCTION_NOT_SUPPORTED,
+)
 from tests._skip_assert import assert_skips
 
 # ---------------------------------------------------------------------------
@@ -89,11 +94,13 @@ def _make_cfg(*, allow_external: bool = False, external_cmd: str | None = None) 
 
 
 def _pin_verdict(monkeypatch: pytest.MonkeyPatch, rs: Any, verdict: str) -> None:
-    """Force create_verdict to return *verdict* for all obj_class strings."""
+    """Let the profile know *verdict* for all obj_class strings, so that nothing is sent."""
     prof = _prov.profile_for(rs)
-    # Override _verdicts directly to bypass any real probe
     for cls in ("public", "cert", "data"):
         prof._verdicts[cls] = verdict
+        if verdict == "create_absent":
+            answer = CkrAssertionError("C_CreateObject", int(CKR_FUNCTION_NOT_SUPPORTED))
+            prof._absent[cls] = _prov.Refusal(_prov._USUAL_OBJECTS[cls][0], answer)
 
 
 def _der_octet_string(value: bytes) -> bytes:
