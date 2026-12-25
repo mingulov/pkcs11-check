@@ -651,7 +651,7 @@ class TestSignRecoverRecipes:
             try:
                 data = b"\x00" + b"\xff" * (rsa_len() - 2)
                 genuine = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
-            except CkrAssertionError:  # audit-ok: setup only; C_SignRecover has its own tests
+            except (CkrAssertionError, NotImplementedError):  # audit-ok: setup; tested on its own
                 genuine = b""
             if len(genuine) != rsa_len():
                 genuine = bytes(rsa_len())
