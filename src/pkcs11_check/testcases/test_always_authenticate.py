@@ -1102,7 +1102,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
     an unproved delta stays alive, and only a zero delta keeps the premise
     xfail. Both halves carry a unique setup label as the proof anchor.
     """
-    setup_label = "CKA_ALWAYS_AUTHENTICATE setup inventory (QC10b)"
+    setup_label = "CKA_ALWAYS_AUTHENTICATE setup inventory"
     before = _qc10b_setup_inventory_or_xfail(rs, phase="setup-before", label=setup_label)
     key_label = _qc10b_unique_label("setup-key")
     pub_attempt: dict[Any, Any] = {CKA_VERIFY: True, CKA_LABEL: key_label}
@@ -1132,7 +1132,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             label=setup_label,
             pending_op_rv=int(exc.rv),
             pending_operation="C_GenerateKeyPair",
-            pending_label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+            pending_label="CKA_ALWAYS_AUTHENTICATE key generation",
             known=tuple(before),
         )
         proved, unproved = partition_proved_new(
@@ -1150,7 +1150,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 fail_as(
                     "self_contradiction",
                     kind="metadata",
-                    label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+                    label="CKA_ALWAYS_AUTHENTICATE key generation",
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     expected=CKR_OK,
@@ -1174,7 +1174,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 xfail_as(
                     "honest_deviation",
                     kind="metadata",
-                    label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+                    label="CKA_ALWAYS_AUTHENTICATE key generation",
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     expected=CKR_OK,
@@ -1199,7 +1199,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             xfail_as(
                 "not_operational",
                 kind="metadata",
-                label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE key generation",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1218,7 +1218,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         fail_as(
             "self_contradiction",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE key generation (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE key generation",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             expected=CKR_OK,
@@ -1247,7 +1247,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         fail_as(
             "self_contradiction",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1284,7 +1284,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "self_contradiction",
                 kind="metadata",
-                label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup ownership",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 actual=CKR_OK,
@@ -1339,7 +1339,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         fail_as(
             "self_contradiction",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1378,7 +1378,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         xfail_as(
             "honest_deviation",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1391,7 +1391,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
         xfail_as(
             "honest_deviation",
             kind="metadata",
-            label="CKA_ALWAYS_AUTHENTICATE setup ownership (QC10b)",
+            label="CKA_ALWAYS_AUTHENTICATE setup ownership",
             operation="C_GenerateKeyPair",
             mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
             actual=CKR_OK,
@@ -1420,7 +1420,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
                 classification.record_as(
                     "not_operational",
                     kind="metadata",
-                    label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                    label="CKA_ALWAYS_AUTHENTICATE setup readback",
                     operation="C_GetAttributeValue",
                     mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     expected=CKR_OK,
@@ -1442,7 +1442,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "self_contradiction",
                 kind="metadata",
-                label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup readback",
                 operation="C_GetAttributeValue",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1462,7 +1462,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             attrs,
             CKA_ALWAYS_AUTHENTICATE,
             label=(
-                "CKA_ALWAYS_AUTHENTICATE setup readback (QC10b) "
+                "CKA_ALWAYS_AUTHENTICATE setup readback "
                 "(producer_operation=C_GenerateKeyPair, "
                 "producer_mechanism=CKM_RSA_PKCS_KEY_PAIR_GEN)"
             ),
@@ -1488,7 +1488,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "wrong_result",
                 kind="policy",
-                label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup readback",
                 operation="C_GetAttributeValue",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1508,7 +1508,7 @@ def _qc10b_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
             fail_as(
                 "wrong_result",
                 kind="policy",
-                label="CKA_ALWAYS_AUTHENTICATE setup readback (QC10b)",
+                label="CKA_ALWAYS_AUTHENTICATE setup readback",
                 operation="C_GetAttributeValue",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 expected=CKR_OK,
@@ -1836,7 +1836,7 @@ def _qc10b_bts_stage_or_judge(rv: int, *, operation: str, mechanism: str, label:
             actual=rv,
             summary=(
                 f"{label}: {operation} into a 1-byte buffer refused with "
-                f"{ckr_name(rv)}; BTS-preservation premise unmet"
+                f"{ckr_name(rv)}, so this check is not possible"
             ),
         )
     fail_as(
@@ -1868,8 +1868,8 @@ def _qc10b_failure_stage_or_judge(rv: int, *, label: str) -> None:
             expected=CKR_ENCRYPTED_DATA_INVALID,
             actual=rv,
             summary=(
-                f"{label}: C_Decrypt of invalid padding returned {ckr_name(rv)}; "
-                "failure-terminates premise unmet"
+                f"{label}: C_Decrypt of invalid padding returned {ckr_name(rv)}, "
+                "so there is no failure that could end the operation"
             ),
         )
     fail_as(

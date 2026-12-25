@@ -299,7 +299,7 @@ def _collect_permission_observations(
                 label=label,
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
-                summary=f"{label}: permission attribute unavailable; enforcement oracle disabled",
+                summary=f"{label}: the permission cannot be read, so its effect is not judged",
                 detail={**event_detail, "oracle_disabled": True},
             )
         )

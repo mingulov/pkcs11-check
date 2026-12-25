@@ -271,7 +271,7 @@ def _assess_sacrificial_reset(trace: token_admin.AdminTrace) -> list[Classificat
         by_name.setdefault(step.name, step.rv)
     by_flag = dict(trace.flags)
     records: list[Classification] = []
-    label = "QC11c sacrificial reset"
+    label = "sacrificial reset"
     detail: dict[str, Any] = {
         "steps": {step.name: ckr_name(step.rv) for step in trace.steps},
         "inv": list(trace.inv_objects),
@@ -453,16 +453,16 @@ def _run_qc11c_reset_node(
         rc1, out1, err1 = _launch(minted, "qc11c_journey", {}, p11_config=p11_config)
         # R21-01: shared journey-leg gate — a setup-failed provision with
         # undefined snapshots FAILs instead of skipping (R20-01a twin site).
-        provision = _gate_journey_phase_trace(rc1, out1, err1, gate_label="QC11c reset/provision")
+        provision = _gate_journey_phase_trace(rc1, out1, err1, gate_label="reset/provision")
         records_p, reached = _assess_provision_journey(provision)
         if not reached:
-            assert records_p, "QC11c reset: unreached provision without any record"
+            assert records_p, "reset: unreached provision without any record"
             raise_strongest(records_p)
             return
         rc2, out2, err2 = _launch(minted, "qc11c_reset", {}, p11_config=p11_config)
         # R19-02 collect-then-judge: when the reset leg would skip, provision
         # FAIL grades preempt the skip.
-        reset_raw = token_admin.parse_child_output(rc2, out2, err2, label="QC11c reset")
+        reset_raw = token_admin.parse_child_output(rc2, out2, err2, label="reset")
         if token_admin.trace_skip_reason(reset_raw, no_slots="fail") is not None:
             _raise_qc11c_fail_grades(records_p)
             # R20-01b: same-trace leg of the prescan — the reset trace's own
@@ -470,10 +470,10 @@ def _run_qc11c_reset_node(
             # assessor asserts completeness a setup-failed trace lacks).
             token_admin.fail_on_undefined_snapshots(
                 reset_raw,
-                label="QC11c sacrificial reset",
+                label="sacrificial reset",
                 detail=_qc11c_snapshot_detail(reset_raw),
             )
-        reset = token_admin.gate_child_trace(reset_raw, label="QC11c reset", no_slots="fail")
+        reset = token_admin.gate_child_trace(reset_raw, label="reset", no_slots="fail")
         records_r = _assess_sacrificial_reset(reset)
         raise_strongest(records_p + records_r)
 

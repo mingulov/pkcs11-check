@@ -585,7 +585,7 @@ def _stage_generated_objects(rs: Any) -> list[tuple[int, str, str]]:
             rs,
             bits=128,
             attrs={CKA_LABEL: "qc7c-gen-aes-1", CKA_TOKEN: False},
-            purpose="QC7c generated IDs",
+            purpose="generated IDs",
         )
         _append_staged(
             rs,
@@ -601,7 +601,7 @@ def _stage_generated_objects(rs: Any) -> list[tuple[int, str, str]]:
             rs,
             bits=128,
             attrs={CKA_LABEL: "qc7c-gen-aes-2", CKA_TOKEN: False},
-            purpose="QC7c generated IDs",
+            purpose="generated IDs",
         )
         _append_staged(
             rs,
@@ -659,30 +659,30 @@ def _note_staging_refusal(
         return C.record_as(
             "self_contradiction",
             kind="metadata",
-            label=f"QC7c {leg} staging",
+            label=f"{leg} staging",
             operation=operation,
             inherit_mechanism=False,
             actual=exc.rv,
-            summary=(f"QC7c {leg} staging returned undefined CK_RV {ckr_name(exc.rv)}"),
+            summary=(f"{leg} staging returned undefined CK_RV {ckr_name(exc.rv)}"),
         )
     if is_vendor_defined_ckr(exc.rv):
         return C.record_as(
             "nonspec_reject",
             kind="metadata",
-            label=f"QC7c {leg} staging",
+            label=f"{leg} staging",
             operation=operation,
             inherit_mechanism=False,
             actual=exc.rv,
             summary=(
-                f"QC7c {leg} staging refused with vendor-defined {ckr_name(exc.rv)}; "
+                f"{leg} staging refused with vendor-defined {ckr_name(exc.rv)}; "
                 "shared checks run on the staged outputs first"
             ),
         )
     note(
-        f"QC7c {leg} staging refused ({operation} {ckr_name(exc.rv)}); "
+        f"{leg} staging refused ({operation} {ckr_name(exc.rv)}); "
         "shared assertion runs with the staged outputs",
         ComplianceLevel.STANDARD,
-        reference=f"QC7c #59 {leg} creator leg",
+        reference=f"{leg} creator leg",
     )
     return None
 
@@ -699,9 +699,9 @@ def _stage_derived_objects(rs: Any, into: list[tuple[int, str, str]]) -> C.Class
     """
     if not rs.has_mechanism("AES_ECB_ENCRYPT_DATA"):
         note(
-            "QC7c derive staging skipped: CKM_AES_ECB_ENCRYPT_DATA not advertised",
+            "derive staging skipped: CKM_AES_ECB_ENCRYPT_DATA not advertised",
             ComplianceLevel.STANDARD,
-            reference="QC7c #59 derive creator leg",
+            reference="derive creator leg",
         )
         return None
     before = _baseline_or_void(rs, label="CKA_UNIQUE_ID derive staging")
@@ -782,9 +782,9 @@ def _stage_unwrapped_objects(rs: Any, into: list[tuple[int, str, str]]) -> C.Cla
     """
     if not rs.has_mechanism("AES_KEY_WRAP"):
         note(
-            "QC7c unwrap staging skipped: CKM_AES_KEY_WRAP not advertised",
+            "unwrap staging skipped: CKM_AES_KEY_WRAP not advertised",
             ComplianceLevel.STANDARD,
-            reference="QC7c #59 unwrap creator leg",
+            reference="unwrap creator leg",
         )
         return None
     before = _baseline_or_void(rs, label="CKA_UNIQUE_ID unwrap staging")
@@ -914,7 +914,7 @@ class TestUniqueIdGeneration:
                 rs,
                 bits=128,
                 attrs={CKA_LABEL: "qc7c-copy-source", CKA_TOKEN: False},
-                purpose="QC7c copy ID",
+                purpose="copy ID",
             ),
             label="CKA_UNIQUE_ID:copy source",
             producer_operation="C_GenerateKey",
@@ -928,9 +928,7 @@ class TestUniqueIdGeneration:
             try:
                 raw_copied = copy_object(rs.raw, rs.sh, source)
             except AssertionError as exc:
-                xfail_if_known_ckr(
-                    exc, KEYPAIR_RUNTIME_REJECT_RVS, "QC7c copy setup is not operational"
-                )
+                xfail_if_known_ckr(exc, KEYPAIR_RUNTIME_REJECT_RVS, "copy setup is not operational")
                 raise
             copied = _adopt_staged(
                 rs,
@@ -1011,9 +1009,7 @@ class TestUniqueIdGeneration:
             try:
                 copied = copy_object(rs.raw, rs.sh, source)
             except AssertionError as exc:
-                xfail_if_known_ckr(
-                    exc, KEYPAIR_RUNTIME_REJECT_RVS, "QC7c copy setup is not operational"
-                )
+                xfail_if_known_ckr(exc, KEYPAIR_RUNTIME_REJECT_RVS, "copy setup is not operational")
                 raise
             _append_staged(
                 rs,
@@ -1069,7 +1065,7 @@ class TestUniqueIdGeneration:
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
-                exc, KEYPAIR_RUNTIME_REJECT_RVS, "QC7c ML-KEM pair setup is not operational"
+                exc, KEYPAIR_RUNTIME_REJECT_RVS, "ML-KEM pair setup is not operational"
             )
             raise
         staged: list[tuple[int, str, str]] = []
@@ -1104,7 +1100,7 @@ class TestUniqueIdGeneration:
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(
-                    exc, _KEM_STAGING_REJECT_RVS, "QC7c ML-KEM encapsulate is not operational"
+                    exc, _KEM_STAGING_REJECT_RVS, "ML-KEM encapsulate is not operational"
                 )
                 raise
             _append_staged(
@@ -1128,7 +1124,7 @@ class TestUniqueIdGeneration:
                 )
             except AssertionError as exc:
                 xfail_if_known_ckr(
-                    exc, _KEM_STAGING_REJECT_RVS, "QC7c ML-KEM decapsulate is not operational"
+                    exc, _KEM_STAGING_REJECT_RVS, "ML-KEM decapsulate is not operational"
                 )
                 raise
             _append_staged(
@@ -1510,7 +1506,7 @@ class TestUniqueIdOverride:
                 rs,
                 bits=128,
                 attrs={CKA_LABEL: "qc7c-override-copy-source"},
-                purpose="QC7c copy-override source",
+                purpose="copy-override source",
             )
             source_id, source_records = _read_unique_id(
                 rs,

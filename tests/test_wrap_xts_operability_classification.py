@@ -112,7 +112,7 @@ def test_kw_unwrap_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.Monkey
     monkeypatch.setattr(wrap, "decrypt_single", _general_error)
 
     vec = {"key": bytes(16), "ct": bytes(24), "pt_expected": bytes(16), "test_passed": False}
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         wrap.test_acvp_aes_kw_unwrap(_Session(), "tc1", vec)
 
 

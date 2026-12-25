@@ -611,7 +611,9 @@ def read_constrained_claim(
             operation=operation,
             inherit_mechanism=False,
             spec_ref=spec_ref,
-            summary=(f"{label}: constrained key carries no readable claim; premise void"),
+            summary=(
+                f"{label}: the restriction of the key cannot be read, so this check is not possible"
+            ),
         )
     claimed = validate_qc3_shape(
         claimed,
@@ -634,7 +636,7 @@ def read_constrained_claim(
             summary=(
                 f"{label}: constrained claim does not {direction} "
                 f"{ckm_name(mechanism)} (reads back "
-                f"{[ckm_name(entry) for entry in claimed]}); premise void"
+                f"{[ckm_name(entry) for entry in claimed]}), so this check is not possible"
             ),
             detail={"claimed": [ckm_name(entry) for entry in claimed]},
         )
@@ -724,7 +726,7 @@ def read_peer_claim(rs: Any, handle: int, *, label: str) -> list[str] | None:
         _note_qc4_observation(
             f"{label}: peer claim unreadable ({ckr_name(exc.rv)}); "
             "observation only, enforcement decided by the constrained key",
-            "QC4a #56.1 peer observation",
+            "peer observation",
         )
         return None
     record_count = len(get_records())
@@ -745,21 +747,21 @@ def read_peer_claim(rs: Any, handle: int, *, label: str) -> list[str] | None:
         _note_qc4_observation(
             f"{label}: peer claim absent{_peer_refusal_suffix(attrs)}; "
             "observation only, enforcement decided by the constrained key",
-            "QC4a #56.1 peer observation",
+            "peer observation",
         )
         return None
     if not isinstance(claimed, list):
         _note_qc4_observation(
             f"{label}: peer claim absent{_peer_refusal_suffix(attrs)}; "
             "observation only, enforcement decided by the constrained key",
-            "QC4a #56.1 peer observation",
+            "peer observation",
         )
         return None
     if not all(isinstance(entry, int) and not isinstance(entry, bool) for entry in claimed):
         _note_qc4_observation(
             f"{label}: peer claim malformed; observation only, "
             "enforcement decided by the constrained key",
-            "QC4a #56.1 peer observation",
+            "peer observation",
         )
         return None
     return [ckm_name(entry) for entry in claimed]
@@ -1284,7 +1286,7 @@ def _cleanup_owned(rs: Any, handles: Iterable[int | None]) -> None:
     if pending is None:
         if len(errors) == 1:
             raise errors[0]
-        raise BaseExceptionGroup("QC4 owned-handle cleanup failures", errors)
+        raise BaseExceptionGroup("owned-handle cleanup failures", errors)
     # R4-F2: an undefined destroy RV is fail-grade on its own merit -- it
     # must not survive as a note under a primary xfail/skip. Defined
     # teardown observations stay notes (teardown races stay non-fatal
@@ -1302,7 +1304,7 @@ def _cleanup_owned(rs: Any, handles: Iterable[int | None]) -> None:
                 pending.add_note(f"cleanup also raised {type(error).__name__}: {error}")
         if len(fatal) == 1:
             raise fatal[0]
-        raise BaseExceptionGroup("QC4 owned-handle cleanup failures", fatal)
+        raise BaseExceptionGroup("owned-handle cleanup failures", fatal)
     for error in errors:
         pending.add_note(f"cleanup also raised {type(error).__name__}: {error}")
 
@@ -2467,11 +2469,13 @@ def _run_unwrap_policy_leg(rs: Any, leg: str, use: str) -> None:
             void_qc4_setup_exc(
                 exc,
                 (),
-                label=f"{label} blob premise",
+                label=f"{label} making of the wrapped key",
                 operation="C_WrapKey",
                 mechanism="CKM_AES_KEY_WRAP",
             )
-        _require_computed_blob(blob, label=f"{label} blob premise", spec_ref=row.citation)
+        _require_computed_blob(
+            blob, label=f"{label} making of the wrapped key", spec_ref=row.citation
+        )
         constrained = _import_constrained_aes(
             rs,
             QC4_AES_BASE,
@@ -2998,7 +3002,7 @@ def _run_decapsulate_policy_leg(rs: Any, leg: str) -> None:
             void_qc4_setup_exc(
                 exc,
                 (),
-                label=f"{label} ciphertext premise",
+                label=f"{label} making of the ciphertext",
                 operation="C_EncapsulateKey",
                 mechanism="CKM_ML_KEM",
             )
@@ -3930,8 +3934,8 @@ def _adjudicate_malformed_refusal(
             spec_ref=spec_ref,
             summary=(
                 f"{label}: refused with {ckr_name(rv)} (expected "
-                f"{', '.join(expected) or 'none'}); malformation unadjudicated, "
-                "zero delta proved"
+                f"{', '.join(expected) or 'none'}). No object was made, but the code "
+                "does not say what is wrong"
             ),
             detail={
                 "disposition": "unproved-effect",
@@ -4077,7 +4081,7 @@ def _read_optional_bytes(
         _note_qc4_observation(
             f"{label}: component read refused ({ckr_name(exc.rv)}); "
             "treated as unknown for adjudication",
-            "QC4b #57.1 component readback",
+            "component readback",
         )
         return None
     record_count = len(get_records())
@@ -4097,7 +4101,7 @@ def _read_optional_bytes(
         _raise_for_fresh_fail(record_count)
         _note_qc4_observation(
             f"{label}: component readback absent; treated as unknown for adjudication",
-            "QC4b #57.1 component readback",
+            "component readback",
         )
         return None
     if not isinstance(value, bytes) or not value:
@@ -4635,7 +4639,7 @@ def _read_admitted_pqc_param_set(
         _note_qc4_observation(
             f"{label}: parameter-set readback refused ({ckr_name(exc.rv)}); "
             "parameter set unqualified",
-            "QC4b #56.2 PQC parameter-set qualification",
+            "PQC parameter-set qualification",
         )
         return None
     record_count = len(get_records())
@@ -4656,7 +4660,7 @@ def _read_admitted_pqc_param_set(
         _note_qc4_observation(
             f"{label}: read-back parameter set unrecognized for the family; "
             "parameter set unqualified",
-            "QC4b #56.2 PQC parameter-set qualification",
+            "PQC parameter-set qualification",
         )
         return None
     return int(value)
@@ -4750,7 +4754,7 @@ def _use_pqc_sign_admitted(
         _note_qc4_observation(
             f"{label}: PQC parameter set unqualified; signature shape not gated "
             f"(sig_len={len(signature)})",
-            "QC4b #56.2 PQC parameter-set qualification",
+            "PQC parameter-set qualification",
         )
     else:
         _check_pqc_sig_shape(
@@ -6079,7 +6083,7 @@ def _aes_width_or_none(value: bytes, *, label: str) -> bytes | None:
     if len(value) not in (16, 24, 32):
         _note_qc4_observation(
             f"{label}: read key width {len(value)} outside AES widths; use unverifiable",
-            "QC4b #56.2 use adjudication",
+            "use adjudication",
         )
         return None
     return value

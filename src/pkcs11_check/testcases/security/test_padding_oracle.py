@@ -781,7 +781,7 @@ def _destroy_v15_keys_scoped(raw: Any, session: int, handles: tuple[int, ...]) -
             "finding (if any) is preserved and every owned key was still "
             "destroy-attempted",
             ComplianceLevel.EXTENDED,
-            reference="QF4 scoped exception-safe cleanup",
+            reference="scoped exception-safe cleanup",
         )
     if faults and sys.exception() is None:
         raise faults[0][1]

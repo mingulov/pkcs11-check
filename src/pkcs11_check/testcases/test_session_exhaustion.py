@@ -419,11 +419,11 @@ def _read_policy_or_skip(rs: Any) -> SessionLimitPolicy:
     """
     policy, info_rv = _read_session_policy(rs.raw, rs.slot_id)
     classify_rv_validity_or_none(
-        info_rv, label="QC11b session limits", operation="C_GetTokenInfo", kind="metadata"
+        info_rv, label="session limits", operation="C_GetTokenInfo", kind="metadata"
     )
     if policy is None:
         pytest.skip(
-            f"QC11b: C_GetTokenInfo refused ({ckr_name(info_rv)}); "
+            f"C_GetTokenInfo refused ({ckr_name(info_rv)}); "
             "advertised session maxima unreadable; limit MUSTs untestable"
         )
     return policy
@@ -456,7 +456,7 @@ def _judge_session_exhaustion(
     alternate when the boundary went untested. Callers modelling no
     reread leave the default clean OK.
     """
-    label = "QC11b session limits"
+    label = "session limits"
     detail: dict[str, Any] = {
         "advertised_max_total": policy.max_total,
         "advertised_max_rw": policy.max_rw,
@@ -594,7 +594,7 @@ def _judge_capacity_returned(
     the count leg (fail-safe, like the exhaustion judge); a missing
     reopen attempt breaks the caller contract.
     """
-    label = "QC11b capacity return"
+    label = "capacity return"
     if reopen_rv is None:
         raise ValueError(f"{label}: reopen attempt missing (caller contract broken)")
     unverified_closes = (own_opens - verified_closes) + (0 if recovery_verified else 1)
@@ -714,7 +714,7 @@ def _judge_pin_lengths(trace: token_admin.AdminTrace, *, op: str) -> None:
         operation = _QC11B_PIN_LENGTH_OPS[op]
     except KeyError:
         raise ValueError(f"unknown op {op!r}") from None
-    label = f"QC11b {op} lengths"
+    label = f"{op} lengths"
     # F3: an undefined bounds read FAILs (same doctrine as R19-04 snapshots);
     # only defined failures degrade to the untestable skip below.
     token_admin.fail_on_undefined_snapshots(trace, label=label, detail={"op": op})
@@ -853,7 +853,7 @@ def _run_qc11b_pin_length_node(
         raise ValueError(f"unknown op {op!r}")
     with _session_factory(cap, prefix="pkcs11_check_qc11b_") as minted:
         rc, out, err = _launch(minted, "qc11b_pin_lengths", {"op": op}, p11_config=p11_config)
-        trace = token_admin.check_child_output(rc, out, err, label=f"QC11b {op}")
+        trace = token_admin.check_child_output(rc, out, err, label=f"{op}")
         _judge_pin_lengths(trace, op=op)
 
 
@@ -952,9 +952,9 @@ class TestAdvertisedSessionLimits:
                 own_opens = len(owned)
                 if refused_rv is None:
                     pytest.skip(
-                        "QC11b: provider admitted the full safety cap "
+                        "provider admitted the full safety cap "
                         f"({_QC11B_SESSION_SAFETY_CAP} opens) without refusal; "
-                        "saturation untestable, reopen leg vacuous"
+                        "the limit was not reached"
                     )
                 # R2C5b: validity grades before any skip. A first-open
                 # refusal with an undefined or vendor RV must fail or
@@ -963,25 +963,25 @@ class TestAdvertisedSessionLimits:
                     classification.fail_as(
                         "self_contradiction",
                         kind="metadata",
-                        label="QC11b capacity return",
+                        label="capacity return",
                         operation="C_OpenSession",
                         mechanism=None,
                         inherit_mechanism=False,
                         actual=refused_rv,
-                        summary=("QC11b capacity return: saturation refusal is an undefined CK_RV"),
+                        summary=("capacity return: saturation refusal is an undefined CK_RV"),
                         detail={"own_opens": own_opens},
                     )
                 if is_vendor_defined_ckr(refused_rv):
                     classification.xfail_as(
                         "nonspec_reject",
                         kind="metadata",
-                        label="QC11b capacity return",
+                        label="capacity return",
                         operation="C_OpenSession",
                         mechanism=None,
                         inherit_mechanism=False,
                         actual=refused_rv,
                         summary=(
-                            "QC11b capacity return: saturation refused with vendor-defined "
+                            "capacity return: saturation refused with vendor-defined "
                             f"{ckr_name(refused_rv)} (alternate refusal; restoration unproved)"
                         ),
                         detail={"own_opens": own_opens},
@@ -989,24 +989,23 @@ class TestAdvertisedSessionLimits:
                 if gives_no_reason(refused_rv):  # so this may be no limit at all
                     skip_refused(
                         refused_rv,
-                        "QC11b: no limit was reached",
-                        label="QC11b capacity return",
+                        "no limit was reached",
+                        label="capacity return",
                         operation="C_OpenSession",
                     )
                 if own_opens == 0:
                     if refused_rv == int(CKR_SESSION_COUNT):
                         pytest.skip(
-                            "QC11b: the token allows no second session, so none can be "
+                            "the token allows no second session, so none can be "
                             "closed and opened again beside the one of this test"
                         )
                     pytest.skip(
-                        f"QC11b: first open refused ({ckr_name(refused_rv)}); "
-                        "no saturation to restore from, reopen leg vacuous"
+                        f"first open refused ({ckr_name(refused_rv)}); the limit was not reached"
                     )
                 if refused_rv != int(CKR_SESSION_COUNT):
                     pytest.skip(
-                        f"QC11b: saturation refused with {ckr_name(refused_rv)}, not "
-                        "CKR_SESSION_COUNT; capacity boundary unproved, reopen leg vacuous"
+                        f"saturation refused with {ckr_name(refused_rv)}, not "
+                        "CKR_SESSION_COUNT, so it is not shown that the limit was reached"
                     )
                 verified_closes = _close_owned_sessions(rs.raw, owned, deferred, cleanup_errors)
                 owned.clear()

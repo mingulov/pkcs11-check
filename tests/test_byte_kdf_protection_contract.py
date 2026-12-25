@@ -877,7 +877,7 @@ def test_matrix_skips_when_mechanism_unavailable() -> None:
 
 
 def test_source_gen_refusal_xfails_not_operational() -> None:
-    """A refused sealed-source setup cannot prove the seal premise."""
+    """A refused sealed-source setup cannot prove the check of the protection."""
     fake = _ByteKdfFake(gen_script=[_CLEAN_REJECT])
     assert_xfails(_single, _rs(fake), _SINGLE_MECHS[2], "both", "matching")
     _assert_xfail_record("not_operational")
@@ -921,7 +921,8 @@ def test_hidden_source_flags_headline_pins_first_terminal() -> None:
     fake = _ByteKdfFake(source_mode="hide")
     exc = assert_xfails(_basekey, _rs(fake), "sensitive_only", "matching", "both")
     assert str(exc) == (
-        "qc2-bak-sensitive_only-matching-both: source SENSITIVE unreadable; premise unprovable"
+        "ecdh-sensitive_only-matching-both: source SENSITIVE "
+        "unreadable, so this check is not possible"
     )
 
 
@@ -1324,7 +1325,7 @@ def test_child_history_hidden_skips_histories_visibly() -> None:
 
 
 def test_source_seal_read_failure_xfails_premise() -> None:
-    """A refused source read voids the seal premise."""
+    """A refused source read voids the check of the protection."""
     fake = _ByteKdfFake(source_raise_rv=_CLEAN_REJECT)
     assert_xfails(_single, _rs(fake), _SINGLE_MECHS[0], "both", "matching")
     _assert_xfail_record("not_operational")
@@ -1703,7 +1704,7 @@ def test_downgrade_always_refusing_token_xfails_vacuous() -> None:
     fake = _ByteKdfFake(derive_script=[_TEMPLATE_INCONSISTENT, _TEMPLATE_INCONSISTENT])
     assert_xfails(_single, _rs(fake), _SINGLE_MECHS[0], "both", "downgrade")
     record = _assert_xfail_record("not_operational")
-    assert "vacuous" in record.summary.lower()
+    assert "refusal shows nothing" in record.summary.lower()
     assert len(fake.derive_calls) == 2, "downgrade plus the operability probe"
 
 
@@ -1715,7 +1716,7 @@ def test_downgrade_reuses_matching_operability_control() -> None:
     assert_xfails(_single, rs, _SINGLE_MECHS[0], "both", "downgrade")
     records = C.get_records()
     assert [record.reason for record in records] == ["not_operational", "not_operational"]
-    assert "vacuous" in records[1].summary.lower()
+    assert "refusal shows nothing" in records[1].summary.lower()
     assert len(fake.derive_calls) == 2, "no extra probe derive on a cache hit"
 
 

@@ -132,7 +132,7 @@ def xfail_vacuous_reject(result: OperabilityResult, *, label: str) -> None:
             "not_operational",
             label=label,
             summary=(
-                f"{label}: vacuous reject -- mechanism not operational "
+                f"{label}: the refusal shows nothing, the mechanism does not work "
                 f"({result.detail}); input never evaluated"
             ),
         )

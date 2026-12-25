@@ -1068,7 +1068,7 @@ def _import_sealed_rsa_or_xfail(rs: Any, components: Mapping[str, bytes], *, lab
                 # guess adoption correlates against.
                 CKA_LABEL: "qc3a-copy-source-rsa",
             },
-            purpose="sealed RSA guess-confirm source",
+            purpose="sealed RSA source",
             preserve_policy_attrs=True,
         )
     except CkrAssertionError as exc:
@@ -1097,7 +1097,7 @@ def _sealed_value_unreadable_or_skip(rs: Any, key: int, *, label: str) -> None:
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv,
-            label=f"{label}: seal premise",
+            label=f"{label}: check of the protection",
             operation="C_GetAttributeValue",
             kind="policy",
         )
@@ -1105,20 +1105,20 @@ def _sealed_value_unreadable_or_skip(rs: Any, key: int, *, label: str) -> None:
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: seal premise",
+                label=f"{label}: check of the protection",
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
-                    f"{label}: seal premise unreadable for a non-sealing reason "
-                    f"({ckr_name(exc.rv)}); guess-confirm vacuous"
+                    f"{label}: the value is unreadable, but not because it is protected "
+                    f"({ckr_name(exc.rv)}), so confirming a guess would show nothing"
                 ),
             )
         return
     sealed = attr_or_record(
         read,
         CKA_VALUE,
-        label=f"{label}: seal premise",
+        label=f"{label}: check of the protection",
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
@@ -1134,28 +1134,29 @@ def _sealed_value_unreadable_or_skip(rs: Any, key: int, *, label: str) -> None:
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: seal premise",
+            label=f"{label}: check of the protection",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: seal premise absent without an observed "
-                "CKR_ATTRIBUTE_SENSITIVE refusal; seal unproved, guess-confirm vacuous"
+                f"{label}: the module gives no value, but not with "
+                "CKR_ATTRIBUTE_SENSITIVE, so it is not known whether the value is protected"
             ),
         )
     if not isinstance(sealed, bytes):
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: seal premise",
+            label=f"{label}: check of the protection",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: seal premise readback is unusable; seal unproved, guess-confirm vacuous"
+                f"{label}: the value read back is unusable, so it is not "
+                "known whether the value is protected"
             ),
         )
     pytest.skip(
         f"{label}: module discloses the sealed value; "
-        "guess-confirm is vacuous (see sensitivity tests)"
+        "confirming a guess would show nothing new (see sensitivity tests)"
     )
 
 
@@ -1171,7 +1172,7 @@ def _sealed_exponent_unreadable_or_skip(rs: Any, key: int, *, label: str) -> Non
     except CkrAssertionError as exc:
         classify_rv_validity_or_none(
             exc.rv,
-            label=f"{label}: seal premise",
+            label=f"{label}: check of the protection",
             operation="C_GetAttributeValue",
             kind="policy",
         )
@@ -1179,20 +1180,20 @@ def _sealed_exponent_unreadable_or_skip(rs: Any, key: int, *, label: str) -> Non
             xfail_as(
                 "not_operational",
                 kind="policy",
-                label=f"{label}: seal premise",
+                label=f"{label}: check of the protection",
                 operation="C_GetAttributeValue",
                 inherit_mechanism=False,
                 actual=exc.rv,
                 summary=(
-                    f"{label}: seal premise unreadable for a non-sealing reason "
-                    f"({ckr_name(exc.rv)}); guess-confirm vacuous"
+                    f"{label}: the value is unreadable, but not because it is protected "
+                    f"({ckr_name(exc.rv)}), so confirming a guess would show nothing"
                 ),
             )
         return
     sealed = attr_or_record(
         read,
         CKA_PRIVATE_EXPONENT,
-        label=f"{label}: seal premise",
+        label=f"{label}: check of the protection",
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
@@ -1207,28 +1208,29 @@ def _sealed_exponent_unreadable_or_skip(rs: Any, key: int, *, label: str) -> Non
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: seal premise",
+            label=f"{label}: check of the protection",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: seal premise absent without an observed "
-                "CKR_ATTRIBUTE_SENSITIVE refusal; seal unproved, guess-confirm vacuous"
+                f"{label}: the module gives no value, but not with "
+                "CKR_ATTRIBUTE_SENSITIVE, so it is not known whether the value is protected"
             ),
         )
     if not isinstance(sealed, bytes):
         xfail_as(
             "not_operational",
             kind="policy",
-            label=f"{label}: seal premise",
+            label=f"{label}: check of the protection",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
-                f"{label}: seal premise readback is unusable; seal unproved, guess-confirm vacuous"
+                f"{label}: the value read back is unusable, so it is not "
+                "known whether the value is protected"
             ),
         )
     pytest.skip(
         f"{label}: module discloses the sealed private exponent; "
-        "guess-confirm is vacuous (see sensitivity tests)"
+        "confirming a guess would show nothing new (see sensitivity tests)"
     )
 
 
@@ -1508,7 +1510,8 @@ def _copy_unchanged_control_or_skip(
         )
         skip_refused(
             exc.rv,
-            f"{label}: empty-template copy refused ({ckr_name(exc.rv)}); verdict would be vacuous",
+            f"{label}: empty-template copy refused "
+            f"({ckr_name(exc.rv)}); a result would show nothing",
             label=f"{label}: unchanged control",
             operation="C_CopyObject",
         )
@@ -1555,7 +1558,8 @@ def _copy_unchanged_control_or_skip(
         usable, detail = guess_use_detail(outcome)
         if not usable:
             pytest.skip(
-                f"{label}: empty-template duplicate is unusable{detail}; verdict would be vacuous"
+                f"{label}: empty-template duplicate is "
+                f"unusable{detail}; a result would show nothing"
             )
     finally:
         destroy_quietly(rs.raw, rs.sh, control)
@@ -1710,7 +1714,7 @@ class TestCopyForbiddenMutation:
         rs = p11_raw_session
         block_cipher_or_skip(rs)
         row = row_by_key("value")
-        label = "C_CopyObject CKA_VALUE different-value (QC3a material)"
+        label = "C_CopyObject CKA_VALUE different-value"
         original = _import_copy_mutability_source(rs)
         try:
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
@@ -1773,7 +1777,7 @@ class TestCopyForbiddenMutation:
         """Correct and wrong sealed-value guesses must behave identically (#55.1)."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
-        label = "C_CopyObject sealed CKA_VALUE guess-confirm (QC3a oracle)"
+        label = "C_CopyObject sealed CKA_VALUE: confirming a guess"
         row = row_by_key("value")
         original = _import_copy_mutability_source(rs, sealed=True)
         try:
@@ -1820,7 +1824,7 @@ class TestCopyForbiddenMutation:
         """Correct and wrong sealed-exponent guesses must behave identically (#55.1)."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
-        label = "C_CopyObject sealed CKA_PRIVATE_EXPONENT guess-confirm (QC3a oracle)"
+        label = "C_CopyObject sealed CKA_PRIVATE_EXPONENT: confirming a guess"
         row = row_by_key("private_exponent")
         donor_pub, donor = gen_rsa_keypair_or_xfail(
             rs,
@@ -1895,7 +1899,7 @@ class TestCopyForbiddenMutation:
         """Copy with a CKA_KEY_TYPE override must refuse or have no effect."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
-        label = "C_CopyObject CKA_KEY_TYPE override (QC3a identity)"
+        label = "C_CopyObject CKA_KEY_TYPE override"
         original = _import_copy_mutability_source(rs)
         try:
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
@@ -1928,7 +1932,7 @@ class TestCopyForbiddenMutation:
         """Copy with a CKA_CLASS override must refuse or have no effect."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
-        label = "C_CopyObject CKA_CLASS override (QC3a identity)"
+        label = "C_CopyObject CKA_CLASS override"
         original = _import_copy_mutability_source(rs)
         try:
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
@@ -1961,7 +1965,7 @@ class TestCopyForbiddenMutation:
         """Sealed copy with a CKA_KEY_TYPE override must refuse or have no effect (#55.2)."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
-        label = "C_CopyObject sealed CKA_KEY_TYPE override (QC3a identity)"
+        label = "C_CopyObject sealed CKA_KEY_TYPE override"
         original = _import_copy_mutability_source(rs, sealed=True)
         try:
             _sealed_value_unreadable_or_skip(rs, original, label=label)
@@ -1996,7 +2000,7 @@ class TestCopyForbiddenMutation:
         """Sealed copy with a CKA_CLASS override must refuse or have no effect (#55.2)."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
-        label = "C_CopyObject sealed CKA_CLASS override (QC3a identity)"
+        label = "C_CopyObject sealed CKA_CLASS override"
         original = _import_copy_mutability_source(rs, sealed=True)
         try:
             _sealed_value_unreadable_or_skip(rs, original, label=label)
@@ -2052,7 +2056,7 @@ class TestCopyForbiddenMutation:
                     "unchanged-value copy: baseline use refused with "
                     f"{ckr_name(exc.rv)}; copy not attempted",
                     ComplianceLevel.STANDARD,
-                    reference="QC3a #55.1 compatibility observation",
+                    reference="compatibility observation",
                 )
                 return
             try:
@@ -2066,7 +2070,7 @@ class TestCopyForbiddenMutation:
                     "unchanged-value copy refused with "
                     f"{ckr_name(exc.rv)} (no material to compare)",
                     ComplianceLevel.STANDARD,
-                    reference="QC3a #55.1 compatibility observation",
+                    reference="compatibility observation",
                 )
                 return
             try:
@@ -2091,7 +2095,7 @@ class TestCopyForbiddenMutation:
                 note(
                     f"unchanged-value copy accepted (CKR_OK); {behavior}",
                     ComplianceLevel.STANDARD,
-                    reference="QC3a #55.1 compatibility observation",
+                    reference="compatibility observation",
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, copy)
@@ -2123,7 +2127,7 @@ class TestCopyForbiddenMutation:
                     "empty-template copy: baseline use refused with "
                     f"{ckr_name(exc.rv)}; copy not attempted",
                     ComplianceLevel.STANDARD,
-                    reference="QC3a #55.2 compatibility observation",
+                    reference="compatibility observation",
                 )
                 return
             try:
@@ -2136,7 +2140,7 @@ class TestCopyForbiddenMutation:
                 note(
                     f"empty-template copy refused with {ckr_name(exc.rv)} (no material to compare)",
                     ComplianceLevel.STANDARD,
-                    reference="QC3a #55.2 compatibility observation",
+                    reference="compatibility observation",
                 )
                 return
             try:
@@ -2161,7 +2165,7 @@ class TestCopyForbiddenMutation:
                 note(
                     f"empty-template copy accepted (CKR_OK); {behavior}",
                     ComplianceLevel.STANDARD,
-                    reference="QC3a #55.2 compatibility observation",
+                    reference="compatibility observation",
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, copy)

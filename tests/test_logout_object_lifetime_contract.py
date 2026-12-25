@@ -731,7 +731,7 @@ def test_setup_readback_omission_xfails() -> None:
     """An unreadable CKA_PRIVATE leaves the premise unprovable (xfail)."""
     raw = _FakeRaw(omit_attrs=frozenset({int(CKA_PRIVATE)}))
 
-    with pytest.raises(XFailed, match="premise unprovable"):
+    with pytest.raises(XFailed, match="this check is not possible"):
         test_cve_regression.TestSessionObjectsAfterLogout().test_session_objects_after_logout(
             _session(raw), _config()
         )

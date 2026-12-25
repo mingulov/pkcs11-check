@@ -1114,7 +1114,8 @@ def _read_source_premise(
             operation="C_GetAttributeValue",
             mechanism=None,
             spec_ref=_READ_SPEC,
-            summary=f"{label}: source seal readback refused ({seal}); premise unprovable",
+            summary=f"{label}: source seal readback refused ({seal}), "
+            "so this check is not possible",
         )
     sensitive = attr_or_record(
         attrs,
@@ -1170,7 +1171,7 @@ def _read_source_premise(
                 spec_ref=_READ_SPEC,
                 summary=(
                     f"{label}: source ALWAYS_SENSITIVE omitted "
-                    "without a refusal; history premise unprovable"
+                    "without a refusal, so this check is not possible"
                 ),
             )
         if not _is_defined_rv(refusal_rv):
@@ -1207,7 +1208,7 @@ def _read_source_premise(
                 spec_ref=_READ_SPEC,
                 summary=(
                     f"{label}: source NEVER_EXTRACTABLE omitted "
-                    "without a refusal; history premise unprovable"
+                    "without a refusal, so this check is not possible"
                 ),
             )
         if not _is_defined_rv(refusal_rv):
@@ -1234,22 +1235,22 @@ def _read_source_premise(
     if sensitive is MISSING_ATTRIBUTE:
         xfail_as(
             "not_operational",
-            label=f"{label}: source seal premise ({seal})",
+            label=f"{label}: source check of the protection ({seal})",
             operation="C_GetAttributeValue",
             mechanism=None,
             inherit_mechanism=False,
             spec_ref=_READ_SPEC,
-            summary=f"{label}: source SENSITIVE unreadable; premise unprovable",
+            summary=f"{label}: source SENSITIVE unreadable, so this check is not possible",
         )
     if extractable is MISSING_ATTRIBUTE:
         xfail_as(
             "not_operational",
-            label=f"{label}: source seal premise ({seal})",
+            label=f"{label}: source check of the protection ({seal})",
             operation="C_GetAttributeValue",
             mechanism=None,
             inherit_mechanism=False,
             spec_ref=_READ_SPEC,
-            summary=f"{label}: source EXTRACTABLE unreadable; premise unprovable",
+            summary=f"{label}: source EXTRACTABLE unreadable, so this check is not possible",
         )
     requested = _SEAL_FLAG_PAIRS[seal]
     if (
@@ -1259,14 +1260,14 @@ def _read_source_premise(
     ):
         xfail_as(
             "not_operational",
-            label=f"{label}: source seal premise ({seal})",
+            label=f"{label}: source check of the protection ({seal})",
             operation="C_GetAttributeValue",
             mechanism=None,
             inherit_mechanism=False,
             spec_ref=_READ_SPEC,
             summary=(
                 f"{label}: source reports {sensitive!r}/{extractable!r}, "
-                f"requested {requested[0]!r}/{requested[1]!r}; premise unprovable"
+                f"requested {requested[0]!r}/{requested[1]!r}, so this check is not possible"
             ),
             detail={"requested": list(requested), "mechanism": mechanism},
         )
@@ -1279,12 +1280,13 @@ def _read_source_premise(
     ):
         xfail_as(
             "not_operational",
-            label=f"{label}: source history premise ({seal})",
+            label=f"{label}: history of the source key ({seal})",
             operation="C_GetAttributeValue",
             mechanism=None,
             inherit_mechanism=False,
             spec_ref=_READ_SPEC,
-            summary=f"{label}: source history contradicts source flags; premise unprovable",
+            summary=f"{label}: source history contradicts source "
+            "flags, so this check is not possible",
         )
     # Per-component premises (S8): a malformed history is recorded as
     # evidence before its premise goes unavailable, and never discards
@@ -1302,7 +1304,7 @@ def _read_source_premise(
             spec_ref=_READ_SPEC,
             summary=(
                 f"{label}: source ALWAYS_SENSITIVE malformed "
-                f"({type(always_raw).__name__}); history premise partially unavailable"
+                f"({type(always_raw).__name__}), so a part of this check is not possible"
             ),
         )
     never_flag = never_raw if type(never_raw) is bool else None
@@ -1317,7 +1319,7 @@ def _read_source_premise(
             spec_ref=_READ_SPEC,
             summary=(
                 f"{label}: source NEVER_EXTRACTABLE malformed "
-                f"({type(never_raw).__name__}); history premise partially unavailable"
+                f"({type(never_raw).__name__}), so a part of this check is not possible"
             ),
         )
     return _SourcePremise(
@@ -2610,7 +2612,7 @@ def _run_protection_case(
                     label=f"{label}: sealed-source setup ({source_seal})",
                     operation="C_GenerateKey",
                     mechanism="CKM_GENERIC_SECRET_KEY_GEN",
-                    summary=f"{label}: sealed-source setup refused; premise unprovable",
+                    summary=f"{label}: sealed-source setup refused, so this check is not possible",
                 )
         # Collect-then-judge over the already-created batch (Devin-F1):
         # every source premise is independent evidence, so a terminal
@@ -2708,7 +2710,7 @@ def _run_protection_case(
                         spec_ref=f"{_DERIVE_SPEC} · {mechanism}",
                         summary=(
                             f"{label}: downgrade template refused as incomplete; "
-                            "downgrade premise unprovable"
+                            "this check is not possible"
                         ),
                     )
                 classify_negative_rv(
@@ -2811,7 +2813,7 @@ class TestByteKdfInheritance:
             mode=mode,
             seal=seal,
             source_seals=[seal],
-            label=f"qc2-{_LABEL_TAGS[mech_name]}-{seal}-{mode}",
+            label=f"inherit-{_LABEL_TAGS[mech_name]}-{seal}-{mode}",
             child_extra=child_extra,
             check_wrap=True,
             derive=lambda sources, attrs: _derive_byte_child(rs, mech_name, sources, attrs),
@@ -2841,7 +2843,7 @@ class TestByteKdfInheritance:
             mode=mode,
             seal=seal,
             source_seals=source_seals,
-            label=f"qc2-bak-{seal}-{mode}-{placement}",
+            label=f"ecdh-{seal}-{mode}-{placement}",
             child_extra={CKA_VALUE_LEN: _BYTE_KDF_CHILD_LENS[_BASE_AND_KEY_NAME]},
             check_wrap=True,
             derive=lambda sources, attrs: _derive_byte_child(
@@ -3003,7 +3005,7 @@ class TestByteKdfShortChild:
             mode="matching",
             seal="both",
             source_seals=["both"],
-            label="qc2-ext-both-1byte",
+            label="extract-both-1byte",
             child_extra={CKA_VALUE_LEN: _SHORT_CHILD_LEN},
             check_wrap=False,
             derive=lambda sources, attrs: _derive_byte_child(rs, _EXTRACT_NAME, sources, attrs),
@@ -3018,7 +3020,7 @@ class TestByteKdfShortChild:
         rs = p11_raw_session
         if not rs.has_mechanism("EXTRACT_KEY_FROM_KEY"):
             pytest.skip("CKM_EXTRACT_KEY_FROM_KEY not supported")
-        label = "qc2-ext-open-1byte"
+        label = "extract-open-1byte"
         base_bytes = bytes(range(32))
         try:
             base = import_secret_key_negotiated(
@@ -3959,19 +3961,19 @@ class TestByteRecoveryOracle:
     def test_extract_1byte_recovery(self, p11_raw_session: Any) -> None:
         if not p11_raw_session.has_mechanism("EXTRACT_KEY_FROM_KEY"):
             pytest.skip("CKM_EXTRACT_KEY_FROM_KEY not supported")
-        _run_byte_recovery_case(p11_raw_session, shape="extract", label="qc12b-rec-extract")
+        _run_byte_recovery_case(p11_raw_session, shape="extract", label="short-key-extract")
 
     def test_xor_short_1byte_recovery(self, p11_raw_session: Any) -> None:
         if not p11_raw_session.has_mechanism("XOR_BASE_AND_DATA"):
             pytest.skip("CKM_XOR_BASE_AND_DATA not supported")
-        _run_byte_recovery_case(p11_raw_session, shape="xor_short", label="qc12b-rec-xorshort")
+        _run_byte_recovery_case(p11_raw_session, shape="xor_short", label="short-key-xorshort")
 
     def test_xor_short_default_1byte_recovery(self, p11_raw_session: Any) -> None:
         """Short input with the specified default (R4-F5: both type and length omitted)."""
         if not p11_raw_session.has_mechanism("XOR_BASE_AND_DATA"):
             pytest.skip("CKM_XOR_BASE_AND_DATA not supported")
         _run_byte_recovery_case(
-            p11_raw_session, shape="xor_short_default", label="qc12b-rec-xorshortdef"
+            p11_raw_session, shape="xor_short_default", label="short-key-xorshortdef"
         )
 
     def test_xor_short_len_omitted_must_refuse(self, p11_raw_session: Any) -> None:
@@ -3983,18 +3985,18 @@ class TestByteRecoveryOracle:
         if not p11_raw_session.has_mechanism("XOR_BASE_AND_DATA"):
             pytest.skip("CKM_XOR_BASE_AND_DATA not supported")
         _run_byte_recovery_case(
-            p11_raw_session, shape="xor_short_len_omitted", label="qc12b-rec-xorshortlen"
+            p11_raw_session, shape="xor_short_len_omitted", label="short-key-xorshortlen"
         )
 
     def test_xor_zeros_1byte_recovery(self, p11_raw_session: Any) -> None:
         if not p11_raw_session.has_mechanism("XOR_BASE_AND_DATA"):
             pytest.skip("CKM_XOR_BASE_AND_DATA not supported")
-        _run_byte_recovery_case(p11_raw_session, shape="xor_zeros", label="qc12b-rec-xor0")
+        _run_byte_recovery_case(p11_raw_session, shape="xor_zeros", label="short-key-xor0")
 
     def test_xor_full_1byte_recovery(self, p11_raw_session: Any) -> None:
         if not p11_raw_session.has_mechanism("XOR_BASE_AND_DATA"):
             pytest.skip("CKM_XOR_BASE_AND_DATA not supported")
-        _run_byte_recovery_case(p11_raw_session, shape="xor_full", label="qc12b-rec-xorfull")
+        _run_byte_recovery_case(p11_raw_session, shape="xor_full", label="short-key-xorfull")
 
 
 class TestHkdfInheritanceScope:
@@ -4020,7 +4022,7 @@ class TestHkdfInheritanceScope:
             mode=mode,
             seal="both",
             source_seals=["both"],
-            label=f"qc2-hkdf-both-{mode}",
+            label=f"hkdf-both-{mode}",
             child_extra={CKA_VALUE_LEN: _HKDF_CHILD_LEN},
             check_wrap=True,
             hkdf=True,
@@ -4462,7 +4464,7 @@ class TestDerivedDesParity:
         if not rs.has_mechanism(mech_name.removeprefix("CKM_")):
             pytest.skip(f"{mech_name} not supported")
         key_type, out_len = _DES_PARITY_TYPES[type_name]
-        label = f"qc8c-{mech_name}->{type_name}"
+        label = f"des-key-{mech_name}->{type_name}"
         base_bytes, aux_bytes, raw_expected = _des_parity_materials(mech_name, out_len)
         assert len(raw_expected) == out_len
         _require_even_parity_premise(raw_expected, label=label)
@@ -4515,7 +4517,7 @@ class TestDerivedDesParity:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA1_KEY_DERIVATION"):
             pytest.skip("CKM_SHA1_KEY_DERIVATION not supported")
-        label = "qc8c-CKM_SHA1_KEY_DERIVATION"
+        label = "des-key-CKM_SHA1_KEY_DERIVATION"
         base_bytes = _SHA1_PARITY_BASE
         digest = hashlib.sha1(base_bytes, usedforsecurity=False).digest()
         key_type, out_len = _DES_PARITY_TYPES[type_name]
@@ -4582,7 +4584,7 @@ class TestDerivedDesParity:
             pytest.skip(f"{mech_name} not supported")
         mech_id = _DIGEST_PARITY_MECHS[mech_name][0]
         key_type, out_len = _DES_PARITY_TYPES[type_name]
-        label = f"qc8c-{mech_name}->{type_name}"
+        label = f"des-key-{mech_name}->{type_name}"
         base_bytes, raw_expected = _digest_parity_materials(mech_name, out_len)
         assert len(raw_expected) == out_len
         _require_even_parity_premise(raw_expected, label=label)

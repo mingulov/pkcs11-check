@@ -527,7 +527,7 @@ def _gen_minimal_pair(rs: Any, family: str) -> tuple[int, int]:
             C.xfail_as(
                 "not_operational",
                 kind="metadata",
-                label=f"QC7d minimal {family} pair setup",
+                label=f"minimal {family} pair setup",
                 operation="C_GenerateKeyPair",
                 inherit_mechanism=False,
                 expected=CKR_OK,
@@ -757,7 +757,7 @@ class TestOmittedUsageFlagDefaults:
                         C.record_as(
                             "not_operational",
                             kind="metadata",
-                            label="QC7d derive positive-control setup",
+                            label="derive positive-control setup",
                             operation="C_GenerateKeyPair",
                             inherit_mechanism=False,
                             expected=CKR_OK,
@@ -805,7 +805,7 @@ class TestOmittedUsageFlagDefaults:
                         C.record_as(
                             "not_operational",
                             kind="metadata",
-                            label="QC7d derive positive control",
+                            label="derive positive control",
                             operation="C_DeriveKey",
                             inherit_mechanism=False,
                             expected=CKR_OK,
@@ -824,7 +824,7 @@ class TestOmittedUsageFlagDefaults:
             control_value = attr_or_record(
                 control_attrs,
                 CKA_VALUE,
-                label="CKA_VALUE:QC7d derive positive control output",
+                label="CKA_VALUE:derive positive control output",
                 inherit_mechanism=False,
             )
             if (
@@ -839,7 +839,7 @@ class TestOmittedUsageFlagDefaults:
                     C.record_as(
                         "wrong_result",
                         kind="crypto",
-                        label="QC7d derive positive control output",
+                        label="derive positive control output",
                         operation="C_GetAttributeValue",
                         inherit_mechanism=False,
                         detail=_qc7d_detail(CKA_VALUE, actual_len=actual_len),
@@ -859,7 +859,7 @@ class TestOmittedUsageFlagDefaults:
                     C.record_as(
                         "honest_deviation",
                         kind="metadata",
-                        label="QC7d derive inventory",
+                        label="derive inventory",
                         operation="C_FindObjects",
                         inherit_mechanism=False,
                         actual=getattr(exc, "rv", None),
