@@ -361,17 +361,12 @@ def test_a():
     assert sorted(_asserts_on_a_verification(ast.parse(found))) == [3, 5, 7]
 
 
-#: These tests name the module's own refusal in another way until they are changed.
-_LATER = frozenset({"test_eddsa.py"})
-
-
 def test_no_test_judges_a_genuine_signature_with_a_plain_assert() -> None:
     """Such a failure has no reason, no function and no code: use `require_verified`."""
     folder = Path(str(genuine.__file__)).parent
     found = [
         f"{path.relative_to(folder).as_posix()}:{line}"
         for path in sorted(folder.rglob("test_*.py"))
-        if path.name not in _LATER
         for line in _asserts_on_a_verification(ast.parse(path.read_text(encoding="utf-8")))
     ]
     assert found == []
