@@ -2508,6 +2508,13 @@ def _remove_retired_counters_dir_locked(path: Path) -> None:
         )
 
 
+def _is_report_file(path: Path) -> bool:
+    """Whether ``path`` is a file or a link to one, and not for example ``/dev/stdout``."""
+    if path.absolute().parent == Path("/dev"):
+        return False
+    return path.is_file() or (path.is_symlink() and not path.exists())
+
+
 def _reset_fresh_run_artifacts(
     state_file: Path,
     report_config: IsolatedReportConfig | None,
@@ -2655,6 +2662,8 @@ def _reset_fresh_run_artifacts(
                 {report_config.jsonl_path.parent / name for name in _JSONL_SIDECAR_NAMES}
             )
         report_config.output_path.unlink(missing_ok=True)
+        if report_config.junit_path is not None and _is_report_file(report_config.junit_path):
+            report_config.junit_path.unlink()
         for sidecar_path in sidecar_paths:
             sidecar_path.unlink(missing_ok=True)
         return True

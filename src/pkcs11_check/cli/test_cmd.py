@@ -167,6 +167,7 @@ from pkcs11_check.core.file_runner import (
     _identify_crash_culprit,
     _is_foreign_state,
     _is_owned_counters_dir,
+    _is_report_file,
     _merge_special_entries_into_detail,
     _module_terminated_process,
     _reset_fresh_run_artifacts,
@@ -2589,6 +2590,20 @@ def _none_guard_paths(output: str, output_file: str | None, junit_file: str | No
     return [Path(output_file or "pkcs11-check-results.xml")] if output == "junit" else []
 
 
+def _name_old_reports(output: str, output_file: str | None, junit_file: str | None) -> None:
+    """Say which reports a run that could not start has left as they were."""
+    if output not in {"json", "junit"}:
+        return
+    default = "pkcs11-check-results.json" if output == "json" else "pkcs11-check-results.xml"
+    old = [name for name in (output_file or default, junit_file) if name and Path(name).is_file()]
+    if old:
+        console.print(
+            f"[yellow]Warning:[/yellow] the run did not start; still from an earlier run: "
+            f"{escape(', '.join(old))}",
+            soft_wrap=True,
+        )
+
+
 class _EarlierReports:
     """The JSON reports of an earlier run, out of the way while the tests run.
 
@@ -2677,13 +2692,6 @@ _DIED_KINDS = frozenset({"signal", "external-kill", "exception", "abrupt_exit"})
 
 #: Reports beside ``results.json`` that a run without isolation writes, without their suffix.
 _RESULT_SIBLINGS = ("coverage", "provisioning", "quality")
-
-
-def _is_report_file(path: Path) -> bool:
-    """Whether ``path`` is a file or a link to one, and not for example ``/dev/stdout``."""
-    if path.absolute().parent == Path("/dev"):
-        return False
-    return path.is_file() or (path.is_symlink() and not path.exists())
 
 
 def _add_late_end(
@@ -6179,6 +6187,8 @@ def test_command(
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")
+        if not resume:
+            _name_old_reports(output, output_file, junit_file)
         raise typer.Exit(code=_resume_exit_code(state_file, 3) if resume else 3)
 
     if isolation not in {"none", "auto", "file", "test"}:
@@ -6868,6 +6878,7 @@ def test_command(
                     preflight_evidence_pre_identity,
                     console,
                 )
+            written: Path | None = None
             if manifest.status in {"crashed", "timeout"}:
                 observation = manifest.process_observation
                 raw_code = (
@@ -6976,6 +6987,8 @@ def test_command(
                         prior_state=prior_state,
                         pre_size=preflight_evidence_pre_size,
                     )
+            if not resume and written is None:
+                _name_old_reports(output, output_file, junit_file)
             if manifest.status in {"crashed", "timeout"}:
                 preflight_exit_code = 1
             elif manifest.reason == "module_unloadable":
@@ -7200,6 +7213,8 @@ def test_command(
                         f"[bold]{login_written}[/bold] (the requested output path "
                         "holds the other run's summary and was left in place)"
                     )
+                if not resume and login_written is None:
+                    _name_old_reports(output, output_file, junit_file)
                 # C7: a refused state is foreign evidence; it must not
                 # upgrade this run's exit code (base 1 stands on its own).
                 raise typer.Exit(
