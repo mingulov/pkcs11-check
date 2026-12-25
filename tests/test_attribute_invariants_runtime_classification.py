@@ -486,9 +486,6 @@ def _run_imported_aes_origin(
     _setup(monkeypatch, values)
     monkeypatch.setattr(tai, "import_secret_key", lambda *_a, **_k: 1, raising=False)
     monkeypatch.setattr(tai, "_read_ulong_attr_state", lambda *_a: keygen_state, raising=False)
-    monkeypatch.setattr(
-        tai, "skip_unless_create_object_supported", lambda *_a, **_k: None, raising=False
-    )
     tai.TestDerivedAttributeInvariants().test_imported_aes_key_reports_not_local_no_key_gen_mechanism(
         _session()
     )
@@ -706,12 +703,6 @@ def test_imported_origin_missing_local_survives_later_reader_failure(
 ) -> None:
     _setup(monkeypatch, {})
     monkeypatch.setattr(tai, "import_secret_key", lambda *_a, **_k: 1, raising=False)
-    monkeypatch.setattr(
-        tai,
-        "skip_unless_create_object_supported",
-        lambda *_a, **_k: None,
-        raising=False,
-    )
 
     def _raise_reader(*_args: object) -> tuple[str, int | None]:
         raise RuntimeError("later attribute reader failure")
@@ -736,12 +727,6 @@ def test_imported_origin_malformed_local_survives_later_reader_failure(
 ) -> None:
     _setup(monkeypatch, {CKA_LOCAL: 0})
     monkeypatch.setattr(tai, "import_secret_key", lambda *_a, **_k: 1, raising=False)
-    monkeypatch.setattr(
-        tai,
-        "skip_unless_create_object_supported",
-        lambda *_a, **_k: None,
-        raising=False,
-    )
 
     def _raise_reader(*_args: object) -> tuple[str, int | None]:
         raise RuntimeError("later attribute reader failure")

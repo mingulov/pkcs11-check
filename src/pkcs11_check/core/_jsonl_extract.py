@@ -2149,7 +2149,7 @@ def announce_provisioning(totals: dict[str, int]) -> None:
 
 
 def announce_run_limits(
-    units: Iterable[Mapping[str, Any]], coverage: Mapping[str, Any] | None = None
+    units: Iterable[Mapping[str, Any]], coverage: Mapping[str, Any] | None
 ) -> None:
     """Tell the reader of a run what the token could not do, and what that cost."""
     from pkcs11_check.core.missing_functions import describe_missing_functions

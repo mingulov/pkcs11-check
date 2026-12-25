@@ -33,7 +33,6 @@ from pkcs11_check.raw.rv import (
     ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
-    object_kind,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CERTIFICATE_TYPE,
@@ -94,7 +93,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
+from pkcs11_check.testcases._unjudged_refusal import MissingCall, missing_call, skip_missing
 
 _ATTRIBUTE_REFUSALS = (
     CKR_ATTRIBUTE_SENSITIVE,
@@ -447,11 +446,19 @@ class ProvisioningProfile:
     rsa_pub_der_probe: bytes | None = None
     _verdicts: dict[str, str] = field(default_factory=dict)
     _verdict_rvs: dict[str, int] = field(default_factory=dict)
+    #: The refused creations for which the module said that it has no C_CreateObject.
+    missing: dict[str, MissingCall] = field(default_factory=dict)
 
     def create_verdict_detail(self, obj_class: str) -> tuple[str, int | None]:
         """Return the create verdict and the probe CKR, when a probe was refused."""
         verdict = self.create_verdict(obj_class)
         return verdict, self._verdict_rvs.get(obj_class)
+
+    def _refused(self, obj_class: str, exc: CkrAssertionError) -> None:
+        """Remember how the module refused the probe of ``obj_class``."""
+        self._verdict_rvs[obj_class] = int(exc.rv)
+        if exc.missing is not None:
+            self.missing[obj_class] = missing_call(exc.missing)
 
     def supports_unwrap_mech(self, mech: int) -> bool:
         """True iff the RS advertises ``mech`` with the unwrap operation flag."""
@@ -498,7 +505,7 @@ class ProvisioningProfile:
                 },
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["secret"] = int(exc.rv)
+            self._refused("secret", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -563,7 +570,7 @@ class ProvisioningProfile:
                 shape_rejects=IMPORT_STORAGE_SHAPE_REJECTS,
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs[obj_class] = int(exc.rv)
+            self._refused(obj_class, exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -604,7 +611,7 @@ class ProvisioningProfile:
                 ec_point=ec_point,
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["public"] = int(exc.rv)
+            self._refused("public", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -664,7 +671,7 @@ class ProvisioningProfile:
                 },
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["cert"] = int(exc.rv)
+            self._refused("cert", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -697,7 +704,7 @@ class ProvisioningProfile:
                 },
             )
         except CkrAssertionError as exc:
-            self._verdict_rvs["data"] = int(exc.rv)
+            self._refused("data", exc)
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                 return "create_absent"
             if exc.rv in _CREATE_PROHIBITED_RVS:
@@ -731,16 +738,6 @@ def wrap_context_for(rs: Any, cfg: Any) -> WrapContext | None:
     return _WRAP_CONTEXT_CACHE[sh]
 
 
-#: What the probe of each class sends.
-_PROBED_KINDS = {
-    "secret": object_kind(int(CKO_SECRET_KEY), int(CKK_AES)),
-    "private": object_kind(int(CKO_PRIVATE_KEY), int(CKK_EC)),
-    "public": object_kind(int(CKO_PUBLIC_KEY), int(CKK_EC)),
-    "cert": object_kind(int(CKO_CERTIFICATE), int(CKC_X_509)),
-    "data": object_kind(int(CKO_DATA)),
-}
-
-
 def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     """Skip cleanly when the module cannot create *obj_class* objects via C_CreateObject.
 
@@ -748,12 +745,13 @@ def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     probe).  ``create_available`` returns (the caller creates normally and any failure
     surfaces as a real finding); ``create_absent``/``create_prohibited`` skip.
     """
-    verdict = profile_for(rs).create_verdict(obj_class)
+    profile = profile_for(rs)
+    verdict = profile.create_verdict(obj_class)
     if verdict in ("create_absent", "create_prohibited"):
         record_provisioning_event(obj_class, "skipped_no_path")
         reason = f"Module does not support C_CreateObject for {obj_class} objects ({verdict})"
-        if verdict == "create_absent":
-            skip_missing(reason, _PROBED_KINDS[obj_class])
+        if verdict == "create_absent" and obj_class in profile.missing:
+            skip_missing(reason, profile.missing[obj_class])
         pytest.skip(reason)
 
 
@@ -2210,8 +2208,8 @@ def _external_or_skip(
                         "Module prohibits plaintext key import via C_CreateObject",
                     ).replace("no C_CreateObject", "C_CreateObject prohibited")
                 skip_msg = f"{skip_msg} [C_CreateObject: {probe_rv}; {verdict}]"
-                if verdict == "create_absent":
-                    skip_missing(skip_msg, _PROBED_KINDS[obj_class])
+                if verdict == "create_absent" and obj_class in profile.missing:
+                    skip_missing(skip_msg, profile.missing[obj_class])
     pytest.skip(skip_msg)
 
 

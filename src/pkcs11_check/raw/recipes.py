@@ -21,18 +21,26 @@ from typing import Any, Literal, Protocol, overload
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.rv import (
-    Asked,
-    Kind,
+    ObjectCall,
     ever_accepted,
-    note_object_accepted,
-    object_kind,
+    last_asked,
+    note_object_call,
     was_accepted,
 )
 
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
-from .known_state import KeyRules, key_facts, key_for, key_rules, made_by, session_state
+from .known_state import (
+    KeyRules,
+    ObjectFacts,
+    key_facts,
+    key_for,
+    key_rules,
+    made_by,
+    object_facts,
+    session_state,
+)
 from .metadata_std import MECHANISM_NAMES
 from .pack import (
     PackedMechanism,
@@ -98,6 +106,8 @@ from .types_std import (
     CKA_PRIME,
     CKA_PRIME_1,
     CKA_PRIME_2,
+    CKA_PRIME_BITS,
+    CKA_PRIVATE,
     CKA_PRIVATE_EXPONENT,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
@@ -726,10 +736,43 @@ def describe_import(session: int, attrs: Mapping[Any, Any]) -> tuple[object, ...
     return ("C_CreateObject", session_state(session), describe_request(attrs))
 
 
-def kind_of_object(attrs: Mapping[Any, Any]) -> Kind:
+def import_call(session: int, attrs: Mapping[Any, Any]) -> ObjectCall:
     """What a C_CreateObject with ``attrs`` counts as when the module says it has none."""
     its_type = attrs.get(CKA_KEY_TYPE, attrs.get(CKA_CERTIFICATE_TYPE))
-    return object_kind(_plain(attrs.get(CKA_CLASS)), _plain(its_type))
+    facts = _object_facts(attrs)
+    return ObjectCall(
+        "C_CreateObject",
+        object_class=facts.object_class,
+        object_type=_plain(its_type),
+        token=facts.token,
+        private=facts.private,
+        session=session_state(session),
+    )
+
+
+def _object_facts(*templates: Mapping[Any, Any] | None) -> ObjectFacts:
+    """Class, CKA_TOKEN and CKA_PRIVATE as asked for in ``templates``."""
+    attrs = {int(attr): value for each in templates for attr, value in (each or {}).items()}
+    wanted = (CKA_CLASS, CKA_TOKEN, CKA_PRIVATE)
+    return ObjectFacts._make(_plain(attrs.get(int(attr))) for attr in wanted)
+
+
+def _expect_offered(rv: int, call: ObjectCall) -> None:
+    """Judge the answer to a ``call`` with a template, which only its recipe can describe."""
+    try:
+        expect_rv(rv, CKR_OK)
+    except CkrAssertionError as exc:
+        _set_missing(exc, call)
+        raise
+    note_object_call(call)
+
+
+def _set_missing(exc: CkrAssertionError, call: ObjectCall) -> None:
+    """If the module says it has no function for ``call``: compare with the calls it accepted."""
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+        exc.missing = call
+        exc.accepted_before = exc.seen_accepted or call in ever_accepted
+        exc.unless_before = () if call.session is None else (call,)
 
 
 def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: TemplateArg) -> None:
@@ -753,13 +796,10 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
             exc.unless_before = (*others, *(only if is_refusal(rv) else ()))
         if was_given(attrs):
             exc.unless_before = ()
-        if rv == CKR_FUNCTION_NOT_SUPPORTED:  # it is not about this object, but about its kind
-            exc.missing = kind_of_object(attrs)
-            exc.accepted_before = exc.seen_accepted or exc.missing in ever_accepted
-            exc.unless_before = (exc.missing,)
+        _set_missing(exc, import_call(session, attrs))  # not about this object, but its kind
         raise
     note_object(session, attrs)
-    note_object_accepted(kind_of_object(attrs))
+    note_object_call(import_call(session, attrs))
 
 
 def _exactly(sent: TemplateArg) -> tuple[object, ...]:
@@ -787,8 +827,11 @@ def _note_key(
     handle: int,
     *templates: Mapping[Any, Any] | None,
     policy: Mapping[Any, Any] | None = None,
+    object_class: int | None = None,
 ) -> None:
-    """Remember the key that ``origin`` made: its type and size, and all its attributes.
+    """Remember the object that ``origin`` made: its type and size, and all its attributes.
+
+    ``object_class`` is what the function makes if ``templates`` do not say it.
 
     ``policy`` says what it may be used for if ``templates`` do not: the size of a private
     key is in the template of its public key, but its uses are not.
@@ -817,6 +860,9 @@ def _note_key(
     given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
     key_facts[int(handle)] = (*kind, size, exponent, ordinary)
+    facts = _object_facts({CKA_CLASS: object_class}, *rules)
+    if facts[0] is not None:  # otherwise nobody can tell which objects are of its kind
+        object_facts[int(handle)] = facts
     allowed = given_as.get(int(CKA_ALLOWED_MECHANISMS))
     # A list in a form that is not read here allows nothing for sure.
     listed = allowed if isinstance(allowed, list | tuple) else ()
@@ -874,7 +920,8 @@ def gen_secret_key(
     rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
     asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
     expect_rv(rv, CKR_OK, context=context, request=asked, details=details)
-    _note_key("C_GenerateKey", key.value, attrs)
+    made = None if CKA_PRIME_BITS in attrs else CKO_SECRET_KEY  # or domain parameters
+    _note_key("C_GenerateKey", key.value, attrs, object_class=made)
     return key.value
 
 
@@ -947,6 +994,7 @@ def gen_keypair(
         {CKA_KEY_TYPE: int(mechanism)},
         fixed[0],
         public_attrs,
+        object_class=CKO_PUBLIC_KEY,
     )
     kind = {CKA_KEY_TYPE: int(mechanism)}
     _note_key(
@@ -956,6 +1004,7 @@ def gen_keypair(
         fixed[0],
         public_attrs,
         policy=private_attrs or {},
+        object_class=CKO_PRIVATE_KEY,
     )
     parameter_set = {**fixed[0], **(public_attrs or {})}.get(CKA_PARAMETER_SET)
     if _KEY_OBSERVER is not None and parameter_set is not None:
@@ -1381,12 +1430,16 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
         return None
 
 
-def function_is_missing(rv: int, function: str) -> bool:
+def function_is_missing(rv: int, function: str, refusal: CkrAssertionError | None = None) -> bool:
     """Whether ``rv`` says that the module has no ``function``, and nothing shows that it does.
 
     For a step that a test can do without, such as a cleanup: the test goes on, with a note.
+    ``refusal`` is the error that was made of ``rv``, if any; otherwise the last call counts.
     """
-    if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(Asked(function, None), int(rv)):
+    if rv != CKR_FUNCTION_NOT_SUPPORTED:
+        return False
+    asked = last_asked(function, None, rv)
+    if refusal.accepted_before if refusal else was_accepted(asked, int(rv)):
         return False
     from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 
@@ -2793,7 +2846,7 @@ def find_objects_if_offered(
         return find_objects(raw, session, tmpl, known=known)
     except CkrAssertionError as exc:
         searches = exc.operation == "C_FindObjectsInit"
-        if searches and function_is_missing(exc.rv, "C_FindObjectsInit"):
+        if searches and function_is_missing(exc.rv, "C_FindObjectsInit", exc):
             return None
         raise
 
@@ -3472,7 +3525,24 @@ def copy_object(
         *template_ptr_count(tmpl),
         byref(new_handle),
     )
-    expect_rv(rv, CKR_OK)
+    source, wanted = object_facts.get(int(handle)), _object_facts(attrs)
+    call = ObjectCall("C_CopyObject")
+    if source is not None:
+        call = ObjectCall(
+            "C_CopyObject",
+            object_class=source.object_class,
+            token=wanted.token,
+            private=wanted.private,
+            source=source,
+            session=session_state(session),
+        )
+    _expect_offered(rv, call)
+    if source is not None:
+        object_facts[new_handle.value] = ObjectFacts(
+            source.object_class,
+            source.token if wanted.token is None else wanted.token,
+            source.private if wanted.private is None else wanted.private,
+        )
     return new_handle.value
 
 

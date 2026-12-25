@@ -138,7 +138,6 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     require_operational_aes_keygen,
     skip_refused,
-    skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.test_dh_key_agreement import DH_GEN, DH_PRIME_2048
@@ -2367,7 +2366,6 @@ def _create_matrix_key(rs: Any, family: _MatrixFamily, creation: str, seal: str)
         return _matrix_gen_slhdsa(rs, sensitive, extractable, label, purpose)
     if not any(rs.has_mechanism(name) for name in family.import_mechanisms):
         pytest.skip(f"{purpose}: no {family.family} mechanism advertised")
-    skip_unless_create_object_supported(rs)
     if family.family == "aes":
         return _matrix_import_aes(rs, sensitive, extractable, label, purpose)
     if family.family == "rsa":

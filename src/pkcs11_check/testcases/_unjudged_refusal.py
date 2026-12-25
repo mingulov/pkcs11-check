@@ -11,21 +11,23 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, NoReturn
+from typing import Literal, NamedTuple, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import record_as
+from pkcs11_check.classification import Classification, record_as
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import (
     ABOUT_OBJECTS,
+    ASSUMED_NEW,
     Asked,
     CkrAssertionError,
-    Kind,
+    ObjectCall,
     ckr_name,
     is_refusal,
     note_accepted,
+    note_request,
     refusal_name,
     same_was_accepted,
     was_accepted,
@@ -142,8 +144,6 @@ def note_uses_in_probe(path: str) -> None:
             continue
         if function in _STARTS_USE and type(mechanism) is int:
             note_accepted(Asked(function, mechanism))
-        elif function in ABOUT_OBJECTS and function != "C_CreateObject":
-            note_accepted(Asked(function, None))
 
 
 def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:
@@ -175,20 +175,23 @@ def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict |
 
 
 def missing_function(exc: BaseException | None) -> CkrAssertionError | None:
-    """The refusal CKR_FUNCTION_NOT_SUPPORTED about an object that led to ``exc``, if any."""
+    """The refusal that led to ``exc``, if it is CKR_FUNCTION_NOT_SUPPORTED about an object."""
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
-        if isinstance(exc, CkrAssertionError) and exc.missing is not None:
-            return exc
+        if isinstance(exc, CkrAssertionError):
+            if exc.missing is not None:
+                return exc
+            if not isinstance(exc, RefusedImportError):  # that one only sums up others
+                return None
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__
     return None
 
 
-def record_worked_before(kind: Kind) -> None:
+def record_worked_before(kind: ObjectCall) -> Classification:
     """Record that the module says it lacks what it accepted earlier in the run."""
-    function = str(kind[0])
-    record_as(
+    function = kind.function
+    return record_as(
         "self_contradiction",
         kind="lifecycle",
         label=f"{function} stopped working",
@@ -201,15 +204,40 @@ def record_worked_before(kind: Kind) -> None:
     )
 
 
-def skip_missing(reason: str, kind: Kind) -> NoReturn:
-    """Skip a test that needs ``kind``, for which the module answered that it has no function.
+class MissingCall(NamedTuple):
+    """A call for which the module said that it has no function."""
+
+    call: ObjectCall
+    #: The module had accepted the same before. What it accepts later says nothing about it.
+    worked: bool
+
+
+def missing_call(call: ObjectCall) -> MissingCall:
+    """Judge the refusal of ``call`` now, for a test that skips because of it, or a later one."""
+    return MissingCall(call, same_was_accepted(call))
+
+
+def missing_call_behind(exc: BaseException) -> MissingCall | None:
+    """The call that the module has no function for, if that led to the skip ``exc``."""
+    refusal = missing_function(exc)
+    if refusal is None or refusal.missing is None:
+        return None
+    return MissingCall(refusal.missing, refusal.accepted_before)
+
+
+def skip_missing(reason: str, first: MissingCall, *others: MissingCall) -> NoReturn:
+    """Skip a test that needs one of these calls, for which the module says it has no function.
 
     For an answer that came as a plain code or is remembered. A skip that is raised while
     a `CkrAssertionError` is handled gets the same treatment from the plugin.
     """
-    if same_was_accepted(kind):
-        record_worked_before(kind)
-    pytest.skip(f"{reason} {tag(kind)}")
+    for each in (first, *others):
+        if each.worked:
+            record_worked_before(each.call)
+            break
+        # An earlier file may have had it accepted: that goes for each test that relies on it.
+        note_request(ASSUMED_NEW, *([each.call] if each.call.session is not None else []))
+    pytest.skip(f"{reason} {tag(first.call)}")
 
 
 _ANOTHER_PROCESS = object()
@@ -224,6 +252,7 @@ def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
         "rv": int(exc.rv),
         "offered": offered,
         "key_made_by": getattr(exc, "key_made_by", None),
+        "missing": exc.missing,
     }
     return _REFUSED_CALL_MARKER + json.dumps(facts)
 
@@ -245,12 +274,21 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
     exc = CkrAssertionError(f"probe process: {function} returned {ckr_name(rv)}", rv, function)
     exc.called, exc.mechanism, exc.wanted_ok = function, mechanism, True
     if function in ABOUT_OBJECTS and rv == CKR_FUNCTION_NOT_SUPPORTED:
-        exc.missing = (function, None)
-    # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
-    exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
+        exc.missing = _call_from(facts.get("missing")) or ObjectCall(function)
+        exc.accepted_before = same_was_accepted(exc.missing)
+    else:
+        # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
+        exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
     setattr(exc, "offered", facts.get("offered"))
     setattr(exc, "key_made_by", facts.get("key_made_by"))
     return exc if is_clean_refusal(exc) else None
+
+
+def _call_from(facts: object) -> ObjectCall | None:
+    """The `ObjectCall` that `refused_call_line` wrote as a JSON list."""
+    if not isinstance(facts, list) or len(facts) != len(ObjectCall._fields):
+        return None
+    return ObjectCall._make(tuple(each) if isinstance(each, list) else each for each in facts)
 
 
 def _refused_import(exc: CkrAssertionError) -> Verdict:

@@ -7,6 +7,7 @@ it. The module here keeps real objects, so the answers take the way of a real ru
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,14 +15,16 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check._plugin_report_attach import _name_missing_function
-from pkcs11_check.raw import recipes, rv
+from pkcs11_check.raw import known_state, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import (
     _eddsa_public_key,
     _generated_key,
+    _provisioning,
     test_access_levels,
     test_crossverify,
     test_data_objects,
+    test_multipart_streaming,
     test_object_visibility,
     test_protocol_edge_cases,
     test_resource,
@@ -31,20 +34,31 @@ from pkcs11_check.testcases._import_negotiation import (
     create_object_negotiated,
     reset_import_negotiation_cache,
 )
+from pkcs11_check.testcases._unjudged_refusal import (
+    missing_call,
+    refused_call_from,
+    refused_call_line,
+)
 from pkcs11_check.testcases.ckr import test_ckr_verify, test_ckr_wrap
-from tests._scripted_objects import Attributes, ObjectStore, session, ulong
+from pkcs11_check.testcases.conftest import skip_unless_create_object_supported
+from pkcs11_check.testcases.security import test_curve_oid_confusion
+from pkcs11_check.testcases.wycheproof import test_wycheproof, test_wycheproof_hmac
+from pkcs11_check.testcases.x509 import conftest as x509_conftest
+from tests._scripted_objects import Attributes, ObjectStore, session, through_the_call_layer, ulong
 
 NO = int(ck.CKR_FUNCTION_NOT_SUPPORTED)
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(rv, "ever_accepted", set())
-    monkeypatch.setattr(recipes, "ever_accepted", rv.ever_accepted)
     monkeypatch.setattr(rv.last_call, "seen", None)
+    known_state.forget_everything()
+    known_state.session_opened(1, 0, True)
+    known_state.logged_in(1, int(ck.CKU_USER))
     reset_import_negotiation_cache()
     classification.clear()
     yield
+    known_state.forget_everything()
     reset_import_negotiation_cache()
     classification.clear()
 
@@ -71,6 +85,12 @@ class _Module(ObjectStore):
         if self._is_out("C_DestroyObject"):
             return NO
         return super().C_DestroyObject(session, handle)
+
+    def C_CopyObject(self, *args: Any) -> int:  # noqa: N802
+        return NO if self._is_out("C_CopyObject") else super().C_CopyObject(*args)
+
+    def C_SetAttributeValue(self, *args: Any) -> int:  # noqa: N802
+        return NO if self._is_out("C_SetAttributeValue") else super().C_SetAttributeValue(*args)
 
     def C_FindObjectsInit(self, *args: Any) -> int:  # noqa: N802
         return NO if self._is_out("C_FindObjectsInit") else super().C_FindObjectsInit(*args)
@@ -104,7 +124,7 @@ def test_another_class_that_worked_says_nothing_about_this_one() -> None:
     with pytest.raises(rv.CkrAssertionError) as refused:
         recipes.create_object(rs.raw, 1, _aes())
     assert not refused.value.accepted_before
-    assert refused.value.missing == rv.object_kind(int(ck.CKO_SECRET_KEY), int(ck.CKK_AES))
+    assert refused.value.missing == recipes.import_call(1, _aes())
 
 
 @pytest.mark.parametrize("second", [_aes(b"k" * 16), _aes(b"n" * 16)], ids=["same", "new-value"])
@@ -147,6 +167,247 @@ def test_a_test_that_skips_by_itself_cannot_hide_it(worked: bool) -> None:
     assert [r.outcome for r in classification.get_records()] == (["fail"] if worked else [])
 
 
+# --- What makes two calls the same request ------------------------------------------------
+
+type _Step = Callable[[Any], object]
+
+
+def _import(session: int = 1, **changes: Any) -> _Step:
+    attrs = {getattr(ck, name): value for name, value in changes.items()}
+    return lambda raw: recipes.create_object(raw, session, _data() | attrs)
+
+
+def _copy(make: dict[Any, Any], attrs: dict[Any, Any]) -> _Step:
+    return lambda raw: recipes.copy_object(raw, 1, recipes.create_object(raw, 1, make), attrs)
+
+
+def _set(make: dict[Any, Any]) -> _Step:
+    return lambda raw: recipes.set_attributes(
+        raw, 1, recipes.create_object(raw, 1, make), {ck.CKA_LABEL: "new"}
+    )
+
+
+def _destroy(make: dict[Any, Any]) -> _Step:
+    return lambda raw: recipes.destroy_object(raw, 1, recipes.create_object(raw, 1, make))
+
+
+def _search(session: int = 1) -> _Step:
+    return lambda raw: recipes.find_objects(raw, session)
+
+
+def _after_logout(step: _Step) -> _Step:
+    def run(raw: Any) -> object:
+        known_state.logged_in(1, None)
+        return step(raw)
+
+    return run
+
+
+_TOKEN, _PRIVATE = {ck.CKA_TOKEN: True}, {ck.CKA_PRIVATE: True}
+_READ_ONLY = 2
+
+
+@pytest.mark.parametrize(
+    ("function", "first", "second", "same"),
+    [
+        ("C_CreateObject", _import(), _import(CKA_VALUE=b"w", CKA_LABEL="other"), True),
+        ("C_CreateObject", _import(), _import(CKA_TOKEN=True), False),
+        ("C_CreateObject", _import(), _import(CKA_PRIVATE=True), False),
+        ("C_CreateObject", _import(), _import(_READ_ONLY), False),
+        ("C_CreateObject", _import(), _after_logout(_import()), False),
+        (
+            "C_CreateObject",
+            _import(CKA_CLASS=ck.CKO_CERTIFICATE, CKA_CERTIFICATE_TYPE=ck.CKC_X_509),
+            _import(CKA_CLASS=ck.CKO_CERTIFICATE, CKA_CERTIFICATE_TYPE=ck.CKC_WTLS),
+            False,
+        ),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(b"n" * 16), {}), True),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_data(), {}), False),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes() | _TOKEN, {}), False),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(), _TOKEN), False),
+        ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(), _PRIVATE), False),
+        ("C_SetAttributeValue", _set(_data()), _set(_data("other")), True),
+        ("C_SetAttributeValue", _set(_data()), _set(_aes()), False),
+        ("C_DestroyObject", _destroy(_data()), _destroy(_data("other")), True),
+        ("C_DestroyObject", _destroy(_data()), _destroy(_aes()), False),
+        ("C_DestroyObject", _destroy(_data()), _destroy(_data() | _TOKEN), False),
+        ("C_FindObjectsInit", _search(), _search(), True),
+        ("C_FindObjectsInit", _search(), _search(_READ_ONLY), False),
+        ("C_FindObjectsInit", _search(), _after_logout(_search()), False),
+    ],
+)
+def test_only_the_same_request_contradicts(
+    monkeypatch: pytest.MonkeyPatch, function: str, first: _Step, second: _Step, same: bool
+) -> None:
+    module = _Module()
+    raw = through_the_call_layer(module)
+    known_state.session_opened(_READ_ONLY, 0, False)
+    notes: list[dict[str, str]] = []
+    monkeypatch.setattr(rv, "_request_log", None)
+    rv.share_requests(notes.append)
+    first(raw)
+    module.left[function] = 0
+    with pytest.raises(rv.CkrAssertionError) as refused:
+        second(raw)
+    call = refused.value.missing
+    assert call is not None and call.function == function
+    # The other files of the run are told of both, so that they come to the same answer.
+    told = [note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note]
+    assert (rv._RequestLog.digest(call) in told) is same
+    assert refused.value.accepted_before is same
+    if not same:
+        assert notes[-1][rv.ASSUMED_NEW] == rv._RequestLog.digest(call)
+
+
+def test_an_object_of_somebody_else_says_nothing() -> None:
+    """Nobody here knows what it is, so the call of one is not compared with another."""
+    module = _Module()
+    raw = through_the_call_layer(module)
+    module.objects |= {7: {}, 8: {}}
+    recipes.destroy_object(raw, 1, 7)
+    module.left["C_DestroyObject"] = 0
+    with pytest.raises(rv.CkrAssertionError) as refused:
+        recipes.destroy_object(raw, 1, 8)
+    assert not refused.value.accepted_before and refused.value.unless_before == ()
+
+
+def test_a_session_that_nobody_knows_says_nothing() -> None:
+    module = _Module(C_FindObjectsInit=1, C_CreateObject=1)
+    raw = through_the_call_layer(module)
+    for first, second in ((_search(99), _search(99)), (_import(99), _import(99, CKA_VALUE=b"w"))):
+        first(raw)
+        with pytest.raises(rv.CkrAssertionError) as refused:
+            second(raw)
+        assert refused.value.missing is not None and refused.value.missing.session is None
+        assert not refused.value.accepted_before and refused.value.unless_before == ()
+        assert not missing_call(refused.value.missing).worked
+
+
+def test_the_handle_of_a_destroyed_object_tells_nothing_about_the_next() -> None:
+    raw = through_the_call_layer(_Module())
+    handle = recipes.create_object(raw, 1, _data())
+    assert known_state.object_facts[handle].object_class == ck.CKO_DATA
+    recipes.destroy_object(raw, 1, handle)
+    assert handle not in known_state.object_facts
+
+
+def test_a_copy_is_known_like_its_source() -> None:
+    raw = through_the_call_layer(_Module())
+    source = recipes.create_object(raw, 1, _data() | _PRIVATE)
+    copy = recipes.copy_object(raw, 1, source, _TOKEN)
+    assert known_state.object_facts[copy] == (ck.CKO_DATA, 1, 1)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_probe_tells_what_was_refused(known: bool) -> None:
+    """The probe says which call it was. Without that nothing is compared."""
+    raw = through_the_call_layer(_Module(C_FindObjectsInit=1))
+    _search()(raw)
+    with pytest.raises(rv.CkrAssertionError) as refused:
+        _search(1 if known else 99)(raw)
+    if not known:
+        assert refused.value.missing == rv.ObjectCall("C_FindObjectsInit")
+    line = refused_call_line(refused.value, None)
+    rebuilt = refused_call_from(line)
+    if known:  # it worked before: the parent does not excuse the end of the probe
+        assert rebuilt is None
+        rv.ever_accepted.clear()
+        rebuilt = refused_call_from(line)
+    assert rebuilt is not None and rebuilt.missing == refused.value.missing
+
+
+@pytest.mark.parametrize(
+    ("answers", "ends", "calls"),
+    [([NO, NO], [True, True], 2), ([ck.CKR_TEMPLATE_INCOMPLETE] * 2, [False, False], 2)],
+)
+def test_the_trial_import_decides_while_nothing_was_accepted(
+    answers: list[int], ends: list[bool], calls: int
+) -> None:
+    made: list[int] = []
+    left = iter(answers)
+
+    def create(*_args: Any) -> int:
+        made.append(1)
+        return int(next(left))
+
+    rs: Any = SimpleNamespace(raw=SimpleNamespace(C_CreateObject=create), sh=1)
+    for skips in ends:
+        with pytest.raises(pytest.skip.Exception) if skips else nullcontext() as skipped:
+            skip_unless_create_object_supported(rs)
+        if skipped is not None:
+            assert "[C_CreateObject: CKR_FUNCTION_NOT_SUPPORTED]" in str(skipped.value)
+    assert len(made) == calls
+
+
+def test_no_trial_import_once_the_module_took_an_object() -> None:
+    module = _Module(C_CreateObject=1)
+    recipes.create_object(session(module).raw, 1, _data())
+    try:
+        skip_unless_create_object_supported(session(module))
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"asked again: {skipped}")
+    assert module.left["C_CreateObject"] == 0
+
+
+# --- A refusal that is remembered keeps the answer of its time ---------------------------
+
+
+def _by_certificate(rs: Any) -> None:
+    x509_conftest.skip_unless_cert_storage(rs)
+
+
+def _by_profile(rs: Any) -> None:
+    _provisioning.skip_unless_can_create(rs, "data")
+
+
+def _by_route(rs: Any) -> None:
+    text = "no way to the object"
+    _provisioning.profile_for(rs).create_verdict("data")
+    _provisioning._external_or_skip(
+        rs, None, material=b"", label="x", key_type=0, obj_class="data", skip_msg=text
+    )
+
+
+@pytest.mark.parametrize("worked", ["never", "before", "after"])
+@pytest.mark.parametrize("skip", [_by_certificate, _by_profile, _by_route])
+def test_a_remembered_refusal_is_judged_once(
+    monkeypatch: pytest.MonkeyPatch, skip: _Step, worked: str
+) -> None:
+    """What the module takes after the refusal does not contradict it."""
+    for cache in ("_CERT_STORAGE_SUPPORTED", "_CERT_STORAGE_MISSING", "_CERT_STORAGE_VENDOR_CODE"):
+        monkeypatch.setattr(x509_conftest, cache, {})
+    monkeypatch.setattr(_provisioning, "_PROFILE_CACHE", {})
+    monkeypatch.setattr(_provisioning, "external_provision", lambda *_a, **_k: None)
+    accepted: list[Any] = []
+    real = recipes._set_missing
+
+    def note(exc: rv.CkrAssertionError, call: rv.ObjectCall) -> None:
+        accepted.append(call)
+        if worked == "before":
+            rv.note_object_call(call)
+        real(exc, call)
+
+    monkeypatch.setattr(recipes, "_set_missing", note)
+    rs = session(_Module(C_CreateObject=0))
+    notes: list[dict[str, str]] = []
+    for turn in range(2):
+        classification.clear()
+        notes.clear()
+        rv.share_requests(notes.append)  # as in another test
+        with pytest.raises(pytest.skip.Exception) as skipped:
+            skip(rs)
+        assert "CKR_FUNCTION_NOT_SUPPORTED]" in str(skipped.value)
+        records = [each.reason for each in classification.get_records()]
+        assert records == (["self_contradiction"] if worked == "before" else [])
+        # Each test relies on the refusal, so an earlier file may contradict each of them.
+        if turn == 1:
+            assert any(rv.ASSUMED_NEW in note for note in notes) is (worked != "before")
+        if worked == "after" and turn == 0:
+            for call in accepted:
+                rv.note_object_call(call)
+    assert accepted and rs.raw.left["C_CreateObject"] == -len(accepted)  # asked only once
+
+
 # --- An earlier contradiction wins over a later refusal ---------------------------------
 
 
@@ -162,8 +423,45 @@ def _cross(rs: Any) -> None:
     test_crossverify.TestHMACCrossVerify().test_hmac_sha256(rs)
 
 
+def _mac(rs: Any) -> None:
+    (mac,) = [each for each in test_ckr_verify._MACS if each.name == "SHA256_HMAC"]
+    test_ckr_verify._import_mac_key(rs, mac)
+
+
+def _stream(rs: Any) -> None:
+    test_multipart_streaming._import_hmac_key(rs, b"k" * 32)
+
+
+def _curve(rs: Any) -> None:
+    test = test_curve_oid_confusion.TestMalformedECPoint()
+    test.test_malformed_ec_point_import(rs, "secp256r1", "off_curve")
+
+
+_VECTOR: dict[str, Any] = {
+    "tcId": 1,
+    "key": "6b" * 32,
+    "msg": "00",
+    "tag": "00" * 32,
+    "result": "valid",
+    "_group": {"tagSize": 256},
+    "_fallback_type": int(ck.CKK_GENERIC_SECRET),
+}
+
+
+def _vector(rs: Any) -> None:
+    vector = _VECTOR | {"_mechanism": ck.CKM_SHA512_HMAC, "_key_type": int(ck.CKK_SHA512_HMAC)}
+    test_wycheproof_hmac.test_hmac_wycheproof(rs, "1", vector)
+
+
+def _vector_sha256(rs: Any) -> None:
+    config: Any = SimpleNamespace(key_inject="auto")
+    test_wycheproof.TestHMACSHA256Wycheproof().test_hmac_sha256(rs, config, _VECTOR)
+
+
 @pytest.mark.parametrize("code", [ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_NOT_SUPPORTED])
-@pytest.mark.parametrize("run", [_wrap, _verify, _cross], ids=["wrap", "verify", "crossverify"])
+@pytest.mark.parametrize(
+    "run", [_wrap, _verify, _cross, _mac, _stream, _curve, _vector, _vector_sha256]
+)
 def test_the_key_that_it_took_before_is_a_finding(run: Callable[[Any], None], code: int) -> None:
     """The first form of the key worked before. The refusal of the second must not hide that."""
 
@@ -184,13 +482,17 @@ def test_the_key_that_it_took_before_is_a_finding(run: Callable[[Any], None], co
             return lambda *_a: NO
 
     rs = session(Module())
-    with pytest.raises(BaseException):  # noqa: B017  # the module can do no more than the import
+    with suppress(BaseException):  # the module can do no more than the import
         run(rs)
     assert rs.raw.taken
+    classification.clear()
     rs.raw.refuses = True
     with pytest.raises(BaseException) as refused:  # noqa: B017  # also a skip
         run(rs)
-    assert isinstance(refused.value, rv.CkrAssertionError) and refused.value.accepted_before
+    if records := classification.get_records():  # judged already, by an import of its own
+        assert [record.reason for record in records] == ["self_contradiction"]
+    else:
+        assert isinstance(refused.value, rv.CkrAssertionError) and refused.value.accepted_before
 
 
 def test_a_generated_key_stands_in_for_a_missing_import() -> None:
@@ -253,7 +555,7 @@ def test_keys_that_stay_show_the_missing_destroy(monkeypatch: pytest.MonkeyPatch
     )
     with pytest.raises(rv.CkrAssertionError) as refused:
         test_resource.TestBulkOperations().test_100_keys_coexist(session(module))
-    assert refused.value.missing == ("C_DestroyObject", None)
+    assert refused.value.missing == rv.ObjectCall("C_DestroyObject")
 
 
 @pytest.mark.parametrize("searches", [True, False])

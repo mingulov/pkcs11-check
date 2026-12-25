@@ -1601,7 +1601,6 @@ def _stage_dsa_search(monkeypatch: pytest.MonkeyPatch, readback: dict[Any, Any])
         return _QC6_PUB, _QC6_PRIV
 
     monkeypatch.setattr(dsa_case, "_import_fixed_dsa_keypair", _import)
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(dsa_case, "read_attributes", lambda *_a, **_k: dict(readback))
     return captured
 
@@ -1658,7 +1657,6 @@ def test_dsa_public_staging_imports_public_only(monkeypatch: pytest.MonkeyPatch)
         return _QC6_PUB
 
     monkeypatch.setattr(dsa_case, "create_object_negotiated", _create)
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
     assert dsa_case._stage_fixed_dsa_public(_dsa_public_session(), copyable=True) == _QC6_PUB
     assert purposes == ["QC6b fixed DSA-2048 public-only import"], purposes
 
@@ -1672,7 +1670,6 @@ def test_dsa_public_staging_ignores_encoding_divergence(
         raise AssertionError("public-only staging must not read back for coherence")
 
     monkeypatch.setattr(dsa_case, "create_object_negotiated", lambda *_a, **_k: _QC6_PUB)
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(dsa_case, "read_attributes", _boom)
     assert dsa_case._stage_fixed_dsa_public(_dsa_public_session(), copyable=True) == _QC6_PUB
 
@@ -1688,7 +1685,6 @@ def test_dsa_public_staging_refusal_routes(monkeypatch: pytest.MonkeyPatch) -> N
     def _fail(*_args: Any, **kwargs: Any) -> int:
         raise CkrAssertionError("failed", int(CKR_PIN_INCORRECT))
 
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(dsa_case, "create_object_negotiated", _refuse)
     with pytest.raises(XFailed):
         dsa_case._stage_fixed_dsa_public(_dsa_public_session(), copyable=True)
@@ -1711,7 +1707,6 @@ def test_dsa_public_staging_vendor_refusal_xfails_alternate(
     def _vendor(*_args: Any, **kwargs: Any) -> int:
         raise CkrAssertionError("vendor refused", 0x80000001)
 
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(dsa_case, "create_object_negotiated", _vendor)
     with pytest.raises(XFailed) as exc_info:
         dsa_case._stage_fixed_dsa_public(_dsa_public_session(), copyable=True)
@@ -1731,7 +1726,6 @@ def test_dsa_public_staging_undefined_refusal_fails_metadata(
     def _undefined(*_args: Any, **kwargs: Any) -> int:
         raise CkrAssertionError("undefined", 0x7FFFFFFF)
 
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(dsa_case, "create_object_negotiated", _undefined)
     with pytest.raises(Failed) as exc_info:
         dsa_case._stage_fixed_dsa_public(_dsa_public_session(), copyable=True)
@@ -1743,7 +1737,6 @@ def test_dsa_public_staging_undefined_refusal_fails_metadata(
 
 def test_dsa_public_staging_non_ckr_reraises(monkeypatch: pytest.MonkeyPatch) -> None:
     """R3-A3: a non-CKR fixture bug reraises untouched (never graded)."""
-    monkeypatch.setattr(dsa_case, "skip_unless_create_object_supported", lambda _rs: None)
 
     def _bug(*_args: Any, **kwargs: Any) -> int:
         raise AssertionError("fixture bug")

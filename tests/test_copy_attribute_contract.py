@@ -4831,12 +4831,6 @@ def _qc6b_rs(fake: _CopyFake) -> SimpleNamespace:
     return _rs(fake, mechs={"DSA"})
 
 
-def _qc6b_patch(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The create-supported probe would mint a stray fake object; the premise
-    # guard is staging only, never part of the copy verdict under test.
-    monkeypatch.setattr(tdsa, "skip_unless_create_object_supported", lambda _rs: None)
-
-
 def _qc6b_empty(rs: SimpleNamespace) -> None:
     cls = getattr(tdsa, "TestDSAPublicCopyObservations")
     cls().test_fixed_dsa_public_copy_empty_template_observation(rs)
@@ -4860,7 +4854,6 @@ def test_qc6b_public_empty_and_unchanged_rvs_not_cross_compared(
     Either direction of RV divergence (one accepts, the other refuses)
     still passes both nodes: no RV cross-equality is ever asserted.
     """
-    _qc6b_patch(monkeypatch)
     accept_unchanged = _CopyFake(copy_mode="apply")
     _qc6b_unchanged(_qc6b_rs(accept_unchanged))
     assert C.get_records() == [], "observation notes emit no classifications"
@@ -4888,7 +4881,6 @@ def test_qc6b_public_different_value_refused_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each plausible refusal of a forbidden DSA public-value copy passes."""
-    _qc6b_patch(monkeypatch)
     for rv in _COPY_REFUSE_RVS:
         fake = _CopyFake(copy_refuse_rv=rv)
         _qc6b_different(_qc6b_rs(fake))
@@ -4905,7 +4897,6 @@ def test_qc6b_public_different_value_ignored_xfails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Accepted-but-ignored different Y xfails as an ignored-input deviation."""
-    _qc6b_patch(monkeypatch)
     fake = _CopyFake(copy_mode="ignore")
     assert_xfails(_qc6b_different, _qc6b_rs(fake))
     record = _assert_xfail_record("honest_deviation")
@@ -4917,7 +4908,6 @@ def test_qc6b_public_different_value_mutated_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Applied different Y (readback changed, verify flips) fails."""
-    _qc6b_patch(monkeypatch)
     fake = _CopyFake(copy_mode="apply")
     _run_must_fail(_qc6b_different, _qc6b_rs(fake))
     _assert_fail_record("self_contradiction", "policy")
@@ -4928,7 +4918,6 @@ def test_qc6b_public_different_value_unproved_xfails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Readback changed but verify still original is unproved, never mutated."""
-    _qc6b_patch(monkeypatch)
     fake = _CopyFake(copy_mode="apply", copy_crypto_follows_source=True)
     assert_xfails(_qc6b_different, _qc6b_rs(fake))
     record = _assert_xfail_record("honest_deviation")
@@ -4940,7 +4929,6 @@ def test_qc6b_public_different_value_verify_refused_unproved_xfails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A refused verify-under-copy leaves the accepted change unproved."""
-    _qc6b_patch(monkeypatch)
     fake = _CopyFake(copy_mode="apply", dsa_verify_refuse_roles={"copy"})
     assert_xfails(_qc6b_different, _qc6b_rs(fake))
     record = _assert_xfail_record("honest_deviation")
