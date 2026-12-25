@@ -270,6 +270,34 @@ def test_a_write_protected_token_is_not_blamed_for_storing_nothing(slot: int) ->
     assert any("write-protected" in text for _, text in results)
 
 
+@pytest.mark.parametrize("fault", ["", "C_InitToken erases both", "a refused search"])
+@pytest.mark.parametrize("moved", [False, True])
+def test_the_cleanup_after_c_init_token_takes_only_its_own_object(fault: str, moved: bool) -> None:
+    """In a new session the old number can be that of somebody's object."""
+
+    class Module(TwoTokenModule):
+        theirs = 0
+
+        def C_InitToken(self, slot: int, *args: Any) -> int:  # noqa: N802
+            rv = super().C_InitToken(slot, *args)
+            ours = [h for h, each in self.objects.items() if each.slot == SLOTS[0]]
+            for handle in ours if moved else ():
+                self.objects[5000] = self.objects[handle]
+                self.objects[handle] = type(self.objects[handle])(SLOTS[0], None, False, {})
+                self.theirs = handle
+            if fault == "a refused search":
+                self.C_FindObjectsInit = lambda *_: int(ck.CKR_OPERATION_ACTIVE)  # type: ignore
+            return rv
+
+    module = Module(fault)
+    (case,) = (each for each in CASES if each[1].startswith("test_a_new_second_token"))
+    _run(module, case)
+    left = [handle for handle, each in module.objects.items() if each.slot == SLOTS[0]]
+    if fault == "a refused search" and moved:
+        left.remove(5000)  # nobody can tell its new number
+    assert left == ([module.theirs] if module.theirs else [])
+
+
 def test_a_refused_pin_is_sent_once() -> None:
     module = TwoTokenModule()
     module.pins[71] = b"another"

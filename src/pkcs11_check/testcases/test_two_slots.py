@@ -1336,8 +1336,12 @@ class TestAdministration:
         finally:
             if tested.info()[0] != CKR_OK:
                 self._new_session(tested)
+            found = [made]
             with suppress(RefusedError):  # it may have another handle in a new session
-                tested.destroy(*(tested.find(kept) or [made]))
+                found += tested.find(kept)
+            for handle in dict.fromkeys(found):
+                if tested.label_of(handle)[1] == kept:  # and the old one may be of another object
+                    tested.destroy(handle)
 
     @staticmethod
     def _give_pin(second: Side, so_pin: bytes, where: str) -> None:
