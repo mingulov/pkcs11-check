@@ -507,7 +507,6 @@ def _stage_created_objects(rs: Any) -> list[tuple[int, str, str]]:
     """Three C_CreateObject routes: data, imported AES, imported RSA public."""
     from cryptography.hazmat.primitives.asymmetric import rsa
 
-    skip_unless_create_object_supported(rs)
     before = _baseline_or_void(rs, label="CKA_UNIQUE_ID created staging")
     staged: list[tuple[int, str, str]] = []
     try:

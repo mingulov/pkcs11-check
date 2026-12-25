@@ -238,7 +238,7 @@ Helpers for a means:
 | Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
 | A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
-| A skip for `CKR_FUNCTION_NOT_SUPPORTED` that came as a plain code | `skip_missing` (`testcases/_unjudged_refusal.py`) |
+| A skip for `CKR_FUNCTION_NOT_SUPPORTED` that came as a plain code or is remembered | `missing_call` when it comes, then `skip_missing` (`testcases/_unjudged_refusal.py`) |
 | A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |
 
 A test of the cipher, the generator, the template or the refusal itself names it
@@ -259,8 +259,24 @@ excuses a device error, an undefined code, a wrong result, or a refusal of somet
 that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
+A module may lack a function as a whole, or only for some objects or sessions. A call that
+creates, copies, changes, destroys or searches objects is therefore known as an `ObjectCall`
+(`raw/rv.py`): the function, the class and type of the object, its `CKA_TOKEN` and
+`CKA_PRIVATE` as the test asked for them, and the state of the session. If the module answers
+`CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one before, in this file or in an
+earlier one, the test fails with `self_contradiction`. If the two calls differ in any of these,
+or something about a call is not known, the test is a skip that names the call. No request is
+sent to find out more.
+
+`skip_unless_create_object_supported` makes a trial import with an empty template. It is only
+for a test that sends something doubtful, such as an invalid template: that test cannot tell a
+missing function from an answer to its request. A test with a valid import does not use it.
+
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
+They say that the module does not support it only if the run counted the calls and none
+succeeded. A run without a JSON report does not have these counts, and says only how often the
+module answered `CKR_FUNCTION_NOT_SUPPORTED`.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. Every path
 treats it like a standard refusal (`is_refusal` in `raw/rv.py`): the test takes the same

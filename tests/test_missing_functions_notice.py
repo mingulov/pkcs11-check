@@ -17,29 +17,78 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
 from pkcs11_check.report.render import render_provider
 
-_CREATE = tag(rv.object_kind(ck.CKO_SECRET_KEY, ck.CKK_AES))
+_CREATE = tag(rv.ObjectCall("C_CreateObject", None, ck.CKO_SECRET_KEY, ck.CKK_AES))
+_DATA = tag(rv.ObjectCall("C_CreateObject", None, ck.CKO_DATA))
 _UNITS: list[dict[str, Any]] = [
     {"skip_reasons": {f"No way to a key {_CREATE}": 3, "no AES": 9}},
-    {"skip_reasons": {f"any other words {tag(rv.object_kind(ck.CKO_DATA))}": 2}},
-    {"skip_reasons": {f"no copy {tag(('C_CopyObject', None))}": 1}},
+    {"skip_reasons": {f"any other words {_DATA}": 2}},
+    {"skip_reasons": {f"no copy {tag(rv.ObjectCall('C_CopyObject'))}": 1}},
     {},
 ]
+#: C_CreateObject worked in another test, C_CopyObject in none.
+_COVERAGE: dict[str, Any] = {
+    "function_coverage": {"ok_counts": {"C_CreateObject": 1, "C_CopyObject": 0}}
+}
+_NOTHING_WORKED: dict[str, Any] = {"function_coverage": {"ok_counts": {}}}
+_WORKED_IN_OTHERS = (
+    "C_CreateObject answered CKR_FUNCTION_NOT_SUPPORTED in 5 tests "
+    "(for CKO_DATA, for CKO_SECRET_KEY CKK_AES), but worked in others."
+)
 
 
 def test_the_skips_of_all_files_are_counted() -> None:
-    text = describe_missing_functions(_UNITS)
+    text = describe_missing_functions(_UNITS, _NOTHING_WORKED)
     assert text is not None and text.endswith(": C_CreateObject (5), C_CopyObject (1).")
 
 
 def test_a_function_that_worked_in_other_tests_is_not_missing() -> None:
-    coverage = {"function_coverage": {"ok_counts": {"C_CreateObject": 1, "C_CopyObject": 0}}}
-    text = describe_missing_functions(_UNITS, coverage)
+    text = describe_missing_functions(_UNITS, _COVERAGE)
     assert text is not None
-    assert "need them: C_CopyObject (1)." in text
-    assert (
-        "C_CreateObject answered CKR_FUNCTION_NOT_SUPPORTED in 5 tests "
-        "(for CKO_DATA, CKO_SECRET_KEY CKK_AES), but worked in others." in text
-    )
+    assert "need them: C_CopyObject (1)." in text and _WORKED_IN_OTHERS in text
+
+
+@pytest.mark.parametrize(
+    "coverage",
+    [None, {}, {"function_coverage": {"ok_counts": {}, "ok_counts_measured": False}}],
+    ids=["no-coverage", "empty", "not-measured"],
+)
+def test_without_the_counts_nobody_says_that_a_function_is_missing(
+    coverage: dict[str, Any] | None,
+) -> None:
+    text = describe_missing_functions(_UNITS, coverage)
+    assert text is not None and "does not support" not in text and "worked" not in text
+    assert "in 5 tests (for CKO_DATA, for CKO_SECRET_KEY CKK_AES)." in text
+    assert "C_CopyObject answered CKR_FUNCTION_NOT_SUPPORTED in 1 test." in text
+
+
+def test_only_the_last_mark_of_a_reason_counts() -> None:
+    """The text before it may quote an earlier refusal, which was not the end of the test."""
+    reason = f"no key {_CREATE}, and no copy {tag(rv.ObjectCall('C_CopyObject'))}"
+    text = describe_missing_functions([{"skip_reasons": {reason: 1}}], _NOTHING_WORKED)
+    assert text is not None and "C_CopyObject (1)" in text and "C_CreateObject" not in text
+
+
+@pytest.mark.parametrize(
+    ("call", "words"),
+    [
+        (rv.ObjectCall("C_FindObjectsInit"), "C_FindObjectsInit"),
+        (
+            rv.ObjectCall("C_FindObjectsInit", session=(0, False, None)),
+            "C_FindObjectsInit in read-only public session",
+        ),
+        (
+            rv.ObjectCall("C_CopyObject", token=True, private=True, session=(0, True, ck.CKU_SO)),
+            "C_CopyObject as private token object in SO session",
+        ),
+        (
+            rv.ObjectCall("C_CreateObject", None, 0x80000001, 0x80000002),
+            "C_CreateObject for class 0x80000001 type 0x80000002",
+        ),
+    ],
+)
+def test_the_mark_names_what_was_asked(call: rv.ObjectCall, words: str) -> None:
+    assert tag(call) == f"[{words}: CKR_FUNCTION_NOT_SUPPORTED]"
+    assert describe_missing_functions([{"skip_reasons": {tag(call): 1}}], None) is not None
 
 
 @pytest.mark.parametrize(
@@ -52,18 +101,20 @@ def test_a_function_that_worked_in_other_tests_is_not_missing() -> None:
     ],
 )
 def test_other_skips_say_nothing(reason: str) -> None:
-    assert describe_missing_functions([{"skip_reasons": {reason: 4}}]) is None
+    assert describe_missing_functions([{"skip_reasons": {reason: 4}}], None) is None
 
 
 def test_the_junit_file_says_it_once(tmp_path: Path) -> None:
-    write_junit_from_results_payload(tmp_path / "j.xml", {"units": _UNITS})
-    assert (tmp_path / "j.xml").read_text(encoding="utf-8").count("C_CreateObject (5)") == 1
+    payload = {"units": _UNITS, "coverage": _COVERAGE}
+    write_junit_from_results_payload(tmp_path / "j.xml", payload)
+    assert (tmp_path / "j.xml").read_text(encoding="utf-8").count(_WORKED_IN_OTHERS) == 1
 
 
 def test_the_report_and_the_console_say_it_once(capsys: pytest.CaptureFixture[str]) -> None:
-    assert render_provider("a module", [], units=_UNITS).count("C_CreateObject (5)") == 1
-    announce_run_limits(_UNITS)
-    assert " ".join(capsys.readouterr().err.split()).count("C_CreateObject (5)") == 1
+    page = render_provider("a module", [], units=_UNITS, coverage=_COVERAGE)
+    assert page.count(_WORKED_IN_OTHERS) == 1
+    announce_run_limits(_UNITS, _COVERAGE)
+    assert " ".join(capsys.readouterr().err.split()).count(_WORKED_IN_OTHERS) == 1
 
 
 @pytest.mark.parametrize("worked_before", [False, True])
@@ -71,10 +122,18 @@ def test_a_cleanup_goes_on_without_a_search_and_says_so(
     monkeypatch: pytest.MonkeyPatch, worked_before: bool
 ) -> None:
     monkeypatch.setattr(rv, "ever_accepted", set())
+    monkeypatch.setattr(rv.last_call, "seen", None)
+    search = rv.ObjectCall("C_FindObjectsInit", session=(0, True, None))
     if worked_before:
-        rv.note_accepted(rv.Asked("C_FindObjectsInit", None))
+        rv.note_object_call(search)
     clear_notes()
-    raw: Any = SimpleNamespace(C_FindObjectsInit=lambda *_a: int(CKR_FUNCTION_NOT_SUPPORTED))
+
+    def refused(*_args: Any) -> int:
+        code = int(CKR_FUNCTION_NOT_SUPPORTED)
+        rv.last_call.seen = (rv.Asked("C_FindObjectsInit", None, about=search), code)
+        return code
+
+    raw: Any = SimpleNamespace(C_FindObjectsInit=refused)
     if worked_before:
         with pytest.raises(rv.CkrAssertionError):
             recipes.find_objects_if_offered(raw, 1)

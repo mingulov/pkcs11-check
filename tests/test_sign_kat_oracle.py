@@ -12,11 +12,14 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
+from pkcs11_check.raw import recipes, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import test_mech_sign as sign
 from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog
-from pkcs11_check.testcases.mechanism_selection import SIGN_VERIFY_ROUNDTRIP
+from pkcs11_check.testcases.mechanism_selection import MAC_KAT, SIGN_VERIFY_ROUNDTRIP
 from pkcs11_check.testcases.mechanism_vectors import load_positive_vectors
+from tests._scripted_objects import ObjectStore, session, through_the_call_layer
 
 
 def _trace(name: str, patch: pytest.MonkeyPatch) -> Counter[str]:
@@ -248,3 +251,38 @@ def test_later_mac_import_refusal_does_not_hide_a_wrong_tag(
         classification.clear()
     assert imports == [key, key] and compared == [bytes.fromhex(first["input_hex"])]
     assert destroyed == [17]
+
+
+class _NoImport(ObjectStore):
+    def C_CreateObject(self, *_args: Any) -> int:  # noqa: N802
+        return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+
+
+@pytest.mark.parametrize("worked", [False, True])
+@pytest.mark.parametrize("name", ["SHA256_HMAC", "SHA256_RSA_PKCS_PSS"])
+def test_a_skip_for_a_missing_import_names_the_function(
+    monkeypatch: pytest.MonkeyPatch, name: str, worked: bool
+) -> None:
+    """The reason of a known-answer test is a text of its own: the mark must not get lost."""
+    flags = int(ck.CKF_SIGN if name == "SHA256_HMAC" else ck.CKF_VERIFY)
+    catalog = MechanismCatalog.from_manifest(
+        SimpleNamespace(mechanism_info={name: {"flags": flags}})
+    )
+    (entry,) = catalog.filter_for_scenario(MAC_KAT)
+    judge = recipes._set_missing
+
+    def refuse(exc: rv.CkrAssertionError, call: rv.ObjectCall) -> None:
+        if worked:
+            rv.note_object_call(call)
+        judge(exc, call)
+
+    monkeypatch.setattr(recipes, "_set_missing", refuse)
+    rs = session(through_the_call_layer(_NoImport()))
+    if worked:  # then it is no skip at all
+        with pytest.raises(rv.CkrAssertionError) as refused:
+            sign.TestMechSignKAT().test_kat_vector(rs, entry, None)
+        assert refused.value.accepted_before
+    else:
+        with pytest.raises(pytest.skip.Exception, match=r"\[C_CreateObject for .*: CKR_FUNCTION"):
+            sign.TestMechSignKAT().test_kat_vector(rs, entry, None)
+    assert classification.get_records() == []

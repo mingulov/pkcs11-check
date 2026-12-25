@@ -25,7 +25,7 @@ from pkcs11_check._plugin_report_attach import (
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.shared_objects import new_value, ordinary_value
+from pkcs11_check.raw.shared_objects import new_value, note_given, ordinary_value
 from pkcs11_check.testcases import _import_negotiation as negotiation
 
 CLEAN_CODES = [int(code) for code in negotiation.IMPORT_STORAGE_SHAPE_REJECTS]
@@ -204,6 +204,18 @@ def test_a_new_size_of_a_refused_type_costs_one_plain_request(module: Any) -> No
             _refused(rs, _key(bytes(range(start, start + size))))
     assert len(fake.sent) == sent + 2 * 20  # the first and the second import of each size
     assert all(ck.CKA_LABEL not in attrs for attrs in fake.sent[sent:])
+
+
+@pytest.mark.parametrize("_time", [1, 2])
+def test_what_one_test_gave_is_new_for_the_next(module: Any, _time: int) -> None:
+    """A value that an object of this process has is asked for once more, under another name."""
+    fake, rs = module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT), _shared()
+    _refused(rs, _key(b"a" * 5))
+    sent = len(fake.sent)
+    value = bytes(range(1, 41))
+    _refused(rs, _key(value))
+    assert len(fake.sent) == sent + 1
+    note_given({ck.CKA_VALUE: value})
 
 
 def test_a_refused_odd_value_says_nothing_about_its_size(module: Any) -> None:

@@ -382,7 +382,6 @@ def test_binding_defect_missing_omission_survives_hard_caller_classification(
 
     monkeypatch.setattr(coherence, "import_ec_public_key_negotiated", lambda *a, **k: 7)
     monkeypatch.setattr(coherence, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(coherence, "skip_unless_create_object_supported", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "pkcs11_check.raw.recipes.read_attributes",
         lambda _raw, _sh, _h, _types: {},
@@ -441,7 +440,6 @@ def test_ec_import_coherence_defect_is_fail_not_xfail(
     monkeypatch.setattr(coherence, "import_ec_public_key_negotiated", lambda *a, **k: 7)
     monkeypatch.setattr(coherence, "ec_public_key_binding_defect", lambda *_a: "silently rebound")
     monkeypatch.setattr(coherence, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(coherence, "skip_unless_create_object_supported", lambda *_a, **_k: None)
 
     with pytest.raises(pytest.fail.Exception, match="self-contradiction"):
         coherence.test_ec_public_key_import_is_coherent(_Rs(), "secp256k1")
@@ -465,7 +463,6 @@ def test_ec_import_coherence_clean_reject_is_skip(monkeypatch: pytest.MonkeyPatc
         return 0
 
     monkeypatch.setattr(coherence, "import_ec_public_key_negotiated", _reject)
-    monkeypatch.setattr(coherence, "skip_unless_create_object_supported", lambda *_a, **_k: None)
 
     assert_skips(
         coherence.test_ec_public_key_import_is_coherent, _Rs(), "secp256k1", match="cleanly rejects"

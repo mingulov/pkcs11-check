@@ -345,6 +345,31 @@ def test_close_all_surviving_object_fails(monkeypatch: pytest.MonkeyPatch) -> No
     assert set(harness.raw.closed) == {*_AUX_HANDLES, _NEW_HANDLE}
 
 
+@pytest.mark.parametrize("survives", [True, False])
+def test_close_all_without_a_search_asks_for_the_old_object(
+    monkeypatch: pytest.MonkeyPatch, survives: bool
+) -> None:
+    info = _canonical_info()
+    info[_NEW_HANDLE] = _CLOSE_OK
+    harness = _CloseAllHarness(monkeypatch, _CloseAllRaw(info_rvs=info))
+    asked: list[tuple[int, int]] = []
+
+    def read(_raw: Any, session: int, handle: int, _attribute: int) -> bytes | None:
+        asked.append((session, handle))
+        return harness.label.encode() if survives else None
+
+    monkeypatch.setattr(tse, "find_objects_if_offered", lambda *_a: None)
+    monkeypatch.setattr(tse, "read_or_none", read)
+    if survives:
+        with pytest.raises(Failed):
+            harness.run()
+        _assert_fail_record("self_contradiction", "lifecycle")
+    else:
+        harness.run()
+        assert get_records() == []
+    assert asked == [(_NEW_HANDLE, 99)]
+
+
 def test_close_all_broken_new_session_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A reopened session that cannot prove itself operational contradicts the close."""
     info = _canonical_info()

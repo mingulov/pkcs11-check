@@ -26,6 +26,7 @@ from pkcs11_check.raw.recipes import observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
     CkrAssertionError,
+    ObjectCall,
     ckr_name,
     ever_accepted,
     expect_rv,
@@ -295,16 +296,14 @@ CKO_DATA_NOT_SUPPORTED_RVS: tuple[int, ...] = (
 )
 
 
-def skip_unless_create_object_supported(
-    rs: Any, *, on_unsupported: Callable[[str, str], None] | None = None
-) -> None:
-    """Skip unless the module implements ``C_CreateObject``.
+def skip_unless_create_object_supported(rs: Any) -> None:
+    """Skip a test that sends C_CreateObject something doubtful, unless there is such a function.
 
-    Cloud-KMS-class modules and other read-only modules do not implement
-    object creation at all — every ``C_CreateObject`` returns
-    ``CKR_FUNCTION_NOT_SUPPORTED``. Probing this once at the top of an
-    object-creation/import test lets the suite skip cleanly (genuine capability
-    absence) instead of cascading FNS into every dependent assertion.
+    A module may lack it as a whole and answer CKR_FUNCTION_NOT_SUPPORTED to everything. The
+    test cannot tell that from an answer to its own request, so a trial import with an empty
+    template asks first. A test with an ordinary, valid import needs no trial: a refusal of
+    its import is compared with what the module accepted before, and is a skip if that is
+    nothing of the kind.
     """
     from ctypes import byref
 
@@ -313,15 +312,8 @@ def skip_unless_create_object_supported(
     if ANY_OBJECT in ever_accepted:
         return  # there is such a function: what it takes is for the test to find out
     handle = CK_OBJECT_HANDLE(0)
-    # Minimal probe template: an empty attribute list. Modules that implement
-    # C_CreateObject will reject this with a template error (CKR_TEMPLATE_INCOMPLETE,
-    # CKR_ATTRIBUTE_TYPE_INVALID, CKR_ARGUMENTS_BAD); modules that do not implement
-    # the function at all return CKR_FUNCTION_NOT_SUPPORTED. Only the FNS case skips.
-    rv = rs.raw.C_CreateObject(rs.sh, None, 0, byref(handle))
-    if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
-        if on_unsupported is not None:
-            on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
-        pytest.skip(f"Module does not implement C_CreateObject {tag(('C_CreateObject', None))}")
+    if rs.raw.C_CreateObject(rs.sh, None, 0, byref(handle)) == int(CKR_FUNCTION_NOT_SUPPORTED):
+        pytest.skip(f"Module does not implement C_CreateObject {tag(ObjectCall('C_CreateObject'))}")
 
 
 def xfail_unproved_rng_capability(rv: int) -> NoReturn:

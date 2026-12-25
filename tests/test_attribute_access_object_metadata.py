@@ -243,7 +243,6 @@ def test_rsa_import_missing_modulus_returns_early_and_cleans_up(
     """Missing CKA_MODULUS/CKA_PUBLIC_EXPONENT must skip the import, not crash."""
     C.set_mechanism("CKM_STALE", operation="C_Stale")
     destroyed: list[int] = []
-    monkeypatch.setattr(obj, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(obj, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(obj, "read_attributes", lambda *_a, **_k: {})
 
@@ -288,7 +287,6 @@ def test_rsa_import_present_values_flow_through_resolved_not_raw(
     def _fake_rsa_pub(attrs: Any, *, label: str) -> None:
         seen_calls.append(dict(attrs))
 
-    monkeypatch.setattr(obj, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(obj, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(
         obj,
@@ -329,7 +327,6 @@ def test_signature_import_missing_exponent_returns_early_and_cleans_up(
     """Missing exponent on the sign/verify roundtrip must skip import, not crash."""
     destroyed: list[int] = []
     signed: list[int] = []
-    monkeypatch.setattr(obj, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(obj, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (21, 22))
 
     def _fake_sign(_raw: Any, _sh: Any, priv: int, *_a: Any, **_k: Any) -> bytes:

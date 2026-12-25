@@ -27,7 +27,7 @@ from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker
-from pkcs11_check.raw import recipes, rv
+from pkcs11_check.raw import known_state, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from tests._child_crash import CRASH
 
@@ -383,10 +383,11 @@ def _kinds_of_object(attrs: dict[Any, Any]) -> set[str]:
     raw: Any = SimpleNamespace(C_CreateObject=lambda *_args: int(ck.CKR_OK))
     notes: list[dict[str, str]] = []
     rv.ever_accepted.clear()
+    known_state.session_opened(1, 0, True)
     rv.share_requests(notes.append)
     recipes.create_object(raw, 1, attrs)
     accepted = {note[rv.ACCEPTED] for note in notes if rv.ACCEPTED in note}
-    its_class = _noted(rv.note_object_accepted, recipes.kind_of_object(attrs))
+    its_class = _noted(rv.note_object_call, recipes.import_call(1, attrs))
     assert its_class < accepted
     return accepted - its_class
 
@@ -423,47 +424,3 @@ def test_one_object_has_one_hash_however_it_is_written() -> None:
     for other in ({ck.CKA_VALUE: value[::-1]}, {ck.CKA_LABEL: "other"}):
         assert len(_kinds_of_object(usual) & _kinds_of_object(usual | other)) == 1
     assert not _kinds_of_object(usual) & _kinds_of_object(usual | {ck.CKA_TOKEN: True})
-
-
-_FUNCTIONS = ("C_DestroyObject", "C_FindObjectsInit", "C_SetAttributeValue", "C_CopyObject")
-_CALLS = f"""
-import pytest
-from pkcs11_check.raw import rv
-from pkcs11_check.raw import types_std as ck
-from pkcs11_check.testcases._unjudged_refusal import skip_missing
-FUNCTIONS = {_FUNCTIONS!r}
-def call(function, code):
-    asked = rv.Asked(function, None)
-    if code == ck.CKR_OK: rv.note_accepted(asked)  # as raw.api does after each call
-    rv.last_call.seen = (asked, int(code))
-    rv.expect_rv(int(code), ck.CKR_OK, operation=function)
-def refuse(function):
-    try:
-        call(function, ck.CKR_FUNCTION_NOT_SUPPORTED)
-    except rv.CkrAssertionError as exc:
-        skip_missing("not offered", exc.missing)
-"""
-
-
-@pytest.mark.parametrize("workers", [0, 2])
-def test_a_function_that_worked_in_another_file_is_not_missing(
-    tmp_path: Path, workers: int
-) -> None:
-    """Destroy, search, set and copy have no mechanism, and are still compared."""
-    bodies = {
-        "test_a.py": """
-            def test_works():
-                for function in FUNCTIONS[1:]: call(function, ck.CKR_OK)
-            """,
-        "test_b.py": """
-            @pytest.mark.parametrize("function", FUNCTIONS)
-            def test_refused(function): refuse(function)
-            """,
-    }
-    for name, body in bodies.items():
-        (tmp_path / name).write_text(_CALLS + textwrap.dedent(body), encoding="utf-8")
-    out = tmp_path / "out"
-    _run(out, [str(tmp_path / name) for name in bodies], workers)
-    found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
-    refused = {name.split("[")[1][:-1]: end for name, end in found.items() if "[" in name}
-    assert refused == dict.fromkeys(_FUNCTIONS[1:], "failed") | {_FUNCTIONS[0]: "skipped"}
