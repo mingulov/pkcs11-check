@@ -41,6 +41,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects,
     find_objects_exhaustive,
+    find_objects_if_offered,
     gen_aes_key,
     partition_proved_new,
     read_attributes,
@@ -192,7 +193,8 @@ def _label_template(label: str) -> Any:
 
 def _cleanup_label(rs: Any, sh: int, label: str) -> None:
     """Destroy all objects matching ``label`` on the given session."""
-    destroy_labeled(rs.raw, sh, find_objects(rs.raw, sh, _label_template(label)), label)
+    found = find_objects_if_offered(rs.raw, sh, _label_template(label))
+    destroy_labeled(rs.raw, sh, found or (), label)
 
 
 def _read_private_claim(

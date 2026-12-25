@@ -67,6 +67,7 @@ from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
+    require_keygen_key_size,
     skip_unless_mechanism,
     xfail_if_known_ckr,
 )
@@ -490,7 +491,7 @@ class TestDSASignature:
             rs.sh, mech.byref(), dsa_tmpl.ptr, dsa_tmpl.count, byref(param_obj)
         )
         if rv == CKR_KEY_SIZE_RANGE:
-            pytest.skip("the token generates no DSA parameters of 2048 bits")
+            require_keygen_key_size(rs, "DSA_PARAMETER_GEN", 2048, label="DSA parameters")
         judge_valid_start(rs, rv, "C_GenerateKey", CKM_DSA_PARAMETER_GEN)
 
         pub_h = CK_OBJECT_HANDLE(0)

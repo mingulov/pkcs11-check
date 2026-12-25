@@ -9,6 +9,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
+    destroy_object,
     destroy_quietly,
     find_object_witnesses,
     find_objects,
@@ -188,7 +189,7 @@ class TestObjectSearch:
             attrs={CKA_LABEL: "search-destroy"},
             purpose="object search after destroy",
         )
-        rs.raw.C_DestroyObject(rs.sh, key)
+        destroy_object(rs.raw, rs.sh, key)
         tmpl = template(attr_bytes(CKA_LABEL, b"search-destroy"))
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0

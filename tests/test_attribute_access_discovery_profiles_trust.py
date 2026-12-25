@@ -460,6 +460,7 @@ def test_token_object_value_preserved_missing_label_still_checks_value(
     monkeypatch.setattr(visibility, "_create_data_obj", lambda *_a, **_k: 555)
     monkeypatch.setattr(visibility, "close_session_quietly", lambda _raw, sh: closed.append(sh))
     monkeypatch.setattr(visibility, "_find_data_by_label", lambda *_a, **_k: [777])
+    monkeypatch.setattr(visibility, "find_objects_if_offered", lambda *_a: [777])
     payload = b"data-integrity-check-12345"
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {CKA_VALUE: payload})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
@@ -529,6 +530,7 @@ def test_modify_value_cross_session_missing_readback_does_not_block_cleanup(
         return [888] if sh == 60 else [777]
 
     monkeypatch.setattr(visibility, "_find_data_by_label", _find_data_by_label)
+    monkeypatch.setattr(visibility, "find_objects_if_offered", _find_data_by_label)
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     monkeypatch.setattr(
@@ -564,6 +566,7 @@ def test_modify_value_cross_session_present_but_wrong_stays_hard_and_still_clean
         return [888] if sh == 60 else [777]
 
     monkeypatch.setattr(visibility, "_find_data_by_label", _find_data_by_label)
+    monkeypatch.setattr(visibility, "find_objects_if_offered", _find_data_by_label)
     monkeypatch.setattr(visibility, "close_session_quietly", lambda _raw, sh: closed.append(sh))
     monkeypatch.setattr(visibility, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"stale"})
     monkeypatch.setattr(visibility, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))

@@ -20,6 +20,7 @@ from enum import Flag, auto
 from typing import Any, Literal, Protocol, overload
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw.rv import Asked, was_accepted
 
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
@@ -1306,6 +1307,26 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
         return None
     except (AttributeError, ctypes.ArgumentError):
         return None
+
+
+def function_is_missing(rv: int, function: str) -> bool:
+    """Whether ``rv`` says that the module has no ``function``, and nothing shows that it does.
+
+    For a step that a test can do without, such as a cleanup: the test goes on, with a note.
+    """
+    if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(Asked(function, None), int(rv)):
+        return False
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    text = f"{function} is not supported by the module; the tests go on where they can"
+    if all(each.description != text for each in get_notes()):
+        note(text, ComplianceLevel.STANDARD, reference=f"PKCS#11 {function}")
+    return True
+
+
+def destroy_object(raw: RawPKCS11, session: int, handle: int) -> None:
+    """Destroy an object for a test of what follows; use `destroy_quietly` for a cleanup."""
+    expect_rv(raw.C_DestroyObject(session, handle), CKR_OK, operation="C_DestroyObject")
 
 
 def destroy_labeled(
@@ -2690,6 +2711,17 @@ _PROOF_CRYPTO_STRONG_MATERIAL_ATTRS = (
     int(CKA_MODULUS),
     int(CKA_EC_POINT),
 )
+
+
+def find_objects_if_offered(raw: RawPKCS11, session: int, tmpl: Any = None) -> list[int] | None:
+    """`find_objects`, or None from a module without a search, for a cleanup or a side check."""
+    try:
+        return find_objects(raw, session, tmpl)
+    except CkrAssertionError as exc:
+        searches = exc.operation == "C_FindObjectsInit"
+        if searches and function_is_missing(exc.rv, "C_FindObjectsInit"):
+            return None
+        raise
 
 
 def find_objects_exhaustive(

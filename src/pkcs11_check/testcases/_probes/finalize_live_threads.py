@@ -196,6 +196,11 @@ class Pace:
                 self._changed.notify_all()
 
 
+def _is_missing(exc: CkrAssertionError) -> bool:
+    """Whether the module has no such function, so that this step is left out."""
+    return exc.rv == CKR_FUNCTION_NOT_SUPPORTED and not exc.accepted_before
+
+
 def _worker(
     idx: int,
     raw: RawPKCS11,
@@ -224,7 +229,7 @@ def _worker(
             try:
                 handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
             except CkrAssertionError as exc:
-                if exc.rv != CKR_DEVICE_MEMORY:
+                if exc.rv != CKR_DEVICE_MEMORY and not _is_missing(exc):
                     raise
                 _say(f"STIMULUS_SKIPPED:aes:0x{exc.rv:08x}")
         if stimulus["rsa"] and _in_time(pace.start_pair(), "rsa"):
@@ -238,7 +243,8 @@ def _worker(
                     private_attrs={CKA_TOKEN: False},
                 )
             except CkrAssertionError as exc:
-                if exc.rv in _RSA_CAPABILITY_RVS or exc.rv == CKR_DEVICE_MEMORY:
+                refused = exc.rv in _RSA_CAPABILITY_RVS or exc.rv == CKR_DEVICE_MEMORY
+                if refused or _is_missing(exc):
                     _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
                 else:
                     raise
@@ -268,6 +274,10 @@ def _worker(
                 crypto_barrier.abort()
                 idle_barrier.abort()
                 return
+            if drv == CKR_FUNCTION_NOT_SUPPORTED and handle == handles[0]:
+                # The session keys end with their session.
+                _say(f"STIMULUS_SKIPPED:destroy:0x{drv:08x}")
+                break
             if drv != int(CKR_OK):
                 with errors_lock:
                     errors.append(f"worker{idx}:destroy:0x{drv:08x}")
