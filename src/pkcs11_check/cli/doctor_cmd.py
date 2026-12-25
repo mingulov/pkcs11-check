@@ -214,7 +214,7 @@ def doctor_command(
             target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
         )
     _line(_OK, "slot index", f"{slot} {chosen} ({manifest.slot_count} token-present slot(s))")
-    if manifest.slot_count > 1:
+    if (manifest.slot_count or 0) > 1:
         _line(
             _SKIP,
             "second token",
