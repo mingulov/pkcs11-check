@@ -81,6 +81,12 @@ def test_only_the_last_mark_of_a_reason_counts() -> None:
             "C_CopyObject as private token object in SO session",
         ),
         (
+            rv.ObjectCall(
+                "C_CopyObject", None, ck.CKO_PUBLIC_KEY, ck.CKK_ML_DSA, 0, None, "secp256r1", True
+            ),
+            "C_CopyObject for generated CKO_PUBLIC_KEY CKK_ML_DSA secp256r1",
+        ),
+        (
             rv.ObjectCall("C_CreateObject", None, 0x80000001, 0x80000002),
             "C_CreateObject for class 0x80000001 type 0x80000002",
         ),

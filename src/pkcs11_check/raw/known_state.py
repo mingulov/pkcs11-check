@@ -160,6 +160,11 @@ class ObjectFacts(NamedTuple):
     object_type: object
     token: object
     private: object
+    #: The name of its curve or parameter set. None if it is not given, or not a known one.
+    parameters: object = None
+    #: Whether the module generated it (like CKA_LOCAL), and did not get, derive or copy a value
+    #: from elsewhere. A copy has it from its source. None for an object that is asked for.
+    generated: bool | None = None
 
 
 #: The objects that recipes made, by handle. One of an unknown class is not here.

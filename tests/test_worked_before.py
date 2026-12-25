@@ -20,6 +20,7 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw import api, known_state, pack, recipes, rv
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.testcases import (
     _eddsa_public_key,
     _generated_key,
@@ -199,6 +200,10 @@ def _copy(make: dict[Any, Any], attrs: dict[Any, Any]) -> _Step:
     return lambda raw: recipes.copy_object(raw, 1, recipes.create_object(raw, 1, make), attrs)
 
 
+def _plain_copy(make: dict[Any, Any]) -> _Step:
+    return _copy(make, {})
+
+
 def _set(make: dict[Any, Any], attr: int = ck.CKA_LABEL) -> _Step:
     return lambda raw: recipes.set_attributes(
         raw, 1, recipes.create_object(raw, 1, make), {attr: b"new"}
@@ -248,6 +253,32 @@ _TOKEN, _PRIVATE = {ck.CKA_TOKEN: True}, {ck.CKA_PRIVATE: True}
 #: PKCS#11 has CK_FALSE as the default of CKA_TOKEN: to send it asks for the same.
 _NO_TOKEN = {ck.CKA_TOKEN: False}
 _DES3 = {ck.CKA_KEY_TYPE: ck.CKK_DES3, ck.CKA_VALUE: b"k" * 24}
+_P256 = encode_named_curve_parameters("secp256r1")
+_P384 = encode_named_curve_parameters("secp384r1")
+
+
+def _public(params: bytes = _P256, point: bytes = b"point") -> dict[Any, Any]:
+    return {
+        ck.CKA_CLASS: ck.CKO_PUBLIC_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_EC,
+        ck.CKA_EC_PARAMS: params,
+        ck.CKA_EC_POINT: point,
+    }
+
+
+def _ml_dsa(parameter_set: int) -> dict[Any, Any]:
+    return {
+        ck.CKA_CLASS: ck.CKO_PUBLIC_KEY,
+        ck.CKA_KEY_TYPE: ck.CKK_ML_DSA,
+        ck.CKA_PARAMETER_SET: parameter_set,
+        ck.CKA_VALUE: b"v",
+    }
+
+
+def _new(attrs: dict[Any, Any]) -> _Step:
+    return lambda raw: recipes.create_object(raw, 1, attrs)
+
+
 _LISTED = {ck.CKA_ALLOWED_MECHANISMS: [ck.CKM_AES_CBC]}
 _READ_ONLY = 2
 
@@ -273,6 +304,22 @@ _READ_ONLY = 2
             _import(CKA_CLASS=ck.CKO_CERTIFICATE, CKA_CERTIFICATE_TYPE=ck.CKC_WTLS),
             False,
         ),
+        ("C_CreateObject", _new(_public()), _new(_public(point=b"other")), True),
+        ("C_CreateObject", _new(_public()), _new(_public(_P384)), False),
+        ("C_CreateObject", _new(_public()), _new(_public(b"malformed")), True),
+        ("C_CreateObject", _new(_public(b"malformed")), _new(_public()), False),
+        ("C_CreateObject", _new(_ml_dsa(1)), _new(_ml_dsa(99)), True),
+        ("C_CreateObject", _new(_ml_dsa(1)), _new(_ml_dsa(1) | {ck.CKA_VALUE: b"w"}), True),
+        ("C_CreateObject", _new(_ml_dsa(1)), _new(_ml_dsa(2)), False),
+        ("C_CopyObject", _copy(_public(), {}), _copy(_public(), {}), True),
+        ("C_CopyObject", _copy(_public(), {}), _copy(_public(_P384), {}), False),
+        ("C_SetAttributeValue", _set(_public()), _set(_public(_P384)), False),
+        ("C_DestroyObject", _destroy(_public()), _destroy(_public(_P384)), False),
+        ("C_DestroyObject", _destroy(_ml_dsa(1)), _destroy(_ml_dsa(2)), False),
+        ("C_CopyObject", _copy(_aes(), {}), _generated(_plain_copy), False),
+        ("C_CopyObject", _generated(_plain_copy), _generated(_plain_copy), True),
+        ("C_DestroyObject", _destroy(_aes()), _generated(_destroy), False),
+        ("C_DestroyObject", _generated(_destroy), _generated(_destroy), True),
         ("C_CopyObject", _copy(_aes(), {}), _copy(_aes(b"n" * 16), {}), True),
         ("C_CopyObject", _copy(_aes(), {}), _copy(_data(), {}), False),
         ("C_CopyObject", _copy(_aes(), {}), _copy(_aes() | _TOKEN, {}), False),
@@ -288,7 +335,8 @@ _READ_ONLY = 2
         ("C_SetAttributeValue", _set(_data()), _set(_data() | _NO_TOKEN), True),
         ("C_SetAttributeValue", _set(_data()), _set(_aes()), False),
         ("C_SetAttributeValue", _set(_aes()), _set(_aes() | _DES3), False),
-        ("C_SetAttributeValue", _set(_aes()), _generated(_set), True),
+        ("C_SetAttributeValue", _set(_aes()), _generated(_set), False),
+        ("C_SetAttributeValue", _generated(_set), _generated(_set), True),
         ("C_SetAttributeValue", _set(_aes()), _set(_aes(), ck.CKA_ID), False),
         ("C_SetAttributeValue", _of_a_pair(_set, True), _of_a_pair(_set, True), True),
         ("C_SetAttributeValue", _of_a_pair(_set, True), _of_a_pair(_set, False), False),
@@ -375,7 +423,15 @@ def test_a_copy_is_known_like_its_source() -> None:
     raw = through_the_call_layer(_Module())
     source = recipes.create_object(raw, 1, _data() | _PRIVATE)
     copy = recipes.copy_object(raw, 1, source, _TOKEN)
-    assert known_state.object_facts[copy] == (ck.CKO_DATA, None, 1, 1)
+    assert known_state.object_facts[copy] == (ck.CKO_DATA, None, 1, 1, None, False)
+
+
+def test_only_a_known_curve_or_parameter_set_has_a_name() -> None:
+    names = [
+        recipes.import_call(1, attrs).parameters
+        for attrs in (_public(), _ml_dsa(3), _public(b"x" * 500), _ml_dsa(99), _aes())
+    ]
+    assert names == ["secp256r1", "CKP_ML_DSA_87", None, None, None]
 
 
 def test_the_type_of_a_generated_key_is_that_of_its_mechanism() -> None:
@@ -398,10 +454,10 @@ def test_the_type_of_a_generated_key_is_that_of_its_mechanism() -> None:
 
 def test_the_keys_of_a_pair_are_known_like_imported_ones() -> None:
     raw = through_the_call_layer(_Module())
-    made = recipes.gen_ec_keypair(raw, 1, b"curve", private_attrs=_PRIVATE | _TOKEN)
+    made = recipes.gen_ec_keypair(raw, 1, _P256, private_attrs=_PRIVATE | _TOKEN)
     assert [known_state.object_facts[key] for key in made] == [
-        (ck.CKO_PUBLIC_KEY, ck.CKK_EC, 0, None),
-        (ck.CKO_PRIVATE_KEY, ck.CKK_EC, 1, 1),
+        (ck.CKO_PUBLIC_KEY, ck.CKK_EC, 0, None, "secp256r1", True),
+        (ck.CKO_PRIVATE_KEY, ck.CKK_EC, 1, 1, "secp256r1", True),
     ]
 
 
@@ -410,7 +466,7 @@ def test_the_generated_key_instead_of_an_import_is_known(monkeypatch: pytest.Mon
     monkeypatch.setattr(_generated_key, "told_attribute", lambda *_a: 16)
     key = _generated_key._generate(raw, 1, int(ck.CKK_AES), 16, _aes())
     assert key is not None
-    assert known_state.object_facts[key] == (ck.CKO_SECRET_KEY, ck.CKK_AES, 0, None)
+    assert known_state.object_facts[key] == (ck.CKO_SECRET_KEY, ck.CKK_AES, 0, None, None, True)
 
 
 def test_a_template_that_python_does_not_own_is_not_read() -> None:

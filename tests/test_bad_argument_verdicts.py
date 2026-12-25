@@ -18,7 +18,7 @@ from _pytest.outcomes import Failed, Skipped, XFailed
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, note_works
 from pkcs11_check.testcases import _well_formed
 from pkcs11_check.testcases._probes import api_boundary as boundary_probe
 from pkcs11_check.testcases.security import _normal_keys as normal_keys
@@ -418,15 +418,16 @@ def test_an_unreadable_range_keeps_the_usual_size(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.parametrize(
     ("accepted", "wanted"),
     [
-        ((), "skip"),
-        (("C_GenerateKeyPair", int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN)), "skip"),
-        (("C_GenerateKey", int(ck.CKM_AES_KEY_GEN)), "xfail"),
+        (None, "skip"),
+        ("C_GenerateKeyPair", "skip"),
+        ("C_GenerateKey", "xfail"),
     ],
 )
 def test_a_function_that_worked_is_not_called_unsupported(
-    monkeypatch: pytest.MonkeyPatch, accepted: tuple[object, ...], wanted: str
+    accepted: str | None, wanted: str
 ) -> None:
-    monkeypatch.setattr(_well_formed, "ever_accepted", {accepted} if accepted else set())
+    if accepted is not None:
+        note_works(accepted)
     stdout = f"rv={int(ck.CKR_FUNCTION_NOT_SUPPORTED)}\n"
     check = assert_xfails if wanted == "xfail" else assert_skips
     said = check(security_conftest.judge_bad_argument, stdout, "C_GenerateKey", context="count")
