@@ -27,6 +27,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
     select_eddsa_public_key_encoding,
     verify_eddsa_signature_with_supported_params,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
@@ -74,14 +75,8 @@ def _classify_valid_verify_reject(
     """Route a valid-vector verify reject without catching harness failures."""
     if not isinstance(exc, CkrAssertionError):
         raise exc
-    if not signature_rejected_or_xfail(exc, label):
-        classify(
-            "not_operational",
-            label=label,
-            summary=summary,
-            source=source,
-            vector_id=vector_id,
-        )
+    fail_if_called_invalid(exc, label=label, summary=summary, source=source, vector_id=vector_id)
+    signature_rejected_or_xfail(exc, label)
     raise exc
 
 

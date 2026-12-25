@@ -16,7 +16,15 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import _genuine_data as genuine
 from pkcs11_check.testcases import _genuine_step as genuine_step
-from tests.test_genuine_data import verdict
+from pkcs11_check.testcases._operability import Operability, OperabilityResult
+from pkcs11_check.testcases.acvp import test_acvp_rsa as acvp_rsa
+from pkcs11_check.testcases.wycheproof import test_wycheproof as wycheproof
+from pkcs11_check.testcases.wycheproof import test_wycheproof_ed25519 as ed25519_vectors
+from pkcs11_check.testcases.wycheproof import test_wycheproof_mldsa as mldsa_vectors
+from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa as rsa_vectors
+from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_vectors
+from tests.test_genuine_data import refusal, verdict
+from tests.test_vendor_code_sites import gives, refusing, replace
 
 NO_SKIP_OR_XFAIL = True
 
@@ -100,3 +108,138 @@ def test_a_step_with_a_genuine_signature(function: str, code: int) -> None:
     assert verdict(step) == _WRONG
     record = C.get_records()[-1]
     assert (record.operation, record.mechanism) == (function, "CKM_ECDSA")
+
+
+# --- RSA vectors ----------------------------------------------------------------------------
+
+
+def _acvp(monkeypatch: pytest.MonkeyPatch, pss: bool, passes: bool, **members: Any) -> Any:
+    replace(
+        monkeypatch,
+        acvp_rsa,
+        import_rsa_public_key_negotiated=gives(7),
+        destroy_quietly=gives(None),
+        **members,
+    )
+    vector = {
+        "mech_name": "SHA1_RSA_PKCS_PSS" if pss else "SHA1_RSA_PKCS",
+        "mech_int": ck.CKM_SHA1_RSA_PKCS_PSS if pss else ck.CKM_SHA1_RSA_PKCS,
+        "hash_mech": ck.CKM_SHA_1,
+        "mgf": int(ck.CKG_MGF1_SHA1),
+        "salt_len": 20,
+        "expected_pass": passes,
+        "n": b"\x01" * 256,
+        "e": b"\x03",
+        "message": b"m",
+        "signature": bytes(256),
+        "_source": "file.json",
+        "_vector_id": "tc1",
+    }
+    tests = acvp_rsa.TestRsaSigVer()
+    test = tests.test_rsa_pss_verify if pss else tests.test_rsa_pkcs15_verify
+    return lambda: test(_RS, "tc1", vector)
+
+
+@pytest.mark.parametrize("pss", [False, True])
+def test_a_genuine_acvp_signature_needs_no_probe(
+    monkeypatch: pytest.MonkeyPatch, pss: bool
+) -> None:
+    call = _acvp(
+        monkeypatch,
+        pss,
+        True,
+        verify_single=gives(False),
+        pss_combo_operability=_never,
+        _pkcs15_sigver_operability=_never,
+    )
+    assert verdict(call) == _WRONG
+    record = C.get_records()[-1]
+    assert (record.operation, record.source, record.vector_id) == ("C_Verify", "file.json", "tc1")
+
+
+@pytest.mark.parametrize("pss", [False, True])
+@pytest.mark.parametrize("code", _LIMITS)
+def test_an_unsupported_acvp_signature_stays_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, pss: bool, code: int
+) -> None:
+    call = _acvp(monkeypatch, pss, True, verify_single=refusing(code, "C_VerifyInit"))
+    assert verdict(call)[0] == "xfail"
+
+
+@pytest.mark.parametrize("pss", [False, True])
+@pytest.mark.parametrize(
+    ("status", "wanted"),
+    [(Operability.NOT_OPERATIONAL, "xfail"), (Operability.OPERATIONAL, "pass")],
+)
+def test_a_wrong_acvp_signature_is_judged_as_before(
+    monkeypatch: pytest.MonkeyPatch, pss: bool, status: Operability, wanted: str
+) -> None:
+    probe = gives(OperabilityResult(status, "stub"))
+    call = _acvp(
+        monkeypatch,
+        pss,
+        False,
+        verify_single=gives(False),
+        pss_combo_operability=probe,
+        _pkcs15_sigver_operability=probe,
+    )
+    assert verdict(call)[0] == wanted
+
+
+def _pss_vector(monkeypatch: pytest.MonkeyPatch, raw: bool, result: str, verify: Any) -> Any:
+    broken = gives(OperabilityResult(Operability.NOT_OPERATIONAL, "stub"))
+    replace(
+        monkeypatch,
+        pss_vectors,
+        import_rsa_public_key_negotiated=gives(7),
+        destroy_quietly=gives(None),
+        get_session_info=gives({}),
+        verify_single=verify,
+        pss_combo_operability=_never if result == "valid" else broken,
+        pss_raw_operability=_never if result == "valid" else broken,
+    )
+    vector = {
+        "msg": "00",
+        "sig": "00" * 256,
+        "result": result,
+        "_sha": "SHA-1",
+        "_mechanism": int(ck.CKM_SHA1_RSA_PKCS_PSS),
+        "_hash_mech": int(ck.CKM_SHA_1),
+        "_mgf": int(ck.CKG_MGF1_SHA1),
+        "_sLen": 20,
+        "_group": {"publicKey": {"modulus": "C1" * 256, "publicExponent": "010001"}},
+    }
+    test = pss_vectors.test_rsa_pss_raw if raw else pss_vectors.test_rsa_pss
+    return lambda: test(_RS, "tc1", vector)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize(
+    ("result", "wanted"), [("valid", "fail"), ("acceptable", "pass"), ("invalid", "xfail")]
+)
+def test_a_refused_pss_vector(
+    monkeypatch: pytest.MonkeyPatch, raw: bool, result: str, wanted: str
+) -> None:
+    ended, reason = verdict(_pss_vector(monkeypatch, raw, result, gives(False)))
+    assert ended == wanted
+    assert (reason == "wrong_result") is (wanted == "fail")
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("code", _LIMITS[:2])
+def test_an_unsupported_pss_vector(monkeypatch: pytest.MonkeyPatch, raw: bool, code: int) -> None:
+    call = _pss_vector(monkeypatch, raw, "valid", refusing(code, "C_VerifyInit"))
+    assert verdict(call) == ("xfail", "not_operational")
+
+
+@pytest.mark.parametrize("module", [wycheproof, ed25519_vectors, mldsa_vectors, rsa_vectors])
+@pytest.mark.parametrize(
+    ("code", "wanted"), [(_INVALID, "fail"), (_LENGTH, "fail"), (_LIMITS[0], "xfail")]
+)
+def test_the_error_of_a_valid_vector(module: Any, code: int, wanted: str) -> None:
+    call = lambda: module._classify_valid_verify_reject(  # noqa: E731
+        refusal(code, "C_Verify"), label="tc1", summary="tc1 rejected"
+    )
+    ended, reason = verdict(call)
+    assert ended == wanted
+    assert (reason == "wrong_result") is (wanted == "fail")

@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_secret_key
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
@@ -200,17 +201,8 @@ def _classify_valid_verify_reject(
     """Route a valid-vector verify reject without catching harness failures."""
     if not isinstance(exc, CkrAssertionError):
         raise exc
-    # Generic runtime CKRs go through the strict signature policy.  The only
-    # normal return is CKR_SIGNATURE_INVALID/LEN_RANGE, which means the
-    # advertised verify operation is not usable for a valid vector.
-    if not signature_rejected_or_xfail(exc, label):
-        classify(
-            "not_operational",
-            label=label,
-            summary=summary,
-            source=source,
-            vector_id=vector_id,
-        )
+    fail_if_called_invalid(exc, label=label, summary=summary, source=source, vector_id=vector_id)
+    signature_rejected_or_xfail(exc, label)
     raise exc
 
 
