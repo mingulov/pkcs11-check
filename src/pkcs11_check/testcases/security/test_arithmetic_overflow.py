@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
 from pkcs11_check.raw.rv import ckr_name
@@ -870,6 +871,18 @@ class TestKeyValueLenOverflow:
                 result.returncode, result.stdout, result.stderr, context=context
             )
             return
+        if result.returncode == 0 and printed_number(result.stdout, "rv") == CKR_OK:
+            # The key type fixes the length of this key, so it cannot have got a wrong one.
+            fail_as(
+                "wrong_result",
+                kind="metadata",
+                label=context,
+                operation="C_GenerateKey",
+                mechanism=mech_name,
+                expected="a refusal: this key type has no CKA_VALUE_LEN",
+                actual=CKR_OK,
+                summary=f"{context}: CKR_OK, so the impossible length was ignored",
+            )
         _judge_answer(
             result, "C_GenerateKey", (*_TEMPLATE_RVS, CKR_KEY_SIZE_RANGE), context=context
         )
