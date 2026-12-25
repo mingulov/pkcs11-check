@@ -201,6 +201,9 @@ the test that made the call, as `self_contradiction`, one step less severe than 
 finding names the function, the argument or field, and the side. The result of the test itself
 stays. Seven of eight buffers stand in front of such a page and one behind it. Which one that is
 follows from the name of the test and the number of the call in it, so it is the same in a repeat.
+Vectors make the same kind of object thousands of times, and each page costs time. So from the ninth
+template with the same attributes and lengths on, one of four values stands beside such a page and
+the others share one. A test that is repeated alone has its first templates in full again.
 
 A module that copies whole blocks of 16 bytes and so reads over the end of the data is found too,
 and that is right: the application may have no memory there. Reads of whole blocks that stay in the
@@ -250,8 +253,9 @@ C_CloseSession the caller should free any memory passed into functions that retu
 (section 5.6.2). So the copies that a call got are gone when it returns, and what the module finds at
 an old address are zeros. The pages stay under watch until other calls need them, which is some
 twenty calls later. A read there fails the test as `self_contradiction`, a write is as severe as one
-beside a buffer. The finding names the call that got the buffer and the one that ran when it was
-used, or says that this was in no call, as a thread of the module can do it.
+beside a buffer. The finding names the call that got the buffer and, if there is one, the call after
+which the use was seen. There is no look after a function without buffers, like `C_DestroyObject`,
+so it can have been in one of those just before.
 
 The module gets the memory of the application itself, and nobody looks at it later, where the
 standard lets it use that memory or does not say. `_USED_LATER`, `LeftOut` and `_WRITTEN` in

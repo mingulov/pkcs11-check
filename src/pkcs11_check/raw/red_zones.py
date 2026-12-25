@@ -213,7 +213,17 @@ def roles(name: str) -> dict[int, Role | None]:
 class _Plan:
     """The roles of the arguments of one function, by kind."""
 
-    __slots__ = ("inputs", "ones", "outputs", "parameter", "size", "targets", "templates", "values")
+    __slots__ = (
+        "has_buffers",
+        "inputs",
+        "ones",
+        "outputs",
+        "parameter",
+        "size",
+        "targets",
+        "templates",
+        "values",
+    )
 
     def __init__(self, name: str) -> None:
         found = [role for role in roles(name).values() if role is not None]
@@ -224,6 +234,8 @@ class _Plan:
         self.templates = tuple(each for each in found if isinstance(each, Template))
         self.parameter = next((each.place for each in found if isinstance(each, Parameter)), None)
         self.values = next((each for each in found if isinstance(each, Values)), None)
+        #: Not only single numbers and structures for the answer.
+        self.has_buffers = len(found) > len(self.ones)
         signature = metadata_std.FUNCTION_SIGNATURES[name]
         self.targets = {
             each.place: ctypes.c_ubyte
@@ -648,15 +660,11 @@ def _template_parts(array: Any) -> Iterator[Any]:
 
 def call(name: str, function: Any, args: tuple[Any, ...], mechanism: int | None) -> int:
     """Call ``function`` of the module, and note what it wrote where it must not."""
+    _state.was_called = True
     plan = _PLANS.get(name)
     # Something else than a function of a library is a stand-in of a unit test.
-    if not isinstance(function, _Function):
+    if plan is None or not isinstance(function, _Function) or len(args) != plan.size:
         return int(function(*args))
-    if plan is None or len(args) != plan.size:
-        rv = int(function(*args))
-        if _state.watches_pages:
-            _note_late_use(name, rv)
-        return rv
     if name == "C_OpenSession":
         return _open_session(function, args, plan)
     if _state.asynchronous and _number(args[0]) in _state.asynchronous:
@@ -693,6 +701,7 @@ class _Call:
         "pools",
         "regions",
         "same",
+        "side",
         "targets",
         "turn",
         "written",
@@ -714,6 +723,8 @@ class _Call:
         self.given = list(args)
         self.pools = pools
         self.turn = 0 if pools is None else _next_turn()
+        #: Mostly a read behind a buffer is looked for, and now and then one in front of it.
+        self.side: Literal["start", "end"] = "end" if self.turn % _START_EVERY else "start"
         self.regions: list[Region] = []
         #: Data that may go to a region: the place, the object, the offset and the size.
         self.inputs: list[tuple[int, Any, int, int]] = []
@@ -828,7 +839,7 @@ class _Call:
     def give_inputs(self) -> None:
         for place, thing, offset, size in self.inputs:
             if self.pools is not None and (self.name, place) not in _USED_LATER:
-                if address := self.place(place, thing, offset, size, []):
+                if address := self.place(place, thing, offset, size, {}):
                     self.given[place] = _pointer(self.targets[place], address)
                     continue
             self.same.append(_Same(place, thing, offset, size))
@@ -865,44 +876,58 @@ class _Call:
             parts = [
                 part for part in parts if not _is_in(addressof(part), sizeof(part), self.written)
             ]
-        placed: set[int] = set()
+        first = len(self.placed)
         if (
             self.pools is not None
             and (self.name, place) not in _USED_LATER
             and size is not None
             and offset + size <= sizeof(top)
             and any(part is top for part in parts)
-            and (address := self.place(place, top, offset, size, parts))
         ):
-            self.given[place] = _pointer(self.targets[place], address)
-            placed = {id(each.thing) for each in self.placed}
+            there: dict[int, Any] = {}
+            for part in parts:
+                start = addressof(part)
+                if start not in there or sizeof(part) > sizeof(there[start]):
+                    there[start] = part
+            if address := self.place(place, top, offset, size, there):
+                self.given[place] = _pointer(self.targets[place], address)
+        placed = {id(each.thing) for each in self.placed[first:]}
         for part in parts:
             if id(part) not in placed:
                 what = place if part is top else _PointedTo(place)
                 self.same.append(_Same(what, part, 0, sizeof(part)))
 
     def place(
-        self, what: Any, thing: Any, offset: int, size: int, parts: list[Any], depth: int = 0
+        self,
+        what: int | _PointedTo,
+        thing: Any,
+        offset: int,
+        size: int,
+        parts: dict[int, Any],
+        depth: int = 0,
     ) -> int:
         """Put a copy next to a page that nobody may touch. Returns its address, or 0.
 
         A pointer in it is changed only if it points to one of ``parts``, which are objects of
-        the caller, and if all that the structure declares is there. Everything else in the copy
-        is as the caller has it: a test may lie about a pointer or a length on purpose.
+        the caller by their address, and if all that the structure declares is there. Everything
+        else in the copy is as the caller has it: a test may lie about a pointer or a length on
+        purpose.
         """
         assert self.pools is not None
-        data = _contents(thing, offset, size)
+        data, kind = _contents(thing, offset, size), thing.__class__
         pointers: list[int] = []
-        if parts and not offset and depth < _DEEPEST:
+        if parts and not offset and depth < _DEEPEST and _layout(kind)[0]:
             changed = bytearray(data)
-            for at, length, field_name in _pointers_in(type(thing), data):
+            place = what if isinstance(what, int) else what.place
+            moved: list[_Moved] = []
+            for at, length, name in _pointers_in(kind, data):
                 address = int.from_bytes(data[at : at + POINTER], byteorder)
-                part = _part_at(parts, address, length)
-                if part is None:
-                    continue
-                place = what if isinstance(what, int) else what.place
-                inner = _PointedTo(place, field_name)
-                inside = address - addressof(part)
+                if found := _part_at(parts, address, length):
+                    moved.append(_Moved(at, *found, length, name))
+            if len(moved) > _ALONE and _layout(kind)[2]:
+                moved = self.place_together(place, moved, changed, pointers)
+            for at, part, inside, length, name in moved:
+                inner = _PointedTo(place, name)
                 if copy := self.place(inner, part, inside, length, parts, depth + 1):
                     changed[at : at + POINTER] = copy.to_bytes(POINTER, byteorder)
                     pointers.append(at)
@@ -913,13 +938,49 @@ class _Call:
             self.leave_out("large" if size > forbidden_pages.LARGEST else "no free region")
             return 0
         self.regions.append(region)
-        self.placed.append(_Placed(what, region, data, thing, offset, pointers))
+        self.placed.append(_Placed(what, region, 0, data, thing, offset, pointers))
         return region.address
 
-    @property
-    def side(self) -> Literal["start", "end"]:
-        """Mostly a read behind a buffer is looked for, and now and then one in front of it."""
-        return "end" if self.turn % _START_EVERY else "start"
+    def place_together(
+        self, place: int, values: list[_Moved], changed: bytearray, pointers: list[int]
+    ) -> list[_Moved]:
+        """Put copies of most values of a template into one region. Returns the rest of them.
+
+        A page beside each of them costs time, and vectors make the same kind of object thousands
+        of times. The first times all values of such a template stand alone, and then they take
+        turns. A test that is repeated alone makes it for the first time, so it finds no less.
+        """
+        assert self.pools is not None
+        shape = (self.name, *[(each.name, each.size) for each in values])
+        if len(_state.shapes) >= _SHAPES:
+            _state.shapes.clear()
+        _state.shapes[shape] += 1
+        if _state.shapes[shape] <= _START_EVERY:
+            return values
+        alone: list[_Moved] = []
+        together: list[_Moved] = []
+        for i, each in enumerate(values, self.turn):
+            is_simple = each.size <= ZONE and not _layout(each.part.__class__)[0]
+            (together if i % _ALONE and is_simple else alone).append(each)
+        contents = [_contents(each.part, each.inside, each.size) for each in together]
+        starts = [0]
+        for data in contents:
+            starts.append(starts[-1] + len(data) // 16 * 16 + 16)  # aligned, and a gap
+        blob = bytearray(starts.pop())
+        for start, data in zip(starts, contents, strict=True):
+            blob[start : start + len(data)] = data
+        tag = _Tag(self.name, self.mechanism, _state.tests, _PointedTo(place), len(blob))
+        region = self.pools.place(bytes(blob), tag, self.side)
+        if region is None:
+            return values
+        self.regions.append(region)
+        for each, start, data in zip(together, starts, contents, strict=True):
+            address = region.address + start
+            changed[each.at : each.at + POINTER] = address.to_bytes(POINTER, byteorder)
+            pointers.append(each.at)
+            what = _PointedTo(place, each.name)
+            self.placed.append(_Placed(what, region, start, data, each.part, each.inside, []))
+        return alone
 
     def place_copy(self, copy: _Copy) -> bool:
         """Put a copy for an output there as well, with a zone on its other side.
@@ -957,11 +1018,23 @@ class _Tag(NamedTuple):
     behind: int = 0
 
 
+class _Moved(NamedTuple):
+    """A pointer in a structure that has to point to a copy."""
+
+    at: int
+    part: Any
+    inside: int
+    size: int
+    name: str | int
+
+
 class _Placed(NamedTuple):
     """Something that the module only reads, and that it got in a region."""
 
     what: Any
     region: Region
+    #: Where it is in the region.
+    start: int
     data: bytes
     thing: Any
     offset: int
@@ -971,6 +1044,10 @@ class _Placed(NamedTuple):
 
 #: A template in a template in a parameter.
 _DEEPEST = 5
+#: Of a template with more values than this, one of so many stands alone when it comes often.
+_ALONE = 4
+#: So many templates are remembered.
+_SHAPES = 4096
 #: One call of so many has its buffers directly behind such a page, all others in front of one.
 _START_EVERY = 8
 
@@ -1020,20 +1097,23 @@ def _pointers_in(kind: Any, data: bytes) -> Iterator[tuple[int, int, str | int]]
                 yield at, size, attribute if is_attribute else name
 
 
-def _part_at(parts: list[Any], address: int, size: int) -> Any:
-    """The object that has all of this memory, if there is one."""
-    for part in parts:
-        start = addressof(part)
-        there = max(sizeof(part), 1)
-        if start <= address < start + there and address + size <= start + there:
-            return part
+def _part_at(parts: dict[int, Any], address: int, size: int) -> tuple[Any, int] | None:
+    """The object that has all of this memory, if there is one, and where in it."""
+    part = parts.get(address)
+    if part is not None and size <= sizeof(part):
+        return part, 0
+    for start, part in parts.items():
+        if start <= address < start + sizeof(part) >= address + size:
+            return part, address - start
     return None
 
 
 def _call(
     name: str, function: Any, args: tuple[Any, ...], mechanism: int | None, plan: _Plan
 ) -> int:
-    pools = forbidden_pages.take() if _state.watches_pages else None
+    pools = None
+    if _state.watches_pages and plan.has_buffers:
+        pools = forbidden_pages.take()
     this = _Call(name, args, mechanism, plan.targets, pools)
     rv = None
     try:
@@ -1305,7 +1385,8 @@ def _judge_copy_in_region(this: _Call, copy: _Copy, found: list[_Found]) -> byte
 def _judge_placed(this: _Call, placed: _Placed, found: list[_Found]) -> None:
     """The module changed what it only has to read. The caller sees that as without a copy."""
     assert this.pools is not None
-    before, now = placed.data, this.pools.content(placed.region)
+    before, start = placed.data, placed.start
+    now = this.pools.content(placed.region)[start : start + len(before)]
     if now == before:
         return
     found.append(_Found("changed", placed.what, len(now), *_changes(before, now)))
@@ -1330,15 +1411,11 @@ def _look_at_pages(this: _Call, rv: int, found: list[_Found]) -> None:
         found.append(_Found(hit.where, tag.what, tag.size, 0, *place, page=hit))
 
 
-def _note_late_use(name: str | None, rv: int) -> None:
-    for hit in forbidden_pages.take_late_hits():
-        _add_late_use(hit, name, rv)
-
-
 def _add_late_use(hit: Hit, name: str | None, rv: int) -> None:
     """The memory of an earlier call was used, which the application may have freed since then.
 
-    ``name`` is the function that ran when it happened, or None if that is not known.
+    ``name`` is the function that has just returned. A look costs time, so there is none after a
+    function without buffers, and it may also have been one of those before it.
     """
     from .api import ckm_name
 
@@ -1349,9 +1426,10 @@ def _add_late_use(hit: Hit, name: str | None, rv: int) -> None:
     used = None if tag.mechanism is None else ckm_name(tag.mechanism)
     how: _How = "wrote later" if hit.access == "write" else "read later"
     text = (
-        f"{tag.function}{f' ({used})' if used else ''} has returned, and later the module "
-        f"{'wrote to' if hit.access == 'write' else 'read'} {where}"
-        f"{f', during {name}' if name else ''}: the application may have freed it"
+        f"{tag.function}{f' ({used})' if used else ''} has returned, and later"
+        f"{f', at the latest in {name},' if name else ''} the module "
+        f"{'wrote to' if hit.access == 'write' else 'read'} {where}: the application may have "
+        "freed it"
     )
     if tag.test != _state.tests:
         text += ". The first call was in an earlier test"
@@ -1489,6 +1567,10 @@ class _State:
     fillings: int = 0
     #: The tests that have ended.
     tests: int = 0
+    #: How often there was a template with these attributes and sizes.
+    shapes: Counter[tuple[object, ...]] = field(default_factory=Counter)
+    #: There was a call since the last look at the memory of all calls before.
+    was_called: bool = False
 
 
 _state = _State()
@@ -1546,8 +1628,8 @@ def _describe(found: _Found, where: str) -> str:
             f"at offset {first}"
         )
     if how == "not written":
-        missing = "none of them" if count == size else f"not the last {count} of them"
-        return f"reported {size} bytes of output in {where} and wrote {missing}"
+        missing = "any of them" if count == size else f"the last {count} of them"
+        return f"reported {size} bytes of output in {where} and did not write {missing}"
     changed = f"byte {first} {how} it" if count == 1 else f"{count} bytes {how} it"
     if count > 1:
         changed += f", between byte {first} and byte {last}{' or further' if further else ''},"
@@ -1590,8 +1672,10 @@ def _add_finding(finding: Finding) -> None:
 
 def take_findings() -> list[Finding]:
     """The findings since the last call."""
-    if _state.watches_pages:
-        _note_late_use(None, _OK)
+    if _state.was_called and _state.watches_pages:
+        _state.was_called = False
+        for hit in forbidden_pages.take_late_hits():
+            _add_late_use(hit, None, _OK)
     taken, _state.findings = _state.findings, []
     return taken
 
@@ -1625,6 +1709,7 @@ def environment() -> dict[str, str]:
 def forget_everything() -> None:
     """Test hook: behave like a new process."""
     global _state
+    forbidden_pages.take_late_hits()
     _state = _State()
 
 

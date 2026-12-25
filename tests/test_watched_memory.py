@@ -21,7 +21,7 @@ from pkcs11_check.cli import test_cmd
 from pkcs11_check.raw import forbidden_pages, known_state, pointer_fields, red_zones
 from pkcs11_check.raw import pack_mechanisms as packers
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11
+from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11, constant_name
 from pkcs11_check.raw.pack import (
     _mech_struct,
     attr_bytes,
@@ -864,10 +864,10 @@ _WHERE = "argument 4 (CK_BYTE_PTR)"
 @pytest.mark.parametrize(
     ("written", "reported", "says"),
     [
-        (0, 32, f"reported 32 bytes of output in {_WHERE} and wrote none of them"),
+        (0, 32, f"reported 32 bytes of output in {_WHERE} and did not write any of them"),
         (0, 4, "reported 4 bytes of output"),
-        (16, 32, "and wrote not the last 16 of them"),
-        (24, 32, "and wrote not the last 8 of them"),
+        (16, 32, "and did not write the last 16 of them"),
+        (24, 32, "and did not write the last 8 of them"),
         (0, 0, ""),
         (32, 32, ""),
         (20, 20, ""),
@@ -988,7 +988,9 @@ def test_the_value_of_an_attribute_is_written() -> None:
     )
     assert values == [b"label" + b"\xee" * 15, b"\xee" * 20, b"\xee" * 20, b"\xee"]
     (finding,) = red_zones.take_findings()
-    assert "reported 20 bytes of output in the buffer for CKA_ID and wrote none" in finding.text
+    assert (
+        "reported 20 bytes of output in the buffer for CKA_ID and did not write any" in finding.text
+    )
     _read_values(lambda _given: None, (ck.CKA_ID, 20), rv=int(ck.CKR_OBJECT_HANDLE_INVALID))
     assert not red_zones.take_findings()
 
@@ -1010,7 +1012,7 @@ def test_a_fault_that_the_test_has_seen_is_one_finding() -> None:
     _digest_into(_writes(0, 32))
     _record_red_zones(SimpleNamespace(when="call", outcome="failed"))
     (only,) = C.get_records()
-    assert only.detail is not None and "wrote none of them" in only.detail["output"]
+    assert only.detail is not None and "did not write any of them" in only.detail["output"]
     C.clear()
     _digest_into(_writes(0, 32))
     red_zones.end_of_test()
@@ -1031,6 +1033,71 @@ def test_without_the_setting_nothing_is_filled() -> None:
 
     assert _digest_into(_module(C_Digest=digest)) == b"\xee" * 32 == seen[0]
     assert not red_zones.take_findings()
+
+
+# -- templates that come again and again --------------------------------------------------
+
+_ROWS = {
+    ck.CKA_CLASS: bytes(CK_ULONG(4)),
+    ck.CKA_KEY_TYPE: bytes(CK_ULONG(31)),
+    ck.CKA_TOKEN: b"\0",
+    ck.CKA_ENCRYPT: b"\1",
+    ck.CKA_LABEL: b"a label",
+    ck.CKA_ID: bytes(range(17)),
+    ck.CKA_VALUE: bytes(range(32)),
+    ck.CKA_DECRYPT: b"\1",
+    ck.CKA_APPLICATION: b"",
+}
+
+
+def _create_often(times: int, use: Callable[[Any], object]) -> Any:
+    """Make the same kind of object again and again. Returns the last template."""
+
+    def create(_session: int, rows: Any, count: int, _handle: Any) -> int:
+        seen = {
+            rows[i].type: ctypes.string_at(rows[i].pValue, rows[i].ulValueLen) for i in range(count)
+        }
+        assert seen == _ROWS
+        use(rows)
+        return OK
+
+    raw, handle = _module(C_CreateObject=create), CK_ULONG()
+    for _ in range(times):
+        given = template(*(attr_bytes(kind, value) for kind, value in _ROWS.items()))
+        assert raw.C_CreateObject(SESSION, given.array, given.count, ctypes.byref(handle)) == OK
+    return given
+
+
+def test_the_values_of_a_repeated_template_arrive() -> None:
+    _create_often(6 * red_zones._START_EVERY, lambda _rows: None)
+    assert not red_zones.take_findings() and not red_zones.left_out()
+
+
+@watched
+@pytest.mark.parametrize("row", range(len(_ROWS)))
+def test_each_value_is_still_beside_a_page_now_and_then(row: int) -> None:
+    def one_more(rows: Any) -> None:
+        ctypes.string_at(rows[row].pValue + rows[row].ulValueLen, 1)
+
+    _create_often(2, one_more)  # one of them may be at the other side of its page
+    assert len(red_zones.take_findings()) == 1, "in full the first times"
+    _create_often(red_zones._START_EVERY, lambda _rows: None)
+    red_zones._state.seen.clear()
+    _create_often(2 * red_zones._ALONE, one_more)
+    (finding,) = red_zones.take_findings()
+    assert f"points to for {constant_name(list(_ROWS)[row], 'CKA_')}, which" in finding.text
+
+
+def test_a_changed_value_among_others_changes_the_original() -> None:
+    def change(rows: Any) -> None:
+        for i in (4, 5):
+            ctypes.memset(rows[i].pValue + 1, 0x5A, 1)
+
+    _create_often(red_zones._START_EVERY, lambda _rows: None)
+    given = _create_often(1, change)
+    values = [ctypes.string_at(row.pValue, row.ulValueLen) for row in given.array[4:6]]
+    assert values == [b"aZlabel", b"\0Z" + bytes(range(2, 17))]
+    assert {each.how for each in red_zones.take_findings()} == {"changed"}
 
 
 # -- after the call -----------------------------------------------------------------------
@@ -1075,9 +1142,9 @@ def test_a_pointer_that_is_used_later_is_found() -> None:
     )
     assert finding.mechanism == "CKM_AES_CBC"
     assert finding.text == (
-        "C_EncryptInit (CKM_AES_CBC) has returned, and later the module read data that argument 2 "
-        "(CK_MECHANISM_PTR) points to with pParameter, during C_EncryptUpdate: the application may "
-        "have freed it"
+        "C_EncryptInit (CKM_AES_CBC) has returned, and later, at the latest in C_EncryptUpdate, "
+        "the module read data that argument 2 (CK_MECHANISM_PTR) points to with pParameter: the "
+        "application may have freed it"
     )
 
 
@@ -1116,11 +1183,11 @@ def _give_template(raw: Any) -> None:
 _KEPT: dict[str, tuple[Any, str]] = {
     "template": (
         ("C_CreateObject", _give_template, lambda _s, rows, _n, _h: _address(rows)),
-        f"{_ATTRIBUTES}, during",
+        f"{_ATTRIBUTES}: the app",
     ),
     "value": (
         ("C_CreateObject", _give_template, lambda _s, rows, _n, _h: rows[0].pValue),
-        f"data that {_ATTRIBUTES} points to for CKA_LABEL, during",
+        f"data that {_ATTRIBUTES} points to for CKA_LABEL: the app",
     ),
     "PIN": (
         (
@@ -1128,7 +1195,7 @@ _KEPT: dict[str, tuple[Any, str]] = {
             lambda raw: raw.C_Login(SESSION, 1, _bytes(b"1234"), 4),
             lambda _s, _u, pin, _n: _address(pin),
         ),
-        "argument 3 (CK_UTF8CHAR_PTR), during",
+        "argument 3 (CK_UTF8CHAR_PTR): the app",
     ),
     "output": (
         (
@@ -1136,7 +1203,7 @@ _KEPT: dict[str, tuple[Any, str]] = {
             lambda raw: raw.C_GenerateRandom(SESSION, _bytes(b"123"), 3),
             lambda _s, out, _n: _address(out),
         ),
-        "argument 2 (CK_BYTE_PTR), during",
+        "argument 2 (CK_BYTE_PTR): the app",
     ),
 }
 
@@ -1157,7 +1224,7 @@ def test_every_kind_of_buffer_is_watched_after_the_call(
     raw.C_DestroyObject(SESSION, 0)
     (finding,) = red_zones.take_findings()
     verb = "read" if access == 1 else "wrote to"
-    assert f"later the module {verb} {says} C_DestroyObject" in finding.text
+    assert f"later the module {verb} {says}" in finding.text
     assert finding.outside == (access == 2)
 
 
@@ -1176,6 +1243,7 @@ def test_a_use_between_two_calls_is_found_at_the_end_of_the_test() -> None:
     assert finding.text.endswith("argument 2 (CK_BYTE_PTR): the application may have freed it")
     red_zones.end_of_test()
     ctypes.memset(addresses[0], 1, 1)
+    raw.C_GenerateRandom(SESSION, _bytes(bytes(8)), 8)
     (finding,) = red_zones.take_findings()
     assert finding.text.endswith("The first call was in an earlier test")
     assert finding.how == "wrote later"
