@@ -11,6 +11,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError
 from tests._plain_cli_runner import PIPED
 
 _NODE = "testcases/test_probe.py::test_digest"
@@ -139,3 +140,32 @@ def test_without_results_the_functions_are_unknown(report: Any) -> None:
     text = report("summary", None)
     assert "Functions: unknown without --results" in text
     assert "0/104" not in text
+
+
+@pytest.mark.parametrize("error", [InfoQueryCrashError(-11), InfoQueryError("it went away")])
+def test_a_module_that_gives_no_answer_still_gets_its_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def ask(*_args: Any, **_options: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", ask)
+    (tmp_path / "module.so").touch()
+    (tmp_path / "results.json").write_text(
+        json.dumps({"kind": "test-run", "units": [], "coverage": _coverage()}), encoding="utf-8"
+    )
+    arguments = ["compliance-report", "-m", str(tmp_path / "module.so")]
+    result = PIPED.invoke(app, [*arguments, "--results", str(tmp_path / "results.json")])
+    assert result.exit_code == 3 and str(error) in result.stderr
+    data = json.loads(result.stdout)
+    assert str(error) in data["mechanisms_error"] and data["interface_version"] == "unknown"
+    assert set(data["mechanisms"].values()) == {"ERROR"}
+    assert data["aggregate"]["mechanisms_supported"] is None
+    assert data["aggregate"]["functions_called"] == 3
+
+
+@pytest.mark.parametrize("command", ["info", "compliance-report"])
+def test_an_error_is_not_in_the_output(tmp_path: Path, command: str) -> None:
+    result = PIPED.invoke(app, [command, "-m", str(tmp_path / "missing.so")])
+    assert result.exit_code == 3
+    assert result.stdout == "" and "Module not found" in result.stderr

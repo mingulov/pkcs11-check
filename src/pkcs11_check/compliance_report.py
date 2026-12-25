@@ -2492,6 +2492,12 @@ def collect_compliance_module_probe(
     }
 
 
+def unknown_module_probe(error: str) -> dict[str, Any]:
+    """The probe of a module that gave no answer: what a run found is still reported."""
+    unknown = {name: "ERROR" for name in STANDARD_MECHANISMS}
+    return {"interface_version": "unknown", **_MechanismProbe(unknown, error).as_probe()}
+
+
 def generate_report(
     module_path: str,
     module: Any = None,
