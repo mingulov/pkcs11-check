@@ -1,18 +1,18 @@
 {
   "receipt_contract_v": 1,
-  "p11lab_ref": "PENDING-P11LAB",
-  "evaluator_fw_ref": "PENDING-P11LAB",
-  "baseline_fw_sha": "PENDING-P11LAB",
+  "p11lab_ref": "PENDING",
+  "evaluator_fw_ref": "PENDING",
+  "baseline_fw_sha": "PENDING",
   "tiers": {
     "pr-smoke": {
       "lanes": [
         "softhsm2"
       ],
       "quorum": {
-        "note": "TBD-E5"
+        "note": "not decided yet"
       },
       "budgets": {
-        "note": "TBD-E5"
+        "note": "not decided yet"
       }
     },
     "nightly": {
@@ -22,10 +22,10 @@
         "nss"
       ],
       "quorum": {
-        "note": "TBD-E5"
+        "note": "not decided yet"
       },
       "budgets": {
-        "note": "TBD-E5"
+        "note": "not decided yet"
       }
     },
     "release": {
@@ -37,10 +37,10 @@
         "opencryptoki"
       ],
       "quorum": {
-        "note": "TBD-E5"
+        "note": "not decided yet"
       },
       "budgets": {
-        "note": "TBD-E5"
+        "note": "not decided yet"
       }
     }
   }

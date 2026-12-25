@@ -90,19 +90,12 @@ the check itself runs on the deterministic opencryptoki-ASan positive
 control below. The plain-lane legs stay green and are NOT sensitivity
 evidence.
 
-External prerequisite (pinned; lane sources live workspace-side, not
-in this repo): workspace commit `e8ca31d` or later with
-`docs/execution/2026-12-10-0311-lanepin/` unchanged, image
-`ock-asan-pin-probe:latest` ID
+Prerequisite: a container image with opencryptoki and OpenSSL built with
+ASan and UBSan. Its Dockerfile is not part of this repository. The control was
+last run with the image `ock-asan-pin-probe:latest`, ID
 `sha256:cefbe2b27fff2a8f1e656e55778810dc5d7daa2aa2766cf00f9fe7592ea0ed63`
 (opencryptoki `cb3c2e0a2cbf380fafb7b17e95e959570c0e184a`, OpenSSL 4.0.2,
-ASan+UBSan). Rebuild from the pinned tree with:
-`docker build -f docker/opencryptoki/Dockerfile.master-asan --build-arg
-PKCS11_CHECK_BUILD_JOBS=8 --build-arg
-OPENCRYPTOKI_COMMIT=cb3c2e0a2cbf380fafb7b17e95e959570c0e184a -t
-ock-asan-pin-probe .`
-(run from the root of the pinned tree; the pin mechanism is
-`docker/opencryptoki/checkout-opencryptoki.sh`).
+ASan+UBSan).
 
 Each leg is one fresh container with a fresh token. The framework
 checkout under test is bind-mounted (identify it per run: branch +

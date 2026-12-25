@@ -5351,7 +5351,7 @@ def test_command(
         1,
         "--sessions",
         "-s",
-        help="Concurrent sessions (U13: dead knob, ignored; kept so old scripts still parse)",
+        help="No effect; kept so that old scripts still parse",
         hidden=True,
     ),
     timeout: int = typer.Option(180, "--timeout", "-t", min=1, help="Per-test timeout (seconds)"),
@@ -5393,7 +5393,7 @@ def test_command(
     ckr_strict: bool = typer.Option(
         False,
         "--ckr-strict",
-        help="Strict CKR compliance: spec deviations are test failures, not notes",
+        help="Return codes that the CKR tables allow but do not prefer fail instead of xfail",
         rich_help_panel="Advanced",
     ),
     output: ReportChoice = typer.Option(
@@ -5418,7 +5418,7 @@ def test_command(
         help="Fail if a reviewed case now passes.",
     ),
     shard_plan: Path | None = typer.Option(
-        None, "--shard-plan", help="Execute one shard of a verified shard plan (CI4 planned mode)"
+        None, "--shard-plan", help="Run one shard of a plan made by plan-shards"
     ),
     shard_index: int | None = typer.Option(
         None, "--shard-index", help="Shard index within the plan"

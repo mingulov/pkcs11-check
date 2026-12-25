@@ -244,7 +244,9 @@ def evidence_export_command(
     lane_os: str = typer.Option("", "--lane-os", help="Lane OS echoed into the header"),
     lane_arch: str = typer.Option("", "--lane-arch", help="Lane arch echoed into the header"),
     framework_sha: str = typer.Option("", "--framework-sha", help="Framework SHA identity"),
-    p11lab_sha: str = typer.Option("", "--p11lab-sha", help="p11lab SHA identity"),
+    p11lab_sha: str = typer.Option(
+        "", "--p11lab-sha", help="Commit of the repository that started the lane"
+    ),
     image_digest: str = typer.Option("", "--image-digest", help="Image digest identity"),
     corpus_hash: str = typer.Option("", "--corpus-hash", help="Corpus hash identity"),
     disabled_hash: str = typer.Option("", "--disabled-hash", help="Disabled-set hash identity"),

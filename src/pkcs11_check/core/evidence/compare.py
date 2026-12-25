@@ -27,8 +27,8 @@ unmapped verdict.
 
 OUT OF SCOPE (explicitly not implemented here): baseline
 freshness/replay (receipt/E4 domain); settle-N identical ledgers
-(orchestration, p11lab side); traceback-excerpt CONTENT (raw-stream
-access, p11lab side -- fw summaries carry LOCATORS); QEMU/platform
+(orchestration); traceback-excerpt CONTENT (raw-stream
+access -- the summaries here carry LOCATORS); QEMU/platform
 masking (admission/provenance); stop rules for repeats.
 """
 

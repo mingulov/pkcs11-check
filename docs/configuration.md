@@ -224,8 +224,8 @@ itself): `PKCS11_CHECK_BUILD_PROVENANCE`,
 `PKCS11_CHECK_RV_TRACE_JOURNAL`, `PKCS11_CHECK_RV_TRACE_JOURNAL_DIR`,
 `PKCS11_CHECK_SELECTION_MANIFEST`, `PKCS11_CHECK_STATE_INLINE_RECORDS`,
 `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_CONF_ENV`,
-`PKCS11_CHECK_TOKEN_MINT_CMD`, `PKCS11_CHECK_UNIT_CHILD`. This list rots;
-the authoritative inventory is always
+`PKCS11_CHECK_TOKEN_MINT_CMD`, `PKCS11_CHECK_UNIT_CHILD`. The list can be
+incomplete; this command gives the current one:
 `grep -rho 'PKCS11_CHECK_[A-Z0-9_]*' src/ --include='*.py' | sort -u`.
 
 ## When a setting seems to be ignored

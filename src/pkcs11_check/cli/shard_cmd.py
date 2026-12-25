@@ -277,7 +277,7 @@ def _merge_planned_command(
     review: Review | None = None,
     case_junit: bool = False,
 ) -> None:
-    """Strict planned merge (CI5): precedence invalid(2, no publication)
+    """Strict planned merge: precedence invalid(2, no publication)
     > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
     (1) > clean (0)."""
     try:
@@ -401,7 +401,7 @@ def merge_shards_command(
     plan: Path | None = typer.Option(
         None,
         "--plan",
-        help="Expected shard plan (plan.json); strict planned merge (CI5)",
+        help="Expected shard plan (plan.json); the merge refuses anything else",
     ),
     case_junit: bool = typer.Option(
         False,
