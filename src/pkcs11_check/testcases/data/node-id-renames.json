@@ -60,6 +60,116 @@
       "reassess": false,
       "release": "0.4.0",
       "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_aria.py::TestARIAKeyDerivation::test_aria_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_aria.py::TestARIAKeyDerivation::test_aria_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_camellia.py::TestCAMELLIAKeyDerivation::test_camellia_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_camellia.py::TestCAMELLIAKeyDerivation::test_camellia_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_seed.py::TestSEEDKeyDerivation::test_seed_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_seed.py::TestSEEDKeyDerivation::test_seed_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_des_kdf.py::test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des3_ecb_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_encrypt_data_kdf.py::test_the_derived_key_is_the_ciphertext checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_des.py::TestDESKeyDerivation::test_des3_cbc_encrypt_data_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_des_kdf.py::test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates checks the derived value",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [
+        "testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_master_key_derive_dh"
+      ],
+      "old": "testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_master_key_derive_dh_availability",
+      "reason": "only looked whether the module lists the mechanism; now it is called and its result checked",
+      "reassess": true,
+      "release": "0.4.0",
+      "type": "rename"
+    },
+    {
+      "new": [
+        "testcases/test_uncommon_mechanisms.py::test_ec_key_pair_with_extra_bits_signs"
+      ],
+      "old": "testcases/test_remaining_gaps.py::TestTier1Stragglers::test_ec_key_pair_gen_w_extra_bits_availability",
+      "reason": "only looked whether the module lists the mechanism; now it is called and its result checked",
+      "reassess": true,
+      "release": "0.4.0",
+      "type": "rename"
+    },
+    {
+      "new": [
+        "testcases/test_uncommon_mechanisms.py::test_external_mu_from_the_hash_of_the_key"
+      ],
+      "old": "testcases/test_remaining_gaps.py::TestMlDsaExternalMu::test_external_mu_gen_availability",
+      "reason": "only looked whether the module lists the mechanism; now it is called and its result checked",
+      "reassess": true,
+      "release": "0.4.0",
+      "type": "rename"
     }
   ],
   "schema": 1

@@ -145,7 +145,7 @@ class TestGuardCollector:
         assert STUB_RECIPE_VERSION == 2
         repo_root = Path(__file__).resolve().parents[1]
         got = collect_guard_ids(repo_root=repo_root)
-        assert len(got.test_level_ids) == 2568
+        assert len(got.test_level_ids) == 2569
         stateful = "testcases/test_stateful.py::"
         assert {nid for nid in got.ids if nid.startswith(stateful)} == {
             f"{stateful}test_generate_use_destroy_cycle",
@@ -180,7 +180,7 @@ class TestGuardCollector:
         # ACVP files census: every test module under testcases/acvp/ collects
         # at least one id under the stub (23 on this tree; the on-disk
         # cross-check below trips loudly if the subtree gains/loses a module).
-        assert len(got.files_collected) == 23
+        assert len(got.files_collected) == 24
         acvp_root = repo_root / "src" / "pkcs11_check" / "testcases" / "acvp"
         on_disk = frozenset(
             "testcases/acvp/" + path.relative_to(acvp_root).as_posix()
@@ -245,9 +245,9 @@ class TestGuardCollector:
         monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
         default = collect_guard_ids(repo_root=repo_root)
         assert autoload_off == default
-        assert len(default.test_level_ids) == 2568
+        assert len(default.test_level_ids) == 2569
         assert default.skips == ()
-        assert len(default.files_collected) == 23
+        assert len(default.files_collected) == 24
 
 
 # --- 0.3.8 Task 2 slice 1: literal target transport ---
