@@ -160,7 +160,7 @@ def test_no_single_result_is_not_a_pass(stdout: str) -> None:
     before = len(get_records())
     with pytest.raises(pytest.fail.Exception):
         tests._result(_ended(0, stdout), "threading:digest")
-    assert get_records()[before].reason == "harness_error"
+    assert get_records()[before].reason == "probe_incomplete"
 
 
 class _Module:
