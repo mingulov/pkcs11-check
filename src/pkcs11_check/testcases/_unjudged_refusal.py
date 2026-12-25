@@ -20,14 +20,12 @@ from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import (
     ABOUT_OBJECTS,
-    ASSUMED_NEW,
     Asked,
     CkrAssertionError,
     ObjectCall,
     ckr_name,
     is_refusal,
     note_accepted,
-    note_request,
     refusal_name,
     same_was_accepted,
     was_accepted,
@@ -37,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKU_USER,
 )
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -204,6 +203,14 @@ def record_worked_before(kind: ObjectCall) -> Classification:
     )
 
 
+def probe_session(pin: str | None) -> tuple[object, ...]:
+    """The state of the session that a probe process with `Level.LOGIN` works in.
+
+    For the `ObjectCall` of a refusal that a probe tells only by its code.
+    """
+    return (-1, True, None if pin is None else int(CKU_USER))
+
+
 class MissingCall(NamedTuple):
     """A call for which the module said that it has no function."""
 
@@ -213,7 +220,11 @@ class MissingCall(NamedTuple):
 
 
 def missing_call(call: ObjectCall) -> MissingCall:
-    """Judge the refusal of ``call`` now, for a test that skips because of it, or a later one."""
+    """Judge the refusal of ``call`` now, for a test that skips because of it, or a later one.
+
+    This is also where the end of the run is told of it: the refusal came in this test, and
+    what an earlier file had accepted counts from here.
+    """
     return MissingCall(call, same_was_accepted(call))
 
 
@@ -230,14 +241,14 @@ def skip_missing(reason: str, first: MissingCall, *others: MissingCall) -> NoRet
 
     For an answer that came as a plain code or is remembered. A skip that is raised while
     a `CkrAssertionError` is handled gets the same treatment from the plugin.
+
+    The reason names one call, because `describe_missing_functions` counts the test once: the
+    one that worked before, which is the finding, or the first.
     """
-    for each in (first, *others):
-        if each.worked:
-            record_worked_before(each.call)
-            break
-        # An earlier file may have had it accepted: that goes for each test that relies on it.
-        note_request(ASSUMED_NEW, *([each.call] if each.call.session is not None else []))
-    pytest.skip(f"{reason} {tag(first.call)}")
+    named = next((each for each in (first, *others) if each.worked), first)
+    if named.worked:
+        record_worked_before(named.call)
+    pytest.skip(f"{reason} {tag(named.call)}")
 
 
 _ANOTHER_PROCESS = object()

@@ -84,6 +84,17 @@ def test_only_the_last_mark_of_a_reason_counts() -> None:
             rv.ObjectCall("C_CreateObject", None, 0x80000001, 0x80000002),
             "C_CreateObject for class 0x80000001 type 0x80000002",
         ),
+        (
+            rv.ObjectCall(
+                "C_CreateObject",
+                object_class=ck.CKO_DATA,
+                token=0,
+                private=0,
+                attributes=(int(ck.CKA_TRUSTED), 0x80000003),
+            ),
+            "C_CreateObject for CKO_DATA as public object with CKA_TRUSTED and attribute "
+            "0x80000003",
+        ),
     ],
 )
 def test_the_mark_names_what_was_asked(call: rv.ObjectCall, words: str) -> None:
