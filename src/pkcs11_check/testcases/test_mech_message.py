@@ -89,6 +89,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
@@ -1517,7 +1518,6 @@ class TestMessageEncrypt:
 
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
         from pkcs11_check.raw.recipes import get_mechanism_info
         from pkcs11_check.raw.types_std import (
             CK_ULONG,
@@ -1550,27 +1550,41 @@ class TestMessageEncrypt:
             attrs={CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True},
         )
         try:
-            iv = bytes(range(12))
             aad = b"message multipart aad"
             plaintext = b"structured multipart AES-GCM"
-            packed = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
-            params = packed.params
+            aad_buf = to_ubyte_buf(aad)
 
-            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", packed, key)
-            _judge_message_start(rv, "C_MessageEncryptInit", "CKM_AES_GCM")
-            with _ended_on_failure(rs, "C_MessageEncryptFinal"):
-                aad_buf = to_ubyte_buf(aad)
-                rv = rs.raw.C_EncryptMessageBegin(
-                    rs.sh,
-                    byref(params),
-                    ctypes.sizeof(params),
-                    aad_buf,
-                    len(aad),
+            def begin(generator: CKG) -> tuple[str, int, PackedMechanism]:
+                """Start an operation and its message; a refused message ends the operation."""
+                packed = message_params(
+                    generated_iv.GCM,
+                    bytes(range(12)),
+                    data_len=len(plaintext),
+                    generator=generator,
                 )
-                if rv == CKR_FUNCTION_NOT_SUPPORTED:
-                    _multipart_messages_missing(info["flags"])
-                assert rv == CKR_OK, f"C_EncryptMessageBegin failed: 0x{rv:08x}"
+                function = "C_MessageEncryptInit"
+                rv = start_message(rs.raw, rs.sh, function, packed, key)
+                if rv == CKR_OK:
+                    with _ended_on_failure(rs, "C_MessageEncryptFinal"):
+                        function = "C_EncryptMessageBegin"
+                        size = ctypes.sizeof(packed.params)
+                        rv = rs.raw.C_EncryptMessageBegin(
+                            rs.sh, byref(packed.params), size, aad_buf, len(aad)
+                        )
+                    if rv != CKR_OK:
+                        end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
+                return function, int(rv), packed
 
+            function, rv, packed = with_any_iv(
+                "C_EncryptMessage", CKM_AES_GCM, begin, lambda answer: answer[1]
+            )
+            params = packed.params
+            if function == "C_MessageEncryptInit":
+                _judge_message_start(rv, function, "CKM_AES_GCM")
+            if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                _multipart_messages_missing(info["flags"])
+            assert rv == CKR_OK, f"C_EncryptMessageBegin failed: 0x{rv:08x}"
+            with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 plaintext_buf = to_ubyte_buf(plaintext)
                 ciphertext_len = CK_ULONG(len(plaintext))
                 ciphertext_buf = (ctypes.c_ubyte * ciphertext_len.value)()
@@ -1592,6 +1606,7 @@ class TestMessageEncrypt:
             ciphertext = bytes(ciphertext_buf[: ciphertext_len.value])
             tag = packed.buffer_bytes("tag")
             assert ciphertext != plaintext
+            iv = packed.buffer_bytes("iv")  # made by the module if it takes none of the client
             assert AESGCM(key_bytes).decrypt(iv, ciphertext + tag, aad) == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1672,64 +1687,63 @@ class TestMessageEncrypt:
         try:
             # --- Encrypt side ---
             evidence["encryption"] = "attempted"
-            init_iv = os.urandom(12)
-            init_mech = mech_gcm_message(CKM_AES_GCM, init_iv, tag_bits=128)
-            rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", init_mech, key)
-            _judge_message_start(rv, "C_MessageEncryptInit", "CKM_AES_GCM")
+            plaintext = b"Hello message-based AEAD!"
+            aad = b"additional-data"
+            pt_buf = to_ubyte_buf(plaintext)
+            aad_buf = to_ubyte_buf(aad)
+            # Build per-message CK_GCM_MESSAGE_PARAMS for C_EncryptMessage.
+            # A fresh IV is required for each message; pTag receives the auth tag.
+            iv_buf = (ctypes.c_ubyte * 12)(*os.urandom(12))
+            tag_buf = (ctypes.c_ubyte * 16)()
+            msg_params = CK_GCM_MESSAGE_PARAMS()
+            msg_params.pIv = ctypes.cast(iv_buf, ctypes.c_void_p)
+            msg_params.ulIvLen = 12
+            msg_params.ulIvFixedBits = 0
+            msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
+            msg_params.ulTagBits = 128
+
+            def encrypt(generator: CKG) -> tuple[str, int, bytes]:
+                """Init, size query and message; a refused message ends the operation."""
+                msg_params.ivGenerator = generator
+                init_mech = mech_gcm_message(
+                    CKM_AES_GCM, os.urandom(12), iv_generator=generator, tag_bits=128
+                )
+                rv = start_message(rs.raw, rs.sh, "C_MessageEncryptInit", init_mech, key)
+                if rv != CKR_OK:
+                    return "C_MessageEncryptInit", int(rv), b""
+                ct_buf, ct_len = None, CK_ULONG(0)
+                with _ended_on_failure(rs, "C_MessageEncryptFinal"):
+                    for step in ("C_EncryptMessage (size query)", "C_EncryptMessage"):
+                        # The size query may have changed the pointer.
+                        msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
+                        rv = rs.raw.C_EncryptMessage(
+                            rs.sh,
+                            byref(msg_params),
+                            ctypes.sizeof(msg_params),
+                            aad_buf,
+                            len(aad),
+                            pt_buf,
+                            len(plaintext),
+                            ct_buf,
+                            byref(ct_len),
+                        )
+                        if rv != CKR_OK:
+                            break
+                        if ct_buf is None:
+                            ct_buf = (ctypes.c_ubyte * ct_len.value)()
+                if rv != CKR_OK:
+                    end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
+                return step, int(rv), bytes(ct_buf or b"")[: ct_len.value]
+
+            step, rv, ciphertext = with_any_iv(
+                "C_EncryptMessage", CKM_AES_GCM, encrypt, lambda answer: answer[1]
+            )
+            if step == "C_MessageEncryptInit":
+                _judge_message_start(rv, step, "CKM_AES_GCM")
+            assert rv == CKR_OK, f"{step} failed: 0x{rv:08x}"
+            # The IV is the one of the module if it takes none of the client.
+            msg_iv, auth_tag = bytes(iv_buf), bytes(tag_buf)
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
-                # Build per-message CK_GCM_MESSAGE_PARAMS for C_EncryptMessage.
-                # A fresh IV is required for each message; pTag receives the auth tag.
-                from pkcs11_check.raw.types_std import CK_GCM_MESSAGE_PARAMS
-
-                msg_iv = os.urandom(12)
-                iv_buf = (ctypes.c_ubyte * 12)(*msg_iv)
-                tag_buf = (ctypes.c_ubyte * 16)()
-                msg_params = CK_GCM_MESSAGE_PARAMS()
-                msg_params.pIv = ctypes.cast(iv_buf, ctypes.c_void_p)
-                msg_params.ulIvLen = 12
-                msg_params.ulIvFixedBits = 0
-                msg_params.ivGenerator = 0
-                msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
-                msg_params.ulTagBits = 128
-
-                plaintext = b"Hello message-based AEAD!"
-                aad = b"additional-data"
-                pt_buf = to_ubyte_buf(plaintext)
-                aad_buf = to_ubyte_buf(aad)
-
-                # Size query
-                ct_len = CK_ULONG(0)
-                rv = rs.raw.C_EncryptMessage(
-                    rs.sh,
-                    byref(msg_params),
-                    ctypes.sizeof(msg_params),
-                    aad_buf,
-                    len(aad),
-                    pt_buf,
-                    len(plaintext),
-                    None,
-                    byref(ct_len),
-                )
-                assert rv == CKR_OK, f"C_EncryptMessage (size query) failed: 0x{rv:08x}"
-
-                ct_buf = (ctypes.c_ubyte * ct_len.value)()
-                # Reset pTag pointer -- may have been updated during size query
-                msg_params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
-                rv = rs.raw.C_EncryptMessage(
-                    rs.sh,
-                    byref(msg_params),
-                    ctypes.sizeof(msg_params),
-                    aad_buf,
-                    len(aad),
-                    pt_buf,
-                    len(plaintext),
-                    ct_buf,
-                    byref(ct_len),
-                )
-                assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
-                ciphertext = bytes(ct_buf[: ct_len.value])
-                auth_tag = bytes(tag_buf)
-
                 rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
