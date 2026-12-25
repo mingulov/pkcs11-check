@@ -88,7 +88,7 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 **What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
 
-**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. Requests are equal if everything that a module may look at is equal, also the state of the session. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
+**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
 
 **A module that stops taking objects.** After a refused import, an object like one that the same token accepted earlier in the run is sent, and the test fails if it is refused now. It gets a new label and ID, and a secret key a new value, because a module may allow each of them only once. That finding belongs to the token where it happened. **With several workers a module that stops taking objects at some point can pass**, because each token then sees fewer objects: if no such object was accepted on that token before, there is nothing to compare with. Test such a module with one worker. With `--isolation none` it can fail more tests, because one process also remembers the private keys, which are never written down for another one. A module that answers the same request in the same way every time gets the same results with any number of tokens.
 
@@ -296,6 +296,16 @@ bytes without a download. For a restore add `--expect-receipt HEX`
 from a trusted parent. An older unstamped directory can still be current
 for fetch yet not qualify for transfer. On a miss prepare into a new empty
 directory before planning. Never re-fetch on a worker of an existing plan.
+
+## Other `test` options
+
+| Option | Meaning |
+|---|---|
+| `--ckr-strict` | A return code that differs from the specification is a failure, not a note |
+| `--junit-file PATH` | Also write JUnit XML; needs `--output json` |
+| `--no-collection-cache` | Collect the tests again instead of using the cached collection |
+
+`pkcs11-check fetch-data --checksums` downloads the sources and prints their SHA-256. Every option of a command is listed by its `--help`.
 
 ## Disabled-tests file
 
@@ -668,4 +678,4 @@ The framework validates the manifest before execution. Any count mismatch, diges
 
 The `--slot` option is a position in the ordered list of slots with a token, not a numeric slot ID. If this position changes between local preflight and session setup, select the intended token again; the harness does not fall back to another slot. A partial reply does not turn an unwritten array entry into slot zero.
 
-On a successful open, the harness checks that the returned session handle is usable and fully observable. If a byte is indistinguishable from an untouched output byte, the handle remains unconfirmed. Even a legitimate handle can be ambiguous in this way. The harness does not repeat the open, log in or close an ambiguous handle. This conservative result is not proof of a provider defect.
+On a successful open, the harness checks that the module wrote the session handle. A handle that is zero, not written, or written only in part is not used: the harness does not repeat the open, log in or close it. With 32-bit handles a write of two bytes is not told apart from a full one.

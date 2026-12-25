@@ -743,6 +743,8 @@ unfiltered run. For strict validation use `plan-shards`, not this projection.
 Legacy `merge-shards` without `--plan` keeps working for legacy
 shard directories and refuses receipt-bearing planned directories
 with exit 2 -- planned evidence must go through the strict path.
+Such a merge also warns, marks the run incomplete and exits 1 when a shard's `report.jsonl` lacks
+results that its `results.json` counts.
 
 In legacy jobs, pass `--expect N` to detect a directory omitted from the
 argument list. For example, `merge-shards --expect 2 -o merged job-a`
