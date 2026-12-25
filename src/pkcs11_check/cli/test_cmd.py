@@ -163,6 +163,7 @@ from pkcs11_check.core.file_runner import (
     announce_provisioning,
     announce_run_limits,
     append_junit_incomplete_case,
+    append_junit_run_limits,
     discover_auto_isolation_units,
     discover_pytest_units,
     extract_call_counters_from_jsonl,
@@ -3009,7 +3010,7 @@ def _assemble_json_artifacts_from_jsonl(
         quality_report_evidence=quality_report_evidence,
     )
     if junit_path is not None:
-        write_junit_from_results_payload(junit_path, results_payload)
+        write_junit_from_results_payload(junit_path, {**results_payload, "coverage": coverage_data})
     announce_run_limits(results_payload.get("units", ()), coverage_data)
     return results_payload
 
@@ -7711,6 +7712,7 @@ def test_command(
                 jsonl_path
             )
             none_scan = (file_counts, markers_by_target, completion)
+            coverage = extract_coverage_from_jsonl(jsonl_path)
             jsonl_path.unlink(missing_ok=True)
             # Damaged preflight evidence also makes the run incomplete.
             evidence_complete = completion_verified and completion.complete
@@ -7722,6 +7724,9 @@ def test_command(
             if not evidence_complete and output == "rich":
                 console.print(f"[red]INCOMPLETE[/red] non-isolated pytest run: {incomplete_cause}")
             junit_path = Path(output_file or "pkcs11-check-results.xml")
+            announce_run_limits([detail], coverage)
+            if output == "junit":  # a report of an incomplete run gets it when it is written
+                append_junit_run_limits(junit_path, [detail], coverage)
             if (
                 not evidence_complete
                 and output == "junit"
