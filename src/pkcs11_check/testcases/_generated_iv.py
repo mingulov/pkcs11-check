@@ -338,7 +338,7 @@ def aes_key_with_value(
     if made is not None:
         return made
     key = hidden_key()
-    length = aes_len(key, bits)
+    length = aes_len(key)
     if length == bits // 8 or (made := known(length)) is None:
         return key, None
     destroy_quietly(rs.raw, rs.sh, key)

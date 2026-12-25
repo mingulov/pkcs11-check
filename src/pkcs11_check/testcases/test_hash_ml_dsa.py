@@ -115,7 +115,7 @@ def _generate_ml_dsa_keypair(rs: Any) -> tuple[int, int]:
 
 def _parameter_set(key: int) -> int:
     """The set of ``key``: ML-DSA-65, or what the token took instead."""
-    return key_size(ML_DSA, key, CKP_ML_DSA_65)
+    return int(key_size(ML_DSA, key))
 
 
 def _hash_message(hash_name: str) -> bytes:

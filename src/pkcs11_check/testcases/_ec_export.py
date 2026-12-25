@@ -28,7 +28,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_for,
 )
-from pkcs11_check.testcases._usable_sizes import EC, SIZES, key_size
+from pkcs11_check.testcases._usable_sizes import EC, key_size
 
 
 class MalformedSignature(ValueError):  # noqa: N818
@@ -250,7 +250,7 @@ _NIST_CURVES = {
 
 def nist_curve(of: int | str) -> NistCurve:
     """The curve of this name, or of this key from ``gen_nist_keypair``."""
-    return _NIST_CURVES[of if isinstance(of, str) else key_size(EC, of, SIZES[EC][0])]
+    return _NIST_CURVES[of if isinstance(of, str) else key_size(EC, of)]
 
 
 def assert_exact_dss_width_or_classify(

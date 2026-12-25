@@ -284,7 +284,7 @@ class TestMLDSASignVerify:
                 xfail_if_known_ckr(exc, _PQC_SIGN_REJECT_RVS, "CKM_ML_DSA sign not operational")
                 raise
             host_verified = require_ml_dsa_signature(
-                key_size(ML_DSA, pub, CKP_ML_DSA_65),
+                key_size(ML_DSA, pub),
                 read_value_if_given(rs, pub, label="ML-DSA public key"),
                 _PLAINTEXT,
                 sig,

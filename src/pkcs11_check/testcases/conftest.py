@@ -794,9 +794,7 @@ def gen_aes_key_or_xfail(
         if mech != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
             return generate(bits)
         if exact:
-            key = generate(bits)
-            remember_size(AES, bits, key, asked)
-            return key
+            return remember_size(AES, bits, generate(bits), asked)
         return with_usable_size(
             AES,
             bits,
@@ -1204,9 +1202,7 @@ def gen_rsa_keypair_or_xfail(
         if bits not in SIZES[RSA]:
             return generate(bits)
         if exact:
-            pair = generate(bits)
-            remember_size(RSA, bits, pair, asked)
-            return pair
+            return remember_size(RSA, bits, generate(bits), asked)
         return with_usable_size(
             RSA, bits, generate, asked=asked, discard=discard_with(rs.raw, rs.sh)
         )[1]

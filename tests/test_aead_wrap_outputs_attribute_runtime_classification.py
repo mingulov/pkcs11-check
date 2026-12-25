@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_aead_wrap_outputs as aead
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._usable_sizes import AES, SizedKey
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +32,9 @@ def _clear_classifications() -> Generator[None, None, None]:
     C.clear()
     yield
     C.clear()
+
+
+_TARGET_KEY = SizedKey(11, AES, 128)
 
 
 def _rs(*mechanisms: str) -> SimpleNamespace:
@@ -114,7 +118,7 @@ def _patch_gcm_roundtrip(
     wrapped: tuple[bytes, bytes] = (b"wrapped 1", b"wrapped 2"),
 ) -> list[int]:
     outputs = iter(wrapped)
-    monkeypatch.setattr(aead, "_make_keys", lambda _rs, _mechanism: (10, 11, original))
+    monkeypatch.setattr(aead, "_make_keys", lambda _rs, _mechanism: (10, _TARGET_KEY, original))
     monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args, **_kwargs: None)
     mechanism = _generated(iv, "iv")
     monkeypatch.setattr(aead, "mech_gcm_wrap_generated_iv", _only_ckg_generate(mechanism))
@@ -203,7 +207,7 @@ def test_make_keys_present_malformed_value_is_structured_nonterminal_evidence(
 
     wrap_h, target, returned = aead._make_keys(_rs(), "CKM_AES_GCM")
 
-    assert (wrap_h, target, returned) == (10, 11, original)
+    assert (wrap_h, target, returned) == (10, _TARGET_KEY, original)
     assert destroyed == []
     record = C.get_records()[0]
     assert record.reason == "wrong_result"
@@ -287,7 +291,7 @@ def test_missing_target_value_uses_constant_ccm_data_length(
     monkeypatch.setattr(
         aead,
         "_make_keys",
-        lambda _rs, _mechanism: (10, 11, MISSING_ATTRIBUTE),
+        lambda _rs, _mechanism: (10, _TARGET_KEY, MISSING_ATTRIBUTE),
     )
     monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args, **_kwargs: None)
     generated = _generated(b"n" * 12, "nonce")
@@ -536,7 +540,7 @@ def test_both_generators_of_a_real_wrap(
     monkeypatch: pytest.MonkeyPatch, name: str, kind: type[_WrapToken], outcome: Any, label: str
 ) -> None:
     token = kind(name)
-    monkeypatch.setattr(aead, "_make_keys", lambda *_args: (10, 11, _TARGET))
+    monkeypatch.setattr(aead, "_make_keys", lambda *_args: (10, _TARGET_KEY, _TARGET))
     monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args: None)
     monkeypatch.setattr(aead, "wrap_key", token.wrap)
     monkeypatch.setattr(aead, "unwrap_key_for_mechanism_roundtrip", token.unwrap)

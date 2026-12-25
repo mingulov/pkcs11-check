@@ -170,6 +170,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._usable_sizes import ML_KEM, SizedKey
 from pkcs11_check.testcases.ckr import test_ckr_kem as tkem
 from pkcs11_check.testcases.ckr import test_ckr_object as tobj
 from pkcs11_check.testcases.ckr import test_ckr_wrong_key_type_hardening as twrong
@@ -2066,7 +2067,7 @@ def test_malformed_cell_inventory_is_pinned() -> None:
         "missing_modulus",
         "missing_exponent",
     )
-    assert mod.ml_kem_ciphertext_len(0) == 1088
+    assert mod.ml_kem_ciphertext_len(SizedKey(1, ML_KEM, CKP_ML_KEM_768)) == 1088
     assert mod.ML_KEM_768_SECRET_LEN == 32
 
 

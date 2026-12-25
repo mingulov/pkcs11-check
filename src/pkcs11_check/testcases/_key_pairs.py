@@ -59,6 +59,7 @@ from pkcs11_check.testcases._usable_sizes import (
     SLH_DSA,
     key_size,
     remember_size,
+    sized,
     with_usable_size,
 )
 
@@ -243,7 +244,7 @@ def gen_rsa_keypair(
         )
 
     if needs is None:
-        return usual()
+        return sized(RSA, bits, usual())
     public_uses, private_uses = recipes.rsa_usage_attrs(usage)
 
     def generate(public: Attrs, private: Attrs) -> KeyPair:
@@ -251,7 +252,7 @@ def gen_rsa_keypair(
             raw, session, bits, usage=RSAUsage(0), public_attrs=public, private_attrs=private
         )
 
-    return generate_for_use(
+    pair = generate_for_use(
         int(CKM_RSA_PKCS_KEY_PAIR_GEN),
         needs,
         {**public_uses, **(public_attrs or {})},
@@ -259,6 +260,7 @@ def gen_rsa_keypair(
         generate,
         usual,
     )
+    return sized(RSA, bits, pair)
 
 
 _PQC_KINDS = {
@@ -314,10 +316,8 @@ def with_usable_curve(
     can agree on a secret only then.
     """
     if partner:
-        curve = key_size(EC, partner, SIZES[EC][0])
-        pair = generate(encode_named_curve_parameters(curve))
-        remember_size(EC, curve, pair, asked)
-        return pair
+        curve = key_size(EC, partner)
+        return remember_size(EC, curve, generate(encode_named_curve_parameters(curve)), asked)
     return with_usable_size(
         EC,
         SIZES[EC][0],

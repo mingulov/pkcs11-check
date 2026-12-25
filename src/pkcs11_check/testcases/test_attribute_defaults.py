@@ -756,7 +756,7 @@ class TestOmittedUsageFlagDefaults:
                 return
 
             # The curve of the minimal pair above.
-            curve_oid = encode_named_curve_parameters(key_size(EC, priv, SIZES[EC][0]))
+            curve_oid = encode_named_curve_parameters(key_size(EC, priv))
             try:
                 control_pub, control_priv = gen_keypair(
                     rs.raw,

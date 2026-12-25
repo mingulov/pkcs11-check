@@ -15,7 +15,7 @@ about another request. What is remembered is therefore remembered for that reque
 test depends on what another one asked for before. A probe process gets it from its parent.
 
 A length that a test compares comes from the size of its own key: `rsa_len`, `aes_len` and the
-others take the handle.
+others take the handle, which carries the size (`SizedKey`). A copy gets it with `sized_like`.
 
 A test of one size, of a list of sizes or of a vector is ``exact``: it keeps its size.
 """
@@ -27,7 +27,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from ctypes import byref, string_at
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw import recipes
@@ -131,8 +131,6 @@ _taken: dict[_Asked, set[Any]] = {}
 _refused: dict[_Asked, dict[Any, _Refused]] = {}
 #: Requests that were refused with every size, with the usual one.
 _refused_with_all: set[tuple[_Asked, Any]] = set()
-#: The size of each key that was made here, by its kind and handle.
-_size_of: dict[tuple[str, int], Any] = {}
 
 #: Printed by a probe process that found a size, followed by what its parent has to know.
 PROBE_PREFIX = "USABLE_SIZE:"
@@ -145,7 +143,6 @@ def reset_usable_sizes() -> None:
     _taken.clear()
     _refused.clear()
     _refused_with_all.clear()
-    _size_of.clear()
     _in_a_probe = False
 
 
@@ -154,44 +151,69 @@ def _digest(asked: object) -> str:
     return hashlib.sha256(repr(asked).encode()).hexdigest()[:16]
 
 
-def _handle(key: Any) -> int:
-    return int(getattr(key, "value", key))
+class SizedKey(int):
+    """The handle of a key together with the size that the token was asked for.
 
-
-def key_size[Size](kind: str, key: Any, usual: Size) -> Size:
-    """The size of ``key``, for which the test asked with ``usual``.
-
-    ``key`` is a handle, one of the two for a pair. It is the size that the token was asked for,
-    so a key of another size is still found.
+    The size goes with the handle and is not looked up by its number: a module gives the number
+    of a destroyed key to another one.
     """
-    size: Size = _size_of.get((kind, _handle(key)), usual)
-    return size
+
+    kind: str
+    size: Any
+
+    def __new__(cls, handle: int, kind: str, size: Any) -> SizedKey:
+        key = super().__new__(cls, handle)
+        key.kind, key.size = kind, size
+        return key
 
 
-def ml_kem_ciphertext_len(key: Any) -> int:
-    """Bytes of a ciphertext for ``key``, a public or private key for which the test asked."""
-    return ML_KEM_CIPHERTEXT[int(key_size(ML_KEM, key, SIZES[ML_KEM][0]))]
+def sized[Made](kind: str, size: Any, made: Made) -> Made:
+    """``made``, a handle or a pair of them, as keys of ``size``.
+
+    For a key of known material. A key that `with_usable_size` made has its size already.
+    """
+    if isinstance(made, tuple):
+        return cast(Made, tuple(sized(kind, size, key) for key in made))
+    return cast(Made, SizedKey(made, kind, size)) if isinstance(made, int) else made
 
 
-def aes_len(key: Any, bits: int) -> int:
-    """Bytes of the value of ``key``, for which the test asked with ``bits``."""
-    return key_size(AES, key, bits) // 8
+def sized_like(source: int, key: int) -> int:
+    """``key``, a copy of ``source`` or its value unwrapped again, as a key of the same size."""
+    assert isinstance(source, SizedKey), "the test does not know the size of the first key"
+    return SizedKey(key, source.kind, source.size)
 
 
-def rsa_len(key: Any) -> int:
-    """Bytes of the modulus of ``key`` and of its signatures. The test asked with 2048 bits."""
-    return key_size(RSA, key, 2048) // 8
+def key_size(kind: str, key: int) -> Any:
+    """The size of ``key``, one of the two for a pair.
+
+    It is the size that the token was asked for, so a key of another size is still found. A key
+    of which nobody said the size is an error of the test: see `sized` and `sized_like`.
+    """
+    assert isinstance(key, SizedKey) and key.kind == kind, f"the size of this {kind} is not known"
+    return key.size
 
 
-def remember_size(kind: str, size: Any, made: object, asked: object) -> None:
-    """The token made ``made``, a key or a pair, of ``size`` when it was asked for ``asked``."""
+def ml_kem_ciphertext_len(key: int) -> int:
+    """Bytes of a ciphertext for ``key``, a public or private key."""
+    return ML_KEM_CIPHERTEXT[int(key_size(ML_KEM, key))]
+
+
+def aes_len(key: int) -> int:
+    """Bytes of the value of ``key``."""
+    return int(key_size(AES, key)) // 8
+
+
+def rsa_len(key: int) -> int:
+    """Bytes of the modulus of ``key`` and of its signatures."""
+    return int(key_size(RSA, key)) // 8
+
+
+def remember_size[Made](kind: str, size: Any, made: Made, asked: object) -> Made:
+    """The token made ``made`` of ``size`` when it was asked for ``asked``. Returns it `sized`."""
     request = kind, _digest(asked)
     _taken.setdefault(request, set()).add(size)
     _refused.get(request, {}).pop(size, None)
-    if kind != OAEP:
-        for key in made if isinstance(made, tuple) else (made,):
-            if isinstance(key, int | CK_OBJECT_HANDLE):
-                _size_of[kind, _handle(key)] = size
+    return made if kind == OAEP else sized(kind, size, made)
 
 
 def expected_size[Size](kind: str, usual: Size, asked: object) -> Size:
@@ -236,7 +258,7 @@ def with_usable_size[Size, Made](
             if size in _taken.get(request, ()):
                 break  # it took this very request before, so the size is not the reason
             continue
-        remember_size(kind, size, made, asked)
+        made = remember_size(kind, size, made, asked)
         for other, refusal in refusals:
             ask_again = confirm and gives_no_reason(refusal.rv)
             if ask_again and (again := _made_now(make, other)) is not None:
@@ -289,7 +311,7 @@ def gen_aes_key(
         return recipes.gen_aes_key(raw, sh, size, attrs, mechanism)
 
     if mechanism != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
-        return generate(bits)
+        return sized(AES, bits, generate(bits))
     return with_usable_size(
         AES,
         bits,

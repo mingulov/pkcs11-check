@@ -515,7 +515,7 @@ class TestBoolOverlongInUnwrapCopy:
         key_tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_ulong(CKA_VALUE_LEN, aes_len(target, 128)),
+            attr_ulong(CKA_VALUE_LEN, aes_len(target)),
             attr_bool(CKA_ENCRYPT, False),
         )
         _storage = make_bool_attr_overlong(key_tmpl, 3)

@@ -229,7 +229,7 @@ def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
         _validate_value(
             original,
             expected=None,
-            expected_len=aes_len(target, 128),
+            expected_len=aes_len(target),
             label=f"{mechanism}:target CKA_VALUE readback",
             mechanism=mechanism,
         )
@@ -372,7 +372,7 @@ def _check_generators(rs: Any, p11_config: Any, case: _WrapCase) -> None:
     try:
         start = len(C.get_records())
         wrap_h, target, original = _make_keys(rs, case.name)
-        length = aes_len(target, 128)
+        length = aes_len(target)
         results.extend(_target_records(case, original, start, length))
         for generator in (CKG_GENERATE, CKG_GENERATE_RANDOM):
 

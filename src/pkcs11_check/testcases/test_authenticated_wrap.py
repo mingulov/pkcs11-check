@@ -183,7 +183,7 @@ def _record_output_mismatch(
 
 def _target_bytes(value: Any, target: int) -> bytes | None:
     """The value of the key ``target``, or None if it has not the length of that key."""
-    return value if isinstance(value, bytes) and len(value) == aes_len(target, 128) else None
+    return value if isinstance(value, bytes) and len(value) == aes_len(target) else None
 
 
 def _check_target_value(
@@ -196,11 +196,11 @@ def _check_target_value(
     """Return a hard readback finding for a value that has not the requested length."""
     if value is MISSING_ATTRIBUTE:
         return None
-    if isinstance(value, bytes) and len(value) == aes_len(target, 128):
+    if isinstance(value, bytes) and len(value) == aes_len(target):
         return None
     return _record_attribute_mismatch(
         label=label,
-        expected=f"{aes_len(target, 128)}-byte bytes",
+        expected=f"{aes_len(target)}-byte bytes",
         actual=repr(value),
         kind="crypto",
         mechanism=mechanism,
@@ -1244,7 +1244,7 @@ class TestWrapIntegrity:
                         attrs=unwrap_attrs,
                         value_len=len(original_bytes)
                         if original_bytes is not None
-                        else aes_len(target, 128),
+                        else aes_len(target),
                         purpose="AES-KEY-WRAP unwrap (valid leg)",
                     )
                 except AssertionError as exc:
@@ -1299,7 +1299,7 @@ class TestWrapIntegrity:
                         attrs=unwrap_attrs,
                         value_len=len(original_bytes)
                         if original_bytes is not None
-                        else aes_len(target, 128),
+                        else aes_len(target),
                         purpose="AES-KEY-WRAP unwrap of bit-flipped ciphertext",
                         holds_valid_key=False,
                     )

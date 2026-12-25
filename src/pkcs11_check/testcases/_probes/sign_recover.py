@@ -57,7 +57,7 @@ def _byte_array(data: bytes) -> Any:
     return (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
 
 
-def gen_recover_keypair(raw: Any, sh: int, bits: int) -> tuple[int, tuple[Any, Any]]:
+def gen_recover_keypair(raw: Any, sh: int, bits: int) -> tuple[int, tuple[int, int]]:
     """C_GenerateKeyPair for an RSA recovery keypair: its answer, and both handles."""
     byref = ctypes.byref
 
@@ -89,10 +89,10 @@ def gen_recover_keypair(raw: Any, sh: int, bits: int) -> tuple[int, tuple[Any, A
         byref(h_pub),
         byref(h_prv),
     )
-    return int(rv), (h_pub, h_prv)
+    return int(rv), (h_pub.value, h_prv.value)
 
 
-def _generate_keypair(raw: Any, sh: int) -> tuple[Any, Any] | None:
+def _generate_keypair(raw: Any, sh: int) -> tuple[int, int] | None:
     """Generate an RSA recovery keypair and report clean provider refusals."""
     rv, pair = ask_with_usable_size(
         RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits), asked="recovery"
@@ -100,7 +100,7 @@ def _generate_keypair(raw: Any, sh: int) -> tuple[Any, Any] | None:
     if pair is None:
         print(f"CKR:GenerateKeyPair:0x{rv:08x}")
         return None
-    print(f"KEYGEN_OK:{pair[0].value}:{pair[1].value}")
+    print(f"KEYGEN_OK:{pair[0]}:{pair[1]}")
     return pair
 
 

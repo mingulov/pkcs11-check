@@ -1069,7 +1069,7 @@ class TestMLKEMWithAnotherImplementation:
         pub, priv = _generate_ml_kem_keypair(rs)
         opened = changed = 0
         try:
-            made = int(key_size(ML_KEM, pub, CKP_ML_KEM_768))
+            made = int(key_size(ML_KEM, pub))
             if made not in _HOST_PUBLIC_KEYS:
                 pytest.skip("the token has only ML-KEM-512, and the host library has no such set")
             name, host_class = _HOST_PUBLIC_KEYS[made]

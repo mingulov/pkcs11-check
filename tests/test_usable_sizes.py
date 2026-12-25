@@ -30,7 +30,10 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
+    CKA_ALWAYS_AUTHENTICATE,
     CKA_DERIVE,
+    CKA_MODULUS,
+    CKA_PUBLIC_EXPONENT,
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKK_AES,
@@ -59,12 +62,14 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_VALIDATED,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers, test_buffers
 from pkcs11_check.testcases import _usable_sizes as sizes
 from pkcs11_check.testcases._probes import ckr_raw_buffer, output_length
 from pkcs11_check.testcases._usable_sizes import AES, EC, ML_KEM, RSA
 from pkcs11_check.testcases.conftest import require_operational_aes_keygen
+from pkcs11_check.testcases.security import test_api_security
 
 _TESTCASES = Path(sizes.__file__).parent
 
@@ -83,6 +88,7 @@ class _Token:
         return len(self.asked)
 
 
+_RSA_KEY = sizes.SizedKey(1, RSA, 2048)
 #: One request, for the tests in which there is no other.
 _take = partial(sizes.with_usable_size, asked="a key")
 
@@ -232,7 +238,7 @@ def test_oaep_has_another_hash_after_a_refusal(
     monkeypatch.setattr(_oaep, "encrypt_single", encrypt)
     rs = SimpleNamespace(raw=None, sh=1)
     for _ in range(2):
-        oaep, sealed = _oaep.oaep_encrypt(rs, 1, b"text")
+        oaep, sealed = _oaep.oaep_encrypt(rs, _RSA_KEY, b"text")
         assert key.decrypt(sealed, oaep.padding) == b"text"
     confirmed = [CKM_SHA_1] if refused == CKR_FUNCTION_FAILED else []
     expected = [CKM_SHA_1, CKM_SHA256, *confirmed, CKM_SHA256] if refused else [CKM_SHA_1] * 2
@@ -347,8 +353,7 @@ def test_the_length_of_an_aes_value_follows_the_key(monkeypatch: pytest.MonkeyPa
     _patched_recipe(monkeypatch, "gen_aes_key", token, 2)
     key = sizes.gen_aes_key(None, 1, 128, {})
     assert token.asked == [128, 256]
-    assert sizes.aes_len(key, 128) == 32
-    assert sizes.aes_len(key + 1, 128) == 16  # a key that was not made here
+    assert sizes.aes_len(key) == 32
 
 
 def test_only_an_aes_size_can_be_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,7 +395,6 @@ def test_a_pair_of_another_parameter_set(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     assert token.asked == [CKP_ML_KEM_768, CKP_ML_KEM_1024]
     assert sizes.ml_kem_ciphertext_len(public) == 1568
-    assert sizes.ml_kem_ciphertext_len(0) == 1088
 
 
 class _AesOnly:
@@ -601,7 +605,10 @@ def test_ciphertexts_that_must_not_open_get_the_hash_that_the_token_takes(
 ) -> None:
     """Else each of them would be refused for the hash, and the test would compare nothing."""
     monkeypatch.setattr(_oaep, "encrypt_single", _refusing_sha1)
-    assert _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), 1).packed.params.hashAlg == CKM_SHA256
+    assert (
+        _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), _RSA_KEY).packed.params.hashAlg
+        == CKM_SHA256
+    )
 
 
 def test_a_token_that_encrypts_nothing_keeps_the_usual_hash(
@@ -611,7 +618,9 @@ def test_a_token_that_encrypts_nothing_keeps_the_usual_hash(
         raise CkrAssertionError("no", int(CKR_GENERAL_ERROR), "C_EncryptInit")
 
     monkeypatch.setattr(_oaep, "encrypt_single", encrypt)
-    assert _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), 1).packed.params.hashAlg == CKM_SHA_1
+    assert (
+        _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), _RSA_KEY).packed.params.hashAlg == CKM_SHA_1
+    )
 
 
 def test_only_the_oaep_parameter_of_a_mechanism_is_replaced() -> None:
@@ -673,13 +682,13 @@ def test_every_key_has_its_own_length() -> None:
     short, long = token.key(RSA, "decrypt", 2048)[1], token.key(RSA, "sign", 2048)[1]
     short_again = token.key(RSA, "decrypt", 2048)[1]
     assert [sizes.rsa_len(key) for key in (short, long, short_again)] == [256, 384, 256]
-    assert sizes.rsa_len(CK_OBJECT_HANDLE(long)) == 384
 
 
 def test_a_new_key_with_an_old_handle_has_its_own_length() -> None:
     for size in (3072, 2048):
-        sizes.with_usable_size(RSA, size, lambda _bits: (8, 9), asked="sign")
-        assert sizes.rsa_len(8) == sizes.rsa_len(9) == size // 8
+        _size, pair = sizes.with_usable_size(RSA, size, lambda _bits: (8, 9), asked="sign")
+        assert pair == (8, 9)
+        assert sizes.rsa_len(pair[0]) == sizes.rsa_len(pair[1]) == size // 8
 
 
 def test_what_a_probe_was_refused_changes_no_key_of_its_parent(
@@ -749,8 +758,8 @@ def test_a_refused_empty_text_does_not_stop_the_other_hash(
     monkeypatch.setattr(_oaep, "encrypt_single", encrypt)
     rs = SimpleNamespace(raw=None, sh=1)
     with pytest.raises(CkrAssertionError):
-        _oaep.oaep_encrypt(rs, 1, b"")
-    assert _oaep.oaep_encrypt(rs, 1, b"text")[0].packed.params.hashAlg == CKM_SHA256
+        _oaep.oaep_encrypt(rs, _RSA_KEY, b"")
+    assert _oaep.oaep_encrypt(rs, _RSA_KEY, b"text")[0].packed.params.hashAlg == CKM_SHA256
 
 
 #: The helpers that may take another size: where the size stands, and its name.
@@ -877,3 +886,77 @@ def test_the_partner_of_a_key_is_on_the_same_curve(monkeypatch: pytest.MonkeyPat
     _key_pairs.gen_nist_keypair(None, 1)
     assert made == ["secp384r1", "secp384r1", "secp256r1"]
     assert _ec_export.nist_curve(peer).size == 48
+
+
+@pytest.mark.parametrize("key", [7, sizes.SizedKey(7, EC, "secp256r1"), CK_OBJECT_HANDLE(7)])
+def test_a_key_of_unknown_size_is_an_error_of_the_test(key: Any) -> None:
+    with pytest.raises(AssertionError, match="is not known"):
+        sizes.rsa_len(key)
+    with pytest.raises(AssertionError, match="does not know the size"):
+        sizes.sized_like(7, 8)
+
+
+def test_a_number_that_is_given_again_does_not_keep_the_old_size() -> None:
+    """A module may give the handle of a destroyed key to the next one, here an imported one."""
+    key = _Policy(2048, "sign").key(RSA, "sign", 2048)[1]
+    again = int(key)
+    with pytest.raises(AssertionError, match="is not known"):
+        sizes.rsa_len(again)
+    assert sizes.rsa_len(sizes.sized(RSA, 4096, again)) == 512
+    assert sizes.rsa_len(key) == 384
+
+
+class _LongKeysOnly:
+    """A token with RSA-3072 only, whose private keys ask for the PIN again at each use."""
+
+    def __init__(self, copy_keeps_the_flag: bool) -> None:
+        self.key = rsa.generate_private_key(65537, 3072)
+        self.flag = {1: True, 2: True, 3: copy_keeps_the_flag}
+        self.active, self.login = 0, False
+
+    def generate(self, _raw: Any, _sh: int, bits: int, **_: Any) -> tuple[int, int]:
+        expect_rv(CKR_OK if bits == 3072 else CKR_KEY_SIZE_RANGE, CKR_OK, operation="C_Generate")
+        return 1, 2
+
+    def read(self, _rs: Any, key: int, _wanted: Any, **_: Any) -> dict[Any, Any]:
+        numbers = self.key.public_key().public_numbers()
+        return {
+            CKA_ALWAYS_AUTHENTICATE: self.flag[key],
+            CKA_MODULUS: numbers.n.to_bytes(384, "big"),
+            CKA_PUBLIC_EXPONENT: b"\x01\x00\x01",
+        }
+
+    def context_login(self, *_: Any) -> int:
+        self.login = True
+        return int(CKR_OK)
+
+    def C_SignInit(self, _sh: int, _mechanism: Any, key: int) -> int:  # noqa: N802
+        self.active, self.login = int(key), False
+        return int(CKR_OK)
+
+    def C_Sign(self, _sh: int, data: Any, _n: int, out: Any, length: Any) -> int:  # noqa: N802
+        if self.flag[self.active] and not self.login:
+            return int(CKR_USER_NOT_LOGGED_IN)
+        if length._obj.value < 384:
+            return int(CKR_BUFFER_TOO_SMALL)
+        out[:384] = self.key.sign(bytes(data), padding.PKCS1v15(), hashes.SHA256())
+        length._obj.value = 384
+        return int(CKR_OK)
+
+
+@pytest.mark.parametrize("keeps", [False, True])
+def test_the_copy_of_a_longer_key_is_judged_with_its_length(
+    monkeypatch: pytest.MonkeyPatch, keeps: bool
+) -> None:
+    token = _LongKeysOnly(keeps)
+    monkeypatch.setattr(_key_pairs.recipes, "gen_rsa_keypair", token.generate)
+    monkeypatch.setattr(test_api_security, "read_qc3_attributes", token.read)
+    monkeypatch.setattr(test_api_security, "_context_specific_login", token.context_login)
+    monkeypatch.setattr(test_api_security, "get_pin_bytes", lambda _config: b"1234")
+    monkeypatch.setattr(test_api_security, "copy_object", lambda *_: 3)
+    monkeypatch.setattr(test_api_security, "destroy_quietly", lambda *_: None)
+    rs = SimpleNamespace(raw=token, sh=7, has_mechanism=lambda _name: True)
+    outcome = pytest.xfail.Exception if keeps else pytest.fail.Exception
+    with pytest.raises(outcome) as end:
+        test_api_security._run_copy_table_probe(rs, "always_authenticate", None)
+    assert ("re-authentication bypass" in str(end.value)) is not keeps

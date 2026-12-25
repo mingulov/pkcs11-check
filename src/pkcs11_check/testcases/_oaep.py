@@ -65,7 +65,7 @@ def oaep_encrypt(rs: Any, public_key: int, data: bytes) -> tuple[Oaep, bytes]:
         lambda oaep: encrypt_single(
             rs.raw, rs.sh, public_key, CKM_RSA_PKCS_OAEP, data, mech_param=oaep.packed
         ),
-        asked=("encryption", len(data), key_size(RSA, public_key, 2048)),
+        asked=("encryption", len(data), key_size(RSA, public_key)),
     )
 
 

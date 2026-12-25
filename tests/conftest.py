@@ -21,6 +21,7 @@ from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_terminal_summary_ci_part,
     pytest_testnodedown_ci_part,
 )
+from tests._fake_keys import give_fake_keys_a_size
 from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_configure_node_lost_worker,
     pytest_sessionfinish_lost_worker,
@@ -170,6 +171,13 @@ def _every_fake_module_is_new() -> None:
     chains = sys.modules.get("pkcs11_check.testcases.acvp.aes.base_runner_simple")
     if chains is not None:
         chains.reset_multipart_faults()
+
+
+@pytest.fixture
+def monkeypatch(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The one of pytest, but the keys of a fake generator have a size: see `_fake_keys`."""
+    give_fake_keys_a_size(monkeypatch)
+    return monkeypatch
 
 
 @pytest.fixture

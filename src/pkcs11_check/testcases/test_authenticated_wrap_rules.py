@@ -184,7 +184,7 @@ def _make_keys(rs: Any) -> _Keys:
         lambda size: readable_key(rs, key_type=CKK_AES, size=size, attrs={CKA_TOKEN: False}),
         lambda: gen_aes_key_or_xfail(rs, 128, attrs=sensitive, purpose="key to wrap"),
     )
-    host_key = _HOST_KEY[: len(value) if value else aes_len(ordinary, 128)]
+    host_key = _HOST_KEY[: len(value) if value else aes_len(ordinary)]
     return _Keys(wrapping, wrapping_value, ordinary, value, host_key)
 
 

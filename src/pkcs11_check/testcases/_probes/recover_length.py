@@ -37,7 +37,6 @@ from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
-    CK_OBJECT_HANDLE,
     CK_ULONG,
     CKM_RSA_X_509,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -111,7 +110,7 @@ def _byte_array(data: bytes) -> Any:
     return (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
 
 
-def _gen_recover_keypair(raw: Any, sh: int) -> tuple[Any, Any]:
+def _gen_recover_keypair(raw: Any, sh: int) -> tuple[int, int]:
     """Generate an RSA keypair with SIGN_RECOVER / VERIFY_RECOVER attributes."""
     rv, pair = ask_with_usable_size(
         RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits), asked="recovery"
@@ -122,16 +121,16 @@ def _gen_recover_keypair(raw: Any, sh: int) -> tuple[Any, Any]:
     return pair
 
 
-def _padded_recover_block(key: Any, label: bytes) -> bytes:
+def _padded_recover_block(key: int, label: bytes) -> bytes:
     """Build a PKCS#1 raw RSA-X_509 block as long as the modulus of ``key``."""
     pad_len = rsa_len(key) - 3 - len(label)
     return b"\x00\x01" + b"\xff" * pad_len + b"\x00" + label
 
 
-def _sign_recover(raw: Any, sh: int, priv: Any, payload: bytes) -> bytes:
+def _sign_recover(raw: Any, sh: int, priv: int, payload: bytes) -> bytes:
     """Sign *payload* via C_SignRecover (CKM_RSA_X_509) and return the signature bytes."""
     mech = mech_simple(CKM_RSA_X_509)
-    rv = raw.C_SignRecoverInit(sh, mech.byref(), priv.value)
+    rv = raw.C_SignRecoverInit(sh, mech.byref(), priv)
     if rv != CKR_OK:
         _setup_skip_if_init_not_supported(rv, "C_SignRecoverInit rejected")
         _setup_xfail_if_known(rv, "C_SignRecoverInit rejected", known=_PRIVATE_KEY_SETUP_RVS)
@@ -164,12 +163,11 @@ def _run_sign_huge_data_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     sh: int = ctx.sh
     data_len = int(extra["data_len"])
 
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
+    pub = priv = 0
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
         mech = mech_simple(CKM_RSA_X_509)
-        rv = raw.C_SignRecoverInit(sh, mech.byref(), priv.value)
+        rv = raw.C_SignRecoverInit(sh, mech.byref(), priv)
         if rv != CKR_OK:
             _setup_skip_if_init_not_supported(rv, "C_SignRecoverInit rejected")
             _setup_xfail_if_known(rv, "C_SignRecoverInit rejected", known=_PRIVATE_KEY_SETUP_RVS)
@@ -185,10 +183,10 @@ def _run_sign_huge_data_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     except _SetupXfailError:
         pass
     finally:
-        if priv.value:
-            destroy_quietly(raw, sh, priv.value)
-        if pub.value:
-            destroy_quietly(raw, sh, pub.value)
+        if priv:
+            destroy_quietly(raw, sh, priv)
+        if pub:
+            destroy_quietly(raw, sh, pub)
 
 
 def _run_verify_huge_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
@@ -198,12 +196,11 @@ def _run_verify_huge_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     sh: int = ctx.sh
     sig_len = int(extra["sig_len"])
 
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
+    pub = priv = 0
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
         mech = mech_simple(CKM_RSA_X_509)
-        rv = raw.C_VerifyRecoverInit(sh, mech.byref(), pub.value)
+        rv = raw.C_VerifyRecoverInit(sh, mech.byref(), pub)
         if rv != CKR_OK:
             _setup_skip_if_init_not_supported(rv, "C_VerifyRecoverInit rejected")
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
@@ -225,10 +222,10 @@ def _run_verify_huge_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     except _SetupXfailError:
         pass
     finally:
-        if priv.value:
-            destroy_quietly(raw, sh, priv.value)
-        if pub.value:
-            destroy_quietly(raw, sh, pub.value)
+        if priv:
+            destroy_quietly(raw, sh, priv)
+        if pub:
+            destroy_quietly(raw, sh, pub)
 
 
 def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -237,8 +234,7 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh: int = ctx.sh
 
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
+    pub = priv = 0
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
         payload = _padded_recover_block(priv, b"output-len-pun-probe")
@@ -246,7 +242,7 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
         signature_buf = _byte_array(signature)
 
         mech = mech_simple(CKM_RSA_X_509)
-        rv = raw.C_VerifyRecoverInit(sh, mech.byref(), pub.value)
+        rv = raw.C_VerifyRecoverInit(sh, mech.byref(), pub)
         if rv != CKR_OK:
             _setup_skip_if_init_not_supported(rv, "C_VerifyRecoverInit rejected")
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
@@ -268,10 +264,10 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     except _SetupXfailError:
         pass
     finally:
-        if priv.value:
-            destroy_quietly(raw, sh, priv.value)
-        if pub.value:
-            destroy_quietly(raw, sh, pub.value)
+        if priv:
+            destroy_quietly(raw, sh, priv)
+        if pub:
+            destroy_quietly(raw, sh, pub)
 
 
 def _run_verify_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -280,8 +276,7 @@ def _run_verify_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh: int = ctx.sh
 
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
+    pub = priv = 0
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
         payload = _padded_recover_block(priv, b"verify-recover guard")
@@ -289,7 +284,7 @@ def _run_verify_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
         signature_buf = _byte_array(signature)
 
         mech = mech_simple(CKM_RSA_X_509)
-        rv = raw.C_VerifyRecoverInit(sh, mech.byref(), pub.value)
+        rv = raw.C_VerifyRecoverInit(sh, mech.byref(), pub)
         if rv != CKR_OK:
             _setup_skip_if_init_not_supported(rv, "C_VerifyRecoverInit rejected")
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
@@ -357,10 +352,10 @@ def _run_verify_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     except _SetupXfailError:
         pass
     finally:
-        if priv.value:
-            destroy_quietly(raw, sh, priv.value)
-        if pub.value:
-            destroy_quietly(raw, sh, pub.value)
+        if priv:
+            destroy_quietly(raw, sh, priv)
+        if pub:
+            destroy_quietly(raw, sh, pub)
 
 
 def _run_sign_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -369,15 +364,14 @@ def _run_sign_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh: int = ctx.sh
 
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
+    pub = priv = 0
     try:
         pub, priv = _gen_recover_keypair(raw, sh)
         payload = _padded_recover_block(priv, b"sign-recover guard")
         payload_buf = _byte_array(payload)
 
         mech = mech_simple(CKM_RSA_X_509)
-        rv = raw.C_SignRecoverInit(sh, mech.byref(), priv.value)
+        rv = raw.C_SignRecoverInit(sh, mech.byref(), priv)
         if rv != CKR_OK:
             _setup_skip_if_init_not_supported(rv, "C_SignRecoverInit rejected")
             _setup_xfail_if_known(rv, "C_SignRecoverInit rejected", known=_PRIVATE_KEY_SETUP_RVS)
@@ -440,10 +434,10 @@ def _run_sign_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     except _SetupXfailError:
         pass
     finally:
-        if priv.value:
-            destroy_quietly(raw, sh, priv.value)
-        if pub.value:
-            destroy_quietly(raw, sh, pub.value)
+        if priv:
+            destroy_quietly(raw, sh, priv)
+        if pub:
+            destroy_quietly(raw, sh, pub)
 
 
 _DISPATCH = {

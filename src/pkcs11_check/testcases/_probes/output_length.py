@@ -119,7 +119,7 @@ def _setup_key(raw: Any, sh: int, key_type: int) -> tuple[int, bytes | None]:
             raise
     else:
         if key_type == CKK_AES:
-            length = aes_len(key, 256)
+            length = aes_len(key)
         value = told_attribute(raw, sh, key, CKA_VALUE)
         if isinstance(value, bytes) and len(value) == length:
             return key, value
