@@ -364,15 +364,18 @@ def _unjudged_signature_checks(source: str) -> list[int]:
             value: ast.AST = check.args[0]
             if isinstance(value, ast.UnaryOp):
                 value = value.operand
+            if _called(value) == "bool" and isinstance(value, ast.Call):
+                value = value.args[0]
             if isinstance(value, ast.Name):
                 before = [
                     n
                     for n in ast.walk(function)
-                    if isinstance(n, ast.Assign)
+                    if isinstance(n, ast.Assign | ast.AnnAssign | ast.NamedExpr)
                     and n.lineno < check.lineno
-                    and ast.unparse(n.targets[0]) == ast.unparse(value)
+                    and ast.unparse(n.targets[0] if isinstance(n, ast.Assign) else n.target)
+                    == ast.unparse(value)
                 ]
-                value = max(before, key=lambda n: n.lineno).value if before else value
+                value = (max(before, key=lambda n: n.lineno).value if before else None) or value
             name = _called(value)
             if "verify" in name and name not in _JUDGED_INSIDE and not judged(value):
                 found.append(value.lineno)  # type: ignore[attr-defined]
@@ -399,8 +402,11 @@ def test_the_search_sees_a_check_without_a_judge() -> None:
         "    require_rejected(ok, what='')\n"
     )
     second = judged.replace("with ", "with open('') as f, ")
-    texts = (bare, direct, member, judged, second)
-    assert [_unjudged_signature_checks(text) for text in texts] == [[2], [2], [2], [], []]
+    typed = bare.replace("ok =", "ok: bool =")
+    named = bare.replace("ok = verify_single(1)", "(ok := verify_single(1))")
+    cast = "def test():\n    require_rejected(bool(verify_single(1)), what='')\n"
+    texts = (bare, direct, member, typed, named, cast, judged, second)
+    assert [_unjudged_signature_checks(text) for text in texts] == [[2]] * 6 + [[], []]
 
 
 _FAILED = int(ck.CKR_FUNCTION_FAILED)
@@ -462,19 +468,26 @@ def test_an_exact_list_stays_exact() -> None:
 
 def _checked_list(node: ast.AST) -> tuple[ast.expr, bool] | None:
     """The list and the sense of a check like `is_known_error(exc, LIST)` or `rv not in LIST`."""
-    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "is_known_error":
-        return node.args[1], True
+    if isinstance(node, ast.Call) and _called(node) == "is_known_error":
+        return [*node.args, *(word.value for word in node.keywords)][1], True
     if isinstance(node, ast.Compare) and isinstance(node.ops[0], ast.In | ast.NotIn):
         if ast.unparse(node.left).rstrip(")").endswith("rv"):
             return node.comparators[0], isinstance(node.ops[0], ast.In)
     return None
 
 
+#: The reasons of an expected failure.
+_EXPECTED = {"not_operational", "nonspec_reject", "honest_deviation"}
+
+
 def _expects_a_failure(statements: list[ast.stmt]) -> bool:
     calls = [n for part in statements for n in ast.walk(part) if isinstance(n, ast.Call)]
     return any(
-        "xfail" in getattr(call.func, "id", getattr(call.func, "attr", ""))
-        or any(isinstance(a, ast.Constant) and a.value == "not_operational" for a in call.args)
+        "xfail" in _called(call)
+        or any(
+            isinstance(given, ast.Constant) and given.value in _EXPECTED
+            for given in (*call.args, *(word.value for word in call.keywords))
+        )
         or any("SETUP_XFAIL" in ast.unparse(a) for a in call.args)
         for call in calls
     )
@@ -511,8 +524,16 @@ def _exact_checks(source: str) -> list[tuple[int, ast.expr]]:
         scope: ast.AST = branch
         while not isinstance(scope, ast.ExceptHandler | ast.FunctionDef | ast.Module):
             scope = parent[scope]
-        if _expects_a_failure(branch.body if matches else rest) and not (
-            _names(scope) & _VENDOR_JUDGES
+        listed_way, other_way = (branch.body, rest) if matches else (rest, branch.body)
+        direct = [
+            each
+            for each in other_way[:1]
+            if isinstance(each, ast.Expr | ast.Return) and "xfail_if" not in ast.unparse(each)
+        ]
+        if (
+            _expects_a_failure(listed_way)
+            and not _expects_a_failure(direct)  # there a vendor code is named as well
+            and not _names(scope) & _VENDOR_JUDGES
         ):
             while not isinstance(scope, ast.FunctionDef | ast.Module):
                 scope = parent[scope]
@@ -555,6 +576,14 @@ def test_a_vendor_code_is_expected_wherever_a_general_refusal_is() -> None:
         ("if is_known_error(exc, L):\n        classify('not_operational')\n    raise", [2]),
         ("if not is_known_error(exc, L):\n        raise\n    xfail_as('x')", [2]),
         ("if ready and int(rv) in L:\n        xfail_as('x')", [2]),
+        ("if is_known_error(exc, L):\n        classify('nonspec_reject')\n    raise", [2]),
+        ("if is_known_error(exc, L):\n        C.record_as('honest_deviation')\n    raise", [2]),
+        ("if is_known_error(exc, L):\n        classify(reason='not_operational')", [2]),
+        ("if conftest.is_known_error(exc, L):\n        xfail_as('x')\n    raise", [2]),
+        ("if is_known_error(exc, known_ckrs=L):\n        xfail_as('x')\n    raise", [2]),
+        ("if rv in L:\n        xfail_as('x')\n    return record_as('nonspec_reject')", []),
+        ("if rv in L:\n        xfail_as('x')\n    check()\n    xfail_as('y')", [2]),
+        ("if rv in L:\n        xfail_as('x')\n    if rv in M:\n        xfail_as('y')", [2, 4]),
         ("if is_known_refusal(exc, L):\n        classify('not_operational')", []),
         ("if is_known_error(exc, L):\n        return\n    raise", []),
         ("classify_rv_validity_or_none(rv)\n    if rv in L:\n        xfail_as('x')", []),
@@ -638,7 +667,7 @@ def _unjudged_skips(source: str) -> list[int]:
         if isinstance(node, ast.If)
         and isinstance(node.test, ast.Compare)
         and isinstance(node.test.ops[0], ast.NotEq)
-        and ast.unparse(node.test.comparators[0]) in {"CKR_OK", "int(CKR_OK)"}
+        and ast.unparse(node.test.comparators[0]).replace("ck.", "") in {"CKR_OK", "int(CKR_OK)"}
         and isinstance(node.body[0], ast.Expr)
         and ast.unparse(node.body[0]).startswith("pytest.skip(")
     ]
@@ -658,6 +687,8 @@ def test_the_search_sees_a_skip_for_any_code() -> None:
     skip = "pytest.skip('x')"
     assert _unjudged_skips(f"if rv != CKR_OK:\n    {skip}\n") == [1]
     assert _unjudged_skips(f"if a[b] != int(CKR_OK):\n    {skip}\n") == [1]
+    assert _unjudged_skips(f"if rv != ck.CKR_OK:\n    {skip}\n") == [1]
+    assert _unjudged_skips(f"if rv != int(ck.CKR_OK):\n    {skip}\n") == [1]
     assert _unjudged_skips(f"if rv != CKR_OK:\n    judge(rv)\n    {skip}\n") == []
     assert _unjudged_skips(f"if rv == CKR_FUNCTION_NOT_SUPPORTED:\n    {skip}\n") == []
 
