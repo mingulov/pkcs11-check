@@ -2077,7 +2077,8 @@ class AttrReadResult(dict[int, Any]):
     pattern (R11-2): delivery unproved; bools omit fail-closed, while
     non-bool values may decode with the mark; never silent. ``two_values``
     holds those of them that were written twice in a row, with another
-    byte at the same place (see `_wrote_another_value`).
+    byte at the same place (see `_wrote_another_value`). Only a value that needs a second
+    read to prove its delivery is compared: no call is made for the comparison alone.
     An attribute type absent from the mapping and all channels is a plain
     absence with nothing observed for it at all -- callers must never
     invent a CKR for that case.

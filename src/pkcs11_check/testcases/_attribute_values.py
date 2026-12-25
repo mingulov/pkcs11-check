@@ -185,7 +185,9 @@ def attr_or_record(
     visible, and a refusal-with-data remains a finding.
 
     Two reads in a row that wrote two different values are always recorded as a
-    self-contradiction: nothing changed the object between them.
+    self-contradiction: nothing changed the object between them. There is a second read only if
+    a byte of the first one equals the fill of the buffer, so most values are read once and
+    are not compared: a module that gives another value each time is not always noticed.
 
     A refusal-with-data (the module answered a refusal CKR but still wrote real
     attribute bytes into the template) is always a self-contradiction and is
