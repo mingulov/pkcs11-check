@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
-from . import metadata_std
+from . import metadata_std, types_std
 
 _STANDARD_TABLES = {
     "attrs": metadata_std.ATTR_NAMES,
@@ -28,7 +29,20 @@ _ALIASES = {
     "flag": "flags",
 }
 
-_STANDARD_MECHANISM_NAMES = set(_STANDARD_TABLES["mechanisms"].values())
+# Every standard spelling with its ID. ``MECHANISM_NAMES`` has one preferred label
+# for each ID, so it does not know the aliases (CKM_EC_KEY_PAIR_GEN, ...).
+STANDARD_MECHANISM_IDS: Mapping[str, int] = MappingProxyType(
+    {
+        name: int(value)
+        for name, value in vars(types_std).items()
+        if name.startswith("CKM_") and isinstance(value, types_std.CKM)
+    }
+)
+
+
+def standard_mechanism_id(name: str) -> int | None:
+    """Return the ID of a standard spelling, with or without ``CKM_``, else None."""
+    return STANDARD_MECHANISM_IDS.get(name if name.startswith("CKM_") else f"CKM_{name}")
 
 
 @dataclass
@@ -118,7 +132,7 @@ def _validate_name_mapping(
             raise ValueError(f"name mapping keys must be int, got {type(key).__name__}")
         if not isinstance(mapping[key], str):
             raise ValueError(f"name mapping values must be str, got {type(mapping[key]).__name__}")
-        if category == "mechanisms" and mapping[key] in _STANDARD_MECHANISM_NAMES:
+        if category == "mechanisms" and standard_mechanism_id(mapping[key]) is not None:
             raise ValueError("standard mechanism names are not allowed in vendor extensions")
         if key in _STANDARD_TABLES[category]:
             if category == "mechanisms":
@@ -393,6 +407,7 @@ def lookup_inspector(value: int | str, *, namespace: str | None = None) -> Any |
 
 
 __all__ = [
+    "STANDARD_MECHANISM_IDS",
     "ExtensionNamespace",
     "clear_extensions",
     "lookup_inspector",
@@ -401,4 +416,5 @@ __all__ = [
     "lookup_struct",
     "lookup_symbol_name",
     "register_extension",
+    "standard_mechanism_id",
 ]
