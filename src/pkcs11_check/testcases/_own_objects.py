@@ -8,8 +8,8 @@ ciphertext that only one key makes.
 from __future__ import annotations
 
 import ctypes
-import time
 import secrets
+import time
 from collections.abc import Callable, Container, Iterable, Iterator
 from ctypes import byref
 from dataclasses import dataclass, field
