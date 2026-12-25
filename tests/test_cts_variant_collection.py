@@ -11,7 +11,12 @@ import pytest
 
 from pkcs11_check.core.test_selection import compute_batch_id, compute_collection_sha256
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKF_ENCRYPT, CKM_AES_CTS, CKR_USER_NOT_LOGGED_IN
+from pkcs11_check.raw.types_std import (
+    CKF_ENCRYPT,
+    CKM_AES_CTS,
+    CKR_DEVICE_ERROR,
+    CKR_USER_NOT_LOGGED_IN,
+)
 from pkcs11_check.testcases.acvp.aes import base_cts
 from pkcs11_check.testcases.acvp.aes import conftest as cts_conftest
 
@@ -613,3 +618,64 @@ pytest_collection_modifyitems = real_cts_hook
         )
     ]
     assert len(classified_reports) == 1
+
+
+def _refuses_33_bytes(aligned: str) -> Any:
+    """encrypt_single of a module that answers like ``aligned`` and refuses 33 bytes."""
+
+    def encrypt(_raw: Any, _sh: int, bits: int, _mech: int, text: bytes, **_kw: Any) -> bytes:
+        if len(text) % 16:
+            raise CkrAssertionError("refused", int(CKR_DEVICE_ERROR), "C_Encrypt")
+        return base_cts._CTS_ORACLE_CASES[bits][1][aligned][0]
+
+    return encrypt
+
+
+@pytest.mark.parametrize(("aligned", "possible"), [("1", {"1", "2"}), ("3", {"3"})])
+def test_a_refused_length_costs_only_the_vectors_of_such_lengths(
+    monkeypatch: pytest.MonkeyPatch, aligned: str, possible: set[str]
+) -> None:
+    monkeypatch.setattr(base_cts, "_import_aes_key", lambda _rs, key, **_kw: len(key) * 8)
+    monkeypatch.setattr(base_cts, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(base_cts, "encrypt_single", _refuses_33_bytes(aligned))
+    monkeypatch.setattr(base_cts, "skip_unless_cts_encrypt_decrypt", lambda _rs: None)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    found = base_cts._detect_cts_variant(rs)
+    assert found.possible_variants == possible
+    monkeypatch.setattr(base_cts, "get_cts_detection", lambda _rs: found)
+    monkeypatch.setattr(cts_conftest, "_probe_cts_variant", lambda _config: found)
+
+    # At run time: whole blocks run, another length reports the fault.
+    for variant in "123":
+        if variant in possible:
+            base_cts.skip_unless_cts_variant(rs, variant, bytes(48))
+            with pytest.raises(
+                pytest.fail.Exception,
+                match="refused 33 bytes with CKR_DEVICE_ERROR, but 32 bytes work",
+            ):
+                base_cts.skip_unless_cts_variant(rs, variant, bytes(47))
+        else:
+            with pytest.raises(pytest.skip.Exception):
+                base_cts.skip_unless_cts_variant(rs, variant, bytes(48))
+
+    # At collection: the same choice, and one reporter if nothing else reports.
+    path = "testcases/acvp/aes/test_cts.py::"
+    for with_reporter in (True, False):
+        vectors = [
+            _FakeItem(f"{path}test_acvp_aes_cbc_cs{variant}_encrypt[{length}-{number}]")
+            for variant in "123"
+            for length in (32, 33)
+            for number in (1, 2)
+        ]
+        for item in vectors:
+            length = int(item.nodeid.split("[")[1].split("-")[0])
+            item.callspec = SimpleNamespace(params={"vec": {"pt": bytes(length)}})  # type: ignore[attr-defined]
+        reporter = [_FakeItem(f"{path}test_cts_variant_detected")] if with_reporter else []
+        cts_conftest.pytest_collection_modifyitems(_FakeConfig(), [*reporter, *vectors])
+        runs = [item.nodeid for item in vectors if not _skip_reasons(item)]
+        assert {name for name in runs if "[32-" in name} == {
+            item.nodeid
+            for item in vectors
+            if "[32-" in item.nodeid and item.nodeid.split("_cs")[1][0] in possible
+        }
+        assert len([name for name in runs if "[33-" in name]) == (0 if with_reporter else 1)

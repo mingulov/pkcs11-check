@@ -11,9 +11,17 @@ import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_VALUE_INVALID, CKR_DEVICE_ERROR
-from pkcs11_check.testcases import test_cctv_ed25519
+from pkcs11_check.raw.types_std import (
+    CKA_EC_POINT,
+    CKA_KEY_TYPE,
+    CKK_EC_EDWARDS,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+)
+from pkcs11_check.testcases import _provisioning, test_cctv_ed25519
 from pkcs11_check.testcases._eddsa_public_key import EdDsaPublicKeyProfile
+from tests._scripted_objects import Attributes, ObjectStore, session, ulong
 
 KEY = bytes(range(32))
 
@@ -250,5 +258,54 @@ def test_the_key_is_sent_in_the_form_that_works(
 
 
 class _CanCreate:
-    def create_verdict(self, _kind: str) -> str:
+    def create_verdict(self, _kind: str, _key_type: int) -> str:
         return "create_available"
+
+
+class _Imports(ObjectStore):
+    """Answers each import with ``code``, except one of an Edwards key if ``edwards`` is set."""
+
+    def __init__(self, code: int, *, edwards: bool = False) -> None:
+        super().__init__()
+        self.code = code
+        self.edwards = edwards
+        self.sent: list[Attributes] = []
+
+    def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        self.sent.append(attributes)
+        is_edwards = attributes[int(CKA_KEY_TYPE)] == ulong(int(CKK_EC_EDWARDS))
+        if self.code and not (self.edwards and is_edwards):
+            return self.code
+        return super().add(attributes, out, operation)
+
+
+@pytest.mark.parametrize(
+    ("module", "requests", "asked"),
+    [
+        pytest.param(_Imports(0), 1, 1, id="takes-every-key"),
+        pytest.param(
+            _Imports(int(CKR_ATTRIBUTE_VALUE_INVALID), edwards=True), 1, 1, id="only-edwards"
+        ),
+        # The usual key has the bare point, and this module may want it in the other form. It gets
+        # that key and one of another type, each in its three storage forms.
+        pytest.param(_Imports(int(CKR_ATTRIBUTE_VALUE_INVALID)), 6, 1, id="refuses-the-bare-point"),
+        pytest.param(_Imports(int(CKR_DEVICE_ERROR)), 1, 0, id="fault"),
+        pytest.param(_Imports(int(CKR_FUNCTION_NOT_SUPPORTED)), 1, 0, id="no-import"),
+    ],
+)
+def test_the_first_request_is_for_an_ed25519_key(
+    monkeypatch: pytest.MonkeyPatch, module: _Imports, requests: int, asked: int
+) -> None:
+    select = _OneForm("der")
+    monkeypatch.setattr(_provisioning, "_PROFILE_CACHE", {})
+    monkeypatch.setattr(test_cctv_ed25519, "_der_point", {})
+    monkeypatch.setattr(test_cctv_ed25519, "_vectors", [_vec([])])
+    monkeypatch.setattr(test_cctv_ed25519, "select_eddsa_public_key_profile", select)
+    rs = session(module)
+
+    points = [test_cctv_ed25519._point(rs, KEY) for _ in range(3)]
+    assert points == [b"\x04\x20" + KEY if asked else KEY] * 3
+    assert (len(module.sent), select.asked) == (requests, asked)
+    first = module.sent[0]
+    assert first[int(CKA_KEY_TYPE)] == ulong(int(CKK_EC_EDWARDS))
+    assert len(first[int(CKA_EC_POINT)]) == 32

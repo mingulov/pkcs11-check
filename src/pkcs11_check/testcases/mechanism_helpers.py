@@ -8,13 +8,20 @@ from __future__ import annotations
 
 import ctypes
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from ctypes import byref
 from typing import Any
 
 from pkcs11_check.core._durability_io import CounterPersistenceError
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-from pkcs11_check.raw.pack import attr_bytes, mech_bytes, mech_simple, mech_ulong
+from pkcs11_check.raw.pack import (
+    PackedMechanism,
+    _mech_struct,
+    attr_bytes,
+    mech_bytes,
+    mech_simple,
+    mech_ulong,
+)
 from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm,
     mech_chacha20,
@@ -48,7 +55,10 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
+    CK_OTP_COUNTER,
+    CK_OTP_PARAM,
     CK_OTP_PARAMS,
+    CK_VOID_PTR,
     CKA_DECRYPT,
     CKA_EC_PARAMS,
     CKA_ENCRYPT,
@@ -78,6 +88,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
+    CKM_HOTP,
     CKM_PKCS5_PBKD2,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_KEY_GEN,
@@ -465,6 +476,23 @@ def _resolve_const(name: str) -> int:
     raise ValueError(f"Unknown constant: {name}")
 
 
+def mech_otp(mechanism: int, given: Sequence[tuple[int, bytes]]) -> PackedMechanism:
+    """A CK_OTP_PARAMS with these entries (type and value)."""
+    keepalive: list[Any] = []
+    entries = (CK_OTP_PARAM * len(given))()
+    for entry, (kind, value) in zip(entries, given, strict=True):
+        data = (ctypes.c_ubyte * len(value)).from_buffer_copy(value)
+        keepalive.append(data)
+        entry.type = kind
+        entry.pValue, entry.ulValueLen = ctypes.cast(data, CK_VOID_PTR), len(value)
+    keepalive.append(entries)
+    params = CK_OTP_PARAMS()
+    if given:
+        params.pParams = ctypes.cast(entries, CK_VOID_PTR)
+    params.ulCount = len(given)
+    return _mech_struct(mechanism, params, "mech_otp", keepalive)
+
+
 def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
     """Build mechanism parameters from a ParamRecipe.
 
@@ -573,8 +601,8 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
         # A fixed small structure, e.g. CK_VERSION or a WTLS version byte.
         return mech_bytes(CKM(mech_id), d["value"])
     elif style == "otp":
-        # CK_OTP_PARAMS with no entries: pParams NULL, ulCount 0.
-        return mech_bytes(CKM(mech_id), bytes(ctypes.sizeof(CK_OTP_PARAMS)))
+        # HOTP works with "the current internal counter, or a provided counter".
+        return mech_otp(mech_id, [(CK_OTP_COUNTER, bytes(8))] if mech_id == CKM_HOTP else [])
     elif style == "tls_mac":
         return mech_tls_mac(
             CKM(mech_id),

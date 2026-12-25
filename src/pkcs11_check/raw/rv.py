@@ -16,6 +16,7 @@ from .types_std import (
     CKA_ID,
     CKA_LABEL,
     CKR,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -563,6 +564,11 @@ def may_contradict(rv: int) -> bool:
     return is_refusal(rv) or gives_no_reason(rv)
 
 
+def may_contradict_import(rv: int) -> bool:
+    """`may_contradict` for C_CreateObject, where CKR_ACTION_PROHIBITED is a refusal too."""
+    return may_contradict(rv) or int(rv) == int(CKR_ACTION_PROHIBITED)
+
+
 def _may_be_about_the_parameter(rv: int) -> bool:
     """Whether the module may refuse the data of the parameter with ``rv``, such as a used IV.
 
@@ -692,12 +698,13 @@ def expect_rv(
     if request is not None:
         if int(rv) not in _ABOUT_THE_MECHANISM:
             error.accepted_before, error.unless_before = False, ()
-        if may_contradict(rv):
+        is_import = request[0] == "C_CreateObject"
+        if may_contradict_import(rv) if is_import else may_contradict(rv):
             if request in ever_accepted:
                 error.accepted_before = True
             error.unless_before = (*error.unless_before, request)
             # A refused import may be about a duplicate: its negotiation finds out.
-            if request[0] == "C_CreateObject":
+            if is_import:
                 error.same_object = None if whole is None else _exact(request, details, whole)
             elif not _names_the_object(request) and whole is not None:
                 error.set_contradicts((*request, details, whole))
@@ -726,6 +733,7 @@ __all__ = [
     "is_standard_ckr",
     "last_call",
     "may_contradict",
+    "may_contradict_import",
     "note_accepted",
     "note_kind_accepted",
     "request_digest",

@@ -21,7 +21,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     set_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ID,
@@ -238,6 +238,47 @@ def _record_effect_mutation(
         summary=(
             f"{label}: C_SetAttributeValue changed the read-only "
             f"{_attribute_name(attr)} from its observed baseline"
+        ),
+    )
+
+
+def _record_lost_attribute(
+    attr: int,
+    before: str,
+    *,
+    requested: Any,
+    setter_rv: int,
+    read_error: classification.Classification | None,
+    label: str,
+    expected: Any = _SET_ATTR_REJECT_RVS,
+) -> classification.Classification:
+    """Record an attribute that could be read before the write and not after it.
+
+    Nothing but the write happened in between, so the write changed the object, whatever
+    it returned.
+    """
+    now = f"answers {read_error.actual_ckr}" if read_error is not None else "does not return it"
+    did = "accepted the write" if setter_rv == CKR_OK else f"refused with {ckr_name(setter_rv)}"
+    name = _attribute_name(attr)
+    return record_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=label,
+        operation="C_SetAttributeValue",
+        expected=expected,
+        actual=setter_rv,
+        detail={
+            "attribute": {
+                "name": name,
+                "id": int(attr),
+                "baseline": before,
+                "requested": repr(requested),
+                "readback": "unavailable",
+            }
+        },
+        summary=(
+            f"{label}: C_SetAttributeValue {did}, but it changed the object: {name} could be "
+            f"read before, and C_GetAttributeValue {now} now"
         ),
     )
 
@@ -536,7 +577,22 @@ def _classify_readonly_write(
             reference="PKCS#11 base specification: CKR_GENERAL_ERROR execution semantics",
         )
     if value is MISSING_ATTRIBUTE:
-        if not setter_rejected:
+        if (
+            baseline is not MISSING_ATTRIBUTE
+            and baseline_malformed is None
+            and setter_rv != CKR_GENERAL_ERROR
+        ):
+            hard_results.append(
+                _record_lost_attribute(
+                    attr,
+                    "present" if attr == CKA_VALUE else repr(baseline),
+                    requested=new_value,
+                    setter_rv=setter_rv,
+                    read_error=after_error,
+                    label=label,
+                )
+            )
+        elif not setter_rejected:
             # The provider accepted the setter but omitted the dependent oracle.
             # Keep both facts visible: absence is a C_GetAttributeValue xfail,
             # and CKR_OK from the setter is an effect-unobservable deviation.
@@ -771,7 +827,24 @@ class TestSetAttributePositive:
                     reference="PKCS#11 base specification: CKR_GENERAL_ERROR execution semantics",
                 )
             after_malformed = None
-            if after is not MISSING_ATTRIBUTE:
+            if after is MISSING_ATTRIBUTE:
+                if (
+                    initial is not MISSING_ATTRIBUTE
+                    and initial_malformed is None
+                    and setter_rv != CKR_GENERAL_ERROR
+                ):
+                    hard_results.append(
+                        _record_lost_attribute(
+                            CKA_LABEL,
+                            repr(initial),
+                            requested="after",
+                            setter_rv=setter_rv,
+                            read_error=after_error,
+                            label="change of CKA_LABEL",
+                            expected=CKR_OK,
+                        )
+                    )
+            else:
                 after_malformed = _record_malformed_readback(
                     CKA_LABEL,
                     after,
@@ -1069,8 +1142,21 @@ class TestSetAttributeAtomicity:
 
             # Validate every post-call leg before choosing any terminal result.
             post_malformed: set[int] = set()
+            lost: set[int] = set()
             for attr, value in ((CKA_LABEL, label_after), (CKA_CLASS, class_after)):
                 if value is MISSING_ATTRIBUTE:
+                    if attr in observable_baseline:
+                        lost.add(attr)
+                        hard_results.append(
+                            _record_lost_attribute(
+                                attr,
+                                repr(observable_baseline[attr]),
+                                requested=target if attr == CKA_LABEL else CKO_PUBLIC_KEY,
+                                setter_rv=rv,
+                                read_error=post_error,
+                                label="mixed template with the read-only CKA_CLASS",
+                            )
+                        )
                     continue
                 malformed = _record_malformed_readback(
                     attr,
@@ -1122,6 +1208,8 @@ class TestSetAttributeAtomicity:
                     raise_for_record(soft_results[0])
                 return
 
+            if lost:
+                raise_for_record(hard_results[0])
             if (
                 label_after is MISSING_ATTRIBUTE
                 or class_after is MISSING_ATTRIBUTE

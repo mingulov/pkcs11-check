@@ -571,7 +571,7 @@ class TestVerifyErrors:
             except CkrAssertionError as exc:
                 # A clean refusal produces no output -> not_operational xfail
                 # (original RV preserved); it demonstrates no wrong signature.
-                xfail_if_op_not_operational(exc, "CKM_ECDSA QC5a overlong-half stimulus sign")
+                xfail_if_op_not_operational(exc, "CKM_ECDSA overlong-half stimulus sign")
             # Premise: the stimulus must be a well-formed 64-byte raw
             # signature with in-range scalars; a malformed token signature
             # is itself a wrong_result finding, not a skippable setup gap.
@@ -579,24 +579,22 @@ class TestVerifyErrors:
                 sig,
                 half_len=32,
                 order=SECP256R1_ORDER,
-                label="CKM_ECDSA:sign QC5a overlong stimulus",
+                label="CKM_ECDSA:sign overlong stimulus",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
             )
 
             mech = mech_simple(CKM_ECDSA)
             _verify_init_or_classify(
-                rs, mech, pub, label="CKM_ECDSA QC5a overlong-half control verify init"
+                rs, mech, pub, label="CKM_ECDSA overlong-half control verify init"
             )
-            _control_verify_or_classify(
-                rs, digest, sig, label="CKM_ECDSA QC5a overlong-half control"
-            )
+            _control_verify_or_classify(rs, digest, sig, label="CKM_ECDSA overlong-half control")
             padded = b"\x00" * pad_len + sig[:32] + b"\x00" * pad_len + sig[32:]
 
             # A completed C_Verify terminates the operation, so re-init for
             # the padded negative.
             _verify_init_or_classify(
-                rs, mech, pub, label="CKM_ECDSA QC5a overlong-half negative verify init"
+                rs, mech, pub, label="CKM_ECDSA overlong-half negative verify init"
             )
             data_buf = (ctypes.c_ubyte * len(digest))(*digest)
             sig_buf = (ctypes.c_ubyte * len(padded))(*padded)
@@ -633,7 +631,7 @@ class TestVerifyErrors:
                     ec_params=ec_params,
                     ec_point=bytes([0x04, len(point)]) + point,
                     attrs={CKA_VERIFY: True},
-                    purpose="QC5a fixed P-256 vector",
+                    purpose="fixed P-256 vector",
                 )
         except AssertionError as exc:
             if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
@@ -718,7 +716,7 @@ class TestVerifyErrors:
                     ec_params=ec_params,
                     value=_QC5A_D,
                     attrs={CKA_SIGN: True},
-                    purpose="QC5a fixed P-256 vector",
+                    purpose="fixed P-256 vector",
                 )
         except AssertionError as exc:
             if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
@@ -736,14 +734,14 @@ class TestVerifyErrors:
             except CkrAssertionError as exc:
                 # A clean refusal produces no output -> not_operational xfail
                 # (original RV preserved); it demonstrates no wrong signature.
-                xfail_if_op_not_operational(exc, "CKM_ECDSA QC5a fixed-vector sign")
+                xfail_if_op_not_operational(exc, "CKM_ECDSA fixed-vector sign")
             # Width gate first: token-created output must be exactly 2*nLen
             # even when it is a well-formed DER signature (the parser below
             # leniently xfails DER, which must not leak into this leg).
             assert_exact_dss_width_or_classify(
                 sig,
                 half_len=32,
-                label="CKM_ECDSA:sign QC5a fixed-vector width",
+                label="CKM_ECDSA:sign fixed-vector width",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
             )
@@ -751,7 +749,7 @@ class TestVerifyErrors:
                 sig,
                 half_len=32,
                 order=SECP256R1_ORDER,
-                label="CKM_ECDSA:sign QC5a fixed-vector width",
+                label="CKM_ECDSA:sign fixed-vector width",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
             )
@@ -766,7 +764,7 @@ class TestVerifyErrors:
                 fail_as(
                     "wrong_result",
                     kind="crypto",
-                    label="CKM_ECDSA:sign QC5a fixed-vector independent verify",
+                    label="CKM_ECDSA:sign fixed-vector independent verify",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
                     summary=(

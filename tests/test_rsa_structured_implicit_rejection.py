@@ -333,20 +333,26 @@ def _synthetic_output(ct: bytes) -> bytes:
     return sha256(b"implicit-rejection" + ct).digest()[:32]
 
 
+@pytest.mark.parametrize("lengths", [32, 246])
 def test_synthetic_outputs_yield_posture_not_certificate(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, lengths: int
 ) -> None:
     """Stable per-input, cross-input-varying outputs plus an exact valid control.
 
     This is the OpenSSL-style deterministic implicit-rejection shape: it must
     xfail as named posture evidence, explicitly not a pass and not a security
-    certificate (timing/side-channel safety is unassessed).
+    certificate (timing/side-channel safety is unassessed). The messages have random
+    lengths, so now and then there is an empty one or a single zero byte.
     """
-    raw = _V15FakeRaw(
-        lambda ct, _qi: (
-            _output(_CONTROL_MESSAGE) if ct == _CONTROL_CT else _output(_synthetic_output(ct))
-        )
-    )
+
+    def answer(ct: bytes, qi: int) -> _Behavior:
+        if ct == _CONTROL_CT:
+            return _output(_CONTROL_MESSAGE)
+        if lengths == 246 and qi in (4, 7):
+            return _output(b"" if qi == 4 else bytes(1))
+        return _output(_synthetic_output(ct))
+
+    raw = _V15FakeRaw(answer)
     with pytest.raises(pytest.xfail.Exception, match="implicit rejection"):
         _run_structured(monkeypatch, raw)
     assert raw.init_count == 103

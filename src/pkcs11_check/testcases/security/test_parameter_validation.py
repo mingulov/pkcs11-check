@@ -90,7 +90,10 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_SIGNATURE_INVALID,
@@ -135,6 +138,13 @@ _WEAK_PARAM_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
+#: Answers about the key of the test, and not about its parameters.
+_ABOUT_THE_KEY_RVS = (
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_TYPE_INCONSISTENT,
+)
+
 # A refused key pair is not judged in the tests below: the mechanism is listed and the
 # request is valid, so the common rule judges it (see testcases/_unjudged_refusal.py).
 
@@ -143,14 +153,15 @@ _WEAK_PARAM_REJECT_RVS = (
 # ---------------------------------------------------------------------------
 
 # Each entry is (tag_bits, category) where category is one of:
-#   "invalid"  -- structurally impossible for GCM (0 bits, >128 bits); accept = fail
-#   "weak"     -- below NIST SP 800-38D 96-bit floor but GCM-constructible;
-#                 accept = honest_deviation xfail (produces a correct short tag,
+#   "invalid"  -- structurally impossible for GCM (>128 bits); accept = fail
+#   "weak"     -- below NIST SP 800-38D 96-bit floor, but PKCS#11 allows it: ulTagBits
+#                 "can be any value between 0 and 128", so also 0 bits;
+#                 accept = honest_deviation xfail (the short tag that was asked for,
 #                 not a crypto break); reject = pass / nonspec_reject xfail
 #   "valid"    -- within NIST SP 800-38D (96 or 128 bits); accept = pass;
 #                 reject = nonspec_reject xfail (module declining valid params)
 _GCM_TAG_CASES = [
-    pytest.param((0, "invalid"), id="tag-0-bits"),
+    pytest.param((0, "weak"), id="tag-0-bits"),
     pytest.param((8, "weak"), id="tag-8-bits"),
     pytest.param((32, "weak"), id="tag-32-bits"),
     pytest.param((64, "weak"), id="tag-64-bits"),
@@ -164,14 +175,17 @@ class TestGcmTagSize:
     """Probe GCM authentication tag size handling across valid, weak, and invalid lengths.
 
     NIST SP 800-38D §5.2.1.2 permits tag lengths of 96, 104, 112, 120, or 128 bits
-    and restricts 32- and 64-bit tags to special applications. Tags of 0 bits or
-    more than 128 bits are structurally invalid for GCM.
+    and restricts 32- and 64-bit tags to special applications. PKCS#11 allows any
+    length from 0 to 128 bits (CK_GCM_PARAMS), and 0 bits is encryption without
+    authentication. More than 128 bits are structurally invalid for GCM.
 
     Classification per category:
-    - invalid (0, >128 bits): accept → fail (accepted_invalid); reject → pass or xfail.
-    - weak (8, 32, 64 bits): accept → xfail (honest_deviation — produces a correct but
-      short tag, not a forgery); reject → pass or xfail.
+    - invalid (>128 bits): accept → fail (accepted_invalid); reject → pass or xfail.
+    - weak (0, 8, 32, 64 bits): accept → xfail (honest_deviation — the short tag that
+      was asked for, not a forgery); reject → pass or xfail.
     - valid (96, 128 bits): accept → pass; reject → xfail (honest_deviation).
+    A tag shorter than the one that was asked for is a wrong result, and so is a tag
+    of another length instead of a valid one.
     """
 
     @pytest.mark.parametrize("tag_case", _GCM_TAG_CASES)
@@ -202,6 +216,16 @@ class TestGcmTagSize:
                 rv_on_reject = getattr(exc, "rv", None)
                 if rv_on_reject is None:
                     raise
+                if rv_on_reject in _ABOUT_THE_KEY_RVS:
+                    # The answer is about the key, so it says nothing about the tag length.
+                    xfail_as(
+                        "not_operational",
+                        kind="crypto",
+                        label="AES-GCM encryption with a new AES-256 key",
+                        operation=getattr(exc, "operation", None),
+                        mechanism="CKM_AES_GCM",
+                        actual=rv_on_reject,
+                    )
 
             if ct is not None:
                 # Measure the tag the module actually produced. encrypt_single does
@@ -233,16 +257,32 @@ class TestGcmTagSize:
                                 f"(lenient input handling, not unauthenticated)"
                             ),
                         )
+                elif tag_len < overhead or (category == "valid" and tag_len != overhead):
+                    fail_as(
+                        "wrong_result",
+                        kind="crypto",
+                        label=f"AES-GCM with a {tag_bits}-bit tag",
+                        operation="C_Encrypt",
+                        mechanism="CKM_AES_GCM",
+                        expected=f"a {overhead}-byte tag",
+                        actual=f"a {tag_len}-byte tag",
+                        summary=(
+                            f"AES-GCM was asked for a {tag_bits}-bit tag and produced a "
+                            f"{tag_len}-byte tag"
+                        ),
+                    )
                 elif category == "weak":
-                    # Weak but GCM-constructible: produces a correct short tag (NIST
-                    # SP 800-38D restricted use). Not a forgery — recorded as deviation.
+                    # Not a forgery: PKCS#11 allows it and the caller asked for it.
+                    if tag_len != overhead:
+                        done = f"produced a {tag_len}-byte tag instead"
+                    elif tag_bits == 0:
+                        done = "the output has no authentication (PKCS#11 allows it, NIST does not)"
+                    else:
+                        done = "weak, but the short tag that was asked for (NIST SP 800-38D)"
                     xfail_as(
                         "honest_deviation",
                         kind="crypto",
-                        label=(
-                            f"AES-GCM accepted a sub-96-bit tag ({tag_bits} bits) "
-                            f"— weak but produces a correct short tag (NIST SP 800-38D restricted)"
-                        ),
+                        label=f"AES-GCM accepted a sub-96-bit tag ({tag_bits} bits): {done}",
                     )
                 # valid: accepting a valid tag length is correct → pass (fall through)
             else:
@@ -508,7 +548,7 @@ class TestGcmIvWeakness:
             elif reject_exc is not None:
                 if not isinstance(reject_exc, CkrAssertionError):
                     raise reject_exc
-                reject_or_classify(reject_exc, (), label=label, kind="crypto")
+                reject_or_classify(reject_exc, (CKR_OK,), label=label, kind="crypto")
             # else: a nonempty IV is representable input; acceptance passes.
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

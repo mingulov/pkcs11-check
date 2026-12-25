@@ -34,12 +34,11 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
-    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_HOST_MEMORY,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, judge_repeated_call
@@ -73,10 +72,10 @@ class TestResourceExhaustion:
             for _ in range(200):
                 keys.append(gen_aes_key(rs.raw, rs.sh, 128))
         except CkrAssertionError as exc:
-            if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+            if exc.rv not in NO_ROOM_RVS:
                 classify_refusal(
                     exc.rv,
-                    (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY),
+                    NO_ROOM_RVS,
                     label="C_GenerateKey resource-exhaustion refusal",
                     operation="C_GenerateKey",
                 )
@@ -103,10 +102,10 @@ class TestResourceExhaustion:
                     )
                 )
         except CkrAssertionError as exc:
-            if exc.rv not in (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY):
+            if exc.rv not in NO_ROOM_RVS:
                 classify_refusal(
                     exc.rv,
-                    (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY),
+                    NO_ROOM_RVS,
                     label="C_CreateObject resource-exhaustion refusal",
                     operation="C_CreateObject",
                 )

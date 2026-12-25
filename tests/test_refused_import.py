@@ -29,6 +29,8 @@ from pkcs11_check.raw.shared_objects import new_value, note_given, ordinary_valu
 from pkcs11_check.testcases import _import_negotiation as negotiation
 
 CLEAN_CODES = [int(code) for code in negotiation.IMPORT_STORAGE_SHAPE_REJECTS]
+#: "This token does not allow it" and "not this type of key": clean, but about no form of the key.
+POLICY_AND_TYPE = [int(ck.CKR_ACTION_PROHIBITED), int(ck.CKR_KEY_TYPE_INCONSISTENT)]
 FAULT_CODES = [int(ck.CKR_DEVICE_ERROR), int(ck.CKR_GENERAL_ERROR), int(ck.CKR_FUNCTION_FAILED)]
 
 _ITEM: Any = SimpleNamespace(funcargs={})
@@ -307,7 +309,7 @@ def _report(exc: BaseException, *, when: str = "call") -> tuple[Any, Any]:
 
 
 @pytest.mark.parametrize("when", ["setup", "call"])
-@pytest.mark.parametrize("code", CLEAN_CODES)
+@pytest.mark.parametrize("code", [*CLEAN_CODES, *POLICY_AND_TYPE])
 def test_an_unjudged_refusal_is_an_expected_failure(code: int, when: str) -> None:
     report, call = _report(_plain(code), when=when)
     _judge_unjudged_refusal(_ITEM, report, call)
@@ -333,6 +335,18 @@ def test_every_other_error_stays_a_failure(exc: BaseException) -> None:
     _judge_unjudged_refusal(_ITEM, report, call)
     assert report.outcome == "failed" and not hasattr(report, "wasxfail")
     assert not C.get_records()
+
+
+@pytest.mark.parametrize("code", POLICY_AND_TYPE)
+@pytest.mark.parametrize("function", ["C_DestroyObject", "C_FindObjectsInit", "C_Sign", "C_Login"])
+def test_a_code_that_refuses_an_import_does_not_excuse_other_calls(
+    code: int, function: str
+) -> None:
+    exc = CkrAssertionError("refused", code, function)
+    exc.wanted_ok = True
+    report, call = _report(exc)
+    _judge_unjudged_refusal(_ITEM, report, call)
+    assert report.outcome == "failed" and not C.get_records()
 
 
 def test_a_finding_before_the_refusal_still_fails_the_test(request: pytest.FixtureRequest) -> None:
@@ -410,9 +424,9 @@ def _outcome(exc: BaseException) -> str:
     return str(report.outcome)
 
 
-def test_the_same_import_refused_after_it_was_accepted_stays_a_failure() -> None:
+@pytest.mark.parametrize("refusal", [int(ck.CKR_TEMPLATE_INCONSISTENT), *POLICY_AND_TYPE])
+def test_the_same_import_refused_after_it_was_accepted_stays_a_failure(refusal: int) -> None:
     recipes.create_object(_answers(0), 1, _key(bytes(range(16)), CKA_LABEL=b"one"))
-    refusal = int(ck.CKR_TEMPLATE_INCONSISTENT)
     for attrs, outcome in (
         (_key(bytes(range(50, 66)), CKA_LABEL=b"two"), "failed"),
         (_key(bytes(range(32)), CKA_LABEL=b"two"), "skipped"),  # another size
@@ -536,18 +550,22 @@ def _strict(monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., int | None]) 
     return live
 
 
-@pytest.mark.parametrize("unique", [ck.CKA_ID, ck.CKA_LABEL, ck.CKA_VALUE, None])
+@pytest.mark.parametrize(
+    "unique",
+    [ck.CKA_ID, ck.CKA_LABEL, ck.CKA_VALUE]
+    + [ck.CKR_DEVICE_MEMORY, ck.CKR_HOST_MEMORY, ck.CKR_TOKEN_RESOURCE_EXCEEDED],
+)
 @pytest.mark.parametrize("cls", [ck.CKO_SECRET_KEY, ck.CKO_PRIVATE_KEY])
 def test_a_strict_module_is_not_blamed_for_refusing_a_duplicate(
     monkeypatch: pytest.MonkeyPatch, unique: Any, cls: int
 ) -> None:
-    """16 bytes only, and no duplicates, or only one object at all (``unique`` is None)."""
+    """16 bytes only, and no duplicates, or only one object (``unique`` is the code for more)."""
 
     def refuse(live: list[dict[Any, Any]], attrs: dict[Any, Any]) -> int | None:
         if len(attrs[ck.CKA_VALUE]) != 16:
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
-        if unique is None:
-            return int(ck.CKR_DEVICE_MEMORY) if live else None
+        if isinstance(unique, ck.CKR):
+            return int(unique) if live else None
         if any(unique in attrs and other.get(unique) == attrs[unique] for other in live):
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
         return None

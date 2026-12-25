@@ -216,8 +216,8 @@ def _report_killed_from_outside(
         "probe_incomplete",
         label=context,
         summary=(
-            f"{context}: the probe process was {external_kill_text(rc)}{during}, so its result "
-            f"is missing; {external_kill_cause(rc)}\n"
+            f"{context}: the probe process was {external_kill_text(rc)}{during}"
+            f"{_probe_limit_note(stderr)}, so its result is missing; {external_kill_cause(rc)}\n"
             f"stdout: {_format_subprocess_stream(stdout)}\n"
             f"stderr: {_format_subprocess_stream(stderr)}"
         ),
@@ -418,7 +418,7 @@ def assert_subprocess_completed(
             "probe_incomplete",
             label=context,
             summary=(
-                f"{context}: the call did not return within the time limit, and how it would "
+                f"{context}: the call had not returned when its probe was ended, and how it would "
                 f"have ended is unknown{_probe_limit_note(stderr)}. {doing}. PKCS#11 sets no "
                 "time limit for such a large request, so this alone is no proof of a "
                 "hang\n"

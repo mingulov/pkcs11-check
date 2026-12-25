@@ -13,7 +13,10 @@ from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
+    CKA_VALUE,
+    CKA_VALUE_LEN,
     CKM_EC_KEY_PAIR_GEN,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
@@ -237,3 +240,113 @@ def test_non_ec_curve_not_supported_remains_a_noncanonical_refusal() -> None:
         assert record.actual_ckr == "CKR_CURVE_NOT_SUPPORTED"
     finally:
         classification.clear()
+
+
+_ODD = bytes(range(1, 48, 2))  # 24 bytes, three different parts
+
+
+class _KeygenRaw:
+    """A module that makes every key and tells the attributes that a test gives it."""
+
+    def __init__(self, tells: dict[int, bytes], rv: int = int(CKR_OK)) -> None:
+        self.tells = tells
+        self.rv = rv
+        self.asked: list[set[int]] = []
+
+    def C_GetMechanismInfo(self, _slot: int, _mechanism: int, info: Any) -> int:  # noqa: N802
+        info._obj.ulMinKeySize = info._obj.ulMaxKeySize = 24
+        info._obj.flags = 0
+        return int(CKR_OK)
+
+    def C_GenerateKey(  # noqa: N802
+        self, _session: int, _mechanism: Any, sent: Any, count: int, handle: Any
+    ) -> int:
+        self.asked.append({int(sent[index].type) for index in range(count)})
+        if self.rv == int(CKR_OK):
+            handle._obj.value = 100 + len(self.asked)
+        return self.rv
+
+    def C_DestroyObject(self, _session: int, _handle: int) -> int:  # noqa: N802
+        return int(CKR_OK)
+
+
+def _boundary_verdict(
+    monkeypatch: pytest.MonkeyPatch, raw: _KeygenRaw, node: str, *, shown_at_once: bool = True
+) -> tuple[str, str]:
+    """The verdict of a DES3 or AES test, and the reason it recorded."""
+
+    def told(_raw: Any, _sh: int, handle: int, attribute: int) -> Any:
+        if not shown_at_once and handle == 101:
+            return None
+        return raw.tells.get(attribute)
+
+    monkeypatch.setattr(boundary, "told_attribute", told)
+    session = SimpleNamespace(raw=raw, sh=7, slot_id=3, has_mechanism=lambda _name: True)
+    owner = (
+        boundary.TestDES3KeySizeBoundary() if "des3" in node else boundary.TestAESKeySizeBoundary()
+    )
+    classification.clear()
+    verdict = "pass"
+    try:
+        getattr(owner, node)(session)
+    except XFailed:
+        verdict = "xfail"
+    except Failed:
+        verdict = "fail"
+    records = classification.get_records()
+    classification.clear()
+    return verdict, records[-1].reason if records else ""
+
+
+@pytest.mark.parametrize(
+    "node", ["test_des3_below_min_is_refused", "test_des3_above_max_is_refused"]
+)
+@pytest.mark.parametrize("shown_at_once", [True, False])
+def test_a_full_des3_key_is_an_ignored_length_and_no_downgrade(
+    monkeypatch: pytest.MonkeyPatch, node: str, shown_at_once: bool
+) -> None:
+    raw = _KeygenRaw({CKA_VALUE: _ODD})
+    verdict = _boundary_verdict(monkeypatch, raw, node, shown_at_once=shown_at_once)
+    assert verdict == ("fail", "wrong_result")
+    assert len(raw.asked) == (1 if shown_at_once else 2)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(_ODD[:23], id="short"),
+        pytest.param(_ODD[:16] + _ODD[:8], id="two-parts"),
+        pytest.param(_ODD[:8] + bytes(octet ^ 1 for octet in _ODD[:8]) + _ODD[8:16], id="parity"),
+    ],
+)
+def test_a_weaker_des3_key_is_a_downgrade(monkeypatch: pytest.MonkeyPatch, value: bytes) -> None:
+    raw = _KeygenRaw({CKA_VALUE: value})
+    node = "test_des3_below_min_is_refused"
+    assert _boundary_verdict(monkeypatch, raw, node) == ("fail", "self_contradiction")
+
+
+def test_des3_has_no_length_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _KeygenRaw({}, int(CKR_ATTRIBUTE_TYPE_INVALID))
+    node = "test_des3_above_max_is_refused"
+    assert _boundary_verdict(monkeypatch, raw, node) == ("pass", "")
+    # An AES key has the attribute: there the same code is not the right one.
+    node = "test_aes_above_max_is_refused"
+    assert _boundary_verdict(monkeypatch, raw, node) == ("xfail", "nonspec_reject")
+
+
+@pytest.mark.parametrize(
+    ("node", "told", "expected"),
+    [
+        ("test_aes_below_min_is_refused", 24, ("fail", "wrong_result")),
+        ("test_aes_below_min_is_refused", 12, ("fail", "self_contradiction")),
+        ("test_aes_below_min_is_refused", 8, ("fail", "self_contradiction")),
+        ("test_aes_below_min_is_refused", None, ("fail", "self_contradiction")),
+        ("test_aes_above_max_is_refused", 32, ("fail", "wrong_result")),
+        ("test_aes_above_max_is_refused", 64, ("xfail", "undeclared_capability")),
+    ],
+)
+def test_the_length_of_an_aes_key_decides(
+    monkeypatch: pytest.MonkeyPatch, node: str, told: Any, expected: tuple[str, str]
+) -> None:
+    raw = _KeygenRaw({} if told is None else {CKA_VALUE_LEN: told})
+    assert _boundary_verdict(monkeypatch, raw, node) == expected

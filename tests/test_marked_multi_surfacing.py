@@ -3711,7 +3711,7 @@ def test_order_session_lifetime_matching_token_still_yields_on_marked_private() 
     assert int(CKA_PRIVATE) in {int(at) for at in probe.unproved_delivery}
     assert probe.get(CKA_TOKEN) is False
     assert writes[int(CKA_PRIVATE)] == b"\x01"  # want_private=True anchor
-    with pytest.raises(XFailed, match="premise unprovable"):
+    with pytest.raises(XFailed, match="this check is not possible"):
         sm._assert_explicit_lifetime_attrs(
             raw, 1, 7, label="order control", want_private=True, want_token=False
         )

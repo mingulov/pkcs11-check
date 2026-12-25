@@ -50,7 +50,6 @@ from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.pack import mech_ulong
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_secret_key,
     read_attributes,
     sign_single,
 )
@@ -85,6 +84,7 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP_TEMPLATE,
     CKK_AES,
     CKK_GENERIC_SECRET,
+    CKK_HOTP,
     CKM_AES_CMAC_GENERAL,
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
@@ -135,6 +135,7 @@ from pkcs11_check.testcases.conftest import (
     skip_without_dual_operations,
     xfail_if_known_ckr,
 )
+from pkcs11_check.testcases.test_otp import gen_otp_key
 
 pytestmark = [pytest.mark.compliance]
 
@@ -1035,13 +1036,7 @@ class TestOtpKeyAttributes:
         if not rs.has_mechanism("HOTP_KEY_GEN"):
             pytest.skip("CKM_HOTP_KEY_GEN not supported")
         try:
-            key_h = gen_secret_key(
-                rs.raw,
-                rs.sh,
-                CKM_HOTP_KEY_GEN,
-                {CKA_TOKEN: False, CKA_SIGN: True},
-                context="CKM_HOTP_KEY_GEN C_GenerateKey",
-            )
+            key_h = gen_otp_key(rs, CKK_HOTP, CKM_HOTP_KEY_GEN)
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc,

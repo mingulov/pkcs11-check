@@ -1168,7 +1168,8 @@ def _qc10a_premise_refusal(rv: int, *, operation: str, label: str) -> NoReturn:
             inherit_mechanism=False,
             expected=CKR_OK,
             actual=rv,
-            summary=f"{label}: {operation} refused with {ckr_name(rv)}; premise unmet",
+            summary=f"{label}: {operation} refused with "
+            f"{ckr_name(rv)}, so this check is not possible",
         )
     C.fail_as(
         "self_contradiction",

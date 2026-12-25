@@ -12,7 +12,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
@@ -103,6 +103,7 @@ class CtsDetectionStatus(Enum):
     SETUP_ERROR = "setup_error"
     NOT_OPERATIONAL = "not_operational"
     WRONG_RESULT = "wrong_result"
+    LENGTH_REFUSED = "length_refused"  # 32 bytes work and 33 bytes are refused
     DETECTED = "detected"
 
 
@@ -115,6 +116,15 @@ class CtsDetectionResult:
     key_bits: int | None = None
     error_rv: int | None = None
     detail: dict[str, Any] = field(default_factory=dict)
+    #: The variants that the answers leave open after ``LENGTH_REFUSED``.
+    possible_variants: frozenset[str] = frozenset()
+
+    def fits(self, variant: str, text: bytes) -> bool:
+        """Whether a vector of ``variant`` with ``text`` can be judged after ``LENGTH_REFUSED``.
+
+        CS1 and CS2 are the same for whole blocks.
+        """
+        return variant in self.possible_variants and len(text) % 16 == 0
 
 
 # Each key size has independent fixed-key answers.  Several providers expose
@@ -294,6 +304,7 @@ def _detect_cts_variant(rs: Any) -> CtsDetectionResult:
     setup_unavailable = False
     setup_rejected = False
     operation_attempted = False
+    length_refused: CtsDetectionResult | None = None
 
     # Keep the established 256-bit-first preference; providers that expose
     # only 192- or 128-bit CTS still fall through deterministically.
@@ -367,6 +378,14 @@ def _detect_cts_variant(rs: Any) -> CtsDetectionResult:
                             ckr=exc.rv,
                         )
                     )
+                    if case == "unaligned" and length_refused is None:
+                        length_refused = CtsDetectionResult(
+                            CtsDetectionStatus.LENGTH_REFUSED,
+                            key_bits=key_bits,
+                            error_rv=exc.rv,
+                            detail={"attempts": attempted, "primary_attempt": attempted[-1]},
+                            possible_variants=frozenset(candidates),
+                        )
                     break
 
                 attempted.append(
@@ -409,6 +428,8 @@ def _detect_cts_variant(rs: Any) -> CtsDetectionResult:
                 destroy_quietly(rs.raw, rs.sh, key)
 
     if not successful:
+        if length_refused is not None:
+            return length_refused
         # Off-contract evidence dominates clean rejects: a definitive answer
         # (DETECTED/WRONG_RESULT) already returned above, so anything left
         # carrying an unlisted CKR is a detection error. The operation flavor
@@ -666,6 +687,25 @@ def report_cts_detection(result: CtsDetectionResult) -> None:
             summary=("CKM_AES_CTS advertised but fixed-key variant detection was not operational"),
             detail=result.detail,
         )
+    if result.status is CtsDetectionStatus.LENGTH_REFUSED:
+        operation = result.detail["primary_attempt"]["operation"]
+        refused = ckr_name(int(result.error_rv or 0))
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label="CKM_AES_CTS: length 33",
+            operation=operation,
+            mechanism="CKM_AES_CTS",
+            expected=CKR_OK,
+            actual=result.error_rv,
+            spec_ref="PKCS#11 v3.2 · 6.12.2, Table 117",
+            summary=(
+                f"CKM_AES_CTS with an AES-{result.key_bits} key: {operation} refused 33 bytes with "
+                f"{refused}, but 32 bytes work. The standard allows every length from 16 bytes. "
+                "Only vectors of whole blocks are run"
+            ),
+            detail=result.detail,
+        )
     if result.status is CtsDetectionStatus.WRONG_RESULT:
         classify(
             "wrong_result",
@@ -717,10 +757,15 @@ def report_cts_detection(result: CtsDetectionResult) -> None:
         )
 
 
-def skip_unless_cts_variant(rs: Any, expected_cs: str) -> None:
-    """Skip test if module's CTS variant doesn't match expected_cs."""
+def skip_unless_cts_variant(rs: Any, expected_cs: str, text: bytes) -> None:
+    """Skip the vector with the input ``text`` if the module has another CTS variant."""
     skip_unless_cts_encrypt_decrypt(rs)
     result = get_cts_detection(rs)
+    if result.status is CtsDetectionStatus.LENGTH_REFUSED:
+        if result.fits(expected_cs, text):
+            return
+        if expected_cs not in result.possible_variants:
+            pytest.skip(f"Module does not implement CS{expected_cs}")
     report_cts_detection(result)
     if result.variant != expected_cs:
         pytest.skip(f"Module implements CS{result.variant}, skipping CS{expected_cs} vectors")
@@ -753,6 +798,8 @@ def _cts_operability(rs: Any) -> OperabilityResult:
             Operability.INCONCLUSIVE,
             f"canonical CTS variant-detection setup is {result.status.value}",
         )
+    if result.status is CtsDetectionStatus.LENGTH_REFUSED:
+        return OperabilityResult(Operability.OPERATIONAL, "CTS works with whole blocks")
     if result.status is not CtsDetectionStatus.DETECTED:
         return OperabilityResult(
             Operability.NOT_OPERATIONAL,

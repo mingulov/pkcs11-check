@@ -390,15 +390,15 @@ def _classify_unhonorable_length_outcome(
             out_len_line = f" output_len={line.removeprefix('TARGET_OUT_LEN:').strip()}"
             break
 
-    classify_negative_rv(
-        rv,
-        reject_rvs,
-        label=(
+    if rv == CKR_FUNCTION_NOT_SUPPORTED and "Message" in label_op:
+        pytest.skip(f"{label_op}: this optional function returned CKR_FUNCTION_NOT_SUPPORTED")
+    label = label_op
+    if rv == CKR_OK:
+        label = (
             f"{label_op} returned CKR_OK — silent truncation of an"
             f" un-honorable 2^63 length{out_len_line}"
-        ),
-        kind="crypto",
-    )
+        )
+    classify_negative_rv(rv, reject_rvs, label=label, kind="crypto")
 
 
 @requires_64bit_ck_ulong

@@ -212,6 +212,14 @@ _ED25519_OID = bytes.fromhex("06032b6570")
 _der_point: dict[str, bool] = {}
 
 
+def _may_import(rs: Any) -> bool:
+    """Whether to look for the form of the point. One Ed25519 key shows if imports exist.
+
+    A module that refuses this key, with its bare point, may still want the other form.
+    """
+    return profile_for(rs).create_verdict("public", CKK_EC_EDWARDS) != "create_absent"
+
+
 def _point(rs: Any, public_key: bytes) -> bytes:
     """``public_key`` in the form with which this module verifies.
 
@@ -222,8 +230,8 @@ def _point(rs: Any, public_key: bytes) -> bytes:
     if "ed25519" not in _der_point:
         _der_point["ed25519"] = False  # also if no form works: the vectors judge that
         plain = next((v for v in _vectors if not v.get("flags")), None)
-        if plain is not None and profile_for(rs).create_verdict("public") == "create_available":
-            try:
+        try:
+            if plain is not None and _may_import(rs):
                 profile = select_eddsa_public_key_profile(
                     rs.raw,
                     rs.sh,
@@ -233,8 +241,8 @@ def _point(rs: Any, public_key: bytes) -> bytes:
                     signature=bytes.fromhex(plain["sig"]),
                 )
                 _der_point["ed25519"] = profile.point_encoding == "der"
-            except CkrAssertionError:
-                pass  # audit-ok: setup probe; each vector meets the same refusal and judges it
+        except CkrAssertionError:
+            pass  # audit-ok: setup probe; each vector meets the same refusal and judges it
     return der_wrap_eddsa_public_key(public_key) if _der_point["ed25519"] else public_key
 
 

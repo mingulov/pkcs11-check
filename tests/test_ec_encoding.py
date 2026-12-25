@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.raw.der import decode_ec_point, encode_ec_point
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.ec import encode_named_curve_parameters, same_curve
+from pkcs11_check.raw.types_std import CKA_EC_PARAMS, CKR_OK
+from pkcs11_check.testcases import test_sensitivity as sensitivity
 
 # ---------------------------------------------------------------------------
 # OID test data: each curve verified against its defining RFC
@@ -302,3 +305,49 @@ class TestDerStructuralValidation:
     def test_empty_input(self) -> None:
         with pytest.raises(ValueError):
             decode_ec_point(b"")
+
+
+def test_an_edwards_curve_has_two_forms() -> None:
+    oid, name = encode_named_curve_parameters("ed25519"), bytes.fromhex("130c") + b"edwards25519"
+    assert same_curve(oid, name) and same_curve(name, name)
+    assert not same_curve(oid, encode_named_curve_parameters("ed448"))
+    assert not same_curve(name, bytes.fromhex("130a") + b"edwards448")
+    assert not same_curve(b"unknown", b"unknown")
+    assert not same_curve(oid, name + b"x")
+
+
+@pytest.mark.parametrize(
+    ("given", "outcome"),
+    [
+        (encode_named_curve_parameters("ed25519"), None),
+        (bytes.fromhex("130c") + b"edwards25519", "honest_deviation"),
+        (bytes.fromhex("130a") + b"edwards448", "wrong_result"),
+    ],
+)
+def test_the_other_form_of_the_curve_is_shown_and_another_curve_fails(
+    monkeypatch: pytest.MonkeyPatch, given: bytes, outcome: str | None
+) -> None:
+    monkeypatch.setattr(sensitivity, "_matrix_size_query", lambda *_a: (int(CKR_OK), len(given)))
+    monkeypatch.setattr(
+        sensitivity, "_matrix_data_read", lambda *_a, **_k: (int(CKR_OK), len(given), given)
+    )
+    records: list[classification.Classification] = []
+    sensitivity._check_matrix_readable_member(
+        rs=None,
+        raw=None,
+        sh=1,
+        handle=1,
+        family=None,  # type: ignore[arg-type]
+        creation="gen",
+        sensitive=True,
+        extractable=False,
+        attr=int(CKA_EC_PARAMS),
+        expected=encode_named_curve_parameters("ed25519"),
+        mandatory=True,
+        claim=(True, False),
+        sealed_context=True,
+        prefix="edwards",
+        gen_mandatory=False,
+        records=records,
+    )
+    assert [record.reason for record in records] == ([outcome] if outcome else [])

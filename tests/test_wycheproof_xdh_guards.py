@@ -304,6 +304,24 @@ def test_xdh_setup_rejection_preserves_capability_disposition(
         ),
     )
 
+    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", set())
+    monkeypatch.setattr(xdh, "_IMPORTED_CURVE_OIDS", {xdh.X25519_OID})
+    with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
+        xdh.test_xdh(_XdhSession(), None, f"synthetic:tc1-{result}", _vector(result))
+
+    # Without any sign that the module has these curves, the refusal is no finding.
+    monkeypatch.setattr(xdh, "_IMPORTED_CURVE_OIDS", set())
+    assert_skips(
+        xdh.test_xdh,
+        _XdhSession(),
+        None,
+        f"synthetic:tc1-{result}",
+        _vector(result),
+        match="no mechanism for Montgomery curves is listed",
+    )
+    assert xdh._UNSUPPORTED_CURVE_OIDS == {xdh.X25519_OID}
+    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", set())
+    monkeypatch.setattr(_XdhSession, "has_mechanism", lambda _self, _name: True)
     with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
         xdh.test_xdh(_XdhSession(), None, f"synthetic:tc1-{result}", _vector(result))
 

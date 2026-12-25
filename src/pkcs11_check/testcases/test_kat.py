@@ -1,4 +1,8 @@
-"""NIST Known-Answer Test vectors - import key/data, compute, compare."""
+"""NIST Known-Answer Test vectors - import key/data, compute, compare.
+
+The vectors are published and right, so the module has to accept each of them:
+``set_mechanism(..., expect_success=True)`` says so for the digest or cipher call.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import set_mechanism
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
@@ -118,6 +123,7 @@ def _digest_kat_or_xfail(rs: Any, mechanism: CKM, mech_name: str, msg: bytes) ->
     has_mechanism = getattr(rs, "has_mechanism", None)
     if callable(has_mechanism) and not has_mechanism(mech_name):
         pytest.skip(f"CKM_{mech_name} not supported")
+    set_mechanism(f"CKM_{mech_name}", operation="C_Digest", expect_success=True)
     try:
         return digest_single(rs.raw, rs.sh, mechanism, msg)
     except AssertionError as exc:
@@ -130,6 +136,7 @@ def _digest_kat_or_xfail(rs: Any, mechanism: CKM, mech_name: str, msg: bytes) ->
 
 
 def _aes_kat_encrypt_or_xfail(rs: Any, key: int, plaintext: bytes) -> bytes:
+    set_mechanism("CKM_AES_ECB", operation="C_Encrypt", expect_success=True)
     try:
         return encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, plaintext)
     except AssertionError as exc:
@@ -142,6 +149,7 @@ def _aes_kat_encrypt_or_xfail(rs: Any, key: int, plaintext: bytes) -> bytes:
 
 
 def _aes_kat_decrypt_or_xfail(rs: Any, key: int, ciphertext: bytes) -> bytes:
+    set_mechanism("CKM_AES_ECB", operation="C_Decrypt", expect_success=True)
     try:
         return decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ciphertext)
     except AssertionError as exc:

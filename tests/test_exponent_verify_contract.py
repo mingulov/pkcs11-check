@@ -26,8 +26,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.security import test_api_security as sec
 
-LABEL = "C_SetAttributeValue private_exponent (QC3b table)"
-SPEC = "QC3b private-exponent row"
+LABEL = "C_SetAttributeValue private_exponent (table)"
+SPEC = "private-exponent row"
 ORIGINAL = bytes([0x01]) + bytes(127)
 INJECTED = sec._QC3B_INJECTED_EXPONENT
 

@@ -3453,7 +3453,7 @@ def test_qc4a_unwrap_included_success_xfails_on_absent_peer_list(use: str) -> No
 
 
 def test_qc4a_unwrap_blob_premise_refused_voids() -> None:
-    """Without a wrappable blob premise the unwrap leg voids as setup."""
+    """Without a wrapped key the unwrap leg voids as setup."""
     fake = _PolicyFake(wrap_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4a_unwrap, _rs(fake), "included", "classic")
     record = _assert_xfail_record("not_operational")
@@ -3956,7 +3956,7 @@ def test_cleanup_owned_multiple_failures_group_without_primary(
 
     monkeypatch.setattr(mod, "destroy_quietly", _boom)
     rs = SimpleNamespace(raw=object(), sh=1)
-    with pytest.raises(BaseExceptionGroup, match="QC4 owned-handle cleanup failures") as exc_info:
+    with pytest.raises(BaseExceptionGroup, match="owned-handle cleanup failures") as exc_info:
         mod._cleanup_owned(rs, [1, 2])
     assert [str(exc) for exc in exc_info.value.exceptions] == [
         "cleanup failed for 1",
@@ -4359,7 +4359,7 @@ def test_qc4b_create_device_error_zero_delta_xfails_unadjudicated() -> None:
     fake = _PolicyFake(create_script=[None, _DEVICE_ERROR])
     assert_xfails(_qc4b_create, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert record.actual_ckr == ckr_name(_DEVICE_ERROR), record.summary
     assert (record.detail or {}).get("inventory_delta") == 0, record.detail
 
@@ -4380,7 +4380,7 @@ def test_qc4b_create_swap_incomplete_xfails_unadjudicated() -> None:
     fake = _PolicyFake(create_script=[None, _TEMPLATE_INCOMPLETE])
     assert_xfails(_qc4b_create, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert (record.detail or {}).get("expected_rvs") == _SWAP_CODES, record.detail
     _assert_cleaned_up(fake)
 
@@ -4706,7 +4706,7 @@ def test_qc4b_genkey_device_error_zero_delta_xfails_unadjudicated(
     fake = _PolicyFake(genkey_script=[None, _DEVICE_ERROR])
     assert_xfails(_qc4b_genkey, _rs_genkey(fake), family, malformation)
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert record.actual_ckr == ckr_name(_DEVICE_ERROR), record.summary
     assert (record.detail or {}).get("inventory_delta") == 0, record.detail
     _assert_cleaned_up(fake)
@@ -4718,7 +4718,7 @@ def test_qc4b_genkey_swap_near_codes_xfail_unadjudicated(rv: int) -> None:
     fake = _PolicyFake(genkey_script=[None, rv])
     assert_xfails(_qc4b_genkey, _rs_genkey(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert record.actual_ckr == ckr_name(rv), record.summary
     assert (record.detail or {}).get("expected_rvs") == ["CKR_TEMPLATE_INCONSISTENT"], record.detail
     _assert_cleaned_up(fake)
@@ -4955,7 +4955,7 @@ def test_qc4b_create_alternate_standard_refusal_xfails_unadjudicated() -> None:
     fake = _PolicyFake(create_script=[None, _FUNCTION_FAILED])
     assert_xfails(_qc4b_create, _rs(fake), "rsa", "missing_modulus")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
     _assert_cleaned_up(fake)
 
@@ -4965,7 +4965,7 @@ def test_qc4b_create_missing_modulus_inconsistent_xfails_unadjudicated() -> None
     fake = _PolicyFake(create_script=[None, _TEMPLATE_INCONSISTENT])
     assert_xfails(_qc4b_create, _rs(fake), "rsa", "missing_modulus")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     _assert_cleaned_up(fake)
 
 
@@ -4982,7 +4982,7 @@ def test_qc4b_create_pqc_missing_params_domain_params_xfails_unadjudicated() -> 
     fake = _PolicyFake(create_script=[None, _DOMAIN_PARAMS_INVALID])
     assert_xfails(_qc4b_create, _rs(fake), "pqc", "missing_params")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert record.actual_ckr == ckr_name(_DOMAIN_PARAMS_INVALID), record.summary
     assert (record.detail or {}).get("expected_rvs") == ["CKR_TEMPLATE_INCOMPLETE"], record.detail
     _assert_cleaned_up(fake)
@@ -5004,7 +5004,7 @@ def test_qc4b_generate_pqc_missing_params_domain_params_xfails_unadjudicated() -
     fake = _PolicyFake(keypair_script=[None, _DOMAIN_PARAMS_INVALID])
     assert_xfails(_qc4b_generate, _rs(fake), "pqc", "missing_params")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert (record.detail or {}).get("expected_rvs") == ["CKR_TEMPLATE_INCOMPLETE"], record.detail
     _assert_cleaned_up(fake)
 
@@ -5047,7 +5047,7 @@ def test_qc4b_create_pqc_swap_incomplete_xfails_unadjudicated() -> None:
     fake = _PolicyFake(create_script=[None, _TEMPLATE_INCOMPLETE])
     assert_xfails(_qc4b_create, _rs(fake), "pqc", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     attempt = fake.create_templates[1]
     assert int(CKA_PARAMETER_SET) in attempt, "strictness is sound: selector present"
 
@@ -5566,7 +5566,8 @@ def test_qc4b_unwrap_refuse_zero_delta_passes(family: str, malformation: str) ->
     assert record.actual_ckr == ckr_name(_TEMPLATE_INCONSISTENT), record.summary
     assert (record.detail or {}).get("inventory_delta") == 0, record.detail
     assert len(fake.unwrap_calls) == 2, "legal control must run before the attempt"
-    assert len(fake.keypair_calls) == 1, "blob source pair must be generated"
+    generated = 0 if family == "rsa" else 1
+    assert len(fake.keypair_calls) == generated, "only the RSA key to wrap is a fixed one"
     _assert_cleaned_up(fake)
     _assert_no_secret_bytes()
 
@@ -5576,7 +5577,7 @@ def test_qc4b_unwrap_device_error_zero_delta_xfails_unadjudicated() -> None:
     fake = _PolicyFake(unwrap_script=[None, _DEVICE_ERROR])
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert record.actual_ckr == ckr_name(_DEVICE_ERROR), record.summary
     assert (record.detail or {}).get("inventory_delta") == 0, record.detail
     _assert_cleaned_up(fake)
@@ -5587,7 +5588,7 @@ def test_qc4b_unwrap_swap_domain_params_xfails_unadjudicated() -> None:
     fake = _PolicyFake(unwrap_script=[None, _DOMAIN_PARAMS_INVALID])
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert (record.detail or {}).get("expected_rvs") == _SWAP_CODES, record.detail
     _assert_cleaned_up(fake)
 
@@ -5793,7 +5794,7 @@ def test_qc4b_unwrap_pqc_trusted_verify_refused_is_unproved() -> None:
 
 
 def test_qc4b_unwrap_source_keygen_refused_voids() -> None:
-    fake = _PolicyFake(keypair_script=[_FUNCTION_FAILED])
+    fake = _PolicyFake(create_script=[_FUNCTION_FAILED], keypair_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     _assert_xfail_record("not_operational")
     _assert_nothing_leaked(fake)
@@ -5807,10 +5808,22 @@ def test_qc4b_unwrap_blob_wrap_refused_voids() -> None:
 
 
 def test_qc4b_unwrap_setup_import_refused_voids() -> None:
-    fake = _PolicyFake(create_script=[_FUNCTION_FAILED])
+    fake = _PolicyFake(create_script=[None, _FUNCTION_FAILED])
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     _assert_xfail_record("not_operational")
-    _assert_nothing_leaked(fake)
+    _assert_cleaned_up(fake)
+
+
+@pytest.mark.parametrize("imports", [True, False])
+def test_the_text_speaks_of_chance_only_for_a_generated_key(imports: bool) -> None:
+    fake = _PolicyFake(
+        create_script=[None if imports else _FUNCTION_FAILED],
+        wrap_script=[int(CKR_DATA_LEN_RANGE)],
+    )
+    assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
+    summary = _assert_xfail_record("not_operational").summary
+    assert ("differs between generated keys" in summary) is not imports
+    assert len(fake.keypair_calls) == (0 if imports else 1)
 
 
 def test_qc4b_unwrap_kek_requests_unwrap_permission() -> None:
@@ -5821,7 +5834,7 @@ def test_qc4b_unwrap_kek_requests_unwrap_permission() -> None:
     except XFailed:
         pass
     assert fake.create_templates, "KEK import must precede the unwrap control"
-    kek_template = fake.create_templates[0]
+    kek_template = fake.create_templates[1]  # after the key to wrap
     assert int(CKA_UNWRAP) in kek_template, kek_template
     assert _decode_bool(kek_template[int(CKA_UNWRAP)]) is True, kek_template
 
@@ -6054,7 +6067,7 @@ def test_qc4b_generate_device_error_zero_delta_xfails_unadjudicated() -> None:
     fake = _PolicyFake(keypair_script=[None, _DEVICE_ERROR])
     assert_xfails(_qc4b_generate, _rs(fake), "rsa", "swap_secret_class_asym_type")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     assert record.actual_ckr == ckr_name(_DEVICE_ERROR), record.summary
     assert (record.detail or {}).get("inventory_delta") == 0, record.detail
     _assert_cleaned_up(fake)
@@ -6080,7 +6093,7 @@ def test_qc4b_generate_missing_modulus_bits_incomplete_passes() -> None:
     fake = _PolicyFake(keypair_script=[None, _DOMAIN_PARAMS_INVALID])
     assert_xfails(_qc4b_generate, _rs(fake), "rsa", "missing_modulus_bits")
     record = _assert_xfail_record("honest_deviation")
-    assert "unadjudicated" in (record.summary or ""), record.summary
+    assert "does not say what is wrong" in (record.summary or ""), record.summary
     _assert_cleaned_up(fake)
 
 

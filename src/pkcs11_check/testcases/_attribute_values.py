@@ -397,10 +397,17 @@ def attr_or_record(
         mechanism=mechanism,
         inherit_mechanism=inherit_mechanism,
         actual=refusal.ckr if refusal is not None else None,
-        summary=f"{label}: attribute unavailable",
+        summary=f"{label}: attribute unavailable{_named_reason(detail, refusal, label)}",
         detail=detail,
     )
     return MISSING_ATTRIBUTE
+
+
+def _named_reason(detail: dict[str, Any], refusal: AttrRefusal | None, label: str) -> str:
+    """The name of the attribute, if the label does not have it, and the code of the module."""
+    name = str(detail["attribute"]["name"])
+    text = "" if name in label else f": {name}"
+    return text if refusal is None else f"{text} ({ckr_name(refusal.ckr)})"
 
 
 def require_ulong_attr(value: Any, label: str) -> int:

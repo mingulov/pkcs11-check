@@ -772,7 +772,7 @@ class TestRSAModulusBits:
         rs = p11_raw_session
         n, n_bytes, e_bytes = _known_rsa_public()
         handle = _import_known_rsa_public_or_xfail(
-            rs, n_bytes, e_bytes, purpose="QC7b known RSA public import"
+            rs, n_bytes, e_bytes, purpose="known RSA public import"
         )
         try:
             records = _check_modulus_bits(
@@ -796,7 +796,7 @@ class TestRSAModulusBits:
         rs = p11_raw_session
         n, n_bytes, e_bytes = _known_rsa_public()
         handle = _import_known_rsa_public_or_xfail(
-            rs, b"\x00" + n_bytes, e_bytes, purpose="QC7b padded RSA public import"
+            rs, b"\x00" + n_bytes, e_bytes, purpose="padded RSA public import"
         )
         try:
             records = _check_modulus_bits(

@@ -229,7 +229,7 @@ def test_gcm_decrypt_invalid_tag_rejection_on_dead_mech_xfails(
         "test_passed": False,
         "tag_len_bits": 128,
     }
-    with pytest.raises(pytest.xfail.Exception, match="vacuous reject"):
+    with pytest.raises(pytest.xfail.Exception, match="refusal shows nothing"):
         runner.run_gcm_decrypt_test(_AeadSession(), "tc-invalid", vec)
 
 

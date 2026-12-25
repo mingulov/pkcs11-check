@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import SecretStr
@@ -135,7 +135,9 @@ def _value_len(case: str) -> None:
         existing.test_set_secret_key_oversized_value_len_does_not_crash(_CFG)
     elif case == "digest":
         digest = value_len.TestDigestKeySecretKeyValueLen()
-        digest.test_digest_key_after_oversized_value_len_import_does_not_crash(_RS, _CFG)
+        digest.test_digest_key_after_oversized_value_len_import_does_not_crash(
+            _RS, _CFG, cast(Any, None)
+        )
     elif case == "unwrap":
         unwrap = value_len.TestUnwrapSecretKeyValueLen()
         unwrap.test_aes_ecb_unwrap_oversized_value_len_does_not_crash(_RS, _CFG)

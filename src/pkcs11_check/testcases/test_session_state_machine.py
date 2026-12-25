@@ -706,8 +706,8 @@ def _assert_explicit_lifetime_attrs(
         xfail_as(
             "not_operational",
             kind="metadata",
-            label=f"{label} lifetime premise",
-            summary=f"{label}: CKA_PRIVATE/CKA_TOKEN unreadable; lifetime premise unprovable",
+            label=f"{label} lifetime",
+            summary=f"{label}: CKA_PRIVATE/CKA_TOKEN unreadable, so this check is not possible",
         )
     classify_lifecycle_effect(
         claimed_success=True,
@@ -981,7 +981,7 @@ def _judge_cross_token_trace(trace: Any) -> None:
     neither a use xfail nor one leg's refusal can hide the other
     leg's proved finding.
     """
-    label = "QC9b cross-token logout"
+    label = "cross-token logout"
     by_name = {step.name: step.rv for step in trace.steps}
     for required in (
         "target_logout",
@@ -996,7 +996,7 @@ def _judge_cross_token_trace(trace: Any) -> None:
             by_name["target_logout"],
             f"{label}: target logout failed "
             f"({ckr_name(by_name['target_logout'])}); cross-token leg untestable "
-            "(see same-slot QC9b logout tests)",
+            "(see same-slot logout tests)",
             label=label,
             operation="C_Logout",
         )
@@ -1229,7 +1229,7 @@ def _run_qc9b_cross_token_node(
 ) -> None:
     with _session_factory(cap, prefix="pkcs11_check_qc9b_") as minted:
         rc, out, err = _launch(minted, "qc9b_cross_token", {}, p11_config=p11_config)
-        trace = token_admin.check_child_output(rc, out, err, label="QC9b cross-token logout")
+        trace = token_admin.check_child_output(rc, out, err, label="cross-token logout")
         _judge_cross_token_trace(trace)
 
 
@@ -1351,14 +1351,14 @@ class TestLogoutEffects:
                         CKA_PRIVATE: True,
                         CKA_LABEL: priv_label,
                     },
-                    purpose="QC9b private session object",
+                    purpose="private session object",
                     sh=s1,
                 )
                 _assert_explicit_lifetime_attrs(
                     rs.raw,
                     s1,
                     priv_h,
-                    label="QC9b private session object",
+                    label="private session object",
                     want_private=True,
                     want_token=False,
                 )
@@ -1367,7 +1367,7 @@ class TestLogoutEffects:
                     rs.raw,
                     s2,
                     pub_h,
-                    label="QC9b public session object",
+                    label="public session object",
                     want_private=False,
                     want_token=False,
                 )
@@ -1379,7 +1379,7 @@ class TestLogoutEffects:
                         CKA_PRIVATE: True,
                         CKA_LABEL: tok_label,
                     },
-                    purpose="QC9b private token object",
+                    purpose="private token object",
                     sh=s1,
                 )
                 tok_created = True
@@ -1387,7 +1387,7 @@ class TestLogoutEffects:
                     rs.raw,
                     s1,
                     tok_h,
-                    label="QC9b private token object",
+                    label="private token object",
                     want_private=True,
                     want_token=True,
                 )
@@ -1428,14 +1428,14 @@ class TestLogoutEffects:
                         rs.raw,
                         sh,
                         priv_h,
-                        label="QC9b private session object",
+                        label="private session object",
                         phase="immediately after C_Logout",
                     )
                     _assert_old_private_handle_invalid(
                         rs.raw,
                         sh,
                         tok_h,
-                        label="QC9b private token object",
+                        label="private token object",
                         phase="immediately after C_Logout",
                     )
                 # The public session object remains usable across logout:
@@ -1451,7 +1451,7 @@ class TestLogoutEffects:
                 classify_lifecycle_effect(
                     claimed_success=True,
                     effect_observed=not pub_usable,
-                    label="QC9b public session object remains usable across C_Logout "
+                    label="public session object remains usable across C_Logout "
                     f"(observed {pub_observed})",
                 )
 
@@ -1469,14 +1469,14 @@ class TestLogoutEffects:
                         rs.raw,
                         sh,
                         priv_h,
-                        label="QC9b private session object",
+                        label="private session object",
                         phase="after relogin before reacquisition",
                     )
                     _assert_old_private_handle_invalid(
                         rs.raw,
                         sh,
                         tok_h,
-                        label="QC9b private token object",
+                        label="private token object",
                         phase="after relogin before reacquisition",
                     )
 
@@ -1488,26 +1488,26 @@ class TestLogoutEffects:
                 _assert_post_relogin_presence(
                     found=len(found_priv) > 0,
                     must_exist=False,
-                    label="QC9b private session object destroyed by C_Logout",
+                    label="private session object destroyed by C_Logout",
                 )
                 found_pub = find_objects(rs.raw, s2, tmpl_pub)
                 _assert_post_relogin_presence(
                     found=len(found_pub) > 0,
                     must_exist=True,
-                    label="QC9b public session object remains across C_Logout",
+                    label="public session object remains across C_Logout",
                 )
                 found_tok = find_objects(rs.raw, s2, tmpl_tok)
                 _assert_post_relogin_presence(
                     found=len(found_tok) > 0,
                     must_exist=True,
-                    label="QC9b private token object persists across C_Logout",
+                    label="private token object persists across C_Logout",
                 )
                 if len(found_tok) > 0:
                     _assert_reacquired_token_handle_usable(
                         rs.raw,
                         s2,
                         found_tok[0],
-                        label="QC9b private token object",
+                        label="private token object",
                         want_class=int(CKO_SECRET_KEY),
                         want_label=tok_label,
                     )

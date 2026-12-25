@@ -1111,7 +1111,7 @@ def _baseline_raw_gen(rs: Any, family: str, ec_params: bytes) -> tuple[int, int]
     elif family == "ec":
         mechanism = int(CKM_EC_KEY_PAIR_GEN)
     else:
-        raise ValueError(f"unknown QC7a private family: {family}")
+        raise ValueError(f"unknown private family: {family}")
     return gen_keypair(
         rs.raw,
         rs.sh,
@@ -1137,7 +1137,7 @@ def _baseline_gen_mechanisms(family: str) -> tuple[str, ...]:
         return ("EC_EDWARDS_KEY_PAIR_GEN",)
     if family == "montgomery":
         return ("EC_MONTGOMERY_KEY_PAIR_GEN",)
-    raise ValueError(f"unknown QC7a private family: {family}")
+    raise ValueError(f"unknown private family: {family}")
 
 
 def _baseline_curve_gen_or_skip(
@@ -1160,12 +1160,12 @@ def _baseline_curve_gen_or_skip(
     if not any(rs.has_mechanism(name) for name in _baseline_gen_mechanisms(family)):
         C.xfail_as(
             "not_operational",
-            label=f"QC7a {family} private import",
+            label=f"{family} private import",
             operation="C_CreateObject",
             expected=CKR_OK,
             actual=exc.rv,
             summary=(
-                f"QC7a {family} private import ({exc}); generation mechanism "
+                f"{family} private import ({exc}); generation mechanism "
                 "unadvertised, baseline cannot run; import support inconclusive"
             ),
         )
@@ -1175,7 +1175,7 @@ def _baseline_curve_gen_or_skip(
         if not is_known_error(bexc, EC_CURVE_UNSUPPORTED_RVS):
             raise bexc from exc
         pytest.skip(
-            f"QC7a {family} private import not supported ({exc}); "
+            f"{family} private import not supported ({exc}); "
             f"baseline generation refused: {ckr_name(bexc.rv)}"
         )
     try:
@@ -1214,18 +1214,18 @@ def _baseline_mldsa_import_or_skip(rs: Any, exc: CkrAssertionError) -> NoReturn:
                 CKA_PARAMETER_SET: int(CKP_ML_DSA_44),
                 CKA_VALUE: _MATRIX_MLDSA44_SK,
             },
-            purpose="QC7a ML-DSA-44 private import (minimal baseline)",
+            purpose="ML-DSA-44 private import (minimal baseline)",
             preserve_policy_attrs=True,
         )
     except pytest.skip.Exception as exc2:
         C.xfail_as(
             "not_operational",
-            label="QC7a ML-DSA-44 private import",
+            label="ML-DSA-44 private import",
             operation="C_CreateObject",
             expected=CKR_OK,
             actual=exc.rv,
             summary=(
-                f"QC7a ML-DSA-44 private import ({exc}); minimal-template baseline "
+                f"ML-DSA-44 private import ({exc}); minimal-template baseline "
                 f"unavailable: {exc2}; import support inconclusive"
             ),
         )
@@ -1233,7 +1233,7 @@ def _baseline_mldsa_import_or_skip(rs: Any, exc: CkrAssertionError) -> NoReturn:
         if not is_known_error(bexc, (CKR_ATTRIBUTE_TYPE_INVALID,)):
             raise bexc from exc
         pytest.skip(
-            f"QC7a ML-DSA-44 private import not supported ({exc}); "
+            f"ML-DSA-44 private import not supported ({exc}); "
             f"baseline minimal import refused: {ckr_name(bexc.rv)}"
         )
     try:
@@ -1257,7 +1257,7 @@ def _qc7_skip_unless_family_import_supported(rs: Any, family: str) -> None:
     matrix_family = {"ml_dsa_44": "mldsa"}.get(family, family)
     mechs = _matrix_import_mechanisms(matrix_family)
     if not any(rs.has_mechanism(name) for name in mechs):
-        pytest.skip(f"QC7a {family} private import: no {family} mechanism advertised")
+        pytest.skip(f"{family} private import: no {family} mechanism advertised")
 
 
 def _qc7_prove_unsealed(
@@ -1335,10 +1335,10 @@ def _import_unsealed_private_or_xfail(rs: Any, family: str) -> tuple[int, bytes,
                         CKA_EXTRACTABLE: True,
                         CKA_SIGN: True,
                     },
-                    purpose="QC7a ML-DSA-44 private import",
+                    purpose="ML-DSA-44 private import",
                     preserve_policy_attrs=True,
                 ),
-                purpose="QC7a ML-DSA-44 private import",
+                purpose="ML-DSA-44 private import",
             )
         except CkrAssertionError as exc:
             _baseline_mldsa_import_or_skip(rs, exc)
@@ -1370,7 +1370,7 @@ def _import_unsealed_private_or_xfail(rs: Any, family: str) -> tuple[int, bytes,
         ec_params = encode_named_curve_parameters("x25519")
         key_type = int(CKK_EC_MONTGOMERY)
     else:
-        raise ValueError(f"unknown QC7a private family: {family}")
+        raise ValueError(f"unknown private family: {family}")
     der = key.private_bytes(serialization.Encoding.DER, der_format, serialization.NoEncryption())
     try:
         handle = _import_or_xfail(
@@ -1380,10 +1380,10 @@ def _import_unsealed_private_or_xfail(rs: Any, family: str) -> tuple[int, bytes,
                 value=raw,
                 key_type=key_type,
                 attrs={CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
-                purpose=f"QC7a {family} private import",
+                purpose=f"{family} private import",
                 preserve_policy_attrs=True,
             ),
-            purpose=f"QC7a {family} private import",
+            purpose=f"{family} private import",
         )
     except CkrAssertionError as exc:
         _baseline_curve_gen_or_skip(rs, family, ec_params, exc)
@@ -1520,9 +1520,9 @@ class TestAttributeValueEncodings:
                     CKA_VALUE: y_bytes,
                     CKA_DERIVE: True,
                 },
-                purpose="QC7a DH public import",
+                purpose="DH public import",
             ),
-            purpose="QC7a DH public import",
+            purpose="DH public import",
         )
         try:
             priv = _import_or_xfail(
@@ -1537,9 +1537,9 @@ class TestAttributeValueEncodings:
                         CKA_VALUE: _QC7_DH_PRIVATE_X,
                         CKA_DERIVE: True,
                     },
-                    purpose="QC7a DH private import",
+                    purpose="DH private import",
                 ),
-                purpose="QC7a DH private import",
+                purpose="DH private import",
             )
         except BaseException:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1607,7 +1607,7 @@ class TestAttributeValueEncodings:
             mech_name=mech_name,
             mechanism=mechanism,
             param_set=param_set,
-            purpose=f"QC7a {family} keypair setup",
+            purpose=f"{family} keypair setup",
         )
         try:
             label = f"CKA_VALUE:{family}-public"
@@ -1814,10 +1814,10 @@ class TestAttributeValueEncodings:
                     value=generated,
                     key_type=int(CKK_EC),
                     attrs={CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
-                    purpose="QC7a generated-scalar re-import",
+                    purpose="generated-scalar re-import",
                     preserve_policy_attrs=True,
                 ),
-                purpose="QC7a generated-scalar re-import",
+                purpose="generated-scalar re-import",
             )
             proven2, claim_records = _qc7_prove_unsealed(
                 rs, imported, label=label, producer_operation="C_CreateObject"
