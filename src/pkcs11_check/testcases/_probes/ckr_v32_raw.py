@@ -25,6 +25,8 @@ non-v3.2 module never reaches the probe).
 Output protocol:
   ``SKIP:no_v32``                            -- module does not advertise the v3.2 interface
   ``SKIP:no_v32_funcs``                      -- module lacks ``C_VerifySignatureInit``
+  ``NO_KEY:<function>:0x{rv:08x}``           -- the token made no key: the calls have handle 0
+  ``SETUP_REFUSED:<function>:0x{rv:08x}``    -- a fault while the key was made; nothing follows
   ``RESULT:<phase>:CKR:0x{rv:08x}``           -- return value of each tested call
   ``OK:<phase>``                              -- probe reached its expected point
 
@@ -43,10 +45,21 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.types_std import (
+    CKA_EXTRACTABLE,
+    CKA_VERIFY,
+    CKA_WRAP,
     CKM_AES_ECB,
+    CKM_ML_KEM,
+    CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_SHA256,
+)
+from pkcs11_check.testcases._probe_key import (
+    ML_KEM_CIPHERTEXT_LEN,
+    SECRET_KEY,
+    probe_aes_key,
+    probe_ml_kem_keys,
 )
 from pkcs11_check.testcases._probes.session import (
     Level,
@@ -67,9 +80,11 @@ def _emit_complete(probe: str) -> None:
 
 def _verify_signature_mech_invalid(ctx: ProbeContext) -> None:
     """C_VerifySignatureInit with an encrypt mechanism -> must reject (not CKR_OK)."""
+    if (key := probe_aes_key(ctx, CKA_VERIFY)) is None:
+        return
     mech = mech_simple(CKM_AES_ECB)  # AES_ECB - not a verify mechanism
     sig = (ctypes.c_ubyte * 32)(*([0] * 32))
-    rv = ctx.raw.C_VerifySignatureInit(ctx.sh, mech.byref(), 0, sig, 32)
+    rv = ctx.raw.C_VerifySignatureInit(ctx.sh, mech.byref(), key, sig, 32)
     _emit_result("C_VerifySignatureInit", rv)
     _emit_complete("C_VerifySignatureInit")
 
@@ -82,65 +97,83 @@ def _verify_signature_no_init(ctx: ProbeContext) -> None:
     _emit_complete("C_VerifySignature")
 
 
-def _encapsulate_wrong_mechanism(ctx: ProbeContext) -> None:
-    """C_EncapsulateKey with an AES mechanism -> must reject (not CKR_OK)."""
-    mech = mech_simple(CKM_AES_ECB)  # AES_ECB - not a KEM mechanism
-    ct = (ctypes.c_ubyte * 2048)()
-    ct_len = ctypes.c_ulong(2048)
-    enc_key = ctypes.c_ulong(0)
+def _encapsulate(
+    ctx: ProbeContext, phase: str, public: int, mechanism: int | None, *, length: bool = True
+) -> None:
+    """C_EncapsulateKey with a good key and template; None and ``length=False`` give NULL."""
+    mech = None if mechanism is None else mech_simple(mechanism).byref()
+    secret = template_from_dict(SECRET_KEY)
+    ct = (ctypes.c_ubyte * ML_KEM_CIPHERTEXT_LEN)()
+    ct_len = ctypes.byref(ctypes.c_ulong(len(ct))) if length else None
+    new = ctypes.c_ulong(0)
     rv = ctx.raw.C_EncapsulateKey(
-        ctx.sh, mech.byref(), 0, None, 0, ct, ctypes.byref(ct_len), ctypes.byref(enc_key)
+        ctx.sh, mech, public, secret.ptr, secret.count, ct, ct_len, ctypes.byref(new)
     )
-    _emit_result("C_EncapsulateKey", rv)
+    _emit_result(phase, rv)
+
+
+def _encapsulate_wrong_mechanism(ctx: ProbeContext) -> None:
+    """C_EncapsulateKey with the mechanism that made the key -> must reject (not CKR_OK)."""
+    if (keys := probe_ml_kem_keys(ctx)) is None:
+        return
+    _encapsulate(ctx, "C_EncapsulateKey", keys[0], CKM_ML_KEM_KEY_PAIR_GEN)
     _emit_complete("C_EncapsulateKey")
 
 
 def _encapsulate_null_pointers(ctx: ProbeContext) -> None:
     """C_EncapsulateKey with NULL pointers must return CKR_ARGUMENTS_BAD without crashing."""
-    mech = mech_simple(CKM_AES_ECB)
-    ct = (ctypes.c_ubyte * 2048)()
-    ct_len = ctypes.c_ulong(2048)
-    enc_key = ctypes.c_ulong(0)
-
-    # Pass NULL for pMechanism
-    rv = ctx.raw.C_EncapsulateKey(
-        ctx.sh, None, 0, None, 0, ct, ctypes.byref(ct_len), ctypes.byref(enc_key)
-    )
-    _emit_result("C_EncapsulateKey.pMechanism", rv)
-
-    # Pass NULL for pulCiphertextLen
-    rv = ctx.raw.C_EncapsulateKey(ctx.sh, mech.byref(), 0, None, 0, ct, None, ctypes.byref(enc_key))
-    _emit_result("C_EncapsulateKey.pulCiphertextLen", rv)
+    if (keys := probe_ml_kem_keys(ctx)) is None:
+        return
+    _encapsulate(ctx, "C_EncapsulateKey.pMechanism", keys[0], None)
+    _encapsulate(ctx, "C_EncapsulateKey.pulCiphertextLen", keys[0], CKM_ML_KEM, length=False)
     _emit_complete("C_EncapsulateKey_NULLs")
 
 
+def _decapsulate(
+    ctx: ProbeContext,
+    phase: str,
+    private: int,
+    mechanism: int | None,
+    *,
+    ciphertext: bool = True,
+    new_key: bool = True,
+) -> None:
+    """C_DecapsulateKey with a good key and template; None and False give NULL pointers.
+
+    ML-KEM has an answer for every ciphertext of the right length.
+    """
+    mech = None if mechanism is None else mech_simple(mechanism).byref()
+    secret = template_from_dict(SECRET_KEY)
+    ct = (ctypes.c_ubyte * ML_KEM_CIPHERTEXT_LEN)(*([0xFF] * ML_KEM_CIPHERTEXT_LEN))
+    new = ctypes.c_ulong(0)
+    rv = ctx.raw.C_DecapsulateKey(
+        ctx.sh,
+        mech,
+        private,
+        secret.ptr,
+        secret.count,
+        ct if ciphertext else None,
+        ML_KEM_CIPHERTEXT_LEN,
+        ctypes.byref(new) if new_key else None,
+    )
+    _emit_result(phase, rv)
+
+
 def _decapsulate_wrong_mechanism(ctx: ProbeContext) -> None:
-    """C_DecapsulateKey with an AES mechanism -> must reject (not CKR_OK)."""
-    mech = mech_simple(CKM_AES_ECB)  # AES_ECB
-    ct = (ctypes.c_ubyte * 1088)(*([0xFF] * 1088))
-    key = ctypes.c_ulong(0)
-    rv = ctx.raw.C_DecapsulateKey(ctx.sh, mech.byref(), 0, None, 0, ct, 1088, ctypes.byref(key))
-    _emit_result("C_DecapsulateKey", rv)
+    """C_DecapsulateKey with the mechanism that made the key -> must reject (not CKR_OK)."""
+    if (keys := probe_ml_kem_keys(ctx)) is None:
+        return
+    _decapsulate(ctx, "C_DecapsulateKey", keys[1], CKM_ML_KEM_KEY_PAIR_GEN)
     _emit_complete("C_DecapsulateKey")
 
 
 def _decapsulate_null_pointers(ctx: ProbeContext) -> None:
     """C_DecapsulateKey with NULL pointers must return CKR_ARGUMENTS_BAD without crashing."""
-    mech = mech_simple(CKM_AES_ECB)
-    ct = (ctypes.c_ubyte * 1088)(*([0xFF] * 1088))
-    key = ctypes.c_ulong(0)
-
-    # Pass NULL for pMechanism
-    rv = ctx.raw.C_DecapsulateKey(ctx.sh, None, 0, None, 0, ct, 1088, ctypes.byref(key))
-    _emit_result("C_DecapsulateKey.pMechanism", rv)
-
-    # Pass NULL for phKey
-    rv = ctx.raw.C_DecapsulateKey(ctx.sh, mech.byref(), 0, None, 0, ct, 1088, None)
-    _emit_result("C_DecapsulateKey.phKey", rv)
-
-    # Note: OASIS may allow pCiphertext=None if ulCiphertextLen=0, but otherwise ARGUMENTS_BAD
-    rv = ctx.raw.C_DecapsulateKey(ctx.sh, mech.byref(), 0, None, 0, None, 1088, ctypes.byref(key))
-    _emit_result("C_DecapsulateKey.pCiphertext", rv)
+    if (keys := probe_ml_kem_keys(ctx)) is None:
+        return
+    _decapsulate(ctx, "C_DecapsulateKey.pMechanism", keys[1], None)
+    _decapsulate(ctx, "C_DecapsulateKey.phKey", keys[1], CKM_ML_KEM, new_key=False)
+    _decapsulate(ctx, "C_DecapsulateKey.pCiphertext", keys[1], CKM_ML_KEM, ciphertext=False)
     _emit_complete("C_DecapsulateKey_NULLs")
 
 
@@ -170,13 +203,16 @@ def _wrap_auth_wrong_mechanism(ctx: ProbeContext) -> None:
         # mechanism the expectation is vacuous, so skip instead of passing.
         print("SKIP:no_sha256", flush=True)
         return
+    # One key for both: the standard does not forbid that a key wraps itself.
+    if (key := probe_aes_key(ctx, CKA_WRAP, CKA_EXTRACTABLE)) is None:
+        return
     mech = mech_simple(CKM_SHA256)  # SHA256 - not a wrap mechanism
     ct = (ctypes.c_ubyte * 256)()
     ct_len = ctypes.c_ulong(256)
     out = (ctypes.c_ubyte * 256)()
     out_len = ctypes.c_ulong(256)
     rv = ctx.raw.C_WrapKeyAuthenticated(
-        ctx.sh, mech.byref(), 0, 0, ct, ct_len, out, ctypes.byref(out_len)
+        ctx.sh, mech.byref(), key, key, ct, ct_len, out, ctypes.byref(out_len)
     )
     _emit_result("C_WrapKeyAuthenticated", rv)
     _emit_complete("C_WrapKeyAuthenticated")

@@ -2178,9 +2178,8 @@ class TestTLSNegativeAttributes:
     def test_derive_without_derive_attr(self, p11_config: Any, p11_raw_session: Any) -> None:
         """Key with CKA_DERIVE=False must be rejected by C_DeriveKey."""
         rs = p11_raw_session
-        if not rs.has_mechanism("TLS12_MASTER_KEY_DERIVE"):
-            if not rs.has_mechanism("TLS_MASTER_KEY_DERIVE"):
-                pytest.skip("No TLS master key derive mechanism")
+        if not rs.has_mechanism("TLS12_MASTER_KEY_DERIVE"):  # the probe uses this one
+            pytest.skip("CKM_TLS12_MASTER_KEY_DERIVE not supported")
 
         rc, out, err = _run_neg(p11_config, "derive_without_derive_attr")
         if "SKIP:" in out:
@@ -2192,9 +2191,8 @@ class TestTLSNegativeAttributes:
     def test_sign_without_sign_attr(self, p11_config: Any, p11_raw_session: Any) -> None:
         """Key with CKA_SIGN=False must be rejected by C_SignInit."""
         rs = p11_raw_session
-        if not rs.has_mechanism("TLS12_MAC"):
-            if not rs.has_mechanism("TLS_MAC"):
-                pytest.skip("No TLS MAC mechanism")
+        if not rs.has_mechanism("TLS12_MAC"):  # the probe uses this one
+            pytest.skip("CKM_TLS12_MAC not supported")
 
         rc, out, err = _run_neg(p11_config, "sign_without_sign_attr")
         if "SKIP:" in out:

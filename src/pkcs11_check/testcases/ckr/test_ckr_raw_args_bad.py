@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
@@ -25,6 +26,7 @@ pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
 
 def _assert_ok(rc: int, out: str, err: str, name: str) -> None:
+    used_a_real_key(out)  # the report says it if the probe had none
     other = re.search(r"^OTHER_CKR:(\d+)$", out, re.MULTILINE)
     if other is not None:
         out = out.replace(other[0], "OK")  # the probe completed; its code is judged below

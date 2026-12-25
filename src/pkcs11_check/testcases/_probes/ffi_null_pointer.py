@@ -50,7 +50,7 @@ v3.0 Message API NULL plaintext/ciphertext:
   ``"decrypt_message_null_ciphertext"`` -- C_DecryptMessage(ciphertext=NULL, len=32)
 
 v3.2 KEM NULL ciphertext:
-  ``"decapsulate_key_null_ciphertext"`` -- C_DecapsulateKey(ct=NULL, ct_len=32)
+  ``"decapsulate_key_null_ciphertext"`` -- C_DecapsulateKey(ct=NULL, ct_len=1088)
 
 NULL PIN / label in C_InitToken:
   ``"init_token_null_pin"``   -- C_InitToken(pin=NULL, pin_len=8, label=valid)
@@ -63,9 +63,9 @@ import ctypes
 from collections.abc import Callable
 from typing import Any
 
+from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, import_secret_key
 from pkcs11_check.raw.types_std import (
-    CK_ATTRIBUTE,
     CK_GCM_MESSAGE_PARAMS,
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
@@ -77,7 +77,6 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_UNWRAP,
-    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_PROTECTED_AUTHENTICATION_PATH,
     CKG_GENERATE,
@@ -85,6 +84,7 @@ from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
     CKM_AES_GCM,
+    CKM_ML_KEM,
     CKM_SHA256,
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
@@ -95,6 +95,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
+from pkcs11_check.testcases._probe_key import (
+    ML_KEM_CIPHERTEXT_LEN,
+    SECRET_KEY,
+    probe_ml_kem_keys,
+)
 from pkcs11_check.testcases._probes._good_logins import configured_pin, good_logins
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
@@ -494,11 +499,10 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     wrap_key = gen_aes_key(raw, sh, 256, attrs={CKA_UNWRAP: True})
     try:
         mech = probe_block_cipher(ctx).packed()
-        token_false = ctypes.c_ubyte(0)
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_TOKEN
-        attr.pValue = ctypes.cast(ctypes.pointer(token_false), ctypes.c_void_p)
-        attr.ulValueLen = 1
+        # Complete: a module may look at the template before the data.
+        secret = template_from_dict(
+            {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
+        )
         out_key = CK_OBJECT_HANDLE(0)
         rv = raw.C_UnwrapKey(
             sh,
@@ -506,8 +510,8 @@ def _run_unwrap_key_null_data(ctx: ProbeContext, _extra: dict[str, Any]) -> None
             wrap_key,
             None,
             32,
-            ctypes.pointer(attr),
-            1,
+            secret.ptr,
+            secret.count,
             ctypes.byref(out_key),
         )
         print(f"rv={int(rv)}")
@@ -784,50 +788,30 @@ def _run_decrypt_message_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
 
 
 def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_DecapsulateKey(ct=NULL, ct_len=32) with AES-ECB decap key.
+    """C_DecapsulateKey(ct=NULL, ct_len=1088) with an ML-KEM key and mechanism.
 
     Prints ``not_supported`` and returns if C_DecapsulateKey is absent.
     """
     raw = ctx.raw
-    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
-    sh = ctx.sh
     if "C_DecapsulateKey" not in raw.available_function_names():
         print("not_supported")
         return
-    key = gen_aes_key(raw, sh, 256)
-    try:
-        mech = probe_block_cipher(ctx).packed()
-        token_false = ctypes.c_ubyte(0)
-        cls_val = CK_ULONG(CKO_SECRET_KEY)
-        kt_val = CK_ULONG(CKK_AES)
-        vl_val = CK_ULONG(16)
-        attrs = (CK_ATTRIBUTE * 4)()
-        attrs[0].type = CKA_CLASS
-        attrs[0].pValue = ctypes.cast(ctypes.pointer(cls_val), ctypes.c_void_p)
-        attrs[0].ulValueLen = ctypes.sizeof(CK_ULONG)
-        attrs[1].type = CKA_KEY_TYPE
-        attrs[1].pValue = ctypes.cast(ctypes.pointer(kt_val), ctypes.c_void_p)
-        attrs[1].ulValueLen = ctypes.sizeof(CK_ULONG)
-        attrs[2].type = CKA_TOKEN
-        attrs[2].pValue = ctypes.cast(ctypes.pointer(token_false), ctypes.c_void_p)
-        attrs[2].ulValueLen = 1
-        attrs[3].type = CKA_VALUE_LEN
-        attrs[3].pValue = ctypes.cast(ctypes.pointer(vl_val), ctypes.c_void_p)
-        attrs[3].ulValueLen = ctypes.sizeof(CK_ULONG)
-        out_key = CK_OBJECT_HANDLE(0)
-        rv = raw.C_DecapsulateKey(
-            sh,
-            mech.byref(),
-            key,
-            ctypes.cast(attrs, ctypes.POINTER(CK_ATTRIBUTE)),
-            4,
-            None,
-            32,
-            ctypes.byref(out_key),
-        )
-        print(f"rv={int(rv)}")
-    finally:
-        destroy_quietly(raw, sh, key)
+    if (keys := probe_ml_kem_keys(ctx)) is None:
+        return
+    mech = mech_simple(CKM_ML_KEM)
+    secret = template_from_dict(SECRET_KEY)
+    new = CK_OBJECT_HANDLE(0)
+    rv = raw.C_DecapsulateKey(
+        ctx.sh,
+        mech.byref(),
+        keys[1],
+        secret.ptr,
+        secret.count,
+        None,
+        ML_KEM_CIPHERTEXT_LEN,
+        ctypes.byref(new),
+    )
+    print(f"rv={int(rv)}")
 
 
 # ---------------------------------------------------------------------------

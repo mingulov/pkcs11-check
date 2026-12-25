@@ -31,8 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ARGUMENTS_BAD,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
-    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
@@ -45,9 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_EXISTS,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
     CKR_WRAPPED_KEY_INVALID,
@@ -55,6 +52,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._changed_pin import run_null_pin_probe
+from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import NO_SO_PIN, resolve_so_pin, so_pin_refused
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -84,17 +82,12 @@ _PIN_RVS = (
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
 )
-#: The template and the mechanism of these calls are no better than the NULL pointer.
-_UNWRAP_RVS = (
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
-    CKR_KEY_TYPE_INCONSISTENT,
+_WRAPPED_RVS = (CKR_WRAPPED_KEY_INVALID, CKR_WRAPPED_KEY_LEN_RANGE)
+#: For a call without a key, because the token makes no ML-KEM key.
+_NO_KEM_RVS = (
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
-    CKR_WRAPPED_KEY_INVALID,
-    CKR_WRAPPED_KEY_LEN_RANGE,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
 )
 
 
@@ -482,7 +475,9 @@ class TestNullWrapUnwrap:
         )
         context = "C_UnwrapKey(wrapped=NULL, wrapped_len=32)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, "C_UnwrapKey", _UNWRAP_RVS, context=context)
+        # The token need not offer the AES mode for keys.
+        fit = (*_WRAPPED_RVS, CKR_MECHANISM_INVALID)
+        judge_bad_argument(result.stdout, "C_UnwrapKey", fit, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -719,17 +714,7 @@ class TestNullKemApi:
     Gracefully skips when the module does not support v3.2 KEM functions.
     """
 
-    def test_decapsulate_key_null_ciphertext(
-        self,
-        p11_raw_session: Any,
-        p11_config: Any,
-    ) -> None:
-        rs = p11_raw_session
-        block_cipher_or_skip(rs)
-        _preflight_aes_key(
-            rs,
-            purpose="C_DecapsulateKey NULL ciphertext crash probe setup",
-        )
+    def test_decapsulate_key_null_ciphertext(self, p11_config: Any) -> None:
         result = run_probe(
             "ffi_null_pointer",
             {
@@ -742,9 +727,10 @@ class TestNullKemApi:
         )
         if "not_supported" in result.stdout:
             pytest.skip("C_DecapsulateKey not available")
-        context = "C_DecapsulateKey(ciphertext=NULL, ciphertext_len=32)"
+        context = "C_DecapsulateKey(ciphertext=NULL, ciphertext_len=1088)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        judge_bad_argument(result.stdout, "C_DecapsulateKey", _UNWRAP_RVS, context=context)
+        fit = _WRAPPED_RVS if used_a_real_key(result.stdout) else (*_WRAPPED_RVS, *_NO_KEM_RVS)
+        judge_bad_argument(result.stdout, "C_DecapsulateKey", fit, context=context)
 
 
 # ---------------------------------------------------------------------------
