@@ -11,28 +11,54 @@ Key types covered:
 - EC (Weierstrass / Edwards / Montgomery) keypairs: CKA_EC_PARAMS (P-256 default)
 - PQC keypairs (ML-KEM, ML-DSA, SLH-DSA): CKA_PARAMETER_SET
 - DSA / DH / X9.42 DH / KEA / GOSTR: need domain parameters -- skipped
+
+`TestGeneratedKeyBytes` reads the values of generated secret keys and looks for bytes that
+were not generated.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from itertools import groupby
 from typing import Any, NoReturn
 
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, get_records, raise_for_record, xfail_as
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.recipes import AttrReadResult, destroy_quietly, read_attributes
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
+    CKA_EXTRACTABLE,
     CKA_LOCAL,
+    CKA_SENSITIVE,
+    CKA_VALUE,
+    CKK_CDMF,
+    CKK_DES,
+    CKK_DES2,
+    CKK_DES3,
+    CKM_PKCS5_PBKD2,
+    CKM_SSL3_PRE_MASTER_KEY_GEN,
+    CKM_TLS_PRE_MASTER_KEY_GEN,
+    CKM_WTLS_PRE_MASTER_KEY_GEN,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases.conftest import skip_refused
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
+    ask_for_symmetric_key,
     gen_keypair_for_mech,
     gen_symmetric_key,
 )
@@ -200,3 +226,119 @@ class TestMechKeygen:
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, key)
+
+
+#: Enough keys that a byte with the same value in all of them is no accident: 2^-56 for each
+#: byte, and 2^-49 for one with a parity bit.
+_KEYS_TO_COMPARE = 8
+
+#: Each byte of these keys has a parity bit, which is not random.
+_WITH_PARITY = frozenset({CKK_DES, CKK_DES2, CKK_DES3, CKK_CDMF})
+
+#: A pre-master secret begins with the version from the mechanism parameter.
+_VERSION_BYTES = {
+    int(CKM_SSL3_PRE_MASTER_KEY_GEN): 2,
+    int(CKM_TLS_PRE_MASTER_KEY_GEN): 2,
+    int(CKM_WTLS_PRE_MASTER_KEY_GEN): 1,
+}
+
+
+def _read_value(rs: RawSession, key: int, name: str) -> AttrReadResult:
+    """CKA_VALUE of a readable key; an error instead of an answer is an expected failure."""
+    try:
+        return read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
+    except CkrAssertionError as exc:
+        if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
+            raise
+        xfail_as(
+            "not_operational",
+            kind="metadata",
+            label=f"{name} key:CKA_VALUE",
+            operation="C_GetAttributeValue",
+            mechanism=name,
+            actual=int(exc.rv),
+            summary=f"{name}: the value of a key made with CKA_SENSITIVE=False and "
+            f"CKA_EXTRACTABLE=True cannot be read: {ckr_name(int(exc.rv))}",
+        )
+
+
+def _constant_bytes(values: Sequence[bytes], *, first: int = 0, parity: bool = False) -> list[int]:
+    """The positions from ``first`` on at which all ``values`` have the same byte."""
+    mask = 0xFE if parity else 0xFF
+    return [
+        position
+        for position, column in enumerate(zip(*values, strict=False))
+        if position >= first and len({byte & mask for byte in column}) == 1
+    ]
+
+
+def _as_ranges(positions: Sequence[int]) -> str:
+    """Rising numbers as text, such as "0-3, 9"."""
+    runs = groupby(enumerate(positions), key=lambda pair: pair[1] - pair[0])
+    ends = [(run[0][1], run[-1][1]) for run in (list(group) for _, group in runs)]
+    return ", ".join(str(low) if low == high else f"{low}-{high}" for low, high in ends)
+
+
+class TestGeneratedKeyBytes:
+    """The values of generated secret keys, for every generator with a registry config."""
+
+    def test_every_byte_is_generated(
+        self, p11_module_session: RawSession, mech_keygen_entry: MechEntry
+    ) -> None:
+        """No byte of a key has the same value in all of eight generated keys.
+
+        A short read of the random source, or a buffer that is filled only in part, gives keys
+        that differ from each other and work, but of which most is known to everybody.
+        """
+        rs, entry = p11_module_session, mech_keygen_entry
+        name, config = entry.mech_name, entry.config
+        if config is None or config.is_keypair or config.is_param_gen:
+            pytest.skip(f"{name}: no generator of secret keys in the registry")
+        if config.keygen_mech != entry.mech_id or entry.mech_id == CKM_PKCS5_PBKD2:
+            pytest.skip(f"{name}: the key follows from the mechanism parameter, it is not random")
+
+        readable = {int(CKA_SENSITIVE): False, int(CKA_EXTRACTABLE): True}
+        unread = "so the bytes of generated keys are not checked"
+        values: list[bytes] = []
+        for _ in range(_KEYS_TO_COMPARE):
+            rv, key = ask_for_symmetric_key(rs, entry, config, extra_attrs=readable)
+            if rv != CKR_OK and not values:
+                skip_refused(
+                    rv,
+                    f"{name} makes no key whose value may be read ({ckr_name(rv)}), {unread}",
+                    label=f"{name}: a key whose value may be read",
+                    operation="C_GenerateKey",
+                    mechanism=name,
+                )
+            expect_rv(rv, CKR_OK, operation="C_GenerateKey")
+            try:  # one key after the other: a token may have room for a few objects only
+                answer = _read_value(rs, key, name)
+            finally:
+                destroy_quietly(rs.raw, rs.sh, key)
+            value = answer.get(CKA_VALUE)
+            if not isinstance(value, bytes) or not value:
+                refusal = answer.refusals.get(CKA_VALUE)
+                why = "no value" if refusal is None else refusal_name(refusal.ckr)
+                pytest.skip(f"{name}: the value of a generated key is not shown ({why}), {unread}")
+            values.append(value)
+
+        parity = config.key_type in _WITH_PARITY
+        constant = _constant_bytes(
+            values, first=_VERSION_BYTES.get(entry.mech_id, 0), parity=parity
+        )
+        if constant:
+            length = min(map(len, values))
+            what = "bytes" if len(constant) > 1 else "byte"
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=f"{name}: random bytes of generated keys",
+                operation="C_GenerateKey",
+                mechanism=name,
+                expected=f"{length} bytes that change from key to key",
+                actual=f"{what} {_as_ranges(constant)} never change",
+                summary=f"{name}: {len(constant)} of the {length} bytes are the same in all "
+                f"{len(values)} generated keys: {what} {_as_ranges(constant)}, counted from 0"
+                + (" (without the parity bits)" if parity else ""),
+                detail={"constant_bytes": constant, "keys": len(values)},
+            )
