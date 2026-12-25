@@ -187,9 +187,6 @@ Now a failure:
 - A bad argument that ends the process behind a module, such as a daemon. It
   counted as a refusal. Each probe with bad arguments makes two more calls for
   this.
-- A write beside an output buffer, or a change of data that the caller passed,
-  in the calls of all tests. Before, only a few tests with guard bytes noticed
-  it, and the damage could crash a later test.
 
 Now an expected failure (xfail):
 
@@ -669,9 +666,6 @@ New checks. A module that passed before can fail or xfail them:
 - With many workers on a cold plan, the placement can be uneven.
 - A crash and its confirmation run are counted separately.
 - On a token with one session, tests that need two at once are skipped.
-- The check for writes beside buffers does not see a read behind a buffer, a
-  write more than 256 bytes away, buffers inside a mechanism parameter or a
-  template, or asynchronous sessions. See `docs/probe-soundness.md`.
 - An early 0.4.0 build was compared with 0.3.5 by full runs on a few software
   modules: no test case was lost, except one that crashed the module in both.
   Later changes were not compared this way, and real hardware was not tried.
