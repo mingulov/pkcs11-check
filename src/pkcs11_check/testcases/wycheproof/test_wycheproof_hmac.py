@@ -263,8 +263,7 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
     is a crypto-correctness break (-> fail). The previous
     produce-direction (C_Sign + compare) could never reject an invalid vector
     because a fresh correct tag never matched the modified expected tag. A
-    valid MAC the module declines to verify (e.g. an unsupported truncated tag
-    length) is an honest, provider-dependent deviation -> xfail.
+    module that calls a genuine tag invalid gives a wrong result, too.
     """
     rs = p11_module_session
     key_bytes = bytes.fromhex(vec["key"])
@@ -386,11 +385,11 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
         destroy_quietly(rs.raw, rs.sh, key)
 
     if result == "valid" and not verified:
-        # The module declined to verify a valid MAC -- e.g. an unsupported
-        # truncated tag length. Honest, provider-dependent deviation -> xfail.
+        # The length is no excuse: a truncated tag goes through HMAC_GENERAL with its length.
         classify(
-            "honest_deviation",
-            summary=f"{vec_id}: module did not verify a valid HMAC tag",
+            "wrong_result",
+            kind="crypto",
+            summary=f"HMAC {vec_id}: called a genuine HMAC tag invalid",
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
         )

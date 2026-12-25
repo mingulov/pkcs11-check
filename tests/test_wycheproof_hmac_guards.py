@@ -4,8 +4,7 @@ Phase-2 V2: HMAC invalid vectors were exercised as *produce* (C_Sign + compare)
 operations, so a fresh correct tag never matched the modified expected tag and
 rejection was never tested. Re-framed to verify-and-reject: a module that
 verifies an invalid (forged) HMAC tag as valid is a crypto-correctness break
-(crypto -> fail). A valid MAC that the module rejects (e.g. an unsupported
-truncated tag length) is an honest deviation -> xfail.
+(crypto -> fail), and so is one that calls a genuine tag invalid.
 """
 
 from __future__ import annotations
@@ -32,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
     CKR_VENDOR_DEFINED,
 )
+from pkcs11_check.testcases.wycheproof import test_wycheproof as wycheproof
 from pkcs11_check.testcases.wycheproof import test_wycheproof_hmac as hmac
 from tests._skip_assert import assert_skips
 
@@ -234,15 +234,55 @@ def test_hmac_valid_vector_verifies(monkeypatch: pytest.MonkeyPatch) -> None:
     hmac.test_hmac_wycheproof(_HmacSession(), vec_id, vec)
 
 
-def test_hmac_valid_vector_rejected_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A valid HMAC vector the module fails to verify is an honest deviation (xfail)."""
-    vec_id, vec = _first("valid")
+def test_a_genuine_hmac_tag_called_invalid_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tag is right, so "invalid" is a wrong result of the module.
+
+    A length that the module does not support is no excuse: a full-length tag has only one
+    length, and a truncated one goes through HMAC_GENERAL, whose parameter names its length.
+    """
     monkeypatch.setattr(hmac, "import_secret_key", _handle)
     monkeypatch.setattr(hmac, "verify_single", lambda *_a, **_k: False)
     monkeypatch.setattr(hmac, "destroy_quietly", lambda *_a: None)
+    truncated = _truncated_vector("valid")
+    truncated["tag"] = "02" * 10
 
-    with pytest.raises(pytest.xfail.Exception, match="did not verify a valid HMAC tag"):
-        hmac.test_hmac_wycheproof(_HmacSession(), vec_id, vec)
+    for session, name, vector in (
+        (_HmacSession(), "full length", _vector("valid")),
+        (_HmacMechanismSession("SHA_1_HMAC_GENERAL"), "truncated", truncated),
+    ):
+        classification.clear()
+        with pytest.raises(pytest.fail.Exception, match="genuine HMAC tag"):
+            hmac.test_hmac_wycheproof(session, name, vector)
+        assert [(r.reason, r.kind) for r in classification.get_records()] == [
+            ("wrong_result", "crypto")
+        ]
+    classification.clear()
+
+
+@pytest.mark.parametrize("tag_size", [256, 128])
+def test_a_genuine_hmac_sha256_tag_called_invalid_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, tag_size: int
+) -> None:
+    monkeypatch.setattr(wycheproof, "provision_secret_key", _handle)
+    monkeypatch.setattr(wycheproof, "verify_single", lambda *_a, **_k: False)
+    monkeypatch.setattr(wycheproof, "destroy_quietly", lambda *_a: None)
+    vec = {
+        "tcId": 1,
+        "key": "00" * 32,
+        "msg": "",
+        "tag": "00" * (tag_size // 8),
+        "result": "valid",
+        "_group": {"tagSize": tag_size},
+    }
+    classification.clear()
+    with pytest.raises(pytest.fail.Exception, match="genuine HMAC-SHA256 tag"):
+        wycheproof.TestHMACSHA256Wycheproof().test_hmac_sha256(
+            _HmacMechanismSession("SHA256_HMAC", "SHA256_HMAC_GENERAL"), None, vec
+        )
+    assert [(r.reason, r.kind) for r in classification.get_records()] == [
+        ("wrong_result", "crypto")
+    ]
+    classification.clear()
 
 
 def test_hmac_truncated_vector_uses_general_and_forwards_supplied_tag(

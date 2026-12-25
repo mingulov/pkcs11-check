@@ -452,9 +452,10 @@ class TestHMACSHA256Wycheproof:
                 )
             if result == "valid" and not verified:
                 classify(
-                    "honest_deviation",
+                    "wrong_result",
+                    kind="crypto",
                     label="HMAC-SHA256",
-                    summary=f"Valid HMAC tag tc{vec['tcId']} rejected by module",
+                    summary=f"tc{vec['tcId']}: called a genuine HMAC-SHA256 tag invalid",
                     source=vec.get("_source"),
                     vector_id=vec.get("_vector_id"),
                 )
