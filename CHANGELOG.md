@@ -419,7 +419,8 @@ Which tests run:
   without `--resume`.
 - A note gives the median and the slowest of 100 `C_GetSessionInfo` calls.
 - After a run of the whole suite, `test` names the mechanisms that the token
-  lists and no test called: at most 20, all of them in `coverage.json`.
+  lists and no test called: at most 20 by name. With `--output json`,
+  `coverage.json` has all of them.
 
 ### Added
 
