@@ -282,19 +282,21 @@ run, but only for calls that differ in any of these or that are not known, the t
 failure (`not_operational`): the module offers the function, but not for this request. The text
 names a test in which it worked. If the function never worked, the test is a skip that names the
 call. The same goes for every skip with the words "C_... is not supported by the module".
-No request is sent to a working module to find out more. A call in a probe process is
-known only if the probe or its test says what it was. Of its successes only the names of the
-functions are noted.
+No request is sent to a working module to find out more. A call in a probe process is known only
+if the probe or its test says what it was. Of its successes only the names of the functions are
+noted.
 
 The end of the run compares the call with all files and tests, also with later ones: a function
 that is not there cannot appear. That changes only the test in which the refusal came, and not
 the later ones that remember it (`missing_call`): these are expected failures. A single process
 knows only what came before, so without that comparison, for example if pytest runs the files
-directly, a function that works only later counts as missing. `merge-shards` compares in the same way, and
-names both shards. If somebody enables a function during the run, for example an administrator
-who allows the import of keys, the tests before that fail with `self_contradiction`: the answers
-look the same as those of a faulty module. Run all tests again with the final settings then, and
-do not merge shards from before and after the change.
+directly, a function that works only later counts as missing. `merge-shards` compares in the same
+way, and names both shards.
+
+If somebody enables a function during the run, for example an administrator who allows the import
+of keys, the tests before that fail with `self_contradiction`: the answers look the same as those
+of a faulty module. Run all tests again with the final settings then, and do not merge shards
+from before and after the change.
 
 `function_is_missing` is for a step that a test can leave out. It needs the call too, and says in
 its note if nobody can compare it.
@@ -308,8 +310,9 @@ a failure, only an expected failure if the function works elsewhere.
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 They say that the module does not support it only if the run counted the calls and none
-succeeded. Tests that became expected failures are not counted. A run with isolation and without a JSON report does not have these counts, and says
-only how often the module answered `CKR_FUNCTION_NOT_SUPPORTED`.
+succeeded. Tests that became expected failures are not counted. A run with isolation and without a
+JSON report does not have these counts, and says only how often the module answered
+`CKR_FUNCTION_NOT_SUPPORTED`.
 
 Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_ERROR`,
 `CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). After the
