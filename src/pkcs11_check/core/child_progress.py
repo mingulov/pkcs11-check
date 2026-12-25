@@ -144,8 +144,12 @@ def timeout_exit_was_due(report_path: Path) -> bool:
         return False
 
 
-def settle(report_path: Path) -> None:
-    """Parent side, after the process has ended: move what the file says into the report log."""
+def settle(report_path: Path, *, timed_out: bool = False) -> None:
+    """Parent side, after the process has ended: move what the file says into the report log.
+
+    With ``timed_out`` the time limit of the running test ended the process, and the process
+    could not write that into the log itself.
+    """
     path = progress_file_for(report_path)
     try:
         state = _read(path)
@@ -172,6 +176,9 @@ def settle(report_path: Path) -> None:
             log.seek(-1, os.SEEK_END)
             if log.read(1) != b"\n":
                 log.write(b"\n")
+        if timed_out and "nodeid" in record:
+            timeout = {"$report_type": "TimeoutExpired", "nodeid": record["nodeid"]}
+            log.write((json.dumps(timeout) + "\n").encode())
         log.write((json.dumps(record) + "\n").encode())
 
 
