@@ -273,6 +273,17 @@ def register_extension(
         vendor.inspectors.update(inspectors)
 
 
+def unregister_mechanisms(*, namespace: str, mechanisms: Mapping[int, str]) -> None:
+    """Remove these mechanism names again; every other registration stays."""
+    vendor = _vendor_or_none(namespace)
+    if vendor is None:
+        return
+    names = vendor.names["mechanisms"]
+    for mechanism_id, name in mechanisms.items():
+        if names.get(mechanism_id) == name:
+            del names[mechanism_id]
+
+
 def _lookup_single_namespace(matches: list[tuple[str, Any]]) -> Any | None:
     if len(matches) != 1:
         return None
@@ -417,4 +428,5 @@ __all__ = [
     "lookup_symbol_name",
     "register_extension",
     "standard_mechanism_id",
+    "unregister_mechanisms",
 ]

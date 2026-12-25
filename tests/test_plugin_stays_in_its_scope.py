@@ -1,4 +1,4 @@
-"""The plugin parametrizes only its own tests (#498)."""
+"""The plugin parametrizes only its own tests and keeps vendor names to one run (#498, #487)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -125,3 +126,82 @@ def test_tests_of_the_suite_are_still_parametrized(
         assert "test_own[CKM_AES_CBC]" in proc.stdout, proc.stdout + proc.stderr
     else:
         assert expected in proc.stdout, proc.stdout + proc.stderr
+
+
+_SEQUENCE = """
+import json
+import sys
+
+import pytest
+
+from pkcs11_check import fixtures
+from pkcs11_check.raw.extensions import lookup_mechanism_id, register_extension
+
+register_extension(namespace="app", mechanisms={0x80000001: "CKM_APP_OWN"})
+register_extension(namespace="cli", mechanisms={0x80000002: "CKM_APP_IN_CLI"})
+
+BASE = ["-q", "--collect-only", "-p", "no:cacheprovider", "test_sample.py"]
+FIRST = ["--p11-vendor-mechanism", "KMAC_128=0x80001234"]
+SECOND = ["--p11-vendor-mechanism", "KMAC_128=0x80005678"]
+ERROR = ["-p", "failing_plugin"]
+seen = []
+for options in ([], FIRST, [], FIRST, SECOND, [*FIRST, *ERROR], [], FIRST):
+    fixtures._MECHANISM_CACHE = frozenset({"CKM_STALE"})
+    code = pytest.main([*BASE, *options])
+    seen.append([
+        int(code),
+        lookup_mechanism_id("KMAC_128"),
+        lookup_mechanism_id("APP_OWN"),
+        lookup_mechanism_id("APP_IN_CLI"),
+        "--p11-vendor-mechanism" in options and fixtures._MECHANISM_CACHE is not None,
+    ])
+sys.stdout.write("RESULT " + json.dumps(seen) + "\\n")
+"""
+
+_DURING = """
+from pkcs11_check.raw.extensions import lookup_mechanism_id
+
+
+def pytest_collection_modifyitems(config, items):
+    specs = config.getoption("p11_vendor_mechanism") or []
+    wanted = int(specs[0].partition("=")[2], 0) if specs else None
+    assert lookup_mechanism_id("KMAC_128") == wanted
+"""
+
+_FAILING = """
+import pytest
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    raise pytest.UsageError("a later configuration error")
+"""
+
+
+def test_a_vendor_name_lasts_only_as_long_as_its_run(tmp_path: Path) -> None:
+    _project(tmp_path, "test_sample.py", "def test_ok():\n    pass\n")
+    (tmp_path / "conftest.py").write_text(_DURING, encoding="ascii")
+    (tmp_path / "failing_plugin.py").write_text(_FAILING, encoding="ascii")
+    (tmp_path / "sequence.py").write_text(_SEQUENCE, encoding="ascii")
+    proc = _run(tmp_path, "sequence.py")
+    line = next((x for x in proc.stdout.splitlines() if x.startswith("RESULT ")), "")
+    assert line, proc.stdout + proc.stderr
+    seen: list[Any] = json.loads(line.removeprefix("RESULT "))
+    expected_codes = [0, 0, 0, 0, 0, 4, 0, 0]
+    assert [row[0] for row in seen] == expected_codes, proc.stdout + proc.stderr
+    assert [row[1:4] for row in seen] == [[None, 0x80000001, 0x80000002]] * 8
+    assert not any(row[4] for row in seen), "a discovery cache kept the names of an ended run"
+
+
+def test_two_names_for_one_id_in_one_run_stay_an_error(tmp_path: Path) -> None:
+    _project(tmp_path, "test_sample.py", "def test_ok():\n    pass\n")
+    proc = _run(
+        tmp_path,
+        *_PYTEST,
+        "--p11-vendor-mechanism",
+        "A_THING=0x80000001",
+        "--p11-vendor-mechanism",
+        "B_THING=0x80000001",
+    )
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert "conflicting --p11-vendor-mechanism" in proc.stdout + proc.stderr
