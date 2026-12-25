@@ -1830,7 +1830,7 @@ def test_ffi_length_keypair_child_scripts_mark_setup_reject(
 
     monkeypatch.setattr(
         test_ffi_length_boundary,
-        "gen_ec_keypair_or_xfail",
+        "gen_nist_keypair_or_xfail",
         lambda *_a, **_k: (1, 2),
     )
     monkeypatch.setattr(

@@ -86,6 +86,9 @@ class KeyRules(NamedTuple):
 
 key_rules: dict[int, KeyRules] = {}
 
+#: The keys with CKA_ALWAYS_AUTHENTICATE that nobody asked for it, see `raw.key_login`.
+wants_login: set[int] = set()
+
 
 #: What the template of any object may have: what the object is, its values, name and uses. A
 #: module that makes objects knows these. Any other attribute, such as CKA_ALLOWED_MECHANISMS,
@@ -232,7 +235,17 @@ def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | 
 def asks_for_login(handle: int) -> bool:
     """Whether each use of the key needs a login of its own (CKA_ALWAYS_AUTHENTICATE)."""
     rules = key_rules.get(handle)
-    return rules is not None and int(CKA_ALWAYS_AUTHENTICATE) in rules.uses
+    asked = rules is not None and int(CKA_ALWAYS_AUTHENTICATE) in rules.uses
+    return asked or handle in wants_login
+
+
+def made_with_default_login(handle: int) -> bool:
+    """Whether a recipe made the key without a word about CKA_ALWAYS_AUTHENTICATE.
+
+    A copy may have it from its source, and a key that was changed may have it from the change.
+    """
+    made = handle in key_rules and made_by(handle) != "C_CopyObject"
+    return made and not asks_for_login(handle)
 
 
 def forbids(handle: int, mechanism: int | None) -> bool:
@@ -322,6 +335,7 @@ def forget_key(handle: int) -> None:
     _changed()
     key_facts.pop(handle, None)
     key_rules.pop(handle, None)
+    wants_login.discard(handle)
 
 
 def new_handle(session: int, handle: int) -> None:
@@ -340,6 +354,7 @@ def handle_gone(handle: int) -> None:
 def _forget_handle(handle: int) -> None:
     key_facts.pop(handle, None)
     key_rules.pop(handle, None)
+    wants_login.discard(handle)
     object_facts.pop(handle, None)
     _key_sessions.pop(handle, None)
     _found_objects.pop(handle, None)
@@ -372,7 +387,7 @@ def all_sessions_closed(slot: int | None) -> None:
     for session in [s for s, (its, _) in list(sessions.items()) if slot in (None, its)]:
         session_closed(session)
     _changed()
-    for facts in (key_facts, key_rules, object_facts, _key_sessions):
+    for facts in (key_facts, key_rules, object_facts, _key_sessions, wants_login):
         facts.clear()
     if slot is None:
         logins.clear()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import Any
 
 import pytest
 
@@ -28,7 +28,10 @@ from pkcs11_check.testcases._eddsa_public_key import (
     verify_eddsa_signature_with_supported_params,
 )
 from pkcs11_check.testcases._operability import not_operational_reason
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
@@ -61,28 +64,6 @@ _OID_LABELS = {
     bytes([0x06, 0x03, 0x2B, 0x65, 0x70]): "Ed25519",
     bytes([0x06, 0x03, 0x2B, 0x65, 0x71]): "Ed448",
 }
-
-
-def _classify_valid_verify_reject(
-    exc: AssertionError,
-    *,
-    label: str,
-    summary: str,
-    source: str | None = None,
-    vector_id: str | None = None,
-) -> NoReturn:
-    """Route a valid-vector verify reject without catching harness failures."""
-    if not isinstance(exc, CkrAssertionError):
-        raise exc
-    if not signature_rejected_or_xfail(exc, label):
-        classify(
-            "not_operational",
-            label=label,
-            summary=summary,
-            source=source,
-            vector_id=vector_id,
-        )
-    raise exc
 
 
 def _load_ed25519_vectors() -> list[tuple[str, dict[str, Any]]]:
@@ -149,6 +130,8 @@ def _select_eddsa_public_key_encoding_for_wycheproof(
                     f"{_OID_LABELS.get(oid, oid.hex())}: {ckr_name(exc.rv)}",
                 ),
             )
+        if result == "valid":
+            judge_refused_genuine(exc, "EdDSA public-key encoding probe")
         signature_rejected_or_xfail(exc, "EdDSA public-key encoding probe")
 
 
@@ -240,7 +223,7 @@ def test_ed25519_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str,
             )
     except CkrAssertionError as exc:
         if result == "valid":
-            _classify_valid_verify_reject(
+            judge_refused_genuine(
                 exc,
                 label="EDDSA-Ed25519",
                 summary=f"Valid Ed25519 sig {vec_id} rejected: {exc}",
@@ -360,7 +343,7 @@ def test_ed448_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
             )
     except CkrAssertionError as exc:
         if result == "valid":
-            _classify_valid_verify_reject(
+            judge_refused_genuine(
                 exc,
                 label="EDDSA-Ed448",
                 summary=f"Valid Ed448 sig {vec_id} rejected: {exc}",

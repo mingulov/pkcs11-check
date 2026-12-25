@@ -4,7 +4,7 @@ Camellia: 128/192/256-bit keys, 16-byte block.
 IV for CBC/CTR modes: 16 bytes.
 
 Covers key generation, encryption/decryption (ECB, CBC, CBC_PAD),
-MAC signing/verification, and key derivation availability checks.
+and MAC signing/verification. test_encrypt_data_kdf.py has the key derivation.
 
 Most modules do NOT support CAMELLIA - all tests will skip cleanly on those
 platforms. Some module builds include Camellia support.
@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKM_CAMELLIA_MAC,
     CKM_CAMELLIA_MAC_GENERAL,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -407,7 +408,10 @@ class TestCAMELLIAMAC:
         try:
             mac = _sign_or_xfail(rs.raw, rs.sh, key, CKM_CAMELLIA_MAC, data)
             assert len(mac) > 0
-            assert verify_single(rs.raw, rs.sh, key, CKM_CAMELLIA_MAC, data, mac)
+            require_verified(
+                verify_single(rs.raw, rs.sh, key, CKM_CAMELLIA_MAC, data, mac),
+                mechanism=CKM_CAMELLIA_MAC,
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -436,14 +440,17 @@ class TestCAMELLIAMAC:
                 mech_param=mech_ulong(CKM_CAMELLIA_MAC_GENERAL, mac_len),
             )
             assert len(mac) == mac_len
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_CAMELLIA_MAC_GENERAL,
-                data,
-                mac,
-                mech_param=mech_ulong(CKM_CAMELLIA_MAC_GENERAL, mac_len),
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_CAMELLIA_MAC_GENERAL,
+                    data,
+                    mac,
+                    mech_param=mech_ulong(CKM_CAMELLIA_MAC_GENERAL, mac_len),
+                ),
+                mechanism=CKM_CAMELLIA_MAC_GENERAL,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -582,37 +589,3 @@ class TestCamelliaCTR:
             assert ct1 != ct2
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-
-
-# ---------------------------------------------------------------------------
-# Key derivation by data encryption - availability checks only
-# ---------------------------------------------------------------------------
-
-
-class TestCAMELLIAKeyDerivation:
-    """Availability checks for CAMELLIA key derivation by data encryption.
-
-    CKM_CAMELLIA_ECB_ENCRYPT_DATA and CKM_CAMELLIA_CBC_ENCRYPT_DATA are used
-    via derive_key() with module-specific parameter structures. The tests here
-    confirm the mechanisms are advertised by the module; full derivation tests
-    live in the key derivation test suite.
-    """
-
-    def test_camellia_ecb_encrypt_data_available(self, p11_raw_session: Any) -> None:
-        """Check CKM_CAMELLIA_ECB_ENCRYPT_DATA is advertised when CAMELLIA is supported."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("CAMELLIA_KEY_GEN"):
-            pytest.skip("CKM_CAMELLIA_KEY_GEN not supported - skipping derivation check")
-        if not rs.has_mechanism("CAMELLIA_ECB_ENCRYPT_DATA"):
-            pytest.skip("CKM_CAMELLIA_ECB_ENCRYPT_DATA not supported")
-        # Mechanism is present - no further operation needed for availability check
-        assert True
-
-    def test_camellia_cbc_encrypt_data_available(self, p11_raw_session: Any) -> None:
-        """Check CKM_CAMELLIA_CBC_ENCRYPT_DATA is advertised when CAMELLIA is supported."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("CAMELLIA_KEY_GEN"):
-            pytest.skip("CKM_CAMELLIA_KEY_GEN not supported - skipping derivation check")
-        if not rs.has_mechanism("CAMELLIA_CBC_ENCRYPT_DATA"):
-            pytest.skip("CKM_CAMELLIA_CBC_ENCRYPT_DATA not supported")
-        assert True

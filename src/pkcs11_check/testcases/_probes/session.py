@@ -85,7 +85,9 @@ from pkcs11_check.testcases._probes._emit import (
     rv_trace_maxlen,
     write_coverage,
 )
+from pkcs11_check.testcases._probes._survival import Survival
 from pkcs11_check.testcases._probes.params import ProbeParams
+from pkcs11_check.testcases._usable_sizes import start_probe_with
 
 
 class Level(StrEnum):
@@ -288,7 +290,12 @@ class _ProbeTeardown:
         self.raw = raw
         self.sh: int | None = None
         self.initialized = False
+        self.survival: Survival | None = None
         self._done = False
+
+    @property
+    def is_done(self) -> bool:
+        return self._done
 
     def __call__(self) -> None:
         if self._done:
@@ -320,6 +327,8 @@ class _ProbeTeardown:
                 outcome="ok" if close_rv == 0 else "error",
                 error=None if close_rv is not None else "close raised or returned None",
             )
+            if self.survival is not None:
+                self.survival.closed_at_the_end(close_rv)
         if self.initialized:
             record_cleanup_intent(KIND_MODULE_FINALIZE)
             finalize_rv: int | None = None
@@ -371,6 +380,13 @@ class _ProbeTeardown:
         _write_coverage(legacy)
 
 
+def replace_session(ctx: ProbeContext, sh: int | None) -> None:
+    """Note that the probe closed its session and has ``sh`` instead, for the end of the probe."""
+    ctx.sh = sh
+    if isinstance(ctx.cleanup, _ProbeTeardown):
+        ctx.cleanup.sh = sh
+
+
 def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionError) -> None:
     """Tell the parent which call a refusal came from; the parent judges it (I4)."""
     from pkcs11_check.raw.recipes import get_mechanism_list
@@ -403,8 +419,13 @@ def probe_main(
     run_fn: Callable[[ProbeContext, dict[str, Any]], None],
     *,
     level: Level = Level.LOGIN,
+    bad_arguments: bool = True,
 ) -> None:
     """Child-side entry point: load module, set up to *level*, call *run_fn*, exit.
+
+    A probe that has a session is followed by the question whether the module survived it, see
+    `_survival`. ``bad_arguments=False`` is for a probe that makes only calls that a module
+    must be able to take, or that simulates errors: it does without the two calls for that.
 
     Invariants honoured:
 
@@ -457,7 +478,9 @@ def probe_main(
 
     teardown = _ProbeTeardown(raw)
     atexit.register(teardown)
+    survival: Survival | None = None
 
+    start_probe_with(params.extra.pop("key_sizes", None))
     try:
         slot_id = params.slot_id
         ctx = ProbeContext(
@@ -546,6 +569,9 @@ def probe_main(
                     _report_refused_start("C_Login", exc)
                     return
 
+        if bad_arguments:
+            survival = Survival(raw, slot_id)
+            survival.watch()
         note_probe_phase("call")
         run_fn(ctx, params.extra)
     except CkrAssertionError as exc:
@@ -557,6 +583,11 @@ def probe_main(
         raise
     finally:
         note_probe_phase("closing")
+        # Not after a fault that Windows reports as an exception: the module is broken then.
+        if survival is not None and not teardown.is_done:
+            if not isinstance(sys.exception(), OSError):
+                teardown.survival = survival
+                replace_session(ctx, survival.ask(ctx.sh))
         # Do teardown in ordinary control flow: exceptions raised by atexit handlers do not
         # affect the child exit code, which would otherwise hide a Windows provider fault.
         teardown()

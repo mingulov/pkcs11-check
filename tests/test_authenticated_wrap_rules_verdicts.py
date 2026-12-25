@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any
@@ -29,9 +30,11 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_GCM,
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
+    CKR_KEY_SIZE_RANGE,
     CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -41,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_authenticated_wrap_rules as rules
 from pkcs11_check.testcases._generated_iv import CCM, GCM
+from pkcs11_check.testcases._usable_sizes import reset_usable_sizes
 from tests._fake_token import FakeToken, decode_template
 from tests._skip_assert import assert_skips
 
@@ -61,9 +65,17 @@ class _WrapToken(FakeToken):
     def has_mechanism_flag(self, mechanism: str | int, flag: int) -> bool:
         return "no_flags" not in self.bugs and super().has_mechanism_flag(mechanism, flag)
 
+    def _has_no_such_key(self, length: int) -> bool:
+        """Whether the module has AES keys of one size, and this is another one."""
+        sizes = [int(bug.removeprefix("only_aes_")) for bug in self.bugs if "only_aes_" in bug]
+        return sizes != [] and length * 8 not in sizes
+
     def C_CreateObject(self, sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
         if "no_import" in self.bugs:
             return int(CKR_TEMPLATE_INCONSISTENT)
+        value = dict(decode_template(tmpl, count)).get(int(CKA_VALUE), b"")
+        if self._has_no_such_key(len(value)):
+            return int(CKR_ATTRIBUTE_VALUE_INVALID)
         return super().C_CreateObject(sh, tmpl, count, out)
 
     def C_GenerateKey(  # noqa: N802
@@ -74,6 +86,8 @@ class _WrapToken(FakeToken):
             return int(CKR_TEMPLATE_INCONSISTENT)
         if "no_trusted" in self.bugs and int(CKA_WRAP_WITH_TRUSTED) in attrs:
             return int(CKR_ATTRIBUTE_TYPE_INVALID)
+        if self._has_no_such_key(int.from_bytes(attrs[int(CKA_VALUE_LEN)], sys.byteorder)):
+            return int(CKR_KEY_SIZE_RANGE)
         rv = super().C_GenerateKey(sh, mech, tmpl, count, out)
         made = self.objects[out._obj.value]
         made[int(CKA_VALUE)] = bytes([out._obj.value]) * made[int(CKA_VALUE_LEN)][0]
@@ -309,6 +323,26 @@ def test_each_fault_fails_the_tests_that_it_concerns(fault: str, expected: dict[
     for name, start in expected.items():
         assert found[name].startswith(start), found[name]
     assert len(token.objects) == 2
+
+
+@pytest.mark.parametrize("bits", [128, 192, 256])
+@pytest.mark.parametrize("ways", [(), ("no_import",)], ids=["with import", "without import"])
+def test_a_correct_module_with_one_key_size_passes(bits: int, ways: tuple[str, ...]) -> None:
+    token = _WrapToken(f"only_aes_{bits}", *ways)
+    assert _outcomes(token) == {}
+    lengths = {len(made[int(CKA_VALUE)]) for made in token.objects.values()}
+    assert lengths == {bits // 8}
+
+
+@pytest.mark.parametrize("bits", [128, 192, 256])
+@pytest.mark.parametrize(
+    "fault", ["forgets_the_tag", "ignores_aad", "ignores_wrap", "gives_unextractable"]
+)
+def test_a_fault_is_found_with_one_key_size_as_with_all(bits: int, fault: str) -> None:
+    with_one = _outcomes(_WrapToken(fault, f"only_aes_{bits}"))
+    reset_usable_sizes()  # the next one is another module
+    assert with_one == _outcomes(_WrapToken(fault))
+    assert with_one
 
 
 def test_protected_key_that_leaves_the_token_is_critical() -> None:

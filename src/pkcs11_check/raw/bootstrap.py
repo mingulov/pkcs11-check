@@ -11,7 +11,7 @@ from ctypes import byref
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, write_protection
+from . import key_login, known_state, write_protection
 from .api import _PTR_SIZE, RawPKCS11, function_list_header_size
 from .metadata_std import FUNCTION_INDICES
 from .rv import CkrAssertionError, expect_rv
@@ -30,6 +30,7 @@ from .types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
+    CKU_USER,
 )
 
 #: Set only for a token selected by URI; see core/target_binding.py.
@@ -301,16 +302,10 @@ def login_user(
     except TypeError as exc:
         raise TypeError("pin must be bytes-like") from exc
     pin_buffer = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)
-    expect_rv(
-        raw.C_Login(
-            session,
-            user_type,
-            pin_buffer,
-            len(pin_bytes),
-        ),
-        CKR_OK,
-        CKR_USER_ALREADY_LOGGED_IN,
-    )
+    rv = raw.C_Login(session, user_type, pin_buffer, len(pin_bytes))
+    expect_rv(rv, CKR_OK, CKR_USER_ALREADY_LOGGED_IN)
+    if rv == CKR_OK and user_type == CKU_USER:
+        key_login.user_logged_in(session, pin_bytes)
 
 
 def close_session_quietly(raw: RawPKCS11, session: int) -> int | None:

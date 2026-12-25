@@ -92,7 +92,7 @@ from pkcs11_check.raw import red_zones, without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
-from pkcs11_check.testcases._probes import _progress
+from pkcs11_check.testcases._probes import _progress, _survival
 from pkcs11_check.testcases._probes._emit import (
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
@@ -110,6 +110,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     ingest_subprocess_coverage,
 )
 from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe
+from pkcs11_check.testcases._usable_sizes import sizes_for_a_probe, take_sizes_of_probe
 
 
 @dataclass(frozen=True)
@@ -940,6 +941,23 @@ def set_test_timeout(seconds: float | None, test_file: str | None = None) -> Non
     _test_started = _clock()
 
 
+def stress_time(asked: int) -> tuple[float, int]:
+    """The seconds for a probe that repeats its work for longer, and its limit as a probe.
+
+    ``asked`` is the setting ``stress_seconds``. At most half of the time of the test is used,
+    as the last round may be a slow one.
+    """
+    seconds, limit = float(asked), asked + 90.0
+    if _test_timeout:
+        seconds, limit = min(seconds, _test_timeout / 2), min(limit, _test_timeout * 0.9)
+    return seconds, math.ceil(limit)
+
+
+def time_limit_of_the_test() -> float | None:
+    """The seconds that the running test may take, if there is a limit."""
+    return _test_timeout
+
+
 def half_of_the_time_is_gone() -> bool:
     """Whether the running test used half of its time limit. Without a limit it never does."""
     if not _test_timeout or _test_started is None:
@@ -1168,6 +1186,8 @@ def _launch_probe(
         serialized_params["slot_id"] = _selected_slot
     if (block_cipher := known_choice()) is not None:
         serialized_params.setdefault("block_cipher", block_cipher)
+    if other_sizes := sizes_for_a_probe():
+        serialized_params.setdefault("key_sizes", other_sizes)
     existing_interface = "interface" in serialized_params
     normalized_existing = (
         _normalize_interface_selector(serialized_params["interface"])
@@ -1444,6 +1464,7 @@ def _launch_probe(
             cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
+        out = take_sizes_of_probe(_survival.judge(probe, out))
         answers = take_generated_key_of_probe(take_choice_of_probe(out))
         return ProbeResult(
             returncode=rc,

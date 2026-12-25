@@ -17,12 +17,10 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import attr_ulong, mech_kmac, mech_simple
+from pkcs11_check.raw.pack import mech_kmac, mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
-    gen_aes_key,
-    gen_keypair,
     import_secret_key,
     sign_single,
     to_ubyte_buf,
@@ -37,7 +35,6 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
-    CKA_PARAMETER_SET,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -73,12 +70,15 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     read_value_if_given,
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._usable_sizes import ML_DSA, expected_size, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -525,20 +525,23 @@ class TestKMAC:
             assert len(signature) == mac_len, f"CKM_{name} returned wrong KMAC length"
 
             try:
-                assert verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    mechanism,
-                    data,
-                    signature,
-                    mech_param=mech_kmac(
+                require_verified(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
                         mechanism,
-                        key_handle=key,
-                        mac_len=mac_len,
-                        customization=customization,
+                        data,
+                        signature,
+                        mech_param=mech_kmac(
+                            mechanism,
+                            key_handle=key,
+                            mac_len=mac_len,
+                            customization=customization,
+                        ),
                     ),
-                ), f"CKM_{name} rejected its own KMAC signature"
+                    mechanism=mechanism,
+                )
 
                 tampered = signature[:-1] + bytes([signature[-1] ^ 0x01])
                 with vendor_code_xfails("a changed KMAC", mechanism=f"CKM_{name}"):
@@ -590,12 +593,6 @@ class TestKMAC:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
-    def test_kmac_128_availability(self, p11_raw_session: Any) -> None:
-        require_mechanism_or_skip(p11_raw_session, "KMAC_128")
-
-    def test_kmac_256_availability(self, p11_raw_session: Any) -> None:
-        require_mechanism_or_skip(p11_raw_session, "KMAC_256")
-
     def test_kmac_128_sign_roundtrip(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         self._run_roundtrip(rs, "KMAC_128", 32)
@@ -617,21 +614,13 @@ _EXTERNAL_MU_SAMPLE = bytes(range(64))
 
 
 def _generate_external_mu_mldsa_keypair(rs: Any) -> tuple[int, int]:
-    return gen_keypair(
+    return gen_pqc_keypair(
         rs.raw,
         rs.sh,
-        mechanism=int(CKM_ML_DSA_KEY_PAIR_GEN),
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65)],
-        priv_base=[],
-        public_attrs={
-            CKA_VERIFY: True,
-            CKA_TOKEN: False,
-        },
-        private_attrs={
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-        },
-        pub_skip={CKA_PARAMETER_SET},
+        int(CKM_ML_DSA_KEY_PAIR_GEN),
+        CKP_ML_DSA_65,
+        {CKA_VERIFY: True, CKA_TOKEN: False},
+        {CKA_SIGN: True, CKA_TOKEN: False},
     )
 
 
@@ -664,7 +653,7 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
             )
 
         host_verified = require_ml_dsa_signature(
-            CKP_ML_DSA_65,
+            expected_size(ML_DSA, CKP_ML_DSA_65),
             read_value_if_given(rs, pub_key, label="ML-DSA public key"),
             _EXTERNAL_MU_SAMPLE,
             signature,
@@ -727,11 +716,6 @@ class TestMLDSAExternalMU:
     instead of hashing the message on-token. The mu value is normally computed
     by FIPS 204 algorithms 7/8 and supplied directly to single-part sign/verify.
     """
-
-    def test_external_mu_availability(self, p11_raw_session: Any) -> None:
-        rs = p11_raw_session
-        if not rs.has_mechanism("ML_DSA_EXTERNAL_MU"):
-            pytest.skip("CKM_ML_DSA_EXTERNAL_MU not supported")
 
     def test_external_mu_sign_verify_with_dummy_mu(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session

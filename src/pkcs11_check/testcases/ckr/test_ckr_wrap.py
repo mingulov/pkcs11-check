@@ -15,7 +15,7 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, import_secret_key
+from pkcs11_check.raw.recipes import destroy_quietly, import_secret_key
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_KEY_UNEXTRACTABLE,
     CKR_OK,
+    CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
@@ -62,6 +63,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._generated_key import generated_instead
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases._well_formed import require_import
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
@@ -797,6 +799,7 @@ class TestWrapKeyErrors:
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,
                 CKR_KEY_SIZE_RANGE,
+                CKR_OPERATION_NOT_VALIDATED,
                 CKR_TEMPLATE_INCOMPLETE,
                 CKR_TEMPLATE_INCONSISTENT,
             ):
@@ -886,12 +889,13 @@ class TestUnwrapKeyErrors:
         )
         try:
             mech = mech_simple(CKM_AES_KEY_WRAP)
-            # Garbage wrapped data (24 bytes for AES-KW)
-            garbage = (ctypes.c_ubyte * 24)(*([0xFF] * 24))
+            # Garbage wrapped data: AES-KW adds 8 bytes to the key
+            length = aes_len(128) + 8
+            garbage = (ctypes.c_ubyte * length)(*([0xFF] * length))
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
             )
             new_key = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_UnwrapKey(
@@ -899,7 +903,7 @@ class TestUnwrapKeyErrors:
                 mech.byref(),
                 unwrap_key,
                 garbage,
-                24,
+                length,
                 tmpl.ptr,
                 tmpl.count,
                 byref(new_key),
@@ -967,7 +971,7 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
                 attr_bool(CKA_TOKEN, False),
             )
             _storage = make_bool_attr_overlong(tmpl, 3)
@@ -1061,7 +1065,7 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
                 attr_bool(CKA_TOKEN, False),
             )
             new_key = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)

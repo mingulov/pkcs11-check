@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,6 +13,8 @@ from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw.recipes import describe_request
 from pkcs11_check.raw.rv import Asked, CkrAssertionError, note_accepted
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
+    CKA_VALUE,
     CKF_RNG,
     CKM_AES_CBC,
     CKR_ARGUMENTS_BAD,
@@ -21,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_NOT_VALIDATED,
     CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
@@ -31,6 +35,7 @@ from pkcs11_check.testcases import test_attribute_fuzz as attribute_fuzz
 from pkcs11_check.testcases._probes import ffi_null_pointer as null_probe
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.ckr import test_ckr_random as ckr_random
+from pkcs11_check.testcases.ckr import test_ckr_wrap as ckr_wrap
 from pkcs11_check.testcases.security import test_ec_missing_params as ec_missing
 from pkcs11_check.testcases.security import test_ffi_null_pointer as null_pointer
 from pkcs11_check.testcases.security import test_random_length_truncation as truncation
@@ -256,6 +261,39 @@ def test_attribute_fuzz_needs_a_working_import() -> None:
     test = attribute_fuzz.TestMalformedAttributes()
     with pytest.raises(XFAIL, match="shows nothing"):
         test.test_wrong_size_aes_value(_rs(_Module(create=CKR_TEMPLATE_INCONSISTENT)))
+
+
+class _NoShortKeys(_Module):
+    """A module whose policy forbids an AES key of a wrong size and an RSA key of 0 bits."""
+
+    def C_CreateObject(self, _sh: int, attributes: Any, count: int, handle: Any) -> int:  # noqa: N802
+        self.calls.append("C_CreateObject")
+        template = ctypes.cast(attributes, ctypes.POINTER(CK_ATTRIBUTE))
+        sizes = [template[i].ulValueLen for i in range(int(count)) if template[i].type == CKA_VALUE]
+        if sizes[0] not in (16, 24, 32):
+            return int(CKR_OPERATION_NOT_VALIDATED)
+        handle._obj.value = 5
+        return int(CKR_OK)
+
+    def C_GenerateKeyPair(self, *_args: Any) -> int:  # noqa: N802
+        return int(CKR_OPERATION_NOT_VALIDATED)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["test_empty_value_on_aes_key", "test_wrong_size_aes_value", "test_value_len_zero_on_rsa"],
+)
+def test_a_policy_may_refuse_a_key_of_a_wrong_size(name: str) -> None:
+    rs = _rs(_NoShortKeys(), "RSA_PKCS_KEY_PAIR_GEN")
+    getattr(attribute_fuzz.TestMalformedAttributes(), name)(rs)
+    assert get_records() == []
+
+
+def test_a_policy_may_refuse_a_short_wrapping_key() -> None:
+    rs = _rs(_NoShortKeys(), "AES_KEY_WRAP")
+    with pytest.raises(SKIP, match="undersized AES wrap key"):
+        ckr_wrap.TestWrapKeyErrors().test_wrapping_key_size_range(rs, None, False)
+    assert get_records() == []
 
 
 def test_read_only_session_is_checked_without_a_generator(monkeypatch: pytest.MonkeyPatch) -> None:

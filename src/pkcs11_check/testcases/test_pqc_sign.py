@@ -48,12 +48,15 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_256F,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     read_value_if_given,
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._usable_sizes import ML_DSA, expected_size
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -79,44 +82,42 @@ def _skip_if_no(rs: Any, mech_name: str) -> None:
         pytest.skip(f"{mech_name} not supported by module")
 
 
+_VERIFIES = {CKA_VERIFY: True, CKA_TOKEN: False}
+_SIGNS = {CKA_SIGN: True, CKA_TOKEN: False}
+
+
 def _generate_ml_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[int, int]:
     # Default to ML-DSA-65 (NIST security category 3)
-    effective_param = param_set if param_set is not None else CKP_ML_DSA_65
+    if param_set is None:
+        return gen_pqc_keypair(
+            rs.raw, rs.sh, CKM_ML_DSA_KEY_PAIR_GEN, CKP_ML_DSA_65, _VERIFIES, _SIGNS
+        )
     return gen_keypair(
         rs.raw,
         rs.sh,
         CKM_ML_DSA_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
+        pub_base=[attr_ulong(CKA_PARAMETER_SET, param_set)],
         priv_base=[],
-        public_attrs={
-            CKA_VERIFY: True,
-            CKA_TOKEN: False,
-        },
-        private_attrs={
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-        },
+        public_attrs=_VERIFIES,
+        private_attrs=_SIGNS,
         pub_skip={CKA_PARAMETER_SET},
     )
 
 
 def _generate_slh_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[int, int]:
     # Default to SLH-DSA-SHA2-128s (small signatures, security category 1)
-    effective_param = param_set if param_set is not None else CKP_SLH_DSA_SHA2_128S
+    if param_set is None:
+        return gen_pqc_keypair(
+            rs.raw, rs.sh, CKM_SLH_DSA_KEY_PAIR_GEN, CKP_SLH_DSA_SHA2_128S, _VERIFIES, _SIGNS
+        )
     return gen_keypair(
         rs.raw,
         rs.sh,
         CKM_SLH_DSA_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
+        pub_base=[attr_ulong(CKA_PARAMETER_SET, param_set)],
         priv_base=[],
-        public_attrs={
-            CKA_VERIFY: True,
-            CKA_TOKEN: False,
-        },
-        private_attrs={
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-        },
+        public_attrs=_VERIFIES,
+        private_attrs=_SIGNS,
         pub_skip={CKA_PARAMETER_SET},
     )
 
@@ -135,10 +136,6 @@ def _sign_or_xfail(rs: Any, private_key: int, mechanism: int) -> bytes:
 
 class TestMLDSAKeyGeneration:
     """ML-DSA key generation tests."""
-
-    def test_ml_dsa_available(self, p11_raw_session: Any) -> None:
-        """Check that ML_DSA mechanism is available."""
-        _skip_if_no(p11_raw_session, "ML_DSA")
 
     def test_ml_dsa_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an ML-DSA key pair."""
@@ -283,7 +280,7 @@ class TestMLDSASignVerify:
                 xfail_if_known_ckr(exc, _PQC_SIGN_REJECT_RVS, "CKM_ML_DSA sign not operational")
                 raise
             host_verified = require_ml_dsa_signature(
-                CKP_ML_DSA_65,
+                expected_size(ML_DSA, CKP_ML_DSA_65),
                 read_value_if_given(rs, pub, label="ML-DSA public key"),
                 _PLAINTEXT,
                 sig,
@@ -384,7 +381,7 @@ class TestMLDSAHedgeVariants:
                 sig,
                 mech_param=mech_param,
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -407,7 +404,7 @@ class TestMLDSAHedgeVariants:
                 sig,
                 mech_param=mech_param,
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -448,7 +445,7 @@ class TestMLDSAHedgeVariants:
                 sig1,
                 mech_param=mech_param,
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_ML_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -456,10 +453,6 @@ class TestMLDSAHedgeVariants:
 
 class TestSLHDSAKeyGeneration:
     """SLH-DSA key generation tests."""
-
-    def test_slh_dsa_available(self, p11_raw_session: Any) -> None:
-        """Check that SLH_DSA mechanism is available."""
-        _skip_if_no(p11_raw_session, "SLH_DSA")
 
     def test_slh_dsa_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an SLH-DSA key pair."""
@@ -591,7 +584,7 @@ class TestSLHDSASignVerify:
         try:
             assert isinstance(sig, bytes) and len(sig) > 0
             result = verify_single(rs.raw, rs.sh, pub, CKM_SLH_DSA, _PLAINTEXT, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

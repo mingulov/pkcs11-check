@@ -6,7 +6,9 @@ A module may do all of its work at once, make every call pending, or anything be
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
+import sys
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -15,7 +17,16 @@ import pytest
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import recipes
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKA_EC_PARAMS,
+    CKA_MODULUS_BITS,
+    CKA_VALUE_LEN,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DEVICE_ERROR,
+)
 from pkcs11_check.testcases import (
     _async_operation,
     _signature_schemes,
@@ -27,6 +38,7 @@ from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._signature_schemes import SigningKey
 from tests import _async_token
 from tests._async_token import KEY, KEY_VALUE, SIGNATURE_SIZE, AsyncToken
+from tests._fake_token import decode_template
 
 _SESSION, _RESULTS = tests.TestTheSession(), tests.TestResults()
 _ERRORS, _HANDOVER = tests.TestErrors(), tests.TestHandover()
@@ -143,6 +155,7 @@ _LAYERS: dict[str, Callable[[], AsyncToken]] = {
     "a pending close ends the handle": lambda: AsyncToken("gone_when_closed"),
     "no operation can be handed over": lambda: AsyncToken("unsaveable"),
     "joining is pending": lambda: AsyncToken("join_is_pending"),
+    "a decryption wants more room": lambda: AsyncToken("decrypts_with_room"),
 }
 
 
@@ -197,7 +210,9 @@ _FAULTS: list[tuple[str, Callable[..., None], tuple[Any, ...], tuple[str, str, s
     ("wrong_ulvalue", _DIGEST, (), ("wrong_result", "C_Digest", _FAIL)),
     ("wrong_ulvalue", _SIGN, ("HMAC",), ("wrong_result", "C_Sign", _FAIL)),
     ("version_one", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
-    ("completes_twice", _DIGEST, (), ("accepted_invalid", "C_AsyncComplete", _FAIL)),
+    ("empty_the_second_time", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("other_the_second_time", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("pending_the_second_time", _DIGEST, (), ("accepted_invalid", "C_AsyncComplete", _FAIL)),
     ("writes_behind", _DIGEST, (), (_LIFE, "C_Digest", _FAIL)),
     ("short_is_pending", _SHORT, ("digest",), ("accepted_invalid", "C_Digest", _FAIL)),
     ("short_is_pending", _SHORT, ("encryption",), ("accepted_invalid", "C_Encrypt", _FAIL)),
@@ -249,6 +264,73 @@ def test_a_fault_is_found(
 ) -> None:
     found = _run(monkeypatch, test, AsyncToken(fault), *args)
     assert set(found) == {verdict}
+
+
+class _OtherSizes(AsyncToken):
+    """It has no AES-256, no RSA-2048 and no P-256 keys."""
+
+    def __init__(self, *faults: str, rv: int = int(CKR_ATTRIBUTE_VALUE_INVALID)) -> None:
+        super().__init__(*faults)
+        self.rv = rv
+        self.asked = 0
+
+    def _refuses(self, template: Any, count: int) -> bool:
+        self.asked += 1
+        attributes = dict(decode_template(template, count))
+        usual = {
+            CKA_VALUE_LEN: (32).to_bytes(ctypes.sizeof(CK_ULONG), sys.byteorder),
+            CKA_MODULUS_BITS: (2048).to_bytes(ctypes.sizeof(CK_ULONG), sys.byteorder),
+            CKA_EC_PARAMS: encode_named_curve_parameters("secp256r1"),
+        }
+        return any(attributes.get(int(kind)) == value for kind, value in usual.items())
+
+    def C_GenerateKey(  # noqa: N802
+        self, sh: int, mechanism: Any, template: Any, count: int, key: Any
+    ) -> int:
+        if self._refuses(template, count):
+            return self._finish(sh, "C_GenerateKey", self.rv)
+        return super().C_GenerateKey(sh, mechanism, template, count, key)
+
+    def C_GenerateKeyPair(self, sh: int, mechanism: Any, public: Any, *rest: Any) -> int:  # noqa: N802
+        if self._refuses(public, rest[0]):
+            return self._finish(sh, "C_GenerateKeyPair", self.rv)
+        return super().C_GenerateKeyPair(sh, mechanism, public, *rest)
+
+
+@pytest.mark.parametrize("kind", ["AES", "EC", "RSA"])
+def test_a_key_of_another_size_is_made_if_the_token_has_not_the_usual_one(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    function = "C_GenerateKey" if kind == "AES" else "C_GenerateKeyPair"
+    token = _OtherSizes()
+    assert _run(monkeypatch, _MAKE, token, kind) == []
+    assert set(token.objects) == {KEY}  # nothing is left behind
+    assert any("does not need that" in note.description for note in compliance.get_notes())
+    # A fault in that size is found, and the size is known now: nothing is asked for twice.
+    faulty = _OtherSizes("wrong_handle")
+    found = _run(monkeypatch, _MAKE, faulty, kind)
+    assert set(found) == {("wrong_result", function, _FAIL)}
+    assert faulty.asked == 1
+
+
+def test_a_refusal_that_is_not_about_the_size_is_not_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _OtherSizes(rv=int(CKR_DEVICE_ERROR))
+    assert _run(monkeypatch, _MAKE, token, "AES") == [("not_operational", "C_GenerateKey", _XFAIL)]
+
+
+@pytest.mark.parametrize(
+    ("test", "args"),
+    [(_DIGEST, ()), (_ENCRYPT, ()), (_DECRYPT, ()), (_SIGN, ("HMAC",))],
+)
+def test_the_same_result_a_second_time_is_a_note(
+    monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], args: tuple[Any, ...]
+) -> None:
+    """The standard does not say how long a module keeps a result."""
+    assert _run(monkeypatch, test, AsyncToken("gives_it_twice"), *args) == []
+    (told,) = compliance.get_notes()
+    assert "gave the same result a second time" in told.description
 
 
 def test_wrong_results_are_critical(monkeypatch: pytest.MonkeyPatch) -> None:

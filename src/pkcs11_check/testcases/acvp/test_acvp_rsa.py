@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
     rsa_pss_local,
@@ -61,7 +62,10 @@ from pkcs11_check.testcases._operability import (
 )
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._rsa_pss_operability import pss_combo_operability
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import (
     load_siggen_pkcs15_vectors,
@@ -343,11 +347,11 @@ def _pkcs15_sigver_operability(rs: Any, mech_name: str, key_bits: int) -> Operab
     no mechanism evidence either way; NOT_OPERATIONAL when the canonical known-valid vector
     is refused (CkrAssertionError) or verifies False; OPERATIONAL on True.
 
-    Three-state design (triage H2): some modules reject all 27 valid SHA-1 SigVer vectors while
-    still rejecting every invalid one.  A reject of EVERY valid vector of a (mechanism,
-    key-size) class is "advertised but not operational" (classification model: xfail), not a
-    pile of per-vector findings; a staging failure (key import refused) must not masquerade as
-    NOT_OPERATIONAL -- it is INCONCLUSIVE (no mechanism evidence either way).
+    It judges only the refused invalid vectors: a module that refuses every signature of a
+    (mechanism, key size) class never evaluated them. The genuine vectors of the class are
+    judged one by one, see `require_verified`: a module that does not take the hash or the key
+    has codes that say so, and CKR_SIGNATURE_INVALID is none of them. A staging failure (key
+    import refused) must not masquerade as NOT_OPERATIONAL.
 
     Non-CkrAssertionError exceptions from the probe are harness bugs and always propagate.
     """
@@ -422,6 +426,10 @@ class TestRsaSigVer:
                     rs.raw, rs.sh, pub_key, mech_int, vec["message"], vec["signature"]
                 )
             except AssertionError as exc:
+                if expected_pass:
+                    judge_refused_genuine(
+                        exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                    )
                 verified = signature_rejected_or_xfail(exc, vec_id)
 
             if not expected_pass and verified:
@@ -444,38 +452,12 @@ class TestRsaSigVer:
                     _pkcs15_sigver_operability(rs, mech_name, key_bits),
                     label=f"{vec_id}: {mech_name} invalid-signature reject",
                 )
-            if expected_pass and not verified:
-                key_bits = len(vec["n"]) * 8
-                result = _pkcs15_sigver_operability(rs, mech_name, key_bits)
-                if result.status is Operability.NOT_OPERATIONAL:
-                    xfail_as(
-                        "not_operational",
-                        kind="crypto",
-                        label=f"{mech_name}:verify",
-                        summary=(
-                            f"{vec_id}: {mech_name} canonical known-valid ACVP vector for "
-                            f"{key_bits}-bit imported keys does not verify ({result.detail}) "
-                            "-- advertised but not operational"
-                        ),
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
-                if result.status is Operability.INCONCLUSIVE:
-                    xfail_as(
-                        "honest_deviation",
-                        label=f"{mech_name}:verify",
-                        summary=(
-                            f"{vec_id}: {mech_name} canonical probe inconclusive ({result.detail})"
-                            " -- cannot distinguish deviation from module bug, recorded as xfail"
-                        ),
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
+            if expected_pass:
+                require_verified(
+                    verified,
+                    mechanism=mech_int,
                     label=f"{mech_name}:verify",
-                    summary=f"{vec_id}: rejected VALID signature",
+                    summary=f"{vec_id}: C_Verify called a genuine signature invalid",
                     source=vec.get("_source"),
                     vector_id=vec.get("_vector_id"),
                 )
@@ -519,6 +501,10 @@ class TestRsaSigVer:
                     mech_param=mech_param,
                 )
             except AssertionError as exc:
+                if expected_pass:
+                    judge_refused_genuine(
+                        exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                    )
                 if is_known_error(exc, {CKR_MECHANISM_PARAM_INVALID}):
                     xfail_as(
                         "not_operational",
@@ -550,38 +536,15 @@ class TestRsaSigVer:
                     pss_combo_operability(rs, mech_int, hash_mech, mgf, salt_len),
                     label=f"{vec_id}: {mech_name} invalid-PSS reject",
                 )
-            if expected_pass and not verified:
-                result = pss_combo_operability(rs, mech_int, hash_mech, mgf, salt_len)
-                if result.status is Operability.NOT_OPERATIONAL:
-                    xfail_as(
-                        "not_operational",
-                        kind="crypto",
-                        label=f"{mech_name}:verify",
-                        summary=(
-                            f"{vec_id}: {mech_name} canonical PSS sign+verify roundtrip for "
-                            f"({mech_name}, hash={hash_mech:#x}, mgf={mgf:#x}, "
-                            f"sLen={salt_len}) is not operational ({result.detail}) "
-                            "-- advertised but not operational"
-                        ),
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
-                if result.status is Operability.INCONCLUSIVE:
-                    xfail_as(
-                        "honest_deviation",
-                        label=f"{mech_name}:verify",
-                        summary=(
-                            f"{vec_id}: {mech_name} PSS combo probe inconclusive ({result.detail})"
-                            " -- cannot distinguish deviation from module bug, recorded as xfail"
-                        ),
-                        source=vec.get("_source"),
-                        vector_id=vec.get("_vector_id"),
-                    )
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
+            if expected_pass:
+                require_verified(
+                    verified,
+                    mechanism=mech_int,
                     label=f"{mech_name}:verify",
-                    summary=f"{vec_id}: rejected VALID PSS signature",
+                    summary=(
+                        f"{vec_id}: C_Verify called a genuine signature invalid "
+                        f"(hash={hash_mech:#x}, mgf={mgf:#x}, sLen={salt_len})"
+                    ),
                     source=vec.get("_source"),
                     vector_id=vec.get("_vector_id"),
                 )

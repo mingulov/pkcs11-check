@@ -428,10 +428,6 @@ class TestLegacyPBEVariants:
 class TestPBESHA1DES3:
     """CKM_PBE_SHA1_DES3_EDE_CBC - SHA-1 + 3-key Triple-DES PBE key generation."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("PBE_SHA1_DES3_EDE_CBC"):
-            pytest.skip("CKM_PBE_SHA1_DES3_EDE_CBC not supported")
-
     def test_generate_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("PBE_SHA1_DES3_EDE_CBC"):
@@ -665,10 +661,6 @@ class TestPBESHA1DES3:
 class TestPBESHA1DES2:
     """CKM_PBE_SHA1_DES2_EDE_CBC - SHA-1 + 2-key Triple-DES PBE key generation."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("PBE_SHA1_DES2_EDE_CBC"):
-            pytest.skip("CKM_PBE_SHA1_DES2_EDE_CBC not supported")
-
     def test_generate_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("PBE_SHA1_DES2_EDE_CBC"):
@@ -846,10 +838,6 @@ class TestPBESHA1DES2:
 
 class TestPBASHA1:
     """CKM_PBA_SHA1_WITH_SHA1_HMAC - password-based SHA-1 HMAC key generation."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("PBA_SHA1_WITH_SHA1_HMAC"):
-            pytest.skip("CKM_PBA_SHA1_WITH_SHA1_HMAC not supported")
 
     def test_generate_key(self, p11_raw_session: Any) -> None:
         """CKM_PBA_SHA1_WITH_SHA1_HMAC generates a key with CKA_KEY_TYPE=CKK_SHA_1_HMAC.
@@ -1043,10 +1031,6 @@ class TestPBASHA1:
 
 class TestPKCS5PBKD2:
     """CKM_PKCS5_PBKD2 - PKCS#5 v2 password-based key derivation (PBKDF2)."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        if not p11_raw_session.has_mechanism("PKCS5_PBKD2"):
-            pytest.skip("CKM_PKCS5_PBKD2 not supported")
 
     def test_derive_generic_secret_sha256(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session

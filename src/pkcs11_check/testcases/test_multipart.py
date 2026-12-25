@@ -28,8 +28,10 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -159,12 +161,17 @@ class TestMultiPartEncrypt:
         """Encrypt at different sizes that are multiples of block size."""
         rs = p11_raw_session
         cipher, key = _aes_key_for_multipart_smoke(rs)
+
+        def roundtrip(size: int) -> None:
+            plaintext = bytes(range(16)) * (size // 16)
+            ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
+            assert _decrypt_or_xfail(rs, cipher, key, ct) == plaintext
+
         try:
             for num_blocks in [1, 2, 4, 8, 16, 64]:
-                plaintext = bytes(range(256))[:16] * num_blocks
-                ct = _encrypt_or_xfail(rs, cipher, key, plaintext)
-                pt = _decrypt_or_xfail(rs, cipher, key, ct)
-                assert pt == plaintext
+                large_request(
+                    roundtrip, 16 * num_blocks, "C_Encrypt", "C_Decrypt", mechanism=cipher.mechanism
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -189,8 +196,10 @@ class TestMultiPartSign:
 
         def sign_and_verify(size: int) -> None:
             sig = _sign_or_xfail(rs, priv, b"Y" * size)
-            assert len(sig) == 256
-            assert _verify_or_xfail(rs, pub, b"Y" * size, sig) is True
+            assert len(sig) == rsa_len()
+            require_verified(
+                _verify_or_xfail(rs, pub, b"Y" * size, sig), mechanism=CKM_SHA256_RSA_PKCS
+            )
 
         try:
             large_request(
@@ -207,7 +216,7 @@ class TestMultiPartSign:
         data = b"X"
         try:
             sig = _sign_or_xfail(rs, priv, data)
-            assert _verify_or_xfail(rs, pub, data, sig) is True
+            require_verified(_verify_or_xfail(rs, pub, data, sig), mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -219,7 +228,7 @@ class TestMultiPartSign:
         data = b""
         try:
             sig = _sign_or_xfail(rs, priv, data)
-            assert _verify_or_xfail(rs, pub, data, sig) is True
+            require_verified(_verify_or_xfail(rs, pub, data, sig), mechanism=CKM_SHA256_RSA_PKCS)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

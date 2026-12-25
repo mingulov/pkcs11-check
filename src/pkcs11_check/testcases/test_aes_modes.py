@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.pack import mech_bytes, mech_ctr, mech_ulong
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -23,9 +24,6 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
     wrap_key,
-)
-from pkcs11_check.raw.recipes import (
-    gen_aes_key as _raw_gen_aes_key,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -59,7 +57,9 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -734,14 +734,17 @@ class TestAESMACGeneral:
                 mech_param=mech_ulong(CKM_AES_MAC_GENERAL, mac_len),
             )
             assert len(mac) == mac_len
-            assert verify_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_AES_MAC_GENERAL,
-                data,
-                mac,
-                mech_param=mech_ulong(CKM_AES_MAC_GENERAL, mac_len),
+            require_verified(
+                verify_single(
+                    rs.raw,
+                    rs.sh,
+                    key,
+                    CKM_AES_MAC_GENERAL,
+                    data,
+                    mac,
+                    mech_param=mech_ulong(CKM_AES_MAC_GENERAL, mac_len),
+                ),
+                mechanism=CKM_AES_MAC_GENERAL,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -851,7 +854,7 @@ class TestAESMAC:
             sig = sign_single(rs.raw, rs.sh, key, CKM_AES_MAC, data)
             assert len(sig) == 8, f"AES-MAC output must be 8 bytes, got {len(sig)}"
             ok = verify_single(rs.raw, rs.sh, key, CKM_AES_MAC, data, sig)
-            assert ok is True
+            require_verified(ok, mechanism=CKM_AES_MAC)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -899,14 +902,14 @@ class TestAESMAC:
 
 
 class TestAESXCBCMAC:
-    """AES-XCBC-MAC and AES-XCBC-MAC-96 sign/verify tests."""
+    """AES-XCBC-MAC and AES-XCBC-MAC-96 sign/verify tests. They have 128-bit keys only."""
 
     def test_aes_xcbc_mac_sign_verify(self, p11_module_session: Any) -> None:
         """AES-XCBC-MAC sign and verify roundtrip."""
         rs = p11_module_session
         if not rs.has_mechanism("AES_XCBC_MAC"):
             pytest.skip("CKM_AES_XCBC_MAC not supported")
-        key = gen_aes_key(
+        key = recipes.gen_aes_key(
             rs.raw,
             rs.sh,
             128,  # XCBC-MAC is defined for 128-bit keys
@@ -921,7 +924,10 @@ class TestAESXCBCMAC:
             mac = sign_single(rs.raw, rs.sh, key, CKM_AES_XCBC_MAC, data)
             assert len(mac) > 0
             try:
-                assert verify_single(rs.raw, rs.sh, key, CKM_AES_XCBC_MAC, data, mac)
+                require_verified(
+                    verify_single(rs.raw, rs.sh, key, CKM_AES_XCBC_MAC, data, mac),
+                    mechanism=CKM_AES_XCBC_MAC,
+                )
             except AssertionError as exc:
                 if is_known_error(exc, {CKR_KEY_TYPE_INCONSISTENT}):
                     classify(
@@ -940,7 +946,7 @@ class TestAESXCBCMAC:
         rs = p11_module_session
         if not rs.has_mechanism("AES_XCBC_MAC_96"):
             pytest.skip("CKM_AES_XCBC_MAC_96 not supported")
-        key = gen_aes_key(
+        key = recipes.gen_aes_key(
             rs.raw,
             rs.sh,
             128,  # XCBC-MAC-96 is defined for 128-bit keys
@@ -955,7 +961,10 @@ class TestAESXCBCMAC:
             mac = sign_single(rs.raw, rs.sh, key, CKM_AES_XCBC_MAC_96, data)
             assert len(mac) == 12  # truncated to 96 bits
             try:
-                assert verify_single(rs.raw, rs.sh, key, CKM_AES_XCBC_MAC_96, data, mac)
+                require_verified(
+                    verify_single(rs.raw, rs.sh, key, CKM_AES_XCBC_MAC_96, data, mac),
+                    mechanism=CKM_AES_XCBC_MAC_96,
+                )
             except AssertionError as exc:
                 if is_known_error(exc, {CKR_KEY_TYPE_INCONSISTENT}):
                     classify(
@@ -974,7 +983,7 @@ class TestAESXCBCMAC:
         rs = p11_module_session
         if not rs.has_mechanism("AES_XCBC_MAC"):
             pytest.skip("CKM_AES_XCBC_MAC not supported")
-        key1 = gen_aes_key(
+        key1 = recipes.gen_aes_key(
             rs.raw,
             rs.sh,
             128,
@@ -984,7 +993,7 @@ class TestAESXCBCMAC:
                 CKA_TOKEN: False,
             },
         )
-        key2 = gen_aes_key(
+        key2 = recipes.gen_aes_key(
             rs.raw,
             rs.sh,
             128,

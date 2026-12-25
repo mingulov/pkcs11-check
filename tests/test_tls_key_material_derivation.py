@@ -564,7 +564,7 @@ def test_tls_master_key_derive_fails_on_wrong_exact_output(
         )
         return 203
 
-    monkeypatch.setattr(test_tls12, "_create_tls_pms", lambda _rs: 101)
+    monkeypatch.setattr(test_tls12, "_create_generic_secret", lambda _rs, _value: 101)
     monkeypatch.setattr(test_tls12, "derive_key", _derive_key)
     monkeypatch.setattr(test_tls12, "read_attributes", lambda *_args: {CKA_VALUE: wrong})
     monkeypatch.setattr(test_tls12, "destroy_quietly", lambda *_args: None)

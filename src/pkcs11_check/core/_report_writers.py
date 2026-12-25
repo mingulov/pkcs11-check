@@ -303,6 +303,9 @@ from pkcs11_check.core._unit_details import (
 from pkcs11_check.core._unit_details import (
     _synthetic_file_skip_detail as _synthetic_file_skip_detail,
 )
+from pkcs11_check.core._unit_details import (
+    one_result_per_test as one_result_per_test,
+)
 from pkcs11_check.core._unit_discovery import (
     _collection_args as _collection_args,
 )
@@ -576,7 +579,9 @@ def _build_isolated_json_payload(
             if (entry := _special_test_entry_from_result(result)) is not None
             and not _is_found_inside(entry, details.get(result.target, {}))
         ]
-        detail = _merge_special_entries_into_detail(merged_detail, special_entries)
+        detail = one_result_per_test(
+            _merge_special_entries_into_detail(merged_detail, special_entries)
+        )
         counts = detail.get("counts")
         overall_status = _effective_unit_status(file_results, counts)
         if overall_status in {"failed", "crashed", "timeout"} and all(
@@ -586,6 +591,12 @@ def _build_isolated_json_payload(
             has_matching_evidence = detail["counts"].get(matching_outcome, 0) > 0
             if overall_status == "failed":
                 has_matching_evidence |= detail["counts"].get("error", 0) > 0
+            # A hang in the file whose test crashed alone counts as that crash.
+            has_matching_evidence |= any(
+                other["outcome"] == matching_outcome
+                for test in detail["tests"]
+                for other in test.get("other_results", ())
+            )
             if not has_matching_evidence:
                 detail["counts"][matching_outcome] = 1
         duration = sum(r.duration_s for r in file_results)
@@ -968,7 +979,9 @@ def write_isolated_junit_report(
     """Write an aggregated JUnit XML report for an isolated run."""
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    details = per_unit_details or {}
+    details = {
+        unit: one_result_per_test(detail) for unit, detail in (per_unit_details or {}).items()
+    }
     recovery_events = _recovery_events_from_state(state)
 
     def effective_status(result: FileRunResult) -> str:
@@ -1583,19 +1596,24 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
 
     Returns ``False``, leaving the file alone, when it cannot be read as JUnit.
     """
+    return append_junit_error_case(path, "<run>", "incomplete", message)
+
+
+def append_junit_error_case(path: Path, name: str, kind: str, message: str) -> bool:
+    """Add an error that belongs to no test of a finished JUnit file, as above."""
     tree, suite = _read_junit(path)
     if tree is None or suite is None:
         return False
     try:
-        totals = {name: int(suite.get(name) or 0) + 1 for name in ("tests", "errors")}
+        totals = {key: int(suite.get(key) or 0) + 1 for key in ("tests", "errors")}
     except ValueError:
         return False
     case = ET.SubElement(
-        suite, "testcase", {"classname": "pkcs11-check", "name": "<run>", "time": "0.000"}
+        suite, "testcase", {"classname": "pkcs11-check", "name": name, "time": "0.000"}
     )
-    ET.SubElement(case, "error", {"type": "incomplete", "message": message})
-    for name, total in totals.items():
-        suite.set(name, str(total))
+    ET.SubElement(case, "error", {"type": kind, "message": _junit_sanitize_xml_text(message)})
+    for key, total in totals.items():
+        suite.set(key, str(total))
     _write_whole_xml(path, tree)
     return True
 

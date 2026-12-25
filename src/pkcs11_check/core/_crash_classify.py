@@ -436,6 +436,11 @@ def _termination_summary(
         raw = _obs_int("raw_code")
         code = raw if raw is not None else returncode
         suffix = f" (exit code {code})" if isinstance(code, int) else ""
+        if "::" not in target:  # nothing says that a test was running
+            return (
+                f"{target}: the module ended the process{suffix}, in a call or while it was "
+                "closed or unloaded"
+            )
         return f"{target}: process terminated itself from inside the call{suffix} without returning"
     if kind == "external-kill":
         code = _obs_int("raw_code") if termination is not None else returncode

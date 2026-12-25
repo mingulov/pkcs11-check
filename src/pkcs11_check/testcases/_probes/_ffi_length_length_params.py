@@ -13,13 +13,7 @@ from typing import Any
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    gen_keypair,
-    gen_rsa_keypair,
-    import_secret_key,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, gen_keypair, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_AES_CBC_ENCRYPT_DATA_PARAMS,
@@ -79,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKZ_SALT_SPECIFIED,
 )
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
@@ -94,6 +89,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,

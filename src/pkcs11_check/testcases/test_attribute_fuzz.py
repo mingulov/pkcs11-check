@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
+    CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -70,6 +71,11 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.security
+
+
+#: How a module may refuse a key of a wrong size, besides the codes about the template. The
+#: request is bad, so the answer that a policy forbids such a key is right too.
+_BAD_KEY_SIZE = frozenset({CKR_KEY_SIZE_RANGE, CKR_OPERATION_NOT_VALIDATED})
 
 
 def _is_template_error(e: BaseException) -> bool:
@@ -138,7 +144,7 @@ class TestMalformedAttributes:
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
-            if _is_template_error(e) or is_known_error(e, {CKR_KEY_SIZE_RANGE}):
+            if _is_template_error(e) or is_known_error(e, _BAD_KEY_SIZE):
                 _require_import(rs, e, AES_KEY)  # Correct to reject empty key value
             else:
                 raise
@@ -160,7 +166,7 @@ class TestMalformedAttributes:
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
         except AssertionError as e:
-            if _is_template_error(e) or is_known_error(e, {CKR_DATA_LEN_RANGE, CKR_KEY_SIZE_RANGE}):
+            if _is_template_error(e) or is_known_error(e, _BAD_KEY_SIZE | {CKR_DATA_LEN_RANGE}):
                 _require_import(rs, e, AES_KEY)  # Correct to reject wrong key size
             else:
                 raise
@@ -180,7 +186,7 @@ class TestMalformedAttributes:
                 summary="Module accepted RSA key size 0",
             )
         except AssertionError as e:
-            if _is_key_size_error(e):
+            if _is_key_size_error(e) or is_known_error(e, _BAD_KEY_SIZE):
                 assert isinstance(e, CkrAssertionError)
                 skip_if_not_offered(rs, e.rv, CKM_RSA_PKCS_KEY_PAIR_GEN)  # Correct rejection
             else:

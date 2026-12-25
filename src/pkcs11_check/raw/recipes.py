@@ -28,7 +28,7 @@ from pkcs11_check.raw.rv import (
     same_was_accepted,
 )
 
-from . import types_std
+from . import key_login, types_std
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
@@ -57,6 +57,7 @@ from .pack import (
 )
 from .rng_evidence import observe_rng_flag
 from .rv import (
+    NO_REASON_RVS,
     CkrAssertionError,
     ckr_name,
     expect_rv,
@@ -148,8 +149,6 @@ from .types_std import (
     CKM,
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
-    CKM_ECDSA,
-    CKM_EDDSA,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
@@ -1670,6 +1669,7 @@ def encrypt_single(
         raise
 
 
+@key_login.with_login
 def sign_single(
     raw: RawPKCS11,
     session: int,
@@ -1695,6 +1695,7 @@ def sign_single(
     )
     _expect_started(rv, key, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
+    key_login.log_in(raw, session, key)
     try:
         signature = _two_call_output(
             raw,
@@ -1706,7 +1707,7 @@ def sign_single(
         )
     except BaseException as exc:
         _cancel_operation(raw, session, int(CKF_SIGN))
-        if isinstance(exc, CkrAssertionError) and exc.rv == CKR_ARGUMENTS_BAD:
+        if isinstance(exc, CkrAssertionError):
             _look_for_a_refused_size(raw, session, key, mech, data, exc)
         raise
     if _KEY_OBSERVER is not None:
@@ -1714,8 +1715,21 @@ def sign_single(
     return signature
 
 
-#: The lengths of the signatures that depend on the curve alone.
-_SIGNATURE_LENGTHS = {int(CKM_EDDSA): (64, 114), int(CKM_ECDSA): (64, 96, 132)}
+def _signature_lengths(mechanism: int) -> tuple[int, ...]:
+    """The lengths of the usual signatures of ``mechanism``, as far as its name tells them."""
+    name = MECHANISM_NAMES.get(mechanism, "")
+    if name == "CKM_EDDSA":
+        return 64, 114
+    if name == "CKM_ECDSA" or name.startswith("CKM_ECDSA_SHA"):
+        return 64, 96, 132
+    if name == "CKM_DSA" or name.startswith("CKM_DSA_SHA"):
+        return 40, 56, 64
+    return ()
+
+
+#: Answers to a call with a buffer of the size that the module asked for, which do not say that
+#: something else is wrong.
+_MAY_BE_ABOUT_ITS_OWN_SIZE = {*map(int, _MAY_BE_ABOUT_THE_BUFFER), *NO_REASON_RVS}
 
 
 def _look_for_a_refused_size(
@@ -1723,28 +1737,38 @@ def _look_for_a_refused_size(
     session: int,
     key: int,
     mech: PackedMechanism,
-    data: bytes,
+    data: bytes | Collection[bytes],
     refused: CkrAssertionError,
 ) -> None:
-    """Find out whether C_Sign refused a buffer only because of its size.
+    """Find out whether C_Sign or C_SignFinal refused a buffer only because of its size.
 
-    ``CKR_ARGUMENTS_BAD`` does not say what is wrong. If the same request works with a buffer
-    of the real length, the module contradicts its answer to the query for the length.
+    If the same request works with a buffer of the real length, the module contradicts its
+    answer to the query for the length. ``data`` in parts goes to C_SignUpdate.
     """
-    if refused.own_size is None:
+    if refused.own_size is None or refused.rv not in _MAY_BE_ABOUT_ITS_OWN_SIZE:
         return
-    for length in _SIGNATURE_LENGTHS.get(int(mech.ck.mechanism), ()):
+    for length in _signature_lengths(int(mech.ck.mechanism)):
         if length == refused.own_size:
             continue
         if raw.C_SignInit(session, mech.byref(), key) != CKR_OK:
             return
-        out, out_len = (ctypes.c_ubyte * length)(), CK_ULONG(length)
-        if raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len)) == CKR_OK:
-            refused.only_the_size_was_wrong(length)
+        key_login.log_in(raw, session, key)
+        # Real room for the size that it asked for, in case it writes that much all the same.
+        out, out_len = (ctypes.c_ubyte * max(length, refused.own_size))(), CK_ULONG(length)
+        if isinstance(data, bytes):
+            rv = raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len))
+        else:
+            for part in data:
+                raw.C_SignUpdate(session, to_ubyte_buf(part), len(part))
+            rv = raw.C_SignFinal(session, out, byref(out_len))
+        if rv == CKR_OK:
+            if out_len.value <= length:
+                refused.only_the_size_was_wrong(length)
             return
         _cancel_operation(raw, session, int(CKF_SIGN))
 
 
+@key_login.with_login
 def decrypt_single(
     raw: RawPKCS11,
     session: int,
@@ -1779,6 +1803,7 @@ def decrypt_single(
     )
     _expect_started(rv, key, context="C_DecryptInit", operation="C_DecryptInit")
     in_buf = to_ubyte_buf(ciphertext)
+    key_login.log_in(raw, session, key)
     try:
         return _two_call_output(
             raw,
@@ -1839,6 +1864,7 @@ def verify_single(
     return False  # unreachable
 
 
+@key_login.with_login
 def sign_recover_single(
     raw: RawPKCS11,
     session: int,
@@ -1859,6 +1885,7 @@ def sign_recover_single(
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_SignRecover not supported by this module")
     _expect_started(rv, key)
+    key_login.log_in(raw, session, key)
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_SignRecover", session, in_buf, len(data))
 
@@ -3784,6 +3811,7 @@ def _multipart_output(
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK, context=init_fn)
     _note_operation_started(session, init_fn)
+    key_login.log_in(raw, session, init_args[1])
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -3845,6 +3873,7 @@ def encrypt_multipart(
     )
 
 
+@key_login.with_login
 def decrypt_multipart(
     raw: RawPKCS11,
     session: int,
@@ -3868,6 +3897,7 @@ def decrypt_multipart(
     )
 
 
+@key_login.with_login
 def sign_multipart(
     raw: RawPKCS11,
     session: int,
@@ -3886,11 +3916,18 @@ def sign_multipart(
         operation="C_SignInit",
     )
     _expect_started(rv, key, operation="C_SignInit")
+    key_login.log_in(raw, session, key)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_SignUpdate(session, in_buf, len(chunk))
         expect_rv(rv, CKR_OK, context="C_SignUpdate")
-    signature = _two_call_output(raw, "C_SignFinal", session)
+    try:
+        signature = _two_call_output(raw, "C_SignFinal", session)
+    except CkrAssertionError as exc:
+        if exc.own_size is not None:
+            _cancel_operation(raw, session, int(CKF_SIGN))
+            _look_for_a_refused_size(raw, session, key, mech, chunks, exc)
+        raise
     if _KEY_OBSERVER is not None:
         _KEY_OBSERVER.signed(int(key), signature)
     return signature

@@ -61,7 +61,6 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import get_slot_ids
 from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
-from pkcs11_check.raw.recipes import gen_aes_key, gen_rsa_keypair
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -75,8 +74,10 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 
 
 def _inject_device_removed_on_encrypt(ctx: ProbeContext) -> None:
@@ -120,8 +121,8 @@ def _inject_device_error_on_sign(ctx: ProbeContext) -> None:
             print(f"SETUP_REFUSED:C_SignInit:0x{rv:08x}")
         else:
             data = (ctypes.c_ubyte * 4)(*b"test")
-            sig_len = CK_ULONG(256)
-            sig_buf = (ctypes.c_ubyte * 256)()
+            sig_len = CK_ULONG(rsa_len())
+            sig_buf = (ctypes.c_ubyte * rsa_len())()
             rv = ctx.raw.C_Sign(sh, data, 4, sig_buf, ctypes.byref(sig_len))
             if rv == CKR_DEVICE_ERROR:
                 print("OK:DEVICE_ERROR")
@@ -199,7 +200,7 @@ def _main() -> None:
         os.environ["PKCS11_INJECT_FUNCTION"] = inject_function
         os.environ["PKCS11_INJECT_ERROR"] = extra["inject_error"]
     level = Level.INIT if extra.get("probe") == "proxy_loads_real_module" else Level.LOGIN
-    probe_main(_run, level=level)
+    probe_main(_run, level=level, bad_arguments=False)
 
 
 if __name__ == "__main__":

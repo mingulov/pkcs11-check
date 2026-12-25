@@ -36,7 +36,7 @@ import ctypes
 from typing import Any
 
 import pkcs11_check.raw.types_std as _types_std
-from pkcs11_check.raw.recipes import destroy_quietly, encapsulate_key, gen_aes_key, gen_rsa_keypair
+from pkcs11_check.raw.recipes import destroy_quietly, encapsulate_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_GCM_PARAMS,
@@ -54,7 +54,6 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
-    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE,
@@ -75,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
@@ -84,6 +84,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     hostile_unbacked_region,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, normal_size
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -218,66 +219,27 @@ def _create_data_object(ctx: ProbeContext) -> int | None:
 
 
 def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
-    """Generate an ML-KEM-768 session keypair for KEM template-count overflow probes.
+    """Generate an ML-KEM session keypair for KEM template-count overflow probes.
 
     Returns (pub_handle, priv_handle) on success.  On setup failure prints
     SETUP_XFAIL and returns None so the caller can return immediately.
     """
-    raw = ctx.raw
     assert ctx.sh is not None
-    sh: int = ctx.sh
-
-    param_set = CK_ULONG(CKP_ML_KEM_768)
-    pub_encapsulate = ctypes.c_ubyte(1)
-    pub_token = ctypes.c_ubyte(0)
-    priv_decapsulate = ctypes.c_ubyte(1)
-    priv_token = ctypes.c_ubyte(0)
     # NOTE (fw#117): no CKA_SENSITIVE request -- the pair is never read,
     # so the token chooses sensitivity. Asking FALSE fails on
     # always-sensitive modules (cf. fe177ee8).
-    priv_extractable = ctypes.c_ubyte(0)
-
-    def _set_bool_attr(attr: CK_ATTRIBUTE, attr_type: int, value_ref: ctypes.c_ubyte) -> None:
-        attr.type = attr_type
-        attr.pValue = ctypes.cast(ctypes.pointer(value_ref), ctypes.c_void_p)
-        attr.ulValueLen = 1
-
-    def _set_ulong_attr(attr: CK_ATTRIBUTE, attr_type: int, value_ref: CK_ULONG) -> None:
-        attr.type = attr_type
-        attr.pValue = ctypes.cast(ctypes.pointer(value_ref), ctypes.c_void_p)
-        attr.ulValueLen = ctypes.sizeof(value_ref)
-
-    pub_tmpl = (CK_ATTRIBUTE * 3)()
-    _set_bool_attr(pub_tmpl[0], CKA_ENCAPSULATE, pub_encapsulate)
-    _set_ulong_attr(pub_tmpl[1], CKA_PARAMETER_SET, param_set)
-    _set_bool_attr(pub_tmpl[2], CKA_TOKEN, pub_token)
-
-    # The standard forbids CKA_PARAMETER_SET for the private key (v3.2 table 288, footnote 4).
-    priv_tmpl = (CK_ATTRIBUTE * 3)()
-    _set_bool_attr(priv_tmpl[0], CKA_DECAPSULATE, priv_decapsulate)
-    _set_bool_attr(priv_tmpl[1], CKA_TOKEN, priv_token)
-    _set_bool_attr(priv_tmpl[2], CKA_EXTRACTABLE, priv_extractable)
-
-    keygen = CK_MECHANISM()
-    keygen.mechanism = CKM_ML_KEM_KEY_PAIR_GEN
-    keygen.pParameter = None
-    keygen.ulParameterLen = 0
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
-        sh,
-        ctypes.byref(keygen),
-        ctypes.cast(pub_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        len(pub_tmpl),
-        ctypes.cast(priv_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        len(priv_tmpl),
-        ctypes.byref(pub),
-        ctypes.byref(priv),
-    )
-    if rv != CKR_OK:
-        emit_setup_xfail("C_GenerateKeyPair", rv, "ML-KEM keypair generation rejected")
+    try:
+        return gen_pqc_keypair(
+            ctx.raw,
+            ctx.sh,
+            CKM_ML_KEM_KEY_PAIR_GEN,
+            CKP_ML_KEM_768,
+            {CKA_ENCAPSULATE: True, CKA_TOKEN: False},
+            {CKA_DECAPSULATE: True, CKA_TOKEN: False, CKA_EXTRACTABLE: False},
+        )
+    except CkrAssertionError as exc:
+        emit_setup_xfail("C_GenerateKeyPair", exc.rv, "ML-KEM keypair generation rejected")
         return None
-    return pub.value, priv.value
 
 
 def _finish_with_data(raw: Any, sh: int, function: str) -> int:
@@ -588,7 +550,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
         mech_gen.ulParameterLen = 0
         attr = CK_ATTRIBUTE()
         attr.type = CKA_VALUE_LEN
-        vlen = CK_ULONG(32)
+        vlen = CK_ULONG(normal_size(ctx, AES) // 8)
         attr.pValue = ctypes.cast(ctypes.pointer(vlen), ctypes.c_void_p)
         attr.ulValueLen = ctypes.sizeof(vlen)
         try:
@@ -1058,68 +1020,52 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
 
     Passes a CK_ATTRIBUTE whose ulValueLen claims ULONG_MAX bytes over an
     honestly mapped region when the magnitude is mappable, else over an
-    explicitly unbacked (honest=0) small buffer.
+    explicitly unbacked (honest=0) small buffer. C_GetAttributeValue and
+    C_SetAttributeValue get a real object: with handle 0 a module that looks
+    at the object first would never come to the length.
 
-    Prints ``rv={int}`` unconditionally.
+    Prints ``rv={int}``, or SETUP_XFAIL if the token does not make the object.
     """
     raw = ctx.raw
     assert ctx.sh is not None
     sh: int = ctx.sh
     op: str = extra["op"]
-
-    try:
-        region, _keepalive = _demand_readable_or_hostile(_CK_ULONG_MAX)
-    except HoneypotUnavailable as exc:
-        print(f"SETUP_XFAIL:{exc}", flush=True)
-        return
-    buf = region.ptr
-
-    if op == "C_GetAttributeValue":
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_CLASS
-        attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
-        attr.ulValueLen = _CK_ULONG_MAX
-        if not region.honest:
-            print(
-                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
-                flush=True,
-            )
-        # Object handle 0 -- module may reject handle before reading attr
-        note_large_request("C_GetAttributeValue")
-        rv = raw.C_GetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
-        print(f"rv={int(rv)}")
-
-    elif op == "C_SetAttributeValue":
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_TOKEN
-        attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
-        attr.ulValueLen = _CK_ULONG_MAX
-        if not region.honest:
-            print(
-                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
-                flush=True,
-            )
-        note_large_request("C_SetAttributeValue")
-        rv = raw.C_SetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
-        print(f"rv={int(rv)}")
-
-    elif op == "C_CreateObject":
-        attr = CK_ATTRIBUTE()
-        attr.type = CKA_CLASS
-        attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
-        attr.ulValueLen = _CK_ULONG_MAX
-        if not region.honest:
-            print(
-                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
-                flush=True,
-            )
-        handle = CK_OBJECT_HANDLE(0)
-        note_large_request("C_CreateObject")
-        rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
-        print(f"rv={int(rv)}")
-
-    else:
+    if op not in ("C_GetAttributeValue", "C_SetAttributeValue", "C_CreateObject"):
         raise ValueError(f"arithmetic_overflow attribute_value_len_overflow: unknown op {op!r}")
+
+    base_object = None
+    if op != "C_CreateObject" and (base_object := _create_data_object(ctx)) is None:
+        return
+    try:
+        try:
+            region, _keepalive = _demand_readable_or_hostile(_CK_ULONG_MAX)
+        except HoneypotUnavailable as exc:
+            print(f"SETUP_XFAIL:{exc}", flush=True)
+            return
+        attr = CK_ATTRIBUTE()
+        # A label can be changed. Another attribute may be read-only, which is a second fault.
+        attr.type = CKA_LABEL if op == "C_SetAttributeValue" else CKA_CLASS
+        attr.pValue = ctypes.cast(region.ptr, ctypes.c_void_p)
+        attr.ulValueLen = _CK_ULONG_MAX
+        if not region.honest:
+            print(
+                f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
+                flush=True,
+            )
+        if op == "C_GetAttributeValue":
+            note_large_request("C_GetAttributeValue")
+            rv = raw.C_GetAttributeValue(sh, base_object, ctypes.pointer(attr), 1)
+        elif op == "C_SetAttributeValue":
+            note_large_request("C_SetAttributeValue")
+            rv = raw.C_SetAttributeValue(sh, base_object, ctypes.pointer(attr), 1)
+        else:
+            handle = CK_OBJECT_HANDLE(0)
+            note_large_request("C_CreateObject")
+            rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
+        print(f"rv={int(rv)}")
+    finally:
+        if base_object is not None:
+            destroy_quietly(raw, sh, base_object)
 
 
 def _run_generate_key_pair_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:

@@ -46,7 +46,6 @@ from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     destroy_quietly,
-    gen_rsa_keypair,
     get_mechanism_info,
     sign_recover_single,
     verify_recover_single,
@@ -60,10 +59,13 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -383,7 +385,7 @@ class TestSignRecover:
             )
         assert_correct(
             actual=sig_len,
-            expected=256,
+            expected=rsa_len(),
             label="C_SignRecover signature length",
             operation="C_SignRecover",
             mechanism="CKM_RSA_X_509",
@@ -586,11 +588,11 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            data = b"\x00" + b"\xff" * 254
+            data = b"\x00" + b"\xff" * (rsa_len() - 2)
             with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             assert isinstance(sig, bytes)
-            assert len(sig) == 256
+            assert len(sig) == rsa_len()
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -604,12 +606,12 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            data = b"\x00" + b"\xff" * 254
+            data = b"\x00" + b"\xff" * (rsa_len() - 2)
             with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
-            assert valid is True
+            require_verified(valid, mechanism=CKM_RSA_X_509, operation="C_VerifyRecover")
             # Raw RSA (CKM_RSA_X_509) VerifyRecover returns sig^e mod n, i.e. the signed
             # value AS AN INTEGER. Compare as integers so a benign leading-zero / length
             # representation difference is not mis-flagged. A genuine integer mismatch IS a
@@ -645,7 +647,7 @@ class TestSignRecoverRecipes:
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
         try:
-            bad_sig = b"\x00" * 255
+            bad_sig = bytes(rsa_len() - 1)
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, bad_sig)
             if valid is True or recovered != b"":

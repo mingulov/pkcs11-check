@@ -54,11 +54,12 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = [pytest.mark.pqc]
-# Availability checks do not require key generation. Gate each item below.
+# Each test skips for itself: there is no gate for the whole module.
 
 _MESSAGE = b"HashSLH-DSA pre-hash signature test message 2026"
 
@@ -140,10 +141,6 @@ class TestHashSLHDSAGeneric:
     that specifies which hash algorithm to use.
     """
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_HASH_SLH_DSA is advertised by the module."""
-        _skip_if_no(p11_raw_session, "HASH_SLH_DSA")
-
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """CKM_HASH_SLH_DSA sign + verify with CK_HASH_SIGN_ADDITIONAL_CONTEXT (SHA-256)."""
         rs = p11_raw_session
@@ -165,7 +162,7 @@ class TestHashSLHDSAGeneric:
             result = verify_single(
                 rs.raw, rs.sh, pub, CKM_HASH_SLH_DSA, digest, sig, mech_param=mech_param
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_HASH_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -205,7 +202,7 @@ class TestHashSLHDSAGeneric:
             result = verify_single(
                 rs.raw, rs.sh, pub, CKM_HASH_SLH_DSA, digest, sig, mech_param=mech_param
             )
-            assert result is True
+            require_verified(result, mechanism=CKM_HASH_SLH_DSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -219,11 +216,6 @@ class TestHashSLHDSAVariants:
     pContext=NULL, ulContextLen=0), so we call sign/verify without
     mechanism_param.
     """
-
-    @pytest.mark.parametrize("mech_attr", _VARIANT_NAMES)
-    def test_mechanism_available(self, p11_raw_session: Any, mech_attr: str) -> None:
-        """Check that the hash-specific HASH_SLH_DSA variant is advertised."""
-        _skip_if_no(p11_raw_session, mech_attr)
 
     @pytest.mark.parametrize("mech_attr", _VARIANT_NAMES)
     def test_sign_verify_roundtrip(self, p11_raw_session: Any, mech_attr: str) -> None:
@@ -242,7 +234,7 @@ class TestHashSLHDSAVariants:
                 raise
             assert isinstance(sig, bytes) and len(sig) > 0
             result = verify_single(rs.raw, rs.sh, pub, mech, _MESSAGE, sig)
-            assert result is True
+            require_verified(result, mechanism=mech)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -303,7 +295,7 @@ class TestHashSLHDSAVariants:
                 raise
             assert isinstance(sig, bytes) and len(sig) > 0
             result = verify_single(rs.raw, rs.sh, pub, mech, b"", sig)
-            assert result is True
+            require_verified(result, mechanism=mech)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

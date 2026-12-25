@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -21,8 +21,9 @@ if TYPE_CHECKING:
 from pkcs11_check import classification as _classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
-from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.recipes import observe_keys
+from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.recipes import destroy_quietly, observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
     CkrAssertionError,
@@ -103,7 +104,7 @@ from pkcs11_check.testcases._error_tuples import (
     NO_ROOM_RVS,
     lists_refusal,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -463,33 +464,15 @@ def skip_unless_mechanism_flag(
     if rs.has_mechanism_flag(mechanism, flag):
         return
     from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-    from pkcs11_check.raw.types_std import (
-        CKF_DECRYPT,
-        CKF_ENCRYPT,
-        CKF_GENERATE_KEY_PAIR,
-        CKF_SIGN,
-        CKF_UNWRAP,
-        CKF_VERIFY,
-        CKF_WRAP,
-    )
 
     name = (
         MECHANISM_NAMES.get(int(mechanism), str(mechanism))
         if isinstance(mechanism, int)
         else mechanism
     )
-    flag_names = {
-        int(CKF_VERIFY): "CKF_VERIFY",
-        int(CKF_SIGN): "CKF_SIGN",
-        int(CKF_ENCRYPT): "CKF_ENCRYPT",
-        int(CKF_GENERATE_KEY_PAIR): "CKF_GENERATE_KEY_PAIR",
-        int(CKF_DECRYPT): "CKF_DECRYPT",
-        int(CKF_WRAP): "CKF_WRAP",
-        int(CKF_UNWRAP): "CKF_UNWRAP",
-    }
     if on_missing_flag is not None and isinstance(mechanism, int):
         on_missing_flag(name, int(mechanism), flag)
-    pytest.skip(f"Mechanism {name} lacks required capability {flag_names.get(flag, hex(flag))}")
+    pytest.skip(f"Mechanism {name} lacks required capability {mechanism_flag_name(flag)}")
 
 
 def resolve_mechanism_or_skip(name: str) -> CKM:
@@ -627,8 +610,9 @@ def require_operational_aes_keygen(rs: Any, *, attrs: dict[Any, Any] | None = No
     if not rs.has_mechanism("AES_KEY_GEN"):
         pytest.skip("AES_KEY_GEN not supported by module")
 
-    from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+    from pkcs11_check.raw.recipes import destroy_quietly
     from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._usable_sizes import gen_aes_key
     from pkcs11_check.testcases._well_formed import remembered_request
 
     key = 0
@@ -768,8 +752,12 @@ def gen_aes_key_or_xfail(
     sh: int | None = None,
     mechanism: int | None = None,
     mechanism_label: str = "AES_KEY_GEN",
+    exact: bool = False,
 ) -> int:
     """Generate an AES key, xfail-ing explicit setup rejection CKRs.
+
+    If the token has no AES keys of ``bits`` bits, the key has another size and a note says
+    so (see ``_usable_sizes``). ``exact`` is for a test that is about this very size.
 
     ``sh`` overrides the session the key is generated in (defaults to ``rs.sh``);
     a few setup sites generate the key in a freshly opened session on the same
@@ -783,8 +771,9 @@ def gen_aes_key_or_xfail(
     if not rs.has_mechanism(mechanism_label):
         pytest.skip(f"{mechanism_label} not supported by module")
 
-    from pkcs11_check.raw.recipes import gen_aes_key
+    from pkcs11_check.raw.recipes import describe_request, gen_aes_key
     from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._usable_sizes import AES, SIZES, remember_size, with_usable_size
     from pkcs11_check.testcases._well_formed import remembered_request
 
     session = rs.sh if sh is None else sh
@@ -796,9 +785,25 @@ def gen_aes_key_or_xfail(
         f"{mechanism_label} advertised but {bits}-bit key generation for {purpose} "
         "is not operational"
     )
+
+    def generate(size: int) -> int:
+        with remembered_request(session, int(mech), size, templates=(attrs,)):
+            return gen_aes_key(rs.raw, session, size, **kwargs)
+
     try:
-        with remembered_request(session, int(mech), bits, templates=(attrs,)):
-            return gen_aes_key(rs.raw, session, bits, **kwargs)
+        if mech != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
+            return generate(bits)
+        if exact:
+            key = generate(bits)
+            remember_size(AES, bits)
+            return key
+        return with_usable_size(
+            AES,
+            bits,
+            generate,
+            asked=describe_request(attrs),
+            discard=lambda key: destroy_quietly(rs.raw, session, key),
+        )[1]
     except CkrAssertionError as exc:
         # Keep the exact CKR gate provider-general, but preserve the positive
         # producer operation and mechanism when setup is cleanly refused.
@@ -869,6 +874,7 @@ def unwrap_key_for_mechanism_roundtrip(
     mech_param: Any | None = None,
     value_len: int | None = None,
     purpose: str = "mechanism unwrap roundtrip",
+    holds_valid_key: bool = True,
 ) -> int:
     """Unwrap for mechanism-level crypto checks, negotiating the accepted template.
 
@@ -882,6 +888,9 @@ def unwrap_key_for_mechanism_roundtrip(
     variant drops those policy attributes. Provider-general: a module that accepts the
     policy attrs succeeds on variant 0 and never retries; no provider identity is
     consulted. (Probed 2026-06-09.)
+
+    A module that calls the wrapped key invalid gives a wrong result. ``holds_valid_key=False``
+    is for a changed wrapped key, or one with other parameters: the caller judges those.
     """
     from pkcs11_check.raw.recipes import unwrap_key
     from pkcs11_check.testcases._negotiation import negotiate_request, value_len_variant_allowed
@@ -909,7 +918,9 @@ def unwrap_key_for_mechanism_roundtrip(
             mech_param=mech_param,
         )
 
-    result, _idx = negotiate_request(attempt, variants, label=purpose)
+    judged = valid_key_inside(purpose) if holds_valid_key else nullcontext()
+    with judged:
+        result, _idx = negotiate_request(attempt, variants, label=purpose)
     return result
 
 
@@ -1140,8 +1151,12 @@ def gen_rsa_keypair_or_xfail(
     usage: RSAUsage | None = None,
     public_attrs: Mapping[Any, Any] | None = None,
     private_attrs: Mapping[Any, Any] | None = None,
+    exact: bool = False,
 ) -> tuple[int, int]:
     """Generate an RSA keypair, xfail-ing explicit setup rejection CKRs.
+
+    If the token has no RSA keys of ``bits`` bits, the pair has another size and a note says
+    so (see ``_usable_sizes``). ``exact`` is for a test that is about this very size.
 
     ``needs`` is for a test that needs the pair only as a means: if the module cleanly
     refuses the template, the same one with only that use is tried (see ``_key_pairs``).
@@ -1156,31 +1171,45 @@ def gen_rsa_keypair_or_xfail(
     if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
         pytest.skip("RSA_PKCS_KEY_PAIR_GEN not supported by module")
 
-    from pkcs11_check.raw.recipes import RSAUsage
-    from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+    from pkcs11_check.raw.recipes import RSAUsage, describe_request
+    from pkcs11_check.testcases._key_pairs import discard_with, gen_rsa_keypair
+    from pkcs11_check.testcases._usable_sizes import RSA, SIZES, remember_size, with_usable_size
     from pkcs11_check.testcases._well_formed import remembered_request
 
-    if usage is None:
-        usage = RSAUsage.SIGN | RSAUsage.DECRYPT
+    asked_usage = RSAUsage.SIGN | RSAUsage.DECRYPT if usage is None else usage
+    use = needs and needs.name
 
-    try:
+    def generate(size: int) -> tuple[int, int]:
         with remembered_request(
             rs.sh,
             int(CKM_RSA_PKCS_KEY_PAIR_GEN),
-            bits,
-            needs and needs.name,
-            usage.value,
+            size,
+            use,
+            asked_usage.value,
             templates=(public_attrs, private_attrs),
         ):
             return gen_rsa_keypair(
                 rs.raw,
                 rs.sh,
-                bits,
+                size,
                 needs,
-                usage=usage,
+                usage=asked_usage,
                 public_attrs=public_attrs,
                 private_attrs=private_attrs,
+                exact=True,
             )
+
+    try:
+        if bits not in SIZES[RSA]:
+            return generate(bits)
+        if exact:
+            pair = generate(bits)
+            remember_size(RSA, bits)
+            return pair
+        asked = (use, asked_usage.value, describe_request(public_attrs, private_attrs))
+        return with_usable_size(
+            RSA, bits, generate, asked=asked, discard=discard_with(rs.raw, rs.sh)
+        )[1]
     except CkrAssertionError as exc:
         if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
             _classification.xfail_as(
@@ -1205,6 +1234,66 @@ def gen_rsa_keypair_or_xfail(
     raise
 
 
+def _gen_ec_keypair(
+    rs: Any,
+    curve_oid: bytes,
+    public_attrs: Mapping[Any, Any] | None,
+    private_attrs: Mapping[Any, Any] | None,
+    needs: KeyUse | None,
+) -> tuple[int, int]:
+    from pkcs11_check.testcases._key_pairs import gen_ec_keypair
+    from pkcs11_check.testcases._well_formed import remembered_request
+
+    with remembered_request(
+        rs.sh,
+        int(CKM_EC_KEY_PAIR_GEN),
+        curve_oid.hex(),
+        needs and needs.name,
+        templates=(public_attrs, private_attrs),
+    ):
+        return gen_ec_keypair(
+            rs.raw,
+            rs.sh,
+            curve_oid,
+            public_attrs=public_attrs,
+            private_attrs=private_attrs,
+            needs=needs,
+        )
+
+
+def gen_nist_keypair_or_xfail(
+    rs: Any,
+    public_attrs: Mapping[Any, Any] | None = None,
+    private_attrs: Mapping[Any, Any] | None = None,
+    *,
+    needs: KeyUse | None = None,
+) -> tuple[int, int]:
+    """`gen_ec_keypair_or_xfail` on P-256, or else on P-384 or P-521: see ``_usable_sizes``.
+
+    ``_ec_export.nist_curve`` tells the curve, for lengths and for an own calculation.
+    """
+    from pkcs11_check.raw.recipes import describe_request
+    from pkcs11_check.testcases._key_pairs import with_usable_curve
+    from pkcs11_check.testcases._usable_sizes import EC, SIZES, expected_size
+
+    _skip_without_ec_generation(rs)
+
+    def generate(oid: bytes) -> tuple[int, int]:
+        return _gen_ec_keypair(rs, oid, public_attrs, private_attrs, needs)
+
+    asked = (needs and needs.name, describe_request(public_attrs, private_attrs))
+    try:
+        return with_usable_curve(rs.raw, rs.sh, generate, asked)
+    except AssertionError as exc:
+        curve = expected_size(EC, SIZES[EC][0])
+        _judge_refused_ec_keypair(rs, exc, encode_named_curve_parameters(curve))
+
+
+def _skip_without_ec_generation(rs: Any) -> None:
+    if not (rs.has_mechanism("EC_KEY_PAIR_GEN") or rs.has_mechanism("ECDSA_KEY_PAIR_GEN")):
+        pytest.skip("EC_KEY_PAIR_GEN not supported by module")
+
+
 def gen_ec_keypair_or_xfail(
     rs: Any,
     curve_oid: bytes,
@@ -1217,66 +1306,50 @@ def gen_ec_keypair_or_xfail(
 
     ``needs``: as in ``gen_rsa_keypair_or_xfail``.
     """
-    if not (rs.has_mechanism("EC_KEY_PAIR_GEN") or rs.has_mechanism("ECDSA_KEY_PAIR_GEN")):
-        pytest.skip("EC_KEY_PAIR_GEN not supported by module")
-
-    from pkcs11_check.testcases._key_pairs import gen_ec_keypair
-    from pkcs11_check.testcases._well_formed import remembered_request
-
+    _skip_without_ec_generation(rs)
     try:
-        with remembered_request(
-            rs.sh,
-            int(CKM_EC_KEY_PAIR_GEN),
-            curve_oid.hex(),
-            needs and needs.name,
-            templates=(public_attrs, private_attrs),
-        ):
-            return gen_ec_keypair(
-                rs.raw,
-                rs.sh,
-                curve_oid,
-                public_attrs=public_attrs,
-                private_attrs=private_attrs,
-                needs=needs,
-            )
-    except CkrAssertionError as exc:
-        if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
-            baseline_exc = _plain_curve_gen_refusal(rs, curve_oid)
-            if baseline_exc is None:
-                raise CkrAssertionError(
-                    f"{exc} (baseline plain generation on the same curve succeeded)",
-                    exc.rv,
-                    getattr(exc, "operation", None),
-                ) from exc
-            if not is_known_error(baseline_exc, EC_CURVE_UNSUPPORTED_RVS):
-                raise baseline_exc from exc
-            rv = getattr(exc, "rv", None)
-            detail = ckr_name(rv) if rv is not None else str(exc)
-            pytest.skip(
-                f"EC curve not supported by module: {detail} "
-                f"(baseline refused: {ckr_name(baseline_exc.rv)})"
-            )
-        if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
-            _classification.xfail_as(
-                "not_operational",
-                label="EC keypair setup",
-                operation="C_GenerateKeyPair",
-                mechanism="CKM_EC_KEY_PAIR_GEN",
-                expected=CKR_OK,
-                actual=exc.rv,
-                summary=(
-                    f"advertised EC keypair generation rejected setup: {ckr_name(exc.rv)}"
-                    f"{asked_for(exc)}"
-                ),
-            )
-        raise
+        return _gen_ec_keypair(rs, curve_oid, public_attrs, private_attrs, needs)
     except AssertionError as exc:
+        _judge_refused_ec_keypair(rs, exc, curve_oid)
+
+
+def _judge_refused_ec_keypair(rs: Any, exc: AssertionError, curve_oid: bytes) -> NoReturn:
+    """End the test after ``exc``, which must be the exception that is being handled."""
+    if not isinstance(exc, CkrAssertionError):
         xfail_if_known_ckr(
             exc,
             KEYPAIR_RUNTIME_REJECT_RVS,
             "EC_KEY_PAIR_GEN advertised but keypair generation is not operational",
         )
-    raise
+        raise exc
+    if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
+        baseline_exc = _plain_curve_gen_refusal(rs, curve_oid)
+        if baseline_exc is None:
+            raise CkrAssertionError(
+                f"{exc} (baseline plain generation on the same curve succeeded)",
+                exc.rv,
+                getattr(exc, "operation", None),
+            ) from exc
+        if not is_known_error(baseline_exc, EC_CURVE_UNSUPPORTED_RVS):
+            raise baseline_exc from exc
+        pytest.skip(
+            f"EC curve not supported by module: {ckr_name(exc.rv)} "
+            f"(baseline refused: {ckr_name(baseline_exc.rv)})"
+        )
+    if lists_refusal(exc.rv, KEYPAIR_RUNTIME_REJECT_RVS):
+        _classification.xfail_as(
+            "not_operational",
+            label="EC keypair setup",
+            operation="C_GenerateKeyPair",
+            mechanism="CKM_EC_KEY_PAIR_GEN",
+            expected=CKR_OK,
+            actual=exc.rv,
+            summary=(
+                f"advertised EC keypair generation rejected setup: {ckr_name(exc.rv)}"
+                f"{asked_for(exc)}"
+            ),
+        )
+    raise exc
 
 
 def _plain_curve_gen_refusal(rs: Any, curve_oid: bytes) -> CkrAssertionError | None:
@@ -1753,10 +1826,6 @@ def fail_for_a_vendor_code(rv: int, expected: int, *, label: str, operation: str
             f"{ckr_name(int(expected))} to go on",
         )
 
-
-#: A length query "may somewhat exceed" the size of the output "but should not exceed it by a
-#: large amount" (PKCS#11 v3.2 section 5.2). The standard gives no number; this is ours.
-MAX_QUERY_EXCESS = 1024
 
 # Errors of the module itself: none of them says anything about the request.
 _MODULE_FAULT_RVS = (

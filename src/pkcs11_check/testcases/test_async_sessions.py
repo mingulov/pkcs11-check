@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from ctypes import byref
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, NoReturn, Protocol
+from typing import Any, NamedTuple, NoReturn, Protocol
 
 import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -29,6 +29,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -40,7 +41,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ASYNC_DATA,
     CK_OBJECT_HANDLE,
@@ -99,13 +100,25 @@ from pkcs11_check.testcases._async_operation import (
     token_offers_it,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._generated_iv import key_with_value
+from pkcs11_check.testcases._kept_keys import KeptKeys
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
-from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme, Signer
+from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._usable_sizes import (
+    AES,
+    EC,
+    RSA,
+    SIZE_REFUSED_RVS,
+    SIZES,
+    expected_size,
+    with_usable_size,
+)
 from pkcs11_check.testcases.ckr._subprocess import refused_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -134,8 +147,8 @@ _SIGNATURE_FAMILIES = ("HMAC", "ECDSA", "EDDSA", "RSA_PKCS", "ML_DSA")
 
 
 def _data(number: int) -> bytes:
-    """Whole blocks, different for each ``number``."""
-    return hashlib.shake_128(f"asynchronous {number}".encode()).digest(1024)
+    """Whole blocks, different for each ``number``. Not many: a token may refuse more in a call."""
+    return hashlib.shake_128(f"asynchronous {number}".encode()).digest(256)
 
 
 def _same_bytes(
@@ -167,7 +180,7 @@ class Work(Protocol):
     def function(self) -> str: ...
     def begin(self, rs: Any, session: Session) -> None: ...
     def start(self, session: Session) -> Call: ...
-    def deliver(self, rs: Any, session: Session, call: Call) -> None: ...
+    def deliver(self, rs: Any, session: Session, call: Call) -> object: ...
 
 
 @dataclass(frozen=True)
@@ -189,51 +202,72 @@ class Operation:
         key = () if self.key is None else (self.key,)
         call = session.run(self.begins, packed.byref(), *key, keep=packed)
         require_ok(rs, call, self.mechanism, self.what)
+        for each in key:
+            key_login.log_in(
+                rs.raw, session.sh, each, lambda *args: session.run("C_Login", *args).rv
+            )
 
     def start(self, session: Session, room: int | None = None) -> Call:
-        output = Output(self.size if room is None else room)
-        return session.start(self.function, to_ubyte_buf(self.data), len(self.data), output=output)
+        """Start the last call, with a buffer of ``room`` bytes instead of a large enough one."""
+        call = self._call(session, self.size if room is None else room)
+        if room is None and self.function == "C_Decrypt" and call.rv == CKR_BUFFER_TOO_SMALL:
+            # A token may know the length of a plaintext only at the end (section 5.2).
+            if self.size < call.size <= self.size + MAX_QUERY_EXCESS:
+                call = self._call(session, call.size)
+        return call
 
-    def deliver(self, rs: Any, session: Session, call: Call) -> None:
-        """Wait for ``call`` and judge its result."""
+    def _call(self, session: Session, room: int) -> Call:
+        data = to_ubyte_buf(self.data)
+        return session.start(self.function, data, len(self.data), output=Output(room))
+
+    def deliver(self, rs: Any, session: Session, call: Call) -> Call:
+        """Wait for ``call`` and judge its result. Returns the call that gave it."""
         session.finish(call)
+        if self.key is not None and key_login.wanted(rs.raw, session.sh, self.key, call.rv):
+            self.begin(rs, session)
+            call = session.finish(self.start(session))
         require_ok(rs, call, self.mechanism, self.what)
         if call.size != self.size:
             size = "ulValue" if call.result is not None else "the length"
             why = f"{size} is {call.size}, but the result has {self.size} bytes"
             _wrong(self.mechanism, self.function, self.what, why)
         self.check(call.value())
+        return call
 
 
 _USES: dict[int, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
-_KEYS: dict[str, tuple[int, tuple[dict[int, Any], ...], tuple[int, ...]]] = {
-    "AES": (
+_VERIFIES: dict[int, Any] = {CKA_VERIFY: True, CKA_TOKEN: False}
+_SIGNS: dict[int, Any] = {CKA_SIGN: True, CKA_TOKEN: False}
+
+
+class _KeyKind(NamedTuple):
+    """A mechanism that makes keys, and its templates for one of the sizes that it may have."""
+
+    mechanism: int
+    sizes: str
+    templates: Callable[[Any], tuple[dict[int, Any], ...]]
+    classes: tuple[int, ...]
+
+
+_KEYS = {
+    "AES": _KeyKind(
         int(CKM_AES_KEY_GEN),
-        ({CKA_KEY_TYPE: CKK_AES, CKA_VALUE_LEN: 32, **_USES},),
+        AES,
+        lambda bits: ({CKA_KEY_TYPE: CKK_AES, CKA_VALUE_LEN: bits // 8, **_USES},),
         (int(CKO_SECRET_KEY),),
     ),
-    "EC": (
+    "EC": _KeyKind(
         int(CKM_EC_KEY_PAIR_GEN),
-        (
-            {
-                CKA_EC_PARAMS: encode_named_curve_parameters("secp256r1"),
-                CKA_VERIFY: True,
-                CKA_TOKEN: False,
-            },
-            {CKA_SIGN: True, CKA_TOKEN: False},
-        ),
+        EC,
+        lambda name: ({CKA_EC_PARAMS: encode_named_curve_parameters(name), **_VERIFIES}, _SIGNS),
         (int(CKO_PUBLIC_KEY), int(CKO_PRIVATE_KEY)),
     ),
-    "RSA": (
+    "RSA": _KeyKind(
         int(CKM_RSA_PKCS_KEY_PAIR_GEN),
-        (
-            {
-                CKA_MODULUS_BITS: 2048,
-                CKA_PUBLIC_EXPONENT: b"\x01\x00\x01",
-                CKA_VERIFY: True,
-                CKA_TOKEN: False,
-            },
-            {CKA_SIGN: True, CKA_TOKEN: False},
+        RSA,
+        lambda bits: (
+            {CKA_MODULUS_BITS: bits, CKA_PUBLIC_EXPONENT: b"\x01\x00\x01", **_VERIFIES},
+            _SIGNS,
         ),
         (int(CKO_PUBLIC_KEY), int(CKO_PRIVATE_KEY)),
     ),
@@ -244,7 +278,8 @@ class KeyGeneration:
     """C_GenerateKey or C_GenerateKeyPair, judged by the objects that the new handles name."""
 
     def __init__(self, kind: str) -> None:
-        self.mechanism, self._templates, self._classes = _KEYS[kind]
+        self.mechanism, self._sizes, self._templates, self._classes = _KEYS[kind]
+        self._size = expected_size(self._sizes, SIZES[self._sizes][0])
         self.function = "C_GenerateKey" if len(self._classes) == 1 else "C_GenerateKeyPair"
         self._mark = uuid.uuid4().bytes
         self._handles = [CK_OBJECT_HANDLE(0) for _ in self._classes]
@@ -254,7 +289,8 @@ class KeyGeneration:
 
     def start(self, session: Session) -> Call:
         mechanism = mech_simple(self.mechanism)
-        packed = [template(*pack_attrs({**each, CKA_ID: self._mark})) for each in self._templates]
+        templates = self._templates(self._size)
+        packed = [template(*pack_attrs({**each, CKA_ID: self._mark})) for each in templates]
         attributes = [part for each in packed for part in (each.ptr, each.count)]
         handles = [byref(each) for each in self._handles]
         return session.start(
@@ -264,6 +300,9 @@ class KeyGeneration:
     def deliver(self, rs: Any, session: Session, call: Call) -> None:
         """Wait for ``call``, judge its handles, and destroy the new keys."""
         session.finish(call)
+        if call.rv in SIZE_REFUSED_RVS and self._takes_another_size(rs):
+            call = self.start(session)
+            session.finish(call)
         require_ok(rs, call, self.mechanism, "the new key")
         if call.result is None:
             found = [int(each.value) for each in self._handles]
@@ -280,6 +319,25 @@ class KeyGeneration:
         classes = {object_class for object_class, _mark in told}
         if None not in classes and classes != set(self._classes):
             self._wrong_handle(f"it names objects of the classes {classes}")
+
+    def _takes_another_size(self, rs: Any) -> bool:
+        """Whether the ordinary session makes this key, but only with another size."""
+
+        def generate(size: Any) -> None:
+            self._size = size
+            call = self.start(Session(rs.raw, rs.sh, asynchronous=False))
+            expect_rv(call.rv, CKR_OK, operation=self.function)
+            for handle in self._handles:
+                destroy_quietly(rs.raw, rs.sh, int(handle.value))
+
+        refused = self._size
+        try:
+            with_usable_size(self._sizes, refused, generate, asked=self.function)
+        except CkrAssertionError as exc:
+            if exc.rv not in SIZE_REFUSED_RVS:
+                raise
+            self._size = refused  # no size works, so the caller judges the first answer
+        return bool(self._size != refused)
 
     def _look_at(self, rs: Any, handle: int) -> tuple[Any, Any]:
         """CKA_CLASS and CKA_ID, or None for what the module does not tell.
@@ -298,7 +356,7 @@ class KeyGeneration:
         _wrong(self.mechanism, self.function, "the handle of the new key", why)
 
 
-class Kit(Signer):
+class Kit(KeptKeys):
     """What the tests of this file need: made when a test needs it, and then kept."""
 
     _offered: bool | None = None
@@ -452,6 +510,39 @@ def _must_refuse(rv: int, expected: tuple[int, ...], *, label: str, operation: s
     classify_refusal(rv, expected, label=label, kind="lifecycle", operation=operation)
 
 
+def _ask_again(session: Session, call: Call, first: CK_ASYNC_DATA) -> None:
+    """C_AsyncComplete for a ``call`` whose result ``first`` the client already has.
+
+    Nothing is left to complete, but the standard does not say how long a module keeps a
+    result. It may give the same one again, and nothing else.
+    """
+    output = b"" if call.output is None else call.output.contents()
+    again = CK_ASYNC_DATA()
+    rv = ask(session.raw, session.sh, call.function, again)
+    label = f"the result of {call.function} a second time"
+    if rv != CKR_OK:
+        _must_refuse(
+            rv, (int(CKR_OPERATION_NOT_INITIALIZED),), label=label, operation="C_AsyncComplete"
+        )
+    elif bytes(again) != bytes(first) or (call.output and call.output.contents() != output):
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=label,
+            operation="C_AsyncComplete",
+            inherit_mechanism=False,
+            actual=rv,
+            summary=f"{label}: C_AsyncComplete answered CKR_OK with another result than before",
+        )
+    else:
+        note(
+            f"C_AsyncComplete gave the same result a second time for {call.function}, and not "
+            "CKR_OPERATION_NOT_INITIALIZED",
+            ComplianceLevel.EXTENDED,
+            reference="PKCS#11 v3.2 C_AsyncComplete",
+        )
+
+
 def _require_untouched(call: Call, contents: bytes, since: str) -> None:
     """The module must not write into the buffer of ``call`` any more."""
     if call.output is not None and call.output.contents() != contents:
@@ -601,16 +692,9 @@ class TestResults:
     @staticmethod
     def _require_one_result(kit: Kit, session: Session, operation: Operation) -> None:
         operation.begin(kit.rs, session)
-        call = operation.start(session)
-        operation.deliver(kit.rs, session, call)
+        call = operation.deliver(kit.rs, session, operation.start(session))
         if call.result is not None:
-            # The call ended the operation, so there is nothing left to complete.
-            _must_refuse(
-                ask(session.raw, session.sh, call.function, CK_ASYNC_DATA()),
-                (int(CKR_OPERATION_NOT_INITIALIZED),),
-                label=f"the result of {call.function} a second time",
-                operation="C_AsyncComplete",
-            )
+            _ask_again(session, call, call.result)
 
     def test_digest(self, kit: Kit) -> None:
         with asynchronous_session(kit.rs) as session:
@@ -675,7 +759,10 @@ class TestResults:
         """CK_ASYNC_DATA has the handles, hAdditionalObject for the second key of a pair."""
         with asynchronous_session(kit.rs) as session:
             work = kit.key_generation(kind)
-            work.deliver(kit.rs, session, work.start(session))
+            call = session.finish(work.start(session))
+            if call.rv in NO_ROOM_RVS and kit.give_back():
+                call = work.start(session)
+            work.deliver(kit.rs, session, call)
 
 
 class TestErrors:

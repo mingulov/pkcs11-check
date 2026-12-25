@@ -43,6 +43,9 @@ key_inject = "unwrap"
 | `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
 | `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. It is tried once before the run, and a wrong one ends the run there. When unset, no test logs in as the user. `--pin` bridges into the child environment. |
 | `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. A run with destructive tests that can use it checks it once before the first test, see [commands.md](commands.md#wrong-pins-that-a-run-sends). |
+| `other_slot` | `P11TEST_OTHER_SLOT` | none | CLI > env > TOML | A second token of the module, for the tests that use two at once: a slot index or a PKCS#11 URI. Without it those tests skip; no other slot is ever chosen for you. See [commands.md](commands.md#a-second-token-for-the-tests-that-use-two). |
+| `other_pin` | `P11TEST_OTHER_PIN` | none | env > TOML | User PIN of the second token. It is tried once before the run. `pin` is never tried on that token. |
+| `other_so_pin` | `P11TEST_OTHER_SO_PIN` | none | env > TOML | SO PIN of the second token, for the destructive test that initializes it. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
 PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).
@@ -128,6 +131,17 @@ See [file-isolation.md](file-isolation.md) for what they do.
 | `timeout_test` | `P11TEST_TIMEOUT_TEST` | `180` | none (no reader) | Dead key: nothing reads it. The live knob is the `--timeout` flag (default 180), which coincidentally equals this default. |
 
 The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a cap on slow work: the slowest legitimate tests (ACVP AES MCT, ~100k chained operations) take around 110s on transport-bound modules. It is at least 1; there is no value for "no limit".
+
+## Tests that need more time
+
+| Setting | Env | Default | Layers | Meaning |
+|---|---|---|---|---|
+| `stress_seconds` | `P11TEST_STRESS_SECONDS` | `0` | env > TOML | Each test with several threads or processes repeats its work for so many seconds. `0` does a few rounds. |
+| `idle_seconds` | `P11TEST_IDLE_SECONDS` | `0` | env > TOML | One test makes no call for so many seconds, and then the session, the login, a session object and an operation must still be there. `0` skips it. |
+
+Faults that need two calls at the same moment can need thousands of rounds. The default finds the frequent ones and costs little; for the rare ones set `P11TEST_STRESS_SECONDS=60` and select the tests with `--marker stress`. A test uses at most half of `--timeout` for it, so raise that too for a longer run.
+
+A module that passes its calls on to a service can lose an application that is quiet for too long. Many such limits are 30 or 60 seconds, so `P11TEST_IDLE_SECONDS=90` finds most of them. The test needs a `--timeout` that is at least 30 seconds longer.
 
 ## Output and diagnostics
 

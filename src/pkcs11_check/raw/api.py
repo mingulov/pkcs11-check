@@ -7,6 +7,8 @@ import json
 import os
 import sys
 from collections import Counter, defaultdict, deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import byref, c_void_p, cast
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, operations, red_zones, without_login
+from . import known_state, metadata_std, operations, red_zones, types_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .pack import has_data
 from .rv import (
@@ -93,25 +95,69 @@ def constant_name(value: int, prefix: str = "") -> str:
     return str(obj) if obj is not None else f"0x{value:08x}"
 
 
-_SUB_PARAM_PREFIXES: dict[str, str] = {"mgf": "CKG_", "kdf": "CKD_"}
+#: The flags of C_GetMechanismInfo. Other CKF_* families have the same numbers.
+_MECHANISM_FLAG_NAMES: dict[int, str] = {
+    0x00000001: "CKF_HW",
+    0x00000002: "CKF_MESSAGE_ENCRYPT",
+    0x00000004: "CKF_MESSAGE_DECRYPT",
+    0x00000008: "CKF_MESSAGE_SIGN",
+    0x00000010: "CKF_MESSAGE_VERIFY",
+    0x00000020: "CKF_MULTI_MESSAGE",
+    0x00000040: "CKF_FIND_OBJECTS",
+    0x00000100: "CKF_ENCRYPT",
+    0x00000200: "CKF_DECRYPT",
+    0x00000400: "CKF_DIGEST",
+    0x00000800: "CKF_SIGN",
+    0x00001000: "CKF_SIGN_RECOVER",
+    0x00002000: "CKF_VERIFY",
+    0x00004000: "CKF_VERIFY_RECOVER",
+    0x00008000: "CKF_GENERATE",
+    0x00010000: "CKF_GENERATE_KEY_PAIR",
+    0x00020000: "CKF_WRAP",
+    0x00040000: "CKF_UNWRAP",
+    0x00080000: "CKF_DERIVE",
+    0x10000000: "CKF_ENCAPSULATE",
+    0x20000000: "CKF_DECAPSULATE",
+    0x80000000: "CKF_EXTENSION",
+}
+
+
+def mechanism_flag_name(flag: int) -> str:
+    """Return the CKF_* name of one flag of C_GetMechanismInfo, or hex if unknown."""
+    return _MECHANISM_FLAG_NAMES.get(int(flag), f"0x{int(flag):08x}")
+
+
+_SUB_PARAM_PREFIXES: dict[str, str] = {"mgf": "CKG_", "kdf": "CKD_", "kdfMechanism": "CKD_"}
 
 
 # Sub-params whose value is itself a mechanism (CKM_*); everything not listed
 # here and not in _SUB_PARAM_PREFIXES is an integer (length/bit-count/flag).
 _SUB_PARAM_MECHANISMS: frozenset[str] = frozenset(
-    {"hashAlg", "prf", "prfHashMechanism", "prfMechanism"}
+    {"hashAlg", "prfHashMechanism", "prfMechanism", "DigestMechanism", "aeadMechanism"}
+    | {"digest", "signing", "underlying"}
 )
+
+
+_PBKD2_PRF_NAMES: dict[int, str] = {
+    int(number): name
+    for name, number in vars(types_std).items()
+    if name.startswith("CKP_PKCS5_PBKD2_")
+}
 
 
 def sub_param_name(param_name: str, value: int) -> str:
     """Return the display form for a sub-mechanism parameter value.
 
-    ``mgf``/``kdf`` decode to their CKG_/CKD_ constant; ``hashAlg``/``prf*`` are
-    mechanisms (CKM_*). Every other parameter is an integer (length, bit count,
+    ``mgf``/``kdf`` decode to their CKG_/CKD_ constant; ``hashAlg`` and the like are
+    mechanisms (CKM_*). ``prf`` is the field of CK_PKCS5_PBKD2_PARAMS2, a CKP_PKCS5_PBKD2_*
+    number: other CKP_* families have the same numbers, and so have mechanisms.
+    Every other parameter is an integer (length, bit count,
     flag) shown as its decimal value - NOT looked up as a constant, which would
     mis-decode integers that collide with CK constant values (e.g. ``macLen=16``
     decoding to ``CKM_DSA_KEY_PAIR_GEN``).
     """
+    if param_name == "prf":
+        return _PBKD2_PRF_NAMES.get(value, f"0x{value:08x}")
     prefix = _SUB_PARAM_PREFIXES.get(param_name)
     if prefix:
         return constant_name(value, prefix)
@@ -599,6 +645,8 @@ class RawPKCS11:
     # Class-default module id for the same partial doubles: calls through a
     # handle that never bound an id count under the "" unknown module.
     _module_id: str = ""
+    # Whether an answer counts as evidence about the tested token, see without_evidence().
+    _is_evidence: bool = True
     # The API that produced this handle's function table: "C_GetInterface" or
     # "C_GetFunctionList" (None for handles built from a bare pointer).
     function_table_source: str | None = None
@@ -1029,6 +1077,21 @@ class RawPKCS11:
             raise AttributeError(f"{name} not available in this module")
         return self._invoke(name, func, args, mech_id, mech_params, tracing)
 
+    @contextmanager
+    def without_evidence(self) -> Iterator[None]:
+        """Calls here say nothing about what the tested token can do.
+
+        What a module accepted and refused is remembered by handle and by function, for one
+        token. The answers of a second one would mix with it: its handles may have the same
+        numbers, and it may refuse what the tested one accepts. The calls are counted and
+        traced as ever, but the caller has to judge each answer by itself.
+        """
+        before, self._is_evidence = self._is_evidence, False
+        try:
+            yield
+        finally:
+            self._is_evidence = before
+
     def _invoke(
         self,
         name: str,
@@ -1078,12 +1141,14 @@ class RawPKCS11:
         )
         record_call(name, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         # Before the call: C_DestroyObject ends what is known about its key.
-        asked = _asked(name, args, counter_mech_id)
-        work = operations.work_of(name, args) if name in operations.DOES else None
+        observed = self._is_evidence
+        asked = _asked(name, args, counter_mech_id) if observed else None
+        work = operations.work_of(name, args) if observed and name in operations.DOES else None
         result = red_zones.call(name, func, args, mech_id)
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
+        if asked is not None and result == _CKR_OK_INT:
             note_works(name)
             # Only its recipes know which object C_CreateObject made.
             if name != "C_CreateObject" and not _asks_for_a_length(name, args):
@@ -1091,11 +1156,11 @@ class RawPKCS11:
             _follow(name, args)
             if work is not None:
                 note_worked(work)
-        if work is not None or name in operations.CHANGES:
+        if asked is not None and (work is not None or name in operations.CHANGES):
             operations.follow(name, args, asked, work, result)
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
-        last_call.seen, last_call.work = (asked, result), work
+        last_call.seen, last_call.work = None if asked is None else (asked, result), work
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:
@@ -1116,7 +1181,9 @@ class RawPKCS11:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
-        if without_login.is_watching():
+        if asked is None:
+            pass
+        elif without_login.is_watching():
             without_login.seen(self, name, args, result)
         elif name == "C_GenerateRandom" and result == CKR_OK:
             without_login.random_worked(args)

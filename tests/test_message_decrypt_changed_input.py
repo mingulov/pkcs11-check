@@ -31,6 +31,7 @@ class _Module:
         self.ignores_aad = False
         self.compares = 16  # bytes of the tag
         self.refuses_everything = False
+        self.wants_room = 0  # more bytes than the plaintext has
         self.decrypted = 0
 
     def C_MessageDecryptInit(self, *_args: Any) -> int:  # noqa: N802
@@ -54,6 +55,9 @@ class _Module:
         self.decrypted += 1
         if self.refuses_everything:
             return self.refusal
+        if out_len_ref._obj.value < ciphertext_len + self.wants_room:
+            out_len_ref._obj.value = ciphertext_len + self.wants_room
+            return ck.CKR_BUFFER_TOO_SMALL
         params = params_ref._obj
         iv = ctypes.string_at(params.pIv, params.ulIvLen)
         tag = ctypes.string_at(params.pTag, 16)
@@ -93,6 +97,20 @@ def test_a_module_that_authenticates_passes(monkeypatch: pytest.MonkeyPatch, cha
     _run(monkeypatch, change, module)
     assert module.decrypted == 2  # the changed message, and the unchanged one as control
     assert not classification.get_records()
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_module_that_knows_the_length_only_at_the_end_passes(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """PKCS#11 v3.2 section 5.2: it may ask for more room than the plaintext needs."""
+    module = _Module(tmm._CHANGED_INPUT_KEY)
+    module.wants_room = 16
+    _run(monkeypatch, change, module)
+    assert not classification.get_records()
+    module.accepts_anything = True
+    with pytest.raises(pytest.fail.Exception):
+        _run(monkeypatch, change, module)
 
 
 @pytest.mark.parametrize("change", CHANGES)

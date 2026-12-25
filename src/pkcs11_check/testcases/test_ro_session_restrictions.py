@@ -33,9 +33,6 @@ from pkcs11_check.raw.recipes import (
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.recipes import (
-    gen_aes_key as _raw_gen_aes_key,
-)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
@@ -82,10 +79,12 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
+from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -292,7 +291,7 @@ class TestROTokenObjectCreation:
             from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 
             tmpl = template(
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
                 attr_bool(CKA_TOKEN, True),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)
@@ -664,7 +663,7 @@ class TestROCryptoOperations:
             sig = sign_single(rs.raw, ro_sh, key_h, CKM_SHA256_HMAC, data)
             assert len(sig) > 0
             result = verify_single(rs.raw, ro_sh, key_h, CKM_SHA256_HMAC, data, sig)
-            assert result is True
+            require_verified(result, mechanism=CKM_SHA256_HMAC)
             destroy_quietly(rs.raw, ro_sh, key_h)
         finally:
             close_session_quietly(rs.raw, ro_sh)
@@ -698,7 +697,7 @@ class TestROCryptoOperations:
                 found = find_objects(rs.raw, ro_sh, tmpl)
                 assert len(found) >= 1, "Public key not found in RO session"
                 result = verify_single(rs.raw, ro_sh, found[0], CKM_SHA256_RSA_PKCS, data, sig)
-                assert result is True
+                require_verified(result, mechanism=CKM_SHA256_RSA_PKCS)
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:
@@ -781,7 +780,7 @@ class TestROExactCKR:
             from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 
             tmpl = template(
-                attr_ulong(CKA_VALUE_LEN, 32),
+                attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8),
                 attr_bool(CKA_TOKEN, True),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)

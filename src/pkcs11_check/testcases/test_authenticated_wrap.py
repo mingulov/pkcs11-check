@@ -15,6 +15,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     attr_bytes,
     mech_ecdh_aes_kw,
     mech_gcm_message,
@@ -22,7 +23,6 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_aes_key,
     gen_keypair,
     input_random_bytes,
     read_attributes,
@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKD_SHA256_KDF,
     CKF_UNWRAP,
     CKF_WRAP,
+    CKG,
     CKG_GENERATE,
     CKK_AES,
     CKM_AES_GCM,
@@ -65,15 +66,19 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_NOT_WRAPPABLE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._client_iv import message_params, with_any_iv
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_refusal,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     has_function,
     is_known_error,
     is_refusal_without_a_reason,
@@ -176,20 +181,30 @@ def _record_output_mismatch(
     )
 
 
-def _check_aes128_value(
+def _target_len() -> int:
+    """Bytes of the key to wrap: 16, or what the token has instead."""
+    return aes_len(128)
+
+
+def _target_bytes(value: Any) -> bytes | None:
+    """The value of a key to wrap, or None if it is no value of that length."""
+    return value if isinstance(value, bytes) and len(value) == _target_len() else None
+
+
+def _check_target_value(
     value: Any,
     *,
     label: str,
     mechanism: str,
 ) -> C.Classification | None:
-    """Return a hard readback finding for a malformed requested AES-128 value."""
+    """Return a hard readback finding for a value that has not the requested length."""
     if value is MISSING_ATTRIBUTE:
         return None
-    if isinstance(value, bytes) and len(value) == 16:
+    if isinstance(value, bytes) and len(value) == _target_len():
         return None
     return _record_attribute_mismatch(
         label=label,
-        expected="16-byte bytes",
+        expected=f"{_target_len()}-byte bytes",
         actual=repr(value),
         kind="crypto",
         mechanism=mechanism,
@@ -349,10 +364,8 @@ def _ecdh_aes_kw_recipient_keypair(rs: Any, case: _EcdhAesKwCase) -> tuple[int, 
     if case.keygen_kind != "weierstrass":
         raise AssertionError(f"unknown ECDH-AES-KW keygen kind: {case.keygen_kind}")
 
-    curve_oid = encode_named_curve_parameters("secp256r1")
-    return gen_ec_keypair_or_xfail(
+    return gen_nist_keypair_or_xfail(
         rs,
-        curve_oid,
         public_attrs={CKA_DERIVE: True, CKA_WRAP: True},
         private_attrs={CKA_DERIVE: True, CKA_UNWRAP: True},
     )
@@ -429,7 +442,7 @@ class TestAuthenticatedWrap:
                 label="CKM_AES_GCM:target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original_value,
                 label="CKM_AES_GCM:target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
@@ -439,11 +452,7 @@ class TestAuthenticatedWrap:
             if original_value is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original_value)
-                    if isinstance(original_value, bytes) and len(original_value) == 16
-                    else None
-                )
+                original_bytes = _target_bytes(original_value)
             # Wrap with authentication.  Tag lives in CK_GCM_MESSAGE_PARAMS.pTag.
             iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
@@ -485,15 +494,16 @@ class TestAuthenticatedWrap:
             # Unwrap: share the wrap-side pTag so the module sees the auth tag.
             if _has_nonzero_bytes(tag):
                 unwrap_mech = mech_gcm_message_inherit_tag(CKM_AES_GCM, iv, source=wrap_mech)
-                unwrapped = unwrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    wrapped,
-                    CKM_AES_GCM,
-                    attrs=_UNWRAPPED_KEY,
-                    mech_param=unwrap_mech,
-                )
+                with valid_key_inside("CKM_AES_GCM:authenticated wrap/unwrap"):
+                    unwrapped = unwrap_key_authenticated(
+                        rs.raw,
+                        rs.sh,
+                        wrap_h,
+                        wrapped,
+                        CKM_AES_GCM,
+                        attrs=_UNWRAPPED_KEY,
+                        mech_param=unwrap_mech,
+                    )
                 try:
                     unwrapped_value = _read_attr_or_record(
                         rs.raw,
@@ -503,7 +513,7 @@ class TestAuthenticatedWrap:
                         label="CKM_AES_GCM:unwrapped CKA_VALUE readback",
                         mechanism="CKM_AES_GCM",
                     )
-                    mismatch = _check_aes128_value(
+                    mismatch = _check_target_value(
                         unwrapped_value,
                         label="CKM_AES_GCM:unwrapped CKA_VALUE readback",
                         mechanism="CKM_AES_GCM",
@@ -571,7 +581,7 @@ class TestAuthenticatedWrap:
                 label="CKM_AES_GCM:generated-IV target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label="CKM_AES_GCM:generated-IV target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
@@ -581,9 +591,7 @@ class TestAuthenticatedWrap:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             aad = b"authenticated generated gcm wrap"
 
             def wrap() -> generated_iv.Wrapped:
@@ -677,7 +685,7 @@ class TestAuthenticatedWrap:
                     )
                 destroy_quietly(rs.raw, rs.sh, unwrapped)
                 unwrapped = 0
-                mismatch = _check_aes128_value(
+                mismatch = _check_target_value(
                     value,
                     label="CKM_AES_GCM:generated-IV unwrapped CKA_VALUE readback",
                     mechanism="CKM_AES_GCM",
@@ -753,7 +761,7 @@ class TestAuthenticatedWrap:
                 label="CKM_AES_GCM:tampered-tag target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label="CKM_AES_GCM:tampered-tag target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
@@ -763,9 +771,7 @@ class TestAuthenticatedWrap:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
             try:
@@ -820,7 +826,7 @@ class TestAuthenticatedWrap:
                         label="CKM_AES_GCM:tampered-tag valid-leg CKA_VALUE readback",
                         mechanism="CKM_AES_GCM",
                     )
-                    mismatch = _check_aes128_value(
+                    mismatch = _check_target_value(
                         good_value,
                         label="CKM_AES_GCM:tampered-tag valid-leg CKA_VALUE readback",
                         mechanism="CKM_AES_GCM",
@@ -832,11 +838,7 @@ class TestAuthenticatedWrap:
                 if good_value is MISSING_ATTRIBUTE:
                     good_bytes: bytes | None = None
                 else:
-                    good_bytes = (
-                        bytes(good_value)
-                        if isinstance(good_value, bytes) and len(good_value) == 16
-                        else None
-                    )
+                    good_bytes = _target_bytes(good_value)
                 valid_accepted = (
                     original_bytes is not None
                     and good_bytes is not None
@@ -988,7 +990,7 @@ class TestAuthenticatedWrapAAD:
                 label="CKM_AES_GCM:AAD target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label="CKM_AES_GCM:AAD target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
@@ -998,24 +1000,31 @@ class TestAuthenticatedWrapAAD:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             aad_x = b"context-X-" + b"\xaa" * 16
             aad_y = b"context-Y-" + b"\xbb" * 16
 
-            wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
+            def wrap(generator: CKG) -> tuple[CkrAssertionError | None, PackedMechanism, bytes]:
+                mech = message_params(generated_iv.GCM, iv, data_len=0, generator=generator)
+                try:
+                    made = wrap_key_authenticated(
+                        rs.raw, rs.sh, wrap_h, target, CKM_AES_GCM, aad=aad_x, mech_param=mech
+                    )
+                except CkrAssertionError as exc:
+                    return exc, mech, b""
+                return None, mech, made
+
+            refused, wrap_mech, wrapped = with_any_iv(
+                "C_WrapKeyAuthenticated",
+                CKM_AES_GCM,
+                wrap,
+                lambda answer: int(CKR_OK) if answer[0] is None else answer[0].rv,
+            )
+            iv = wrap_mech.buffer_bytes("iv")  # made by the module if it takes none of the client
             try:
-                wrapped = wrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    target,
-                    CKM_AES_GCM,
-                    aad=aad_x,
-                    mech_param=wrap_mech,
-                )
+                if refused is not None:
+                    raise refused
             except AssertionError as exc:
                 # CKR_FUNCTION_NOT_SUPPORTED is capability absence (C_WrapKeyAuthenticated
                 # itself unimplemented) -- mechanism advertisement is orthogonal to function
@@ -1072,7 +1081,7 @@ class TestAuthenticatedWrapAAD:
                     label="CKM_AES_GCM:AAD valid-leg CKA_VALUE readback",
                     mechanism="CKM_AES_GCM",
                 )
-                mismatch = _check_aes128_value(
+                mismatch = _check_target_value(
                     good_value,
                     label="CKM_AES_GCM:AAD valid-leg CKA_VALUE readback",
                     mechanism="CKM_AES_GCM",
@@ -1084,11 +1093,7 @@ class TestAuthenticatedWrapAAD:
                 if good_value is MISSING_ATTRIBUTE:
                     good_bytes: bytes | None = None
                 else:
-                    good_bytes = (
-                        bytes(good_value)
-                        if isinstance(good_value, bytes) and len(good_value) == 16
-                        else None
-                    )
+                    good_bytes = _target_bytes(good_value)
                 valid_accepted = (
                     original_bytes is not None
                     and good_bytes is not None
@@ -1183,7 +1188,7 @@ class TestWrapIntegrity:
                 label="CKM_AES_KEY_WRAP:target CKA_VALUE readback",
                 mechanism="CKM_AES_KEY_WRAP",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label="CKM_AES_KEY_WRAP:target CKA_VALUE readback",
                 mechanism="CKM_AES_KEY_WRAP",
@@ -1193,9 +1198,7 @@ class TestWrapIntegrity:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             try:
                 wrapped = wrap_key(rs.raw, rs.sh, wrap_h, target, CKM_AES_KEY_WRAP)
             except AssertionError as exc:
@@ -1234,7 +1237,9 @@ class TestWrapIntegrity:
                         wrapped_key=wrapped,
                         mechanism=CKM_AES_KEY_WRAP,
                         attrs=unwrap_attrs,
-                        value_len=len(original_bytes) if original_bytes is not None else 16,
+                        value_len=len(original_bytes)
+                        if original_bytes is not None
+                        else _target_len(),
                         purpose="AES-KEY-WRAP unwrap (valid leg)",
                     )
                 except AssertionError as exc:
@@ -1250,7 +1255,7 @@ class TestWrapIntegrity:
                         label="CKM_AES_KEY_WRAP:valid-leg CKA_VALUE readback",
                         mechanism="CKM_AES_KEY_WRAP",
                     )
-                    mismatch = _check_aes128_value(
+                    mismatch = _check_target_value(
                         good_value,
                         label="CKM_AES_KEY_WRAP:valid-leg CKA_VALUE readback",
                         mechanism="CKM_AES_KEY_WRAP",
@@ -1262,11 +1267,7 @@ class TestWrapIntegrity:
                 if good_value is MISSING_ATTRIBUTE:
                     good_bytes: bytes | None = None
                 else:
-                    good_bytes = (
-                        bytes(good_value)
-                        if isinstance(good_value, bytes) and len(good_value) == 16
-                        else None
-                    )
+                    good_bytes = _target_bytes(good_value)
                 valid_accepted = (
                     original_bytes is not None
                     and good_bytes is not None
@@ -1290,8 +1291,11 @@ class TestWrapIntegrity:
                         wrapped_key=tampered_bytes,
                         mechanism=CKM_AES_KEY_WRAP,
                         attrs=unwrap_attrs,
-                        value_len=len(original_bytes) if original_bytes is not None else 16,
+                        value_len=len(original_bytes)
+                        if original_bytes is not None
+                        else _target_len(),
                         purpose="AES-KEY-WRAP unwrap of bit-flipped ciphertext",
+                        holds_valid_key=False,
                     )
                     invalid_outcome = h
                     destroy_quietly(rs.raw, rs.sh, h)
@@ -1366,7 +1370,7 @@ class TestWrapIntegrity:
                 label="CKM_AES_GCM:ciphertext-tamper target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label="CKM_AES_GCM:ciphertext-tamper target CKA_VALUE readback",
                 mechanism="CKM_AES_GCM",
@@ -1376,9 +1380,7 @@ class TestWrapIntegrity:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
             try:
@@ -1433,7 +1435,7 @@ class TestWrapIntegrity:
                         label="CKM_AES_GCM:ciphertext-tamper valid-leg CKA_VALUE readback",
                         mechanism="CKM_AES_GCM",
                     )
-                    mismatch = _check_aes128_value(
+                    mismatch = _check_target_value(
                         good_value,
                         label="CKM_AES_GCM:ciphertext-tamper valid-leg CKA_VALUE readback",
                         mechanism="CKM_AES_GCM",
@@ -1445,11 +1447,7 @@ class TestWrapIntegrity:
                 if good_value is MISSING_ATTRIBUTE:
                     good_bytes: bytes | None = None
                 else:
-                    good_bytes = (
-                        bytes(good_value)
-                        if isinstance(good_value, bytes) and len(good_value) == 16
-                        else None
-                    )
+                    good_bytes = _target_bytes(good_value)
                 valid_accepted = (
                     original_bytes is not None
                     and good_bytes is not None
@@ -1551,7 +1549,7 @@ class TestEcdhAesKeyWrap:
                 label=f"CKM_{case.short_name}:target CKA_VALUE readback",
                 mechanism=f"CKM_{case.short_name}",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label=f"CKM_{case.short_name}:target CKA_VALUE readback",
                 mechanism=f"CKM_{case.short_name}",
@@ -1561,9 +1559,7 @@ class TestEcdhAesKeyWrap:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             # --- Roundtrip ---
             wrapped = _wrap_ecdh_aes_kw_or_xfail(
                 rs,
@@ -1614,7 +1610,7 @@ class TestEcdhAesKeyWrap:
                     label=f"CKM_{case.short_name}:unwrapped CKA_VALUE readback",
                     mechanism=f"CKM_{case.short_name}",
                 )
-                mismatch = _check_aes128_value(
+                mismatch = _check_target_value(
                     unwrapped_value,
                     label=f"CKM_{case.short_name}:unwrapped CKA_VALUE readback",
                     mechanism=f"CKM_{case.short_name}",
@@ -1689,7 +1685,7 @@ class TestEcdhAesKeyWrap:
                 label=f"CKM_{case.short_name}:target CKA_VALUE readback",
                 mechanism=f"CKM_{case.short_name}",
             )
-            mismatch = _check_aes128_value(
+            mismatch = _check_target_value(
                 original,
                 label=f"CKM_{case.short_name}:target CKA_VALUE readback",
                 mechanism=f"CKM_{case.short_name}",
@@ -1699,9 +1695,7 @@ class TestEcdhAesKeyWrap:
             if original is MISSING_ATTRIBUTE:
                 original_bytes: bytes | None = None
             else:
-                original_bytes = (
-                    bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
-                )
+                original_bytes = _target_bytes(original)
             wrapped = _wrap_ecdh_aes_kw_or_xfail(
                 rs,
                 recipient_public=pub,
@@ -1755,7 +1749,7 @@ class TestEcdhAesKeyWrap:
                         label=f"CKM_{case.short_name}:valid-leg CKA_VALUE readback",
                         mechanism=f"CKM_{case.short_name}",
                     )
-                    mismatch = _check_aes128_value(
+                    mismatch = _check_target_value(
                         good_value,
                         label=f"CKM_{case.short_name}:valid-leg CKA_VALUE readback",
                         mechanism=f"CKM_{case.short_name}",
@@ -1767,11 +1761,7 @@ class TestEcdhAesKeyWrap:
                 if good_value is MISSING_ATTRIBUTE:
                     good_bytes: bytes | None = None
                 else:
-                    good_bytes = (
-                        bytes(good_value)
-                        if isinstance(good_value, bytes) and len(good_value) == 16
-                        else None
-                    )
+                    good_bytes = _target_bytes(good_value)
                 valid_accepted = (
                     original_bytes is not None
                     and good_bytes is not None
@@ -1792,6 +1782,7 @@ class TestEcdhAesKeyWrap:
                         attrs=unwrap_attrs,
                         mech_param=_ecdh_aes_kw_mech(case),
                         purpose=f"CKM_{case.short_name} unwrap of bit-flipped ciphertext",
+                        holds_valid_key=False,
                     )
                     invalid_outcome = h
                     destroy_quietly(rs.raw, rs.sh, h)

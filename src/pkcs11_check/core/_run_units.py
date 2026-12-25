@@ -187,11 +187,17 @@ def _report_counter_lines(
     # grouping by file could conflate those with ordinary runtime skips.
     targets = {result.target for result in state.results}
     partial = bool(summary.get("incomplete")) or not targets.issuperset(state.units)
+    # The process of one test has no report then, but its crash or hang is counted.
+    counted = {
+        result.target
+        for result in state.results
+        if "::" in result.target and result.status in {"crashed", "timeout", "crash_limited"}
+    }
     skipped = empty = unproved = 0
     for target in targets:
         detail = details.get(target)
         if not detail:
-            partial = True
+            partial |= target not in counted
             continue
         if not detail.get("file_skip"):
             continue
@@ -238,8 +244,13 @@ def _failed_test_lines(payload: Mapping[str, Any], report: Path | None) -> list[
         killed = test["outcome"] == "crashed" and is_external_kill(test.get("returncode"))
         return "KILLED" if killed else str(test["outcome"]).upper()
 
+    def reason(test: Mapping[str, Any]) -> str:
+        # The last C_Finalize is no test, so nothing before these lines has shown its error.
+        text = str(test.get("longrepr") or "") if test.get("lifecycle") else ""
+        return f": {text.splitlines()[0]}" if text.strip() else ""
+
     names = [
-        f"  {word(test)} {test['nodeid']}"
+        f"  {word(test)} {test['nodeid']}{reason(test)}"
         for unit in payload.get("units", ())
         for test in unit.get("tests", ())
         if test.get("outcome") in ("failed", "error", "crashed", "timeout")

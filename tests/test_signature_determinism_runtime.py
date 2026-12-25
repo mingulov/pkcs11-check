@@ -99,7 +99,7 @@ def test_prehash_same_message_identical_passes_as_deterministic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _deterministic_provider()
-    _patch_common(monkeypatch, tee, signer, keygen_name="gen_ec_keypair")
+    _patch_common(monkeypatch, tee, signer, keygen_name="gen_nist_keypair")
     tee.TestECDSAPrehash().test_deterministic_signing_distinct_r(
         _session(), "ECDSA_SHA1", CKM_ECDSA_SHA1
     )
@@ -120,7 +120,7 @@ def test_prehash_same_message_varying_passes(monkeypatch: pytest.MonkeyPatch) ->
         return _raw_sig(k, _P256_N - k)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, tee, signer, keygen_name="gen_ec_keypair")
+    _patch_common(monkeypatch, tee, signer, keygen_name="gen_nist_keypair")
     tee.TestECDSAPrehash().test_deterministic_signing_distinct_r(
         _session(), "ECDSA_SHA1", CKM_ECDSA_SHA1
     )
@@ -143,7 +143,7 @@ def test_prehash_repeated_r_across_distinct_inputs_fails(
         return _raw_sig(k, _P256_N - k)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, tee, signer, keygen_name="gen_ec_keypair")
+    _patch_common(monkeypatch, tee, signer, keygen_name="gen_nist_keypair")
     with pytest.raises(Failed) as exc_info:
         tee.TestECDSAPrehash().test_deterministic_signing_distinct_r(
             _session(), "ECDSA_SHA1", CKM_ECDSA_SHA1
@@ -162,7 +162,7 @@ def test_prehash_der_shaped_output_xfails_before_statistics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _Signer(lambda data, index: ecdsa_sig_to_der(index + 1, index + 2))
-    _patch_common(monkeypatch, tee, signer, keygen_name="gen_ec_keypair")
+    _patch_common(monkeypatch, tee, signer, keygen_name="gen_nist_keypair")
     with pytest.raises(XFailed):
         tee.TestECDSAPrehash().test_deterministic_signing_distinct_r(
             _session(), "ECDSA_SHA1", CKM_ECDSA_SHA1
@@ -175,7 +175,7 @@ def test_prehash_malformed_output_fails_without_nonce_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _Signer(lambda data, index: b"\x01" * 63)
-    _patch_common(monkeypatch, tee, signer, keygen_name="gen_ec_keypair")
+    _patch_common(monkeypatch, tee, signer, keygen_name="gen_nist_keypair")
     with pytest.raises(Failed) as exc_info:
         tee.TestECDSAPrehash().test_deterministic_signing_distinct_r(
             _session(), "ECDSA_SHA1", CKM_ECDSA_SHA1
@@ -189,7 +189,7 @@ def test_prehash_malformed_output_fails_without_nonce_claim(
 
 def test_raw_ecdsa_same_message_identical_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     signer = _deterministic_provider()
-    _patch_common(monkeypatch, ts, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, ts, signer, keygen_name="gen_nist_keypair_or_xfail")
     ts.TestECDSASignature().test_ecdsa_deterministic_signing_distinct_r(_session())
     assert classification.get_records() == []
     assert signer.calls[0] == signer.calls[1]
@@ -209,7 +209,7 @@ def test_raw_ecdsa_repeated_r_fails_even_when_s_differs(
         return _raw_sig(k, _P256_N - k)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, ts, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, ts, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(Failed) as exc_info:
         ts.TestECDSASignature().test_ecdsa_deterministic_signing_distinct_r(_session())
     assert not isinstance(exc_info.value, XFailed)
@@ -280,7 +280,7 @@ def test_nonce_reuse_p256_signs_50_distinct_digests_and_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _deterministic_provider()
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     tnq.TestECDSANonceReuse().test_nonce_reuse_p256(_session())
     assert classification.get_records() == []
     assert len(signer.calls) == 50
@@ -301,7 +301,7 @@ def test_nonce_reuse_p256_repeated_r_fails_without_key_recovery_claim(
         return _raw_sig(k, _P256_N - k)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(Failed) as exc_info:
         tnq.TestECDSANonceReuse().test_nonce_reuse_p256(_session())
     assert not isinstance(exc_info.value, XFailed)
@@ -323,7 +323,7 @@ def test_nonce_reuse_p256_der_output_xfails_on_first_signature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _Signer(lambda data, index: ecdsa_sig_to_der(index + 1, index + 2))
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(XFailed):
         tnq.TestECDSANonceReuse().test_nonce_reuse_p256(_session())
     assert _last_record().reason == "honest_deviation"
@@ -334,7 +334,7 @@ def test_nonce_reuse_p256_malformed_output_fails_without_nonce_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _Signer(lambda data, index: b"\x02" * 63)
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(Failed) as exc_info:
         tnq.TestECDSANonceReuse().test_nonce_reuse_p256(_session())
     assert not isinstance(exc_info.value, XFailed)
@@ -346,7 +346,7 @@ def test_different_messages_unique_r_passes_with_strict_parsing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _deterministic_provider()
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     tnq.TestECDSANonceReuse().test_different_messages_different_r(_session())
     assert classification.get_records() == []
     assert len(signer.calls) == 20
@@ -355,7 +355,7 @@ def test_different_messages_unique_r_passes_with_strict_parsing(
 
 def test_different_messages_der_output_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     signer = _Signer(lambda data, index: ecdsa_sig_to_der(index + 1, index + 2))
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(XFailed):
         tnq.TestECDSANonceReuse().test_different_messages_different_r(_session())
     assert _last_record().reason == "honest_deviation"
@@ -371,7 +371,7 @@ def test_different_messages_repeated_r_fails_classified(
         return _raw_sig(k, _P256_N - k)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(Failed) as exc_info:
         tnq.TestECDSANonceReuse().test_different_messages_different_r(_session())
     assert not isinstance(exc_info.value, XFailed)
@@ -385,7 +385,7 @@ def test_distribution_skew_is_extended_note_only(monkeypatch: pytest.MonkeyPatch
         return _raw_sig((1 << 240) + index, (1 << 240) + 2 * index + 1)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     tnq.TestECDSAPublicRDistribution().test_public_r_distribution(_session())
     assert classification.get_records() == []
     assert len(signer.calls) == 200
@@ -406,7 +406,7 @@ def test_distribution_malformed_shape_still_fails(monkeypatch: pytest.MonkeyPatc
         return _raw_sig(index + 1, index + 2)
 
     signer = _Signer(_respond)
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     with pytest.raises(Failed):
         tnq.TestECDSAPublicRDistribution().test_public_r_distribution(_session())
     assert _last_record().reason == "wrong_result"
@@ -416,7 +416,7 @@ def test_deterministic_check_notes_deterministic_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     signer = _Signer(lambda data, index: _raw_sig(9, 10))
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     tnq.TestECDSADeterminism().test_deterministic_check(_session())
     assert classification.get_records() == []
     notes = compliance.get_notes()
@@ -427,7 +427,7 @@ def test_deterministic_check_notes_deterministic_mode(
 
 def test_deterministic_check_notes_varying_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     signer = _Signer(lambda data, index: _raw_sig(index + 1, index + 2))
-    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_ec_keypair_or_xfail")
+    _patch_common(monkeypatch, tnq, signer, keygen_name="gen_nist_keypair_or_xfail")
     tnq.TestECDSADeterminism().test_deterministic_check(_session())
     assert classification.get_records() == []
     notes = compliance.get_notes()

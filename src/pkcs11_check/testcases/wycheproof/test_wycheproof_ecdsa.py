@@ -43,13 +43,15 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._operability import not_operational_reason
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import (
     ec_public_key_binding_defect,
     import_ec_public_key_negotiated,
     is_known_error,
     is_known_refusal,
-    xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
@@ -320,12 +322,7 @@ if _ALL_ECDSA:
 
 def _xfail_if_ecdsa_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
     """Classify advertised ECDSA verify runtime rejects as findings."""
-    xfail_if_known_ckr(
-        exc,
-        _ECDSA_RUNTIME_REJECT_CKRS,
-        f"{label}: advertised ECDSA verify is not operational",
-    )
-    raise exc
+    judge_refused_genuine(exc, label, refusals=_ECDSA_RUNTIME_REJECT_CKRS)
 
 
 @pytest.mark.parametrize("vec_id,vec", _ALL_ECDSA, ids=[v[0] for v in _ALL_ECDSA])

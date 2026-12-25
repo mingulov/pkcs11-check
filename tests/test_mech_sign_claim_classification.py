@@ -87,7 +87,7 @@ def test_unlisted_clean_ckr_now_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_verify_false_still_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, sign=lambda *a, **k: b"sig", verify=lambda *a, **k: False)
-    with pytest.raises(AssertionError, match="verify failed"):
+    with pytest.raises(pytest.fail.Exception, match="called the signature from C_Sign"):
         tms.TestMechSignRoundtrip().test_roundtrip(_rs(), _entry())
 
 
