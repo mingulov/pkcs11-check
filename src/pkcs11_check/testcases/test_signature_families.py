@@ -402,7 +402,7 @@ class TestMessageOperationLife:
     def test_a_small_buffer_keeps_the_operation(self, signer: Signer) -> None:
         """A buffer one byte too small: CKR_BUFFER_TOO_SMALL, the size, and another try works."""
         rs = signer.rs
-        scheme, _send = self._begin(signer, "sign")
+        scheme, send = self._begin(signer, "sign")
         size = signer.key(scheme).size
         name, data = scheme.name, MESSAGES[0]
         label = f"{name}: C_SignMessage with a buffer of {size - 1} bytes for {size}"
@@ -410,7 +410,13 @@ class TestMessageOperationLife:
         # The buffer is larger than the module is told, so that a fault does no harm here.
         out, length = to_ubyte_buf(bytes([0xA5]) * (size + 64)), CK_ULONG(size - 1)
         try:
+            # A module that refuses this message with enough room says nothing about the buffer.
+            what = "a message before the one with a small buffer"
+            if not step_accepted(rs, send(), "C_SignMessage", scheme.mechanism, what):
+                return
             rv = int(rs.raw.C_SignMessage(rs.sh, None, 0, given, len(data), out, byref(length)))
+            if rv == CKR_OPERATION_NOT_INITIALIZED:  # that is no answer to the buffer
+                step_accepted(rs, rv, "C_SignMessage", scheme.mechanism, "the second message")
             fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation="C_SignMessage")
             past = bytes(out[size - 1 :]) != bytes([0xA5]) * 65
             if rv != CKR_BUFFER_TOO_SMALL or length.value < size or past:
@@ -437,7 +443,7 @@ class TestMessageOperationLife:
     @pytest.mark.needs_function("C_SessionCancel")
     @pytest.mark.parametrize("direction", list(_MESSAGE))
     def test_session_cancel_ends_the_operation(self, signer: Signer, direction: str) -> None:
-        """C_SessionCancel with the flag of the operation ends it, and a new one can start."""
+        """C_SessionCancel with the flag of the operation ends it: no more messages."""
         rs = signer.rs
         init, one, final, flag = _MESSAGE[direction]
         scheme, send = self._begin(signer, direction)

@@ -148,6 +148,8 @@ class _Token:
     def C_SignMessage(  # noqa: N802
         self, _s: int, _p: Any, _pl: int, data: Any, size: int, out: Any, length: Any
     ) -> int:
+        if "refuses" in self.faults:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
         operation = self._message("sign")
         if operation is None or ("onemsg" in self.faults and operation.messages):
             return int(CKR_OPERATION_NOT_INITIALIZED)
@@ -409,6 +411,14 @@ def test_a_fault_in_the_life_of_an_operation_is_found(
 ) -> None:
     test, args = _ONCE[case]
     assert _run(test, _Token(fault), *args) == [(verdict[0], function, verdict[1])]
+
+
+def test_a_module_that_signs_no_message_at_all_is_not_blamed_for_the_buffer() -> None:
+    found = _run(_LIFE.test_a_small_buffer_keeps_the_operation, _Token("refuses"))
+    assert found == [("not_operational", "C_SignMessage", "xfail")]
+    found = _run(_LIFE.test_a_small_buffer_keeps_the_operation, _Token("onemsg"))
+    assert found == [("self_contradiction", "C_SignMessage", "fail")]
+    assert "nothing ended it" in (classification.get_records()[0].summary or "")
 
 
 def test_an_operation_that_stays_is_reported_and_does_not_block_the_next_question() -> None:
