@@ -82,6 +82,7 @@ from pkcs11_check.testcases._rsa_rejection import (
     observe_v15_sample,
     sample_evidence,
 )
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -954,25 +955,15 @@ class TestSessionEdgeCases:
         pub, priv = _gen_rsa_keypair_or_xfail(
             rs, purpose="large-data sign/verify", needs=KeyUse.SIGN
         )
+
+        def sign_and_verify(size: int) -> None:
+            data = b"x" * size
+            sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
+            assert verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig) is True
+
         try:
-            data = b"x" * 10000
-            sig = sign_single(
-                rs.raw,
-                rs.sh,
-                priv,
-                CKM_SHA256_RSA_PKCS,
-                data,
-            )
-            assert (
-                verify_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_SHA256_RSA_PKCS,
-                    data,
-                    sig,
-                )
-                is True
+            large_request(
+                sign_and_verify, 10000, "C_Sign", "C_Verify", mechanism=CKM_SHA256_RSA_PKCS
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

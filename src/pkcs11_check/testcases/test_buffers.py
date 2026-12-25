@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import (
     MAX_QUERY_EXCESS,
@@ -62,6 +63,8 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.boundary
+
+_CIPHER_CALLS = ("C_Encrypt", "C_Decrypt")
 
 
 def _gen_aes_buffer_key(rs: Any) -> tuple[BlockCipher, int]:
@@ -142,11 +145,14 @@ class TestEncryptBufferSizes:
         rs = p11_raw_session
         cipher, key = _gen_aes_buffer_key(rs)
         try:
-            pt = bytes(range(256)) * 256  # 64KB, block-aligned
-            ct = cipher.encrypt(rs, key, pt)
-            assert len(ct) == 65536
-            dt = cipher.decrypt(rs, key, ct)
-            assert dt == pt
+            pattern = bytes(range(256)) * 256  # 64KB, block-aligned
+
+            def roundtrip(size: int) -> None:
+                ct = cipher.encrypt(rs, key, pattern[:size])
+                assert len(ct) == size
+                assert cipher.decrypt(rs, key, ct) == pattern[:size]
+
+            large_request(roundtrip, 65536, *_CIPHER_CALLS, mechanism=cipher.mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -155,11 +161,14 @@ class TestEncryptBufferSizes:
         rs = p11_raw_session
         cipher, key = _gen_aes_buffer_key(rs)
         try:
-            pt = b"\xab" * (1024 * 1024)  # 1MB
-            ct = cipher.encrypt(rs, key, pt)
-            assert len(ct) == 1024 * 1024
-            dt = cipher.decrypt(rs, key, ct)
-            assert dt == pt
+
+            def roundtrip(size: int) -> None:
+                pt = b"\xab" * size
+                ct = cipher.encrypt(rs, key, pt)
+                assert len(ct) == size
+                assert cipher.decrypt(rs, key, ct) == pt
+
+            large_request(roundtrip, 1024 * 1024, *_CIPHER_CALLS, mechanism=cipher.mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -206,8 +215,12 @@ class TestDigestBufferSizes:
         """SHA-256 of 1MB input."""
         rs = p11_raw_session
         _require_sha256(rs)
-        data = b"D" * (1024 * 1024)
-        digest = digest_single(rs.raw, rs.sh, CKM_SHA256, data)
+        digest = large_request(
+            lambda size: digest_single(rs.raw, rs.sh, CKM_SHA256, b"D" * size),
+            1024 * 1024,
+            "C_Digest",
+            mechanism=CKM_SHA256,
+        )
         assert len(digest) == 32
 
 
@@ -254,14 +267,20 @@ class TestSignBufferSizes:
         rs = p11_raw_session
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
-            data = b"E" * 100_000
-            sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert_correct(
-                actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
-                expected=True,
-                label="100KB RSA signature",
-                operation="C_Verify",
-                mechanism="CKM_SHA256_RSA_PKCS",
+
+            def sign_and_verify(size: int) -> None:
+                data = b"E" * size
+                sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
+                assert_correct(
+                    actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                    expected=True,
+                    label="100KB RSA signature",
+                    operation="C_Verify",
+                    mechanism="CKM_SHA256_RSA_PKCS",
+                )
+
+            large_request(
+                sign_and_verify, 100_000, "C_Sign", "C_Verify", mechanism=CKM_SHA256_RSA_PKCS
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

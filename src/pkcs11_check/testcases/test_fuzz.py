@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -137,7 +138,12 @@ def _gen_fuzz_rsa_keypair(rs: Any) -> tuple[int, int]:
 def _digest_or_xfail(rs: Any, mechanism: Any, mechanism_name: str, data: bytes) -> bytes:
     _require_mechanism(rs, mechanism_name)
     try:
-        return digest_single(rs.raw, rs.sh, mechanism, data)
+        return large_request(
+            lambda size: digest_single(rs.raw, rs.sh, mechanism, data[:size]),
+            len(data),
+            "C_Digest",
+            mechanism=mechanism,
+        )
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,

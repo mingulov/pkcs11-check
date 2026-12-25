@@ -129,6 +129,7 @@ from pkcs11_check.testcases._signature_policy import (
     vendor_code_xfails,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -1313,13 +1314,17 @@ class TestDSAPrehash:
         if keypair is None:
             return
         dp, pub, priv = keypair
-        try:
-            data = b"A" * 10240
+
+        def sign_and_verify(size: int) -> None:
+            data = b"A" * size
             sig = _dsa_sign_or_xfail(rs, priv, mechanism, data, f"CKM_{mech_name_str}")
             assert len(sig) > 0
 
             result = _dsa_verify_or_xfail(rs, pub, mechanism, data, sig, f"CKM_{mech_name_str}")
             assert result is True
+
+        try:
+            large_request(sign_and_verify, 10240, "C_Sign", "C_Verify", mechanism=mechanism)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

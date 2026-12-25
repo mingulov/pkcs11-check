@@ -373,7 +373,8 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
             label="CKF_RNG",
             operation="C_GenerateRandom",
             actual=rv,
-            summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)}",
+            summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)} "
+            f"for {length} bytes",
         )
 
     if rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):

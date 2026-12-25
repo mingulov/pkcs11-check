@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -121,36 +122,28 @@ class TestObjectSize:
         """Larger CKO_DATA objects should report larger sizes."""
         rs = p11_raw_session
         skip_if_data_objects_unsupported(rs)
-        small = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_LABEL: "size-small",
-                CKA_VALUE: b"x" * 100,
-                CKA_TOKEN: False,
-            },
-        )
-        large = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_LABEL: "size-large",
-                CKA_VALUE: b"x" * 10000,
-                CKA_TOKEN: False,
-            },
-        )
-        try:
-            small_size = _safe_get_size(rs.raw, rs.sh, small)
-            large_size = _safe_get_size(rs.raw, rs.sh, large)
 
-            if small_size is None or large_size is None:
-                pytest.skip("C_GetObjectSize not supported")
-
-            assert large_size > small_size, (
-                f"10KB data ({large_size}) should be > 100B data ({small_size})"
+        def size_with(length: int) -> int | None:
+            data = create_object(
+                rs.raw,
+                rs.sh,
+                {
+                    CKA_CLASS: CKO_DATA,
+                    CKA_LABEL: f"size-{length}",
+                    CKA_VALUE: b"x" * length,
+                    CKA_TOKEN: False,
+                },
             )
-        finally:
-            destroy_quietly(rs.raw, rs.sh, small)
-            destroy_quietly(rs.raw, rs.sh, large)
+            try:
+                return _safe_get_size(rs.raw, rs.sh, data)
+            finally:
+                destroy_quietly(rs.raw, rs.sh, data)
+
+        small_size = size_with(100)
+        large_size = large_request(size_with, 10000, "C_CreateObject", small=100)
+        if small_size is None or large_size is None:
+            pytest.skip("C_GetObjectSize not supported")
+
+        assert large_size > small_size, (
+            f"10KB data ({large_size}) should be > 100B data ({small_size})"
+        )
