@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._probes._emit import note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
     _setup_reject_or_raise,
     _SetupRejected,
@@ -121,6 +122,7 @@ def _run_encrypt_message(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         out_len = CK_ULONG(256)
         out_buf = (ctypes.c_ubyte * 256)()
 
+        note_large_request("C_EncryptMessage")
         rv = raw.C_EncryptMessage(
             sh,
             ctypes.cast(ctypes.pointer(msg_params), ctypes.c_void_p),
@@ -194,6 +196,7 @@ def _run_decrypt_message(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         out_len = CK_ULONG(256)
         out_buf = (ctypes.c_ubyte * 256)()
 
+        note_large_request("C_DecryptMessage")
         rv = raw.C_DecryptMessage(
             sh,
             ctypes.cast(ctypes.pointer(msg_params), ctypes.c_void_p),
@@ -266,6 +269,7 @@ def _run_decrypt_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> 
         out_buf = (ctypes.c_ubyte * 256)()
 
         if op == "C_DecryptMessageBegin":
+            note_large_request("C_DecryptMessageBegin")
             rv = raw.C_DecryptMessageBegin(
                 sh,
                 ctypes.cast(ctypes.pointer(msg_params), ctypes.c_void_p),
@@ -284,6 +288,7 @@ def _run_decrypt_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> 
             )
             if rv != CKR_OK:
                 _message_setup_reject(rv, "C_DecryptMessageBegin")
+            note_large_request("C_DecryptMessageNext")
             rv = raw.C_DecryptMessageNext(
                 sh,
                 None,
@@ -338,6 +343,7 @@ def _run_sign_message(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
         sig_len = CK_ULONG(512)
         sig_buf = (ctypes.c_ubyte * 512)()
+        note_large_request("C_SignMessage")
         rv = raw.C_SignMessage(sh, None, 0, buf, data_len, sig_buf, ctypes.byref(sig_len))
         print(f"TARGET_RV:0x{rv:08x}")
         print(f"TARGET_RV_NAME:{ckr_name(rv)}")
@@ -398,6 +404,7 @@ def _run_verify_message(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             else (ctypes.c_ubyte * normal_data_len)(*range(normal_data_len))
         )
         sig_buf = buf if signature_len != 256 else (ctypes.c_ubyte * len(signature))(*signature)
+        note_large_request("C_VerifyMessage")
         rv = raw.C_VerifyMessage(
             sh,
             None,
@@ -454,11 +461,13 @@ def _run_sign_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> Non
         sig_buf = (ctypes.c_ubyte * 512)()
 
         if op == "C_SignMessageBegin":
+            note_large_request("C_SignMessageBegin")
             rv = raw.C_SignMessageBegin(sh, ctypes.cast(buf, ctypes.c_void_p), data_len)
         else:
             rv = raw.C_SignMessageBegin(sh, None, 0)
             if rv != CKR_OK:
                 _message_setup_reject(rv, "C_SignMessageBegin", advertised=True)
+            note_large_request("C_SignMessageNext")
             rv = raw.C_SignMessageNext(
                 sh,
                 None,
@@ -525,6 +534,7 @@ def _run_verify_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> N
             _message_setup_reject(rv, "C_MessageVerifyInit", advertised=True)
 
         if field == "begin_parameter":
+            note_large_request("C_VerifyMessageBegin")
             rv = raw.C_VerifyMessageBegin(
                 sh,
                 ctypes.cast(buf, ctypes.c_void_p),
@@ -542,6 +552,7 @@ def _run_verify_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> N
             sig_buf = (
                 buf if next_signature_len != 256 else (ctypes.c_ubyte * len(signature))(*signature)
             )
+            note_large_request("C_VerifyMessageNext")
             rv = raw.C_VerifyMessageNext(
                 sh,
                 None,
@@ -614,6 +625,7 @@ def _run_encrypt_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> 
         out_buf = (ctypes.c_ubyte * 256)()
 
         if op == "C_EncryptMessageBegin":
+            note_large_request("C_EncryptMessageBegin")
             rv = raw.C_EncryptMessageBegin(
                 sh,
                 ctypes.cast(ctypes.pointer(msg_params), ctypes.c_void_p),
@@ -632,6 +644,7 @@ def _run_encrypt_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> 
             )
             if rv != CKR_OK:
                 _message_setup_reject(rv, "C_EncryptMessageBegin")
+            note_large_request("C_EncryptMessageNext")
             rv = raw.C_EncryptMessageNext(
                 sh,
                 None,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pkcs11_check.testcases.acvp.aes.test_xts import (
     _XTS_1_0_ENCRYPT_VECTORS,
     _XTS_2_0_ENCRYPT_VECTORS,
@@ -16,6 +18,7 @@ def _vector_by_id(rows: list[tuple[str, dict[str, object]]], vec_id: str) -> dic
     return dict(rows)[vec_id]
 
 
+@pytest.mark.mixed_module_vectors
 def test_xts_v1_number_mode_uses_little_endian_sequence_number() -> None:
     vec = _vector_by_id(_XTS_1_0_ENCRYPT_VECTORS, "XTS-1.0-AES-enc-tc51")
 
@@ -23,6 +26,7 @@ def test_xts_v1_number_mode_uses_little_endian_sequence_number() -> None:
     assert vec["tweak"] == (255).to_bytes(16, "little")
 
 
+@pytest.mark.mixed_module_vectors
 def test_xts_v2_number_mode_uses_little_endian_sequence_number() -> None:
     vec = _vector_by_id(_XTS_2_0_ENCRYPT_VECTORS, "XTS-2.0-AES-enc-tc101")
 
@@ -30,6 +34,7 @@ def test_xts_v2_number_mode_uses_little_endian_sequence_number() -> None:
     assert vec["tweak"] == (245).to_bytes(16, "little")
 
 
+@pytest.mark.mixed_module_vectors
 def test_xts_v1_group_payload_len_is_preserved() -> None:
     vec = _vector_by_id(_XTS_1_0_ENCRYPT_VECTORS, "XTS-1.0-AES-enc-tc22")
 
@@ -37,6 +42,7 @@ def test_xts_v1_group_payload_len_is_preserved() -> None:
     assert vec["data_unit_len_bits"] == 26574
 
 
+@pytest.mark.mixed_module_vectors
 def test_xts_non_byte_aligned_vectors_skip_at_runtime() -> None:
     vec = _vector_by_id(_XTS_1_0_ENCRYPT_VECTORS, "XTS-1.0-AES-enc-tc22")
 

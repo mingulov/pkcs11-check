@@ -44,6 +44,7 @@ from pkcs11_check.testcases.ckr import test_ckr_codes as ckr_codes_case
 from pkcs11_check.testcases.ckr import test_ckr_keygen as ckr_keygen_case
 from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object_case
 from pkcs11_check.testcases.ckr import test_ckr_spec_compliance as ckr_spec_case
+from tests._replaced_read import replace_read
 
 _ACVP_ROOT = Path(__file__).parent.parent / "src" / "pkcs11_check" / "testcases" / "acvp"
 
@@ -178,7 +179,7 @@ def test_allowed_mechanisms_missing_readback_still_enforces_and_cleans_up(
     destroyed: list[int] = []
     enforcement_calls: list[dict[str, Any]] = []
 
-    monkeypatch.setattr(ckr_object_case, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, ckr_object_case, lambda *_a, **_k: {})
     monkeypatch.setattr(
         ckr_object_case,
         "classify_policy_enforcement",
@@ -230,7 +231,7 @@ def test_ckr_object_sensitive_value_missing_readback_still_enforces_and_cleans_u
         return {CKA_VALUE: b"\x00" * 32} if CKA_VALUE in attrs else {}
 
     monkeypatch.setattr(ckr_object_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 201)
-    monkeypatch.setattr(ckr_object_case, "read_attributes", _read)
+    replace_read(monkeypatch, ckr_object_case, _read)
     monkeypatch.setattr(
         ckr_object_case,
         "classify_policy_enforcement",
@@ -271,7 +272,7 @@ def test_ckr_codes_attribute_sensitive_missing_readback_still_enforces_and_clean
         return {CKA_VALUE: b"\x00" * 32} if CKA_VALUE in attrs else {}
 
     monkeypatch.setattr(ckr_codes_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 202)
-    monkeypatch.setattr(ckr_codes_case, "read_attributes", _read)
+    replace_read(monkeypatch, ckr_codes_case, _read)
     monkeypatch.setattr(
         ckr_codes_case,
         "classify_policy_enforcement",
@@ -312,7 +313,7 @@ def test_ckr_spec_compliance_sensitive_value_missing_readback_still_enforces(
         return {CKA_VALUE: b"\x00" * 32} if CKA_VALUE in attrs else {}
 
     monkeypatch.setattr(ckr_spec_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 203)
-    monkeypatch.setattr(ckr_spec_case, "read_attributes", _read)
+    replace_read(monkeypatch, ckr_spec_case, _read)
     monkeypatch.setattr(
         ckr_spec_case,
         "classify_policy_enforcement",
@@ -366,7 +367,7 @@ def test_set_readonly_class_missing_readback_claims_neither_verdict_and_cleans_u
 
     monkeypatch.setattr(ckr_object_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(ckr_object_case, "create_object", lambda *_a, **_k: 301)
-    monkeypatch.setattr(ckr_object_case, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, ckr_object_case, lambda *_a, **_k: {})
     monkeypatch.setattr(
         ckr_object_case, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle)
     )
@@ -393,9 +394,7 @@ def test_set_readonly_class_actual_writethrough_still_fails_hard(
 
     monkeypatch.setattr(ckr_object_case, "skip_unless_create_object_supported", lambda _rs: None)
     monkeypatch.setattr(ckr_object_case, "create_object", lambda *_a, **_k: 302)
-    monkeypatch.setattr(
-        ckr_object_case, "read_attributes", lambda *_a, **_k: {CKA_CLASS: CKO_SECRET_KEY}
-    )
+    replace_read(monkeypatch, ckr_object_case, lambda *_a, **_k: {CKA_CLASS: CKO_SECRET_KEY})
     monkeypatch.setattr(ckr_object_case, "destroy_quietly", lambda *_a, **_k: None)
 
     with pytest.raises(pytest.fail.Exception, match="self-contradiction"):

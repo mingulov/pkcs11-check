@@ -49,6 +49,7 @@ def _find(vectors: list[tuple[str, dict[str, Any]]], vec_id: str) -> dict[str, A
     return next(vec for candidate_id, vec in vectors if candidate_id == vec_id)
 
 
+@pytest.mark.mixed_module_vectors
 def test_duplicate_rsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """ACVP RSA KeyGen seeds are not PKCS#11 inputs; repeated sizes run once."""
     monkeypatch.setattr(test_acvp_rsa_keygen, "gen_rsa_keypair", _fail_if_called)
@@ -63,6 +64,7 @@ def test_duplicate_rsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatch)
     )
 
 
+@pytest.mark.mixed_module_vectors
 def test_duplicate_ecdsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """ACVP ECDSA KeyGen seeds are not PKCS#11 inputs; repeated curves run once."""
     monkeypatch.setattr(test_acvp_ecdsa, "gen_ec_keypair", _fail_if_called)
@@ -77,6 +79,7 @@ def test_duplicate_ecdsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatc
     )
 
 
+@pytest.mark.mixed_module_vectors
 def test_duplicate_eddsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """ACVP EdDSA KeyGen seeds are not PKCS#11 inputs; repeated curves run once."""
     monkeypatch.setattr(test_acvp_eddsa, "gen_keypair", _fail_if_called)
@@ -91,6 +94,7 @@ def test_duplicate_eddsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatc
     )
 
 
+@pytest.mark.mixed_module_vectors
 def test_duplicate_mldsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """ACVP ML-DSA KeyGen seeds are not PKCS#11 inputs; repeated sets run once."""
     monkeypatch.setattr(test_acvp_mldsa, "gen_keypair", _fail_if_called)
@@ -105,6 +109,7 @@ def test_duplicate_mldsa_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatc
     )
 
 
+@pytest.mark.mixed_module_vectors
 def test_duplicate_mlkem_keygen_vector_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """ACVP ML-KEM KeyGen seeds are not PKCS#11 inputs; repeated sets run once."""
     monkeypatch.setattr(test_acvp_mlkem, "gen_keypair", _fail_if_called)

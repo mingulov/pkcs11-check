@@ -42,7 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import probe_readable_instead
-from pkcs11_check.testcases._probes._emit import emit_setup_xfail
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -80,6 +80,7 @@ def _run_digest(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     if rv == CKR_OK:
         out_buf = (ctypes.c_ubyte * 64)()
         out_len = CK_ULONG(64)
+        note_large_request("C_Digest")
         rv2 = ctx.raw.C_Digest(
             sh,
             buf,
@@ -165,6 +166,7 @@ def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         if rv2 == CKR_OK:
             out_buf = (ctypes.c_ubyte * 64)()
             out_len = CK_ULONG(64)
+            note_large_request("C_Sign")
             rv3 = raw.C_Sign(
                 sh,
                 buf,

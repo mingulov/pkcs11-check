@@ -278,7 +278,7 @@ def test_acvp_hmac_pinned_corpus_counts() -> None:
     Every pinned HMAC vector carries keyLen/msgLen/macLen, so the Y2-3
     requirement accepts the whole pinned corpus unchanged.
     """
-    if not acvp_loader.ACVP_AVAILABLE:
+    if not acvp_loader.ACVP_DIR.exists():
         pytest.skip("ACVP vectors not cloned")
     leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
     rows = runpy.run_path(str(leaf))["_ALL_HMAC_VECTORS"]
@@ -293,7 +293,7 @@ def test_acvp_hmac_pinned_corpus_counts() -> None:
 
 def test_acvp_pinned_corpus_totals() -> None:
     """The pinned corpus is 177 algorithms and 150310 rows (Y2-3)."""
-    if not acvp_loader.ACVP_AVAILABLE:
+    if not acvp_loader.ACVP_DIR.exists():
         pytest.skip("ACVP vectors not cloned")
     algs = acvp_loader.list_acvp_algorithms()
     assert len(algs) == 177, f"pinned algorithm count moved: {len(algs)}"

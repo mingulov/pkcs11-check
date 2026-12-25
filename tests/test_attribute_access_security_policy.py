@@ -54,6 +54,7 @@ from pkcs11_check.testcases.security import test_cve_regression as cve
 from pkcs11_check.testcases.security import test_tookan as tookan
 from pkcs11_check.testcases.security import test_unwrap_reimport as reimport
 from tests._attribute_access_guard import analyze_file
+from tests._replaced_read import replace_read
 
 _SECURITY_DIR = Path(__file__).parents[1] / "src" / "pkcs11_check" / "testcases" / "security"
 _SPEC_REF = "PKCS#11 v3.2 · C_GetAttributeValue"
@@ -141,7 +142,7 @@ def test_encrypt_disabled_missing_readback_is_structured_and_cleans_up(
 ) -> None:
     """A single dependent check: a missing CKA_ENCRYPT readback records and returns."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 501)
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -168,7 +169,7 @@ def test_decrypt_only_key_missing_decrypt_does_not_mask_encrypt_check(
     """Two independent checks: a missing CKA_DECRYPT must not hide a CKA_ENCRYPT break."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 502)
     # CKA_DECRYPT omitted; CKA_ENCRYPT present but WRONG (True instead of False).
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {CKA_ENCRYPT: True})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {CKA_ENCRYPT: True})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -191,7 +192,7 @@ def test_sensitive_value_absent_is_a_silent_pass_not_a_deviation(
 ) -> None:
     """CKA_VALUE correctly absent on a SENSITIVE key must not be recorded as a deviation."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 503)
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -209,7 +210,7 @@ def test_sensitive_value_present_is_a_hard_fail_not_a_crash(
 ) -> None:
     """CKA_VALUE readable on a SENSITIVE key is the finding: a structured hard fail."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 504)
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"leaked"})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {CKA_VALUE: b"leaked"})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -235,7 +236,7 @@ def _patch_wrap_decrypt_oracle(
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 512)  # target_h
     monkeypatch.setattr(api_sec, "wrap_key", lambda *_a, **_k: b"wrapped")
     monkeypatch.setattr(api_sec, "decrypt_single", lambda *_a, **_k: b"0123456789abcdef")
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: attrs)
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: attrs)
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
 
@@ -293,9 +294,9 @@ def test_private_key_missing_sensitive_does_not_mask_exponent_exposure(
     once (by ``attr_or_record``), not twice.
     """
     monkeypatch.setattr(api_sec, "_gen_api_security_rsa_keypair", lambda *_a, **_k: (521, 522))
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         api_sec,
-        "read_attributes",
         lambda *_a, **_k: {CKA_EXTRACTABLE: False, CKA_PRIVATE_EXPONENT: b"\xd0" * 32},
     )
     destroyed: list[int] = []
@@ -331,7 +332,7 @@ def test_private_key_missing_protection_readback_is_recorded_once(
     monkeypatch.setattr(api_sec, "_gen_api_security_rsa_keypair", lambda *_a, **_k: (525, 526))
     # CKA_SENSITIVE omitted; CKA_EXTRACTABLE present; the exponent is correctly
     # NOT returned, so there is no contradiction -- only the two omissions.
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {CKA_EXTRACTABLE: False})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {CKA_EXTRACTABLE: False})
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda *_a, **_k: None)
 
     _expect_completion(
@@ -357,9 +358,9 @@ def test_private_key_malformed_protection_readback_is_recorded_once(
     visible record too (N16), ahead of the malformed-policy-readback record.
     """
     monkeypatch.setattr(api_sec, "_gen_api_security_rsa_keypair", lambda *_a, **_k: (523, 524))
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         api_sec,
-        "read_attributes",
         lambda *_a, **_k: {CKA_SENSITIVE: b"\x01", CKA_EXTRACTABLE: False},
     )
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda *_a, **_k: None)
@@ -378,7 +379,7 @@ def test_non_extractable_value_present_is_a_hard_fail(
 ) -> None:
     """CKA_VALUE readable on a non-extractable key is the finding, not a crash."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 531)
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"leaked"})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {CKA_VALUE: b"leaked"})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -399,7 +400,7 @@ def test_non_extractable_value_absent_records_nothing(
 ) -> None:
     """A correctly-protected key omits CKA_VALUE: the secure default, not a deviation."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 532)
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -425,7 +426,7 @@ def test_copy_escalation_missing_source_claim_stays_a_hard_policy_finding(
     # First read: source CKA_EXTRACTABLE omitted.  Second read: the copy's
     # CKA_VALUE is readable -- the material actually escaped.
     reads = iter([{}, {CKA_VALUE: b"leaked-material"}])
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: next(reads))
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: next(reads))
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -450,7 +451,7 @@ def test_copy_downgrade_sensitive_exposing_value_is_a_hard_fail(
     """A copy that downgrades CKA_SENSITIVE and exposes CKA_VALUE stays a hard fail."""
     monkeypatch.setattr(api_sec, "_gen_api_security_aes_key", lambda *_a, **_k: 551)
     monkeypatch.setattr(api_sec, "copy_object", lambda *_a, **_k: 552)
-    monkeypatch.setattr(api_sec, "read_attributes", lambda *_a, **_k: {CKA_VALUE: b"leaked"})
+    replace_read(monkeypatch, api_sec, lambda *_a, **_k: {CKA_VALUE: b"leaked"})
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 

@@ -13,11 +13,11 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
+from pkcs11_check.testcases.data import ACVP_DIR
 
 
 def _require_vectors() -> None:
-    if not ACVP_AVAILABLE:
+    if not ACVP_DIR.exists():
         pytest.skip("ACVP vectors not cloned")
 
 

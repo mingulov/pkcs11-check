@@ -248,7 +248,8 @@ class TemplateArg:
         self._storages = [attribute.storage for attribute in attributes]
         attr_type = CK_ATTRIBUTE * len(attributes)
         self.array = attr_type(*(attribute.attribute for attribute in attributes))
-        # The call layer describes the template with them, see `describe_template`.
+        # For the call layer, which gets the array only and must not follow its pointers, see
+        # `describe_template`.
         setattr(self.array, "_parts", self._attributes)
         self.count = len(attributes)
         self.actual_count = len(attributes)

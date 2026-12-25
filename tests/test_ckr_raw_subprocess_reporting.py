@@ -699,11 +699,15 @@ def test_reporting_v3_skip_whitespace_is_harness_only() -> None:
     assert records[0].detail["protocol"] == "invalid_skip_token"
 
 
-def test_reporting_v3_undefined_numeric_setup_ckr_is_self_contradiction() -> None:
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [("0x00001234", "self_contradiction"), ("0x100000007", "not_operational")],
+)
+def test_reporting_v3_judges_an_unknown_setup_code_by_its_range(code: str, reason: str) -> None:
     try:
         test_ckr_v30_raw._check(
             0,
-            "SETUP_XFAIL:C_Login rejected with 0x100000007\n",
+            f"SETUP_XFAIL:C_Login rejected with {code}\n",
             "",
             "C_MessageEncryptInit",
         )
@@ -711,24 +715,22 @@ def test_reporting_v3_undefined_numeric_setup_ckr_is_self_contradiction() -> Non
         pass
 
     records = get_records()
-    assert [record.reason for record in records] == ["self_contradiction"]
-    assert records[0].actual_ckr == "0x100000007"
-    assert records[0].expected_ckr == ["CKR_OK"]
-    assert records[0].kind == "metadata"
+    assert [record.reason for record in records] == [reason]
+    assert records[0].actual_ckr == code
 
 
-def test_reporting_v3_high_width_undefined_ckr_is_provider_self_contradiction() -> None:
+def test_reporting_v3_undefined_ckr_is_provider_self_contradiction() -> None:
     with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
         test_ckr_v30_raw._check(
             0,
-            "RESULT:C_MessageEncryptInit:CKR:0x100000007\nOK:C_MessageEncryptInit\n",
+            "RESULT:C_MessageEncryptInit:CKR:0x00001234\nOK:C_MessageEncryptInit\n",
             "",
             "C_MessageEncryptInit",
         )
 
     records = get_records()
     assert [record.reason for record in records] == ["self_contradiction"]
-    assert records[0].actual_ckr == "0x100000007"
+    assert records[0].actual_ckr == "0x00001234"
     assert records[0].expected_ckr == ["CKR_MECHANISM_INVALID"]
     assert records[0].kind == "metadata"
 

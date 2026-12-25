@@ -192,7 +192,7 @@ def _probe_phase(stderr: str) -> str | None:
 
 
 def probe_progress(stderr: str) -> str:
-    """What a call with a very large input was doing when its probe was ended, or ``""``."""
+    """What a call with a very large request was doing when its probe was ended, or ``""``."""
     return _last_note(stderr, PROBE_PROGRESS_MARKER) or ""
 
 
@@ -412,7 +412,7 @@ def assert_subprocess_completed(
         and crash_phase is None
         and _probe_phase(stderr) == PROBE_PHASE_LARGE
     ):
-        # The input is really there, so the module may work on it, for as long as it needs.
+        # The memory is really there, so the module may work on it, for as long as it needs.
         doing = probe_progress(stderr)
         fail_as(
             "probe_incomplete",
@@ -420,7 +420,7 @@ def assert_subprocess_completed(
             summary=(
                 f"{context}: the call did not return within the time limit, and how it would "
                 f"have ended is unknown{_probe_limit_note(stderr)}. {doing}. PKCS#11 sets no "
-                "time limit for a call with such a large input, so this alone is no proof of a "
+                "time limit for such a large request, so this alone is no proof of a "
                 "hang\n"
                 f"stdout: {_format_subprocess_stream(stdout)}\n"
                 f"stderr: {_format_subprocess_stream(stderr)}"

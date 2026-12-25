@@ -10,6 +10,7 @@ from _pytest.outcomes import Failed, XFailed
 from pkcs11_check.raw import recipes as raw_recipes
 from pkcs11_check.raw.types_std import CKA_SENSITIVE, CKA_VALUE
 from pkcs11_check.testcases.ckr import test_ckr_spec_compliance as tcsc
+from tests._replaced_read import replace_read
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, readable: bool) -> None:
@@ -23,7 +24,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, readable: bool) -> N
             return {CKA_VALUE: b"\x00" * 32} if readable else {}
         return {}
 
-    monkeypatch.setattr(tcsc, "read_attributes", _read)
+    replace_read(monkeypatch, tcsc, _read)
     tcsc.TestCKRAttributeCompliance().test_sensitive_value_returns_attribute_sensitive(
         SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
     )
@@ -59,7 +60,7 @@ def test_sensitive_readback_absent_is_recorded_as_policy_kind(
     def _read(_raw: object, _sh: object, _h: object, attrs: list[int]) -> dict:
         return {}
 
-    monkeypatch.setattr(tcsc, "read_attributes", _read)
+    replace_read(monkeypatch, tcsc, _read)
     tcsc.TestCKRAttributeCompliance().test_sensitive_value_returns_attribute_sensitive(
         SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
     )

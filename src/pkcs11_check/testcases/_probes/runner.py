@@ -982,10 +982,10 @@ def _budget_note(limit: int) -> str:
 def _read_phase(path: str, limit: float) -> tuple[str, str]:
     """How far a probe child says it got before ``limit``; "unknown" if it says nothing.
 
-    The second value names the call with a very large input that was running, and for how long.
+    The second value names the call with a very large request that was running, and for how long.
 
     A call that ran for less than half of the limit is no proof of a hang: the time went to
-    the calls before it, and those returned. Nor is one that works on a very large input.
+    the calls before it, and those returned. Nor is one that works on a very large request.
     """
     now = time.monotonic()
     try:

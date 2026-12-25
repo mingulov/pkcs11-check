@@ -64,7 +64,7 @@ class Progress:
 
     @property
     def is_advancing(self) -> bool:
-        """It read or wrote memory that it had not used before."""
+        """It got new memory pages. A loop that takes and returns memory does so too."""
         return self.page_faults > _FEW_PAGES
 
     def __str__(self) -> str:
@@ -75,7 +75,7 @@ class Progress:
         if self.is_advancing:
             return (
                 f"{used} and went on to {self.page_faults} new memory pages (its memory changed by "
-                f"{self.memory_bytes / _MIB:+.0f} MiB), so it was still working through the data"
+                f"{self.memory_bytes / _MIB:+.0f} MiB), so it was using new memory"
             )
         if self.cpu_seconds >= self.seconds / 4:
             return (

@@ -29,7 +29,9 @@ from pkcs11_check.raw.types_std import (
     CKA_WRAP,
     CKA_WRAP_TEMPLATE,
     CKK_AES,
+    CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
@@ -96,6 +98,11 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
     failed = [step for step in _search(raw, sh, None, 0) if step != CKR_OK]
     print(f"AFTER_RV:0x{failed[0] if failed else int(CKR_OK):08x}", flush=True)
+    if failed and failed[0] == CKR_FUNCTION_NOT_SUPPORTED:
+        # A search that other tests make too: the parent knows whether that one worked.
+        data = (CK_ATTRIBUTE * 1)(_attribute(CKA_CLASS, CK_ULONG(CKO_DATA)))
+        failed = [step for step in _search(raw, sh, data, 1) if step != CKR_OK]
+        print(f"AFTER_DATA_RV:0x{failed[0] if failed else int(CKR_OK):08x}", flush=True)
 
 
 if __name__ == "__main__":

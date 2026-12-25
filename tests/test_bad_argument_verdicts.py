@@ -16,6 +16,7 @@ import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _well_formed
@@ -462,6 +463,58 @@ def test_a_refused_exponent_counts_only_if_a_usual_one_is_taken(
     wanted: str | None,
     sizes: list[int] | None,
 ) -> None:
+    got, sent = _weak_exponent(monkeypatch, exponent, offered, refuses)
+    # No key exists for e=2, so accepting it is wrong. e=3 is only a weak choice.
+    assert got == (wanted or ("fail" if exponent == 2 else "pass"))
+    assert sizes is None or sent == sizes
+
+
+@pytest.mark.parametrize("exponent", [2, 3])
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (0x1234, "fail"),
+        (int(ck.CKR_SESSION_HANDLE_INVALID), None),
+        (int(ck.CKR_DEVICE_ERROR), "xfail"),
+        (int(ck.CKR_GENERAL_ERROR), "xfail"),
+        (int(ck.CKR_FUNCTION_FAILED), None),
+        (int(ck.CKR_DEVICE_MEMORY), None),
+        (0x80000001, None),
+    ],
+)
+def test_an_answer_that_is_not_about_the_size_is_not_asked_away(
+    monkeypatch: pytest.MonkeyPatch, exponent: int, code: int, wanted: str | None
+) -> None:
+    """The token takes other sizes only, but the first answer says nothing about a size."""
+
+    def refuses(bits: int, bad: bool) -> int:
+        return code if bits < 3072 else _EXPONENT if bad else 0
+
+    got, sent = _weak_exponent(monkeypatch, exponent, (3072, 4096), refuses)
+    # The same verdict as for a token that has the first size, and no second request.
+    usual, _ = _weak_exponent(
+        monkeypatch, exponent, (1024, 4096), lambda _bits, bad: code if bad else 0
+    )
+    assert got == usual
+    assert wanted is None or got == wanted
+    assert not [bits for bits in sent[1:] if bits == 2048]
+    assert code != 0x1234 or sent == [2048]
+
+
+def test_the_first_answer_about_the_size_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_notes()
+    got, _ = _weak_exponent(monkeypatch, 2, (3072, 4096), lambda bits, _bad: _SIZE * (bits < 3072))
+    assert got == "fail"
+    label = str(C.get_records()[-1].label)
+    said = "2048 bits: CKR_KEY_SIZE_RANGE"
+    assert "3072 bits" in label and said in label
+    assert said in get_notes()[0].description
+
+
+def _weak_exponent(
+    monkeypatch: pytest.MonkeyPatch, exponent: int, offered: tuple[int, int], refuses: Any
+) -> tuple[str, list[int]]:
+    """Return the verdict and the sizes that were sent."""
     sent: list[int] = []
 
     def generate(_raw: Any, _sh: int, bits: int, **given: Any) -> tuple[int, int]:
@@ -487,7 +540,4 @@ def test_a_refused_exponent_counts_only_if_a_usual_one_is_taken(
         got = "xfail"
     except Failed:
         got = "fail"
-
-    # No key exists for e=2, so accepting it is wrong. e=3 is only a weak choice.
-    assert got == (wanted or ("fail" if exponent == 2 else "pass"))
-    assert sizes is None or sent == sizes
+    return got, sent

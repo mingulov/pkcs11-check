@@ -180,6 +180,45 @@ def test_a_module_that_never_had_it_costs_only_skips(tmp_path: Path, units: list
     assert any(_LOST in reason for reason in unit["skip_reasons"])
 
 
+_REMEMBERED = """
+seen = []
+
+def ask(rs):
+    if not seen:
+        try: make(rs, DATA)
+        except CkrAssertionError as exc: seen.append(missing_call_behind(exc))
+    skip_missing("no data objects", seen[0])
+def test_refused(p11_raw_session, module):
+    module.gone = True
+    try: ask(p11_raw_session)
+    finally: module.gone = False
+def test_works(p11_raw_session): make(p11_raw_session, DATA)
+def test_remembers(p11_raw_session): ask(p11_raw_session)
+"""
+
+
+@pytest.mark.parametrize("workers", [None, 0], ids=["one-process", "files"])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_remembered_refusal_counts_where_it_came(
+    tmp_path: Path, workers: int | None, earlier: bool
+) -> None:
+    """What the module takes after the refusal does not contradict it, in any isolation."""
+    bodies = {"test_a.py": _WORKS} if earlier else {}
+    units = _suite(tmp_path, bodies | {"test_b.py": _REMEMBERED})
+    out = tmp_path / "out"
+    if workers is None:
+        _run_plain(out, *units)
+    else:
+        _run(out, units, workers)
+    found = _verdicts(_load(out / "results.json"), out / "report.jsonl")
+    ends = {name: end for name, end in found.items() if name.startswith("test_b.py")}
+    refused, remembers = (ends[f"test_b.py::test_{each}"] for each in ("refused", "remembers"))
+    assert refused == ("failed" if earlier else "skipped")
+    # In one process the memory has the judgment of its time. The end of a run by file changes
+    # only the test in which the refusal came.
+    assert remembers == ("failed" if earlier and workers is None else "skipped")
+
+
 _ONE = "def test_no(rs): make(rs, AES)\n"
 
 
@@ -203,10 +242,15 @@ def test_the_notice_knows_what_worked_in_other_files(
     _run_plain(plain, *units)
     capsys.readouterr()
     _assemble_json_artifacts_from_jsonl(
-        plain / "report.jsonl", str(tmp_path / "again" / "results.json"), {}
+        plain / "report.jsonl",
+        str(tmp_path / "again" / "results.json"),
+        {},
+        junit_path=tmp_path / "junit.xml",
     )
     said = capsys.readouterr().err
     assert _said(said) == (True, True, False), said
+    told = [each.text or "" for each in ET.parse(tmp_path / "junit.xml").iter("system-out")]
+    assert [_said(each) for each in told if "C_CreateObject" in each] == [(True, True, False)]
 
 
 def test_without_the_counts_the_notice_says_only_the_answer(

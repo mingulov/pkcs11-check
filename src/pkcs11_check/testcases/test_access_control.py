@@ -53,7 +53,7 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -1130,7 +1130,8 @@ def _check_copies_keep_restriction(
     template names, so every other attribute carries over. The key *unrestricted* shows that
     the forbidden use works without the restriction, so that its refusal means something. A
     source that refuses with another code than the standard asks is a deviation of that key,
-    recorded once; a copy that refuses with the same code keeps the restriction.
+    recorded once; a copy that refuses with the same code keeps the restriction. A vendor code
+    is always recorded: nobody can say whether it means the restriction.
     """
     context: dict[str, Any] = {"operation": operation, "mechanism": mechanism, "kind": "policy"}
     label = f"key with {', '.join(ATTR_NAMES[int(attribute)] for attribute in attributes)}"
@@ -1155,7 +1156,7 @@ def _check_copies_keep_restriction(
             actual=unusable.rv,
             **context,
         )
-    elif report_source_code:
+    elif report_source_code or is_vendor_defined_ckr(refused.rv):
         negative_rv_record(refused.rv, refusals, label=f"{label}: forbidden use", **context)
 
     before = _read_or_record(rs, source, attributes, "source")

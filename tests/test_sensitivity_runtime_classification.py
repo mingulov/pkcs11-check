@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import test_sensitivity
+from tests._replaced_read import replace_read
 
 pytest_plugins = ["pytester"]
 
@@ -61,9 +62,9 @@ def _run_aes(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, value_readable: 
     monkeypatch.setattr(test_sensitivity, "require_operational_aes_keygen", lambda *_a: None)
     monkeypatch.setattr(test_sensitivity, "gen_aes_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_sensitivity,
-        "read_attributes",
         _reads_aes(claimed=claimed, value_readable=value_readable),
     )
     test_sensitivity.TestSensitiveKeyValue().test_sensitive_aes_value_not_readable(_session())
@@ -112,9 +113,9 @@ def _reads_rsa(*, claimed: bool, value_readable: bool):  # type: ignore[no-untyp
 def _run_rsa(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, value_readable: bool) -> None:
     monkeypatch.setattr(test_sensitivity, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_sensitivity,
-        "read_attributes",
         _reads_rsa(claimed=claimed, value_readable=value_readable),
     )
     test_sensitivity.TestSensitiveKeyValue().test_sensitive_rsa_private_exponent_not_readable(
@@ -156,7 +157,7 @@ def test_rsa_missing_sensitive_claim_but_exponent_readable_still_fails(
 
     monkeypatch.setattr(test_sensitivity, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", _read)
+    replace_read(monkeypatch, test_sensitivity, _read)
 
     with pytest.raises(Failed) as excinfo:
         test_sensitivity.TestSensitiveKeyValue().test_sensitive_rsa_private_exponent_not_readable(
@@ -185,7 +186,7 @@ def test_missing_sensitive_claim_still_runs_raw_value_probe(
     monkeypatch.setattr(test_sensitivity, "require_operational_aes_keygen", lambda *_a: None)
     monkeypatch.setattr(test_sensitivity, "gen_aes_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", _read)
+    replace_read(monkeypatch, test_sensitivity, _read)
 
     with pytest.raises(Failed) as excinfo:
         test_sensitivity.TestSensitiveKeyValue().test_sensitive_aes_value_not_readable(_session())
@@ -208,7 +209,7 @@ def test_mixed_sensitive_probe_is_not_short_circuited_by_missing_claim(
 
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {})
 
     calls = 0
 
@@ -247,7 +248,7 @@ def test_present_malformed_sensitive_flag_is_hard_after_value_probe(
     monkeypatch.setattr(test_sensitivity, "require_operational_aes_keygen", lambda *_a: None)
     monkeypatch.setattr(test_sensitivity, "gen_aes_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", _read)
+    replace_read(monkeypatch, test_sensitivity, _read)
 
     with pytest.raises(pytest.fail.Exception):
         test_sensitivity.TestSensitiveKeyValue().test_sensitive_aes_value_not_readable(_session())
@@ -270,9 +271,9 @@ def test_false_like_non_sensitive_value_is_present_and_hard(
     monkeypatch.setattr(test_sensitivity, "require_operational_aes_keygen", lambda *_a: None)
     monkeypatch.setattr(test_sensitivity, "gen_aes_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_sensitivity,
-        "read_attributes",
         lambda *_a, **_k: {CKA_VALUE: b""},
     )
 
@@ -288,9 +289,9 @@ def test_rejected_sensitive_read_with_leak_keeps_hard_leak_finding(
     secret = bytes.fromhex("00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f")
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_sensitivity,
-        "read_attributes",
         lambda *_a, **_k: {CKA_SENSITIVE: True},
     )
 
@@ -317,7 +318,7 @@ def test_attribute_sensitive_short_fragment_leak_is_hard_without_claim(
     secret = bytes.fromhex("00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f")
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {})
 
     def _get_attribute(_session: int, _handle: int, attrs: Any, _count: int) -> int:
         ctypes.memmove(attrs[0].pValue, secret, fragment_length)
@@ -343,7 +344,7 @@ def test_rejected_sensitive_read_zeroed_buffer_is_not_a_leak(
     secret = bytes.fromhex("00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f")
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {})
 
     def _get_attribute(_session: int, _handle: int, attrs: Any, _count: int) -> int:
         ctypes.memset(attrs[0].pValue, 0, len(secret))
@@ -372,7 +373,7 @@ def test_missing_sensitive_claim_with_clean_ok_readback_still_fails(
     secret = bytes.fromhex("00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f")
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {})
 
     def _get_attribute(_session: int, _handle: int, attrs: Any, _count: int) -> int:
         ctypes.memmove(attrs[0].pValue, secret, len(secret))
@@ -405,9 +406,9 @@ def test_rejected_sensitive_read_offset_fragment_leak_is_hard_without_claim(
     secret = bytes.fromhex("00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f")
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_sensitivity,
-        "read_attributes",
         lambda *_a, **_k: {CKA_SENSITIVE: True} if claimed else {},
     )
 
@@ -444,9 +445,7 @@ def test_mixed_partial_return_validates_length_before_inspecting_bytes(
 ) -> None:
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        test_sensitivity, "read_attributes", lambda *_a, **_k: {CKA_SENSITIVE: True}
-    )
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {CKA_SENSITIVE: True})
 
     def _get_attribute(_session: int, _handle: int, attrs: Any, _count: int) -> int:
         attrs[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
@@ -477,7 +476,7 @@ def test_mixed_probe_keeps_safe_row_independent_when_claim_missing(
     label = b"p11chk-mixed-sensitive"
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(test_sensitivity, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {})
 
     def _get_attribute(_session: int, _handle: int, attrs: Any, _count: int) -> int:
         attrs[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
@@ -502,9 +501,9 @@ def test_mixed_partial_return_checks_safe_row_with_claim(
     label = b"p11chk-mixed-sensitive"
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         test_sensitivity,
-        "read_attributes",
         lambda *_a, **_k: {CKA_SENSITIVE: True},
     )
 
@@ -535,7 +534,7 @@ def test_extractable_attribute_type_invalid_is_visible_deviation(
     def _read(*_args: Any, **_kwargs: Any) -> dict[int, Any]:
         raise CkrAssertionError("CKA_EXTRACTABLE unsupported", int(CKR_ATTRIBUTE_TYPE_INVALID))
 
-    monkeypatch.setattr(test_sensitivity, "read_attributes", _read)
+    replace_read(monkeypatch, test_sensitivity, _read)
 
     with pytest.raises(pytest.xfail.Exception):
         test_sensitivity.TestExtractableEnforcement().test_non_extractable_by_default(_session())
@@ -566,9 +565,7 @@ def _run_mixed_claim_and_safe_row_flip(monkeypatch: pytest.MonkeyPatch) -> None:
     label = b"p11chk-mixed-sensitive"
     monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        test_sensitivity, "read_attributes", lambda *_a, **_k: {CKA_SENSITIVE: b"\x00\x01"}
-    )
+    replace_read(monkeypatch, test_sensitivity, lambda *_a, **_k: {CKA_SENSITIVE: b"\x00\x01"})
 
     def _get_attribute(_sh: int, _handle: int, attrs: Any, _count: int) -> int:
         attrs[1].ulValueLen = len(label) + 1

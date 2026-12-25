@@ -20,6 +20,7 @@ import ctypes
 from typing import Any
 
 from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.testcases._probes._emit import note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -45,6 +46,7 @@ def _run_generate_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
 
+    note_large_request("C_GenerateRandom")
     rv = ctx.raw.C_GenerateRandom(ctx.sh, buf, length)
     print(f"GENRAND_RV:0x{rv:08x}")
 
@@ -73,6 +75,7 @@ def _run_seed_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
 
+    note_large_request("C_SeedRandom")
     rv = ctx.raw.C_SeedRandom(ctx.sh, buf, length)
     print(f"SEEDRAND_RV:0x{rv:08x}")
 

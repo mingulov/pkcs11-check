@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases.ckr import test_ckr_codes
+from tests._replaced_read import replace_read
 
 
 def _real_fail(ei: pytest.ExceptionInfo[Failed]) -> None:
@@ -48,7 +49,7 @@ def _run_sensitive(monkeypatch: pytest.MonkeyPatch, *, claimed: bool, readable: 
             return {CKA_VALUE: b"\x00" * 32} if readable else {}
         return {}
 
-    monkeypatch.setattr(test_ckr_codes, "read_attributes", _read)
+    replace_read(monkeypatch, test_ckr_codes, _read)
     test_ckr_codes.TestCKRAttributeErrors().test_ckr_attribute_sensitive(
         SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
     )
@@ -121,7 +122,7 @@ def test_sensitive_readback_absent_is_recorded_as_policy_kind(
     def _read(_raw: object, _sh: object, _h: object, attrs: list[int]) -> dict:
         return {}
 
-    monkeypatch.setattr(test_ckr_codes, "read_attributes", _read)
+    replace_read(monkeypatch, test_ckr_codes, _read)
     test_ckr_codes.TestCKRAttributeErrors().test_ckr_attribute_sensitive(
         SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda n: True)
     )

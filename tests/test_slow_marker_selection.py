@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.test_cmd import _combine_marker
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
+from pkcs11_check.testcases.data import ACVP_DIR
 
 REPO = Path(__file__).resolve().parents[1]
 _KEY_SIZES = "src/pkcs11_check/testcases/test_key_sizes.py"
@@ -85,7 +85,7 @@ def test_not_slow_keeps_rsa_2048_drops_4096() -> None:
 
 
 @pytest.mark.skipif(
-    not ACVP_AVAILABLE,
+    not ACVP_DIR.exists(),
     reason="ACVP vectors not cloned; test_cfb128.py is module-level skipped so the "
     "multiblock cases never collect (run: fetch-data acvp)",
 )

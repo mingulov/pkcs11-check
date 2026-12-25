@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
@@ -372,14 +373,15 @@ class TestDuplicateAttributes:
             )
             return
         try:
-            attrs = read_attributes(rs.raw, rs.sh, key, [CKA_SENSITIVE, CKA_VALUE])
+            attrs = read_attributes(rs.raw, rs.sh, key, [CKA_SENSITIVE])
+            closed = read_closed(rs, key, CKA_VALUE)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
         sensitive = attr_or_record(
             attrs, CKA_SENSITIVE, label=label, inherit_mechanism=False, strict_delivery=True
         )
         value = attr_or_record(
-            attrs,
+            closed,
             CKA_VALUE,
             label=label,
             inherit_mechanism=False,

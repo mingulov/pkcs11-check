@@ -178,7 +178,7 @@ def _provider_refusal_record(
     child_exit: int | None = None,
 ) -> Classification:
     """Classify a non-success CK_RV, rejecting undefined values as contradictions."""
-    defined = rv <= 0xFFFFFFFF and (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    defined = is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
     reason = "not_operational" if defined else "self_contradiction"
     kind = None if defined else "metadata"
     detail: dict[str, object] = {
