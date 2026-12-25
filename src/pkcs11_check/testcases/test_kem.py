@@ -2064,7 +2064,7 @@ class TestMLKEMNegative:
         """ML-KEM mechanisms should reject RSA/other keys."""
         rs = p11_module_session
         _skip_if_no_ml_kem(rs)
-        from pkcs11_check.raw.recipes import gen_aes_key
+        from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
         key = gen_aes_key(rs.raw, rs.sh, 256)
         try:
