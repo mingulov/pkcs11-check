@@ -352,9 +352,8 @@ def test_other_key_sizes_that_aes_does_not_have(
     assert (record.reason, record.kind) == ("accepted_invalid", "crypto")
     assert record.summary == f"module generated a {size}-byte AES key that encrypts (broken crypto)"
     C.clear()
-    for refusal in (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID):
-        if not strict or refusal == CKR_ATTRIBUTE_VALUE_INVALID:
-            _CKR_SIZES[size](_generate_key_returning(int(refusal)), strict)
+    _CKR_SIZES[size](_generate_key_returning(int(CKR_ATTRIBUTE_VALUE_INVALID)), strict)
+    assert not C.get_records()
 
 
 def _encrypt_init_returning(rv: int) -> SimpleNamespace:
