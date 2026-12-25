@@ -426,9 +426,8 @@ Small seams, each following an existing pattern.
   attributes, forwards `restype`/`argtypes`/`errcheck` sets, ignores
   non-`C_*` attributes; each call binds both halves to the entry-captured
   bucket, overridable via the keyword-only `bucket`, and the proxy-bound
-  module) plus an explicit entry/exit pair for its own `C_GetFunctionList`;
-  `counting_cdll()` wraps direct-symbol handles in probes that bypass
-  `ctx.lib`. `probe_main_raw` binds the child's module path everywhere and
+  module) plus an explicit entry/exit pair for its own `C_GetFunctionList`.
+  `probe_main_raw` binds the child's module path everywhere and
   publishes it on `RawCtypesContext.module_path` for `make_caller` and
   `v30_session` call sites.
 

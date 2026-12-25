@@ -299,19 +299,6 @@ class _CountingCDLL:
 # ---------------------------------------------------------------------------
 
 
-def counting_cdll(lib: ctypes.CDLL, module: str = "") -> ctypes.CDLL:
-    """Wrap a raw ``ctypes.CDLL`` so every ``C_*`` call through it is counted (fw#73).
-
-    For probes that drive the module through a direct-symbol handle instead of
-    ``ctx.lib`` (e.g. the CKR NULL-params probes): the proxy is duck-type
-    compatible with the raw library (attribute access, ``restype``/``argtypes``
-    configuration, calls, and AttributeError for missing symbols all behave the
-    same), so call sites only change the construction line. ``module`` is the
-    id every call through the proxy attributes to (the child's module path).
-    """
-    return cast(ctypes.CDLL, _CountingCDLL(lib, module))
-
-
 def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -> None:
     """Child-side entry point for raw ctypes.CDLL probes.
 

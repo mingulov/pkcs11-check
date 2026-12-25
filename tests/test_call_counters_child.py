@@ -661,9 +661,9 @@ def test_raw_write_coverage_embeds_child_side_lost(
 # --- Calls outside the function list, and with a NULL argument ---
 
 
-def test_counting_cdll_wraps_direct_symbol_handle() -> None:
+def test_counting_proxy_forwards_the_call_and_counts_it() -> None:
     stub = SimpleNamespace(C_GenerateRandom=_StubCFunc(7))
-    wrapped = raw_session.counting_cdll(cast("ctypes.CDLL", stub))
+    wrapped = raw_session._CountingCDLL(cast("ctypes.CDLL", stub))
     wrapped.C_GenerateRandom.restype = ctypes.c_ulong
     assert wrapped.C_GenerateRandom(11, None, 32) == 7
     assert stub.C_GenerateRandom.calls == [(11, None, 32)]
@@ -1033,7 +1033,7 @@ _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
     ),
     ("testcases/_probes/raw_session.py", "_load_cdll"): (
         1,
-        "callers wrap: probe_main_raw and counting_cdll apply _CountingCDLL",
+        "the caller wraps: probe_main_raw applies _CountingCDLL",
     ),
 }
 
