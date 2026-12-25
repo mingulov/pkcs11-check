@@ -634,7 +634,8 @@ pkcs11-check-report checks --report-log new/report.jsonl --before old/report.jso
 
 With `--before`, every test that passed before is looked up in the new report. It is listed,
 and the exit code is 1, when it checks less than before, no longer passes or is not there. So
-use reports of the same selection and the same module. A comparison with another input or
+use reports of the same selection and the same module. The folders in which the package was
+installed may differ, and a test file that moved in a newer version is found again. A comparison with another input or
 another reference does not replace a lost one. `--json` prints every name and every check.
 
 A test that ran more than once has the outcome that the other reports show: a later pass does

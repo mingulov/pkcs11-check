@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.check_evidence import PROPERTY, VERSION
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.moved_tests import shipped_moved_tests
+from pkcs11_check.core.nodeids import name_across_runs
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
     logical_test_vote,
@@ -146,6 +147,7 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
 
     A test that ran again has several reports. Its outcome is the one that the framework
     counts, and a check that failed once stays failed. The same check is counted once.
+    The names do not depend on the folder in which the package was installed.
     """
     cases: dict[str, CaseChecks] = {}
     for record in iter_report_log_records(path):
@@ -156,7 +158,7 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
             or not isinstance(nodeid, str)
         ):
             continue
-        case = cases.setdefault(normalize_nodeid(nodeid), CaseChecks())
+        case = cases.setdefault(name_across_runs(nodeid), CaseChecks())
         case.saw(phase)
         vote = logical_test_vote(phase, map_report_record_outcome(record))
         if vote is not None and outcome_is_higher(vote, case.outcome):
@@ -172,6 +174,14 @@ def compare_checks(
     before: Mapping[str, CaseChecks], after: Mapping[str, CaseChecks]
 ) -> dict[str, Any]:
     """Compare every test that passed before: is it still there, and what does it check?"""
+    moved = shipped_moved_tests()
+    files = moved.between(before, after)
+
+    def place(nodeid: str) -> str:
+        in_moved_file = nodeid.partition("::")[0] in files
+        return (moved.new_nodeid(nodeid) if in_moved_file else None) or nodeid
+
+    after = {place(nodeid): case for nodeid, case in after.items()}
     lost: list[str] = []
     gained: list[str] = []
     unknown: list[str] = []
@@ -180,7 +190,7 @@ def compare_checks(
     for nodeid, old in sorted(before.items()):
         if not old.passed:
             continue  # Its own outcome says enough.
-        new = after.get(nodeid)
+        new = after.get(place(nodeid))
         if new is None or not new.passed:
             now = "not in the new report" if new is None else _state(new)
             no_pass.append(f"{nodeid}: {now}")

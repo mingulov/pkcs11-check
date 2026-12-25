@@ -38,6 +38,7 @@ from pkcs11_check.core.evidence.export import export_ledger, load_ledger
 from pkcs11_check.core.evidence.obligations import compile_obligations
 from pkcs11_check.core.evidence.schema import LedgerHeader, LedgerRow
 from pkcs11_check.core.moved_tests import shipped_moved_tests
+from pkcs11_check.core.nodeids import name_across_runs
 from pkcs11_check.core.report_log import iter_report_log_records
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
@@ -829,7 +830,8 @@ def _print_compare_summary(
     for groups, rows in ((base_groups, base_rows), (cand_groups, cand_rows)):
         for row in rows:
             # Rows keep the name their own artifact has; only the key follows a move.
-            key = (view_node_id(row.node_id, verdict.moved_files), row.phase)
+            name = name_across_runs(row.node_id) if verdict.shared_names else row.node_id
+            key = (view_node_id(name, verdict.moved_files), row.phase)
             groups.setdefault(key, []).append(row)
 
     if verdict.raw is not None:
