@@ -24,7 +24,7 @@ from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core import preflight
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
-from pkcs11_check.raw import known_state, without_login
+from pkcs11_check.raw import known_state, pack, without_login
 from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.bootstrap import open_session
@@ -435,7 +435,8 @@ def test_what_worked_with_a_login_says_nothing_about_a_session_without_one() -> 
 def test_another_process_can_find_out_that_it_worked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Files and workers have a process each; the notes are compared at the end of the run."""
     notes: list[tuple[str, tuple[Any, ...]]] = []
-    monkeypatch.setattr(raw_rv, "note_request", lambda kind, *what: notes.append((kind, what)))
+    for module in (raw_rv, without_login):
+        monkeypatch.setattr(module, "note_request", lambda kind, *what: notes.append((kind, what)))
     token = Token()
     token.digests = OK
     _end(token, _start_digest)
@@ -445,8 +446,294 @@ def test_another_process_can_find_out_that_it_worked(monkeypatch: pytest.MonkeyP
     raw_rv.ever_accepted.clear()  # the other process
     token.digests = NOT_LOGGED_IN
     assert _skipped(_end(token, _start_digest))
-    assumed = {kind for field, kinds in notes if field == raw_rv.ASSUMED_NEW for kind in kinds}
+    assumed = {kind for field, kinds in notes if field == raw_rv.ASSUMED_NEVER for kind in kinds}
     assert assumed & accepted
+
+
+KEY, OBJECT = 41, 42
+#: The arguments of each function that gets a template, after the session. `...` is a template.
+_CALLS: dict[str, tuple[Any, ...]] = {
+    "C_CopyObject": (OBJECT, ...),
+    "C_CreateObject": (...,),
+    "C_DecapsulateKey": ("mechanism", KEY, ..., "buffer", 8),
+    "C_DeriveKey": ("mechanism", KEY, ...),
+    "C_EncapsulateKey": ("mechanism", KEY, ..., "buffer", "length"),
+    "C_GenerateKey": ("mechanism", ...),
+    "C_GenerateKeyPair": ("mechanism", ..., ...),
+    "C_SetAttributeValue": (OBJECT, ...),
+    "C_UnwrapKey": ("mechanism", KEY, "buffer", 8, ...),
+    "C_UnwrapKeyAuthenticated": ("mechanism", KEY, "buffer", 8, ..., "buffer", 8),
+}
+
+
+class _Every(Token):
+    """Every function gives ``answer``. The token knows the key and the object above."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answer = OK
+        names = ("C_DigestInit", "C_GenerateRandom", "C_SeedRandom", "C_WrapKey", *_CALLS)
+        self.raw._funcs |= dict.fromkeys(names, lambda *_args: self.answer)
+        self.raw._funcs |= dict.fromkeys(("C_InitToken", "C_InitPIN", "C_SetPIN"), lambda *_: OK)
+
+    def call(self, sh: int, function: str, *args: Any) -> None:
+        # Known anew each time, because a call may change the object.
+        known_state.key_facts[KEY] = (int(ck.CKK_AES), 16, None, None)
+        known_state.object_facts[OBJECT] = known_state.ObjectFacts(int(ck.CKO_DATA), False, False)
+        expect_rv(getattr(self.raw, function)(sh, *args), ck.CKR_OK)
+
+
+def _arguments(function: str, sent: Callable[[], tuple[Any, int]]) -> list[Any]:
+    made: list[Any] = []
+    for each in _CALLS[function]:
+        if each is ...:
+            made += sent()
+        elif each == "mechanism":
+            made.append(ctypes.byref(ck.CK_MECHANISM(0x1234, None, 0)))
+        elif each == "buffer":
+            made.append((ck.CK_BYTE * 8)())
+        elif each == "length":
+            made.append(ctypes.byref(ck.CK_ULONG(8)))
+        else:
+            made.append(each)
+    if function != "C_SetAttributeValue":
+        made += [ctypes.byref(ck.CK_OBJECT_HANDLE())] * (2 if function.endswith("Pair") else 1)
+    return made
+
+
+def _template(attributes: dict[Any, Any]) -> Callable[[], tuple[Any, int]]:
+    def sent() -> tuple[Any, int]:
+        made = pack.template_from_dict(attributes)
+        return made.ptr, made.count
+
+    return sent
+
+
+def _one_test(token: _Every, answer: int, function: str, *args: Any) -> Any:
+    token.answer = answer
+    report = _end(token, lambda _token, sh: token.call(sh, function, *args))
+    _next_test()
+    return report
+
+
+def _both_orders(
+    monkeypatch: pytest.MonkeyPatch, one: Callable[[int], Any], other: Callable[[int], Any]
+) -> set[bool]:
+    """Whether ``one`` that worked and ``other`` that is refused contradict each other."""
+    found = set()
+    for refused_first in (False, True):
+        notes: dict[str, set[Any]] = {raw_rv.ACCEPTED: set(), raw_rv.ASSUMED_NEVER: set()}
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                raw_rv,
+                "note_request",
+                lambda kind, *what: notes.setdefault(kind, set()).update(what),
+            )
+            patch.setattr(without_login, "note_request", raw_rv.note_request)
+            raw_rv.ever_accepted.clear()
+            without_login.forget_everything()
+            if refused_first:
+                assert _skipped(other(NOT_LOGGED_IN))
+                assert one(OK).outcome == "passed"
+                found.add(bool(notes[raw_rv.ACCEPTED] & notes[raw_rv.ASSUMED_NEVER]))
+            else:
+                assert one(OK).outcome == "passed"
+                found.add(not _skipped(other(NOT_LOGGED_IN)))
+    return found
+
+
+_SENT = {ck.CKA_CLASS: ck.CKO_DATA, ck.CKA_PRIVATE: False, ck.CKA_LABEL: "one", ck.CKA_VALUE: b"12"}
+
+
+@pytest.mark.parametrize("function", _CALLS)
+@pytest.mark.parametrize(
+    ("change", "same"),
+    [
+        ({}, True),
+        ({ck.CKA_LABEL: "another", ck.CKA_VALUE: b"34"}, True),
+        ({ck.CKA_PRIVATE: True}, False),
+        ({ck.CKA_CLASS: ck.CKO_SECRET_KEY}, False),
+        ({ck.CKA_VALUE: b"1234"}, False),
+        ({ck.CKA_TOKEN: True}, False),
+    ],
+)
+def test_the_call_layer_compares_what_a_template_asks_for(
+    monkeypatch: pytest.MonkeyPatch, function: str, change: dict[Any, Any], same: bool
+) -> None:
+    """Whoever makes the call, a recipe or the test itself, and whatever came first."""
+    token = _Every()
+
+    def ask(attributes: dict[Any, Any]) -> Callable[[int], Any]:
+        args = _arguments(function, _template(attributes))
+        return lambda answer: _one_test(token, answer, function, *args)
+
+    assert _both_orders(monkeypatch, ask(_SENT), ask(_SENT | change)) == {same}
+
+
+def _wild_address() -> tuple[Any, int]:
+    return (ck.CK_ATTRIBUTE * 1)(ck.CK_ATTRIBUTE(ck.CKA_LABEL, 0x10, 1 << 40)), 1
+
+
+def _changed_address() -> tuple[Any, int]:
+    made = pack.template_from_dict(_SENT)
+    made.array[0].pValue = 0x10
+    return made.ptr, made.count
+
+
+def _changed_length() -> tuple[Any, int]:
+    made = pack.template_from_dict(_SENT)
+    made.array[1].ulValueLen = 1 << 40
+    return made.ptr, made.count
+
+
+def _wrong_count() -> tuple[Any, int]:
+    made = pack.template_from_dict(_SENT)
+    return made.ptr, 1 << 32
+
+
+def _nested_length() -> tuple[Any, int]:
+    inner = pack.template_from_dict(_SENT)
+    size = pack.LengthArg.explicit_value(1 << 40)
+    made = pack.template(pack.attr_template(ck.CKA_WRAP_TEMPLATE, inner, length=size))
+    return made.ptr, made.count
+
+
+@pytest.mark.parametrize(
+    "sent", [_wild_address, _changed_address, _changed_length, _wrong_count, _nested_length]
+)
+def test_memory_that_was_not_made_here_is_not_read(sent: Callable[[], tuple[Any, int]]) -> None:
+    token = _Every()
+    args = _arguments("C_CreateObject", sent)
+    assert _one_test(token, OK, "C_CreateObject", *args).outcome == "passed"
+    assert _skipped(_one_test(token, NOT_LOGGED_IN, "C_CreateObject", *args))
+
+
+def test_a_nested_template_is_compared(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = _Every()
+
+    def ask(private: bool) -> Callable[[int], Any]:
+        inner = pack.template_from_dict({ck.CKA_PRIVATE: private})
+        made = pack.template(pack.attr_template(ck.CKA_WRAP_TEMPLATE, inner))
+        args = _arguments("C_CreateObject", lambda: (made.ptr, made.count))
+        return lambda answer: _one_test(token, answer, "C_CreateObject", *args)
+
+    assert _both_orders(monkeypatch, ask(False), ask(False)) == {True}
+    assert _both_orders(monkeypatch, ask(False), ask(True)) == {False}
+
+
+@pytest.mark.parametrize("function", ["C_CopyObject", "C_SetAttributeValue"])
+def test_an_object_that_nobody_knows_is_not_compared(function: str) -> None:
+    token = _Every()
+    args = _arguments(function, _template(_SENT))
+    args[0] = OBJECT + 1
+    assert _one_test(token, OK, function, *args).outcome == "passed"
+    assert _skipped(_one_test(token, NOT_LOGGED_IN, function, *args))
+
+
+def _wrap(output: Any) -> tuple[Any, ...]:
+    mechanism = ctypes.byref(ck.CK_MECHANISM(0x1234, None, 0))
+    return "C_WrapKey", mechanism, KEY, KEY, output, ctypes.byref(ck.CK_ULONG(8))
+
+
+def _encapsulate(output: Any) -> tuple[Any, ...]:
+    args = _arguments("C_EncapsulateKey", _template(_SENT))
+    args[4] = output
+    return "C_EncapsulateKey", *args
+
+
+@pytest.mark.parametrize("call", [_wrap, _encapsulate])
+def test_the_answer_to_a_question_for_a_length_proves_nothing(
+    monkeypatch: pytest.MonkeyPatch, call: Callable[[Any], tuple[Any, ...]]
+) -> None:
+    token = _Every()
+    output = (ck.CK_BYTE * 8)()
+    asks = [
+        lambda answer, args=call(given): _one_test(token, answer, *args) for given in (None, output)
+    ]
+    assert _both_orders(monkeypatch, asks[0], asks[1]) == {False}
+    assert _both_orders(monkeypatch, asks[1], asks[1]) == {True}
+
+
+@pytest.mark.parametrize("function", ["C_GenerateRandom", "C_SeedRandom"])
+def test_random_numbers_are_compared(monkeypatch: pytest.MonkeyPatch, function: str) -> None:
+    token = _Every()
+
+    def ask(answer: int) -> Any:
+        return _one_test(token, answer, function, (ck.CK_BYTE * 8)(), 8)
+
+    assert _both_orders(monkeypatch, ask, ask) == {True}
+
+
+def test_another_kind_of_key_or_another_token_is_another_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(known_state, "tested_slot", SLOT)
+    token = _Every()
+    token.raw._funcs["C_SignInit"] = lambda *_args: token.answer
+
+    def ask(size: int, slot: int = SLOT) -> Callable[[int], Any]:
+        def body(_token: Token, _sh: int) -> None:
+            sh = open_session(token.raw, slot, READ_WRITE)
+            known_state.key_facts[KEY] = (int(ck.CKK_AES), size, None, None)
+            mechanism = ctypes.byref(ck.CK_MECHANISM(0x1234, None, 0))
+            expect_rv(token.raw.C_SignInit(sh, mechanism, KEY), ck.CKR_OK)
+
+        def one(answer: int) -> Any:
+            token.answer = answer
+            report = _end(token, body)
+            _next_test()
+            return report
+
+        return one
+
+    assert _both_orders(monkeypatch, ask(16), ask(16)) == {True}
+    assert _both_orders(monkeypatch, ask(16), ask(32)) == {False}
+    assert _both_orders(monkeypatch, ask(16), ask(16, SLOT + 1)) == {False}
+
+
+def test_each_refusal_of_a_test_is_compared() -> None:
+    token = _Every()
+    known, new = ((ck.CK_BYTE * 8)(), 8), _arguments("C_CreateObject", _template(_SENT))
+    assert _one_test(token, OK, "C_GenerateRandom", *known).outcome == "passed"
+
+    def both(_token: Token, sh: int) -> None:
+        token.raw.C_GenerateRandom(sh, *known)
+        token.call(sh, "C_CreateObject", *new)
+
+    token.answer = NOT_LOGGED_IN
+    assert _end(token, both).outcome == "failed"
+
+
+@pytest.mark.parametrize("function", ["C_InitToken", "C_InitPIN", "C_SetPIN"])
+@pytest.mark.parametrize("by_a_probe", [False, True])
+@pytest.mark.parametrize("wants_it_now", [False, True])
+def test_a_token_may_want_a_login_only_after_it_was_set_up(
+    capsys: pytest.CaptureFixture[str], function: str, by_a_probe: bool, wants_it_now: bool
+) -> None:
+    """Destructive tests change that. What worked before is then another request."""
+    token = _Every()
+    random = ((ck.CK_BYTE * 8)(), 8)
+    assert _one_test(token, OK, "C_GenerateRandom", *random).outcome == "passed"
+    if by_a_probe:
+        without_login.configured(pin=False, telling=True)
+    getattr(token.raw, function)(SLOT, None, 0, None)
+    if by_a_probe:
+        without_login.configured(pin=False)
+        without_login.flags_known(SLOT, NEEDS_LOGIN)
+        assert without_login.take_from_probe(capsys.readouterr().out).strip() == ""
+    if wants_it_now:
+        token.flags = NEEDS_LOGIN | int(ck.CKF_USER_PIN_INITIALIZED)
+    refused = _one_test(token, NOT_LOGGED_IN, "C_GenerateRandom", *random)
+    assert _skipped(refused) is wants_it_now
+
+
+def test_a_destructive_run_reads_the_flags_in_each_process() -> None:
+    without_login.token_may_have_changed()
+    without_login.configured(pin=False)
+    without_login.flags_known(SLOT, NEEDS_LOGIN)
+    assert without_login.environment() == {without_login.NO_PIN_ENV: "{}"}
+    token = Token()
+    assert _skipped(_end(token)) and token.asked() == 1
 
 
 # -- a finding is not lost with the refusal -----------------------------------------------
@@ -567,7 +854,9 @@ def test_a_probe_process_and_its_parent_agree(
     """From the main function of the probe to what the test makes of its output."""
     token = Token()
     parameters = SimpleNamespace(module_path="m.so", slot_id=None, extra={})
-    monkeypatch.setenv(without_login.NO_PIN_ENV, "1")
+    without_login.configured(pin=False)
+    for name, value in without_login.environment().items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "argv", ["the probe", "its parameters"])
     monkeypatch.setattr(session.ProbeParams, "load", lambda _path: parameters)
     monkeypatch.setattr(session.RawPKCS11, "from_lib", lambda _path, **_options: token.raw)
@@ -657,13 +946,14 @@ def test_the_runner_asks_the_probe_to_tell_only_without_a_pin(
         given.append(env.get(without_login.NO_PIN_ENV))
         raise OSError("not started")
 
+    without_login.flags_known(SLOT, NEEDS_LOGIN)
     monkeypatch.setattr(runner, "_test_file", "test_a.py")
     monkeypatch.setattr(runner, "_test_timeout", None)
     monkeypatch.setattr(runner.subprocess, "Popen", stop)
     without_login.configured(pin=pin)
     with pytest.raises(OSError, match="not started"):
         run_probe("_echo", {"module_path": "m.so"})
-    assert given == [None if pin else "1"]
+    assert given == [None if pin else f'{{"{SLOT}": {NEEDS_LOGIN}}}']
 
 
 # -- before the run -----------------------------------------------------------------------

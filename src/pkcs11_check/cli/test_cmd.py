@@ -202,6 +202,7 @@ from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
     iter_report_log_records,
 )
+from pkcs11_check.core.request_history import describe_changes, settle_log
 from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.core.test_selection import (
     CaseSelection,
@@ -7728,6 +7729,16 @@ def test_command(
             stdout="",
             stderr="",
         )
+        try:
+            changes = settle_log(jsonl_path)
+        except OSError as exc:
+            console.print(f"[red]ERROR:[/red] the tests were not compared: {escape(str(exc))}")
+            exit_code = exit_code or 1
+        else:
+            for line in describe_changes(changes):
+                console.print(escape(line), highlight=False, soft_wrap=True)
+            if any(change.fails for change in changes):
+                exit_code = exit_code or 1
         if preflight_evidence_path is not None:
             try:
                 splice_preflight_evidence(jsonl_path, preflight_evidence_path)

@@ -1172,8 +1172,7 @@ def _launch_probe(
         env["_P11CHECK_PIN"] = pin
     else:
         env.pop("_P11CHECK_PIN", None)
-    if without_login.is_watching():
-        env[without_login.NO_PIN_ENV] = "1"
+    env |= without_login.environment()
 
     # Probe children ride the receipt channel (coverage + probe sidecar),
     # never the registry: strip the counters identity so a grandchild can

@@ -332,6 +332,74 @@ def test_merged_shards_say_the_same(
     assert capsys.readouterr().err.count(": the module accepted the same request") == 5
 
 
+_ACCEPTS = """
+from pkcs11_check.raw import rv
+def test_accepted():
+    rv.note_kind_accepted(("worked", "a thing"))
+"""
+_REFUSES = """
+import pytest
+from pkcs11_check.raw import rv
+def test_refused():
+    rv.note_request(rv.ASSUMED_NEVER, ("worked", "a thing"))
+    pytest.skip("no PIN")
+def test_other():
+    rv.note_request(rv.ASSUMED_NEVER, ("worked", "another thing"))
+    pytest.skip("no PIN")
+"""
+
+
+@pytest.fixture(name="logins")
+def _logins(units: list[str]) -> list[str]:
+    """Two files: the second one gets what the first one was refused for want of a login."""
+    for unit, text in zip(units, (_REFUSES, _ACCEPTS), strict=False):
+        Path(unit).write_text(text, encoding="utf-8")
+    return units[:2]
+
+
+def _says_so(out: Path, when: str) -> None:
+    results = _load(out / "results.json")
+    verdicts = _verdicts(results, out / "report.jsonl")
+    assert verdicts["test_a.py::test_refused"] == "failed"
+    assert verdicts["test_a.py::test_other"] == "skipped"
+    assert f"accepted the same request {when} in this run, in " in json.dumps(results)
+    summary = results["summary"]
+    assert (summary["failed"], summary["skipped"], summary["passed"]) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_refusal_for_want_of_a_login_is_compared_with_later_files_too(
+    tmp_path: Path, logins: list[str], workers: int, backwards: bool
+) -> None:
+    out = tmp_path / "out"
+    code, shown = _run(out, logins[:: -1 if backwards else 1], workers)
+    assert code == 1 and shown.count(": the module accepted the same request") == 1
+    _says_so(out, "earlier" if backwards else "later")
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_so_it_is_with_merged_shards(tmp_path: Path, logins: list[str], backwards: bool) -> None:
+    outs = [tmp_path / "shard0", tmp_path / "shard1"]
+    for out, unit in zip(outs, logins, strict=True):
+        assert _run(out, [unit])[0] == 0
+    merge_shard_dirs(outs[:: -1 if backwards else 1], tmp_path / "merged")
+    _says_so(tmp_path / "merged", "later")
+
+
+def test_so_it_is_in_one_process(tmp_path: Path, logins: list[str]) -> None:
+    out = tmp_path / "out"
+    _run_plain(out, *logins)
+    texts = set()
+    for _ in range(2):  # nothing changes the second time
+        (change,) = history.settle_log(out / "report.jsonl")
+        assert change.fails and "later in this run" in change.text
+        texts.add((out / "report.jsonl").read_bytes())
+    assert len(texts) == 1
+    postprocess_jsonl_to_unified(out / "report.jsonl", out / "results.json")
+    _says_so(out, "later")
+
+
 def _record(outcome: str, when: str = "call", **more: Any) -> dict[str, Any]:
     return {"$report_type": "TestReport", "nodeid": "t", "outcome": outcome, "when": when, **more}
 

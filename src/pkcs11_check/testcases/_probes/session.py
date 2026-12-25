@@ -448,7 +448,7 @@ def probe_main(
     note_own_probe_spawn()
     probe_lines.listen()
     write_protection.tell_parent()
-    without_login.configured(pin=without_login.NO_PIN_ENV not in os.environ, telling=True)
+    without_login.probe_started(os.environ)
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)
     interface = requested_interface or "auto"

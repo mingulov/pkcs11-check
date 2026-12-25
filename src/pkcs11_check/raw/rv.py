@@ -30,7 +30,6 @@ from .types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-    CKR_USER_NOT_LOGGED_IN,
     CKR_VENDOR_DEFINED,
 )
 
@@ -99,8 +98,6 @@ class CkrAssertionError(AssertionError):
     unless_contradicts: tuple[Kind, ...] = ()
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
     same_object: Kind | None = None
-    #: The request in every respect, if it was refused for want of a login.
-    without_login: Kind | None = None
     #: The call of one of `ABOUT_OBJECTS` for which the module says that it has no function.
     missing: ObjectCall | None = None
 
@@ -255,6 +252,8 @@ REQUEST_REPORT = "RequestReport"
 ACCEPTED = "accepted"
 #: A verdict assumes that no earlier file had this request accepted.
 ASSUMED_NEW = "assumed_new"
+#: A verdict assumes that no file at all had this request accepted, not even a later one.
+ASSUMED_NEVER = "assumed_never"
 #: An object of this class, key type and set of attributes was accepted, or refused.
 OBJECT_TAKEN = "object_taken"
 OBJECT_REFUSED = "object_refused"
@@ -484,8 +483,6 @@ def expect_rv(
                 error.same_object = None if whole is None else _exact(request, details, whole)
             elif not _names_the_object(request) and whole is not None:
                 error.set_contradicts((*request, details, whole))
-        elif rv == CKR_USER_NOT_LOGGED_IN and whole is not None:
-            error.without_login = _exact(request, details, whole)
     raise error
 
 

@@ -6,6 +6,9 @@ time as others. So a process judges by what it saw itself, and notes in its repo
 saw accepted and which of its verdicts rest on "nobody had this accepted" (`raw.rv`). This
 module compares the notes when all files are done, in the order of the files and of the tests in
 them, whichever process came first in time. It makes no call to the module.
+
+What a module refuses for want of a login is compared with all files, also with later ones:
+without a PIN nobody logs in between them.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records, parse_report_log_line
 from pkcs11_check.raw.rv import (
     ACCEPTED,
+    ASSUMED_NEVER,
     ASSUMED_NEW,
     OBJECT_REFUSED,
     OBJECT_TAKEN,
@@ -94,6 +98,8 @@ class _Process:
     #: Each kind with the first test that had it accepted.
     first: dict[_Key, _Note] = field(default_factory=dict)
     relied: list[tuple[_Key, _Note]] = field(default_factory=list)
+    #: Those of `relied` that also a later test contradicts.
+    never: list[tuple[_Key, _Note]] = field(default_factory=list)
 
 
 def _file_parts(name: str) -> tuple[str, ...]:
@@ -107,14 +113,16 @@ def _is_tail(one: Sequence[Any], other: Sequence[Any]) -> bool:
 
 @dataclass(frozen=True)
 class Change:
-    """A result that is seen in another light because of an earlier test."""
+    """A result that is seen in another light because of another test."""
 
     nodeid: str
-    earlier: str
+    other: str
     #: The same request was accepted, so the refusal is a failure. Otherwise a similar object
     #: was accepted, which the result only mentions.
     fails: bool
     workers: tuple[str, str] = ("", "")
+    #: Whether the other test comes later. That matters only for want of a login.
+    later: bool = False
     #: The part of the test that the changed report is about.
     phase: str = "call"
 
@@ -123,7 +131,8 @@ class Change:
         what = "module accepted the same request" if self.fails else "token took a similar object"
         here, there = self.workers
         apart = f" (on the token of worker {there}, this test used that of {here})"
-        return f"the {what} earlier in this run, in {self.earlier}{apart if here != there else ''}"
+        when = "later" if self.later else "earlier"
+        return f"the {what} {when} in this run, in {self.other}{apart if here != there else ''}"
 
 
 type _Changes = dict[tuple[int, str], Change]
@@ -164,28 +173,33 @@ def _processes(log: Path, run: int = 0, file: int | None = None) -> Iterator[_Pr
                 for name, of in ((ASSUMED_NEW, ACCEPTED), (OBJECT_REFUSED, OBJECT_TAKEN)):
                     if name in note:
                         process.relied.append(((of, str(note[name])), here))
+                if ASSUMED_NEVER in note:
+                    process.never.append(((ACCEPTED, str(note[ASSUMED_NEVER])), here))
     yield process
 
 
 def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
     """The results to change, by log and by number of the process."""
     earliest: dict[_Key, _Note] = {}
-    relied: list[tuple[_Key, _Note]] = []
+    relied: list[tuple[_Key, _Note, bool]] = []
     for process in processes:
         for key, note in process.first.items():
             if key not in earliest or note.order < earliest[key].order:
                 earliest[key] = note
-        relied += process.relied
-        process.first, process.relied = {}, []
+        relied += [(*each, False) for each in process.relied]
+        relied += [(*each, True) for each in process.never]
+        process.first, process.relied, process.never = {}, [], []
     changes: dict[Path, _Changes] = {}
-    for key, note in relied:
-        if (known := earliest.get(key)) is None or not known.is_before(note):
+    for key, note, also_later in relied:
+        if (known := earliest.get(key)) is None:
+            continue
+        if not (is_before := known.is_before(note)) and not also_later:
             continue
         found = changes.setdefault(note.process.log, {})
         place, fails = (note.process.number, note.nodeid), key[0] == ACCEPTED
         if place not in found or (fails and not found[place].fails):
             workers = (note.process.worker, known.process.worker)
-            found[place] = Change(note.nodeid, known.nodeid, fails, workers)
+            found[place] = Change(note.nodeid, known.nodeid, fails, workers, later=not is_before)
     return changes
 
 
@@ -263,6 +277,12 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
     finally:
         temporary.unlink(missing_ok=True)
     return list(dict.fromkeys(done))  # a test that was run again has more than one report
+
+
+def settle_log(log: Path) -> list[Change]:
+    """Correct the report log of a run that had one process for all files."""
+    changes = _compare(_processes(log)).get(log)
+    return [change for _unit, change in _rewrite(log, log, changes)] if changes else []
 
 
 def settle_run(state_file: Path, state: FileRunState) -> list[Change]:
