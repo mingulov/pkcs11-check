@@ -75,11 +75,13 @@ from pkcs11_check.testcases._rsa_pss_operability import (
     pss_raw_operability,
     raw_pss_digest,
 )
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     import_rsa_public_key_negotiated,
-    xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -259,12 +261,7 @@ _ALL_PSS_VECTORS = _load_pss_vectors()
 
 def _xfail_if_rsa_pss_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
     """Classify advertised RSA-PSS parameter/runtime rejects as findings."""
-    xfail_if_known_ckr(
-        exc,
-        _RSA_PSS_RUNTIME_REJECT_CKRS,
-        f"{label}: advertised RSA-PSS parameters are not operational",
-    )
-    raise exc
+    judge_refused_genuine(exc, label, refusals=_RSA_PSS_RUNTIME_REJECT_CKRS)
 
 
 _CRYPTOGRAPHY_HASHES: dict[str, type[hashes.HashAlgorithm]] = {

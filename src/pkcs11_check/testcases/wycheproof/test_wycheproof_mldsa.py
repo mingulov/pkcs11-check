@@ -6,7 +6,7 @@ Requires PKCS#11 v3.2 with ML-DSA support.
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import Any
 
 import pytest
 
@@ -35,8 +35,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import is_known_error
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
@@ -73,22 +75,6 @@ _MLDSA_INVALID_PUBLIC_KEY_FLAGS = frozenset(
 
 def _has_flag(vec: dict[str, Any], flags: frozenset[str]) -> bool:
     return bool(flags.intersection(vec.get("flags", [])))
-
-
-def _classify_valid_verify_reject(
-    exc: AssertionError,
-    *,
-    label: str,
-    summary: str,
-    source: str | None = None,
-    vector_id: str | None = None,
-) -> NoReturn:
-    """Route a valid-vector verify reject without catching harness failures."""
-    if not isinstance(exc, CkrAssertionError):
-        raise exc
-    fail_if_called_invalid(exc, label=label, summary=summary, source=source, vector_id=vector_id)
-    signature_rejected_or_xfail(exc, label)
-    raise exc
 
 
 def _load_mldsa_vectors() -> list[tuple[str, dict[str, Any]]]:
@@ -201,7 +187,7 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
             )
     except CkrAssertionError as exc:
         if result == "valid":
-            _classify_valid_verify_reject(
+            judge_refused_genuine(
                 exc,
                 label=f"ML_DSA:{vec_id}",
                 summary=f"Valid ML-DSA sig {vec_id} rejected: {exc}",

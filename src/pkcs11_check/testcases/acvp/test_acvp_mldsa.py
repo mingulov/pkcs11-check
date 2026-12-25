@@ -58,7 +58,10 @@ from pkcs11_check.testcases._local_verify import (
     read_value_if_given,
     require_ml_dsa_signature,
 )
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp._mldsa_helpers import (
     EXTERNAL_MU,
@@ -401,6 +404,10 @@ class TestMlDsaSigVer:
                     mech_param=mech_param,
                 )
             except AssertionError as exc:
+                if vec["expected_pass"]:
+                    judge_refused_genuine(
+                        exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                    )
                 if is_known_error(exc, {CKR_MECHANISM_PARAM_INVALID}):
                     xfail_as(
                         "not_operational",
@@ -410,8 +417,6 @@ class TestMlDsaSigVer:
                         source=vec.get("_source"),
                         vector_id=vec.get("_vector_id"),
                     )
-                if vec["expected_pass"]:
-                    _xfail_if_mldsa_runtime_reject(exc, f"{vec_id}: valid signature verification")
                 verified = signature_rejected_or_xfail(exc, vec_id)
 
             if not vec["expected_pass"] and verified:

@@ -16,16 +16,14 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import DID_AS_MUCH, CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa_keys
 from pkcs11_check.testcases import _genuine_data as genuine
 from pkcs11_check.testcases import _genuine_step as genuine_step
+from pkcs11_check.testcases import _signature_policy as policy
 from pkcs11_check.testcases import test_eddsa_public_key_encoding as eddsa_encoding
 from pkcs11_check.testcases._operability import Operability, OperabilityResult
 from pkcs11_check.testcases.acvp import test_acvp_rsa as acvp_rsa
-from pkcs11_check.testcases.wycheproof import test_wycheproof as wycheproof
-from pkcs11_check.testcases.wycheproof import test_wycheproof_ed25519 as ed25519_vectors
-from pkcs11_check.testcases.wycheproof import test_wycheproof_mldsa as mldsa_vectors
-from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa as rsa_vectors
 from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_vectors
 from tests.test_genuine_data import refusal, verdict
 from tests.test_vendor_code_sites import gives, refusing, replace
@@ -236,17 +234,110 @@ def test_an_unsupported_pss_vector(monkeypatch: pytest.MonkeyPatch, raw: bool, c
     assert verdict(call) == ("xfail", "not_operational")
 
 
-@pytest.mark.parametrize("module", [wycheproof, ed25519_vectors, mldsa_vectors, rsa_vectors])
+# --- The refusal of a genuine signature -------------------------------------------------------
+
+_DEVICE = int(ck.CKR_DEVICE_ERROR)
+
+
+def _refuse(code: int, function: str = "C_Verify", *, worked: bool = False) -> Any:
+    """The module refuses, maybe after it verified as much with the same mechanism.
+
+    The call layer cannot know that a published signature is good.
+    """
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        error = refusal(code, function)
+        error.may_be_wrong = True
+        error.did_before = DID_AS_MUCH
+        error._contradicts = worked
+        raise error
+
+    return refuse
+
+
+def _judged(judge: Any, code: int, function: str = "C_Verify", **how: Any) -> Any:
+    def call() -> None:
+        try:
+            _refuse(code, function, **how)()
+        except CkrAssertionError as exc:
+            judge(exc, "tc1")
+
+    return verdict(call)
+
+
 @pytest.mark.parametrize(
-    ("code", "wanted"), [(_INVALID, "fail"), (_LENGTH, "fail"), (_LIMITS[0], "xfail")]
+    ("code", "function", "worked", "wanted"),
+    [
+        (_INVALID, "C_Verify", False, _WRONG),
+        (_LENGTH, "C_Verify", False, _WRONG),
+        (_INVALID, "C_VerifyInit", False, ("fail", "self_contradiction")),
+        (_LIMITS[0], "C_VerifyInit", False, ("xfail", "not_operational")),
+        (_LIMITS[1], "C_VerifyInit", False, ("xfail", "not_operational")),
+        (_LIMITS[0], "C_VerifyInit", True, ("fail", "self_contradiction")),
+        (_DEVICE, "C_Verify", False, ("xfail", "not_operational")),
+        (_DEVICE, "C_Verify", True, ("fail", "self_contradiction")),
+        (0x80000105, "C_Verify", False, ("xfail", "not_operational")),
+        (0x1234, "C_Verify", False, ("fail", "self_contradiction")),
+    ],
 )
-def test_the_error_of_a_valid_vector(module: Any, code: int, wanted: str) -> None:
-    call = lambda: module._classify_valid_verify_reject(  # noqa: E731
-        refusal(code, "C_Verify"), label="tc1", summary="tc1 rejected"
-    )
-    ended, reason = verdict(call)
-    assert ended == wanted
-    assert (reason == "wrong_result") is (wanted == "fail")
+def test_a_refused_genuine_signature(
+    code: int, function: str, worked: bool, wanted: tuple[str, str]
+) -> None:
+    assert _judged(policy.judge_refused_genuine, code, function, worked=worked) == wanted
+
+
+def test_a_wrong_signature_does_not_count_against_the_module() -> None:
+    assert _judged(policy.signature_rejected_or_xfail, _DEVICE, worked=True)[0] == "xfail"
+
+
+@pytest.mark.parametrize("genuine_vector", [True, False])
+@pytest.mark.parametrize("pss", [True, False])
+def test_an_error_after_a_signature_that_worked(
+    monkeypatch: pytest.MonkeyPatch, pss: bool, genuine_vector: bool
+) -> None:
+    call = _acvp(monkeypatch, pss, genuine_vector, verify_single=_refuse(_DEVICE, worked=True))
+    assert verdict(call)[0] == ("fail" if genuine_vector else "xfail")
+    result = "valid" if genuine_vector else "invalid"
+    call = _pss_vector(monkeypatch, pss, result, _refuse(_DEVICE, worked=True))
+    assert verdict(call)[0] == ("fail" if genuine_vector else "xfail")
+
+
+#: Tests that only ever verify a wrong signature, or one over other data.
+_ONLY_WRONG_SIGNATURES = frozenset(
+    {
+        "_assert_invalid_signature_rejected",
+        "_dsa_invalid_verify_rejected_or_xfail",
+        "test_rsa_wrong_data_verify_fails",
+        "test_tampered_data_fails",
+        "test_tampered_data_fails_verify",
+    }
+)
+
+
+def test_every_judge_of_wrong_signatures_has_one_for_genuine_ones() -> None:
+    """A test with both must not judge a refused genuine signature like a wrong one."""
+    folder = Path(genuine.__file__).parent
+    found = []
+    for path in sorted(folder.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        functions = {
+            node.name: {
+                call.func.id
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            }
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+        }
+        judges = {name for name, calls in functions.items() if "judge_refused_genuine" in calls}
+        found += [
+            f"{path.name}:{name}"
+            for name, calls in functions.items()
+            if "signature_rejected_or_xfail" in calls
+            and name not in _ONLY_WRONG_SIGNATURES
+            and not calls & (judges | {"judge_refused_genuine"})
+        ]
+    assert found == []
 
 
 # --- The forms of an EdDSA key ---------------------------------------------------------------

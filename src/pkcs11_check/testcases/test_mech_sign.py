@@ -495,6 +495,7 @@ def _run_asymmetric_sign_kat(
                     mech_param=mech_param,
                 )
             except CkrAssertionError as exc:
+                exc.may_be_wrong = False  # it is a published signature
                 label = f"{entry.mech_name}:kat-verify"
                 source = getattr(config, "vector_file", None)
                 if exc.rv == CKR_OPERATION_NOT_VALIDATED or deferred is None:

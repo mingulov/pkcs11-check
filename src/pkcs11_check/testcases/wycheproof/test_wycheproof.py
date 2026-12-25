@@ -64,10 +64,12 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_secret_key
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -188,22 +190,6 @@ def _classify_negative_reject(
     if not isinstance(exc, CkrAssertionError):
         raise exc
     reject_or_classify(exc, expected_rvs, label=label, kind="crypto")
-
-
-def _classify_valid_verify_reject(
-    exc: AssertionError,
-    *,
-    label: str,
-    summary: str,
-    source: str | None = None,
-    vector_id: str | None = None,
-) -> NoReturn:
-    """Route a valid-vector verify reject without catching harness failures."""
-    if not isinstance(exc, CkrAssertionError):
-        raise exc
-    fail_if_called_invalid(exc, label=label, summary=summary, source=source, vector_id=vector_id)
-    signature_rejected_or_xfail(exc, label)
-    raise exc
 
 
 # --- AES-GCM ---
@@ -566,7 +552,7 @@ class TestECDSAP256Wycheproof:
                 )
         except CkrAssertionError as exc:
             if result == "valid":
-                _classify_valid_verify_reject(
+                judge_refused_genuine(
                     exc,
                     label="ECDSA",
                     summary=f"Valid ECDSA sig tc{vec['tcId']} rejected by module",
@@ -760,7 +746,7 @@ class TestECDSAP384Wycheproof:
                 )
         except CkrAssertionError as exc:
             if result == "valid":
-                _classify_valid_verify_reject(
+                judge_refused_genuine(
                     exc,
                     label="ECDSA-P384",
                     summary=f"Valid ECDSA P-384 sig tc{vec['tcId']} rejected",
@@ -845,10 +831,12 @@ class TestRSASigWycheproof:
                 )
         except CkrAssertionError as exc:
             if result == "valid":
-                _xfail_if_generic_runtime_reject(
+                judge_refused_genuine(
                     exc,
-                    f"RSA PKCS#1 tc{vec['tcId']}",
-                    "RSA PKCS#1 verify",
+                    label="SHA256_RSA_PKCS",
+                    summary=f"Valid RSA sig tc{vec['tcId']} rejected by module",
+                    source=vec.get("_source"),
+                    vector_id=vec.get("_vector_id"),
                 )
             signature_rejected_or_xfail(exc, f"tc{vec['tcId']}")
         finally:

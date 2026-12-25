@@ -101,7 +101,7 @@ def test_module_key_handle_invalid_returns_none(monkeypatch: pytest.MonkeyPatch)
     assert get_records() == []
 
 
-# (e) module raises OPERATION_ACTIVE -> routes through signature_rejected_or_xfail
+# (e) module raises OPERATION_ACTIVE -> routes through judge_refused_genuine
 # (NOT a bare re-raise of CkrAssertionError). Asserted via spy + xfail outcome.
 def test_module_operation_active_routes_to_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     clear()
@@ -114,7 +114,7 @@ def test_module_operation_active_routes_to_policy(monkeypatch: pytest.MonkeyPatc
         # mirror the real helper for a non-clean reject CKR: xfail (never re-raise)
         xfail_as("nonspec_reject", kind="metadata", label=label, summary=f"{label}: spy")
 
-    monkeypatch.setattr(_local_verify, "signature_rejected_or_xfail", spy)
+    monkeypatch.setattr(_local_verify, "judge_refused_genuine", spy)
 
     with pytest.raises(XFailed):
         _call(lambda: True)
@@ -126,7 +126,7 @@ def test_module_operation_active_routes_to_policy(monkeypatch: pytest.MonkeyPatc
 
 
 def test_module_operation_active_real_helper_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the real signature_rejected_or_xfail, OPERATION_ACTIVE -> xfail, not a re-raise."""
+    """With the real judge_refused_genuine, OPERATION_ACTIVE -> xfail, not a re-raise."""
     clear()
     _patch_verify_single(monkeypatch, _ckr(CKR_OPERATION_ACTIVE))
     with pytest.raises(XFailed):

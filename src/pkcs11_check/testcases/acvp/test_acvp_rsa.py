@@ -62,7 +62,10 @@ from pkcs11_check.testcases._operability import (
 )
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._rsa_pss_operability import pss_combo_operability
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import (
     load_siggen_pkcs15_vectors,
@@ -423,6 +426,10 @@ class TestRsaSigVer:
                     rs.raw, rs.sh, pub_key, mech_int, vec["message"], vec["signature"]
                 )
             except AssertionError as exc:
+                if expected_pass:
+                    judge_refused_genuine(
+                        exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                    )
                 verified = signature_rejected_or_xfail(exc, vec_id)
 
             if not expected_pass and verified:
@@ -494,6 +501,10 @@ class TestRsaSigVer:
                     mech_param=mech_param,
                 )
             except AssertionError as exc:
+                if expected_pass:
+                    judge_refused_genuine(
+                        exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                    )
                 if is_known_error(exc, {CKR_MECHANISM_PARAM_INVALID}):
                     xfail_as(
                         "not_operational",

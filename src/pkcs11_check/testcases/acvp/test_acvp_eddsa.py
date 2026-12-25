@@ -58,6 +58,7 @@ from pkcs11_check.testcases._provisioning import provision_ec_private_key
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
+    judge_refused_genuine,
     signature_rejected_or_xfail,
 )
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
@@ -425,6 +426,10 @@ def test_acvp_eddsa_sigver(p11_module_session: Any, vec_id: str, vec: dict[str, 
                 signature=vec["sig"],
             )
         except AssertionError as exc:
+            if vec["expected_pass"]:
+                judge_refused_genuine(
+                    exc, vec_id, source=vec.get("_source"), vector_id=vec.get("_vector_id")
+                )
             if is_known_error(exc, {CKR_MECHANISM_PARAM_INVALID}):
                 xfail_as(
                     "not_operational",

@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._local_verify import ecdsa_der_local, ecdsa_local
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
+from pkcs11_check.testcases._signature_policy import judge_refused_genuine
 from pkcs11_check.testcases._well_formed import is_device_or_general_error, remembered_request
 from pkcs11_check.testcases.conftest import (
     import_ec_public_key_negotiated,
@@ -114,7 +115,7 @@ _CCTV_ECDSA_RUNTIME_REJECT_CKRS = (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     # Module-verify-unusable codes (a module that advertises ECDSA verify but
     # cannot use the imported key handle / size for C_Verify) -> not_operational,
-    # matching the shared sigver classification (signature_rejected_or_xfail).
+    # matching the shared sigver classification (judge_refused_genuine).
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -196,12 +197,11 @@ def test_rfc6979_ecdsa_verify(p11_raw_session: Any) -> None:
         try:
             verified = verify_single(rs.raw, rs.sh, pub_key, CKM_ECDSA_SHA256, _MSG, _EXPECTED_SIG)
         except AssertionError as exc:
-            xfail_if_known_ckr(
+            judge_refused_genuine(
                 exc,
-                _CCTV_ECDSA_RUNTIME_REJECT_CKRS,
-                "ECDSA_SHA256 verify is not operational for CCTV RFC6979",
+                "ECDSA_SHA256:verify (RFC6979 CCTV vector)",
+                refusals=_CCTV_ECDSA_RUNTIME_REJECT_CKRS,
             )
-            raise
         if not verified:
             fail_as(
                 "wrong_result",

@@ -36,8 +36,11 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
-from pkcs11_check.testcases.conftest import reject_or_classify, xfail_if_known_ckr
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
+from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
@@ -175,12 +178,7 @@ if _ALL_DSA_VECTORS:
 
 def _xfail_if_dsa_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
     """Classify advertised DSA verify runtime rejects as findings."""
-    xfail_if_known_ckr(
-        exc,
-        _DSA_RUNTIME_REJECT_CKRS,
-        f"{label}: advertised DSA verify is not operational",
-    )
-    raise exc
+    judge_refused_genuine(exc, label, refusals=_DSA_RUNTIME_REJECT_CKRS)
 
 
 @pytest.mark.parametrize("vec_id,vec", _ALL_DSA_VECTORS, ids=[v[0] for v in _ALL_DSA_VECTORS])
