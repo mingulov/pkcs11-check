@@ -204,7 +204,7 @@ def _right_end(
     if mech.mechanism == CKM_AES_CTR:
         counter = (int.from_bytes(_AES_IV, "big") + start // 16).to_bytes(16, "big")
         return Cipher(algorithms.AES(value), modes.CTR(counter)).encryptor().update(bytes(size))
-    block = Cipher(algorithms.AES(value), modes.ECB()).encryptor()
+    block = Cipher(algorithms.AES(value), modes.ECB()).encryptor()  # nosec B305
     if mech.mechanism == CKM_AES_CFB128 and not encrypt:
         return (block.update(bytes(16)) * (size // 16 + 1))[:size]
     if mech.mechanism == CKM_AES_CFB8:

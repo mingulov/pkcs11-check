@@ -62,7 +62,7 @@ def _output(name: str, encrypt: bool, key: bytes = _KEY) -> bytes:
         return bytes(cipher.encryptor().update(bytes(_LENGTH)))
     if name == "ctr":
         return Cipher(algorithms.AES(key), modes.CTR(iv)).encryptor().update(bytes(_LENGTH))
-    block = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    block = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
     step = 1 if name == "cfb8" else 16
     made, register = bytearray(), iv
     while len(made) < _LENGTH:
@@ -171,7 +171,7 @@ def test_zeros_are_not_an_output_but_for_one_mode(capsys: pytest.CaptureFixture[
 
 
 def _first_byte(key: bytes) -> int:
-    return Cipher(algorithms.AES(key), modes.ECB()).encryptor().update(bytes(16))[0]
+    return Cipher(algorithms.AES(key), modes.ECB()).encryptor().update(bytes(16))[0]  # nosec B305
 
 
 # --- the value of the key -------------------------------------------------------------------
