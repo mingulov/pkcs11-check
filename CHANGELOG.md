@@ -1,12 +1,20 @@
 # Changelog
 
+## [0.4.1] - 2026-12-26
+
+Not published on PyPI; it is part of the upgrade to the next published version.
+
+### Changed
+
+- Internal: the project's own CI runs in about half the time.
+
 ## [0.4.0] - 2026-12-26
 
 Provider Behavior Profile release. It adds a way to measure selected
 behavior of a module, several ways to split a run, and many new and
 stricter checks. Results, exit codes and settings differ from 0.3.5: read the
-next three sections before you upgrade. Versions 0.3.6 to 0.3.17 were not published on PyPI,
-so their entries below are part of this upgrade too.
+next three sections before you upgrade. Versions 0.3.6 to 0.4.0 were not published on PyPI,
+so their entries are part of the upgrade to the next published version.
 
 ### Behaviour changes
 
