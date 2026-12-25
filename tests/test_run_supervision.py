@@ -194,6 +194,29 @@ def test_another_exit_code_after_the_tests_is_a_crash_of_the_module(
     assert f"exit code {code}" in (tmp_path / "out" / "j.xml").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("rv", "counts"), [(0, (0, 2)), (5, (1, 3))])
+def test_a_refused_final_finalize_is_one_error(
+    tmp_path: Path, rv: int, counts: tuple[int, int]
+) -> None:
+    body = f"""
+import pytest
+import pkcs11_check.plugin as plugin
+
+class Raw:
+    def available_function_names(self): return set()
+    def C_Finalize(self, _): return {rv}
+
+@pytest.fixture(autouse=True)
+def module(request): request.config.stash[plugin._RAW_INSTANCE] = Raw()
+
+def test_second(): pass
+"""
+    status, payload = _json(tmp_path, body)
+    summary = payload["summary"]
+    assert (status, summary["error"], summary["total"]) == (int(rv != 0), *counts)
+    assert summary["incomplete"] is False
+
+
 @pytest.mark.parametrize(("code", "status"), [(1, 1), (3, 2), (5, 1)])
 def test_another_exit_code_without_the_module_is_an_incomplete_run(
     tmp_path: Path, code: int, status: int

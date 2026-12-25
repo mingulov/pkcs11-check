@@ -2275,13 +2275,15 @@ def _ensure_nonisolated_completion_record(
     completion = SessionCompletionTracker()
     first_target: str | None = None
     running: str | None = None
-    has_harness_error = False
+    has_harness_error = finalize_refused = False
     for record in iter_report_log_records(report_path, on_invalid=completion.invalidate):
         completion.observe(record)
         report_type = record.get("$report_type")
         running = running or running_test([record])
         if report_type == "HarnessError":
             has_harness_error = True
+        elif report_type == "TeardownFinalize":
+            finalize_refused = record.get("outcome") not in (None, "ok")
         elif first_target is None and report_type in {"TestReport", "CollectReport"}:
             nodeid = record.get("nodeid")
             if isinstance(nodeid, str) and nodeid:
@@ -2291,7 +2293,11 @@ def _ensure_nonisolated_completion_record(
         and completion.complete
         and completion.starts == 1
         and completion.finishes == 1
-        and completion.single_exitstatus == returncode
+        # A refused final C_Finalize has its own record and changes the exit code to 1.
+        and (
+            completion.single_exitstatus == returncode
+            or (finalize_refused and (returncode, completion.single_exitstatus) == (1, 0))
+        )
     )
     if verified:
         return True
