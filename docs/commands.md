@@ -682,8 +682,10 @@ forms, for the totals and for crash and timeout findings; without it the report 
 form; a plain name, because the files get it), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
 `PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2).
 
-Writes for each provider `<provider>.md`, the report; `<provider>.xfail.md`, all expected
-failures by function, mechanism and return code (the report shows the most frequent ones); and
+Writes for each provider `<provider>.md`, the report; `<provider>.fail.md`, every different text
+of the failures and crashes with a test of each test function (the report shortens long groups);
+`<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
+shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).

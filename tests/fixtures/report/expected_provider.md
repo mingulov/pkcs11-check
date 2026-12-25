@@ -18,7 +18,7 @@ This report is produced by an automated suite and is not hand-verified: it can b
 
 ### crypto · accepted_invalid
 [2] C_Verify CKM_ECDSA_SHA256 - ECDSA accepts forged signature
-  want CKR_SIGNATURE_INVALID · got CKR_OK · PKCS#11 v3.2 §6.8 · tests/test_acvp_ecdsa.py::test_sigver[tc1] · repro acvp [tc1 tc2]
+  want CKR_SIGNATURE_INVALID · got CKR_OK · PKCS#11 v3.2 §6.8 · tests/test_acvp_ecdsa.py::test_sigver[tc1] (+1 more test) · repro acvp [tc1 tc2]
 
 ### crypto · wrong_result
 [1] C_Decrypt CKM_RSA_PKCS_OAEP - RSA-OAEP decrypt returns wrong plaintext
@@ -43,7 +43,7 @@ This report is produced by an automated suite and is not hand-verified: it can b
   PKCS#11 v3.2 §6.7 · (soft-token caveat) · tests/test_rsa_oracle.py::test_padding
 
 ### other · unclassified
-[1] - raw pytest.fail with no classification
+[1] test_legacy_unmigrated.py - raw pytest.fail with no classification
   -> MANUAL_REVIEW · tests/test_legacy_unmigrated.py::test_old
 
 ## capability gaps

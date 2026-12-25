@@ -46,6 +46,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
 )
+from pkcs11_check.report.sanitize import finding_text, text_pattern
 
 # How many sample nodeids / vector ids to retain per group.
 _MAX_NODEIDS = 5
@@ -352,6 +353,7 @@ def _new_group(rec: dict[str, Any], test_file: str) -> dict[str, Any]:
         "detail": rec.get("detail"),
         "count": 0,
         "nodeids": [],
+        "texts": {},
         "vector_ids": [],
         "sources": [],
         "param_breakdown": {},
@@ -409,6 +411,17 @@ def _accumulate(
             counts["size_recorded" if numeric else "size_unrecorded"] += 1
     if nodeid and len(group["nodeids"]) < _MAX_NODEIDS and nodeid not in group["nodeids"]:
         group["nodeids"].append(nodeid)
+    text = finding_text(rec)
+    entry = group["texts"].setdefault(
+        text_pattern(text), {"text": text, "count": 0, "tests": {}, "_nodeids": set()}
+    )
+    entry["count"] += 1
+    if nodeid and nodeid not in entry["_nodeids"]:
+        entry["_nodeids"].add(nodeid)
+        function = entry["tests"].setdefault(
+            nodeid.split("[", 1)[0], {"nodeid": nodeid, "cases": 0}
+        )
+        function["cases"] += 1
     vid = rec.get("vector_id")
     if vid is not None:
         group["_vector_id_set"].add(str(vid))
@@ -450,6 +463,10 @@ def _accumulate(
 
 def _finalize(group: dict[str, Any]) -> dict[str, Any]:
     """Turn accumulators into sorted, capped public fields."""
+    group["texts"] = [
+        {"text": entry["text"], "count": entry["count"], "tests": list(entry["tests"].values())}
+        for entry in sorted(group["texts"].values(), key=lambda entry: -entry["count"])
+    ]
     vids = sorted(group.pop("_vector_id_set"))
     if len(vids) > _MAX_VECTOR_IDS:
         shown = vids[:_MAX_VECTOR_IDS]
@@ -482,7 +499,9 @@ def extract_groups(
 
     Returns a list of group dicts, each with classification-occurrence ``count``, sample
     ``nodeids``, sorted unique ``vector_ids`` (capped, with a ``+N`` overflow marker),
-    ``sources``, first-member metadata
+    ``sources``, every different text of its findings (``texts``: the first text with the
+    same :func:`~pkcs11_check.report.sanitize.text_pattern`, its count, and for each test
+    function one test and the number of its cases), first-member metadata
     (severity/summary/spec_ref/reason/kind/operation/mechanism/expected_ckr/actual_ckr/detail),
     and additive F11 observability metadata (``phase_counts``, ``target_counts``,
     ``attempt_counts``, ``unattributed_count``, ``exact_duplicate_count``).

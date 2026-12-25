@@ -15,6 +15,7 @@ Multiple providers (repeat ``--report-log NAME=path``; ``--results-json`` too)::
 Also callable as ``python -m pkcs11_check.report``.
 
 For each provider this writes ``<out>/<provider>.md`` (render),
+``<out>/<provider>.fail.md`` (every different failure and crash),
 ``<out>/<provider>.xfail.md`` (all expected failures) and
 ``<out>/<provider>.jsonl`` (one enriched group per line). With more than one
 provider it also writes ``<out>/_index.md`` (counts table + top themes + links)
@@ -55,7 +56,13 @@ from pkcs11_check.report.extract import (
 from pkcs11_check.report.extract import (
     extract_groups,
 )
-from pkcs11_check.report.render import render_provider, render_xfails, xfail_file_name
+from pkcs11_check.report.render import (
+    fail_file_name,
+    render_failures,
+    render_provider,
+    render_xfails,
+    xfail_file_name,
+)
 
 _DISCLAIMER = (
     "> These are pkcs11-check's observations under a software-token threat model"
@@ -464,11 +471,13 @@ def _write_provider(
     (out_dir / f"{provider}.md").write_text(
         _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
     )
-    (out_dir / xfail_file_name(provider)).write_text(
-        _DISCLAIMER + "\n\n" + render_xfails(provider, groups),
-        encoding="utf-8",
-        errors=UNENCODABLE,
-    )
+    for name, text in (
+        (fail_file_name(provider), render_failures(provider, groups)),
+        (xfail_file_name(provider), render_xfails(provider, groups)),
+    ):
+        (out_dir / name).write_text(
+            _DISCLAIMER + "\n\n" + text, encoding="utf-8", errors=UNENCODABLE
+        )
     with (out_dir / f"{provider}.jsonl").open("w", encoding="utf-8", errors=UNENCODABLE) as fh:
         for group in groups:
             fh.write(json.dumps(group, sort_keys=True, ensure_ascii=False) + "\n")
