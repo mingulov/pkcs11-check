@@ -1031,6 +1031,10 @@ _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "loader: C_GetInterface/C_GetFunctionList recorded as pairs at the call site",
     ),
+    ("testcases/_probes/honeypot.py", "_repeat_memory"): (
+        1,
+        "the C library's mmap; no PKCS#11 module",
+    ),
     ("testcases/_probes/raw_session.py", "_load_cdll"): (
         1,
         "the caller wraps: probe_main_raw applies _CountingCDLL",

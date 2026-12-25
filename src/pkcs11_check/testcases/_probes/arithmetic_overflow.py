@@ -1090,13 +1090,15 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
                 f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
                 flush=True,
             )
-        note_large_request(op)
         if op == "C_GetAttributeValue":
+            note_large_request("C_GetAttributeValue")
             rv = raw.C_GetAttributeValue(sh, base_object, ctypes.pointer(attr), 1)
         elif op == "C_SetAttributeValue":
+            note_large_request("C_SetAttributeValue")
             rv = raw.C_SetAttributeValue(sh, base_object, ctypes.pointer(attr), 1)
         else:
             handle = CK_OBJECT_HANDLE(0)
+            note_large_request("C_CreateObject")
             rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
         print(f"rv={int(rv)}")
     finally:
