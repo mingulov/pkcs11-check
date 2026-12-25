@@ -5524,7 +5524,8 @@ def test_qc4b_unwrap_refuse_zero_delta_passes(family: str, malformation: str) ->
     assert record.actual_ckr == ckr_name(_TEMPLATE_INCONSISTENT), record.summary
     assert (record.detail or {}).get("inventory_delta") == 0, record.detail
     assert len(fake.unwrap_calls) == 2, "legal control must run before the attempt"
-    assert len(fake.keypair_calls) == 1, "blob source pair must be generated"
+    generated = 0 if family == "rsa" else 1
+    assert len(fake.keypair_calls) == generated, "only the RSA key to wrap is a fixed one"
     _assert_cleaned_up(fake)
     _assert_no_secret_bytes()
 
@@ -5751,7 +5752,7 @@ def test_qc4b_unwrap_pqc_trusted_verify_refused_is_unproved() -> None:
 
 
 def test_qc4b_unwrap_source_keygen_refused_voids() -> None:
-    fake = _PolicyFake(keypair_script=[_FUNCTION_FAILED])
+    fake = _PolicyFake(create_script=[_FUNCTION_FAILED], keypair_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     _assert_xfail_record("not_operational")
     _assert_nothing_leaked(fake)
@@ -5765,10 +5766,22 @@ def test_qc4b_unwrap_blob_wrap_refused_voids() -> None:
 
 
 def test_qc4b_unwrap_setup_import_refused_voids() -> None:
-    fake = _PolicyFake(create_script=[_FUNCTION_FAILED])
+    fake = _PolicyFake(create_script=[None, _FUNCTION_FAILED])
     assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
     _assert_xfail_record("not_operational")
-    _assert_nothing_leaked(fake)
+    _assert_cleaned_up(fake)
+
+
+@pytest.mark.parametrize("imports", [True, False])
+def test_the_text_speaks_of_chance_only_for_a_generated_key(imports: bool) -> None:
+    fake = _PolicyFake(
+        create_script=[None if imports else _FUNCTION_FAILED],
+        wrap_script=[int(CKR_DATA_LEN_RANGE)],
+    )
+    assert_xfails(_qc4b_unwrap, _rs(fake), "rsa", "swap_secret_class_asym_type")
+    summary = _assert_xfail_record("not_operational").summary
+    assert ("differs between generated keys" in summary) is not imports
+    assert len(fake.keypair_calls) == (0 if imports else 1)
 
 
 def test_qc4b_unwrap_kek_requests_unwrap_permission() -> None:
@@ -5779,7 +5792,7 @@ def test_qc4b_unwrap_kek_requests_unwrap_permission() -> None:
     except XFailed:
         pass
     assert fake.create_templates, "KEK import must precede the unwrap control"
-    kek_template = fake.create_templates[0]
+    kek_template = fake.create_templates[1]  # after the key to wrap
     assert int(CKA_UNWRAP) in kek_template, kek_template
     assert _decode_bool(kek_template[int(CKA_UNWRAP)]) is True, kek_template
 

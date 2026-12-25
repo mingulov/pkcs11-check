@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
 )
@@ -462,6 +463,7 @@ def test_unwrap_cell_with_another_rsa_size_still_judges_the_module(
         lambda *_a: {"min_key_size": 3072, "max_key_size": 4096, "flags": 0},
     )
     fake = _PolicyFake(
+        create_script=[int(CKR_FUNCTION_NOT_SUPPORTED)],  # so a key must be generated
         keypair_script=[int(CKR_ATTRIBUTE_VALUE_INVALID), None],
         unwrap_script=[None, 0xD1],  # CKR_TEMPLATE_INCONSISTENT
         leak_labeled=_attempt_label("unwrap", *cell) if violating else None,

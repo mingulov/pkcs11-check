@@ -200,6 +200,7 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_128S,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
+    CKR_DATA_LEN_RANGE,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -242,7 +243,11 @@ from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
 )
 from pkcs11_check.testcases._x931 import x931_sign_input
-from pkcs11_check.testcases.conftest import skip_refused, skip_unless_create_object_supported
+from pkcs11_check.testcases.conftest import (
+    import_rsa_private_key_negotiated,
+    skip_refused,
+    skip_unless_create_object_supported,
+)
 
 
 @dataclass(frozen=True)
@@ -5636,6 +5641,49 @@ def _generate_family_source(
         void_qc4_setup_exc(exc, (), label=op_label, operation="C_GenerateKeyPair")
 
 
+#: A public 2048-bit test key. Its PKCS#8 encoding has 1216 bytes, a multiple of 8.
+_WRAP_TEST_RSA_P = int(
+    "ff0ff3986868b4a294b3bc8eb5a4503c755dd2170b2fbefeb43cfb94f17b8931"
+    "29e9e8243acc0b1a4bd37b13df531d6297dab480c57e7433c82e737ddaaa4869"
+    "ec9a88b06538ee06890c15383e11e42f1672a43cd8b31778272f86ae42365494"
+    "b663643c90a6ccefab6bc9d83df7cade03aa049dd74f8a17e812fcac24fee30d",
+    16,
+)
+_WRAP_TEST_RSA_Q = int(
+    "d974646210e6b2548bc70c64310a99e6d932123e6d198358143958b3b8c8d799"
+    "f8a98ac0056308a1bc8d1be9db6fe4b9b3fd04a452c8b42cf1aa1915698376ec"
+    "a31f357e13ebe170322a712a4962acd87863ef973c65dae009d74928e8c2c151"
+    "6018f304f271c7bed63c6eeaae4f7746a4282cbc849a4657d6b5e4aa48e24ab7",
+    16,
+)
+
+
+def _rsa_source_to_wrap(rs: Any, *, label: str) -> tuple[int, int]:
+    """An RSA key to wrap: always the same one, or a generated one if that is refused.
+
+    CKM_AES_KEY_WRAP pads with zeros (v3.2 section 6.16.3), and a module that does not can
+    wrap only some generated keys: the length of the encoding differs from key to key.
+    """
+    p, q, e = _WRAP_TEST_RSA_P, _WRAP_TEST_RSA_Q, 65537
+    d = pow(e, -1, (p - 1) * (q - 1))
+    try:
+        handle = import_rsa_private_key_negotiated(
+            rs,
+            n=(p * q).to_bytes(256),
+            e=e.to_bytes(3),
+            d=d.to_bytes(256),
+            p=p.to_bytes(128),
+            q=q.to_bytes(128),
+            dmp1=(d % (p - 1)).to_bytes(128),
+            dmq1=(d % (q - 1)).to_bytes(128),
+            iqmp=pow(q, -1, p).to_bytes(128),
+            attrs={CKA_SIGN: True, CKA_DECRYPT: True, CKA_LABEL: f"{label}-src-priv"},
+        )
+    except CkrAssertionError:
+        return _generate_family_source(rs, "rsa", None, label=label, advertised_size=True)
+    return 0, handle
+
+
 def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
     label = f"C_UnwrapKey malformed {family}/{malformation}"
     if not rs.has_mechanism("AES_KEY_WRAP"):
@@ -5652,9 +5700,10 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
     src_priv = 0
     kek = 0
     try:
-        src_pub, src_priv = _generate_family_source(
-            rs, family, pqc, label=label, advertised_size=True
-        )
+        if family == "rsa":
+            src_pub, src_priv = _rsa_source_to_wrap(rs, label=label)
+        else:
+            src_pub, src_priv = _generate_family_source(rs, family, pqc, label=label)
         kek = _import_constrained_aes(
             rs,
             QC4_AES_BASE,
@@ -5676,14 +5725,12 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
             blob = wrap_key(rs.raw, rs.sh, kek, src_priv, CKM_AES_KEY_WRAP)
         except CkrAssertionError as exc:
             chance = ""
-            if family == "rsa" and exc.rv == CKR_KEY_SIZE_RANGE:
-                # The mechanism zero pads (v3.2 section 6.16.3); a module that does
-                # not can wrap only some generated keys, so this cell varies by run.
+            if src_pub and family == "rsa" and exc.rv in (CKR_KEY_SIZE_RANGE, CKR_DATA_LEN_RANGE):
                 chance = " (an RSA key's encoded length differs between generated keys)"
             void_qc4_setup_exc(
                 exc,
                 (),
-                label=f"{label} blob premise{chance}",
+                label=f"{label}: wrapping of the valid key{chance}",
                 operation="C_WrapKey",
                 mechanism="CKM_AES_KEY_WRAP",
             )
