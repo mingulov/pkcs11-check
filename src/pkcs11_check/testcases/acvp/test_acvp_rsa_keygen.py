@@ -66,6 +66,7 @@ from pkcs11_check.testcases._attribute_values import (
     delivery_unproved,
     refusal_for,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
@@ -229,8 +230,10 @@ class TestRsaKeyGen:
             # Verify key works with a basic sign/verify operation
             test_msg = b"RSA KeyGen ACVP test vector"
             sig = sign_single(rs.raw, rs.sh, priv_key, CKM_SHA256_RSA_PKCS, test_msg)
-            assert verify_single(rs.raw, rs.sh, pub_key, CKM_SHA256_RSA_PKCS, test_msg, sig), (
-                f"{vec_id}: Sign/verify roundtrip failed"
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub_key, CKM_SHA256_RSA_PKCS, test_msg, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
+                label=vec_id,
             )
             _require_signature_of_the_key(rs, pub_key, test_msg, sig, f"{vec_id}: generated key")
 
@@ -519,8 +522,10 @@ class TestRsaKeyGenBySize:
             # Verify key works
             test_msg = f"RSA {bits}-bit test".encode()
             sig = sign_single(rs.raw, rs.sh, priv_key, CKM_SHA256_RSA_PKCS, test_msg)
-            assert verify_single(rs.raw, rs.sh, pub_key, CKM_SHA256_RSA_PKCS, test_msg, sig), (
-                f"RSA {bits}-bit sign/verify failed"
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub_key, CKM_SHA256_RSA_PKCS, test_msg, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
+                label=f"RSA {bits}-bit",
             )
             _require_signature_of_the_key(
                 rs, pub_key, test_msg, sig, f"RSA {bits}-bit generated key"

@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_768,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.kem]
@@ -76,9 +77,10 @@ class TestMechKEM:
                 if claim_refusal_passes(exc, rs, probe_key="CKM_ML_KEM:encapsulate"):
                     return
             try:
-                dec_key = decapsulate_key(
-                    rs.raw, rs.sh, priv, CKM_ML_KEM, ct, attrs=_AES_DERIVED_ATTRS
-                )
+                with valid_key_inside("CKM_ML_KEM:decapsulate"):
+                    dec_key = decapsulate_key(
+                        rs.raw, rs.sh, priv, CKM_ML_KEM, ct, attrs=_AES_DERIVED_ATTRS
+                    )
                 try:
                     # Verify both keys produce the same encryption result
                     plaintext = b"KEM roundtrip test data!12345678"
@@ -111,9 +113,10 @@ class TestMechKEM:
             enc_key, ct = encapsulate_key(rs.raw, rs.sh, pub1, CKM_ML_KEM, attrs=_AES_DERIVED_ATTRS)
             try:
                 # Decapsulate with wrong private key -- produces a different derived key
-                dec_key_wrong = decapsulate_key(
-                    rs.raw, rs.sh, priv2, CKM_ML_KEM, ct, attrs=_AES_DERIVED_ATTRS
-                )
+                with valid_key_inside("CKM_ML_KEM:decapsulate with another key"):
+                    dec_key_wrong = decapsulate_key(
+                        rs.raw, rs.sh, priv2, CKM_ML_KEM, ct, attrs=_AES_DERIVED_ATTRS
+                    )
                 try:
                     plaintext = b"KEM wrong-key test data!12345678"
                     ciphertext = encrypt_single(rs.raw, rs.sh, enc_key, CKM_AES_ECB, plaintext)

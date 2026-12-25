@@ -1159,7 +1159,11 @@ def _check_copies_keep_restriction(
     refused = _refusal(forbidden, source)
     unusable = _refusal(forbidden, unrestricted)
     if unusable is not None:
-        fail_if_called_invalid(unusable, label=f"{label}: use of a key without the restriction")
+        fail_if_called_invalid(
+            unusable,
+            label=f"{label}: use of a key without the restriction",
+            holds_valid_key=True,
+        )
     if refused is None:
         record_as(
             "honest_deviation",

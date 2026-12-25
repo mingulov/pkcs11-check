@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
@@ -78,7 +79,10 @@ class TestDefaultToolTemplates:
             # Key must work - this is the standard tool pattern
             data = b"tool-template-test"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

@@ -62,6 +62,7 @@ from pkcs11_check.testcases._generated_key import (
     readable_instead,
     secret_key_for_mechanism,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._typed_key import typed_key_fault
@@ -354,7 +355,7 @@ class TestMultipartSign:
                 verified = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "SHA256_RSA_PKCS", "verify")
-            assert verified
+            require_verified(verified, mechanism=CKM_SHA256_RSA_PKCS)
 
         try:
             large_request(

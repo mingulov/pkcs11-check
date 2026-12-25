@@ -78,6 +78,7 @@ from pkcs11_check.testcases._ec_export import (
     read_raw_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
@@ -915,10 +916,7 @@ class TestXEdDSA:
             # Phase 6 P2: the module's own signature failing to verify with its
             # own key is a self-contradiction (crypto-correctness break) -> fail,
             # never swallowed as xfail.
-            assert result is True, (
-                "XEdDSA self-roundtrip: the module's own signature did not verify "
-                "with its own public key"
-            )
+            require_verified(result, mechanism=CKM_XEDDSA)
         finally:
             destroy_quietly(rs.raw, rs.sh, priv)
             destroy_quietly(rs.raw, rs.sh, pub)

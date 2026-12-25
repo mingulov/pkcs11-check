@@ -15,6 +15,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     attr_bytes,
     mech_ecdh_aes_kw,
     mech_gcm_message,
@@ -46,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKD_SHA256_KDF,
     CKF_UNWRAP,
     CKF_WRAP,
+    CKG,
     CKG_GENERATE,
     CKK_AES,
     CKM_AES_GCM,
@@ -64,9 +66,12 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_NOT_WRAPPABLE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._client_iv import message_params, with_any_iv
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -489,15 +494,16 @@ class TestAuthenticatedWrap:
             # Unwrap: share the wrap-side pTag so the module sees the auth tag.
             if _has_nonzero_bytes(tag):
                 unwrap_mech = mech_gcm_message_inherit_tag(CKM_AES_GCM, iv, source=wrap_mech)
-                unwrapped = unwrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    wrapped,
-                    CKM_AES_GCM,
-                    attrs=_UNWRAPPED_KEY,
-                    mech_param=unwrap_mech,
-                )
+                with valid_key_inside("CKM_AES_GCM:authenticated wrap/unwrap"):
+                    unwrapped = unwrap_key_authenticated(
+                        rs.raw,
+                        rs.sh,
+                        wrap_h,
+                        wrapped,
+                        CKM_AES_GCM,
+                        attrs=_UNWRAPPED_KEY,
+                        mech_param=unwrap_mech,
+                    )
                 try:
                     unwrapped_value = _read_attr_or_record(
                         rs.raw,
@@ -999,17 +1005,26 @@ class TestAuthenticatedWrapAAD:
             aad_x = b"context-X-" + b"\xaa" * 16
             aad_y = b"context-Y-" + b"\xbb" * 16
 
-            wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
+            def wrap(generator: CKG) -> tuple[CkrAssertionError | None, PackedMechanism, bytes]:
+                mech = message_params(generated_iv.GCM, iv, data_len=0, generator=generator)
+                try:
+                    made = wrap_key_authenticated(
+                        rs.raw, rs.sh, wrap_h, target, CKM_AES_GCM, aad=aad_x, mech_param=mech
+                    )
+                except CkrAssertionError as exc:
+                    return exc, mech, b""
+                return None, mech, made
+
+            refused, wrap_mech, wrapped = with_any_iv(
+                "C_WrapKeyAuthenticated",
+                CKM_AES_GCM,
+                wrap,
+                lambda answer: int(CKR_OK) if answer[0] is None else answer[0].rv,
+            )
+            iv = wrap_mech.buffer_bytes("iv")  # made by the module if it takes none of the client
             try:
-                wrapped = wrap_key_authenticated(
-                    rs.raw,
-                    rs.sh,
-                    wrap_h,
-                    target,
-                    CKM_AES_GCM,
-                    aad=aad_x,
-                    mech_param=wrap_mech,
-                )
+                if refused is not None:
+                    raise refused
             except AssertionError as exc:
                 # CKR_FUNCTION_NOT_SUPPORTED is capability absence (C_WrapKeyAuthenticated
                 # itself unimplemented) -- mechanism advertisement is orthogonal to function
@@ -1280,6 +1295,7 @@ class TestWrapIntegrity:
                         if original_bytes is not None
                         else _target_len(),
                         purpose="AES-KEY-WRAP unwrap of bit-flipped ciphertext",
+                        holds_valid_key=False,
                     )
                     invalid_outcome = h
                     destroy_quietly(rs.raw, rs.sh, h)
@@ -1766,6 +1782,7 @@ class TestEcdhAesKeyWrap:
                         attrs=unwrap_attrs,
                         mech_param=_ecdh_aes_kw_mech(case),
                         purpose=f"CKM_{case.short_name} unwrap of bit-flipped ciphertext",
+                        holds_valid_key=False,
                     )
                     invalid_outcome = h
                     destroy_quietly(rs.raw, rs.sh, h)

@@ -1,19 +1,23 @@
-"""Demand-zero mmap oracle proving 64-bit->32-bit truncation of output writes.
+"""C_Encrypt and C_Decrypt of more than 4 GiB in one call: all of the output has to be there.
 
-Family B of the WS2 truncation workstream (see ``test_random_length_truncation.py``
-for the proven template).  A provider that casts a 64-bit length to 32 bits writes
-only the low-32 amount while the caller declared a far larger size -- a silent,
-dangerous under-fill.  The ONLY way to PROVE this (vs a clean rejection) is the
-demand-zero ``mmap`` oracle: allocate the full 64-bit size as a ``MAP_PRIVATE |
-MAP_ANONYMOUS`` (demand-zero, lazy) buffer, run the op, and on ``CKR_OK`` sample
-bytes at an offset PAST the 32-bit boundary.  All-zero there means the provider
-wrote only the truncated amount -> ``wrong_result`` / ``crypto``.
+A provider that casts a 64-bit length to 32 bits writes only the low-32 amount and returns
+``CKR_OK`` while the caller declared a far larger size -- a silent, dangerous under-fill.
+Only the output shows it: the probe puts a pattern at an offset PAST the 32-bit boundary and
+at the end of the output buffer, and looks at both after a call that returned ``CKR_OK``.
+
+- The pattern still stands there, or only zeros: the provider did not write all of the output.
+- The end of the output is compared with what the key gives (``_probes/output_length.py``):
+  for AES-CTR, ChaCha20 and the decryption with AES-CFB the bytes are computed for that place.
+  With AES-OFB, and the encryption with AES-CFB, each block depends on the one before it, so
+  the test only checks that the last bytes follow from the bytes before them. Data that is
+  missing in the middle is not seen there, and the report says so.
+- If the module neither gives nor takes the value of a key, the end must be written.
 
 Oracle precondition -- where this oracle applies (and where it does NOT)
 -----------------------------------------------------------------------
 The random-length oracle works because for ``C_GenerateRandom`` the *requested*
 length IS the *written* length: truncating ``ulRandomLen`` directly shrinks the
-write, so a far-offset probe that stays zero proves the under-fill.  Generalising
+write, so a far-offset place that nothing was written to proves the under-fill.  Generalising
 to other ops requires the same equivalence: there must be a caller-supplied input
 length that (a) the caller sets to the oversize 64-bit value and (b) determines
 how many output bytes are written.
@@ -23,7 +27,7 @@ how many output bytes are written.
   so an oversize *input* (``ulDataLen`` / ``ulEncryptedDataLen``) drives an
   oversize *write*.  A truncating provider casts the input length to 32 bits,
   processes only the low-32 amount, and writes only that many output bytes; the
-  output probe at 1 MiB stays zero -> truncation proven.  These ARE the
+  pattern at 1 MiB stays -> truncation proven.  These ARE the
   oracle-amenable output-writing ops, implemented below.
 
 - ``C_WrapKey`` does NOT satisfy it.  Its written length is governed by the size
@@ -41,21 +45,20 @@ how many output bytes are written.
   ``CKA_VALUE_LEN`` truncation is covered by the Family-A ``accepted_invalid``
   probe, not by this output oracle.
 
-Safety: the oversize input and output buffers are ``MAP_PRIVATE | MAP_ANONYMOUS``
-demand-zero mappings, so the 4 GiB+ allocation is lazy (no physical 4 GiB).  A
-rejecting provider touches nothing; a truncating provider touches ~8 input bytes
-and writes ~8 output bytes; only a fully-honoring provider faults all pages (and
-that is the legitimate "honored" outcome, recorded as a note).  No out-of-bounds
-access occurs in any case.
+Safety: input and output have a mapping of their full length, so no access is out of bounds.
+The input is demand-zero memory that is only read, and the output region maps the same few MiB
+again and again (``_probes/honeypot.py``), so a provider that honors the full length does not
+take 4 GiB of the machine. Where a system cannot do that, only the pages that are written take
+memory.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
@@ -132,6 +135,33 @@ def _parse_prefixed_int_optional(output: str, prefix: str) -> int | None:
     return None
 
 
+#: What the probe says about the end of the output if it is not right.
+_BAD_ENDS = {
+    "unwritten": "nothing or only zeros written at offset 0x{at:x}",
+    "wrong": "at offset 0x{at:x} another byte than the key gives",
+}
+#: What it checked if the end is right.
+_GOOD_ENDS = {
+    "right": "the end of the output is what the key gives for this place",
+    "follows": (
+        "the last bytes of the output follow from the bytes before them (whether something is "
+        "missing in the middle was not checked: only a computation of all 4 GiB shows that)"
+    ),
+    "written": (
+        "the end of the output is written (its value was not checked, because the value of the "
+        "key is not known here)"
+    ),
+}
+
+
+def _parse_end(output: str) -> tuple[str, int] | None:
+    for line in output.splitlines():
+        if line.startswith("END:"):
+            state, at = line.removeprefix("END:").split()
+            return state, int(at, 0)
+    return None
+
+
 def _classify_oracle(
     stdout: str,
     *,
@@ -141,18 +171,11 @@ def _classify_oracle(
     mechanism: str,
     test_id: str,
 ) -> None:
-    """Shared oracle verdict: reject -> classify; CKR_OK+all-zero -> wrong_result.
+    """Shared oracle verdict: reject -> classify; CKR_OK with a wrong output -> wrong_result.
 
-    CKR_OK with a non-zero probe means the provider wrote ciphertext spanning past
-    the 1 MiB offset -- it honored the full 4 GiB+ length, conformant -> note.
+    CKR_OK with the right end means that the provider honored the full 4 GiB+ length -> note.
     """
     rv = _parse_prefixed_int(stdout, "TARGET_RV:")
-    underfill = _parse_prefixed_int_optional(stdout, "UNDERFILL:")
-
-    assert rv != 0 or underfill is not None, (
-        f"{op_name} returned CKR_OK but UNDERFILL line missing: {stdout[-300:]}"
-    )
-
     if rv != 0:
         # Module rejected the oversized length -- classify (pass or xfail).
         classify_negative_rv(
@@ -160,49 +183,68 @@ def _classify_oracle(
             reject_rvs,
             label=f"{op_name} rejects oversized 64-bit data length",
         )
-    elif underfill == 1:
-        # CKR_OK but only the truncated low-32 bytes written: silent under-fill.
-        out_len = _parse_prefixed_int(stdout, "OUT_LEN:")
-        expected = (
-            f"nonzero output at offset 0x{PROBE_OFFSET:x} after successful "
-            f"0x{OVERSIZE_WRITE_LEN:x}-byte operation"
-        )
-        actual = (
-            f"all-zero output at offset 0x{PROBE_OFFSET:x}; reported output length 0x{out_len:x}"
-        )
-        classify(
+        return
+
+    underfill = _parse_prefixed_int_optional(stdout, "UNDERFILL:")
+    assert underfill is not None, (
+        f"{op_name} returned CKR_OK but UNDERFILL line missing: {stdout[-300:]}"
+    )
+    out_len = _parse_prefixed_int(stdout, "OUT_LEN:")
+
+    def wrong(what: str, expected: str, actual: str, seen: dict[str, object]) -> NoReturn:
+        fail_as(
             "wrong_result",
             kind="crypto",
-            label=f"{mechanism}:{operation} output-length underfill",
+            label=f"{mechanism}:{operation} {what}",
             operation=operation,
             mechanism=mechanism,
             expected=(expected,),
             actual=actual,
             summary=(
-                f"{op_name} returned CKR_OK but silently under-filled the output: "
+                f"{op_name} returned CKR_OK but did not give the whole output: "
                 f"expected {expected}, observed {actual}"
             ),
             detail={
-                "expected": {
-                    "output_length": OVERSIZE_WRITE_LEN,
-                    "probe_offset_nonzero": PROBE_OFFSET,
-                },
-                "actual": {
-                    "reported_output_length": out_len,
-                    "probe_offset_all_zero": PROBE_OFFSET,
-                },
+                "expected": {"output_length": OVERSIZE_WRITE_LEN},
+                "actual": {"reported_output_length": out_len, **seen},
             },
         )
-    else:
-        # CKR_OK and the probe past the boundary is non-zero: full 4 GiB+ honored.
-        note(
-            f"{op_name} honored a 4 GiB+ data length (0x{OVERSIZE_WRITE_LEN:x} bytes): "
-            "conformant -- no truncation observed (output written past the 32-bit "
-            "boundary)",
-            ComplianceLevel.EXTENDED,
-            reference="PKCS#11 3.1 §5.9 C_Encrypt / C_Decrypt",
-            test_id=test_id,
+
+    if underfill == 1:
+        # CKR_OK but only the truncated low-32 bytes written: silent under-fill.
+        wrong(
+            "output-length underfill",
+            f"output at offset 0x{PROBE_OFFSET:x} after successful "
+            f"0x{OVERSIZE_WRITE_LEN:x}-byte operation",
+            f"nothing or only zeros written at offset 0x{PROBE_OFFSET:x}; "
+            f"reported output length 0x{out_len:x}",
+            {"unwritten_offset": PROBE_OFFSET},
         )
+    end = _parse_end(stdout)
+    assert end is not None, f"{op_name} returned CKR_OK but END line missing: {stdout[-300:]}"
+    state, at = end
+    if state in _BAD_ENDS:
+        wrong(
+            "output-length underfill" if state == "unwritten" else "end of the output",
+            f"0x{OVERSIZE_WRITE_LEN:x} bytes of output up to the last one",
+            f"{_BAD_ENDS[state].format(at=at)}; reported output length 0x{out_len:x}",
+            {"end_of_output": state, "offset": at},
+        )
+    if out_len != OVERSIZE_WRITE_LEN:
+        wrong(
+            "reported output length",
+            f"output length 0x{OVERSIZE_WRITE_LEN:x}",
+            f"output length 0x{out_len:x}, although the end of the output is written",
+            {"end_of_output": state},
+        )
+    # CKR_OK and the output goes to its end: full 4 GiB+ honored.
+    note(
+        f"{op_name} honored a 4 GiB+ data length (0x{OVERSIZE_WRITE_LEN:x} bytes): "
+        f"conformant -- no truncation observed; {_GOOD_ENDS[state]}",
+        ComplianceLevel.EXTENDED,
+        reference="PKCS#11 3.1 §5.9 C_Encrypt / C_Decrypt",
+        test_id=test_id,
+    )
 
 
 def _run_output_length_probe(
@@ -267,11 +309,11 @@ class TestEncryptOutputLengthTruncation:
     """C_Encrypt must not silently truncate a 64-bit input/output length.
 
     Probe: AES-CTR encrypt a ``0x100000008`` (4 GiB + 8) byte demand-zero input
-    into a demand-zero output buffer with ``*pulEncryptedDataLen`` declared at the
+    into an output buffer with ``*pulEncryptedDataLen`` declared at the
     same size.  AES-CTR is a 1:1 stream cipher, so the write length tracks the
     input length.  A truncating provider casts the input length to 32 bits (=8),
     encrypts 8 bytes, writes ~8 output bytes, and returns CKR_OK -- leaving the
-    output past offset 8 (and certainly at 1 MiB) zero.  That is a silent
+    output past offset 8 (and certainly at 1 MiB) as it was.  That is a silent
     cryptographic-contract violation -> wrong_result / crypto.
     """
 
@@ -305,9 +347,9 @@ class TestDecryptOutputLengthTruncation:
     """C_Decrypt must not silently truncate a 64-bit input/output length.
 
     Symmetric to the encrypt probe: AES-CTR decrypt of a ``0x100000008`` byte
-    demand-zero input into a demand-zero output buffer.  AES-CTR decryption is the
+    demand-zero input into an output buffer.  AES-CTR decryption is the
     same 1:1 stream transform, so an oversize input drives an oversize write; a
-    truncating provider under-fills the output and the 1 MiB probe stays zero.
+    truncating provider under-fills the output and nothing is written at 1 MiB.
     """
 
     @pytest.mark.allocation_amplifying

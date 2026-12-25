@@ -194,13 +194,13 @@ class TestGenerateRandomLengthTruncation:
             )
             require_generator(request, rv)
         elif underfill == 1:
-            # CKR_OK but only ~8 bytes written: silent truncation.
+            # CKR_OK, but nothing was written past the first bytes or at the end.
             classify_negative_rv(
                 rv,
                 _GENRAND_REJECT_RVSS,
                 label=(
                     "C_GenerateRandom 64-bit length truncated (silent under-fill): "
-                    "returned CKR_OK but wrote only truncated-low-32 bytes"
+                    "returned CKR_OK but did not write all of the requested bytes"
                 ),
             )
         else:

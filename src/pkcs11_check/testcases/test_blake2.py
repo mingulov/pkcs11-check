@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -642,13 +643,16 @@ class TestBlake2bKeyed:
             )
 
             try:
-                assert verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    case.hmac_mech,
-                    _BLAKE2B_TEST_DATA,
-                    mac,
+                require_verified(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
+                        case.hmac_mech,
+                        _BLAKE2B_TEST_DATA,
+                        mac,
+                    ),
+                    mechanism=case.hmac_mech,
                 )
             except AssertionError as e:
                 _xfail_blake2b_reject(
@@ -802,14 +806,17 @@ class TestBlake2bKeyed:
             )
 
             try:
-                assert verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    case.hmac_general_mech,
-                    _BLAKE2B_TEST_DATA,
-                    mac,
-                    mech_param=mech_param,
+                require_verified(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
+                        case.hmac_general_mech,
+                        _BLAKE2B_TEST_DATA,
+                        mac,
+                        mech_param=mech_param,
+                    ),
+                    mechanism=case.hmac_general_mech,
                 )
             except AssertionError as e:
                 _xfail_blake2b_reject(

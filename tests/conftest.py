@@ -132,6 +132,7 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
     from pkcs11_check.raw import (
+        key_login,
         known_state,
         operations,
         recipes,
@@ -147,6 +148,7 @@ def _every_fake_module_is_new() -> None:
 
     known_state.forget_everything()
     write_protection.forget_everything()
+    key_login.forget_everything()
     recipes.consume_session_reopen_request()
     rv.ever_accepted.clear()
     rv.worked_in.clear()

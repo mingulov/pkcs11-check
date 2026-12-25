@@ -72,6 +72,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._rsa_rejection import (
@@ -953,7 +954,10 @@ class TestSessionEdgeCases:
         def sign_and_verify(size: int) -> None:
             data = b"x" * size
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig) is True
+            require_verified(
+                verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                mechanism=CKM_SHA256_RSA_PKCS,
+            )
 
         try:
             large_request(

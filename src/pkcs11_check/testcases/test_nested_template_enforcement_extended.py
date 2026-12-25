@@ -439,6 +439,13 @@ class TestOaepUnwrapTemplateEnforcement:
                 byref(violating_unwrapped),
             )
             if rv != CKR_OK:
+                fail_if_code_calls_invalid(
+                    rv,
+                    "C_UnwrapKey",
+                    label="CKM_RSA_PKCS_OAEP:C_UnwrapKey (matching template)",
+                    holds_valid_key=True,
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
                 classify(
                     "not_operational",
                     label="CKM_RSA_PKCS_OAEP:C_UnwrapKey (matching template)",

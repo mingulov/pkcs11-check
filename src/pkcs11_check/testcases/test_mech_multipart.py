@@ -38,6 +38,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKM
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases.conftest import assert_correct
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
@@ -392,7 +393,9 @@ class TestMultipartSign:
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-verify"):
                     return
-            assert ok, f"{entry.mech_name}: multipart sign/verify failed (sig={sig.hex()!r})"
+            require_verified(
+                ok, mechanism=mech_id, operation="C_VerifyFinal", detail={"signature": sig.hex()}
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None:

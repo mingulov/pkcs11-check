@@ -5,7 +5,9 @@ The codes about the length, the parameters, the size or the key are refusals, an
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,7 +42,9 @@ from pkcs11_check.testcases.ckr import _subprocess as probe_results
 from pkcs11_check.testcases.security import test_ffi_length_boundary as length_boundary
 from pkcs11_check.testcases.security import test_padding_oracle as padding_oracle
 from pkcs11_check.testcases.security import test_pqc_value_import as value_import
+from pkcs11_check.testcases.security import test_public_session_private_creation as public_session
 from pkcs11_check.testcases.security import test_unwrap_padding_oracle as unwrap_padding
+from pkcs11_check.testcases.security import test_unwrap_reimport as unwrap_reimport
 from pkcs11_check.testcases.wycheproof import test_wycheproof_aes as aes_vectors
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as mlkem_vectors
 from tests.test_unnamed_refusals import UNDEFINED, VENDOR, outcome
@@ -112,7 +116,10 @@ _WRONG = ("fail", "wrong_result")
         ("C_DecapsulateKey", _BAD_BLOB, True, True),
         ("C_UnwrapKey", int(ck.CKR_WRAPPED_KEY_LEN_RANGE), True, False),
         ("C_VerifyFinal", _BAD_SIGNATURE, False, True),
-        ("C_VerifyFinal", int(ck.CKR_SIGNATURE_LEN_RANGE), False, False),
+        ("C_VerifyFinal", int(ck.CKR_SIGNATURE_LEN_RANGE), False, True),
+        ("C_VerifySignatureInit", _BAD_SIGNATURE, False, True),
+        ("C_VerifySignatureUpdate", int(ck.CKR_SIGNATURE_LEN_RANGE), False, True),
+        ("C_VerifyFinal", int(ck.CKR_KEY_SIZE_RANGE), False, False),
         # Here the data is a plaintext, and a limit of the mechanism is possible.
         ("C_Verify", _BAD_PLAINTEXT, True, False),
         ("C_Sign", _BAD_PLAINTEXT, True, False),
@@ -485,3 +492,159 @@ def test_the_valid_half_of_a_timing_test(
         assert outcome(lambda: test(_RS)) == "pass"
     else:
         _is_wrong(code, lambda: test(_RS))
+
+
+# --- Wrapped keys that the module or the host made ------------------------------------------
+
+_REFUSED = int(ck.CKR_MECHANISM_INVALID)
+
+
+@pytest.mark.parametrize(
+    ("code", "holds_valid_key", "wanted"),
+    [
+        (_BAD_BLOB, True, _WRONG),
+        (_BAD_DATA, True, _WRONG),
+        (_REFUSED, True, ("error", None)),
+        # The caller changed the wrapped key and judges the refusal itself.
+        (_BAD_BLOB, False, ("error", None)),
+    ],
+)
+def test_the_common_unwrap_helper(
+    monkeypatch: pytest.MonkeyPatch, code: int, holds_valid_key: bool, wanted: Any
+) -> None:
+    monkeypatch.setattr("pkcs11_check.raw.recipes.unwrap_key", refusing(code, "C_UnwrapKey"))
+    call = lambda: shared.unwrap_key_for_mechanism_roundtrip(  # noqa: E731
+        _RS,
+        None,
+        unwrapping_key=1,
+        wrapped_key=bytes(24),
+        mechanism=ck.CKM_AES_KEY_WRAP,
+        attrs={ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES},
+        holds_valid_key=holds_valid_key,
+    )
+    if wanted == _WRONG:
+        assert verdict(call) == _WRONG
+        return
+    with pytest.raises(CkrAssertionError):
+        call()
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize("function", ["C_UnwrapKey", "C_DecapsulateKey"])
+def test_a_block_that_opens_a_valid_key(function: str) -> None:
+    def open_key(code: int) -> None:
+        with genuine.valid_key_inside("label", mechanism="CKM_ML_KEM"):
+            refusing(code, function)()
+
+    assert verdict(lambda: open_key(_BAD_BLOB)) == _WRONG
+    assert C.get_records()[-1].mechanism == "CKM_ML_KEM"
+    with pytest.raises(CkrAssertionError):
+        open_key(_REFUSED)
+
+
+@pytest.mark.parametrize("code", [_BAD_BLOB, _REFUSED])
+def test_the_control_that_makes_an_allowed_object(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    replace(
+        monkeypatch,
+        public_session,
+        _qc10a_inventory_or_classify=gives([]),
+        _qc10a_after_inventory_or_judge=gives([]),
+        _qc10a_judge_refusal_ownership=gives(None),
+    )
+    ended, reason = verdict(
+        lambda: public_session._qc10a_run_positive_leg(
+            _RS,
+            1,
+            None,
+            operation="C_UnwrapKey",
+            attempt={},
+            identities=(),
+            attempt_fn=gives((code, 0)),
+            expected_private=False,
+            label="control",
+        )
+    )
+    assert (ended, reason) == (_WRONG if code == _BAD_BLOB else ("xfail", "not_operational"))
+
+
+@pytest.mark.parametrize("code", [_BAD_BLOB, _REFUSED])
+def test_an_unwrap_with_a_check_of_the_objects(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    replace(monkeypatch, unwrap_reimport, find_objects_exhaustive=gives([]))
+    rs: Any = SimpleNamespace(raw=SimpleNamespace(C_UnwrapKey=gives(code)), sh=1)
+    ended, reason = verdict(
+        lambda: unwrap_reimport._qc8b_unwrap(rs, 1, bytes(24), {}, label="unwrap")
+    )
+    assert (ended, reason) == (_WRONG if code == _BAD_BLOB else ("xfail", "not_operational"))
+
+
+_OPENS = frozenset({"unwrap_key", "unwrap_key_authenticated", "decapsulate_key"})
+
+
+def _unwatched(tree: ast.AST) -> list[int]:
+    """Lines where a test opens a key and has no code at all for a refusal.
+
+    Such a test expects the module to open it, so the key inside is genuine and valid. A
+    helper is not judged here: only its caller knows the data.
+    """
+    lines: list[int] = []
+
+    def visit(node: ast.AST, watched: bool) -> None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not watched:
+            if node.func.id in _OPENS:
+                lines.append(node.lineno)
+        if isinstance(node, ast.FunctionDef | ast.Lambda):
+            return  # a helper inside the test
+        if isinstance(node, ast.Try) and node.handlers:
+            for child in node.body:
+                visit(child, True)
+            for part in (*node.handlers, *node.orelse, *node.finalbody):
+                visit(part, watched)
+            return
+        if isinstance(node, ast.With):
+            calls = [item.context_expr for item in node.items]
+            watched = watched or any(
+                isinstance(call, ast.Call) and ast.unparse(call.func) == "valid_key_inside"
+                for call in calls
+            )
+        for child in ast.iter_child_nodes(node):
+            visit(child, watched)
+
+    for function in ast.walk(tree):
+        if isinstance(function, ast.FunctionDef) and function.name.startswith("test_"):
+            for statement in function.body:
+                visit(statement, False)
+    return lines
+
+
+def test_no_test_opens_a_genuine_key_without_a_verdict() -> None:
+    """The failure would have no reason and no severity: use `valid_key_inside`."""
+    folder = Path(genuine.__file__).parent
+    found = [
+        f"{path.relative_to(folder).as_posix()}:{line}"
+        for path in sorted(folder.rglob("*.py"))
+        for line in _unwatched(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+    assert found == []
+
+
+def test_the_guard_sees_an_unwatched_unwrap() -> None:
+    source = """
+def test_a():
+    try:
+        key = unwrap_key()
+    finally:
+        pass
+def test_b():
+    try:
+        key = unwrap_key()
+    except AssertionError:
+        raise
+def test_c():
+    with valid_key_inside("label"):
+        key = decapsulate_key()
+def helper():
+    return unwrap_key()
+"""
+    assert _unwatched(ast.parse(source)) == [4]

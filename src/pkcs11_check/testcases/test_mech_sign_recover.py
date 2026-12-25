@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_X_509,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_without_function
@@ -76,7 +77,7 @@ class TestSignRecover:
                 ok, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
             except NotImplementedError:
                 skip_without_function(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER)
-            assert ok, "verify_recover_single reported invalid signature"
+            require_verified(ok, mechanism=CKM_RSA_X_509, operation="C_VerifyRecover")
             assert recovered == data, f"Recovered data mismatch: {recovered!r} != {data!r}"
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

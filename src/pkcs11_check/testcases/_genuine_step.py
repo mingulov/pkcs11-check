@@ -7,12 +7,9 @@ from typing import Any
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
-from pkcs11_check.raw.types_std import (
-    CKR_OK,
-    CKR_OPERATION_NOT_INITIALIZED,
-    CKR_SIGNATURE_INVALID,
-)
+from pkcs11_check.raw.types_std import CKR_OK, CKR_OPERATION_NOT_INITIALIZED
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 
 #: A module that takes data only as a whole may give up the operation here and say that there is
 #: none. That is a refusal like others, as for C_SignUpdate.
@@ -33,18 +30,7 @@ def step_accepted(rs: Any, rv: int, function: str, mechanism: int, what: str) ->
         return True
     name = ckm_name(int(mechanism))
     label = f"{name}: {what}"
-    if rv == CKR_SIGNATURE_INVALID:
-        # Also from C_VerifySignatureInit and Update, which cannot know that yet.
-        fail_as(
-            "wrong_result",
-            kind="crypto",
-            label=label,
-            operation=function,
-            mechanism=name,
-            expected=CKR_OK,
-            actual=rv,
-            summary=f"{label}: {function} called it invalid",
-        )
+    fail_if_code_calls_invalid(rv, function, label=label, mechanism=name, expected=CKR_OK)
     if rv == CKR_OPERATION_NOT_INITIALIZED and function not in _MAY_NOT_TAKE_PARTS:
         fail_as(
             "self_contradiction",

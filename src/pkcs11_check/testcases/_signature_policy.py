@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_refusal, refusal_name
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -28,6 +28,8 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 # CK_RVs that mean the module CANNOT run C_Verify for this (mechanism, key) at
@@ -122,8 +124,57 @@ def _fail_signature_before_delivery(exc: CkrAssertionError, label: str, operatio
     )
 
 
+#: The refusals of a genuine signature that are an expected failure, unless a file has a list.
+_GENUINE_REFUSALS = frozenset(MODULE_VERIFY_UNUSABLE_RVS + NON_CLEAN_SIGNATURE_REJECT_RVS)
+
+
+def judge_refused_genuine(
+    exc: AssertionError,
+    label: str,
+    *,
+    refusals: Collection[int] = _GENUINE_REFUSALS,
+    summary: str | None = None,
+    source: str | None = None,
+    vector_id: str | None = None,
+) -> NoReturn:
+    """Judge the refusal of a genuine signature or MAC, while ``exc`` is handled.
+
+    To call it invalid is a wrong result, with ``summary`` as the text. A clean refusal, or
+    another code of ``refusals``, is an expected failure, unless the module did the same before:
+    `record_as` knows that, and only has to be told that the signature is good. The module cannot
+    be asked about a vector, and only a test that calls this knows. For a wrong signature, or one
+    that the module may refuse, there is `signature_rejected_or_xfail`.
+    """
+    if not isinstance(exc, CkrAssertionError):
+        raise exc
+    fields: dict[str, Any] = {"source": source, "vector_id": vector_id}
+    text = {} if summary is None else {"summary": summary}
+    fail_if_called_invalid(exc, label=label, **{**fields, **text})
+    if exc.rv in SIGNATURE_REJECT_RVS and exc.operation in ("C_VerifyInit", "C_VerifyUpdate"):
+        _fail_signature_before_delivery(exc, label, exc.operation)
+    exc.may_be_wrong = False
+    if is_refusal(exc.rv) or lists_refusal(exc.rv, set(refusals)):
+        function = exc.called or exc.operation or "C_Verify"
+        xfail_as(
+            "not_operational",
+            kind="lifecycle",
+            label=label,
+            operation=function,
+            actual=exc.rv,
+            summary=f"{label}: {function} refused a genuine signature with "
+            f"{refusal_name(exc.rv)}: advertised but not operational",
+            **fields,
+        )
+    classify_rv_validity_or_none(
+        exc.rv, label=label, operation=exc.operation or "C_Verify", kind="crypto"
+    )
+    raise exc
+
+
 def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
-    """Classify an exception from invalid-signature verification.
+    """Classify an exception from the verification of a signature that is wrong, or may be.
+
+    A genuine one is for `judge_refused_genuine`.
 
     A signature-reject CKR is an ordinary result only from a terminal call
     that received the signature. A prior stage cannot have evaluated it.

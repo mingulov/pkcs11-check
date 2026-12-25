@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, ml_kem_ciphertext_len
 from pkcs11_check.testcases.conftest import (
@@ -473,7 +474,8 @@ def _unwrapped_aes_key(rs: Any, attrs: dict[int, Any]) -> int:
         made.append(gen_aes_key(rs.raw, rs.sh, 256, attrs=exportable))
         blob = wrap_key(rs.raw, rs.sh, made[0], made[1], mechanism)
         wanted = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, **attrs}
-        return unwrap_key(rs.raw, rs.sh, made[0], blob, mechanism, attrs=wanted)
+        with valid_key_inside(f"CKM_{name}: AES key that the module wrapped"):
+            return unwrap_key(rs.raw, rs.sh, made[0], blob, mechanism, attrs=wanted)
     finally:
         for key in made:
             destroy_quietly(rs.raw, rs.sh, key)

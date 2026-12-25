@@ -13,8 +13,17 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases import _size_limit, test_rng
+from pkcs11_check.testcases import (
+    _size_limit,
+    test_async_sessions,
+    test_buffers,
+    test_eddsa,
+    test_multipart,
+    test_resource,
+    test_rng,
+)
 from pkcs11_check.testcases._size_limit import large_request, random_data
+from tests.test_vendor_code_sites import gives, replace
 
 OK, TOO_LONG = int(ck.CKR_OK), int(ck.CKR_DATA_LEN_RANGE)
 BAD, FAILED = int(ck.CKR_ARGUMENTS_BAD), int(ck.CKR_FUNCTION_FAILED)
@@ -237,3 +246,109 @@ def test_a_biased_generator_with_a_limit_still_fails(name: str) -> None:
     rs.raw.C_GenerateRandom = lambda _session, _out, size: OK if size <= 1000 else BAD  # zeros
     with pytest.raises(AssertionError):
         getattr(test_rng.TestRNGStatistical(), name)(rs)
+
+
+# --- tests that send some hundred bytes or more
+
+
+class _Cipher:
+    """Changes nothing, and takes at most ``most`` bytes, in one direction or in both."""
+
+    name, mechanism = "a cipher", ck.CKM_AES_ECB
+
+    def __init__(self, most: int, *functions: str) -> None:
+        self.modules = {
+            name: _Module(most if name in functions else 1 << 30, function=name)
+            for name in ("C_Encrypt", "C_Decrypt")
+        }
+
+    def encrypt(self, _rs: Any, _key: int, data: bytes) -> bytes:
+        return data[: self.modules["C_Encrypt"].send(len(data))]
+
+    def decrypt(self, _rs: Any, _key: int, data: bytes) -> bytes:
+        return data[: self.modules["C_Decrypt"].send(len(data))]
+
+
+def _run(monkeypatch: pytest.MonkeyPatch, name: str, module: Any) -> None:
+    cipher = gives((module, 1))
+    signed = gives((1, 2))
+    replace(monkeypatch, test_buffers, _gen_aes_buffer_key=cipher, destroy_quietly=gives(None))
+    replace(
+        monkeypatch,
+        test_multipart,
+        _aes_key_for_multipart_smoke=cipher,
+        destroy_quietly=gives(None),
+    )
+
+    def sign(_raw: Any, _sh: int, _key: int, _mech: int, data: bytes, **_kwargs: Any) -> bytes:
+        module.send(len(data))
+        return bytes(114 if name == "Ed448" else 64)
+
+    def digest(_raw: Any, _sh: int, _mech: int, data: bytes) -> bytes:
+        return bytes(module.send(len(data)))
+
+    monkeypatch.setattr(test_eddsa, "sign_single", sign)
+    monkeypatch.setattr(test_resource, "digest_single", digest)
+    rs: Any = SimpleNamespace(raw=None, sh=1, has_mechanism=gives(True))
+    {
+        "100 blocks": lambda: test_buffers.TestEncryptBufferSizes().test_100_blocks(rs),
+        "sizes": lambda: test_multipart.TestMultiPartEncrypt().test_encrypt_various_block_sizes(rs),
+        "Ed25519": lambda: test_eddsa.TestEdDSASignVerify().test_signature_length(rs, signed()),
+        "Ed448": lambda: test_eddsa.TestEd448().test_signature_length(rs, signed()),
+        "digests": lambda: test_resource.TestMemoryLeaks().test_digest_cycle_no_leak(rs),
+    }[name]()
+
+
+@pytest.mark.parametrize("function", ["C_Encrypt", "C_Decrypt"])
+@pytest.mark.parametrize("name", ["100 blocks", "sizes"])
+def test_a_cipher_with_a_limit_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, name: str, function: str
+) -> None:
+    with pytest.raises(pytest.xfail.Exception, match=f"{function} .* refused 1.* but accepts"):
+        _run(monkeypatch, name, _Cipher(512, function))
+    assert _records() == [("not_operational", "LOW")]
+
+
+@pytest.mark.parametrize("name", ["Ed25519", "Ed448"])
+def test_a_signature_with_a_limit_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="C_Sign .* refused 1000 bytes"):
+        _run(monkeypatch, name, _Module(512, function="C_Sign"))
+    assert _records() == [("not_operational", "LOW")]
+
+
+def test_the_search_for_a_leak_needs_little_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _Module(512)
+    _run(monkeypatch, "digests", module)
+    assert len(module.sizes) > 10
+
+
+@pytest.mark.parametrize("name", ["100 blocks", "sizes", "Ed25519", "Ed448"])
+def test_these_tests_send_no_more_to_a_module_without_a_limit(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    whole = {"100 blocks": [1600], "sizes": [16 << n for n in (0, 1, 2, 3, 4, 6)]}
+    module: Any = _Module(1 << 30) if name.startswith("Ed") else _Cipher(1 << 30)
+    _run(monkeypatch, name, module)
+    sent = module.sizes if name.startswith("Ed") else module.modules["C_Decrypt"].sizes
+    assert sent == whole.get(name, [0, 1, 1000])
+
+
+@pytest.mark.parametrize("name", ["100 blocks", "sizes", "Ed25519", "Ed448"])
+def test_a_refusal_for_another_reason_is_still_a_failure(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    module: Any = _Module(512, FAILED, "C_Sign") if name.startswith("Ed") else _Cipher(512)
+    if isinstance(module, _Cipher):
+        module.modules["C_Encrypt"] = _Module(512, FAILED, "C_Encrypt")
+    with pytest.raises((CkrAssertionError, pytest.xfail.Exception)) as ended:
+        _run(monkeypatch, name, module)
+    assert "accepts" not in str(ended.value)
+
+
+def test_asynchronous_operations_need_little_data() -> None:
+    first, second = test_async_sessions._data(1), test_async_sessions._data(2)
+    assert first != second
+    assert len(first) == len(second) <= 256
+    assert len(first) % 16 == 0

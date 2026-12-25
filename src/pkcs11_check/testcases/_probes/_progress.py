@@ -19,6 +19,8 @@ MEMORY_LIMIT_BYTES = 1 << 30
 EARLY_MEMORY_LIMIT_BYTES = 2 << 30
 
 _MIB = 1 << 20
+#: Up to here it does not matter if shared pages are counted more than once.
+_SHARED_BYTES = 256 << 20
 #: Fewer new pages than this in the whole time are no sign of work (stack, allocator).
 _FEW_PAGES = 16
 
@@ -37,6 +39,31 @@ def can_measure() -> bool:
     return os.path.exists(f"/proc/{os.getpid()}/stat")
 
 
+def _memory_bytes(pid: int, status: dict[str, str]) -> int:
+    """The memory that the process really takes, with what is in the swap space.
+
+    VmRSS counts a shared page each time the process maps it. The output region of a probe maps
+    a few MiB many times (`honeypot.output_region`), so gigabytes would stand there. The
+    kernel divides Pss by the number of the mappings, but walks through all pages for it, so
+    this is read only if there is much shared memory. Without it only the pages that belong to
+    the process alone are counted.
+    """
+    sizes = {
+        name: int(status.get(name, "0").split()[0]) * 1024
+        for name in ("VmRSS", "VmSwap", "RssFile", "RssShmem")
+    }
+    taken = sizes["VmRSS"] + sizes["VmSwap"]
+    shared = sizes["RssFile"] + sizes["RssShmem"]
+    if shared <= _SHARED_BYTES:
+        return taken
+    try:
+        with open(f"/proc/{pid}/smaps_rollup", encoding="ascii", errors="replace") as handle:
+            pss = next(line for line in handle if line.startswith("Pss:"))
+        return int(pss.split()[1]) * 1024 + sizes["VmSwap"]
+    except (OSError, ValueError, IndexError, StopIteration):
+        return taken - shared
+
+
 def take_sample(pid: int) -> Sample | None:
     """Measure the process, or ``None`` where this is not possible."""
     try:
@@ -45,11 +72,10 @@ def take_sample(pid: int) -> Sample | None:
             stat = handle.read().rpartition(")")[2].split()
         with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as handle:
             status = dict(line.split(":", 1) for line in handle if ":" in line)
-        memory = sum(int(status.get(name, "0").split()[0]) for name in ("VmRSS", "VmSwap"))
         return Sample(
             at=time.monotonic(),
             cpu_seconds=(int(stat[11]) + int(stat[12])) / os.sysconf("SC_CLK_TCK"),
-            memory_bytes=memory * 1024,
+            memory_bytes=_memory_bytes(pid, status),
             page_faults=int(stat[7]) + int(stat[9]),
         )
     except (OSError, ValueError, IndexError, AttributeError):

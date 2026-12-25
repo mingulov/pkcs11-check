@@ -43,7 +43,6 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_PARAMETER_SET,
     CKA_TOKEN,
-    CKM_AES_ECB,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKR_KEY_HANDLE_INVALID,
@@ -436,13 +435,16 @@ class TestEncapsulateKeyErrors:
     """Error conditions for C_EncapsulateKey (Sec.5.18.8)."""
 
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """Using AES mechanism for encapsulate -> CKR_MECHANISM_INVALID."""
+        """Using the mechanism that made the key for encapsulate -> CKR_MECHANISM_INVALID.
+
+        It fits the key, so a module that looks at the key type first has nothing to refuse.
+        """
         rs = p11_raw_session
         if not rs.has_mechanism("ML_KEM"):
             pytest.skip("ML_KEM not supported")
         pub, _priv = _generate_ml_kem_keypair(rs.raw, rs.sh)
         try:
-            mech = mech_simple(CKM_AES_ECB)  # Wrong: not a KEM mechanism
+            mech = mech_simple(CKM_ML_KEM_KEY_PAIR_GEN)
             # C_EncapsulateKey(session, mech, key, pTemplate, ulCount, pCiphertext,
             #                  pulCiphertextLen, phSecret)
             ct_len = CK_ULONG(0)
@@ -463,10 +465,10 @@ class TestEncapsulateKeyErrors:
                 classify(
                     "accepted_invalid",
                     kind="policy",
-                    label="C_EncapsulateKey:AES-mechanism",
+                    label="C_EncapsulateKey:key-generation-mechanism",
                     operation="C_EncapsulateKey",
                     actual=rv,
-                    summary="Should have rejected AES_ECB as encapsulate mechanism",
+                    summary="Should have rejected ML_KEM_KEY_PAIR_GEN as encapsulate mechanism",
                 )
             assert_ckr(CKR_KEM["encap_mechanism_invalid"], rv, ckr_strict)
         finally:
@@ -592,13 +594,16 @@ class TestDecapsulateKeyErrors:
     """Error conditions for C_DecapsulateKey (Sec.5.18.9)."""
 
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """Using AES mechanism for decapsulate -> CKR_MECHANISM_INVALID."""
+        """Using the mechanism that made the key for decapsulate -> CKR_MECHANISM_INVALID.
+
+        It fits the key, so a module that looks at the key type first has nothing to refuse.
+        """
         rs = p11_raw_session
         if not rs.has_mechanism("ML_KEM"):
             pytest.skip("ML_KEM not supported")
         _pub, priv = _generate_ml_kem_keypair(rs.raw, rs.sh)
         try:
-            mech = mech_simple(CKM_AES_ECB)  # Wrong: not a KEM mechanism
+            mech = mech_simple(CKM_ML_KEM_KEY_PAIR_GEN)
             size = ml_kem_ciphertext_len()
             ct_buf = (ctypes.c_ubyte * size)()
             secret = CK_OBJECT_HANDLE(0)
@@ -618,10 +623,10 @@ class TestDecapsulateKeyErrors:
                 classify(
                     "accepted_invalid",
                     kind="policy",
-                    label="C_DecapsulateKey:AES-mechanism",
+                    label="C_DecapsulateKey:key-generation-mechanism",
                     operation="C_DecapsulateKey",
                     actual=rv,
-                    summary="Should have rejected AES_ECB as decapsulate mechanism",
+                    summary="Should have rejected ML_KEM_KEY_PAIR_GEN as decapsulate mechanism",
                 )
             assert_ckr(CKR_KEM["decap_mechanism_invalid"], rv, ckr_strict)
         finally:

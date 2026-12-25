@@ -32,6 +32,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.pack import mech_bytes, mech_oaep, mech_simple
 from pkcs11_check.raw.recipes import (
     OutputLengthOverrunError,
@@ -163,6 +164,7 @@ def _timed_decrypt(
     rv_init = raw.C_DecryptInit(session, mech.byref(), key)
     if rv_init != CKR_OK:
         return (0.0, int(rv_init))
+    key_login.log_in(raw, session, key)
 
     start = time.perf_counter()
     rv = raw.C_Decrypt(session, in_buf, len(ciphertext), out_buf, ctypes.byref(out_len))
@@ -170,6 +172,8 @@ def _timed_decrypt(
 
     if rv != CKR_OK:
         _abort_decrypt_operation(raw, session)
+    if key_login.wanted(raw, session, key, int(rv)):
+        return _timed_decrypt(raw, session, key, mechanism, ciphertext, mech_param=mech_param)
     return (elapsed, int(rv))
 
 
@@ -457,12 +461,15 @@ def _v15_decrypt_attempt(raw: Any, session: int, key: int, ciphertext: bytes) ->
     if init_rv != CKR_OK:
         return V15Attempt(rv=int(init_rv), phase="init", init_rv=int(init_rv))
     in_buf = to_ubyte_buf(ciphertext)
+    key_login.log_in(raw, session, key)
     try:
         query_len = CK_ULONG(0)
         query_rv = raw.C_Decrypt(session, in_buf, len(ciphertext), None, ctypes.byref(query_len))
         estimate = query_len.value
         if query_rv not in (CKR_OK, CKR_BUFFER_TOO_SMALL):
             _cancel_operation(raw, session, int(CKF_DECRYPT))
+            if key_login.wanted(raw, session, key, int(query_rv)):
+                return _v15_decrypt_attempt(raw, session, key, ciphertext)
             return V15Attempt(
                 rv=int(query_rv),
                 phase="query",

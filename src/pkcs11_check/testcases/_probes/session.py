@@ -372,6 +372,13 @@ class _ProbeTeardown:
         _write_coverage(legacy)
 
 
+def replace_session(ctx: ProbeContext, sh: int | None) -> None:
+    """Note that the probe closed its session and has ``sh`` instead, for the end of the probe."""
+    ctx.sh = sh
+    if isinstance(ctx.cleanup, _ProbeTeardown):
+        ctx.cleanup.sh = sh
+
+
 def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionError) -> None:
     """Tell the parent which call a refusal came from; the parent judges it (I4)."""
     from pkcs11_check.raw.recipes import get_mechanism_list

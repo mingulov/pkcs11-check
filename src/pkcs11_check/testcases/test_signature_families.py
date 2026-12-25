@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
+from pkcs11_check.raw import key_login
+from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -42,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._genuine_step import step_accepted
+from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
 from pkcs11_check.testcases._signature_schemes import (
@@ -65,18 +68,10 @@ pytestmark = [pytest.mark.sign, pytest.mark.full]
 
 _each_family = pytest.mark.parametrize("family", list(FAMILIES))
 
-_FLAG_NAMES = {
-    int(CKF_SIGN): "CKF_SIGN",
-    int(CKF_VERIFY): "CKF_VERIFY",
-    int(CKF_MESSAGE_SIGN): "CKF_MESSAGE_SIGN",
-    int(CKF_MESSAGE_VERIFY): "CKF_MESSAGE_VERIFY",
-    int(CKF_MULTI_MESSAGE): "CKF_MULTI_MESSAGE",
-}
-
 
 @pytest.fixture(scope="module")
 def _kept_keys() -> Signer:
-    return Signer()
+    return KeptKeys()
 
 
 @pytest.fixture
@@ -105,7 +100,7 @@ def _offered(signer: Signer, families: tuple[str, ...], *flags: int) -> list[Sch
     """The mechanisms of ``families`` with all ``flags``, or a skip that says what is missing."""
     found = [scheme for family in families for scheme in signer.listed(family, *flags)]
     if not found:
-        wanted = " and ".join(_FLAG_NAMES[int(flag)] for flag in flags)
+        wanted = " and ".join(mechanism_flag_name(flag) for flag in flags)
         if len(families) > 1:
             pytest.skip(f"the token lists no usual signature mechanism with {wanted}")
         names = ", ".join(each.name for each in FAMILIES[families[0]])
@@ -178,6 +173,30 @@ def _sign_message(rs: Any, data: bytes, room: int) -> tuple[int, bytes]:
     return rv, bytes(out[: length.value])
 
 
+def _sign_message_in_parts(rs: Any, data: bytes, room: int) -> tuple[str, int, bytes]:
+    """The last function that was called, its answer and the signature."""
+    rv = int(rs.raw.C_SignMessageBegin(rs.sh, None, 0))
+    if rv != CKR_OK:
+        return "C_SignMessageBegin", rv, b""
+    out, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
+    for part, output in ((data[:CUT], (None, None)), (data[CUT:], (out, byref(length)))):
+        given = to_ubyte_buf(part)
+        rv = int(rs.raw.C_SignMessageNext(rs.sh, None, 0, given, len(part), *output))
+        if rv != CKR_OK:
+            return "C_SignMessageNext", rv, b""
+    return "C_SignMessageNext", rv, bytes(out[: length.value])
+
+
+def _started_with_login(signer: Signer, scheme: Scheme, rv: int) -> bool:
+    """``rv`` is the answer to the first message. If the key wants a login, start again."""
+    rs = signer.rs
+    if not key_login.wanted(rs.raw, rs.sh, signer.key(scheme).sign, rv):
+        return False
+    end_message(rs.raw, rs.sh, "C_MessageSignFinal")
+    _start(signer, "C_MessageSignInit", [scheme])
+    return True
+
+
 def _verify_message(rs: Any, data: bytes, signature: bytes) -> int:
     given, signed = to_ubyte_buf(data), to_ubyte_buf(signature)
     return int(rs.raw.C_VerifyMessage(rs.sh, None, 0, given, len(data), signed, len(signature)))
@@ -229,7 +248,10 @@ class TestMessageSignatures:
         try:
             for number, data in enumerate(MESSAGES, 1):
                 what = f"signature {number} of one operation"
-                rv, signature = _sign_message(rs, data, signer.key(scheme).size + 64)
+                room = signer.key(scheme).size + 64
+                rv, signature = _sign_message(rs, data, room)
+                if _started_with_login(signer, scheme, rv):
+                    rv, signature = _sign_message(rs, data, room)
                 if not step_accepted(rs, rv, "C_SignMessage", scheme.mechanism, what):
                     return
                 made.append((data, signature, what))
@@ -256,21 +278,13 @@ class TestMessageSignatures:
         try:
             for number, data in enumerate(MESSAGES[:2], 1):
                 what = f"signature {number} of one operation, of a message in parts"
-                rv = int(rs.raw.C_SignMessageBegin(rs.sh, None, 0))
-                if not step_accepted(rs, rv, "C_SignMessageBegin", scheme.mechanism, what):
-                    return
-                first, last = to_ubyte_buf(data[:CUT]), to_ubyte_buf(data[CUT:])
-                rv = int(rs.raw.C_SignMessageNext(rs.sh, None, 0, first, len(first), None, None))
-                if not step_accepted(rs, rv, "C_SignMessageNext", scheme.mechanism, what):
-                    return
                 room = signer.key(scheme).size + 64
-                out, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
-                rv = int(
-                    rs.raw.C_SignMessageNext(rs.sh, None, 0, last, len(last), out, byref(length))
-                )
-                if not step_accepted(rs, rv, "C_SignMessageNext", scheme.mechanism, what):
+                function, rv, signature = _sign_message_in_parts(rs, data, room)
+                if _started_with_login(signer, scheme, rv):
+                    function, rv, signature = _sign_message_in_parts(rs, data, room)
+                if not step_accepted(rs, rv, function, scheme.mechanism, what):
                     return
-                made.append((data, bytes(out[: length.value]), what))
+                made.append((data, signature, what))
         finally:
             ended = end_message(rs.raw, rs.sh, "C_MessageSignFinal")
         for data, signature, what in made:
@@ -448,7 +462,7 @@ class TestMessageOperationLife:
         init, one, final, flag = _MESSAGE[direction]
         scheme, send = self._begin(signer, direction)
         rv = int(rs.raw.C_SessionCancel(rs.sh, int(flag)))
-        cancelled = f"C_SessionCancel({_FLAG_NAMES[int(flag)]})"
+        cancelled = f"C_SessionCancel({mechanism_flag_name(flag)})"
         if rv != CKR_OK:
             end_message(rs.raw, rs.sh, final)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
@@ -646,7 +660,7 @@ class TestKeyWithoutPermission:
         families = ("ECDSA",) if family == "ECDSA" else ("RSA_PKCS", "RSA_PSS")
         schemes = [scheme for each in families for scheme in signer.listed(each, flag)]
         if not schemes:
-            pytest.skip(f"the token lists no {family} mechanism with {_FLAG_NAMES[int(flag)]}")
+            pytest.skip(f"the token lists no {family} mechanism with {mechanism_flag_name(flag)}")
         pair = signer.pair_that_must_not_sign(family)
         key = pair.sign if attribute == CKA_SIGN else pair.verify
         for scheme in schemes:

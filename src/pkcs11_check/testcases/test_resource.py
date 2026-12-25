@@ -160,7 +160,7 @@ class TestMemoryLeaks:
     def test_digest_cycle_no_leak(self, p11_raw_session: Any) -> None:
         """1000 digest operations - no leak."""
         rs = p11_raw_session
-        data = b"X" * 1024
+        data = b"X" * 256  # a leak shows with any length, and a token may refuse more
         rss_before = _get_rss_mb()
         for done in timed_rounds(1000, "digest"):
             _digest_or_xfail(rs, data)
