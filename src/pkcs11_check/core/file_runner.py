@@ -509,6 +509,7 @@ from pkcs11_check.core.recovery import (
     run_recover_cmd,
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
+from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.provenance import mixed_data_sets, note_data_used
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
@@ -2857,6 +2858,24 @@ def _requeue_units_after_recovery(
     return min(positions)
 
 
+def _compare_files(state_file: Path, state: FileRunState, console: Console) -> bool:
+    """Correct the results now that all files are done. Returns False if that was not possible.
+
+    A refusal may contradict what another file saw accepted. A run can end before it is
+    compared, so a resumed run that has nothing left to do is compared too.
+    """
+    try:
+        changes = settle_run(state_file, state)
+        for line in describe_changes(changes):
+            console.print(escape(line), highlight=False, soft_wrap=True)
+        if changes:  # otherwise a resume with nothing to do leaves the file as it was
+            save_run_state(state_file, state)
+    except OSError as exc:
+        console.print(f"[red]ERROR:[/red] the files were not compared: {escape(str(exc))}")
+        return False
+    return True
+
+
 def _exit_code_for_no_pending_units(
     *,
     state: FileRunState,
@@ -2888,6 +2907,7 @@ def _exit_code_for_no_pending_units(
         _NO_TESTS_COLLECTED_EXIT if not units else 0,
         1 if _state_recovery_events(state) or _state_attempt_history(state) else 0,
         1 if collection_failure_present else 0,
+        0 if _compare_files(state_file, state, console) else 1,
     )
     # Nothing is pending, yet a unit can be without a result: the counter barrier of a
     # resumed run refuses to rerun a unit whose earlier process may still be alive.
@@ -5555,6 +5575,8 @@ def _run_isolated_pytest_units_impl(
         _print_tests_without_result(
             console, left, isolation_hint=granularity == "file" and not stop_on_failure
         )
+        if not _compare_files(state_file, state, console):
+            exit_code = max(exit_code, 1)
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,

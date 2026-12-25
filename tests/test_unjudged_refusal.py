@@ -28,7 +28,7 @@ from pkcs11_check.raw.rv import (
     expect_rv,
     last_call,
     note_accepted,
-    share_accepted,
+    share_requests,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
@@ -484,18 +484,18 @@ def test_a_use_of_keys_that_worked_before_stays_a_failure() -> None:
     assert _judge(caught.value, _session(ECB)).outcome == "failed"
 
 
-def test_a_use_of_keys_that_worked_in_another_process_stays_a_failure(tmp_path: Path) -> None:
-    raw = _raw()
-    try:
-        share_accepted(tmp_path)
-        assert _call(raw, 0) == 0
-        ever_accepted.clear()  # what a new process knows
-        share_accepted(tmp_path)
-        for mechanism, outcome in ((ECB, "failed"), (int(ck.CKM_AES_CBC), "skipped")):
-            exc = _refused_use("C_VerifyInit", mechanism)
-            assert _judge(exc).outcome == outcome
-    finally:
-        share_accepted(None)
+def test_a_use_of_keys_that_worked_in_another_process_is_noted() -> None:
+    """The verdict of this process rests on it, so the end of the run can correct it."""
+    raw, notes = _raw(), []
+    share_requests(notes.append)
+    assert _call(raw, 0) == 0
+    accepted = {note.get("accepted") for note in notes} - {None}
+    ever_accepted.clear()  # what a new process knows
+    for mechanism, known in ((ECB, True), (int(ck.CKM_AES_CBC), False)):
+        notes.clear()
+        assert _judge(_refused_use("C_VerifyInit", mechanism)).outcome == "skipped"
+        assumed = {note.get("assumed_new") for note in notes} - {None}
+        assert assumed and bool(assumed & accepted) is known
 
 
 def test_a_use_with_an_unknown_mechanism_is_not_excused() -> None:

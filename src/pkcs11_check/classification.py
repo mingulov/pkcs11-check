@@ -478,13 +478,19 @@ def classify(
 
 def _contradicts(refused: BaseException | None, actual: object, operation: str | None) -> bool:
     """Whether the refusal being judged is one of a request that the module accepted before."""
-    if not getattr(refused, "contradicts", False) or not getattr(refused, "wanted_ok", False):
+    if not getattr(refused, "wanted_ok", False):
         return False
     if isinstance(actual, int):
-        return int(actual) == getattr(refused, "rv", None)
+        if int(actual) != getattr(refused, "rv", None):
+            return False
     # Without a code the record may be about another call than the one that was refused.
-    calls = (getattr(refused, "operation", None), getattr(refused, "called", None))
-    return operation is None or operation in calls
+    elif operation is not None and operation not in (
+        getattr(refused, "operation", None),
+        getattr(refused, "called", None),
+    ):
+        return False
+    # Last, because the verdict relies on the answer from here on.
+    return bool(getattr(refused, "contradicts", False))
 
 
 def _code_of(refused: BaseException | None, actual: object) -> tuple[int, str | None] | None:

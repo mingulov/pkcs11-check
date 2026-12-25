@@ -13,6 +13,7 @@ from pkcs11_check import classification
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw.types_std import (
+    CKA_ENCRYPT,
     CKA_LABEL,
     CKM_AES_ECB,
     CKM_ECDSA,
@@ -24,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
 )
 from pkcs11_check.testcases import conftest, test_cctv_ed25519, test_cctv_mldsa, test_cctv_rfc6979
 from pkcs11_check.testcases._key_pairs import KeyUse, reset_key_pair_cache
@@ -39,7 +41,7 @@ FAULTS = [int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR)]
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(raw_rv, "ever_accepted", type(raw_rv.ever_accepted)())
-    monkeypatch.setattr(raw_rv, "_run_memory", None)
+    monkeypatch.setattr(raw_rv, "_request_log", None)
     monkeypatch.setitem(known_state.sessions, SESSION, (0, True))
     raw_rv.last_call.seen = None
     reset_key_pair_cache()
@@ -439,3 +441,32 @@ def test_largest_counter_that_was_accepted_before(monkeypatch: pytest.MonkeyPatc
     answer = rv
     assert _judged(test) == "fail"
     _is_the_contradiction()
+
+
+def _generation(token: Any, rv: int, *templates: dict[Any, Any] | None) -> str:
+    """The verdict on a direct C_GenerateKey, whose arguments do not show the template."""
+    raw_rv.last_call.seen = (raw_rv.Asked("C_GenerateKey", 0x130, (), (), ("rw",), False), rv)
+    return _judged(
+        lambda: judge_valid_start(token, rv, "C_GenerateKey", 0x130, templates=templates)
+    )
+
+
+@pytest.mark.parametrize("rv", [*FAULTS, int(CKR_TEMPLATE_INCOMPLETE)])
+def test_a_generation_is_compared_with_its_templates(rv: int) -> None:
+    token = _Token()
+    assert _generation(token, int(CKR_OK), {CKA_ENCRYPT: True}) == "pass"
+    assert _generation(token, rv, {}) == "xfail", "the module may want the uses of a key"
+    assert _generation(token, rv) == "xfail", "nothing is known about the template"
+    assert _generation(token, rv, {CKA_ENCRYPT: True}) == "fail"
+    _is_the_contradiction()
+
+
+def test_a_generation_is_compared_with_other_files() -> None:
+    notes: list[dict[str, str]] = []
+    raw_rv.share_requests(notes.append)
+    token = _Token()
+    assert _generation(token, int(CKR_DEVICE_ERROR), {}) == "xfail"
+    assert _generation(token, int(CKR_OK), {}) == "pass"
+    assumed = [note[raw_rv.ASSUMED_NEW] for note in notes if raw_rv.ASSUMED_NEW in note]
+    accepted = [note[raw_rv.ACCEPTED] for note in notes if raw_rv.ACCEPTED in note]
+    assert set(assumed) & set(accepted), "the comparison at the end finds nothing"

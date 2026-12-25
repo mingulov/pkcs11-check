@@ -20,7 +20,8 @@ from typing import Any
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import RSAUsage
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import ASSUMED_NEW, CkrAssertionError, note_request, refusal_name
+from pkcs11_check.raw.rv import Kind as Request
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -39,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._import_negotiation import refusal_codes
 
 
 class KeyUse(Enum):
@@ -56,7 +58,7 @@ type Attrs = Mapping[Any, Any]
 
 #: Clean codes with which a module may refuse a combination of uses. Any other code says
 #: something else, and fewer uses would not be an answer to it.
-USES_REFUSED_RVS: tuple[int, ...] = (
+USES_REFUSED_RVS: tuple[int, ...] = refusal_codes(
     CKR_TEMPLATE_INCONSISTENT,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -67,8 +69,9 @@ USES_REFUSED_RVS: tuple[int, ...] = (
 # Mechanism, uses of the usual template, needed use.
 type _Kind = tuple[int, frozenset[KeyUse], KeyUse]
 
-# Kinds that work only with the needed use, with the code that refused the usual template.
-_ONE_USE_ONLY: dict[_Kind, int] = {}
+# Kinds that work only with the needed use, with the code that refused the usual template and
+# with the requests that no earlier file may have had accepted if that refusal is excused.
+_ONE_USE_ONLY: dict[_Kind, tuple[int, tuple[Request, ...]]] = {}
 # Kinds whose usual template the module accepted. A later refusal is never generalised.
 _ALL_USES_ACCEPTED: set[_Kind] = set()
 
@@ -96,7 +99,7 @@ def _note_one_use(mechanism: int, needs: KeyUse, rv: int) -> None:
     text = (
         f"The key pair has only the use this test needs ({needs.name.lower()}): "
         f"C_GenerateKeyPair({ckm_name(mechanism)}) refused the template with more uses "
-        f"with {ckr_name(rv)}"
+        f"with {refusal_name(rv)}"
     )
     if not any(each.description == text for each in get_notes()):
         note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_GenerateKeyPair")
@@ -106,7 +109,7 @@ def _judge_refusal(exc: CkrAssertionError, mechanism: int) -> None:
     """Return if another template may be tried after ``exc``; raise otherwise."""
     from pkcs11_check.classification import fail_as
 
-    if exc.rv not in USES_REFUSED_RVS and not is_vendor_defined_ckr(exc.rv):
+    if exc.rv not in USES_REFUSED_RVS:
         raise exc
     if exc.accepted_before:
         fail_as(
@@ -118,7 +121,7 @@ def _judge_refusal(exc: CkrAssertionError, mechanism: int) -> None:
             expected="CKR_OK",
             actual=exc.rv,
             summary="C_GenerateKeyPair refused a template that it accepted earlier in the run, "
-            f"with {ckr_name(exc.rv)}",
+            f"with {refusal_name(exc.rv)}",
         )
 
 
@@ -154,7 +157,8 @@ def generate_for_use(
         return pair
 
     learned = _ONE_USE_ONLY.get(kind)
-    if learned is not None and (pair := send_one_use(learned)) is not None:
+    if learned is not None and (pair := send_one_use(learned[0])) is not None:
+        note_request(ASSUMED_NEW, *learned[1])
         return pair
     try:
         pair = usual()
@@ -168,7 +172,7 @@ def generate_for_use(
     # Outside of the handler: a further error must not look like a consequence of this one.
     if learned is None and (one_use := send_one_use(refusal.rv)) is not None:
         if kind not in _ALL_USES_ACCEPTED:
-            _ONE_USE_ONLY[kind] = refusal.rv
+            _ONE_USE_ONLY[kind] = refusal.rv, refusal.unless_before
         return one_use
     raise refusal
 

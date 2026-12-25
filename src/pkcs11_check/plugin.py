@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import os
 import signal
@@ -342,6 +343,10 @@ _TIMEOUT_EXIT_CODE = 124
 # sets the disarmed flag under this lock and the callback checks it under the
 # same lock -- a disarm that lands first always suppresses the exit.
 _timeout_disarm_lock = threading.Lock()
+
+#: Where a node is in the results of its collector, and where the current test is in its file.
+_INDEX = pytest.StashKey[int]()
+_PLACE_OF_TEST = pytest.StashKey[list[int] | None]()
 
 
 def _on_timeout_expired(item: Any) -> None:
@@ -703,9 +708,20 @@ def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("p11_module", default=None):
         from pkcs11_check.core._durability_io import durability_dir
         from pkcs11_check.core.provider_workers import WORKER_ENV
-        from pkcs11_check.raw.rv import share_accepted
+        from pkcs11_check.raw.rv import share_requests
+        from pkcs11_check.raw.shared_objects import share_objects
 
-        share_accepted(durability_dir(), os.environ.get(WORKER_ENV, ""))
+        def write(record: dict[str, Any]) -> None:
+            # The plugin of the report log may be configured after this one, and closed before
+            # the last call. The module did nothing wrong if the log cannot be written.
+            if (log := getattr(config, "_report_log_plugin", None)) is not None:
+                if (place := config.stash.get(_PLACE_OF_TEST, None)) is not None:
+                    record = record | {"place": place}
+                with contextlib.suppress(OSError, ValueError):
+                    log._write_json_data(record)
+
+        share_requests(write, os.environ.get(WORKER_ENV, ""))
+        share_objects(durability_dir(), os.environ.get(WORKER_ENV, ""))
 
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")
@@ -1106,6 +1122,40 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     if not any(_is_testcase_item(item) and _has_dynamic_markers(item) for item in session.items):
         return
     _ensure_manifest(config)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Any:
+    """Number what a file or a class in it has, before anything is selected from it."""
+    report = yield
+    if report.passed and collector.getparent(pytest.Module) is not None:
+        for index, node in enumerate(report.result):
+            node.stash[_INDEX] = index
+    return report
+
+
+def _place_in_file(item: pytest.Item) -> list[int] | None:
+    """The index of ``item`` in its file, after that of its class.
+
+    It is the same whichever tests of the file are selected. None if pytest moves the test
+    to others with the same parameter of a class, module or session.
+    """
+    scopes = getattr(getattr(item, "callspec", None), "_arg2scope", {}).values()
+    if any(scope.value != "function" for scope in scopes):
+        return None
+    place: list[int] = []
+    node: pytest.Item | pytest.Collector | None = item
+    while node is not None and not isinstance(node, pytest.File):
+        if (index := node.stash.get(_INDEX, None)) is None:
+            return None
+        place.insert(0, index)
+        node = node.parent
+    return place if node is not None else None
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item: pytest.Item) -> None:
+    item.config.stash[_PLACE_OF_TEST] = _place_in_file(item)
 
 
 def pytest_runtest_logstart(nodeid: str, location: Any) -> None:

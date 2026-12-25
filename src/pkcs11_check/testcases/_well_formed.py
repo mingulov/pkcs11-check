@@ -29,7 +29,6 @@ from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     _add,
-    _is_accepted_kind,
     _may_be_about_the_parameter,
     ckr_name,
     ever_accepted,
@@ -39,6 +38,7 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
     last_call,
     refusal_name,
+    same_was_accepted,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -285,8 +285,8 @@ def remembered_request(
     try:
         yield
     except CkrAssertionError as exc:
-        if exc.rv in _NO_REASON and state and not named and _is_accepted_kind(kind):
-            exc.accepted_before = exc.contradicts = True
+        if exc.rv in _NO_REASON and state and not named:
+            exc.set_contradicts(kind)
         raise
     if state and not named and kind not in ever_accepted:
         _add(kind)
@@ -300,7 +300,9 @@ def _same_start_was_accepted(rv: int) -> bool:
     # The module may dislike an IV, for example because it was used before.
     of_the_data = asked.has_data and _may_be_about_the_parameter(rv)
     judged = rv in _NO_REASON or is_refusal(rv)
-    return judged and bool(asked.whole) and not of_the_data and _is_accepted_kind(tuple(asked))
+    if asked.function.startswith("C_Generate"):  # the call does not show its templates
+        return False
+    return judged and bool(asked.whole) and not of_the_data and same_was_accepted(tuple(asked))
 
 
 def fail_if_start_contradicts(
@@ -340,14 +342,28 @@ def fail_if_start_contradicts(
 _STARTS_WITH_A_KEY = ("C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit")
 
 
-def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
+def judge_valid_start(
+    rs: Any,
+    rv: int,
+    function: str,
+    mechanism: int,
+    *,
+    templates: tuple[Mapping[Any, Any] | None, ...] = (),
+) -> None:
     """Return if ``function`` accepted a valid request, else end the test with a verdict.
 
     Only a token that does not offer the operation gets a skip. A defined code is an
     expected failure, and a failure if the module accepted the same request before. An
     undefined one is a failure, and so is the statement that the valid key does not exist.
+
+    The generation of a key is the same request only with the same ``templates``. Without
+    them it is compared with nothing.
     """
+    state = session_state(rs.sh) if templates and isinstance(rs.sh, int) else None
+    generation = ("accepted", function, int(mechanism), describe_request(*templates), state)
     if rv == CKR_OK:
+        if state:
+            _add(generation)
         return
     name = ckm_name(int(mechanism))
     label = f"{function}({name}) with valid input"
@@ -363,7 +379,8 @@ def judge_valid_start(rs: Any, rv: int, function: str, mechanism: int) -> None:
             summary=f"{label} returned the undefined code {ckr_name(rv)}",
         )
     if function in _STARTS_WITH_A_KEY or rv != CKR_OBJECT_HANDLE_INVALID:
-        fail_if_start_contradicts(rv, function, name, label=label)
+        made = state is not None and same_was_accepted(generation)
+        fail_if_start_contradicts(rv, function, name, label=label, worked=made)
     if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
         skip_if_not_offered(rs, rv, mechanism)
         listed = name.removeprefix("CKM_")
