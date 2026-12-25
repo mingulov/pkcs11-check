@@ -653,3 +653,22 @@ def test_the_tests_after_a_crash_have_no_result_and_are_named(tmp_path: Path, ou
         if error.get("type") == "incomplete"
     ]
     assert any("test_a.py::test_c, " in text and "::test_d" in text for text in texts), texts
+
+
+def test_windows_looks_for_ctrl_c_while_it_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There, a wait without a limit runs no signal handler before the process has ended."""
+
+    class Process:
+        returncode: int | None = None
+        waits: list[int | None] = []
+
+        def wait(self, timeout: int | None = None) -> None:
+            self.waits.append(timeout)
+            if len(self.waits) < 3:
+                raise subprocess.TimeoutExpired("run", timeout or 0)
+            self.returncode = 0
+
+    process: Any = Process()
+    monkeypatch.setattr(_supervise.sys, "platform", "win32")
+    assert _supervise._wait(process) == (None, False, False)
+    assert process.waits == [1, 1, 1]

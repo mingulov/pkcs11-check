@@ -236,7 +236,12 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
         if signal.getsignal(number) != signal.SIG_IGN:
             previous[number] = signal.signal(number, pass_on)
     try:
-        process.wait()
+        if sys.platform != "win32":
+            process.wait()
+        while process.returncode is None:
+            # Without a limit, Windows runs no handler until the process has ended.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
