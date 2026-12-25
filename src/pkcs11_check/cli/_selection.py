@@ -14,7 +14,7 @@ from pathlib import Path, PurePath
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.config_layers import load_selection_config
+from pkcs11_check.config_layers import find_unknown_variables, load_selection_config
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.disabled_baseline import (
     format_unresolved_moves,
@@ -152,6 +152,12 @@ def follow_moved_targets(targets: list[str], *, console: Console) -> list[str]:
                 target = new
         current.append(target)
     return current
+
+
+def warn_unknown_variables(console: Console) -> None:
+    """Name each ``P11TEST_`` variable that nothing reads, as ``test`` does."""
+    for text in find_unknown_variables(os.environ):
+        console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
 
 
 def print_unresolved_moves(unresolved: Iterable[tuple[str, str]], *, console: Console) -> None:

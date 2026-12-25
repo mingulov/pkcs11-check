@@ -6750,7 +6750,8 @@ def test_command(
             raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
         if manifest.status != "ok":
             console.print(
-                f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: {manifest.error}"
+                f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: "
+                + str(manifest.error).removeprefix("IndexError: ")
             )
             # B1: one prior-state load feeds both writers, so retain and
             # report always agree on merge-vs-fresh. The module gate refuses

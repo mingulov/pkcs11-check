@@ -20,7 +20,8 @@ Settings and the start of a run:
   `P11TEST_STATE_FILE`, `P11TEST_POLICY_FILE` and
   `P11TEST_MAX_CRASHES_PER_FILE`, and their keys in the file, now work. Before,
   nothing read them: check your environment.
-- An unknown `P11TEST_` variable gets a warning.
+- An unknown `P11TEST_` variable gets a warning, also in `list-tests` and
+  `plan-shards`.
 - `test` and `list-tests` find a test file by its short name, for example
   `test_slot.py`, and by a node-id copied from a report.
 - `--output` takes only `rich`, `json` and `junit`. Before, a misspelt value ran

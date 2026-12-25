@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core._unit_discovery import load_isolation_policy
 from tests._plain_cli_runner import PIPED
 
 _DAMAGED = {
@@ -111,3 +112,11 @@ def test_an_unknown_category() -> None:
     result = PIPED.invoke(app, ["list", "-c", "sign"])
     assert result.exit_code == 0
     assert "Sign / Verify" in result.stdout
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "\\"])
+def test_a_damaged_policy_file_is_named(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "policy.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="policy.json"):
+        load_isolation_policy(path)

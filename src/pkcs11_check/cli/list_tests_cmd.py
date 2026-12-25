@@ -19,6 +19,7 @@ from pkcs11_check.cli._selection import (
     _build_list_selection_args,
     enabled_listing_pairs,
     follow_moved_targets,
+    warn_unknown_variables,
 )
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
@@ -148,6 +149,7 @@ def list_tests_command(
     except FileNotFoundError as exc:
         _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
+    warn_unknown_variables(_err)
     _emit_nodeids(nodeids)
     selection = match or marker or category or "all"
     _err.print(f"[dim]{len(nodeids)} node-ids matched ({selection})[/dim]")

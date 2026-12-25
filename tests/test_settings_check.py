@@ -406,6 +406,25 @@ def test_a_misspelt_variable_is_named_without_its_value(
         assert "P11TEST_PIN_OF_LAB is set" in output and _SECRET not in output
 
 
+def test_a_listing_and_a_shard_plan_name_a_misspelt_variable(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("P11TEST_PINN", _SECRET)
+    monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(tmp_path / "no-data"))
+    monkeypatch.setattr(
+        list_tests_cmd, "collect_pytest_nodeids_with_files", lambda *_a, **_k: [("a::t", "a")]
+    )
+    result = PlainCliRunner().invoke(app, ["list-tests"])
+    assert result.exit_code == 0 and result.stdout == "a::t\n"
+    plan = ["plan-shards", "--shards", "1", "--module", "m.so", "--out", "plan"]
+    planned = PlainCliRunner().invoke(app, [*plan, "--runtime-equivalence-sha256", "0" * 64])
+    assert planned.exit_code == 2
+    assert "run `pkcs11-check fetch-data all`" in " ".join(planned.stderr.split())
+    for text in (result.stderr, planned.stderr):
+        assert "P11TEST_PINN is set, but there is no such setting" in text
+        assert _SECRET not in text
+
+
 def test_a_variable_of_a_worker_is_known(
     provider: _Provider, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -31,6 +31,7 @@ from pkcs11_check.cli._selection import (
     _build_list_selection_args,
     enabled_listing_pairs,
     print_unresolved_moves,
+    warn_unknown_variables,
 )
 from pkcs11_check.config_layers import load_selection_config
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
@@ -990,6 +991,7 @@ def _plan_shards_inner(
     # The collection can take minutes, so what is known before comes first.
     _check_plan_folder(out)
     config = load_selection_config()
+    warn_unknown_variables(_err)
     disabled_tests_file = None if ignore_disabled_tests else config.disabled_tests_file
     if whole_files:
         files_found = len(targets) if profile_targets else len(list(root.rglob("test_*.py")))
@@ -1007,9 +1009,9 @@ def _plan_shards_inner(
     corpus = corpus_receipt_v1(data_dir, file_facts=file_facts)
     if corpus.state != "present" or corpus.sha256 is None:
         _planner_fail(
-            f"corpus receipt not present (state={corpus.state}"
+            f"the test vectors in {data_dir} are not complete (state={corpus.state}"
             + (f", detail={corpus.detail}" if corpus.detail else "")
-            + "); planned admission requires a resolvable corpus"
+            + "). A plan needs all of them: run `pkcs11-check fetch-data all`."
         )
 
     _check_corpus_pins(data_dir, facts=file_facts)
