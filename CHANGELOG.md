@@ -162,8 +162,10 @@ Now a failure:
 - An error for a genuine published signature, after the module verified as much
   with the same mechanism. Wrong signatures are judged as before.
 - A generated secret key with constant bytes. This is a critical finding too.
-- A signature buffer of the size that the module asked for, and then refuses,
-  whatever error it gives. This includes `C_SignFinal`.
+- A signature buffer of the size that the module asked for, and then refuses
+  with `CKR_ARGUMENTS_BAD`, `CKR_BUFFER_TOO_SMALL` or a code that names no
+  reason, while the same request works with a buffer of the real length. This
+  includes `C_SignFinal`.
 - A key that says it wants a login for each use, and signs without it.
 - A wrong KEM secret on a token that never shows the value of a key. It was an
   expected failure.
