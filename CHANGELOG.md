@@ -654,6 +654,9 @@ New checks. A module that passed before can fail or xfail them:
 - Pull requests also run selected tests on the released Haskoki and BouncyHSM
   modules, on four tokens each, and on slot 0 of NSS. They reach about 100
   mechanisms that no job tested before.
+- Pull requests test FreeHSM 2.11.0, a newer TesseraHSM, and NSS 3.135 beside
+  the 3.120 of Ubuntu. `scripts/check_module_versions.py` shows how old the
+  pinned modules are.
 
 ### Migration
 
