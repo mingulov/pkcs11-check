@@ -81,18 +81,27 @@ def emit_setup_xfail(function: str, rv: int, reason: str) -> None:
 
 # Where a probe child says how far it got, for a parent that had to end it at the time limit:
 # in its setup, in the probe's own calls, or closing after them. Behind the phase stands the
-# time at which the oldest call that has not returned began.
+# time at which the oldest call that has not returned began, and which call it is if the probe
+# gave that call a very large region.
 PROBE_PHASE_ENV = "_P11CHECK_PROBE_PHASE"
 PROBE_PHASE_MARKER = "_P11CHECK_PROBE_PHASE:"
 PROBE_PHASES = ("setup", "call", "closing")
 # What the parent makes of "call" when the calls returned and only the last one was young.
 PROBE_PHASE_SLOW = "slow calls"
+# What the parent makes of "call" when the request is so large that work on it may take longer.
+PROBE_PHASE_LARGE = "large request"
+# The runner says here what such a call was doing when its time was over (empty otherwise).
+PROBE_PROGRESS_MARKER = "_P11CHECK_PROBE_PROGRESS:"
 # The runner says here why a probe had less than the common limit (empty if it had it).
 PROBE_LIMIT_MARKER = "_P11CHECK_PROBE_LIMIT:"
 _phase_path: str | None = None
 _phase: str = "setup"
 _phase_since = 0.0
-_running_calls: dict[int, float] = {}
+_phase_call = ""
+# For each thread the call that has not returned: when it began, and its name if it is large.
+_running_calls: dict[int, tuple[float, str]] = {}
+_large_region = False
+_next_large_call = ""
 # Not every call is written: this is how far the noted time may be behind.
 _PHASE_STEP_SECONDS = 0.5
 
@@ -106,24 +115,46 @@ def note_probe_phase(phase: str) -> None:
     _write_phase(time.monotonic())
 
 
-def _write_phase(since: float) -> None:
-    global _phase_since
-    _phase_since = since
+def note_large_region() -> None:
+    """The probe has gigabytes of memory that a module can really use."""
+    global _large_region
+    _large_region = True
+
+
+def note_large_request(function: str) -> None:
+    """The next call of ``function`` gets the large region, and no other call does.
+
+    PKCS#11 sets no time limit for a call, so the parent does not call a module hung that may
+    still be working on it when the time of the probe is over. This does nothing if there is no
+    such region: a module has no work with a length that nothing stands behind.
+    """
+    global _next_large_call
+    _next_large_call = function
+
+
+def _write_phase(since: float, call: str = "") -> None:
+    global _phase_since, _phase_call
+    _phase_since, _phase_call = since, call
     if _phase_path is None:
         return
     # One write of a fixed length over the old one: a child that is ended here leaves no
     # half-written file.
     with suppress(OSError), open(_phase_path, "r+", encoding="ascii") as handle:
-        handle.write(f"{_phase} {since:.3f}".ljust(40))
+        handle.write(f"{_phase} {since:.3f} {call}".ljust(100))
 
 
-def note_call_begins() -> None:
-    """The probe is about to call the module."""
-    _running_calls[threading.get_ident()] = time.monotonic()
+def note_call_begins(call: str) -> None:
+    """The probe is about to call this function of the module."""
+    global _next_large_call
+    is_large = call == _next_large_call
+    if is_large:
+        _next_large_call = ""
+    large_call = call if is_large and _large_region else ""
+    _running_calls[threading.get_ident()] = (time.monotonic(), large_call)
     # A copy: another thread may begin a call meanwhile.
-    oldest = min(list(_running_calls.values()))
-    if oldest - _phase_since >= _PHASE_STEP_SECONDS:
-        _write_phase(oldest)
+    since, oldest = min(list(_running_calls.values()))
+    if oldest != _phase_call or since - _phase_since >= _PHASE_STEP_SECONDS:
+        _write_phase(since, oldest)
 
 
 def note_call_returned() -> None:

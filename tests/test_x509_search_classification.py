@@ -6,7 +6,6 @@ The verdicts of the searches themselves are in ``test_search_match``.
 from __future__ import annotations
 
 import pytest
-from _pytest.outcomes import XFailed
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
@@ -43,6 +42,7 @@ def test_search_does_not_swallow_harness_assertion(
 def test_supported_storage_then_selected_import_refusal_is_visible(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The common rule judges it: a function that worked for the storage probe exists."""
     monkeypatch.setattr(ts, "skip_unless_cert_storage", lambda _rs: None)
     monkeypatch.setattr(ts, "pem_to_der", lambda _pem: b"der")
     monkeypatch.setattr(
@@ -55,7 +55,7 @@ def test_supported_storage_then_selected_import_refusal_is_visible(
         ),
     )
 
-    with pytest.raises(XFailed):
+    with pytest.raises(CkrAssertionError, match="function unavailable"):
         ts.TestCertificateSearchExtended().test_search_by_attributes_extracted(
             {"id": "tc", "peer_certificate": "pem"},
             _RawSession(),

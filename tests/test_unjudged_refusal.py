@@ -27,7 +27,6 @@ from pkcs11_check.raw.rv import (
     ever_accepted,
     expect_rv,
     last_call,
-    note_accepted,
     share_requests,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -184,8 +183,9 @@ def test_a_missing_function_for_objects_is_a_skip_unless_it_worked(name: str) ->
     missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, name, None)
     for report in (_judge(missing), _judge(_probe_ends(missing, None))):
         assert f"{name} is not supported by the module" in report.longrepr[2]
-    note_accepted(Asked(name, None))
-    assert _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, name, None)).outcome == "failed"
+    gone = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, name, None)
+    gone.accepted_before = True
+    assert _judge(gone).outcome == "failed"
 
 
 def test_a_refusal_never_hides_a_finding_of_the_same_test() -> None:

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,25 @@ def _json(folder: Path, body: str, *args: str) -> tuple[int, dict[str, Any]]:
     path = folder / "out" / "results.json"
     assert path.exists(), done.stderr
     return done.returncode, json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("output", ["rich", "junit", "json"])
+def test_the_notice_of_a_missing_function_is_in_every_output(tmp_path: Path, output: str) -> None:
+    reason = "no data objects [C_CreateObject for CKO_DATA: CKR_FUNCTION_NOT_SUPPORTED]"
+    body = f"def test_no():\n    import pytest\n    pytest.skip({reason!r})\n"
+    file = tmp_path / f"out.{output}"
+    more = [] if output == "rich" else ["--output-file", str(file)]
+    if output == "json":
+        more += ["--junit-file", str(tmp_path / "out.junit")]
+    done = _run(tmp_path, body, "-o", output, *more)
+    said = "C_CreateObject"
+    assert done.returncode == 0, done.stderr
+    told = [line for line in done.stderr.splitlines() if line.startswith("Note:")]
+    assert len(told) == 1 and said in told[0]
+    if output != "rich":
+        suites = ET.parse(tmp_path / "out.junit").getroot().iter("testsuite")
+        texts = [each.text or "" for suite in suites for each in suite.findall("system-out")]
+        assert len(texts) == 1 and said in texts[0]
 
 
 def _leftovers(folder: Path) -> list[str]:

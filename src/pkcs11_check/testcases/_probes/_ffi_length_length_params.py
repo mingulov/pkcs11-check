@@ -79,7 +79,7 @@ from pkcs11_check.raw.types_std import (
     CKZ_SALT_SPECIFIED,
 )
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
-from pkcs11_check.testcases._probes._emit import emit_setup_xfail
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
     HOSTILE_CALLER_PREFIX,
     _demand_readable_or_hostile,
@@ -167,6 +167,7 @@ def _run_aes_cbc_encrypt_data_malformed(ctx: ProbeContext, extra: dict[str, Any]
                 "unbacked",
                 flush=True,
             )
+        note_large_request("C_DeriveKey")
         rv = raw.C_DeriveKey(
             sh,
             ctypes.byref(mech),
@@ -264,6 +265,7 @@ def _run_gcm_aad_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_EncryptInit(AES_GCM,ulAADLen={aad_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_EncryptInit")
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
@@ -315,6 +317,7 @@ def _run_ccm_aad_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_EncryptInit(AES_CCM,ulAADLen={aad_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_EncryptInit")
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
@@ -383,6 +386,7 @@ def _run_pbkdf2_nested_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             f"{HOSTILE_CALLER_PREFIX}C_GenerateKey(PBKDF2,{field} length={data_len:#x}) unbacked",
             flush=True,
         )
+    note_large_request("C_GenerateKey")
     rv = raw.C_GenerateKey(sh, ctypes.byref(mech), tmpl.ptr, tmpl.count, ctypes.byref(key))
     print(f"TARGET_RV:0x{rv:08x}")
     print(f"TARGET_RV_NAME:{ckr_name(rv)}")
@@ -442,6 +446,7 @@ def _run_pbe_nested_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             f"{HOSTILE_CALLER_PREFIX}C_GenerateKey(PBE,{field} length={data_len:#x}) unbacked",
             flush=True,
         )
+    note_large_request("C_GenerateKey")
     rv = raw.C_GenerateKey(sh, ctypes.byref(mech), tmpl.ptr, tmpl.count, ctypes.byref(key))
     print(f"TARGET_RV:0x{rv:08x}")
     print(f"TARGET_RV_NAME:{ckr_name(rv)}")
@@ -501,6 +506,7 @@ def _run_tls_kdf_random_length(ctx: ProbeContext, extra: dict[str, Any]) -> None
 
         d_tmpl, _keepalive2 = _derived_secret_key_template()
         derived = CK_OBJECT_HANDLE(0)
+        note_large_request("C_DeriveKey")
         rv = raw.C_DeriveKey(
             sh,
             ctypes.byref(mech),
@@ -557,6 +563,7 @@ def _run_sp800_108_data_param_count(ctx: ProbeContext, extra: dict[str, Any]) ->
 
         d_tmpl, _keepalive2 = _derived_aes_key_template()
         derived = CK_OBJECT_HANDLE(0)
+        note_large_request("C_DeriveKey")
         rv = raw.C_DeriveKey(
             sh,
             ctypes.byref(mech),
@@ -635,6 +642,7 @@ def _run_sp800_108_additional_derived_key_count(ctx: ProbeContext, extra: dict[s
 
         d_tmpl, _keepalive2 = _derived_aes_key_template()
         primary = CK_OBJECT_HANDLE(0)
+        note_large_request("C_DeriveKey")
         rv = raw.C_DeriveKey(
             sh,
             ctypes.byref(mech),
@@ -725,6 +733,7 @@ def _run_rsa_oaep_source_data_length(ctx: ProbeContext, extra: dict[str, Any]) -
                 f"{data_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_EncryptInit")
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), pub)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
@@ -779,6 +788,7 @@ def _run_gcm_iv_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_EncryptInit(AES_GCM,ulIvLen={iv_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_EncryptInit")
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
@@ -868,6 +878,7 @@ def _run_ccm_nonce_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_EncryptInit(AES_CCM,ulNonceLen={nonce_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_EncryptInit")
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:
@@ -966,6 +977,7 @@ def _run_eddsa_context_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 f"{HOSTILE_CALLER_PREFIX}C_SignInit(EDDSA,ulContextDataLen={ctx_len:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_SignInit")
         rv = raw.C_SignInit(sh, ctypes.byref(mech), priv)
         print(f"INIT_RV:0x{rv:08x}", flush=True)
         if rv == CKR_OK:

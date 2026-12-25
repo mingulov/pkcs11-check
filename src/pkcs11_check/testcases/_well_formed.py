@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.known_state import session_state
@@ -28,6 +29,7 @@ from pkcs11_check.raw.recipes import create_object, describe_request, destroy_qu
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
+    ObjectCall,
     _add,
     _may_be_about_the_parameter,
     ckr_name,
@@ -396,6 +398,16 @@ def judge_valid_start(
         actual=rv,
         summary=f"{label} was refused with {refusal_name(rv)}, so the test did not run",
     )
+
+
+def skip_missing_function(function: str) -> None:
+    """Skip after ``function`` answered a bad request with CKR_FUNCTION_NOT_SUPPORTED.
+
+    This returns if the module took any request with the function before: it does have it, so
+    the code does not name the fault of the request.
+    """
+    if not any(kind[0] == function for kind in ever_accepted):
+        pytest.skip(f"{function} is not supported by the module {tag(ObjectCall(function))}")
 
 
 def require_mechanism(

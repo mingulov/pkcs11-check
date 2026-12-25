@@ -64,7 +64,6 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     get_pin_bytes,
     skip_if_token_write_protected,
-    skip_unless_create_object_supported,
 )
 
 pytestmark = pytest.mark.access
@@ -117,7 +116,6 @@ def _create(rs: Any, kind: str, label: str) -> tuple[int, list[int]]:
     """Create the private token object; return its handle and every handle to destroy."""
     common: dict[int, Any] = {CKA_TOKEN: True, CKA_PRIVATE: True, CKA_LABEL: label}
     if kind == "data":
-        skip_unless_create_object_supported(rs)
         try:
             handle = create_object(
                 rs.raw, rs.sh, {CKA_CLASS: CKO_DATA, CKA_VALUE: _MARKER, **common}

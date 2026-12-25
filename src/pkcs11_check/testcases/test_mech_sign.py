@@ -64,6 +64,11 @@ from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
 )
+from pkcs11_check.testcases._unjudged_refusal import (
+    MissingCall,
+    missing_call_behind,
+    skip_missing,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_rsa_public_key_negotiated,
@@ -397,19 +402,22 @@ def _run_asymmetric_sign_kat(
     p11_config: object = None,
     *,
     deferred: list[Classification] | None = None,
-) -> Literal[
-    True,
-    "compared",
-    "smoke_only",
-    "not_checked",
-    "policy_refused_init",
-    "policy_refused_unknown",
-    "setup_refused",
-    "setup_unavailable",
-    "init_refused",
-    "terminal_refused",
-    "mismatch",
-]:
+) -> (
+    MissingCall
+    | Literal[
+        True,
+        "compared",
+        "smoke_only",
+        "not_checked",
+        "policy_refused_init",
+        "policy_refused_unknown",
+        "setup_refused",
+        "setup_unavailable",
+        "init_refused",
+        "terminal_refused",
+        "mismatch",
+    ]
+):
     """Import an asymmetric key from a KAT vector and sign/verify.
 
     RSA PKCS#1 v1.5 (verify_only=False): sign with private key, compare bytes.
@@ -448,7 +456,7 @@ def _run_asymmetric_sign_kat(
         except pytest.skip.Exception as unavailable:
             if deferred is None or str(unavailable) != _KAT_CREATE_UNAVAILABLE:
                 raise
-            return "setup_unavailable"
+            return missing_call_behind(unavailable) or "setup_unavailable"
         except AssertionError as exc:
             try:
                 _xfail_rsa_kat_import_not_operational(exc, entry, "RSA public key")
@@ -656,6 +664,7 @@ class TestMechSignKAT:
             and config.key_type is not None
         }
         findings: list[Classification] = []
+        missing: MissingCall | None = None
         for i, vec in enumerate(rows):
             if vec.get("key_type") == "asymmetric" and (
                 "n_hex" in vec or "ec_private_scalar_hex" in vec
@@ -682,6 +691,8 @@ class TestMechSignKAT:
                         if outcome == "policy_refused_unknown":
                             break
                         continue
+                    if isinstance(outcome, MissingCall):
+                        missing, outcome = outcome, "setup_unavailable"
                     if outcome in ("setup_refused", "setup_unavailable"):
                         public_rows[i] = (
                             vector_id,
@@ -728,6 +739,7 @@ class TestMechSignKAT:
                 if str(unavailable) != _KAT_CREATE_UNAVAILABLE:
                     raise
                 mac_rows[i] = vector_id, _KAT_CREATE_UNAVAILABLE
+                missing = missing_call_behind(unavailable)
                 break
             except AssertionError as exc:
                 try:
@@ -812,9 +824,10 @@ class TestMechSignKAT:
                 f"or fixtures (file {config.vector_file}); {disposition}"
             )
         if partial_rows.keys() - {"checked"}:
-            pytest.skip(
-                f"{entry.mech_name} known answer not checked for every vector; {disposition}"
-            )
+            text = f"{entry.mech_name} known answer not checked for every vector; {disposition}"
+            if missing is not None:
+                skip_missing(text, missing)
+            pytest.skip(text)
         if smoke_rows > 0 and oracle_rows == 0:
             pytest.skip(
                 f"{entry.mech_name}: {smoke_rows} signing smoke operations "

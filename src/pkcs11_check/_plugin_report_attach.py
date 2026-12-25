@@ -750,26 +750,38 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
 
 
 def _name_missing_function(report: Any, call: pytest.CallInfo[Any]) -> None:
-    """Name the function that a skipped test needs, if the module says that it has none.
+    """Name the function that a test needs, if the module says that it has none.
 
+    That is a skip, also if the test itself calls it an expected failure: "advertised but not
+    operational" is not true of a function that the module does not have.
     `describe_missing_functions` counts these. If the module accepted the same thing before,
-    the record makes the skip a failure.
+    the record says so, and makes any other outcome a failure.
     """
-    if getattr(report, "when", None) not in ("setup", "call"):
-        return
-    if report.outcome != "skipped" or hasattr(report, "wasxfail"):
+    if getattr(report, "when", None) not in ("setup", "call") or report.outcome == "passed":
         return
     from pkcs11_check.core.missing_functions import tag
     from pkcs11_check.testcases._unjudged_refusal import missing_function, record_worked_before
 
-    refusal = missing_function(getattr(getattr(call, "excinfo", None), "value", None))
-    if refusal is None or refusal.missing is None or not isinstance(report.longrepr, tuple):
+    ended_by: Any = getattr(getattr(call, "excinfo", None), "value", None)
+    refusal = missing_function(ended_by)
+    if refusal is None or refusal.missing is None:
         return
+    own = getattr(ended_by, "_pkcs11_check_classification", None)
+    if report.outcome == "failed":
+        if own is None and ended_by is refusal and refusal.seen_accepted:
+            record = record_worked_before(refusal.missing)
+            setattr(refusal, "_pkcs11_check_classification", record)
+        return
+    name = tag(refusal.missing)
+    if hasattr(report, "wasxfail"):
+        if own is None or own.reason != "not_operational":
+            return
+        _skip_instead(report, ended_by, f"{refusal.missing.function} is not supported {name}")
     if refusal.accepted_before:
         record_worked_before(refusal.missing)
         return
     path, line, reason = report.longrepr
-    if (name := tag(refusal.missing)) not in reason:
+    if name not in reason:
         report.longrepr = (path, line, f"{reason} {name}")
 
 

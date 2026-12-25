@@ -16,14 +16,17 @@ import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _well_formed
 from pkcs11_check.testcases._probes import api_boundary as boundary_probe
+from pkcs11_check.testcases.security import _normal_keys as normal_keys
 from pkcs11_check.testcases.security import conftest as security_conftest
 from pkcs11_check.testcases.security import test_api_boundary as boundary
 from pkcs11_check.testcases.security import test_ffi_null_pointer as null_pointer
-from tests._skip_assert import assert_runs
+from pkcs11_check.testcases.security import test_parameter_validation as parameters
+from tests._skip_assert import assert_runs, assert_skips, assert_xfails
 
 #: Tests whose request the standard allows, so that CKR_OK is right.
 VALID = {"test_null_output_final", "test_null_mechanism_init", "test_zero_length_data"}
@@ -84,6 +87,8 @@ def outcome(monkeypatch: pytest.MonkeyPatch) -> Any:
             "destroy_returned_handles",
             "require_generator",
             "require_mechanism",
+            "require_aes_generation",
+            "require_rsa_generation",
             "pin_from_config",
         ):
             monkeypatch.setattr(module, step, lambda *_a, **_k: None, raising=False)
@@ -220,7 +225,7 @@ def test_the_probes_print_codes_as_numbers(probe: str) -> None:
 def _key_sizes(monkeypatch: pytest.MonkeyPatch, low: int, high: int) -> None:
     """Let C_GetMechanismInfo give this range for every mechanism."""
     info = {"min_key_size": low, "max_key_size": high}
-    monkeypatch.setattr(boundary, "get_mechanism_info", lambda *_a: info)
+    monkeypatch.setattr(normal_keys, "get_mechanism_info", lambda *_a: info)
 
 
 def _null_parameter(
@@ -331,8 +336,8 @@ def test_a_refused_size_counts_only_if_a_normal_size_is_taken(
 
     monkeypatch.setattr(_well_formed, "_answers", {})
     monkeypatch.setattr(_well_formed, "ever_accepted", set())
-    monkeypatch.setattr(boundary, generator, generate, raising=False)
-    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_a: None)
+    monkeypatch.setattr(normal_keys, generator, generate)
+    monkeypatch.setattr(normal_keys, "destroy_returned_handles", lambda *_a: None)
     monkeypatch.setattr(boundary, "pin_from_config", lambda *_a: None)
     stdout = f"rv={int(ck.CKR_MECHANISM_INVALID)}\n"
     done = SimpleNamespace(returncode=0, stdout=stdout, stderr="")
@@ -379,14 +384,18 @@ def test_the_normal_size_is_one_that_the_token_offers(
     _key_sizes(monkeypatch, low, high)
     monkeypatch.setattr(_well_formed, "_answers", {})
     monkeypatch.setattr(_well_formed, "ever_accepted", set())
-    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_a: None)
-    monkeypatch.setattr(boundary, "gen_aes_key", lambda _r, _s, bits, **_k: sent.append(bits) or 8)
+    monkeypatch.setattr(normal_keys, "destroy_returned_handles", lambda *_a: None)
     monkeypatch.setattr(
-        boundary, "gen_rsa_keypair", lambda _r, _s, bits, **_k: sent.append(bits) or (8, 9)
+        normal_keys, "gen_aes_key", lambda _r, _s, bits, **_k: sent.append(bits) or 8
+    )
+    monkeypatch.setattr(
+        normal_keys, "gen_rsa_keypair", lambda _r, _s, bits, **_k: sent.append(bits) or (8, 9)
     )
     session = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=lambda _name: True)
     control = (
-        boundary._require_rsa_generation if family == "rsa" else boundary._require_aes_generation
+        normal_keys.require_rsa_generation
+        if family == "rsa"
+        else normal_keys.require_aes_generation
     )
     control(session, int(ck.CKR_ATTRIBUTE_VALUE_INVALID))
     assert sent == [wanted]
@@ -401,6 +410,134 @@ def test_an_unreadable_range_keeps_the_usual_size(monkeypatch: pytest.MonkeyPatc
     def refuse(*_args: Any) -> Any:
         raise CkrAssertionError("refused", int(ck.CKR_DEVICE_ERROR), "C_GetMechanismInfo")
 
-    monkeypatch.setattr(boundary, "get_mechanism_info", refuse, raising=False)
+    monkeypatch.setattr(normal_keys, "get_mechanism_info", refuse)
     asked = _null_parameter(monkeypatch, "C_SignInit", ck.CKR_MECHANISM_PARAM_INVALID, _OFFERS_ALL)
     assert asked["bits"] == 2048
+
+
+@pytest.mark.parametrize(
+    ("accepted", "wanted"),
+    [
+        ((), "skip"),
+        (("C_GenerateKeyPair", int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN)), "skip"),
+        (("C_GenerateKey", int(ck.CKM_AES_KEY_GEN)), "xfail"),
+    ],
+)
+def test_a_function_that_worked_is_not_called_unsupported(
+    monkeypatch: pytest.MonkeyPatch, accepted: tuple[object, ...], wanted: str
+) -> None:
+    monkeypatch.setattr(_well_formed, "ever_accepted", {accepted} if accepted else set())
+    stdout = f"rv={int(ck.CKR_FUNCTION_NOT_SUPPORTED)}\n"
+    check = assert_xfails if wanted == "xfail" else assert_skips
+    said = check(security_conftest.judge_bad_argument, stdout, "C_GenerateKey", context="count")
+    assert ("not supported by the module" in str(said)) is (wanted == "skip")
+
+
+_EXPONENT = int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+_SIZE = int(ck.CKR_KEY_SIZE_RANGE)
+_NO_MECHANISM = int(ck.CKR_MECHANISM_INVALID)
+
+
+@pytest.mark.parametrize("exponent", [2, 3])
+@pytest.mark.parametrize(
+    ("offered", "refuses", "wanted", "sizes"),
+    [
+        ((1024, 4096), lambda bits, bad: _EXPONENT if bad else 0, "pass", [2048, 2048]),
+        # 3072 bits or more only: the first refusal is about the size.
+        (
+            (3072, 4096),
+            lambda bits, bad: _SIZE if bits < 3072 else _EXPONENT if bad else 0,
+            "pass",
+            [2048, 3072, 3072],
+        ),
+        ((3072, 4096), lambda bits, bad: _SIZE if bits < 3072 else 0, None, [2048, 3072]),
+        ((1024, 4096), lambda bits, bad: _NO_MECHANISM, "xfail", None),
+        ((1024, 4096), lambda bits, bad: _SIZE, "xfail", [2048, 2048]),
+    ],
+)
+def test_a_refused_exponent_counts_only_if_a_usual_one_is_taken(
+    monkeypatch: pytest.MonkeyPatch,
+    exponent: int,
+    offered: tuple[int, int],
+    refuses: Any,
+    wanted: str | None,
+    sizes: list[int] | None,
+) -> None:
+    got, sent = _weak_exponent(monkeypatch, exponent, offered, refuses)
+    # No key exists for e=2, so accepting it is wrong. e=3 is only a weak choice.
+    assert got == (wanted or ("fail" if exponent == 2 else "pass"))
+    assert sizes is None or sent == sizes
+
+
+@pytest.mark.parametrize("exponent", [2, 3])
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (0x1234, "fail"),
+        (int(ck.CKR_SESSION_HANDLE_INVALID), None),
+        (int(ck.CKR_DEVICE_ERROR), "xfail"),
+        (int(ck.CKR_GENERAL_ERROR), "xfail"),
+        (int(ck.CKR_FUNCTION_FAILED), None),
+        (int(ck.CKR_DEVICE_MEMORY), None),
+        (0x80000001, None),
+    ],
+)
+def test_an_answer_that_is_not_about_the_size_is_not_asked_away(
+    monkeypatch: pytest.MonkeyPatch, exponent: int, code: int, wanted: str | None
+) -> None:
+    """The token takes other sizes only, but the first answer says nothing about a size."""
+
+    def refuses(bits: int, bad: bool) -> int:
+        return code if bits < 3072 else _EXPONENT if bad else 0
+
+    got, sent = _weak_exponent(monkeypatch, exponent, (3072, 4096), refuses)
+    # The same verdict as for a token that has the first size, and no second request.
+    usual, _ = _weak_exponent(
+        monkeypatch, exponent, (1024, 4096), lambda _bits, bad: code if bad else 0
+    )
+    assert got == usual
+    assert wanted is None or got == wanted
+    assert not [bits for bits in sent[1:] if bits == 2048]
+    assert code != 0x1234 or sent == [2048]
+
+
+def test_the_first_answer_about_the_size_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_notes()
+    got, _ = _weak_exponent(monkeypatch, 2, (3072, 4096), lambda bits, _bad: _SIZE * (bits < 3072))
+    assert got == "fail"
+    label = str(C.get_records()[-1].label)
+    said = "2048 bits: CKR_KEY_SIZE_RANGE"
+    assert "3072 bits" in label and said in label
+    assert said in get_notes()[0].description
+
+
+def _weak_exponent(
+    monkeypatch: pytest.MonkeyPatch, exponent: int, offered: tuple[int, int], refuses: Any
+) -> tuple[str, list[int]]:
+    """Return the verdict and the sizes that were sent."""
+    sent: list[int] = []
+
+    def generate(_raw: Any, _sh: int, bits: int, **given: Any) -> tuple[int, int]:
+        sent.append(bits)
+        bad = ck.CKA_PUBLIC_EXPONENT in given["public_attrs"]
+        if rv := refuses(bits, bad):
+            raise CkrAssertionError("refused", rv, "C_GenerateKeyPair")
+        return 8, 9
+
+    monkeypatch.setattr(_well_formed, "_answers", {})
+    monkeypatch.setattr(_well_formed, "ever_accepted", set())
+    _key_sizes(monkeypatch, *offered)
+    for module in (normal_keys, parameters):
+        monkeypatch.setattr(module, "gen_rsa_keypair", generate)
+    monkeypatch.setattr(normal_keys, "destroy_returned_handles", lambda *_a: None)
+    monkeypatch.setattr(parameters, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=lambda _name: True)
+
+    got = "pass"
+    try:
+        parameters.TestRsaExponent().test_rsa_weak_public_exponent(session, exponent)
+    except XFailed:
+        got = "xfail"
+    except Failed:
+        got = "fail"
+    return got, sent

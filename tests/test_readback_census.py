@@ -162,7 +162,7 @@ _PINNED = CensusDigest(
     candidate_total=2343,
     file_total=338,
     statuses=(
-        ("explicit_mechanism_grouping", 811),
+        ("explicit_mechanism_grouping", 812),
         ("explicit_mechanism_readback", 57),
         ("non_readback", 602),
         ("safe_mechanism_free_readback", 331),

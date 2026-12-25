@@ -48,7 +48,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -89,6 +89,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKM_SHA_1,
+    CKO_DATA,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
@@ -123,6 +124,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._unjudged_refusal import probe_session
 from pkcs11_check.testcases._well_formed import AES_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -1049,7 +1051,23 @@ class TestDeeplyNestedTemplates:
         never_searched = all(
             line.endswith(f":0x{CKR_FUNCTION_NOT_SUPPORTED:08x}") for line in begun
         )
-        if rv != CKR_OK and not (never_searched and function_is_missing(rv, "C_FindObjectsInit")):
+        session = probe_session(pin_from_config(p11_config))
+        searches = {
+            "AFTER_RV:": ObjectCall("C_FindObjectsInit", session=session),
+            "AFTER_DATA_RV:": ObjectCall(
+                "C_FindObjectsInit", object_class=int(CKO_DATA), session=session
+            ),
+        }
+        answers = [
+            (int(line.removeprefix(prefix), 0), call)
+            for prefix, call in searches.items()
+            for line in result.stdout.splitlines()
+            if line.startswith(prefix)
+        ]
+        if rv != CKR_OK and not (
+            never_searched
+            and all(code == CKR_OK or function_is_missing(code, call) for code, call in answers)
+        ):
             classify(
                 "self_contradiction",
                 kind="lifecycle",

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from _pytest.skipping import xfailed_key
 
 from pkcs11_check.testcases.acvp import acvp_loader
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
@@ -141,6 +142,7 @@ def _every_fake_module_is_new() -> None:
     rv.ever_accepted.clear()
     rv.share_requests(None)
     shared_objects.share_objects(None)
+    shared_objects.forget_told_objects()  # a value that was given counts as in use
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()
@@ -385,10 +387,13 @@ def pytest_terminal_summary(
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_makereport(item: pytest.Item) -> Any:
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
     """Fail a meta-test that ends as "xfailed" without an xfail marker: it has checked nothing."""
     report = yield
-    if report.skipped and hasattr(report, "wasxfail") and not item.get_closest_marker("xfail"):
+    marked = item.stash.get(xfailed_key, None)  # only a marker whose condition holds
+    called = call.excinfo is not None and call.excinfo.errisinstance(pytest.xfail.Exception)
+    expected = marked is not None and not (called and marked.raises)
+    if report.skipped and hasattr(report, "wasxfail") and not expected:
         report.outcome = "failed"
         report.longrepr = f"unexpected xfail, catch and compare it: {report.wasxfail}"
         del report.wasxfail

@@ -75,7 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
-from pkcs11_check.testcases._probes._emit import emit_setup_xfail
+from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
     ZeroRegion,
@@ -335,6 +335,7 @@ def _run_data_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     f"{HOSTILE_CALLER_PREFIX}{func}(ulDataLen={data_len:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request(func)
             rv2 = getattr(raw, func)(sh, buf, data_len, out_buf, ctypes.byref(out_len))
             print(f"rv={int(rv2)}")
         else:
@@ -394,6 +395,7 @@ def _run_gcm_decrypt_update_accumulation(ctx: ProbeContext, _extra: dict[str, An
         # own bug, a real finding, not an over-read of our short buffer.
         out1 = (ctypes.c_ubyte * 32)()
         out1_len = CK_ULONG(32)
+        note_large_request("C_DecryptUpdate")
         rv1 = raw.C_DecryptUpdate(sh, honeypot_buf, _ULONG_32BIT_MAX, out1, ctypes.byref(out1_len))
         print(f"CKR_UPDATE1:0x{rv1:08x}")
         if rv1 == CKR_OK:
@@ -446,6 +448,7 @@ def _run_mechanism_param_length_overflow(ctx: ProbeContext, extra: dict[str, Any
                 f"ulParameterLen={_CK_ULONG_MAX:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_EncryptInit")
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
         if rv == CKR_OK and region.honest:
             rv = _finish_with_data(raw, sh, "C_Encrypt")
@@ -574,6 +577,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_CreateObject")
         rv = raw.C_CreateObject(sh, tmpl, count, ctypes.byref(handle))
         print(f"rv={int(rv)}")
 
@@ -598,6 +602,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_GenerateKey")
         rv = raw.C_GenerateKey(sh, ctypes.byref(mech_gen), tmpl, count, ctypes.byref(key))
         print(f"rv={int(rv)}")
 
@@ -617,6 +622,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_FindObjectsInit")
         rv = raw.C_FindObjectsInit(sh, tmpl, count)
         print(f"rv={int(rv)}")
 
@@ -637,6 +643,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                 f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_SetAttributeValue")
         rv = raw.C_SetAttributeValue(sh, 0, tmpl, count)
         print(f"rv={int(rv)}")
 
@@ -669,6 +676,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
                     f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_UnwrapKey")
             rv = raw.C_UnwrapKey(
                 sh,
                 mech_unwrap.byref(),
@@ -721,6 +729,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
                     f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_GetAttributeValue")
             rv = raw.C_GetAttributeValue(sh, base_object, tmpl, count)
             print(f"rv={int(rv)}")
         finally:
@@ -743,6 +752,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
                     f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_SetAttributeValue")
             rv = raw.C_SetAttributeValue(sh, base_object, tmpl, count)
             print(f"rv={int(rv)}")
         finally:
@@ -766,6 +776,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
                     f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_CopyObject")
             rv = raw.C_CopyObject(
                 sh,
                 base_object,
@@ -857,6 +868,7 @@ def _run_derive_key_template_count_overflow(ctx: ProbeContext, extra: dict[str, 
                 f"{HOSTILE_CALLER_PREFIX}C_DeriveKey(template_count={count:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_DeriveKey")
         rv = raw.C_DeriveKey(
             sh,
             ctypes.byref(mech),
@@ -912,6 +924,7 @@ def _run_kem_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -
                     f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_EncapsulateKey")
             rv = raw.C_EncapsulateKey(
                 sh,
                 ctypes.byref(mech),
@@ -971,6 +984,7 @@ def _run_kem_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -
                     f"{HOSTILE_CALLER_PREFIX}{op}(template_count={count:#x}) unbacked",
                     flush=True,
                 )
+            note_large_request("C_DecapsulateKey")
             rv = raw.C_DecapsulateKey(
                 sh,
                 ctypes.byref(mech),
@@ -1071,6 +1085,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
                 flush=True,
             )
         # Object handle 0 -- module may reject handle before reading attr
+        note_large_request("C_GetAttributeValue")
         rv = raw.C_GetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
         print(f"rv={int(rv)}")
 
@@ -1084,6 +1099,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
                 f"{HOSTILE_CALLER_PREFIX}{op}(ulValueLen={_CK_ULONG_MAX:#x}) unbacked",
                 flush=True,
             )
+        note_large_request("C_SetAttributeValue")
         rv = raw.C_SetAttributeValue(sh, 0, ctypes.pointer(attr), 1)
         print(f"rv={int(rv)}")
 
@@ -1098,6 +1114,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
                 flush=True,
             )
         handle = CK_OBJECT_HANDLE(0)
+        note_large_request("C_CreateObject")
         rv = raw.C_CreateObject(sh, ctypes.pointer(attr), 1, ctypes.byref(handle))
         print(f"rv={int(rv)}")
 
@@ -1151,6 +1168,7 @@ def _run_generate_key_pair_count_overflow(ctx: ProbeContext, extra: dict[str, An
             f"priv_count={priv_count:#x}) unbacked",
             flush=True,
         )
+    note_large_request("C_GenerateKeyPair")
     rv = raw.C_GenerateKeyPair(
         sh,
         ctypes.byref(mech),

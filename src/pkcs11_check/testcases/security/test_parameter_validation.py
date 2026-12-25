@@ -75,6 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_MD5,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_RSA_PKCS_OAEP,
     CKM_RSA_PKCS_PSS,
     CKM_SHA256,
@@ -111,6 +112,11 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     reject_or_classify,
     xfail_if_known_ckr,
+)
+from pkcs11_check.testcases.security._normal_keys import (
+    RSA_SIZES,
+    normal_size,
+    require_rsa_generation,
 )
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
@@ -901,17 +907,30 @@ class TestRsaExponent:
         # Encode exponent as big-endian bytes
         byte_len = max(1, (exponent.bit_length() + 7) // 8)
         exp_bytes = exponent.to_bytes(byte_len, "big")
+        attrs = {CKA_PUBLIC_EXPONENT: exp_bytes}
         reject_exc: AssertionError | None = None
         pub = priv = 0
         try:
-            pub, priv = gen_rsa_keypair(
-                rs.raw,
-                rs.sh,
-                2048,
-                public_attrs={CKA_PUBLIC_EXPONENT: exp_bytes},
-            )
+            pub, priv = gen_rsa_keypair(rs.raw, rs.sh, RSA_SIZES[0], public_attrs=attrs)
         except AssertionError as exc:
             reject_exc = exc
+        # Only these codes can mean the size. Any other one is judged as the answer it is.
+        where = ""
+        if isinstance(reject_exc, CkrAssertionError) and reject_exc.rv in _WEAK_PARAM_REJECT_RVS:
+            size = normal_size(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, RSA_SIZES)
+            if size != RSA_SIZES[0]:
+                refused = f"{RSA_SIZES[0]} bits: {ckr_name(reject_exc.rv)}"
+                where = f" and {size} bits ({refused})"
+                note(
+                    f"RSA keygen with public exponent e={exponent} was sent with {size} bits, "
+                    f"because the token does not offer the first size ({refused})",
+                    ComplianceLevel.STANDARD,
+                )
+                try:
+                    pub, priv = gen_rsa_keypair(rs.raw, rs.sh, size, public_attrs=attrs)
+                    reject_exc = None
+                except AssertionError as exc:
+                    reject_exc = exc
 
         if exponent in _CRYPTO_INVALID_RSA_EXPONENTS:
             # crypto-correctness: no usable RSA key exists for this
@@ -920,11 +939,13 @@ class TestRsaExponent:
                 reject_or_classify(
                     reject_exc,
                     _WEAK_PARAM_REJECT_RVS,
-                    label=f"RSA keygen with cryptographically invalid exponent e={exponent}",
+                    label=f"RSA keygen with cryptographically invalid exponent e={exponent}{where}",
                 )
             finally:
                 destroy_quietly(rs.raw, rs.sh, pub)
                 destroy_quietly(rs.raw, rs.sh, priv)
+            assert isinstance(reject_exc, CkrAssertionError)  # anything else has ended the test
+            require_rsa_generation(rs, reject_exc.rv)
             return
 
         # e=3: valid-but-weak low exponent -- posture choice, not a break.
@@ -934,11 +955,12 @@ class TestRsaExponent:
                 raise reject_exc
             classify_refusal(
                 reject_exc.rv,
-                label=f"RSA keygen with the low exponent e={exponent}",
+                label=f"RSA keygen with the low exponent e={exponent}{where}",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                 any_reason=True,
             )
+            require_rsa_generation(rs, reject_exc.rv)
             return
         try:
             note(

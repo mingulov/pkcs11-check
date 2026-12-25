@@ -59,9 +59,6 @@ def test_imported_key_missing_local_readback_records_exact_ckr(
 ) -> None:
     monkeypatch.setattr(test_key_flags, "import_secret_key", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(test_key_flags, "destroy_quietly", lambda *_args: None)
-    monkeypatch.setattr(
-        test_key_flags, "skip_unless_create_object_supported", lambda *_args, **_kwargs: None
-    )
 
     raw = SimpleNamespace(C_GetAttributeValue=lambda *_args: CKR_ATTRIBUTE_TYPE_INVALID)
 
@@ -188,9 +185,6 @@ def test_present_wrong_imported_local_is_hard_contradiction(
     monkeypatch.setattr(test_key_flags, "import_secret_key", lambda *_a, **_k: 41)
     monkeypatch.setattr(test_key_flags, "_read_bool_attr_safe", lambda *_a, **_k: True)
     monkeypatch.setattr(test_key_flags, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(
-        test_key_flags, "skip_unless_create_object_supported", lambda *_a, **_k: None
-    )
 
     with pytest.raises(pytest.fail.Exception, match="CKA_LOCAL"):
         test_key_flags.TestLocalFlag().test_imported_key_is_not_local(_session())

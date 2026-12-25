@@ -319,6 +319,16 @@ of their own with the reason. A resumed run does run them.
   outside its calls is run again with the full limit. This is remembered inside one test process,
   so not with `--isolation test`. `--max-crashes-per-file` does not
   count these: the test process itself goes on.
+- PKCS#11 sets no time limit for a call. When a probe gave a call gigabytes of memory that is really
+  there (data, a buffer for the output, or a list with billions of entries), and that call has not
+  returned at the limit, the result is unknown: the finding is `probe_incomplete`, not a hang. Any
+  other call of the same probe that does not return is still a hang. The finding names the call and
+  how long it ran, and on Linux what the process did in about the second half of its time: the CPU
+  time, the change of its memory, and whether it used new memory pages. None of this is a proof: an
+  endless loop can use the CPU, and it can also take memory and give it back.
+- The probes with billions of attributes in a template watch the memory of the probe process (what is
+  in RAM and in swap; not that of a server behind the module). It is ended after 15 seconds if that is
+  more than 1 GiB by then, or as soon as it is later.
 - `--max-crashes-per-file` defaults to `10` in `test` and `auto` isolation; `0` disables it.
 - Resume safety checks include the requested units, pytest arguments, relevant environment,
   and file/module metadata. A changed test file or changed module binary invalidates the old state.

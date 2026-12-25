@@ -44,6 +44,7 @@ from pkcs11_check.testcases._probes._emit import (
 )
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._well_formed import skip_missing_function
 from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
@@ -210,7 +211,7 @@ def judge_bad_argument(
     """
     rv = _answer(stdout, steps, context)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
-        pytest.skip(f"{function} is not supported by the module")
+        skip_missing_function(function)
     classify_negative_rv(
         rv,
         (*expected, *BAD_ARGUMENT_RVS),
