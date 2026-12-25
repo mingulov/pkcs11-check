@@ -81,6 +81,8 @@ ALLOWED = [
     (_change, ck.CKR_ACTION_PROHIBITED),
     (_change, ck.CKR_ATTRIBUTE_READ_ONLY),
     (_change, 0x80000010),
+    (_copy, ck.CKR_OPERATION_NOT_VALIDATED),
+    (_change, ck.CKR_OPERATION_NOT_VALIDATED),
 ]
 
 
@@ -145,7 +147,12 @@ def test_the_policy_code_is_none_of_other_functions(function: str) -> None:
     assert _verdict(exc) == "fail"
 
 
-SIZES = [ck.CKR_KEY_SIZE_RANGE, ck.CKR_CURVE_NOT_SUPPORTED, ck.CKR_PARAMETER_SET_NOT_SUPPORTED]
+SIZES = [
+    ck.CKR_KEY_SIZE_RANGE,
+    ck.CKR_CURVE_NOT_SUPPORTED,
+    ck.CKR_PARAMETER_SET_NOT_SUPPORTED,
+    ck.CKR_OPERATION_NOT_VALIDATED,
+]
 
 
 def _import(code: int, value: bytes = b"\x01" * 24) -> Any:
@@ -170,6 +177,16 @@ def test_a_parameter_set_the_token_lacks_is_an_expected_failure(function: str) -
     exc = rv.CkrAssertionError("refused", int(ck.CKR_PARAMETER_SET_NOT_SUPPORTED), function)
     exc.wanted_ok = True
     assert _verdict(exc) == "xfail"
+
+
+@pytest.mark.parametrize("function", ["C_GenerateKey", "C_SignInit", "C_EncryptInit", "C_WrapKey"])
+def test_a_validation_policy_is_an_expected_failure(function: str) -> None:
+    """Any function may return it: a validated token refuses SHA-1 signatures or small keys."""
+    exc = rv.CkrAssertionError("refused", int(ck.CKR_OPERATION_NOT_VALIDATED), function)
+    exc.wanted_ok = True
+    assert _verdict(exc) == "xfail"
+    exc.accepted_before = True
+    assert _verdict(exc) == "fail"
 
 
 @pytest.mark.parametrize(
