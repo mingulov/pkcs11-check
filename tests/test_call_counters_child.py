@@ -658,7 +658,7 @@ def test_raw_write_coverage_embeds_child_side_lost(
     assert data["probes_lost"] == 2
 
 
-# --- Final fix wave: bare-CDLL direct-symbol probes (I1.1, I1.2) ---
+# --- Calls outside the function list, and with a NULL argument ---
 
 
 def test_counting_cdll_wraps_direct_symbol_handle() -> None:
@@ -674,44 +674,27 @@ def test_counting_cdll_wraps_direct_symbol_handle() -> None:
     assert entry["by_rv"]["7"]["count"] == 1
 
 
-def test_ckr_null_login_direct_call_lands_in_child_payload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("function", ["C_GenerateRandom", "C_OpenSession"])
+def test_a_null_argument_is_counted_like_every_other_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, function: str
 ) -> None:
-    stub = SimpleNamespace(C_GenerateRandom=_StubCFunc(0))
-    monkeypatch.setattr(ctypes, "CDLL", lambda _path: stub)
-    ckr_null_params_login._run(SimpleNamespace(sh=11), {"module_path": "fake-module.so"})
-    assert stub.C_GenerateRandom.calls == [(11, None, 32)]
-    # The child payload written at teardown carries the direct call.
+    stub = _StubCFunc(0)
+    raw = RawPKCS11(funclist_ptr=ctypes.addressof(ctypes.create_string_buffer(8192)))
+    raw._funcs = {function: stub}
+    context: Any = SimpleNamespace(raw=raw, sh=11, slot_id=3)
+    if function == "C_GenerateRandom":
+        ckr_null_params_login._run(context, {})
+        assert stub.calls == [(11, None, 32)]
+    else:
+        ckr_null_params_session._run(context, {})
+        ((slot, flags, application, _notify, session_handle),) = stub.calls
+        assert (slot, flags, application, session_handle) == (3, 0x06, None, None)
+    # The child payload written at teardown carries the call.
     cov = tmp_path / "cov.json"
     monkeypatch.setenv("_P11CHECK_SUBPROCESS_COVERAGE", str(cov))
     session._write_coverage(_fake_raw())
     data = json.loads(cov.read_text(encoding="utf-8"))
-    assert ["fake-module.so", "C_GenerateRandom", 0, 1] in data["call_counters"]
-
-
-def test_ckr_null_session_direct_call_lands_in_child_payload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stub = SimpleNamespace(C_OpenSession=_StubCFunc(0))
-    monkeypatch.setattr(ctypes, "CDLL", lambda _path: stub)
-    ckr_null_params_session._run(SimpleNamespace(slot_id=3), {"module_path": "fake-module.so"})
-    assert stub.C_OpenSession.calls == [(3, 0x06, None, None, None)]
-    cov = tmp_path / "cov.json"
-    monkeypatch.setenv("_P11CHECK_SUBPROCESS_COVERAGE", str(cov))
-    session._write_coverage(_fake_raw())
-    data = json.loads(cov.read_text(encoding="utf-8"))
-    assert ["fake-module.so", "C_OpenSession", 0, 1] in data["call_counters"]
-
-
-def test_ckr_null_login_not_exported_still_reports_cleanly(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # A module without the direct symbol keeps its output protocol and counts
-    # nothing (the module was never invoked).
-    monkeypatch.setattr(ctypes, "CDLL", lambda _path: SimpleNamespace())
-    ckr_null_params_login._run(SimpleNamespace(sh=11), {"module_path": "fake-module.so"})
-    assert capsys.readouterr().out == "CKR:0x00000000:not_exported\n"
-    assert call_counters.serialize_current()["total_calls"] == 0
+    assert ["", function, 0, 1] in data["call_counters"]
 
 
 # --- Final fix wave: isolation grandchild channel (I1.4) ---
@@ -1051,11 +1034,6 @@ _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("testcases/_probes/raw_session.py", "_load_cdll"): (
         1,
         "callers wrap: probe_main_raw and counting_cdll apply _CountingCDLL",
-    ),
-    ("testcases/_probes/ckr_null_params_login.py", "_run"): (1, "counting_cdll wrap (I1.1)"),
-    ("testcases/_probes/ckr_null_params_session.py", "_run"): (
-        1,
-        "counting_cdll wrap (I1.2)",
     ),
 }
 
