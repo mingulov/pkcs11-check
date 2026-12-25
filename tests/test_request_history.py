@@ -336,6 +336,17 @@ def _record(outcome: str, when: str = "call", **more: Any) -> dict[str, Any]:
     return {"$report_type": "TestReport", "nodeid": "t", "outcome": outcome, "when": when, **more}
 
 
+def _refused(reason: str) -> dict[str, Any]:
+    """An expected failure with a classification."""
+    found = [{"reason": reason, "summary": "refused"}]
+    return _record(
+        "skipped",
+        wasxfail="reason: refused",
+        longrepr="_pytest.outcomes.XFailed: refused",
+        user_properties=[["pkcs11_classification", found]],
+    )
+
+
 NOTE = history.Change("t", "test_a.py::test_one", fails=False)
 
 
@@ -346,6 +357,10 @@ NOTE = history.Change("t", "test_a.py::test_one", fails=False)
         (_record("skipped", "setup", longrepr=["test_t.py", 3, "Skipped: no"]), True),
         (_record("passed"), False),
         (_record("failed", longrepr="no"), False),
+        (_refused("not_operational"), True),
+        # Here the test wanted a refusal, and only the code is another one.
+        (_refused("nonspec_reject"), False),
+        (_refused("honest_deviation"), False),
     ],
 )
 def test_a_similar_object_is_only_mentioned(record: dict[str, Any], shown: bool) -> None:
@@ -354,15 +369,15 @@ def test_a_similar_object_is_only_mentioned(record: dict[str, Any], shown: bool)
         assert history._change_record(record, NOTE) is shown
         assert record["outcome"] == before["outcome"]
         assert (record != before) is shown
-        assert json.dumps(record).count("took a similar object") == (
-            0 if not shown else 1 + ("wasxfail" in record)
-        )
+        places = 1 + ("wasxfail" in record) + ("user_properties" in before)
+        assert json.dumps(record).count("took a similar object") == places * shown
 
 
 def test_many_changes_are_counted_and_not_listed() -> None:
     lines = list(history.describe_changes([replace(NOTE, fails=True)] * 25 + [NOTE]))
     assert len(lines) == 22 and "5 more" in lines[20]
     assert lines[21].startswith("NOTE t: the token took a similar object")
+    assert "same class, key type, curve and names of attributes" in lines[21]
 
 
 def test_a_large_run_is_compared_quickly(tmp_path: Path) -> None:

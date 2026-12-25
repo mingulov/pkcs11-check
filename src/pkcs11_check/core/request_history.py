@@ -120,7 +120,10 @@ class Change:
 
     @property
     def text(self) -> str:
-        what = "module accepted the same request" if self.fails else "token took a similar object"
+        what = "module accepted the same request"
+        if not self.fails:
+            alike = "same class, key type, curve and names of attributes"
+            what = f"token took a similar object ({alike})"
         here, there = self.workers
         apart = f" (on the token of worker {there}, this test used that of {here})"
         return f"the {what} earlier in this run, in {self.earlier}{apart if here != there else ''}"
@@ -204,6 +207,8 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
         record.get("outcome") == "skipped" or (change.fails and record.get("when") == "call")
     ):
         return False
+    if not change.fails and not _wanted_the_object(record):
+        return False
     expected = record.pop("wasxfail", None)
     text = f"{first}; {change.text}" if first else change.text
     records = _classifications(record)
@@ -226,6 +231,18 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
         records.append(asdict(Classification(label="request accepted earlier", **verdict)))
     record["outcome"] = "failed"
     record["longrepr"] = f"Failed: {text}" + (f"\n{rest}" if rest else "")
+    return True
+
+
+def _wanted_the_object(record: Mapping[str, Any]) -> bool:
+    """Whether an expected failure or a skip can be due to an object that was refused.
+
+    A test of bad input wants a refusal. If it reports the code, or something else about the
+    object, then it does not matter what the token took earlier.
+    """
+    for name, found in record.get("user_properties") or ():
+        if name == "pkcs11_classification" and found and "wasxfail" in record:
+            return bool(found[-1].get("reason") == "not_operational")
     return True
 
 
