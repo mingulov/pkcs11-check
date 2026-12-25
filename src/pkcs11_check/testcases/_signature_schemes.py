@@ -1,0 +1,528 @@
+"""Signature mechanisms by family, with a key, genuine signatures and a check by this host.
+
+C_MessageSignInit, C_MessageVerifyInit and C_VerifySignatureInit take the mechanisms of
+C_SignInit and C_VerifyInit. A module may have a fault there for one kind of key only, and may
+offer these functions for some mechanisms only. So each family names several mechanisms, the
+usual ones first, and a test takes the first that works.
+
+A test file makes each key once, and asks C_Sign once for each message.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from collections.abc import Callable
+from typing import Any, NamedTuple
+
+import pytest
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
+
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.der import decode_ec_point
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.pack import PackedMechanism, attr_ulong, mech_simple
+from pkcs11_check.raw.pack_mechanisms import mech_pss
+from pkcs11_check.raw.recipes import (
+    RSAUsage,
+    gen_keypair,
+    sign_single,
+    told_attribute,
+    verify_single,
+)
+from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
+from pkcs11_check.raw.types_std import (
+    CKA_DERIVE,
+    CKA_EC_POINT,
+    CKA_MODULUS,
+    CKA_PARAMETER_SET,
+    CKA_PUBLIC_EXPONENT,
+    CKA_SIGN,
+    CKA_TOKEN,
+    CKA_VALUE,
+    CKA_VERIFY,
+    CKF_VERIFY,
+    CKG_MGF1_SHA256,
+    CKG_MGF1_SHA512,
+    CKK_GENERIC_SECRET,
+    CKM_ECDSA,
+    CKM_ECDSA_SHA256,
+    CKM_ECDSA_SHA384,
+    CKM_EDDSA,
+    CKM_ML_DSA,
+    CKM_ML_DSA_KEY_PAIR_GEN,
+    CKM_RSA_PKCS,
+    CKM_RSA_PKCS_PSS,
+    CKM_SHA256,
+    CKM_SHA256_HMAC,
+    CKM_SHA256_RSA_PKCS,
+    CKM_SHA256_RSA_PKCS_PSS,
+    CKM_SHA512,
+    CKM_SHA512_HMAC,
+    CKM_SHA512_RSA_PKCS,
+    CKM_SHA512_RSA_PKCS_PSS,
+    CKM_SLH_DSA,
+    CKM_SLH_DSA_KEY_PAIR_GEN,
+    CKP_ML_DSA_44,
+    CKP_ML_DSA_65,
+    CKP_ML_DSA_87,
+    CKP_SLH_DSA_SHA2_128F,
+    CKP_SLH_DSA_SHA2_128S,
+    CKP_SLH_DSA_SHAKE_128F,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._generated_key import generated_instead, secret_key_for_mechanism
+from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._local_verify import (
+    MalformedSignature,
+    ecdsa_local,
+    ecdsa_local_prehashed,
+    ml_dsa_local,
+    rsa_pkcs15_local,
+    rsa_pss_local_recover_mgf,
+)
+from pkcs11_check.testcases._well_formed import remembered_request
+from pkcs11_check.testcases.conftest import (
+    gen_ec_keypair_or_xfail,
+    gen_edwards_keypair_or_xfail,
+    gen_rsa_keypair_or_xfail,
+)
+
+#: Three different messages. The mechanisms without a hash take a digest, so all have its size.
+MESSAGES = tuple(hashlib.sha256(f"message {number}".encode()).digest() for number in range(3))
+#: Where a message is cut for the functions that take it in parts.
+CUT = 16
+
+
+class Scheme(NamedTuple):
+    """A mechanism that signs, and what the standard lets it do with a message in parts."""
+
+    mechanism: int
+    sign_parts: bool = True
+    verify_parts: bool = True
+
+    @property
+    def name(self) -> str:
+        return ckm_name(self.mechanism)
+
+    def packed(self) -> PackedMechanism:
+        if self.mechanism not in _PSS:
+            return mech_simple(self.mechanism)
+        hash_mechanism, mgf, size = _PSS[self.mechanism]
+        return mech_pss(self.mechanism, hash_mech=hash_mechanism, mgf=mgf, salt_len=size)
+
+
+_PSS = {
+    int(CKM_SHA256_RSA_PKCS_PSS): (CKM_SHA256, CKG_MGF1_SHA256, 32),
+    int(CKM_SHA512_RSA_PKCS_PSS): (CKM_SHA512, CKG_MGF1_SHA512, 64),
+    int(CKM_RSA_PKCS_PSS): (CKM_SHA256, CKG_MGF1_SHA256, 32),
+}
+
+FAMILIES: dict[str, tuple[Scheme, ...]] = {
+    "RSA_PKCS": (
+        Scheme(int(CKM_SHA256_RSA_PKCS)),
+        Scheme(int(CKM_SHA512_RSA_PKCS)),
+        Scheme(int(CKM_RSA_PKCS), sign_parts=False, verify_parts=False),
+    ),
+    "RSA_PSS": (
+        Scheme(int(CKM_SHA256_RSA_PKCS_PSS)),
+        Scheme(int(CKM_SHA512_RSA_PKCS_PSS)),
+        Scheme(int(CKM_RSA_PKCS_PSS), sign_parts=False, verify_parts=False),
+    ),
+    "ECDSA": (
+        Scheme(int(CKM_ECDSA_SHA256)),
+        Scheme(int(CKM_ECDSA_SHA384)),
+        Scheme(int(CKM_ECDSA), sign_parts=False, verify_parts=False),
+    ),
+    "EDDSA": (Scheme(int(CKM_EDDSA)),),
+    "ML_DSA": (Scheme(int(CKM_ML_DSA)),),
+    # PKCS#11 v3.2, table SLH-DSA Mechanisms vs. Functions, note 1: a verification in parts
+    # needs the signature first, which only C_VerifySignatureInit gives.
+    "SLH_DSA": (Scheme(int(CKM_SLH_DSA), verify_parts=False),),
+    "HMAC": (Scheme(int(CKM_SHA256_HMAC)), Scheme(int(CKM_SHA512_HMAC))),
+}
+#: The same, for a test that needs any one mechanism: short keys and signatures first.
+ANY_FAMILY = ("HMAC", "ECDSA", "EDDSA", "RSA_PKCS", "RSA_PSS", "ML_DSA", "SLH_DSA")
+
+#: Whether this host accepts the signature of a message, or None if it cannot tell.
+type HostCheck = Callable[[Scheme, bytes, bytes], bool | None]
+
+
+class SigningKey(NamedTuple):
+    sign: int
+    verify: int
+    #: Size of a signature in bytes.
+    size: int
+    check: HostCheck
+
+
+def _host_cannot_tell(_scheme: Scheme, _data: bytes, _signature: bytes) -> None:
+    return None
+
+
+def _told(rs: Any, handle: int, *attributes: int) -> list[bytes] | None:
+    """The values of a public key, or None if the module does not tell all of them.
+
+    Other tests judge that. Here C_Verify takes the place of the host then.
+    """
+    try:
+        values = [told_attribute(rs.raw, rs.sh, handle, attribute) for attribute in attributes]
+    except CkrAssertionError as exc:
+        if not is_refusal(exc.rv):
+            raise
+        return None
+    found = [value for value in values if isinstance(value, bytes) and value]
+    return found if len(found) == len(attributes) else None
+
+
+def _rsa_check(rs: Any, handle: int) -> HostCheck:
+    told = _told(rs, handle, CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+    if told is None:
+        return _host_cannot_tell
+    modulus, exponent = (int.from_bytes(value, "big") for value in told)
+    try:
+        public = rsa.RSAPublicNumbers(exponent, modulus).public_key()
+    except ValueError:
+        return _host_cannot_tell
+
+    def raw(padded: padding.AsymmetricPadding, data: bytes, signature: bytes) -> bool:
+        try:
+            if isinstance(padded, padding.PKCS1v15):
+                return public.recover_data_from_signature(signature, padded, None) == data
+            public.verify(signature, data, padded, utils.Prehashed(hashes.SHA256()))
+        except (InvalidSignature, ValueError):
+            return False
+        return True
+
+    def check(scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
+        if scheme.mechanism == CKM_RSA_PKCS:
+            return raw(padding.PKCS1v15(), data, signature)
+        if scheme.mechanism == CKM_RSA_PKCS_PSS:
+            mgf = padding.MGF1(hashes.SHA256())
+            return raw(padding.PSS(mgf, padding.PSS.AUTO), data, signature)
+        sha512 = scheme.mechanism in (CKM_SHA512_RSA_PKCS, CKM_SHA512_RSA_PKCS_PSS)
+        digest: hashes.HashAlgorithm = hashes.SHA512() if sha512 else hashes.SHA256()
+        if scheme.mechanism in _PSS:
+            # Another salt or MGF than the asked one is the question of other tests.
+            return rsa_pss_local_recover_mgf(public, data, signature, digest) is not None
+        return rsa_pkcs15_local(public, data, signature, digest)
+
+    return check
+
+
+def _point(rs: Any, handle: int, size: int) -> bytes | None:
+    """CKA_EC_POINT with or without its DER wrapping, if it has ``size`` bytes."""
+    told = _told(rs, handle, CKA_EC_POINT)
+    if told is None:
+        return None
+    if len(told[0]) == size:
+        return told[0]
+    try:
+        point = decode_ec_point(told[0])
+    except ValueError:
+        return None
+    return point if len(point) == size else None
+
+
+def _ecdsa_check(rs: Any, handle: int) -> HostCheck:
+    point = _point(rs, handle, 65)
+    if point is None:
+        return _host_cannot_tell
+    try:
+        public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+    except ValueError:
+        return _host_cannot_tell
+
+    def check(scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
+        if scheme.mechanism == CKM_ECDSA:
+            return ecdsa_local_prehashed(public, data, signature, hashes.SHA256(), 32)
+        sha384 = scheme.mechanism == CKM_ECDSA_SHA384
+        digest: hashes.HashAlgorithm = hashes.SHA384() if sha384 else hashes.SHA256()
+        return ecdsa_local(public, data, signature, digest, 32)
+
+    return check
+
+
+def _eddsa_check(rs: Any, handle: int) -> HostCheck:
+    point = _point(rs, handle, 32)
+    if point is None:
+        return _host_cannot_tell
+    public = ed25519.Ed25519PublicKey.from_public_bytes(point)
+
+    def check(_scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
+        try:
+            public.verify(signature, data)
+        except InvalidSignature:
+            return False
+        return True
+
+    return check
+
+
+def _ml_dsa_check(rs: Any, handle: int, parameter_set: int) -> HostCheck:
+    told = _told(rs, handle, CKA_VALUE)
+    if told is None:
+        return _host_cannot_tell
+
+    def check(_scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
+        try:
+            return ml_dsa_local(parameter_set, told[0], data, signature)
+        except ValueError:  # that is no public key of this parameter set
+            return None
+
+    return check
+
+
+def _hmac_check(value: bytes) -> HostCheck:
+    def check(scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
+        digest = "sha512" if scheme.mechanism == CKM_SHA512_HMAC else "sha256"
+        return hmac.compare_digest(hmac.digest(value, data, digest), signature)
+
+    return check
+
+
+_FOR_VERIFYING = {CKA_VERIFY: True, CKA_TOKEN: False}
+_FOR_SIGNING = {CKA_SIGN: True, CKA_TOKEN: False}
+
+#: Signature sizes of FIPS 204, table 2, and FIPS 205, table 2.
+_ML_DSA_SETS = {int(CKP_ML_DSA_65): 3309, int(CKP_ML_DSA_44): 2420, int(CKP_ML_DSA_87): 4627}
+_SLH_DSA_SETS = {  # the fast ones first: the small ones need much more time to sign
+    int(CKP_SLH_DSA_SHA2_128F): 17088,
+    int(CKP_SLH_DSA_SHAKE_128F): 17088,
+    int(CKP_SLH_DSA_SHA2_128S): 7856,
+}
+_SET_REFUSED = (
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+
+
+def _pair_of_a_set(rs: Any, generator: int, sets: dict[int, int]) -> tuple[int, int, int]:
+    """A key pair of the first parameter set that the module takes: the set and both keys."""
+    name = ckm_name(generator)
+    if not rs.has_mechanism(name.removeprefix("CKM_")):
+        pytest.skip(f"no key for this test: {name} not supported by module")
+    refused: CkrAssertionError | None = None
+    for parameter_set in sets:
+        try:
+            with remembered_request(
+                rs.sh, generator, parameter_set, templates=(_FOR_VERIFYING, _FOR_SIGNING)
+            ):
+                public, private = gen_keypair(
+                    rs.raw,
+                    rs.sh,
+                    generator,
+                    pub_base=[attr_ulong(CKA_PARAMETER_SET, parameter_set)],
+                    priv_base=[],
+                    public_attrs=_FOR_VERIFYING,
+                    private_attrs=_FOR_SIGNING,
+                )
+        except CkrAssertionError as exc:
+            if exc.rv not in _SET_REFUSED or exc.accepted_before:
+                raise
+            refused = refused or exc
+        else:
+            return parameter_set, public, private
+    assert refused is not None
+    raise refused
+
+
+def _hmac_key(rs: Any, scheme: Scheme) -> SigningKey:
+    size = 64 if scheme.mechanism == CKM_SHA512_HMAC else 32
+    uses = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+    key_type = int(CKK_GENERIC_SECRET)
+    try:
+        key, value = secret_key_for_mechanism(
+            rs, scheme.mechanism, key_type, bytes(range(1, size + 1)), uses
+        )
+    except CkrAssertionError as exc:
+        made = generated_instead(rs, exc, key_type=key_type, size=size, attrs=uses)
+        if made is None:
+            raise
+        return SigningKey(made, made, size, _host_cannot_tell)
+    return SigningKey(key, key, size, _hmac_check(value))
+
+
+def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
+    if family == "HMAC":
+        return _hmac_key(rs, scheme)
+    if family in ("RSA_PKCS", "RSA_PSS"):
+        public, private = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN, usage=RSAUsage.SIGN)
+        return SigningKey(private, public, 256, _rsa_check(rs, public))
+    if family == "ECDSA":
+        curve = encode_named_curve_parameters("secp256r1")
+        public, private = gen_ec_keypair_or_xfail(rs, curve, _FOR_VERIFYING, _FOR_SIGNING)
+        return SigningKey(private, public, 64, _ecdsa_check(rs, public))
+    if family == "EDDSA":
+        curve = encode_named_curve_parameters("ed25519")
+        public, private = gen_edwards_keypair_or_xfail(rs, curve, _FOR_VERIFYING, _FOR_SIGNING)
+        return SigningKey(private, public, 64, _eddsa_check(rs, public))
+    if family == "ML_DSA":
+        used, public, private = _pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), _ML_DSA_SETS)
+        check = _ml_dsa_check(rs, public, used)
+        return SigningKey(private, public, _ML_DSA_SETS[used], check)
+    used, public, private = _pair_of_a_set(rs, int(CKM_SLH_DSA_KEY_PAIR_GEN), _SLH_DSA_SETS)
+    return SigningKey(private, public, _SLH_DSA_SETS[used], _host_cannot_tell)
+
+
+def _pair_that_must_not_sign(rs: Any, family: str) -> tuple[int, int]:
+    """A private and a public key without CKA_SIGN and CKA_VERIFY, made for another use."""
+    if family == "ECDSA":
+        public, private = gen_ec_keypair_or_xfail(
+            rs,
+            encode_named_curve_parameters("secp256r1"),
+            {CKA_VERIFY: False, CKA_TOKEN: False},
+            {CKA_SIGN: False, CKA_DERIVE: True, CKA_TOKEN: False},
+        )
+    else:
+        public, private = gen_rsa_keypair_or_xfail(
+            rs,
+            2048,
+            usage=RSAUsage.DECRYPT,
+            public_attrs={CKA_VERIFY: False},
+            private_attrs={CKA_SIGN: False},
+        )
+    return private, public
+
+
+_FAMILY_OF = {scheme.mechanism: name for name, schemes in FAMILIES.items() for scheme in schemes}
+
+
+class Signer:
+    """The keys and signatures of a test file, made when a test needs them and then kept.
+
+    ``session`` tells which session holds them: a new one has lost them all.
+    """
+
+    def __init__(self) -> None:
+        self.rs: Any = None
+        #: Functions that answered CKR_FUNCTION_NOT_SUPPORTED to a valid start.
+        self.unsupported: set[str] = set()
+        self._session: Callable[[], object] = lambda: None
+        self._kept_for: object = None
+        self._made: dict[object, Any] = {}
+        self._signatures: dict[tuple[int, bytes], bytes] = {}
+
+    def use(self, rs: Any, session: Callable[[], object]) -> Signer:
+        self.rs, self._session = rs, session
+        return self
+
+    def listed(self, family: str, *flags: int) -> list[Scheme]:
+        """The mechanisms of a family that the token lists with all these flags."""
+        return [
+            scheme
+            for scheme in FAMILIES[family]
+            if all(self.rs.has_mechanism_flag(scheme.mechanism, int(flag)) for flag in flags)
+        ]
+
+    def _once(self, kind: object, make: Callable[[], Any]) -> Any:
+        """What ``make`` gives, asked for once in a session, also if the module refuses."""
+        if self._session() != self._kept_for:
+            self._made.clear()
+            self._signatures.clear()
+            self._kept_for = self._session()
+        if kind not in self._made:
+            self._made[kind] = None  # stays if the module refuses, which ends this test
+            self._made[kind] = make()
+        if self._made[kind] is None:
+            pytest.skip(f"no key for {kind}: an earlier test of this file did not get one")
+        return self._made[kind]
+
+    def key(self, scheme: Scheme) -> SigningKey:
+        family = _FAMILY_OF[scheme.mechanism]
+        kind = {"HMAC": scheme.name, "RSA_PSS": "RSA", "RSA_PKCS": "RSA"}.get(family, family)
+        key: SigningKey = self._once(kind, lambda: _make_key(self.rs, family, scheme))
+        return key
+
+    def pair_that_must_not_sign(self, family: str) -> tuple[int, int]:
+        """A private and a public key of ``family`` without CKA_SIGN and CKA_VERIFY."""
+        kind = f"{family} without CKA_SIGN and CKA_VERIFY"
+        pair: tuple[int, int] = self._once(kind, lambda: _pair_that_must_not_sign(self.rs, family))
+        return pair
+
+    def signature(self, scheme: Scheme, data: bytes) -> bytes:
+        """What C_Sign makes of ``data``, for the functions that verify."""
+        key = self.key(scheme)
+        kept = self._signatures.get((scheme.mechanism, data))
+        if kept is not None:
+            return kept
+        made = sign_single(
+            self.rs.raw,
+            self.rs.sh,
+            key.sign,
+            scheme.mechanism,
+            data,
+            mech_param=scheme.packed(),
+            output_size_hint=key.size,
+        )
+        if self._host_accepts(scheme, data, made, "C_Sign", "a signature") is False:
+            self._wrong(scheme, made, "C_Sign", "a signature", "this host")
+        self._signatures[scheme.mechanism, data] = made
+        return made
+
+    def require_genuine(
+        self, scheme: Scheme, data: bytes, signature: bytes, operation: str, what: str
+    ) -> None:
+        """Fail unless ``signature``, which ``operation`` made, is one of ``data``."""
+        genuine, judge = self._host_accepts(scheme, data, signature, operation, what), "this host"
+        if genuine is None:
+            judge = "C_Verify"
+            if not self.rs.has_mechanism_flag(scheme.mechanism, int(CKF_VERIFY)):
+                pytest.skip(
+                    f"nobody can check the signature of {operation} with {scheme.name}: this host "
+                    "does not have the public key or the algorithm, and the token does not verify"
+                )
+            try:
+                genuine = verify_single(
+                    self.rs.raw,
+                    self.rs.sh,
+                    self.key(scheme).verify,
+                    scheme.mechanism,
+                    data,
+                    signature,
+                    mech_param=scheme.packed(),
+                )
+            except CkrAssertionError as exc:
+                if exc.operation != "C_Verify":
+                    raise
+                claim_refusal_passes(exc, self.rs, probe_key=f"{scheme.name}: {what}")
+                return
+        if not genuine:
+            self._wrong(scheme, signature, operation, what, judge)
+
+    def _host_accepts(
+        self, scheme: Scheme, data: bytes, signature: bytes, operation: str, what: str
+    ) -> bool | None:
+        try:
+            return self.key(scheme).check(scheme, data, signature)
+        except MalformedSignature as exc:
+            xfail_as(
+                "nonspec_reject",
+                kind="metadata",
+                label=f"{scheme.name}: {what}",
+                operation=operation,
+                mechanism=scheme.name,
+                summary=f"{scheme.name}: {operation} gave {what} of a wrong size: {exc}",
+            )
+
+    def _wrong(
+        self, scheme: Scheme, signature: bytes, operation: str, what: str, judge: str
+    ) -> None:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{scheme.name}: {what}",
+            operation=operation,
+            mechanism=scheme.name,
+            expected="a signature of the message",
+            actual=f"{len(signature)} bytes",
+            summary=f"{scheme.name}: {operation} answered CKR_OK, but {what} is wrong: {judge} "
+            "does not accept it for this message",
+        )
