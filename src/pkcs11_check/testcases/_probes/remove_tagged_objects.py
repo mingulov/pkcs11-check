@@ -21,17 +21,19 @@ def remove(raw: Any, session: int, tag: bytes) -> int:
     """Destroy the objects with the tag. How many may be left?"""
     wanted = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY), attr_bool(CKA_TOKEN, True))
 
-    def left(*, destroy: bool) -> int:
-        found = 0
-        for handle in find_objects(raw, session, wanted):
-            shown = [read_or_none(raw, session, handle, each) for each in (CKA_LABEL, CKA_ID)]
-            is_ours = any(each and each.startswith(tag) for each in shown)
-            found += is_ours or shown == [None, None]
-            if is_ours and destroy:
-                destroy_quietly(raw, session, handle)
-        return found
+    def look() -> tuple[list[int], int]:
+        """The objects that show the tag, and the number of those that show nothing."""
+        shown = {
+            found: [read_or_none(raw, session, found, each) for each in (CKA_LABEL, CKA_ID)]
+            for found in find_objects(raw, session, wanted)
+        }
+        ours = [h for h, told in shown.items() if any(x and x.startswith(tag) for x in told)]
+        return ours, list(shown.values()).count([None, None])
 
-    return left(destroy=False) if left(destroy=True) else 0
+    ours, unknown = look()
+    for handle in ours:
+        destroy_quietly(raw, session, handle)
+    return len(look()[0]) + unknown if ours else unknown
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:

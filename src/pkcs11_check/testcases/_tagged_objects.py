@@ -44,16 +44,16 @@ class TaggedObjects:
 
     def _remove(self) -> bool:
         """Whether the token has none of them any more."""
-        left = time_for_probes()
+        p11_config, left = self._config, time_for_probes()
         child = run_probe(
             "remove_tagged_objects",
             {
-                "module_path": str(self._config.module),
-                "slot_id": self._config.slot,
+                "module_path": str(p11_config.module),
+                "slot_id": p11_config.slot,
                 "tag": self.tag,
             },
-            pin=pin_from_config(self._config),
+            pin=pin_from_config(p11_config),
             timeout=_SECONDS if left is None else max(5, min(_SECONDS, math.ceil(left))),
-            interface=getattr(self._config, "interface", "auto"),
+            interface=getattr(p11_config, "interface", "auto"),
         )
         return child.returncode == 0 and "\nLEFT:0\n" in f"\n{child.stdout}"
