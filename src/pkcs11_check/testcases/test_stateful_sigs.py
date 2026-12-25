@@ -84,7 +84,13 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._hss_known_answer import (
+    VERIFY_FUNCTIONS,
+    check_hss_signature,
+    require_hss_signature,
+)
 from pkcs11_check.testcases.conftest import negative_rv_record, skip_if_token_write_protected
+from pkcs11_check.testcases.mechanism_vectors import load_vectors
 
 pytestmark = [pytest.mark.pqc]
 
@@ -780,6 +786,35 @@ class TestHSSKeyGeneration:
             _destroy_pair(rs, pub, priv)
 
 
+_HSS_VECTORS = load_vectors("hss.json")
+
+
+class TestHSSKnownAnswers:
+    """CKM_HSS with the two test cases of RFC 8554, appendix F: keys with two levels."""
+
+    @pytest.mark.parametrize("function", VERIFY_FUNCTIONS)
+    @pytest.mark.parametrize("message", ["genuine", "changed"])
+    @pytest.mark.parametrize("vector", _HSS_VECTORS, ids=[v["id"] for v in _HSS_VECTORS])
+    def test_signature_of_the_standard(
+        self, p11_raw_session: Any, vector: dict[str, Any], message: str, function: str
+    ) -> None:
+        """The published signature is accepted for its message, and for no other one."""
+        signed = bytes.fromhex(vector["message_hex"])
+        if message == "changed":
+            signed = signed[:-1] + bytes([signed[-1] ^ 1])
+        check_hss_signature(
+            p11_raw_session,
+            function,
+            public_key=bytes.fromhex(vector["public_key_hex"]),
+            message=signed,
+            signature=bytes.fromhex(vector["signature_hex"]),
+            genuine=message == "genuine",
+            label=f"{vector['id']}, {message} message",
+            source="RFC 8554, appendix F",
+            vector_id=vector["id"],
+        )
+
+
 class TestHSSSignVerify:
     """CKM_HSS - HSS sign/verify (RFC 8554)."""
 
@@ -799,6 +834,7 @@ class TestHSSSignVerify:
                 name="HSS",
                 mechanism="CKM_HSS",
             )
+            require_hss_signature(rs, pub, _MESSAGE, sig)
             _require_valid_verification(
                 _try_verify(rs, pub, CKM_HSS, _MESSAGE, sig, name="HSS"),
                 name="HSS",
