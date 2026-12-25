@@ -32,7 +32,7 @@ import ctypes
 from collections.abc import Callable
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly, gen_rsa_keypair
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 

@@ -56,7 +56,7 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         path.write_bytes(b"".join((json.dumps(r) + "\n").encode() for r in env["rows"]))
         return int(env["rows"][-1]["exitstatus"])
 
-    def in_process(args: list[str]) -> int:
+    def in_process(args: list[str], plugins: object = None) -> int:
         return emit(Path(args[args.index("--report-log") + 1]))
 
     def isolated(units: list[str], *_: Any, **kwargs: Any) -> int:

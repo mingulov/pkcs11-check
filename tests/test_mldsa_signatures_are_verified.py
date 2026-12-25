@@ -144,6 +144,7 @@ def _install(token: _Token, monkeypatch: pytest.MonkeyPatch, module: Any) -> Non
         "import_pqc_private_key": lambda *_a, **_k: _PRIVATE,
         "import_pqc_public_key": lambda *_a, **_k: _PUBLIC,
         "gen_keypair": lambda *_a, **_k: (_PUBLIC, _PRIVATE),
+        "gen_pqc_keypair": lambda *_a, **_k: (_PUBLIC, _PRIVATE),
         "_gen_mldsa_keypair": lambda *_a, **_k: (_PUBLIC, _PRIVATE),
     }
     for name, answer in answers.items():

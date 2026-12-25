@@ -83,7 +83,7 @@ def test_a_crash_without_isolation_ends_with_the_result(
     assert [line.split()[0] for line in end[1:3]] == ["FAILED", "CRASHED"]
     assert end[3] == "Report counters (incomplete): 1 passed, 1 failed, 1 crashed"
     assert end[4].startswith("INCOMPLETE the test process crashed with ")
-    assert end[4].endswith("::test_crash; the remaining tests did not run")
+    assert end[4].endswith("::test_crash; 1 test(s) have no final result")
     assert len([line for line in lines if "INCOMPLETE" in line]) == 1
     assert len(end) == 6 and end[5].startswith("Reports: ")
 

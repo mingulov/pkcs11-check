@@ -36,7 +36,6 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    gen_aes_key,
     gen_secret_key,
     get_mechanism_info,
     read_attributes,
@@ -116,6 +115,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,

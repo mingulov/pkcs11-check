@@ -14,12 +14,7 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import (
-    RSAUsage,
-    destroy_quietly,
-    gen_rsa_keypair,
-    sign_single,
-)
+from pkcs11_check.raw.recipes import RSAUsage, destroy_quietly, sign_single
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_BYTE_PTR,
@@ -35,10 +30,12 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._genuine_step import step_accepted
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
 )
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     skip_unless_mechanism,
@@ -139,7 +136,7 @@ class TestVerifySignatureRoundtrip:
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         try:
             data = b"original data"
-            wrong_sig = b"\xff" * 256
+            wrong_sig = b"\xff" * rsa_len()
             sig_ptr, sig_len = _sig_buf(wrong_sig)
             mech = mech_simple(CKM_RSA_PKCS)
             function = "C_VerifySignatureInit"

@@ -29,7 +29,7 @@ def _signature(low: bool) -> bytes:
 def _run(monkeypatch: pytest.MonkeyPatch, signature: bytes, accepts: Any) -> list[str]:
     notes: list[str] = []
     classification.clear()
-    monkeypatch.setattr(subject, "gen_ec_keypair_or_xfail", lambda *_a, **_k: (3, 4))
+    monkeypatch.setattr(subject, "gen_nist_keypair_or_xfail", lambda *_a, **_k: (3, 4))
     monkeypatch.setattr(
         subject, "read_ec_public_key_or_xfail", lambda *_a, **_k: _KEY.public_key(), raising=False
     )

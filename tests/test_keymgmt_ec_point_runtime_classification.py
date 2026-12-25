@@ -77,7 +77,7 @@ def test_ec_point_export_accepts_and_validates_p256_encodings(
     """P-256 export accepts raw and canonical wrapped SEC1 representations."""
     destroyed: list[int] = []
     provider_value = _provider_point(encoding)
-    monkeypatch.setattr(tkm, "gen_ec_keypair_or_xfail", lambda *_args, **_kwargs: (11, 12))
+    monkeypatch.setattr(tkm, "gen_nist_keypair_or_xfail", lambda *_args, **_kwargs: (11, 12))
     monkeypatch.setattr(
         _ec_export,
         "read_attributes",
@@ -94,7 +94,7 @@ def test_ec_point_export_accepts_and_validates_p256_encodings(
 def test_ec_point_export_malformed_point_is_not_operational_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tkm, "gen_ec_keypair_or_xfail", lambda *_args, **_kwargs: (11, 12))
+    monkeypatch.setattr(tkm, "gen_nist_keypair_or_xfail", lambda *_args, **_kwargs: (11, 12))
     monkeypatch.setattr(
         _ec_export,
         "read_attributes",
@@ -116,7 +116,7 @@ def test_ec_point_export_wrong_curve_is_hard_crypto_failure_and_cleans_up(
 ) -> None:
     wrong_curve_key = ec.derive_private_key(17, ec.SECP256K1()).public_key()
     wrong_curve_point = _p256_point(wrong_curve_key)
-    monkeypatch.setattr(tkm, "gen_ec_keypair_or_xfail", lambda *_args, **_kwargs: (11, 12))
+    monkeypatch.setattr(tkm, "gen_nist_keypair_or_xfail", lambda *_args, **_kwargs: (11, 12))
     monkeypatch.setattr(
         _ec_export,
         "read_attributes",
@@ -144,7 +144,7 @@ def test_ecdh_invalid_p256_peer_is_classified_and_cleans_up(
     else:
         provider_value = _p256_point(ec.derive_private_key(17, ec.SECP256K1()).public_key())
     destroyed: list[int] = []
-    monkeypatch.setattr(tkm, "gen_ec_keypair_or_xfail", lambda *_args, **_kwargs: next(generated))
+    monkeypatch.setattr(tkm, "gen_nist_keypair_or_xfail", lambda *_args, **_kwargs: next(generated))
     monkeypatch.setattr(
         _ec_export,
         "read_attributes",
@@ -172,7 +172,7 @@ def test_ecdh_derive_normalizes_all_p256_provider_encodings_identically(
     derive_public_data: list[bytes] = []
     destroyed: list[int] = []
 
-    monkeypatch.setattr(tkm, "gen_ec_keypair_or_xfail", lambda *_args, **_kwargs: next(generated))
+    monkeypatch.setattr(tkm, "gen_nist_keypair_or_xfail", lambda *_args, **_kwargs: next(generated))
     monkeypatch.setattr(
         _ec_export,
         "read_attributes",

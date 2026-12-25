@@ -66,6 +66,8 @@ from pkcs11_check.testcases import _so_login as so_login_module
 from pkcs11_check.testcases.security import test_public_session_private_creation as so_case
 from tests._skip_assert import assert_skips, assert_xfails
 
+pytestmark = pytest.mark.usefixtures("usual_sizes")
+
 _OK = int(CKR_OK)
 _NOT_LOGGED_IN = int(CKR_USER_NOT_LOGGED_IN)
 _CLEAN_REFUSAL = int(CKR_GENERAL_ERROR)

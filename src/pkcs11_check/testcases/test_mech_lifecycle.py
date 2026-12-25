@@ -24,7 +24,6 @@ import os
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.fixtures import RawSession
@@ -87,14 +86,16 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import (
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._genuine_data import require_verified, valid_key_inside
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     import_secret_key_negotiated,
     xfail_if_known_ckr,
@@ -216,29 +217,26 @@ class TestECDHDerivedKeyUse:
             pytest.skip("CKM_AES_CBC not supported")
 
         try:
-            from pkcs11_check.raw.ec import encode_named_curve_parameters
             from pkcs11_check.raw.types_std import CKM_AES_CBC, CKM_ECDH1_DERIVE
         except ImportError:
             pytest.skip("Required types not available")
 
-        p256_oid = encode_named_curve_parameters("secp256r1")
         pub_a, priv_a = 0, 0
         pub_b, priv_b = 0, 0
         derived: int = 0
 
         try:
-            pub_a, priv_a = gen_ec_keypair_or_xfail(
+            pub_a, priv_a = gen_nist_keypair_or_xfail(
                 rs,
-                p256_oid,
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
                 needs=KeyUse.DERIVE,
             )
-            pub_b, priv_b = gen_ec_keypair_or_xfail(rs, p256_oid)
+            pub_b, priv_b = gen_nist_keypair_or_xfail(rs)
 
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_b,
-                ec.SECP256R1(),
+                nist_curve().host,
                 label="CKM_ECDH1_DERIVE: lifecycle peer public key",
             )
             peer_point = select_ecdh_point_form(
@@ -580,7 +578,7 @@ def _read_exported_aes_value(rs: RawSession, key: int) -> tuple[Any, C.Classific
         record.detail = {**(record.detail or {}), **_aes_export_detail()}
         return value, record
 
-    if type(value) is not bytes or len(value) != 32:
+    if type(value) is not bytes or len(value) != aes_len(256):
         record = C.record_as(
             "wrong_result",
             kind="metadata",
@@ -588,12 +586,12 @@ def _read_exported_aes_value(rs: RawSession, key: int) -> tuple[Any, C.Classific
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             detail=_aes_export_detail(
-                expected_length=32,
+                expected_length=aes_len(256),
                 actual_type=type(value).__name__,
                 actual_length=len(value) if isinstance(value, bytes) else None,
             ),
             summary=(
-                f"{label}: present value is malformed; expected 32-byte bytes, "
+                f"{label}: present value is malformed; expected {aes_len(256)}-byte bytes, "
                 f"got {type(value).__name__} of length "
                 f"{len(value) if isinstance(value, bytes) else 'n/a'}"
             ),
@@ -706,15 +704,13 @@ class TestECSignVerifyLifecycle:
             pytest.skip("CKM_ECDSA_SHA256 not supported")
 
         try:
-            from pkcs11_check.raw.ec import encode_named_curve_parameters
             from pkcs11_check.raw.types_std import CKM_ECDSA_SHA256
         except ImportError:
             pytest.skip("Required types not available")
 
-        p256_oid = encode_named_curve_parameters("secp256r1")
         pub, priv = 0, 0
         try:
-            pub, priv = gen_ec_keypair_or_xfail(rs, p256_oid)
+            pub, priv = gen_nist_keypair_or_xfail(rs)
             data = b"ecdsa lifecycle test" * 3
             sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA_SHA256, data)
             ok = verify_single(rs.raw, rs.sh, pub, CKM_ECDSA_SHA256, data, sig)

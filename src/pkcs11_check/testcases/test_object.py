@@ -80,6 +80,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._public_value import judge_ec_value, judge_rsa_value
 from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -88,6 +89,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_edwards_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     import_ec_private_key_negotiated,
     is_known_error,
@@ -343,7 +345,7 @@ class TestKeyPairAttributes:
                 inherit_mechanism=False,
             )
             if modulus is not MISSING_ATTRIBUTE:
-                assert len(modulus) == 256  # 2048 bits = 256 bytes
+                assert len(modulus) == rsa_len()
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -383,8 +385,7 @@ class TestKeyPairAttributes:
     def test_ec_keypair_attributes(self, p11_raw_session: Any) -> None:
         """EC key pair has correct key type and params."""
         rs = p11_raw_session
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             pub_attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_KEY_TYPE])
             priv_attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_KEY_TYPE])
@@ -413,8 +414,7 @@ class TestKeyPairAttributes:
     def test_ec_point_readable(self, p11_raw_session: Any) -> None:
         """EC public key point is readable."""
         rs = p11_raw_session
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_EC_POINT])
             point = attr_or_record(
@@ -1400,7 +1400,7 @@ class TestAttributeValueEncodings:
         if family == "rsa":
             pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         elif family == "ec":
-            pub, priv = gen_ec_keypair_or_xfail(rs, encode_named_curve_parameters("secp256r1"))
+            pub, priv = gen_nist_keypair_or_xfail(rs)
         elif family == "edwards":
             pub, priv = gen_edwards_keypair_or_xfail(rs, encode_named_curve_parameters("ed25519"))
         else:

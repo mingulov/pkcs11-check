@@ -461,7 +461,10 @@ def test_a_single_test_is_not_repeated(tmp_path: Path, test: str) -> None:
 
 
 def test_a_crash_outside_any_test_is_not_hidden(tmp_path: Path) -> None:
-    """Only a crash inside the target itself explains the target's own crash."""
+    """Only a crash inside the target itself explains the target's own crash.
+
+    A test that hung with the others and crashed alone has one result, the crash.
+    """
 
     def crashed(target: str, outcome: str = "crashed") -> dict[str, Any]:
         entry = {"nodeid": target, "outcome": outcome}
@@ -476,7 +479,7 @@ def test_a_crash_outside_any_test_is_not_hidden(tmp_path: Path) -> None:
     out = tmp_path / "results.json"
     for details, crashes, timeouts in (
         ({inner: crashed(inner)}, 2, 0),
-        ({inner: crashed(inner), "test_a.py::TestOne": crashed(inner, "timeout")}, 2, 1),
+        ({inner: crashed(inner), "test_a.py::TestOne": crashed(inner, "timeout")}, 2, 0),
         ({"test_a.py::TestOne": crashed("test_a.py::TestOneMore::test_other")}, 3, 0),
     ):
         payload = write_isolated_json_report(out, state, per_unit_details=details)
@@ -693,8 +696,8 @@ def test_a_crash_that_no_test_does_alone_does_not_end_the_file(
     assert summary.get("crash_limited", 0) == 0 and _not_run(tmp_path) == []
     # Each death is one finding: the file does not get one more entry of its own.
     died = summary["crashed"] + summary.get("timeout", 0)
-    assert died == 2 and summary["passed"] == (6 if hang == 0 else 7)
-    assert summary["total"] == died + summary["passed"]
+    assert died == 2 and summary["passed"] == 5
+    assert summary["total"] == 7
     assert len(_named(tmp_path, "crashed")) == (1 if hang == 0 else 2)
 
 
