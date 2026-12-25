@@ -756,8 +756,13 @@ def _check_dsa_on_the_host(rs: Any, pub: int, name: str, data: bytes, sig: bytes
     """Let the host verify a signature that the module verified itself."""
     parts = (CKA_PRIME, CKA_SUBPRIME, CKA_BASE, CKA_VALUE)
     read = read_attributes(rs.raw, rs.sh, pub, list(parts))
-    values = [value for part in parts if isinstance(value := read.get(part), bytes) and value]
-    if len(values) != len(parts):
+    values = [
+        attr_or_record(
+            read, part, label=f"{name} public key", mechanism=f"CKM_{name}", optional_if_absent=True
+        )
+        for part in parts
+    ]
+    if not all(isinstance(value, bytes) and value for value in values):
         note(f"{name}: the module does not show the public key", ComplianceLevel.STANDARD)
         return
     p, q, g, y = (int.from_bytes(value, "big") for value in values)

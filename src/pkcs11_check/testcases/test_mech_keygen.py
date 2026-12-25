@@ -54,7 +54,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    refusal_for,
+)
 from pkcs11_check.testcases.conftest import skip_refused
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
@@ -315,9 +319,16 @@ class TestGeneratedKeyBytes:
                 answer = _read_value(rs, key, name)
             finally:
                 destroy_quietly(rs.raw, rs.sh, key)
-            value = answer.get(CKA_VALUE)
+            refusal = refusal_for(answer, CKA_VALUE)
+            value = attr_or_record(
+                answer,
+                CKA_VALUE,
+                label=f"{name} key:CKA_VALUE",
+                mechanism=name,
+                sensitive_is_conformant=True,
+                optional_if_absent=True,
+            )
             if not isinstance(value, bytes) or not value:
-                refusal = answer.refusals.get(CKA_VALUE)
                 why = "no value" if refusal is None else refusal_name(refusal.ckr)
                 pytest.skip(f"{name}: the value of a generated key is not shown ({why}), {unread}")
             values.append(value)
