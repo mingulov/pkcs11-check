@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import (
     provision_ec_private_key,
@@ -331,7 +332,7 @@ class TestMechSignRoundtrip:
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:verify"):
                     return
-            assert ok, f"{entry.mech_name}: verify failed after valid sign (sig={sig.hex()!r})"
+            require_verified(ok, mechanism=entry.mech_id, detail={"signature": sig.hex()})
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None:
@@ -494,6 +495,7 @@ def _run_asymmetric_sign_kat(
                     mech_param=mech_param,
                 )
             except CkrAssertionError as exc:
+                exc.may_be_wrong = False  # it is a published signature
                 label = f"{entry.mech_name}:kat-verify"
                 source = getattr(config, "vector_file", None)
                 if exc.rv == CKR_OPERATION_NOT_VALIDATED or deferred is None:

@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     read_value_if_given,
@@ -525,20 +526,23 @@ class TestKMAC:
             assert len(signature) == mac_len, f"CKM_{name} returned wrong KMAC length"
 
             try:
-                assert verify_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    mechanism,
-                    data,
-                    signature,
-                    mech_param=mech_kmac(
+                require_verified(
+                    verify_single(
+                        rs.raw,
+                        rs.sh,
+                        key,
                         mechanism,
-                        key_handle=key,
-                        mac_len=mac_len,
-                        customization=customization,
+                        data,
+                        signature,
+                        mech_param=mech_kmac(
+                            mechanism,
+                            key_handle=key,
+                            mac_len=mac_len,
+                            customization=customization,
+                        ),
                     ),
-                ), f"CKM_{name} rejected its own KMAC signature"
+                    mechanism=mechanism,
+                )
 
                 tampered = signature[:-1] + bytes([signature[-1] ^ 0x01])
                 with vendor_code_xfails("a changed KMAC", mechanism=f"CKM_{name}"):

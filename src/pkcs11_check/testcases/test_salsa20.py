@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SALSA20,
     CKM_SALSA20_KEY_GEN,
 )
+from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -244,7 +245,7 @@ class TestPoly1305:
             tag = sign_single(rs.raw, rs.sh, key, CKM_POLY1305, data)
             assert len(tag) == 16  # Poly1305 always produces a 16-byte (128-bit) tag
             result = verify_single(rs.raw, rs.sh, key, CKM_POLY1305, data, tag)
-            assert result is True
+            require_verified(result, mechanism=CKM_POLY1305)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

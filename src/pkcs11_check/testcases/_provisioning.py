@@ -118,6 +118,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._import_negotiation import (
     RefusedImportError,
     create_object_negotiated,
@@ -1623,6 +1624,15 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
             if trial_refusals
             else f"{which} bootstrap was refused ({attempts})"
         )
+        for _name, mech, _hash, rv in trial_refusals:
+            # The unwrapping key is new, and the wrapped key was made for it here.
+            fail_if_code_calls_invalid(
+                rv,
+                "C_UnwrapKey",
+                label=refusal_label,
+                holds_valid_key=True,
+                mechanism=ckm_name(mech),
+            )
         classify(
             "not_operational",
             kind="metadata",

@@ -332,6 +332,7 @@ def _check_wrap(
                 },
                 mech_param=case.given(made.iv),
                 purpose=f"{case.name} generated-IV wrap roundtrip",
+                holds_valid_key=False,  # below: maybe the reported IV is the wrong one
             )
             if readable:
                 value = _read_attribute(
