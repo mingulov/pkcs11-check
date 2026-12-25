@@ -26,7 +26,7 @@ import pytest
 
 from pkcs11_check.classification import classify, fail_as, get_records, raise_for_record, xfail_as
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.recipes import AttrReadResult, destroy_quietly, read_attributes
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -247,23 +247,39 @@ _VERSION_BYTES = {
 }
 
 
-def _read_value(rs: RawSession, key: int, name: str) -> AttrReadResult:
-    """CKA_VALUE of a readable key; an error instead of an answer is an expected failure."""
+def _read_value(rs: RawSession, key: int, name: str) -> tuple[bytes, str]:
+    """CKA_VALUE of a readable key, or nothing and the reason.
+
+    An error instead of an answer is an expected failure.
+    """
+    label = f"{name} key:CKA_VALUE"
     try:
-        return read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
+        answer = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
     except CkrAssertionError as exc:
         if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
             raise
         xfail_as(
             "not_operational",
             kind="metadata",
-            label=f"{name} key:CKA_VALUE",
+            label=label,
             operation="C_GetAttributeValue",
             mechanism=name,
             actual=int(exc.rv),
             summary=f"{name}: the value of a key made with CKA_SENSITIVE=False and "
             f"CKA_EXTRACTABLE=True cannot be read: {ckr_name(int(exc.rv))}",
         )
+    refusal = refusal_for(answer, CKA_VALUE)
+    value = attr_or_record(
+        answer,
+        CKA_VALUE,
+        label=label,
+        mechanism=name,
+        sensitive_is_conformant=True,
+        optional_if_absent=True,
+    )
+    if value is MISSING_ATTRIBUTE:
+        return b"", "no value" if refusal is None else refusal_name(refusal.ckr)
+    return bytes(value), "no bytes"
 
 
 def _constant_bytes(values: Sequence[bytes], *, first: int = 0, parity: bool = False) -> list[int]:
@@ -316,20 +332,10 @@ class TestGeneratedKeyBytes:
                 )
             expect_rv(rv, CKR_OK, operation="C_GenerateKey")
             try:  # one key after the other: a token may have room for a few objects only
-                answer = _read_value(rs, key, name)
+                value, why = _read_value(rs, key, name)
             finally:
                 destroy_quietly(rs.raw, rs.sh, key)
-            refusal = refusal_for(answer, CKA_VALUE)
-            value = attr_or_record(
-                answer,
-                CKA_VALUE,
-                label=f"{name} key:CKA_VALUE",
-                mechanism=name,
-                sensitive_is_conformant=True,
-                optional_if_absent=True,
-            )
-            if not isinstance(value, bytes) or not value:
-                why = "no value" if refusal is None else refusal_name(refusal.ckr)
+            if not value:
                 pytest.skip(f"{name}: the value of a generated key is not shown ({why}), {unread}")
             values.append(value)
 
