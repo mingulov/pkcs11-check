@@ -552,18 +552,22 @@ def _strict(monkeypatch: pytest.MonkeyPatch, refuse: Callable[..., int | None]) 
     return live
 
 
-@pytest.mark.parametrize("unique", [ck.CKA_ID, ck.CKA_LABEL, ck.CKA_VALUE, None])
+@pytest.mark.parametrize(
+    "unique",
+    [ck.CKA_ID, ck.CKA_LABEL, ck.CKA_VALUE]
+    + [ck.CKR_DEVICE_MEMORY, ck.CKR_HOST_MEMORY, ck.CKR_TOKEN_RESOURCE_EXCEEDED],
+)
 @pytest.mark.parametrize("cls", [ck.CKO_SECRET_KEY, ck.CKO_PRIVATE_KEY])
 def test_a_strict_module_is_not_blamed_for_refusing_a_duplicate(
     monkeypatch: pytest.MonkeyPatch, unique: Any, cls: int
 ) -> None:
-    """16 bytes only, and no duplicates, or only one object at all (``unique`` is None)."""
+    """16 bytes only, and no duplicates, or only one object (``unique`` is the code for more)."""
 
     def refuse(live: list[dict[Any, Any]], attrs: dict[Any, Any]) -> int | None:
         if len(attrs[ck.CKA_VALUE]) != 16:
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
-        if unique is None:
-            return int(ck.CKR_DEVICE_MEMORY) if live else None
+        if isinstance(unique, ck.CKR):
+            return int(unique) if live else None
         if any(unique in attrs and other.get(unique) == attrs[unique] for other in live):
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
         return None

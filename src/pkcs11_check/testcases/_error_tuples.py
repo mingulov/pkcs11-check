@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_HOST_MEMORY,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_NOT_WRAPPABLE,
@@ -30,7 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-    CKR_TOKEN_WRITE_PROTECTED,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
@@ -101,11 +102,12 @@ SECURITY_POLICY_ERRORS = (
     CKR_FUNCTION_FAILED,
 )
 
-# Storage/memory limits
-RESOURCE_ERRORS = (
+# The token has no room for one more object. That says nothing about the object, and the
+# standard sets no minimum for their number.
+NO_ROOM_RVS = (
     CKR_DEVICE_MEMORY,
-    CKR_FUNCTION_FAILED,
-    CKR_TOKEN_WRITE_PROTECTED,
+    CKR_HOST_MEMORY,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
 )
 
 # Crypto data length issues
