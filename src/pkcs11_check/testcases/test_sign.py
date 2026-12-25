@@ -17,13 +17,7 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_pss, mech_simple, template
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    read_attributes,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, sign_single, verify_single
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_BASE,
@@ -60,12 +54,14 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
+from pkcs11_check.testcases._ec_export import nist_curve, parse_raw_dss_or_classify
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import require_rejected, signature_rejected_or_xfail
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     require_keygen_key_size,
     skip_unless_mechanism,
@@ -182,7 +178,7 @@ class TestRSASignature:
         try:
             data = b"test data for PKCS#11 signing"
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS, data)
-            assert len(sig) == 256  # 2048-bit RSA = 256 bytes
+            assert len(sig) == rsa_len()
             assert _verify_or_xfail(rs, pub, CKM_SHA256_RSA_PKCS, data, sig) is True
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -273,12 +269,11 @@ class TestRSASignature:
 
 class TestECDSASignature:
     def test_ec_generate_keypair(self, p11_raw_session: Any) -> None:
-        """Generate an EC P-256 key pair."""
+        """Generate an EC key pair, on P-256 if possible."""
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             assert pub != 0
             assert priv != 0
@@ -287,12 +282,11 @@ class TestECDSASignature:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_ecdsa_sign_verify(self, p11_raw_session: Any) -> None:
-        """Sign and verify with ECDSA P-256."""
+        """Sign and verify with ECDSA, on P-256 if possible."""
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             digest = hashlib.sha256(b"ECDSA test data").digest()
             try:
@@ -314,8 +308,7 @@ class TestECDSASignature:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             digest = hashlib.sha256(b"original").digest()
             wrong_digest = hashlib.sha256(b"tampered").digest()
@@ -363,15 +356,14 @@ class TestECDSASignature:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             digest = hashlib.sha256(b"nonce test").digest()
             sig1 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
             parse_raw_dss_or_classify(
                 sig1,
-                half_len=32,
-                order=SECP256R1_ORDER,
+                half_len=nist_curve().size,
+                order=nist_curve().order,
                 label="CKM_ECDSA:sign deterministic signing",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
@@ -379,8 +371,8 @@ class TestECDSASignature:
             sig2 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
             parse_raw_dss_or_classify(
                 sig2,
-                half_len=32,
-                order=SECP256R1_ORDER,
+                half_len=nist_curve().size,
+                order=nist_curve().order,
                 label="CKM_ECDSA:sign deterministic signing",
                 operation="C_Sign",
                 mechanism="CKM_ECDSA",
@@ -404,8 +396,8 @@ class TestECDSASignature:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, distinct)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=32,
-                    order=SECP256R1_ORDER,
+                    half_len=nist_curve().size,
+                    order=nist_curve().order,
                     label="CKM_ECDSA:sign distinct-digest r",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
