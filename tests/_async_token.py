@@ -331,7 +331,10 @@ class AsyncToken:
         if isinstance(made, int):
             session.active.pop(kind)
             return self._finish(sh, function, made, out=out, length=length)
-        if out is None or length._obj.value < len(made):
+        needed = len(made)
+        if "decrypts_with_room" in self.faults and kind == "Decrypt":
+            needed += 16  # it knows the exact length only at the end
+        if out is None or length._obj.value < needed:
             short = out is not None
             if short and "short_is_pending" in self.faults:
                 return int(CKR_PENDING)
@@ -340,7 +343,7 @@ class AsyncToken:
                 return int(CKR_OK)
             if short and "short_other_code" in self.faults:
                 return int(CKR_FUNCTION_FAILED)
-            length._obj.value = len(made)
+            length._obj.value = needed
             return int(CKR_BUFFER_TOO_SMALL if short else CKR_OK)
         session.active.pop(kind)
         return self._finish(sh, function, value=made, out=out, length=length)

@@ -75,6 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKM_BLAKE2B_512_HMAC_GENERAL,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -93,6 +94,7 @@ from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._message_operation import end_message, start_message
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._well_formed import (
     fail_if_last_start_contradicts,
@@ -1476,22 +1478,29 @@ def _decrypt_one_message(
     params.ulIvLen = len(nonce)
     params.pTag = ctypes.cast(tag_buf, ctypes.c_void_p)
     params.ulTagBits = len(tag) * 8
-    out = (ctypes.c_ubyte * len(ciphertext))()
-    out_len = CK_ULONG(len(ciphertext))
-    try:
-        return int(
-            rs.raw.C_DecryptMessage(
-                rs.sh,
-                byref(params),
-                ctypes.sizeof(params),
-                to_ubyte_buf(aad),
-                len(aad),
-                to_ubyte_buf(ciphertext),
-                len(ciphertext),
-                out,
-                byref(out_len),
-            )
+
+    def decrypt(room: int) -> tuple[int, int]:
+        out, out_len = (ctypes.c_ubyte * room)(), CK_ULONG(room)
+        rv = rs.raw.C_DecryptMessage(
+            rs.sh,
+            byref(params),
+            ctypes.sizeof(params),
+            to_ubyte_buf(aad),
+            len(aad),
+            to_ubyte_buf(ciphertext),
+            len(ciphertext),
+            out,
+            byref(out_len),
         )
+        return int(rv), int(out_len.value)
+
+    size = len(ciphertext)
+    try:
+        rv, named = decrypt(size)
+        if rv == CKR_BUFFER_TOO_SMALL and size < named <= size + MAX_QUERY_EXCESS:
+            # A token may know the length of a plaintext only at the end (section 5.2).
+            rv, named = decrypt(named)
+        return rv
     finally:
         end_message(rs.raw, rs.sh, "C_MessageDecryptFinal")
 

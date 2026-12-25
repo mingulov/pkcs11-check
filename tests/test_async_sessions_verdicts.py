@@ -143,6 +143,7 @@ _LAYERS: dict[str, Callable[[], AsyncToken]] = {
     "a pending close ends the handle": lambda: AsyncToken("gone_when_closed"),
     "no operation can be handed over": lambda: AsyncToken("unsaveable"),
     "joining is pending": lambda: AsyncToken("join_is_pending"),
+    "a decryption wants more room": lambda: AsyncToken("decrypts_with_room"),
 }
 
 

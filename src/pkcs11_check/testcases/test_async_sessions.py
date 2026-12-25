@@ -101,6 +101,7 @@ from pkcs11_check.testcases._async_operation import (
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._generated_iv import key_with_value
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
 from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme, Signer
@@ -191,8 +192,17 @@ class Operation:
         require_ok(rs, call, self.mechanism, self.what)
 
     def start(self, session: Session, room: int | None = None) -> Call:
-        output = Output(self.size if room is None else room)
-        return session.start(self.function, to_ubyte_buf(self.data), len(self.data), output=output)
+        """Start the last call, with a buffer of ``room`` bytes instead of a large enough one."""
+        call = self._call(session, self.size if room is None else room)
+        if room is None and self.function == "C_Decrypt" and call.rv == CKR_BUFFER_TOO_SMALL:
+            # A token may know the length of a plaintext only at the end (section 5.2).
+            if self.size < call.size <= self.size + MAX_QUERY_EXCESS:
+                call = self._call(session, call.size)
+        return call
+
+    def _call(self, session: Session, room: int) -> Call:
+        data = to_ubyte_buf(self.data)
+        return session.start(self.function, data, len(self.data), output=Output(room))
 
     def deliver(self, rs: Any, session: Session, call: Call) -> None:
         """Wait for ``call`` and judge its result."""
