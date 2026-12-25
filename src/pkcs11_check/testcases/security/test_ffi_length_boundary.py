@@ -75,6 +75,7 @@ from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     classify_negative_rv,
     destroy_returned_handles,
+    fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
     gen_edwards_keypair_or_xfail,
@@ -2906,6 +2907,7 @@ class TestUpdateOutputGuard:
         final_rv = _parse_prefixed_int(stdout, "FINAL_RV:")
         label = f"{op} with a one-byte output buffer"
         if final_rv != CKR_OK:
+            fail_for_a_vendor_code(final_rv, CKR_BUFFER_TOO_SMALL, label=label, operation=op)
             classify_negative_rv(final_rv, (CKR_BUFFER_TOO_SMALL,), label=label)
             return
         length = _parse_prefixed_int(stdout, "LEN:")
@@ -3193,8 +3195,6 @@ class TestSingleShotOutputGuard:
                 summary=f"C_{side}Init returned {ckr_name(init_rv)}",
             )
         target_rv = _parse_prefixed_int(stdout, "TARGET_RV:")
-        classify_negative_rv(
-            target_rv,
-            (CKR_BUFFER_TOO_SMALL,),
-            label=f"{op} with a one-byte output buffer",
-        )
+        label = f"{op} with a one-byte output buffer"
+        fail_for_a_vendor_code(target_rv, CKR_BUFFER_TOO_SMALL, label=label, operation=op)
+        classify_negative_rv(target_rv, (CKR_BUFFER_TOO_SMALL,), label=label)

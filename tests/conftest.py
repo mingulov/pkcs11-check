@@ -140,6 +140,7 @@ def _every_fake_module_is_new() -> None:
     known_state.forget_everything()
     write_protection.forget_everything()
     rv.ever_accepted.clear()
+    rv.worked_in.clear()
     rv.share_requests(None)
     shared_objects.share_objects(None)
     shared_objects.forget_told_objects()  # a value that was given counts as in use

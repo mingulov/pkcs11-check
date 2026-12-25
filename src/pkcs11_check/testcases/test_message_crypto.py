@@ -44,6 +44,7 @@ from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
 )
+from pkcs11_check.testcases._well_formed import fail_if_last_start_contradicts
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -152,6 +153,7 @@ def _require_message_flags(
 
 def _handle_message_rv(rv: int, context: str, *, advertised: bool = False) -> None:
     """Classify a message operation CK_RV without losing provider evidence."""
+    fail_if_last_start_contradicts(rv, label=context)
     if advertised and rv in (CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID):
         classify(
             "self_contradiction",

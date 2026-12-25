@@ -419,6 +419,10 @@ New checks. A module that passed before can fail or xfail them:
   error. It is now an xfail.
 - `fetch-data` works on Windows when it reopens its download.
   `fetch-data --status --output json` lists every differing field.
+- On Windows, a test keeps its file in the reports when the package is on
+  another drive than the current folder. Before, the name was only
+  `::TestDigest::test_empty`, and tests of the same name in different files
+  could not be told apart. A baseline made in such a run has to be made again.
 - On Windows, a result file held open by another program no longer ends a
   run.
 - Skip messages name `pkcs11-check fetch-data`, not a missing script.

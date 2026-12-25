@@ -1644,7 +1644,9 @@ def _merge_shard_bundle(
     # No shard knows what a module accepted in another one, so they are compared here.
     settled = tempfile.TemporaryDirectory()
     by_report = {d / "report.jsonl": each for d, each in zip(coverage_dirs, payloads, strict=True)}
-    report_paths, changes, unsettled = settle_shards(report_paths, by_report, Path(settled.name))
+    report_paths, changes, unsettled = settle_shards(
+        report_paths, by_report, Path(settled.name), _call_counter_shard_labels(shard_dirs)
+    )
     warnings += unsettled
     for line in describe_changes(changes):
         print(f"[merge] {line}", file=sys.stderr)

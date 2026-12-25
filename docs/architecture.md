@@ -269,40 +269,64 @@ creates, copies, changes, destroys or searches objects is therefore known as an 
   Without `CKA_PRIVATE` the choice of the module is not known, and that is a case of its own.
   A copy has what it does not ask for from its source, and the source is part of the call. For a
   search it is the class in the template;
+- the curve (`CKA_EC_PARAMS`) or parameter set (`CKA_PARAMETER_SET`) of the key by name, from the
+  template or from what is known of the object. One that is missing or not known, such as a
+  malformed one, is compared with those of any name;
+- for a call about an object that exists: whether the module generated it;
 - the types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`
   (`raw/known_state.py`), such as `CKA_TRUSTED`. For `C_SetAttributeValue`: of all of them.
 
 If the module answers `CKR_FUNCTION_NOT_SUPPORTED` to a call and accepted an equal one
-in any test of the run, the test fails with `self_contradiction`. If the two calls
-differ in any of these, or something about a call is not known, the test is a skip that names
-the call. No request is sent to a working module to find out more. A call in a probe process is
-known only if the probe or its test says what it was, and a success there is not noted.
+in any test of the run, the test fails with `self_contradiction`. If the function worked in the
+run, but only for calls that differ in any of these or that are not known, the test is an expected
+failure (`not_operational`): the module offers the function, but not for this request. The text
+names a test in which it worked. If the function never worked, the test is a skip that names the
+call. The same goes for every skip with the words "C_... is not supported by the module".
+No request is sent to a working module to find out more. A call in a probe process is known only
+if the probe or its test says what it was. Of its successes only the names of the functions are
+noted.
 
 The end of the run compares the call with all files and tests, also with later ones: a function
 that is not there cannot appear. That changes only the test in which the refusal came, and not
-the later ones that remember it (`missing_call`). `function_is_missing` is for a step that a test can
-leave out. It needs the call too, and says in its note if nobody can compare it.
+the later ones that remember it (`missing_call`): these are expected failures. A single process
+knows only what came before, so without that comparison, for example if pytest runs the files
+directly, a function that works only later counts as missing. `merge-shards` compares in the same
+way, and names both shards.
+
+If somebody enables a function during the run, for example an administrator who allows the import
+of keys, the tests before that fail with `self_contradiction`: the answers look the same as those
+of a faulty module. Run all tests again with the final settings then, and do not merge shards
+from before and after the change.
+
+`function_is_missing` is for a step that a test can leave out. It needs the call too, and says in
+its note if nobody can compare it.
 
 `skip_unless_create_object_supported` makes a trial import with an empty template. It is only
 for a test that sends something doubtful, such as an invalid template: that test cannot tell a
 missing function from an answer to its request. A test with a valid import does not use it.
-A skip by the trial is not compared with earlier files, because an empty template is no request
-that any of them had accepted.
+An empty template is no request that any test had accepted, so a skip by the trial never becomes
+a failure, only an expected failure if the function works elsewhere.
 
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 They say that the module does not support it only if the run counted the calls and none
-succeeded. A run with isolation and without a JSON report does not have these counts, and says
-only how often the module answered `CKR_FUNCTION_NOT_SUPPORTED`.
+succeeded. Tests that became expected failures are not counted. A run with isolation and without a
+JSON report does not have these counts, and says only how often the module answered
+`CKR_FUNCTION_NOT_SUPPORTED`.
 
 Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_ERROR`,
 `CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). After the
 module accepted the same request in this run, also in another file, each of the four is a
 failure. The data in a mechanism parameter, such as an IV, are not compared, so a vendor-defined
 code for such a request stays an expected failure: it may mean an IV that was used before.
+An import may be refused because an equal object, or one with the same label or ID, is still
+there. For an object that is always the same, only `CKR_DEVICE_ERROR` and `CKR_GENERAL_ERROR`
+count (`is_device_or_general_error` in `testcases/_well_formed.py`).
 Before the module accepted the request, a standard code of these is a failure too if no test
 judges it, because it may be a fault of the module. A vendor-defined code is an expected failure
-then, which names the code (`is_refusal`). A test with its own list of codes decides by itself.
+then, which names the code (`is_refusal`), if the function makes a key, starts an operation or
+imports an object. From a function that only goes on, such as `C_Encrypt`, `C_Sign` or `C_Digest`,
+it is a failure. A test with its own list of codes decides by itself.
 `skip_refused` never skips for one of the four.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
@@ -315,10 +339,13 @@ result nor proves one. Call
 wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
 This does not hold for `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` and `CKR_USER_ALREADY_LOGGED_IN`:
 they are no refusals but answers of a protocol, and a client needs exactly that code to go on.
+Call `fail_for_a_vendor_code` (`testcases/conftest.py`) before the test judges the other codes.
 
 `classify_refusal` (`testcases/conftest.py`) records a vendor-defined code as an expected failure
 and lets the test go on, because the code does not show that the module saw the wrong key, the
-missing permission or the bad padding. Only where every refusal is right, such as for a weak key,
+missing permission or the bad padding. `CKR_FUNCTION_FAILED` still counts as a refusal of a bad
+request there, although it gives no reason either: it is a standard code that every function may
+return, and correct modules use it when a lower layer only says "failed". Only where every refusal is right, such as for a weak key,
 pass `any_reason=True`: the test passes with a note that names the code. Read a value that must
 stay closed with `read_closed` (`testcases/_closed_value.py`): a vendor-defined code is an expected
 failure there, and a value that comes back stays the finding of the test.

@@ -1144,8 +1144,8 @@ def _launch_probe(
         PinInParamsError: if ``params`` contains a PIN-bearing key.
     """
     serialized_params = dict(params)
-    if _selected_slot:
-        serialized_params.setdefault("slot_id", _selected_slot)
+    if _selected_slot and serialized_params.get("slot_id") is None:
+        serialized_params["slot_id"] = _selected_slot
     if (block_cipher := known_choice()) is not None:
         serialized_params.setdefault("block_cipher", block_cipher)
     existing_interface = "interface" in serialized_params

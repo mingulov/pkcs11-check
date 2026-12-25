@@ -93,7 +93,10 @@ from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from pkcs11_check.testcases._well_formed import judge_valid_request
+from pkcs11_check.testcases._well_formed import (
+    fail_if_last_start_contradicts,
+    judge_valid_request,
+)
 from pkcs11_check.testcases.conftest import (
     AEAD_CHANGED_DATA_RVS,
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -148,6 +151,7 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
     that answers CKR_FUNCTION_NOT_SUPPORTED is a refusal like any other:
 
     - ``CKR_OK`` -> return (pass; caller proceeds),
+    - a start that the module accepted before in this run -> ``fail``,
     - a known clean reject code -> ``xfail`` (advertised but not operational),
     - any other code -> caller's ``assert rv == CKR_OK`` fails (unexpected).
 
@@ -167,6 +171,7 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
 
     if rv == int(CKR_OK):
         return
+    fail_if_last_start_contradicts(rv, label=label)
     reject = (
         int(CKR_FUNCTION_NOT_SUPPORTED),
         int(CKR_MECHANISM_INVALID),

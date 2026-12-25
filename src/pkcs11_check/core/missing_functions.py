@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import CKO_CERTIFICATE, CKU_SO
 
 _CODE = "CKR_FUNCTION_NOT_SUPPORTED"
 _TAG = re.compile(rf"\[(C_\w+)(?: ([^\]:]+))?: {_CODE}\]")
+_WORDS = re.compile(r"(C_\w+) is not supported by the module")
 
 
 def tag(call: ObjectCall) -> str:
@@ -27,9 +28,11 @@ def tag(call: ObjectCall) -> str:
     object_class, object_type = call.object_class, call.object_type
     if isinstance(object_class, int):
         name = OBJECT_CLASS_NAMES.get(object_class, f"class 0x{object_class:x}")
-        words.append(f"for {name}")
+        words.append(f"for {'generated ' if call.generated else ''}{name}")
         if isinstance(object_type, int) and object_class != CKO_CERTIFICATE:
             words.append(KEY_TYPE_NAMES.get(object_type, f"type 0x{object_type:x}"))
+        if call.parameters is not None:
+            words.append(str(call.parameters))
     # Without CKA_PRIVATE in the template the module chooses, and nothing is said about it.
     asked_for = [] if call.private is None else ["private" if call.private else "public"]
     asked_for += ["token"] if call.token else []
@@ -45,6 +48,21 @@ def tag(call: ObjectCall) -> str:
         if state:
             words.append(f"in {' '.join(state)} session")
     return f"[{' '.join([call.function, *words])}: {_CODE}]"
+
+
+def missing_in(reason: str) -> tuple[str, str] | None:
+    """The function for whose absence a test was skipped with ``reason``, and its `tag`."""
+    tags = list(_TAG.finditer(reason))
+    if tags:
+        return tags[-1][1], tags[-1][0]
+    words = _WORDS.search(reason)
+    return (words[1], tag(ObjectCall(words[1]))) if words else None
+
+
+def works_elsewhere(function: str, test: str) -> str:
+    """What an expected failure says instead of "not supported", if ``function`` works."""
+    where = f"in {test}" if test else "earlier in this run"
+    return f"the module offers {function}, but not for this request; it worked {where}"
 
 
 def describe_missing_functions(
@@ -83,4 +101,4 @@ def describe_missing_functions(
     return " ".join(texts) or None
 
 
-__all__ = ["describe_missing_functions", "tag"]
+__all__ = ["describe_missing_functions", "missing_in", "tag", "works_elsewhere"]

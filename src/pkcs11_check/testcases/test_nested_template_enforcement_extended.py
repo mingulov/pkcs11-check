@@ -27,7 +27,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, fail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
     PackedAttribute,
@@ -48,7 +48,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -1031,7 +1031,7 @@ class TestDeeplyNestedTemplates:
         """Search and create with CKA_WRAP_TEMPLATE nested inside itself (depth 1 is the control).
 
         PKCS#11 v3.2 defines CKA_WRAP_TEMPLATE as an array of attributes and names no depth
-        limit, so any return code is accepted. A crash or a hang fails, and so does a module
+        limit, so any defined return code is accepted. A crash or a hang fails, and so does a module
         whose ordinary search no longer works afterwards.
         """
         result = run_probe(
@@ -1046,6 +1046,19 @@ class TestDeeplyNestedTemplates:
         after = [line for line in result.stdout.splitlines() if line.startswith("AFTER_RV:")]
         if not after:
             classify("probe_incomplete", label=f"{context}: the probe did not finish")
+        for line in result.stdout.splitlines():
+            if line.startswith("CALL:"):
+                function, answer = line.removeprefix("CALL:").rsplit(":", 1)
+                if is_undefined_ckr(int(answer, 0)):
+                    fail_as(
+                        "self_contradiction",
+                        kind="metadata",
+                        label=f"{context}: {function}",
+                        operation=function.split(":")[0].split()[0],
+                        inherit_mechanism=False,
+                        actual=int(answer, 0),
+                        summary=f"{context}: {function} returned undefined CK_RV {answer}",
+                    )
         rv = int(after[0].removeprefix("AFTER_RV:"), 0)
         begun = [line for line in result.stdout.splitlines() if ":Init:" in line]
         never_searched = all(

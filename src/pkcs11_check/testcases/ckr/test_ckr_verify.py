@@ -108,6 +108,7 @@ from pkcs11_check.testcases._signature_policy import (
 from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases._well_formed import (
     fail_if_start_contradicts,
+    is_device_or_general_error,
     judge_valid_start,
     remembered_request,
 )
@@ -624,7 +625,9 @@ class TestVerifyErrors:
         ec_params = encode_named_curve_parameters("secp256r1")
         point = b"\x04" + _QC5A_QX.to_bytes(32, "big") + _QC5A_QY.to_bytes(32, "big")
         try:
-            with remembered_request(rs.sh, "import", point.hex()):
+            with remembered_request(
+                rs.sh, "import", point.hex(), is_error=is_device_or_general_error
+            ):
                 pub = import_ec_public_key_negotiated(
                     rs,
                     ec_params=ec_params,
@@ -707,7 +710,9 @@ class TestVerifyErrors:
         skip_unless_mechanism_flag(rs, CKM_ECDSA, int(CKF_SIGN))
         ec_params = encode_named_curve_parameters("secp256r1")
         try:
-            with remembered_request(rs.sh, "import", "private", _QC5A_D.hex()):
+            with remembered_request(
+                rs.sh, "import", "private", _QC5A_D.hex(), is_error=is_device_or_general_error
+            ):
                 priv = import_ec_private_key_negotiated(
                     rs,
                     ec_params=ec_params,

@@ -671,8 +671,12 @@ def test_the_call_layer_compares_what_a_template_asks_for(
     assert _both_orders(monkeypatch, ask(_SENT), ask(_SENT | change)) == {same}
 
 
+#: Longer than any memory made here, and still a CK_ULONG on Windows, where 1 << 40 is 0.
+_FAR = 1 << 30
+
+
 def _wild_address() -> tuple[Any, int]:
-    return (ck.CK_ATTRIBUTE * 1)(ck.CK_ATTRIBUTE(ck.CKA_LABEL, 0x10, 1 << 40)), 1
+    return (ck.CK_ATTRIBUTE * 1)(ck.CK_ATTRIBUTE(ck.CKA_LABEL, 0x10, _FAR)), 1
 
 
 def _changed_address() -> tuple[Any, int]:
@@ -683,7 +687,7 @@ def _changed_address() -> tuple[Any, int]:
 
 def _changed_length() -> tuple[Any, int]:
     made = pack.template_from_dict(_SENT)
-    made.array[1].ulValueLen = 1 << 40
+    made.array[1].ulValueLen = _FAR
     return made.ptr, made.count
 
 
@@ -694,7 +698,7 @@ def _wrong_count() -> tuple[Any, int]:
 
 def _nested_length() -> tuple[Any, int]:
     inner = pack.template_from_dict(_SENT)
-    size = pack.LengthArg.explicit_value(1 << 40)
+    size = pack.LengthArg.explicit_value(_FAR)
     made = pack.template(pack.attr_template(ck.CKA_WRAP_TEMPLATE, inner, length=size))
     return made.ptr, made.count
 

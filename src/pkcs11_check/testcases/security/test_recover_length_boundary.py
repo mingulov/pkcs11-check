@@ -19,7 +19,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases.conftest import classify_negative_rv, skip_without_function
+from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    fail_for_a_vendor_code,
+    skip_without_function,
+)
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
@@ -266,10 +270,14 @@ class TestRecoverOutputLengthBoundary:
                     ComplianceLevel.EXTENDED,
                 )
         else:
+            label = "C_VerifyRecover with a one-byte output buffer"
+            fail_for_a_vendor_code(
+                rv, CKR_BUFFER_TOO_SMALL, label=label, operation="C_VerifyRecover"
+            )
             classify_negative_rv(
                 rv,
                 (CKR_BUFFER_TOO_SMALL,),
-                label="C_VerifyRecover with a one-byte output buffer",
+                label=label,
             )
 
     def test_sign_recover_one_byte_output_preserves_guard(
@@ -342,8 +350,10 @@ class TestRecoverOutputLengthBoundary:
                     ComplianceLevel.EXTENDED,
                 )
         else:
+            label = "C_SignRecover with a one-byte output buffer"
+            fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation="C_SignRecover")
             classify_negative_rv(
                 rv,
                 (CKR_BUFFER_TOO_SMALL,),
-                label="C_SignRecover with a one-byte output buffer",
+                label=label,
             )
