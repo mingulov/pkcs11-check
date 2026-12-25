@@ -264,9 +264,9 @@ Now skipped, or no longer skipped:
 - Skipped: tests of a random generator that the token does not have.
 - Skipped: X25519 and X448 vectors, if the key import is refused and no
   mechanism of the token is for these curves.
-- No longer skipped: tests of the other key types on a token that lacks one, such
-  as EC. A refused import counts only for the type and the curve or size of that
-  key.
+- No longer skipped: tests of the other key types on a token that lacks one,
+  such as EC. A refused import counts only for the type and the curve or size of
+  that key.
 - No longer skipped: mechanisms that offer only wrapping or only unwrapping. Key
   wrap and Ed25519 edge cases on tokens that take only some types of keys.
 - No longer skipped: `C_OpenSession` and `C_GenerateRandom` with a NULL
@@ -333,8 +333,8 @@ Which tests run:
   send the same refused import for every vector.
 - Reports say which comparison a multi-part, X.509, inventory or digest smoke
   test made.
-- When a key request is refused, the message names its attributes. If one of them
-  is unusual, a second request without it shows whether it was the reason.
+- When a key request is refused, the message names its attributes. If one of
+  them is unusual, a second request without it shows whether it was the reason.
 - An RSA-PSS signature made with another MGF1 hash than requested is reported
   with the name of that hash.
 - When a device stops answering, the run waits for it once and not for every
@@ -371,7 +371,8 @@ Commands and options:
 - `--expected-failures` compares a reviewed list with a run, without changing
   outcomes. `--fail-on-now-passing` fails when a listed case passes.
 - `pkcs11-check-report` writes `<provider>.fail.md` with every different text of
-  the failures and crashes. `<provider>.jsonl` has them in the new field `texts`.
+  the failures and crashes. `<provider>.jsonl` has them in the new field
+  `texts`.
 
 Planned sharding:
 
@@ -511,10 +512,10 @@ New checks. A module that passed before can fail or xfail them:
 - The check for weak RSA keys (ROCA) compared with a wrong table.
 - A module that took gigabytes of memory in the first seconds of a probe could
   end the run without a result. On Linux, the probe is now ended with a message.
-- `--stop-on-failure` did nothing with `--isolation none`, and Ctrl-C did not end
-  a call that hung there. Press it twice.
-- `--isolation file` with `--match` or another choice started a process for every
-  file, also for those without a chosen test.
+- `--stop-on-failure` did nothing with `--isolation none`, and Ctrl-C did not
+  end a call that hung there. Press it twice.
+- `--isolation file` with `--match` or another choice started a process for
+  every file, also for those without a chosen test.
 - Tests sent a trial import to each token, and a refused import again for each
   test vector.
 - A module with no slots after `C_Finalize` stopped a check with a Python
