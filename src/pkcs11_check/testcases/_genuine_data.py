@@ -10,6 +10,8 @@ place with that rule.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from pkcs11_check.classification import fail_as, record_as
@@ -110,6 +112,19 @@ def fail_if_called_invalid(
         return
     assert isinstance(exc, CkrAssertionError)
     fail_as("wrong_result", **{**_fields(exc, label=label), **fields})
+
+
+@contextmanager
+def valid_key_inside(label: str, **fields: Any) -> Iterator[None]:
+    """`fail_if_called_invalid` for a block that opens a genuine and valid key.
+
+    For a test that does not judge a refusal itself. Any other error goes on as it was.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        fail_if_called_invalid(exc, label=label, holds_valid_key=True, **fields)
+        raise
 
 
 def fail_if_code_calls_invalid(

@@ -866,6 +866,7 @@ class TestRSAAESKeyWrap:
                     attrs=unwrap_attrs,
                     mech_param=_mech_rsa_aes_key_wrap(256),
                     purpose="RSA-AES-KEY-WRAP unwrap of bit-flipped ciphertext",
+                    holds_valid_key=False,
                 )
                 invalid_outcome = h
                 destroy_quietly(rs.raw, rs.sh, h)

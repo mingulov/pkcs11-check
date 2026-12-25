@@ -90,7 +90,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
-from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._genuine_data import require_verified, valid_key_inside
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
@@ -173,20 +173,21 @@ class TestAESWrapUnwrapUse:
             # Unwrap and decrypt to verify key material was preserved.
             # CKA_CLASS is required by PKCS#11 spec for C_UnwrapKey --
             # some modules return CKR_TEMPLATE_INCONSISTENT when it is absent.
-            unwrapped_key = unwrap_key(
-                rs.raw,
-                rs.sh,
-                wrap_key_handle,
-                wrapped,
-                CKM_AES_KEY_WRAP,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_AES,
-                    CKA_DECRYPT: True,
-                    CKA_ENCRYPT: True,
-                    CKA_TOKEN: False,
-                },
-            )
+            with valid_key_inside("AES_KEY_WRAP lifecycle"):
+                unwrapped_key = unwrap_key(
+                    rs.raw,
+                    rs.sh,
+                    wrap_key_handle,
+                    wrapped,
+                    CKM_AES_KEY_WRAP,
+                    attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_KEY_TYPE: CKK_AES,
+                        CKA_DECRYPT: True,
+                        CKA_ENCRYPT: True,
+                        CKA_TOKEN: False,
+                    },
+                )
             assert unwrapped_key != 0, "unwrap returned handle 0"
 
             recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)

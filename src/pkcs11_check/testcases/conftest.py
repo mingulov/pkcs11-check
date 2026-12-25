@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -103,7 +103,7 @@ from pkcs11_check.testcases._error_tuples import (
     NO_ROOM_RVS,
     lists_refusal,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -851,6 +851,7 @@ def unwrap_key_for_mechanism_roundtrip(
     mech_param: Any | None = None,
     value_len: int | None = None,
     purpose: str = "mechanism unwrap roundtrip",
+    holds_valid_key: bool = True,
 ) -> int:
     """Unwrap for mechanism-level crypto checks, negotiating the accepted template.
 
@@ -864,6 +865,9 @@ def unwrap_key_for_mechanism_roundtrip(
     variant drops those policy attributes. Provider-general: a module that accepts the
     policy attrs succeeds on variant 0 and never retries; no provider identity is
     consulted. (Probed 2026-06-09.)
+
+    A module that calls the wrapped key invalid gives a wrong result. ``holds_valid_key=False``
+    is for a changed wrapped key, or one with other parameters: the caller judges those.
     """
     from pkcs11_check.raw.recipes import unwrap_key
     from pkcs11_check.testcases._negotiation import negotiate_request, value_len_variant_allowed
@@ -891,7 +895,9 @@ def unwrap_key_for_mechanism_roundtrip(
             mech_param=mech_param,
         )
 
-    result, _idx = negotiate_request(attempt, variants, label=purpose)
+    judged = valid_key_inside(purpose) if holds_valid_key else nullcontext()
+    with judged:
+        result, _idx = negotiate_request(attempt, variants, label=purpose)
     return result
 
 
