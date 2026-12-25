@@ -60,11 +60,15 @@ def judge_wrong_refusal(
         classify_negative_rv(exc.rv, expected, label=label, kind="policy", operation=function)
 
 
-def judge_refused_call(rv: int, expected: tuple[Any, ...], *, function: str, label: str) -> None:
+def judge_refused_call(
+    rv: int, expected: tuple[Any, ...], *, function: str, label: str, kind: str | None = None
+) -> None:
     """Judge the answer of a call that has to give one of ``expected``."""
     from pkcs11_check.testcases.conftest import classify_negative_rv
 
-    if refuses_the_request(rv) or is_undefined_ckr(rv):
-        classify_negative_rv(rv, expected, label=label, operation=function)
+    if rv == CKR_OK or refuses_the_request(rv) or is_undefined_ckr(rv):
+        classify_negative_rv(
+            rv, expected, label=label, allow_ok=CKR_OK in expected, operation=function, kind=kind
+        )
         return
     assert rv in expected, f"{label}: {function} returned {ckr_name(rv)}"

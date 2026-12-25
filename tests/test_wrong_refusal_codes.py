@@ -12,8 +12,11 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.testcases._probes import ckr_dual as dual_probe
+from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.ckr import (
+    test_ckr_dual,
     test_ckr_session,
     test_ckr_slot_token,
     test_ckr_state,
@@ -221,3 +224,54 @@ def test_no_value_and_ckr_ok(monkeypatch: pytest.MonkeyPatch, check: Any) -> Non
     (record,) = C.get_records()
     assert (record.severity, record.actual_ckr) == ("LOW", "CKR_OK")
     assert "CKR_ATTRIBUTE_SENSITIVE is required" in record.summary
+
+
+@pytest.mark.parametrize(
+    ("probe", "function", "answers", "right", "start"),
+    [
+        ("_encrypt_without_init", "C_Encrypt", 0, ck.CKR_OPERATION_NOT_INITIALIZED, "encrypt"),
+        ("_double_digest_init", "C_DigestInit", 1, ck.CKR_OPERATION_ACTIVE, "digest"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (None, "pass"),
+        (int(ck.CKR_ARGUMENTS_BAD), "xfail"),
+        (_VENDOR, "xfail"),
+        (int(ck.CKR_OK), "fail"),
+        (0x1234, "fail"),
+        (int(ck.CKR_DEVICE_ERROR), "raised"),
+    ],
+)
+def test_the_answer_in_a_child_process(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    probe: str,
+    function: str,
+    answers: int,
+    right: int,
+    start: str,
+    code: int | None,
+    wanted: str,
+) -> None:
+    """The report shows what the module answered, and not that a process ended early."""
+    codes = iter([0] * answers + [int(right) if code is None else code])
+    raw = SimpleNamespace(**{function: lambda *_args: next(codes)})
+    monkeypatch.setattr(dual_probe, "get_mechanism_list", lambda *_args: [int(ck.CKM_SHA256)])
+    getattr(dual_probe, probe)(SimpleNamespace(raw=raw, sh=1, slot_id=0))
+    result = ProbeResult(0, capsys.readouterr().out, "")
+    monkeypatch.setattr(test_ckr_dual, "run_probe", lambda *_args, **_kwargs: result)
+    tests = test_ckr_dual.TestOperationStateSubprocess()
+    test = {
+        "encrypt": tests.test_encrypt_without_init,
+        "digest": tests.test_double_digest_init_via_subprocess,
+    }[start]
+    config = SimpleNamespace(module="module.so", pin=None)
+    if wanted == "raised":
+        with pytest.raises(AssertionError, match=f"{function} returned CKR_DEVICE_ERROR"):
+            test(config)
+        return
+    assert _outcome(lambda: test(config)) == wanted
+    if code is not None:
+        assert ckr_name(code) in C.get_records()[0].summary

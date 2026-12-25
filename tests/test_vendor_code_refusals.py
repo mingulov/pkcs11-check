@@ -170,7 +170,7 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_probe_leaves_the_vendor_code_to_its_parent() -> None:
-    result = SimpleNamespace(returncode=0, stdout=f"VENDOR_RV:C_Encrypt:{VENDOR}\n", stderr="")
+    result = SimpleNamespace(returncode=0, stdout=f"OTHER_RV:C_Encrypt:{VENDOR}\n", stderr="")
     assert (
         _outcome(lambda: ckr_dual._assert_operation_subprocess_ok(result, context="C_Encrypt"))
         == "xfail"
