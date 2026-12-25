@@ -73,6 +73,7 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
 )
+from pkcs11_check.core.second_token import PIN_ENVIRONMENT
 from pkcs11_check.core.target_binding import read_token, select_by_uri
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
@@ -1149,7 +1150,7 @@ def run_preflight_subprocess(
     if _token_flags_wanted.get():
         env[TOKEN_FLAGS_ENV] = "1"
     if discovery_request_args():
-        env = {k: v for k, v in env.items() if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")}
+        env = {k: v for k, v in env.items() if k.upper() not in PIN_ENVIRONMENT}
     # A caller that must be able to end the child kills its process group.
     if on_start is None:
         process = subprocess.Popen(cmd, env=env)

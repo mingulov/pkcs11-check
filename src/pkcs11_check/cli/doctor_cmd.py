@@ -214,6 +214,13 @@ def doctor_command(
             target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
         )
     _line(_OK, "slot index", f"{slot} {chosen} ({manifest.slot_count} token-present slot(s))")
+    if manifest.slot_count > 1:
+        _line(
+            _SKIP,
+            "second token",
+            "`pkcs11-check test --other-slot INDEX` also runs the tests that use two tokens; "
+            "name only a token that they may write to",
+        )
     _line(_OK, "mechanisms advertised", f"{len(manifest.mechanisms)}")
 
     refused = [name for name, info in manifest.mechanism_info.items() if "error" in info]
