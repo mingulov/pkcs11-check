@@ -197,7 +197,9 @@ _FAULTS: list[tuple[str, Callable[..., None], tuple[Any, ...], tuple[str, str, s
     ("wrong_ulvalue", _DIGEST, (), ("wrong_result", "C_Digest", _FAIL)),
     ("wrong_ulvalue", _SIGN, ("HMAC",), ("wrong_result", "C_Sign", _FAIL)),
     ("version_one", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
-    ("completes_twice", _DIGEST, (), ("accepted_invalid", "C_AsyncComplete", _FAIL)),
+    ("empty_the_second_time", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("other_the_second_time", _DIGEST, (), (_LIFE, "C_AsyncComplete", _FAIL)),
+    ("pending_the_second_time", _DIGEST, (), ("accepted_invalid", "C_AsyncComplete", _FAIL)),
     ("writes_behind", _DIGEST, (), (_LIFE, "C_Digest", _FAIL)),
     ("short_is_pending", _SHORT, ("digest",), ("accepted_invalid", "C_Digest", _FAIL)),
     ("short_is_pending", _SHORT, ("encryption",), ("accepted_invalid", "C_Encrypt", _FAIL)),
@@ -249,6 +251,19 @@ def test_a_fault_is_found(
 ) -> None:
     found = _run(monkeypatch, test, AsyncToken(fault), *args)
     assert set(found) == {verdict}
+
+
+@pytest.mark.parametrize(
+    ("test", "args"),
+    [(_DIGEST, ()), (_ENCRYPT, ()), (_DECRYPT, ()), (_SIGN, ("HMAC",))],
+)
+def test_the_same_result_a_second_time_is_a_note(
+    monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], args: tuple[Any, ...]
+) -> None:
+    """The standard does not say how long a module keeps a result."""
+    assert _run(monkeypatch, test, AsyncToken("gives_it_twice"), *args) == []
+    (told,) = compliance.get_notes()
+    assert "gave the same result a second time" in told.description
 
 
 def test_wrong_results_are_critical(monkeypatch: pytest.MonkeyPatch) -> None:

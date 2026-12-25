@@ -452,6 +452,39 @@ def _must_refuse(rv: int, expected: tuple[int, ...], *, label: str, operation: s
     classify_refusal(rv, expected, label=label, kind="lifecycle", operation=operation)
 
 
+def _ask_again(session: Session, call: Call, first: CK_ASYNC_DATA) -> None:
+    """C_AsyncComplete for a ``call`` whose result ``first`` the client already has.
+
+    Nothing is left to complete, but the standard does not say how long a module keeps a
+    result. It may give the same one again, and nothing else.
+    """
+    output = b"" if call.output is None else call.output.contents()
+    again = CK_ASYNC_DATA()
+    rv = ask(session.raw, session.sh, call.function, again)
+    label = f"the result of {call.function} a second time"
+    if rv != CKR_OK:
+        _must_refuse(
+            rv, (int(CKR_OPERATION_NOT_INITIALIZED),), label=label, operation="C_AsyncComplete"
+        )
+    elif bytes(again) != bytes(first) or (call.output and call.output.contents() != output):
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=label,
+            operation="C_AsyncComplete",
+            inherit_mechanism=False,
+            actual=rv,
+            summary=f"{label}: C_AsyncComplete answered CKR_OK with another result than before",
+        )
+    else:
+        note(
+            f"C_AsyncComplete gave the same result a second time for {call.function}, and not "
+            "CKR_OPERATION_NOT_INITIALIZED",
+            ComplianceLevel.EXTENDED,
+            reference="PKCS#11 v3.2 C_AsyncComplete",
+        )
+
+
 def _require_untouched(call: Call, contents: bytes, since: str) -> None:
     """The module must not write into the buffer of ``call`` any more."""
     if call.output is not None and call.output.contents() != contents:
@@ -604,13 +637,7 @@ class TestResults:
         call = operation.start(session)
         operation.deliver(kit.rs, session, call)
         if call.result is not None:
-            # The call ended the operation, so there is nothing left to complete.
-            _must_refuse(
-                ask(session.raw, session.sh, call.function, CK_ASYNC_DATA()),
-                (int(CKR_OPERATION_NOT_INITIALIZED),),
-                label=f"the result of {call.function} a second time",
-                operation="C_AsyncComplete",
-            )
+            _ask_again(session, call, call.result)
 
     def test_digest(self, kit: Kit) -> None:
         with asynchronous_session(kit.rs) as session:

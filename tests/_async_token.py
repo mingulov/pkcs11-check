@@ -155,8 +155,17 @@ class AsyncToken:
             return int(CKR_SESSION_HANDLE_INVALID)
         work = session.works.get(function)
         if work is None:
-            if "completes_twice" in self.faults and function in session.fetched:
-                return int(CKR_OK)
+            if function in session.fetched:
+                if "empty_the_second_time" in self.faults:
+                    return int(CKR_OK)
+                if "pending_the_second_time" in self.faults:
+                    return int(CKR_PENDING)
+                if "gives_it_twice" in self.faults:
+                    return self._give(session.fetched[function], result._obj)
+                if "other_the_second_time" in self.faults:
+                    again = session.fetched[function]
+                    again.value = bytes([again.value[0] ^ 1]) + again.value[1:]
+                    return self._give(again, result._obj)
             return int(CKR_OPERATION_NOT_INITIALIZED)
         if result is None and "null_refused" in self.faults:
             return int(CKR_ARGUMENTS_BAD)
