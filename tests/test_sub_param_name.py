@@ -30,7 +30,7 @@ def test_mechanism_valued_params_decode_to_ckm() -> None:
     from pkcs11_check.raw.api import ckm_name
 
     val = 0x00000041  # some real CKM value
-    for key in ("hashAlg", "prf", "prfHashMechanism", "prfMechanism"):
+    for key in ("hashAlg", "prfHashMechanism", "prfMechanism"):
         assert sub_param_name(key, val) == ckm_name(val), key
 
 
@@ -60,6 +60,7 @@ def test_prefix_unknown_value_is_hex_not_colliding_ckm() -> None:
 def test_an_invoked_parameter_has_the_name_from_its_own_table(
     param: str, value: int, text: str
 ) -> None:
+    assert sub_param_name(param, int(value)) == text
     built = _build_one_stacked_string(int(CKM_PKCS5_PBKD2), {param: int(value)})
     assert built == f"CKM_PKCS5_PBKD2[{param}={text}]"
 

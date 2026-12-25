@@ -16,7 +16,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, operations, without_login
+from . import known_state, metadata_std, operations, types_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .rv import (
     ABOUT_OBJECTS,
@@ -92,25 +92,37 @@ def constant_name(value: int, prefix: str = "") -> str:
     return str(obj) if obj is not None else f"0x{value:08x}"
 
 
-_SUB_PARAM_PREFIXES: dict[str, str] = {"mgf": "CKG_", "kdf": "CKD_"}
+_SUB_PARAM_PREFIXES: dict[str, str] = {"mgf": "CKG_", "kdf": "CKD_", "kdfMechanism": "CKD_"}
 
 
 # Sub-params whose value is itself a mechanism (CKM_*); everything not listed
 # here and not in _SUB_PARAM_PREFIXES is an integer (length/bit-count/flag).
 _SUB_PARAM_MECHANISMS: frozenset[str] = frozenset(
-    {"hashAlg", "prf", "prfHashMechanism", "prfMechanism"}
+    {"hashAlg", "prfHashMechanism", "prfMechanism", "DigestMechanism", "aeadMechanism"}
+    | {"digest", "signing", "underlying"}
 )
+
+
+_PBKD2_PRF_NAMES: dict[int, str] = {
+    int(number): name
+    for name, number in vars(types_std).items()
+    if name.startswith("CKP_PKCS5_PBKD2_")
+}
 
 
 def sub_param_name(param_name: str, value: int) -> str:
     """Return the display form for a sub-mechanism parameter value.
 
-    ``mgf``/``kdf`` decode to their CKG_/CKD_ constant; ``hashAlg``/``prf*`` are
-    mechanisms (CKM_*). Every other parameter is an integer (length, bit count,
+    ``mgf``/``kdf`` decode to their CKG_/CKD_ constant; ``hashAlg`` and the like are
+    mechanisms (CKM_*). ``prf`` is the field of CK_PKCS5_PBKD2_PARAMS2, a CKP_PKCS5_PBKD2_*
+    number: other CKP_* families have the same numbers, and so have mechanisms.
+    Every other parameter is an integer (length, bit count,
     flag) shown as its decimal value - NOT looked up as a constant, which would
     mis-decode integers that collide with CK constant values (e.g. ``macLen=16``
     decoding to ``CKM_DSA_KEY_PAIR_GEN``).
     """
+    if param_name == "prf":
+        return _PBKD2_PRF_NAMES.get(value, f"0x{value:08x}")
     prefix = _SUB_PARAM_PREFIXES.get(param_name)
     if prefix:
         return constant_name(value, prefix)
