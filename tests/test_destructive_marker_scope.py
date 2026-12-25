@@ -237,17 +237,6 @@ _REASONS = {
             "test_login_user_with_name_nonempty_username",
         ),
     ),
-    "test_two_slots.py::TestAdministration": (
-        "token_init",
-        (
-            "test_a_new_pin_of_the_second_token_is_none_of_the_tested_one",
-            "test_a_new_second_token_leaves_the_tested_one_as_it_was",
-        ),
-    ),
-    "test_two_slots.py::TestLogin": (
-        "pin",
-        ("test_a_wrong_pin_on_the_second_token_leaves_the_login_on_the_tested_one",),
-    ),
     "test_v30_session.py::TestLoginLogoutCycle": (
         "pin",
         ("test_c_login_user_then_logout",),
