@@ -211,6 +211,8 @@ Without a configured SO PIN: none.
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
 
+**Second token.** A default run sends no wrong PIN to a [second token](#a-second-token-for-the-tests-that-use-two). With `--destructive` and its user PIN, one test sends it one wrong user PIN, followed by a good login.
+
 **PIN reader.** Some tokens take the PIN only at their own reader. They set
 `CKF_PROTECTED_AUTHENTICATION_PATH` and refuse a PIN in the call. `pkcs11-check` cannot log in
 there: a login without a PIN would make the token wait for a person, so it is never tried.
