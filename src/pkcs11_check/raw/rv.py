@@ -316,9 +316,9 @@ def is_refusal(rv: int) -> bool:
 def gives_no_reason(rv: int) -> bool:
     """Whether ``rv`` is a defined error that does not say why: `NO_REASON_RVS`, a vendor code.
 
-    This is another question than `is_refusal`. It decides what an error of a valid request
-    means: a failure after the module accepted the same request, and an expected failure
-    before that. It does not decide whether another request is worth a try.
+    This is another question than `is_refusal`. Such an error of a valid request is a failure
+    after the module accepted the same request. Before that, the common rule excuses only a
+    vendor code (`is_refusal`): a standard code of these may be a fault of the module.
     """
     return int(rv) in NO_REASON_RVS or is_vendor_defined_ckr(rv)
 
@@ -360,9 +360,7 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
     kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
         kind = None if asked.forbidden else asked[:2]
-    elif (
-        not (_may_be_about_the_parameter(rv) or gives_no_reason(rv)) and asked[:3] in ever_accepted
-    ):
+    elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
         return True, ()
     elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]

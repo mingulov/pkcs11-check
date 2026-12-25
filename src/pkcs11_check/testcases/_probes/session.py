@@ -374,9 +374,9 @@ class _ProbeTeardown:
 def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionError) -> None:
     """Tell the parent which call a refusal came from; the parent judges it (I4)."""
     from pkcs11_check.raw.recipes import get_mechanism_list
-    from pkcs11_check.testcases._unjudged_refusal import is_excusable, refused_call_line
+    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refused_call_line
 
-    if not is_excusable(exc):
+    if not is_clean_refusal(exc):
         return
     offered: bool | None = None
     if slot_id is not None and exc.mechanism is not None and exc.rv == CKR_MECHANISM_INVALID:

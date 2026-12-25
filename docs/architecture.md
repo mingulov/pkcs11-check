@@ -255,22 +255,22 @@ If a test still ends at a clean refusal that it did not judge, one rule does
 `CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
 `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
 expected failure with the function, the mechanism and the code. It never
-excuses an undefined code, a wrong result, or a refusal of something that the module
-accepted before. Do not add codes to that rule to
+excuses a device error, an undefined code, a wrong result, or a refusal of something
+that the module accepted earlier in the same test. Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
 
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 
 Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_ERROR`,
-`CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). If no test
-judges the refusal of a valid request, all four have the same verdict: a failure if the module
-has accepted the same request in this run, also in another file, and an expected failure
-otherwise. The data in a mechanism parameter, such as an IV, are not compared, so a
-vendor-defined code for such a request stays an expected failure: it may mean an IV that was used
-before. A real limit has standard codes of its own, such as `CKR_DEVICE_MEMORY` or
-`CKR_SESSION_COUNT`. This is not the question whether another route is worth a try, which
-`is_refusal` answers.
+`CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). After the
+module accepted the same request in this run, also in another file, each of the four is a
+failure. The data in a mechanism parameter, such as an IV, are not compared, so a vendor-defined
+code for such a request stays an expected failure: it may mean an IV that was used before.
+Before the module accepted the request, a standard code of these is a failure too if no test
+judges it, because it may be a fault of the module. A vendor-defined code is an expected failure
+then, which names the code (`is_refusal`). A test with its own list of codes decides by itself.
+`skip_refused` never skips for one of the four.
 
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused

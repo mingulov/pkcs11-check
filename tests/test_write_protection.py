@@ -346,14 +346,10 @@ def test_the_session_may_be_the_reason_too(write: Callable[..., None]) -> None:
 
 @pytest.mark.parametrize("write", [*OBJECT_WRITES, _change_pin, _init_token])
 @pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_FUNCTION_FAILED, 0x1234], ids=str)
-def test_a_fault_is_no_write_protection(write: Callable[..., None], code: int) -> None:
+def test_a_fault_stays_a_failure(write: Callable[..., None], code: int) -> None:
     token = Token(write=int(code))
     sh = open_session(token.raw, SLOT, READ_WRITE)
-    report = _run(lambda: write(token, sh))
-    if code == 0x1234 or write is not _new_token_object:
-        assert report.outcome == "failed"
-    else:  # the common rule for a valid request that the module never accepted
-        assert "object import refused" in report.wasxfail
+    assert _run(lambda: write(token, sh)).outcome == "failed"
 
 
 @pytest.mark.parametrize("write", [*OBJECT_WRITES, _change_pin])

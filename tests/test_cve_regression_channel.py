@@ -24,7 +24,7 @@ from pkcs11_check.testcases._probes import cve_regression as probe_mod
 from pkcs11_check.testcases._probes._emit import PROVIDER_FINDING_MARKER
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
-from pkcs11_check.testcases._unjudged_refusal import is_excusable
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.security import test_cve_regression
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 from tests._skip_assert import assert_runs
@@ -142,7 +142,7 @@ def test_finished_roundtrip_passes(
     assert C.get_records() == []
 
 
-@pytest.mark.parametrize("rv", [CKR_ENCRYPTED_DATA_INVALID, 0x1234])
+@pytest.mark.parametrize("rv", [CKR_DEVICE_ERROR, CKR_ENCRYPTED_DATA_INVALID, 0x1234])
 @pytest.mark.parametrize(
     ("step", "function"),
     [
@@ -164,14 +164,13 @@ def test_broken_answer_of_a_step_fails_with_its_function(
     assert (caught.value.operation, caught.value.rv) == (function, rv)
 
 
-@pytest.mark.parametrize("rv", [CKR_KEY_SIZE_RANGE, CKR_DEVICE_ERROR])
-def test_refused_valid_request_goes_to_the_common_rule(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rv: int
+def test_clean_refusal_goes_to_the_common_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The probe process reports an uncaught refusal, and whether the mechanism is listed.
     with pytest.raises(CkrAssertionError) as caught:
-        _run_probe(monkeypatch, capsys, "gen_rsa_keypair", int(rv))
-    assert is_excusable(caught.value)
+        _run_probe(monkeypatch, capsys, "gen_rsa_keypair", int(CKR_KEY_SIZE_RANGE))
+    assert is_clean_refusal(caught.value)
     assert capsys.readouterr().out == ""
 
 

@@ -1,7 +1,8 @@
 """CKR_FUNCTION_FAILED, a device error, a general error and a vendor code give no reason.
 
-One rule holds for the four: after the module accepted the same request in the run, each of
-them is a failure. Before that, a valid request that ends with one is an expected failure.
+After the module accepted the same request in the run, each of the four is a failure. Before
+that, a valid request that no test judges is a failure as well with one of the three standard
+codes, since they may be a fault of the module. A vendor code is an expected failure that names it.
 """
 
 from __future__ import annotations
@@ -126,8 +127,11 @@ def test_the_same_request_was_accepted(request_: str, code: int) -> None:
 def test_a_request_that_no_test_judges(request_: str, code: int) -> None:
     module = _Module()
     verdict = judge(_error(module, code, request_), lambda _mechanism: False)
-    assert verdict is not None and verdict[0] == "xfail"
-    assert rv.refusal_name(code) in verdict[1]
+    if code == VENDOR:
+        assert verdict is not None and verdict[0] == "xfail"
+        assert rv.refusal_name(code) in verdict[1]
+    else:
+        assert verdict is None, "the failure stays"
     module.code = 0
     _send(module, request_)
     assert judge(_error(module, code, request_), lambda _mechanism: True) is None
@@ -171,29 +175,24 @@ def test_an_iv_that_the_module_may_dislike(code: int) -> None:
 
 
 @_every
-def test_other_parameters_are_another_request(code: int) -> None:
-    """A module may take one salt length and refuse the next."""
-    rv.note_accepted(Asked("C_SignInit", 1, (("RSA", 2048),), (16, (32,)), ("key", "session")))
-    other = Asked("C_SignInit", 1, (("RSA", 2048),), (16, (20,)), ("key", "session"))
-    assert not rv.was_accepted(other, code)
-    assert rv.was_accepted(other._replace(params=(16, (32,))), code)
-
-
-@_every
-def test_a_probe_hands_it_to_the_same_rule(code: int) -> None:
+def test_a_probe_has_the_same_rule(code: int) -> None:
     exc = _error(_Module(), code, "C_SignInit")
     told = refused_call_from(refused_call_line(exc, None))
-    assert told is not None
-    verdict = judge(told, lambda _mechanism: True)
-    assert verdict is not None and verdict[0] == "xfail"
+    if code == VENDOR:
+        assert told is not None
+        verdict = judge(told, lambda _mechanism: True)
+        assert verdict is not None and verdict[0] == "xfail"
+    else:
+        assert told is None
 
 
 @_every
 def test_a_control_request(code: int) -> None:
-    """The refusal of a bad request shows nothing then, but the module is not blamed."""
-    with pytest.raises(pytest.xfail.Exception):
+    """A device or general error for a valid request is not excused by a control either."""
+    fault = code in (ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR)
+    with pytest.raises(CkrAssertionError if fault else pytest.xfail.Exception):
         well_formed.judge_valid_request(code, "a control", "C_GenerateKey")
-    with pytest.raises(pytest.xfail.Exception):
+    with pytest.raises(pytest.xfail.Exception if code == VENDOR else CkrAssertionError):
         require_accepted(code, "C_GenerateKey", context="a control")
 
 

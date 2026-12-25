@@ -150,12 +150,8 @@ def test_a_token_that_needs_no_login_is_not_excused(flags: int | None) -> None:
 
 
 @pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_FUNCTION_FAILED, 0x1234], ids=str)
-def test_a_fault_is_no_missing_login(code: int) -> None:
-    report = _end(Token(int(code)))
-    if code == 0x1234:
-        assert report.outcome == "failed"
-    else:  # the common rule for a valid request that the module never accepted
-        assert "object import refused" in report.wasxfail
+def test_a_fault_stays_a_failure(code: int) -> None:
+    assert _end(Token(int(code))).outcome == "failed"
 
 
 def test_a_function_that_never_needs_a_login_is_not_excused() -> None:

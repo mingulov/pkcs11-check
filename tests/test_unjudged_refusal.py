@@ -118,6 +118,9 @@ def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: in
 @pytest.mark.parametrize(
     "code",
     [
+        ck.CKR_DEVICE_ERROR,
+        ck.CKR_GENERAL_ERROR,
+        ck.CKR_FUNCTION_FAILED,
         ck.CKR_HOST_MEMORY,
         ck.CKR_DEVICE_MEMORY,
         ck.CKR_OPERATION_ACTIVE,
@@ -256,7 +259,7 @@ def test_a_probe_process_hands_its_refusal_to_the_same_rule() -> None:
     assert "refused" in report.wasxfail
 
 
-@pytest.mark.parametrize("code", [ck.CKR_DEVICE_MEMORY, ck.CKR_KEY_HANDLE_INVALID])
+@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_KEY_HANDLE_INVALID])
 def test_a_fault_in_a_probe_process_stays_a_failure(code: int) -> None:
     ended = _probe_ends(_error(code), False)
     assert isinstance(ended, pytest.fail.Exception) and "exited" in str(ended)

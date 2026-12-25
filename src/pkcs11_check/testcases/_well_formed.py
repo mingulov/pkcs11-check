@@ -160,7 +160,7 @@ def judge_valid_request(rv: int, what: str, function: str) -> None:
         return
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip(f"{function} is not supported by the module, so its refusal shows nothing")
-    if not (_is_refusal(rv) or gives_no_reason(rv)):
+    if not _is_refusal(rv) or rv == CKR_GENERAL_ERROR:
         raise CkrAssertionError(f"{what}: unexpected CK_RV {ckr_name(rv)}", rv, function)
     xfail_as(
         "not_operational",

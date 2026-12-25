@@ -15,7 +15,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check import compliance
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
+from pkcs11_check.raw.rv import NO_REASON_RVS, CkrAssertionError, refusal_name
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _import_negotiation as negotiation
 from pkcs11_check.testcases import conftest as shared
@@ -59,7 +59,9 @@ def refusing(code: int, function: str) -> Any:
     """A recipe that the module refuses with ``code``."""
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
-        raise CkrAssertionError(f"{function} refused with {code:#x}", code, function)
+        error = CkrAssertionError(f"{function} refused with {code:#x}", code, function)
+        error.wanted_ok = True
+        raise error
 
     return refuse
 
@@ -341,7 +343,12 @@ def test_a_refused_change_of_an_attribute(
 
 @pytest.mark.parametrize(
     ("code", "wanted"),
-    [*VENDOR_OR_UNDEFINED, (GENERAL, "xfail"), (int(ck.CKR_SESSION_READ_ONLY), "pass")],
+    [
+        (VENDOR, "xfail"),
+        (int(ck.CKR_KEY_SIZE_RANGE), "xfail"),
+        *((code, "fail") for code in (*NO_REASON_RVS, UNDEFINED)),
+        (int(ck.CKR_SESSION_READ_ONLY), "pass"),
+    ],
 )
 def test_a_refused_copy_in_a_read_only_session_was_no_valid_request(
     monkeypatch: pytest.MonkeyPatch, code: int, wanted: str
@@ -350,7 +357,7 @@ def test_a_refused_copy_in_a_read_only_session_was_no_valid_request(
     monkeypatch.setattr("pkcs11_check.raw.recipes.copy_object", refusing(code, "C_CopyObject"))
     test = ro_session.TestROTokenObjectMutation().test_copy_token_object_in_ro_as_token_fails
     assert outcome(lambda: test(SimpleNamespace(raw=object(), sh=1, slot_id=0))) == wanted
-    assert named(code) or wanted == "pass"
+    assert named(code) or wanted != "xfail"
 
 
 @pytest.mark.parametrize(("code", "wanted"), [(VENDOR, "xfail"), (UNDEFINED, "pass")])
@@ -420,7 +427,11 @@ def test_a_refused_trusted_certificate(
 
 @pytest.mark.parametrize(
     ("code", "wanted"),
-    [(VENDOR, "xfail"), (int(ck.CKR_DEVICE_ERROR), "xfail"), (UNDEFINED, "fail")],
+    [
+        (VENDOR, "xfail"),
+        (GENERAL, "pass"),  # in the list of the test
+        *((int(code), "fail") for code in (ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, UNDEFINED)),
+    ],
 )
 def test_a_refused_invalid_eddsa_key_was_no_valid_request(
     monkeypatch: pytest.MonkeyPatch, code: int, wanted: str

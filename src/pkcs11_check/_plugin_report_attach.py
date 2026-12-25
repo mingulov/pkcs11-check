@@ -735,12 +735,7 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
     excinfo = getattr(call, "excinfo", None)
     if getattr(report, "outcome", None) != "failed" or excinfo is None:
         return
-    from pkcs11_check.core.characterization.admission import ERROR_PROPERTY
-    from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, judge
-
-    if any(name == ERROR_PROPERTY for name, _ in getattr(item, "user_properties", ())):
-        if not is_clean_refusal(excinfo.value):
-            return  # a profile reports an error without a reason as one of its own
+    from pkcs11_check.testcases._unjudged_refusal import judge
 
     verdict = judge(excinfo.value, lambda mechanism: _token_offers(item, mechanism))
     if verdict is None:
