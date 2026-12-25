@@ -308,6 +308,10 @@ Now skipped, or no longer skipped:
   with a key-size range that no AES key fits; tests whose key import is
   refused, which now generate a key; login tests that stopped early; ECDSA
   key generation without `CKM_ECDSA_SHA256`.
+- No longer skipped or an xfail: many tests that need a key only as a means.
+  They no longer insist on AES-256, RSA-2048, P-256, ML-DSA-65 or ML-KEM-768.
+  If the token refuses that size, they use another one that it has, and the
+  report says so. RSA-OAEP tests use SHA-256 where SHA-1 is refused.
 
 Which tests run:
 
