@@ -18,6 +18,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _copy_mutability as copy_mutability
 from pkcs11_check.testcases import _genuine_data as genuine
 from pkcs11_check.testcases import _signature_policy as signature_policy
+from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases import test_access_control as access_control
 from pkcs11_check.testcases import test_always_authenticate as always_authenticate
@@ -36,7 +37,9 @@ from pkcs11_check.testcases.acvp.aes import test_gcm as acvp_gcm
 from pkcs11_check.testcases.acvp.aes import test_wrap as acvp_wrap
 from pkcs11_check.testcases.ckr import _object_policy as object_policy
 from pkcs11_check.testcases.ckr import _subprocess as probe_results
+from pkcs11_check.testcases.security import test_ffi_length_boundary as length_boundary
 from pkcs11_check.testcases.security import test_padding_oracle as padding_oracle
+from pkcs11_check.testcases.security import test_pqc_value_import as value_import
 from pkcs11_check.testcases.security import test_unwrap_padding_oracle as unwrap_padding
 from pkcs11_check.testcases.wycheproof import test_wycheproof_aes as aes_vectors
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as mlkem_vectors
@@ -422,6 +425,31 @@ def test_the_permitted_use_of_a_key_and_of_its_copy(
         )
 
     _is_wrong(code, judge)
+
+
+@pytest.mark.parametrize("code", [_BAD_DATA, _LENGTH])
+def test_the_unchanged_message_after_a_changed_one(code: int) -> None:
+    what = "decryption of the unchanged message"
+    _is_wrong(code, lambda: well_formed.judge_valid_request(code, what, "C_DecryptMessage"))
+
+
+@pytest.mark.parametrize("code", [_BAD_DATA, _LENGTH])
+@pytest.mark.parametrize("step", ["UPDATE_RV", "CONTINUATION_RV"])
+def test_a_decryption_that_goes_on_after_a_size_query(step: str, code: int) -> None:
+    lines = {"INIT_RV": 0, "UPDATE_RV": 0, "QUERY_RV": 0, "CONTINUATION_RV": 0, step: code}
+    stdout = "".join(f"{name}:{value}\n" for name, value in lines.items())
+    judge = length_boundary.TestContinueAfterNullOutputQuery._classify_continuation
+    other = "not_operational" if step == "UPDATE_RV" else "honest_deviation"
+    _is_wrong(code, lambda: judge(stdout, "C_DecryptFinal", has_update_step=True), other)
+
+
+@pytest.mark.parametrize("code", [_BAD_BLOB, _LENGTH])
+def test_the_right_key_pair_of_an_import_test(code: int) -> None:
+    facts = {"private_rv": 0, "control_rv": 0, "control_failed_rv": code}
+    key_class = int(ck.CKO_PRIVATE_KEY)
+    _is_wrong(
+        code, lambda: value_import._judge(facts, "label", "ML-KEM-768", key_class, 0, "short")
+    )
 
 
 @pytest.mark.parametrize("name", ["test_rsa_decrypt_timing_sanity", "cbc"])
