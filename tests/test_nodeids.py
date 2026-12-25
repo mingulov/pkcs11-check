@@ -180,7 +180,7 @@ class TestGuardCollector:
         # ACVP files census: every test module under testcases/acvp/ collects
         # at least one id under the stub (23 on this tree; the on-disk
         # cross-check below trips loudly if the subtree gains/loses a module).
-        assert len(got.files_collected) == 23
+        assert len(got.files_collected) == 24
         acvp_root = repo_root / "src" / "pkcs11_check" / "testcases" / "acvp"
         on_disk = frozenset(
             "testcases/acvp/" + path.relative_to(acvp_root).as_posix()
@@ -247,7 +247,7 @@ class TestGuardCollector:
         assert autoload_off == default
         assert len(default.test_level_ids) == 2604
         assert default.skips == ()
-        assert len(default.files_collected) == 23
+        assert len(default.files_collected) == 24
 
 
 # --- 0.3.8 Task 2 slice 1: literal target transport ---
