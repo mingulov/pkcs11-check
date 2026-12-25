@@ -1236,6 +1236,16 @@ class TestConcatenateSecondKeyClass:
                 destroy_quietly(rs.raw, rs.sh, handle)
 
 
+class TestAllowedMechanismsDirectUse:
+    """CKA_ALLOWED_MECHANISMS on the key of C_EncryptInit and C_SignInit."""
+
+    @pytest.mark.parametrize("leg", ["included", "excluded"])
+    @pytest.mark.parametrize("operation", ["encrypt", "sign"])
+    def test_direct_use_policy_leg(self, p11_raw_session: Any, operation: str, leg: str) -> None:
+        """A mechanism in the list completes with the right output; another one is refused."""
+        _qc4._run_direct_use_policy_leg(p11_raw_session, operation, leg)
+
+
 class TestAllowedMechanismsWrap:
     """QC4a (#56.1): ALLOWED_MECHANISMS enforcement on the C_WrapKey wrapping key."""
 

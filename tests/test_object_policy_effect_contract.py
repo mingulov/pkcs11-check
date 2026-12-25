@@ -1970,7 +1970,7 @@ def test_no_secret_bytes_accepts_lengths_names_and_rvs() -> None:
 
 
 def test_table_pins_constrained_key_per_function_with_citations() -> None:
-    """Each of the five functions names its PRIMARY constrained key + citation."""
+    """Each function names its PRIMARY constrained key + citation."""
     mod = _policy_module()
     rows = {row.key: row for row in mod.POLICY_FUNCTION_TABLE}
     assert set(rows) == {
@@ -1978,9 +1978,13 @@ def test_table_pins_constrained_key_per_function_with_citations() -> None:
         "derive_aux",
         "wrap",
         "unwrap",
+        "encrypt",
+        "sign",
         "encapsulate",
         "decapsulate",
     }
+    assert rows["encrypt"].operation == "C_EncryptInit"
+    assert rows["sign"].operation == "C_SignInit"
     assert rows["derive"].operation == "C_DeriveKey"
     assert rows["derive"].constrained_role == "base key"
     assert rows["derive_aux"].operation == "C_DeriveKey"

@@ -1851,6 +1851,51 @@ def _table_baseline_or_xfail(
     return baseline
 
 
+def _fail_if_list_excludes(
+    rs: Any, key: int, cipher: BlockCipher, excluded: BlockCipher, *, label: str
+) -> None:
+    """Fail a key that names ``cipher`` as its only mechanism and has just used ``excluded``.
+
+    A module that does not give the list back as it got it made no promise.
+    """
+    attrs = read_qc3_attributes(rs, key, [CKA_ALLOWED_MECHANISMS], label=label, premise=True)
+    claimed = attr_or_record(
+        attrs,
+        CKA_ALLOWED_MECHANISMS,
+        label=f"{label}: list readback",
+        reason="not_operational",
+        kind="policy",
+        inherit_mechanism=False,
+    )
+    if claimed == [cipher.mechanism]:
+        _fail_excluded_use(cipher, excluded, label=label)
+
+
+def _fail_excluded_use(
+    cipher: BlockCipher,
+    excluded: BlockCipher,
+    *,
+    label: str,
+    spec_ref: str | None = None,
+    detail: dict[str, Any] | None = None,
+) -> NoReturn:
+    fail_as(
+        "self_contradiction",
+        kind="policy",
+        label=label,
+        operation="C_EncryptInit",
+        mechanism=f"CKM_{excluded.name}",
+        inherit_mechanism=False,
+        actual=int(CKR_OK),
+        spec_ref=spec_ref,
+        summary=(
+            f"{label}: CKA_ALLOWED_MECHANISMS of the key names only CKM_{cipher.name}, but "
+            f"CKM_{excluded.name} completed (policy bypass)"
+        ),
+        detail=detail,
+    )
+
+
 def _check_table_premise(
     rs: Any, src: int, probe: str, *, label: str, route: _TableRoute = _ECB_ROUTE
 ) -> None:
@@ -1931,6 +1976,7 @@ def _check_table_premise(
         # G4: a completion the oracle rejects proves a mechanism defect
         # (wrong_result FAIL), not a genuine already-effective widening.
         _check_cipher_output_or_fail(excluded_ct, excluded, label=f"{label}: before the change")
+        _fail_if_list_excludes(rs, src, cipher, excluded, label=f"{label}: before the change")
         xfail_as(
             "not_operational",
             kind="policy",
@@ -2489,8 +2535,9 @@ def _verify_narrow_accept(
 
     A narrowing FAIL requires a narrowed [ECB] list PLUS a policy-shaped CBC
     refusal. ignored-input holds ONLY for an unchanged [ECB,CBC] list with a
-    still-completing CBC; a narrowed list with a completing CBC, a refusal
-    without the narrowed list, and any transient refusal are unproved-effect.
+    still-completing CBC. A narrowed list with a completing CBC is a key that
+    does not keep its own list, so that is a FAIL too. A refusal
+    without the narrowed list and any transient refusal are unproved-effect.
     G4: "completing" counts only for oracle-matching output; a dispatched
     completion is crypto wrong_result, never ignored-input.
     """
@@ -2603,6 +2650,8 @@ def _verify_narrow_accept(
             mutated_summary="",
             detail={"disposition": "ignored-input", **evidence},
         )
+    if narrowed and not refused:
+        _fail_excluded_use(cipher, excluded, label=label, spec_ref=spec_ref, detail=evidence)
     xfail_as(
         "honest_deviation",
         kind="policy",

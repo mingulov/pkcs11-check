@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import hmac
 import inspect
 import sys
 import uuid
@@ -36,6 +37,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
@@ -146,6 +148,7 @@ from pkcs11_check.raw.types_std import (
     CKK_ML_DSA,
     CKK_RSA,
     CKK_SLH_DSA,
+    CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_AES_ECB_ENCRYPT_DATA,
     CKM_AES_KEY_GEN,
@@ -180,15 +183,18 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA224_RSA_PKCS,
     CKM_SHA224_RSA_PKCS_PSS,
     CKM_SHA256,
+    CKM_SHA256_HMAC,
     CKM_SHA256_RSA_PKCS,
     CKM_SHA256_RSA_PKCS_PSS,
     CKM_SHA384,
+    CKM_SHA384_HMAC,
     CKM_SHA384_RSA_PKCS,
     CKM_SHA384_RSA_PKCS_PSS,
     CKM_SHA512,
     CKM_SHA512_RSA_PKCS,
     CKM_SHA512_RSA_PKCS_PSS,
     CKM_SHA_1,
+    CKM_SHA_1_HMAC,
     CKM_SLH_DSA,
     CKM_SLH_DSA_KEY_PAIR_GEN,
     CKO_PRIVATE_KEY,
@@ -222,6 +228,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_rv_for,
 )
+from pkcs11_check.testcases._block_cipher import BlockCipher
 from pkcs11_check.testcases._copy_mutability import (
     KEYMGMT_POLICY_SHAPED_REFUSE_RVS,
     PROBE_PLAINTEXT,
@@ -319,6 +326,24 @@ POLICY_FUNCTION_TABLE: tuple[PolicyFunctionRow, ...] = (
         ),
     ),
     PolicyFunctionRow(
+        key="encrypt",
+        operation="C_EncryptInit",
+        constrained_role="encryption key",
+        citation=(
+            "PKCS#11 v3.2 §5.8.1 (C_EncryptInit hKey); CKA_ALLOWED_MECHANISMS "
+            "per Table 26 (Key Attributes); " + _REFUSAL_ORACLE_NOTE
+        ),
+    ),
+    PolicyFunctionRow(
+        key="sign",
+        operation="C_SignInit",
+        constrained_role="signature or MAC key",
+        citation=(
+            "PKCS#11 v3.2 §5.13.1 (C_SignInit hKey); CKA_ALLOWED_MECHANISMS "
+            "per Table 26 (Key Attributes); " + _REFUSAL_ORACLE_NOTE
+        ),
+    ),
+    PolicyFunctionRow(
         key="encapsulate",
         operation="C_EncapsulateKey",
         constrained_role="public key",
@@ -403,6 +428,9 @@ QC4_DERIVE_LEN = 16
 #: Fixed known generic-secret material for the QC4a auxiliary-key derive legs.
 QC4_CONCAT_BASE = bytes(range(0xA0, 0xB0))
 QC4_CONCAT_AUX = bytes(range(0xC0, 0xD0))
+
+#: Fixed HMAC key for the QC4a signature legs.
+QC4_HMAC_KEY = bytes(range(0x60, 0x80))
 
 #: Fixed sign/verify probe data for the QC4b/QC4c asymmetric use legs.
 QC4_SIGN_DATA = b"qc4-sign-probe-data!"
@@ -2133,6 +2161,163 @@ def _run_derive_aux_policy_leg(rs: Any, leg: str) -> None:
             _cleanup_owned(rs, [derived])
     finally:
         _cleanup_owned(rs, [control, aux, base])
+
+
+@dataclass(frozen=True)
+class _DirectUse:
+    """A use of a key in one operation, with the output that the key value gives."""
+
+    mechanism: int
+    #: What the list of the excluded leg allows instead.
+    other: int
+    key_type: int
+    usage: int
+    run: Callable[[Any, int], bytes]
+    expected: bytes
+
+
+def _encrypt_use_or_skip(rs: Any) -> _DirectUse:
+    """One AES block with ECB or, without ECB, with CBC and a zero IV: the output is the same."""
+    names = [name for name in ("AES_ECB", "AES_CBC") if rs.has_mechanism(name)]
+    if not names:
+        pytest.skip("CKM_AES_ECB and CKM_AES_CBC not supported")
+    cipher = BlockCipher(names[0], int(CKM_AES_ECB))
+    if names[0] == "AES_CBC":
+        cipher = BlockCipher("AES_CBC", int(CKM_AES_CBC), bytes(16))
+    other = CKM_AES_CBC if names[0] == "AES_ECB" else CKM_AES_ECB
+    if len(names) == 1:
+        other = CKM_AES_KEY_WRAP  # The list may name a mechanism that this key cannot use.
+    encryptor = Cipher(algorithms.AES(QC4_AES_BASE), modes.ECB()).encryptor()
+    return _DirectUse(
+        mechanism=cipher.mechanism,
+        other=int(other),
+        key_type=int(CKK_AES),
+        usage=int(CKA_ENCRYPT),
+        run=lambda target, key: cipher.encrypt(target, key, PROBE_PLAINTEXT[:16]),
+        expected=encryptor.update(PROBE_PLAINTEXT[:16]) + encryptor.finalize(),
+    )
+
+
+def _sign_use_or_skip(rs: Any) -> _DirectUse:
+    """HMAC with SHA-256: the host can compute the output."""
+    if not rs.has_mechanism("SHA256_HMAC"):
+        pytest.skip("CKM_SHA256_HMAC not supported")
+    return _DirectUse(
+        mechanism=int(CKM_SHA256_HMAC),
+        other=int(CKM_SHA384_HMAC if rs.has_mechanism("SHA384_HMAC") else CKM_SHA_1_HMAC),
+        key_type=int(CKK_GENERIC_SECRET),
+        usage=int(CKA_SIGN),
+        run=lambda target, key: sign_single(
+            target.raw, target.sh, key, CKM_SHA256_HMAC, QC4_SIGN_DATA
+        ),
+        expected=hmac.new(QC4_HMAC_KEY, QC4_SIGN_DATA, hashlib.sha256).digest(),
+    )
+
+
+def _run_direct_use_policy_leg(rs: Any, row_key: str, leg: str) -> None:
+    """A key whose list names, or does not name, the mechanism that encrypts or signs."""
+    row = row_by_key(row_key)
+    use = _encrypt_use_or_skip(rs) if row_key == "encrypt" else _sign_use_or_skip(rs)
+    label = f"{row.operation} ALLOWED_MECHANISMS {leg}"
+    name = ckm_name(use.mechanism)
+    excluded = leg == "excluded"
+    keys: list[int] = []
+
+    def key_with_list(allowed: int, role: str) -> int:
+        importer = (
+            _import_constrained_aes if use.key_type == CKK_AES else _import_constrained_generic
+        )
+        key = importer(
+            rs,
+            QC4_AES_BASE if use.key_type == CKK_AES else QC4_HMAC_KEY,
+            {
+                use.usage: True,
+                CKA_TOKEN: False,
+                CKA_SENSITIVE: False,
+                CKA_EXTRACTABLE: True,
+                CKA_LABEL: f"qc4a-{row_key}-{leg}-{role}",
+                CKA_ALLOWED_MECHANISMS: [allowed],
+            },
+            label=label,
+            operation="C_CreateObject",
+            spec_ref=row.citation,
+        )
+        keys.append(key)
+        read_constrained_claim(
+            rs,
+            key,
+            label=label if role == "key" else f"{label} control",
+            operation=row.operation,
+            mechanism=use.mechanism,
+            expect_include=allowed == use.mechanism,
+            spec_ref=row.citation,
+        )
+        return key
+
+    def check_output(output: bytes, name_of_leg: str) -> None:
+        if output != use.expected:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=name_of_leg,
+                operation=row.operation.removesuffix("Init"),
+                mechanism=name,
+                inherit_mechanism=False,
+                actual=int(CKR_OK),
+                spec_ref=row.citation,
+                summary=f"{name_of_leg}: CKR_OK, but not the output of this key and mechanism",
+            )
+
+    try:
+        key = key_with_list(use.other if excluded else use.mechanism, "key")
+        if excluded:
+            # A refusal means something only if the same key with a list that names the
+            # mechanism can use it.
+            control = key_with_list(use.mechanism, "control")
+            try:
+                output = use.run(rs, control)
+            except CkrAssertionError as exc:
+                void_qc4_setup_exc(
+                    exc, (), label=f"{label} control", operation=row.operation, mechanism=name
+                )
+            check_output(output, f"{label} control")
+        try:
+            output = use.run(rs, key)
+        except CkrAssertionError as exc:
+            judge = classify_excluded_refusal_rv if excluded else classify_included_refusal_rv
+            judge(
+                exc.rv,
+                label=label,
+                operation=row.operation,
+                mechanism=name,
+                spec_ref=row.citation,
+            )
+            return
+        check_output(output, label)
+        if excluded:
+            fail_as(
+                "self_contradiction",
+                kind="policy",
+                label=label,
+                operation=row.operation,
+                mechanism=name,
+                inherit_mechanism=False,
+                actual=int(CKR_OK),
+                spec_ref=row.citation,
+                summary=(
+                    f"{label}: the key says that only {ckm_name(use.other)} is allowed, but "
+                    f"{name} completed; policy bypass"
+                ),
+            )
+        emit_qc4_pass(
+            label=label,
+            operation=row.operation,
+            mechanism=name,
+            spec_ref=row.citation,
+            summary=f"{label}: included mechanism completed with the right output",
+        )
+    finally:
+        _cleanup_owned(rs, keys)
 
 
 def _run_wrap_policy_leg(rs: Any, leg: str, use: str) -> None:
