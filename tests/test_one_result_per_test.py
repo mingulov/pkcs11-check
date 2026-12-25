@@ -164,3 +164,48 @@ def test_an_error_of_our_own_and_a_crash_of_the_file_stay() -> None:
     assert [test["outcome"] for test in merged["tests"]] == ["error", "crashed", "crashed"]
     counts = merged["counts"]
     assert (counts["passed"], counts["error"], counts["crashed"]) == (1, 1, 2)
+
+
+@pytest.mark.parametrize("phase", ["call", "teardown"])
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_file_that_does_not_run_again_names_its_dead_test(
+    tmp_path: Path, phase: str, resumed: bool
+) -> None:
+    results, said = _run(tmp_path, phase, granularity="file")
+    if resumed:
+        results, said = _run(tmp_path, phase, granularity="file", resume=True)
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    (test,) = payload["units"][0]["tests"]
+    assert test["nodeid"].endswith("test_it.py::test_it[1]") and test["outcome"] == "crashed"
+    summary = payload["summary"]
+    assert (summary["passed"], summary["crashed"], summary["total"]) == (1, 1, 2)
+    assert [name.partition("::")[2] for name in payload["unfinished_tests"]] == [
+        "test_it[2]",
+        "test_it[3]",
+    ]
+    assert "test_it.py::test_it[1]" in said.partition("Failed and crashed tests (1):")[2]
+    names = [case.get("name") for case in ET.parse(tmp_path / "junit.xml").iter("testcase")]
+    assert "test_it[1]" in names
+    (death,) = _unit_deaths(payload["units"][0], "crashed")
+    assert "test_it[1]" in death["summary"]
+
+
+def test_a_crash_in_the_process_of_one_test_leaves_nothing_out(tmp_path: Path) -> None:
+    (tmp_path / "test_it.py").write_text(
+        "import os\ndef test_a(): pass\ndef test_b(): os.abort()\n", encoding="utf-8"
+    )
+    units = [f"{tmp_path / 'test_it.py'}::test_{name}" for name in "ab"]
+    said = StringIO()
+    run_isolated_pytest_units(
+        units,
+        ["-p", "no:cacheprovider"],
+        timeout=120,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", tmp_path / "results.json"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=said, width=200),
+        granularity="test",
+    )
+    assert "Report counters: 1 passed, 1 crashed" in said.getvalue()

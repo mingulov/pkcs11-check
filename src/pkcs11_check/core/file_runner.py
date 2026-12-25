@@ -476,6 +476,7 @@ from pkcs11_check.core._unit_tests import (
     death_words,
     how_it_died,
     kill_note,
+    name_dead_test,
     name_in_file,
     remember_dead_tests,
     restore_deaths,
@@ -4415,6 +4416,9 @@ def _run_isolated_pytest_units_impl(
                         # Saved before the retry, so it also survives a killed runner.
                         cut_off=retrying is not None,
                     )
+                    if retrying is None:
+                        output = captured_stderr.strip() or captured_stdout.strip()
+                        name_dead_test(state, unit, unit_jsonl_path, status, returncode, output)
                     _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
                     save_run_state(state_file, state)
@@ -5051,6 +5055,9 @@ def _run_isolated_pytest_units_impl(
                     # Saved before the retry, so it also survives a killed runner.
                     cut_off=retrying is not None,
                 )
+                if status in {"crashed", "timeout"} and retrying is None:
+                    output = captured_stderr.strip() or captured_stdout.strip()
+                    name_dead_test(state, unit, crash_jsonl_path, status, returncode, output)
                 _record_result(state, result)
                 save_run_state(state_file, state)
                 if detail is not None:

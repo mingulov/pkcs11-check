@@ -23,7 +23,7 @@ from pkcs11_check.core._unit_details import (
     _merge_supplemental_special_details,
     supplemental_counts,
 )
-from pkcs11_check.core.child_progress import is_started_test
+from pkcs11_check.core.child_progress import is_started_test, running_test
 from pkcs11_check.core.crash_codes import (
     death_text,
     external_kill_cause,
@@ -351,6 +351,24 @@ def remember_dead_tests(
     }
     kept.update({key: True for key in ("incomplete", "harness_error") if detail.get(key) is True})
     state.dead_tests[unit] = kept
+
+
+def name_dead_test(
+    state: FileRunState, unit: str, log: Path | None, died: str, returncode: int, output: str
+) -> None:
+    """Name the test that was running when the process of a file died and does not run again."""
+    nodeid = running_test(iter_report_log_records(log)) if log is not None else None
+    if nodeid is None or "::" in unit:
+        return
+    verb, _, cause = death_words(died, returncode)
+    entry = {
+        "nodeid": nodeid,
+        "outcome": died,
+        "evidence_type": "provider",
+        "returncode": returncode,
+        "longrepr": f"The process of the file {verb} while this test was active{cause}.\n{output}",
+    }
+    remember_dead_tests(state, unit, _merge_special_entries_into_detail(None, [entry]))
 
 
 def restore_deaths(
