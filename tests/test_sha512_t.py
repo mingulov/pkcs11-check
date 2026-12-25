@@ -62,22 +62,34 @@ class _Module(ObjectStore):
 
     def _start(self, mechanism: Any, key: int = 0) -> int:
         given = mechanism._obj
-        assert given.ulParameterLen == sizeof(ck.CK_ULONG)
-        self.t = ck.CK_ULONG.from_address(given.pParameter).value
+        self.given = given.ulParameterLen != 0
+        if self.given:
+            assert given.ulParameterLen == sizeof(ck.CK_ULONG)
+            self.t = ck.CK_ULONG.from_address(given.pParameter).value
+        else:
+            self.t = 256
         self.key = self.objects[key][VALUE] if key else b""
         digest = given.mechanism == ck.CKM_SHA512_T
         if self.fault == "gives t only to the digest" and not digest:
             return int(ck.CKR_MECHANISM_PARAM_INVALID)
         if self.fault == "refuses all":
             return int(ck.CKR_MECHANISM_INVALID)
-        if self._allowed() or self.fault in ("accepts any t", "refuses late"):
+        if self._allowed() or self._accepts() or self.fault == "refuses late":
             return OK
         return int(ck.CKR_ARGUMENTS_BAD if self.fault == "says arguments" else self.refusal)
 
     refusal = ck.CKR_MECHANISM_PARAM_INVALID
 
     def _allowed(self) -> bool:
-        return 0 < self.t < 512 and self.t != 384
+        return self.given and 0 < self.t < 512 and self.t != 384
+
+    def _accepts(self) -> bool:
+        """The one wrong request that the fault lets through."""
+        what = f"t = {self.t}" if self.given else "no parameter"
+        return self.fault in ("accepts any t", f"accepts {what}")
+
+    def _late(self) -> bool:
+        return self.fault == "refuses late" and not self._allowed()
 
     def _hash(self, message: bytes) -> bytes:
         if self.fault == "only cuts" or not self._allowed():
@@ -94,25 +106,29 @@ class _Module(ObjectStore):
         return self._start(mechanism)
 
     def C_Digest(self, session: int, data: Any, size: int, out: Any, length: Any) -> int:  # noqa: N802
-        if self.fault == "refuses late" and not self._allowed():
+        if self._late():
             return int(self.refusal)
         return self._give(self._hash(string_at(data, size)), out, length)
 
     def _mac(self, message: bytes) -> bytes:
-        if self.fault == "only cuts":
-            return hmac.new(self.key, message, "sha512").digest()[: self.t // 8]
+        if self.fault == "only cuts" or not self._allowed():
+            return hmac.new(self.key, message, "sha512").digest()[: (self.t + 7) // 8]
         return hmac_sha512_t(self.t, self.key, message)
 
     def C_SignInit(self, session: int, mechanism: Any, key: int) -> int:  # noqa: N802
         return self._start(mechanism, key)
 
     def C_Sign(self, session: int, data: Any, size: int, out: Any, length: Any) -> int:  # noqa: N802
+        if self._late():
+            return int(self.refusal)
         return self._give(self._mac(string_at(data, size)), out, length)
 
     def C_VerifyInit(self, session: int, mechanism: Any, key: int) -> int:  # noqa: N802
         return self._start(mechanism, key)
 
     def C_Verify(self, session: int, data: Any, size: int, mac: Any, length: int) -> int:  # noqa: N802
+        if self._late():
+            return int(self.refusal)
         right = string_at(mac, length) == self._mac(string_at(data, size))
         if self.fault == "accepts any MAC" or (right and self.fault != "refuses any MAC"):
             return OK
@@ -124,6 +140,8 @@ class _Module(ObjectStore):
         self, session: int, mechanism: Any, base: int, template: Any, count: int, out: Any
     ) -> int:
         rv = self._start(mechanism, base)
+        if rv == OK and self._late():
+            rv = int(self.refusal)
         if rv != OK:
             return rv
         return self.add(parse(template, count) | {VALUE: self._hash(self.key)}, out, "C_DeriveKey")
@@ -209,3 +227,43 @@ def test_a_digest_with_a_wrong_t_fails(t: int) -> None:
         _not_allowed("accepts any t", t)
     (record,) = C.get_records()
     assert (record.reason, record.operation) == ("accepted_invalid", "C_Digest")
+
+
+def _negative(kind: str, fault: str, t: int | None) -> None:
+    module = _Module(fault)
+    try:
+        if kind == "derivation":
+            tests.TestKeyDerivation().test_t_that_is_not_allowed(session(module), t)
+        else:
+            assert t is not None
+            tests.TestHmac().test_t_that_is_not_allowed(session(module), t, kind)
+    finally:
+        assert not module.objects
+
+
+OPERATIONS = {"C_Sign": "C_Sign", "C_Verify": "C_Verify", "derivation": "C_DeriveKey"}
+NEGATIVE = [(kind, t) for kind in OPERATIONS for t in tests._NOT_ALLOWED]
+NEGATIVE.append(("derivation", None))
+
+
+@pytest.mark.parametrize(("kind", "t"), NEGATIVE)
+@pytest.mark.parametrize("fault", ["", "refuses late", "says arguments"])
+def test_a_refusal_of_a_wrong_t_for_a_key_passes(fault: str, kind: str, t: int | None) -> None:
+    _negative(kind, fault, t)
+    assert not C.get_records()
+
+
+@pytest.mark.parametrize(("kind", "t"), NEGATIVE)
+def test_a_result_with_a_wrong_t_for_a_key_fails(kind: str, t: int | None) -> None:
+    with pytest.raises(pytest.fail.Exception):
+        _negative(kind, "accepts no parameter" if t is None else f"accepts t = {t}", t)
+    (record,) = C.get_records()
+    assert (record.reason, record.operation) == ("accepted_invalid", OPERATIONS[kind])
+
+
+@pytest.mark.parametrize("kind", OPERATIONS)
+def test_no_wrong_t_is_judged_where_the_valid_request_is_refused(kind: str) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="does not say how"):
+        _negative(kind, "gives t only to the digest", 384)
+    (record,) = C.get_records()
+    assert record.reason == "not_operational"
