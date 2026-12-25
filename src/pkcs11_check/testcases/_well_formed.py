@@ -75,17 +75,16 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
     CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._import_negotiation import (
     _IMPORT_SHAPE_WINNERS,
@@ -94,7 +93,7 @@ from pkcs11_check.testcases._import_negotiation import (
     create_object_negotiated,
 )
 
-_FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED, CKR_HOST_MEMORY)
+_FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, *NO_ROOM_RVS)
 
 #: Well-formed objects, to compare a bad template with.
 DATA_OBJECT = {CKA_CLASS: CKO_DATA, CKA_LABEL: b"control", CKA_VALUE: b"value", CKA_TOKEN: False}

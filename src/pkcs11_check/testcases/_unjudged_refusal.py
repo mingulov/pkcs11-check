@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
@@ -76,12 +77,13 @@ _POLICY_REFUSALS = {
         {CKR_ACTION_PROHIBITED, CKR_ATTRIBUTE_READ_ONLY, CKR_OPERATION_NOT_VALIDATED}
     ),
 }
-#: Clean refusals of an import that are about its size, curve or parameter set, or about the
-#: validation policy of the token. The standard lists CKR_KEY_SIZE_RANGE for other functions
-#: only, but it has no better code here.
+#: Clean refusals of an import that are about its type, size, curve or parameter set, or about
+#: the policy of the token. The standard lists CKR_KEY_SIZE_RANGE and CKR_KEY_TYPE_INCONSISTENT
+#: for other functions only, but it has no better code for a size or a type of key that the
+#: token does not have.
 _IMPORT_LIMITS = frozenset(
-    {CKR_KEY_SIZE_RANGE, CKR_CURVE_NOT_SUPPORTED}
-    | {CKR_PARAMETER_SET_NOT_SUPPORTED, CKR_OPERATION_NOT_VALIDATED}
+    {CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_SIZE_RANGE, CKR_CURVE_NOT_SUPPORTED}
+    | {CKR_PARAMETER_SET_NOT_SUPPORTED, CKR_ACTION_PROHIBITED, CKR_OPERATION_NOT_VALIDATED}
 )
 
 _WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})

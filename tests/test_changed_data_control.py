@@ -16,6 +16,7 @@ from pkcs11_check.testcases import (
     test_authenticated_wrap,
     test_mech_message,
 )
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._probes import error_path_kwp
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.security import test_error_path_kwp, test_parameter_validation
@@ -272,7 +273,7 @@ def test_kwp_control_that_cannot_start_says_so(
     assert "refuses the unchanged" not in out
 
 
-_NO_ANSWERS = [0x1234, ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, ck.CKR_HOST_MEMORY]
+_NO_ANSWERS = [0x1234, ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, *NO_ROOM_RVS]
 
 
 def _outcome(rv: int) -> Any:
