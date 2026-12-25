@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -18,15 +17,10 @@ from pkcs11_check.raw.types_std import (
     CKA_SUBJECT,
     CKA_TOKEN,
     CKO_CERTIFICATE,
-    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._search_match import (
@@ -34,11 +28,12 @@ from pkcs11_check.testcases._search_match import (
     check_selects,
     wanted_and_other,
 )
-from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
+from pkcs11_check.testcases.conftest import is_known_error
 from pkcs11_check.testcases.x509.conftest import (
     _build_cert_template,
     _canonical_self_signed_cert_der,
     import_cert_object,
+    judge_refused_certificate,
     load_limbo_testcases,
     pem_to_der,
     portable_label,
@@ -47,16 +42,6 @@ from pkcs11_check.testcases.x509.conftest import (
 
 pytestmark = [pytest.mark.cert, pytest.mark.object]
 
-_CERT_IMPORT_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-)
 _OPTIONAL_ATTRIBUTE_UNAVAILABLE_RVS = (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -117,13 +102,11 @@ class TestCertificateSearchExtended:
             with wanted_and_other(rs, make) as certificates:
                 _check_searches(rs, certificates, _build_cert_template(ders[1]))
         except CkrAssertionError as exc:
-            if exc.operation == "C_CreateObject" and is_known_refusal(exc, _CERT_IMPORT_REJECT_RVS):
-                xfail_as(
-                    "not_operational",
-                    kind="metadata",
-                    summary=f"module rejected searchable certificate {tc['id']}: {exc}",
-                )
-            raise
+            if exc.operation != "C_CreateObject":
+                raise
+            # Without the certificate there is nothing to search for, whatever Limbo expects.
+            valid = tc.get("expected_result") == "SUCCESS"
+            judge_refused_certificate(exc, tc["id"], valid=valid, needed=True)
 
 
 def _check_searches(

@@ -11,7 +11,13 @@ from __future__ import annotations
 
 from pkcs11_check import classification as C
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
-from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
+)
 from pkcs11_check.testcases.ckr._ckr_spec_base import (
     _SESSION_UNIVERSAL,
     _TOKEN_UNIVERSAL,
@@ -133,6 +139,43 @@ def _classify_recorded_leniency(
     )
 
 
+_TAKES_A_KEY = frozenset(
+    {
+        "C_DecapsulateKey",
+        "C_DecryptInit",
+        "C_DeriveKey",
+        "C_EncapsulateKey",
+        "C_EncryptInit",
+        "C_SignInit",
+        "C_UnwrapKey",
+        "C_VerifyInit",
+        "C_WrapKey",
+    }
+)
+_ABOUT_HANDLES = frozenset(
+    {
+        CKR_KEY_HANDLE_INVALID,
+        CKR_OBJECT_HANDLE_INVALID,
+        CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+        CKR_WRAPPING_KEY_HANDLE_INVALID,
+    }
+)
+
+
+def _does_not_know_its_key(expectation: CkrExpectation, actual: int) -> bool:
+    """Whether the module says that a key does not exist which it made right before.
+
+    A test that expects no code about a handle passes the handle of such a key.
+    """
+    spec = expectation.spec_ckr
+    codes = spec if isinstance(spec, tuple) else (spec,)
+    return (
+        actual == CKR_OBJECT_HANDLE_INVALID
+        and expectation.function in _TAKES_A_KEY
+        and _ABOUT_HANDLES.isdisjoint(codes)
+    )
+
+
 def assert_ckr(
     expectation: CkrExpectation,
     actual: int,
@@ -158,6 +201,9 @@ def assert_ckr(
           not in spec_codes       -> xfail (clean but non-spec rejection;
                                      a noted deviation to investigate later).
 
+    In both modes CKR_OBJECT_HANDLE_INVALID for a key that the module made right before is a
+    contradiction, and a fail.
+
     Each decision point emits a structured :class:`~pkcs11_check.classification.Classification`
     record via :func:`~pkcs11_check.classification.classify`.
 
@@ -173,6 +219,21 @@ def assert_ckr(
     # H-4: the judging mode is part of the record -- strict and compat disagree
     # by design, so a record without its mode is unactionable evidence.
     mode = "strict" if strict else "compat"
+
+    if _does_not_know_its_key(expectation, actual):
+        C.classify(
+            "self_contradiction",
+            kind="lifecycle",
+            label=expectation.condition,
+            operation=expectation.function,
+            actual=actual,
+            expected=spec_codes,
+            spec_ref=expectation.spec_ref,
+            summary=f"{prefix}: {ckr_name(actual)} for the handle of a key that the module "
+            f"returned before [{expectation.spec_ref}]",
+            detail={"ckr_mode": mode},
+        )
+        return
 
     if strict:
         # A permissive op (allow_success) returning CKR_OK is a pass in both modes;

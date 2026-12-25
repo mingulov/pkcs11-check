@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw.rv import Asked, last_call
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
@@ -50,6 +51,12 @@ def _keys(family: str, owner: str) -> dict[str, str]:
     }
 
 
+def _too_small(function: str) -> int:
+    """Answer as the call layer notes it: with the name of the function."""
+    last_call.seen = (Asked(function, None), int(CKR_BUFFER_TOO_SMALL))
+    return int(CKR_BUFFER_TOO_SMALL)
+
+
 class _Module:
     """Refuses a bad seed, except for the given behaviour. A key is its owner's letter."""
 
@@ -58,6 +65,8 @@ class _Module:
         self.objects: dict[int, dict[str, Any]] = {}
         self.next = 0
         self.privates = 0
+        #: A function that answers CKR_BUFFER_TOO_SMALL: from the start, or for the bad key only.
+        self.too_small, self.after = "", 0
         self.message = b""
 
     def _new(self, handle: Any, **attrs: Any) -> int:
@@ -125,6 +134,9 @@ class _Module:
             stored_value, owner = None, None
         return self._new(handle, owner=owner, seed=seed, value=stored_value)
 
+    def _is_too_small(self, function: str) -> bool:
+        return function == self.too_small and self.privates > self.after
+
     def C_DestroyObject(self, _sh: int, handle: int) -> int:
         del self.objects[handle]
         return int(CKR_OK)
@@ -152,6 +164,8 @@ class _Module:
         return int(CKR_FUNCTION_FAILED if self.signer is None else CKR_OK)
 
     def C_Sign(self, _sh: int, _data: Any, _size: int, out: Any, size: Any) -> int:
+        if out is not None and self._is_too_small("C_Sign"):
+            return _too_small("C_Sign")
         size_now = 7 if self.behaviour == "short output" else 8
         return self._output(out, size, bytes([self.signer]) * size_now)
 
@@ -160,6 +174,8 @@ class _Module:
         return int(CKR_OK)
 
     def C_Verify(self, _sh: int, _data: Any, _size: int, signature: Any, _length: int) -> int:
+        if self._is_too_small("C_Verify"):
+            return _too_small("C_Verify")
         return int(CKR_OK if signature[0] == self.verifier else CKR_SIGNATURE_INVALID)
 
     def C_EncapsulateKey(
@@ -177,6 +193,8 @@ class _Module:
         if out is None:
             size._obj.value = 4
             return int(CKR_BUFFER_TOO_SMALL)
+        if self._is_too_small("C_EncapsulateKey"):
+            return _too_small("C_EncapsulateKey")
         self._output(out, size, bytes([owner]) * (3 if self.behaviour == "short output" else 4))
         return self._new(handle, value=bytes([owner]) * 32)
 
@@ -191,6 +209,8 @@ class _Module:
         _size: int,
         handle: Any,
     ) -> int:
+        if self._is_too_small("C_DecapsulateKey"):
+            return _too_small("C_DecapsulateKey")
         owner = self.objects[key]["owner"]
         if owner is None or self.behaviour == "short output":
             return int(CKR_FUNCTION_FAILED)
@@ -204,8 +224,10 @@ def _run(
     probe: str,
     behaviour: str = "",
     returncode: int = 0,
+    too_small: tuple[str, int] = ("", 0),
 ) -> None:
     module = _Module(family, behaviour)
+    module.too_small, module.after = too_small
     param_set = f"{family}-x"
     monkeypatch.setattr(
         subject, "_KEY_PAIRS", {param_set: (1, _keys(family, "A"), _keys(family, "B"))}
@@ -362,3 +384,26 @@ def test_the_packaged_key_pairs() -> None:
         assert a["seed"] != b["seed"] and a["value"] != b["value"] and a["public"] != b["public"]
         for probe in subject._PROBES:
             assert subject._template(probe, a, b) != {"seed": a["seed"], "value": a["value"]}
+
+
+@pytest.mark.parametrize("after", [0, 1], ids=["control key", "bad key"])
+@pytest.mark.parametrize(
+    ("family", "function", "text"),
+    [
+        ("ML-DSA", "C_Sign", "although it is asked for the length first"),
+        ("ML-DSA", "C_Verify", "but it has no buffer for an output"),
+        ("ML-KEM", "C_EncapsulateKey", "although it is asked for the length first"),
+        ("ML-KEM", "C_DecapsulateKey", "but it has no buffer for an output"),
+    ],
+)
+def test_buffer_too_small_is_no_refusal_of_a_key(
+    monkeypatch: pytest.MonkeyPatch, family: str, function: str, text: str, after: int
+) -> None:
+    if function == "C_EncapsulateKey" and after:
+        after = 0  # The probe encapsulates only before it imports the bad key.
+    with pytest.raises(_FAIL):
+        _run(monkeypatch, family, "pair-mismatch", "keeps the seed", too_small=(function, after))
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
+    assert record.operation == function
+    assert text in str(record.summary)

@@ -276,10 +276,10 @@ def test_run_probe_records_timeout_process_observation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     drain_process_observations()
-    calls: list[str] = []
+    ended: list[bool] = []
 
-    def time_out(proc: object, timeout: object) -> tuple[str, str]:
-        calls.append("communicate")
+    def time_out(proc: Any, timeout: object) -> tuple[str, str]:
+        ended.append(proc.returncode is not None)
         raise subprocess.TimeoutExpired([], 1)
 
     monkeypatch.setattr(
@@ -296,7 +296,7 @@ def test_run_probe_records_timeout_process_observation(
     _drained[0].pop("pid", None)
     assert _drained == [result.observation]
     # The output is in files, so nothing is read from the child after the kill, on any platform.
-    assert calls == ["communicate"]
+    assert ended and not any(ended)
 
 
 def test_run_probe_records_windows_access_violation_process_observation(

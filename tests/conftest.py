@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from _pytest.skipping import xfailed_key
 
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
 from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
@@ -364,10 +365,13 @@ def pytest_terminal_summary(
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_makereport(item: pytest.Item) -> Any:
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
     """Fail a meta-test that ends as "xfailed" without an xfail marker: it has checked nothing."""
     report = yield
-    if report.skipped and hasattr(report, "wasxfail") and not item.get_closest_marker("xfail"):
+    marked = item.stash.get(xfailed_key, None)  # only a marker whose condition holds
+    called = call.excinfo is not None and call.excinfo.errisinstance(pytest.xfail.Exception)
+    expected = marked is not None and not (called and marked.raises)
+    if report.skipped and hasattr(report, "wasxfail") and not expected:
         report.outcome = "failed"
         report.longrepr = f"unexpected xfail, catch and compare it: {report.wasxfail}"
         del report.wasxfail

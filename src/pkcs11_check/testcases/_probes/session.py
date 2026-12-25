@@ -260,7 +260,7 @@ def _note_each_call(raw: RawPKCS11) -> None:
         return
 
     def noted(name: str, *args: Any) -> Any:
-        note_call_begins()
+        note_call_begins(name)
         try:
             return call(name, *args)
         finally:
