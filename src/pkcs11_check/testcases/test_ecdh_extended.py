@@ -15,7 +15,6 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import Classification, classify, raise_for_record, record_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -27,7 +26,6 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
-    gen_ec_keypair,
     gen_keypair,
     read_attributes,
     sign_single,
@@ -75,11 +73,13 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._ec_export import (
     ConventionalECPoint,
     RawECPointFamily,
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     read_raw_ec_point_or_xfail,
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
@@ -129,18 +129,18 @@ _OPERATIONAL_ERROR_CKRS = (
 )
 
 
-def _p256_point(
+def _nist_point(
     rs: Any,
     handle: int,
     *,
     mechanism: int,
-    label: str = "ECDH extended P-256 public key",
+    label: str = "ECDH extended public key",
 ) -> bytes:
-    """Read a P-256 point and select its wire form for the target mechanism."""
+    """Read a point and select its wire form for the target mechanism."""
     point = read_conventional_ec_point_or_xfail(
         rs,
         handle,
-        ec.SECP256R1(),
+        nist_curve().host,
         label=label,
     )
     return select_ecdh_point_form(
@@ -150,27 +150,27 @@ def _p256_point(
     )
 
 
-def _p256_conventional_point(
+def _nist_conventional_point(
     rs: Any,
     handle: int,
     *,
-    label: str = "ECDH extended P-256 public key",
+    label: str = "ECDH extended public key",
 ) -> ConventionalECPoint:
-    """Read one validated P-256 point before selecting per-mechanism wire forms."""
+    """Read one validated point before selecting per-mechanism wire forms."""
     return read_conventional_ec_point_or_xfail(
         rs,
         handle,
-        ec.SECP256R1(),
+        nist_curve().host,
         label=label,
     )
 
 
-def _select_p256_point_for_mechanism(
+def _select_nist_point_for_mechanism(
     rs: Any,
     point: ConventionalECPoint,
     mechanism: int,
 ) -> bytes:
-    """Select one validated P-256 point for an exact ECDH mechanism."""
+    """Select one validated point for an exact ECDH mechanism."""
     return select_ecdh_point_form(
         point,
         supports_compressed=rs.has_mechanism_flag(mechanism, int(CKF_EC_COMPRESS)),
@@ -352,7 +352,7 @@ def _read_two_montgomery_points(
     )
 
 
-def _read_two_p256_points(
+def _read_two_nist_points(
     rs: Any,
     first_handle: int,
     second_handle: int,
@@ -360,12 +360,12 @@ def _read_two_p256_points(
     mechanism: int,
     label: str,
 ) -> tuple[bytes, bytes]:
-    """Read both P-256 points and select each for the exact target mechanism."""
+    """Read both points and select each for the exact target mechanism."""
     return _read_two_points(
         rs,
         first_handle,
         second_handle,
-        lambda current_rs, handle, point_label: _p256_point(
+        lambda current_rs, handle, point_label: _nist_point(
             current_rs,
             handle,
             mechanism=mechanism,
@@ -376,13 +376,12 @@ def _read_two_p256_points(
 
 
 def _gen_ec(rs: Any) -> tuple[int, int]:
-    """Generate EC P-256 keypair with derive permission."""
-    curve_oid = encode_named_curve_parameters("secp256r1")
-    return gen_ec_keypair(rs.raw, rs.sh, curve_oid, private_attrs=_PRIV_DERIVE)
+    """Generate an EC keypair with derive permission."""
+    return gen_nist_keypair(rs.raw, rs.sh, private_attrs=_PRIV_DERIVE)
 
 
 def _gen_ec_pairs(rs: Any, count: int) -> list[tuple[int, int]]:
-    """Generate several P-256 pairs and clean up completed pairs on later failure."""
+    """Generate several EC pairs and clean up completed pairs on later failure."""
     pairs: list[tuple[int, int]] = []
     try:
         for _ in range(count):
@@ -463,7 +462,7 @@ def _ecdh_derive(
 class TestECDH1CofactorDerive:
     """CKM_ECDH1_COFACTOR_DERIVE - ECDH with cofactor multiplication.
 
-    For secp256r1 (cofactor=1), the result should match CKM_ECDH1_DERIVE.
+    For a NIST curve (cofactor 1), the result should match CKM_ECDH1_DERIVE.
     Uses the same CK_ECDH1_DERIVE_PARAMS structure as ECDH1_DERIVE.
     """
 
@@ -477,7 +476,7 @@ class TestECDH1CofactorDerive:
         shared_ab = 0
         shared_ba = 0
         try:
-            point_a, point_b = _read_two_p256_points(
+            point_a, point_b = _read_two_nist_points(
                 rs,
                 pub_a,
                 pub_b,
@@ -533,7 +532,7 @@ class TestECDH1CofactorDerive:
             destroy_quietly(rs.raw, rs.sh, pub_b)
 
     def test_cofactor_matches_standard_ecdh(self, p11_raw_session: Any) -> None:
-        """For secp256r1 (cofactor=1), cofactor derive == standard derive."""
+        """For a NIST curve (cofactor 1), cofactor derive == standard derive."""
         rs = p11_raw_session
         if not rs.has_mechanism("ECDH1_COFACTOR_DERIVE"):
             pytest.skip("CKM_ECDH1_COFACTOR_DERIVE not supported")
@@ -544,13 +543,13 @@ class TestECDH1CofactorDerive:
         shared_standard = 0
         shared_cofactor = 0
         try:
-            point_b_conventional = _p256_conventional_point(rs, pub_b)
-            point_b_standard = _select_p256_point_for_mechanism(
+            point_b_conventional = _nist_conventional_point(rs, pub_b)
+            point_b_standard = _select_nist_point_for_mechanism(
                 rs,
                 point_b_conventional,
                 CKM_ECDH1_DERIVE,
             )
-            point_b_cofactor = _select_p256_point_for_mechanism(
+            point_b_cofactor = _select_nist_point_for_mechanism(
                 rs,
                 point_b_conventional,
                 CKM_ECDH1_COFACTOR_DERIVE,
@@ -568,7 +567,7 @@ class TestECDH1CofactorDerive:
                 point_b_cofactor,
                 CKM_ECDH1_COFACTOR_DERIVE,
             )
-            # secp256r1 has cofactor=1 so results must match
+            # the NIST curves have cofactor 1 so results must match
             value_standard = _read_value(
                 rs,
                 shared_standard,
@@ -624,7 +623,7 @@ class TestECDH1CofactorDerive:
         shared_ab = 0
         shared_ac = 0
         try:
-            point_b, point_c = _read_two_p256_points(
+            point_b, point_c = _read_two_nist_points(
                 rs,
                 pub_b,
                 pub_c,
@@ -693,7 +692,7 @@ class TestECDH1CofactorDerive:
         (pub_a, priv_a), (pub_b, priv_b) = _gen_ec_pairs(rs, 2)
         derived = 0
         try:
-            point_b = _p256_point(
+            point_b = _nist_point(
                 rs,
                 pub_b,
                 mechanism=CKM_ECDH1_COFACTOR_DERIVE,
@@ -771,13 +770,6 @@ class TestECMQVDerive:
     Very rarely supported by PKCS#11 modules.
     """
 
-    def test_ecmqv_mechanism_listed(self, p11_raw_session: Any) -> None:
-        """Check if CKM_ECMQV_DERIVE is in the mechanism list."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("ECMQV_DERIVE"):
-            pytest.skip("CKM_ECMQV_DERIVE not supported")
-        # If we get here, mechanism is listed - that alone is noteworthy
-
     def test_ecmqv_derive(self, p11_raw_session: Any) -> None:
         """Attempt ECMQV key agreement with two keypairs per party.
 
@@ -802,7 +794,7 @@ class TestECMQVDerive:
             # point preparation may honor ECMQV's own advertised form flags, but
             # this remains a malformed-parameter negative probe, never positive
             # ECMQV evidence.
-            point_b = _p256_point(
+            point_b = _nist_point(
                 rs,
                 pub_b_static,
                 mechanism=CKM_ECMQV_DERIVE,

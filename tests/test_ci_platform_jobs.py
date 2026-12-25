@@ -49,7 +49,7 @@ def test_both_arm64_smoke_lanes_deselect_the_same_tests() -> None:
         ".github/nss-smoke/arm64-deselected.txt",
         ".github/nss-smoke/eddsa-deselected.txt",
     )
-    linux = _run_text("smoke-nss-arm64", "pkcs11-check test")
+    linux = _run_text("smoke-nss-arm64", "arm64-deselected.txt")
     windows = _run_text("windows-arm64", "pkcs11-check test")
     assert f"cp {lists[0]} " in linux and f"cat {lists[1]} >> " in linux
     assert f"Get-Content {', '.join(lists)}" in windows
@@ -73,8 +73,44 @@ def test_the_new_smoke_runs_select_what_the_existing_ones_select() -> None:
         _run_text("smoke-softhsm2", "pkcs11-check test")
     )
     assert _selection(_run_text("windows-arm64", "pkcs11-check test")) == _selection(
-        _run_text("smoke-nss-arm64", "pkcs11-check test")
+        _run_text("smoke-nss-arm64", "arm64-deselected.txt")
     )
+
+
+def test_nss_on_linux_is_a_pinned_download_and_the_distribution_package() -> None:
+    fetch = (_ROOT / ".github/nss/fetch.sh").read_text(encoding="utf-8")
+    assert "sha256sum --check --strict" in fetch
+    # Four packages with a checksum for each CPU type that runs or can run the job.
+    assert len(re.findall(r"\b[0-9a-f]{64}\b", fetch)) == 8
+    assert 'bash .github/nss/fetch.sh "$HOME/nss"' in _run_text("smoke-nss-arm64", "fetch.sh")
+    for needle in ("arm64-deselected.txt", "--slot 0"):
+        assert 'LD_LIBRARY_PATH="$HOME/nss/usr/lib64"' in _run_text("smoke-nss-arm64", needle)
+    # The older version of the distribution runs the same tests in the same job.
+    old = _run_text("smoke-nss-arm64", "nss-3.120-deselected.txt")
+    assert "dpkg -L libnss3" in old and "LD_LIBRARY_PATH" not in old
+    assert "check_smoke_results.py" in old
+    assert _selection(old) == _selection(_run_text("smoke-nss-arm64", "arm64-deselected.txt"))
+    listing = (_ROOT / ".github/nss-smoke/nss-3.120-deselected.txt").read_text(encoding="utf-8")
+    for line in listing.splitlines():
+        if line and not line.startswith("#"):
+            file, _, node = line.partition("::")
+            assert node and (_ROOT / file).is_file(), line
+
+
+def test_nss_slot_0_runs_existing_files_and_counts_what_passed() -> None:
+    command = _run_text("smoke-nss-arm64", "--slot 0")
+    assert "check_smoke_results.py" in command and "check_run_floor.py" in command
+    folder = _ROOT / "src/pkcs11_check/testcases"
+    files = [
+        head + name + ".py"
+        for head, names in re.findall(r'"\$tests"/([\w/]*)\{([\w,]+)\}\.py', command)
+        for name in names.split(",")
+    ] + ["security/test_operation_state_uaf.py"]
+    assert len(files) == 11 and all((folder / file).is_file() for file in files)
+    # Every left-out test is an EdDSA one, like those that the other slot leaves out.
+    listing = (_ROOT / ".github/nss-smoke/slot0-deselected.txt").read_text(encoding="utf-8")
+    nodes = [line for line in listing.splitlines() if not line.startswith("#")]
+    assert len(nodes) == 3 and all(node.endswith("[EDDSA]") for node in nodes)
 
 
 def test_linux_32bit_checks_the_word_size_the_findings_and_the_counts() -> None:

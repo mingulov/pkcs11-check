@@ -175,6 +175,12 @@ from pkcs11_check.core.preflight import (
     load_manifest,
     preflight_evidence_path_for_state,
 )
+from pkcs11_check.core.second_token import (
+    OTHER_PIN_ENV,
+    OTHER_SLOT_ENV,
+    OTHER_SO_PIN_ENV,
+    SECOND_TOKEN_ENV,
+)
 
 # The fingerprint detects when the run's effective configuration changed, so
 # stale resume/policy state is not reused. By default it covers the framework's
@@ -191,7 +197,13 @@ _DEFAULT_FINGERPRINT_ENV_KEYS = ("P11TEST_PIN", "P11TEST_SO_PIN")
 
 _DEFAULT_FINGERPRINT_ENV_PREFIXES = ("P11TEST_", "PKCS11_")
 
-_REDACTED_ENV_KEYS = {"P11TEST_PIN", "P11TEST_SO_PIN", "P11TEST_WRAP_KEY_VALUE"}
+_REDACTED_ENV_KEYS = {
+    "P11TEST_PIN",
+    "P11TEST_SO_PIN",
+    OTHER_PIN_ENV,
+    OTHER_SO_PIN_ENV,
+    "P11TEST_WRAP_KEY_VALUE",
+}
 
 # The --isolation flag value rides os.environ from test_cmd to the runner (fw#73):
 # it matches the PKCS11_ fingerprint prefix but is a plumbing detail, not run
@@ -232,6 +244,7 @@ _POLICY_IGNORED_ENV_KEYS = {
     ISOLATION_ENV,
     RUN_ID_ENV,
     PIN_FOLDER_ENV,  # a new one in each run, as the run id
+    SECOND_TOKEN_ENV,  # known only after the preflight; the selection itself is compared
     PIN_ACCEPTED_ENV,  # what this run has seen
     *_COUNTERS_IGNORED_ENV_KEYS,
 }
@@ -248,6 +261,7 @@ _STATE_IGNORED_ENV_KEYS = frozenset(
         ISOLATION_ENV,
         RUN_ID_ENV,
         PIN_FOLDER_ENV,
+        SECOND_TOKEN_ENV,
         PIN_ACCEPTED_ENV,
         *_COUNTERS_IGNORED_ENV_KEYS,
     }
@@ -762,6 +776,9 @@ def _fingerprint_env(
         if key in keys or key.startswith(prefixes):
             if key in _REDACTED_ENV_KEYS:
                 snapshot[key] = "<set>" if env[key] else "<unset>"
+            elif key == OTHER_SLOT_ENV and not env[key].isdigit():
+                # A URI: the file must tell two of them apart without a serial number.
+                snapshot[key] = hashlib.sha256(env[key].encode("utf-8", "replace")).hexdigest()
             else:
                 snapshot[key] = env[key]
     return snapshot

@@ -21,7 +21,7 @@ from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.recipes import to_ubyte_buf
+from pkcs11_check.raw.recipes import cut_short, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -570,7 +570,10 @@ class TestVerifySignature:
         if not step_accepted(rs, rv, "C_VerifySignature", scheme.mechanism, what):
             return
         genuine = signer.signature(scheme, MESSAGES[0])
-        for wrong, signature in (("short", genuine[:-1]), ("long", genuine + b"\0")):
+        for wrong, signature in (
+            ("short", cut_short(genuine, len(genuine) - 1)),
+            ("long", genuine + b"\0"),
+        ):
             function = verify_signature.START
             rv = self._start_again(signer, scheme, signature)
             if rv == CKR_OK:
@@ -661,12 +664,12 @@ class TestKeyWithoutPermission:
         schemes = [scheme for each in families for scheme in signer.listed(each, flag)]
         if not schemes:
             pytest.skip(f"the token lists no {family} mechanism with {mechanism_flag_name(flag)}")
-        private, public = signer.pair_that_must_not_sign(family)
-        key = private if attribute == CKA_SIGN else public
+        pair = signer.pair_that_must_not_sign(family)
+        key = pair.sign if attribute == CKA_SIGN else pair.verify
         for scheme in schemes:
             packed = scheme.packed()
             if function == verify_signature.START:
-                given = bytes([1]) * (64 if family == "ECDSA" else 256)
+                given = bytes([1]) * pair.size
                 rv = verify_signature.start(rs.raw, rs.sh, packed, key, given)
             else:
                 rv = start_message(rs.raw, rs.sh, function, packed, key)

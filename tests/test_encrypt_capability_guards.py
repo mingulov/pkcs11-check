@@ -94,7 +94,8 @@ def test_aes_key_size_runtime_reject_is_xfail(
         )
 
     monkeypatch.setattr(test_encrypt, "_require_aes_keygen", lambda _rs: None)
-    monkeypatch.setattr(test_encrypt, "gen_aes_key", _rejected_keygen)
+    # The size is the subject here: no other one will do.
+    monkeypatch.setattr(raw_recipes, "gen_aes_key", _rejected_keygen)
     monkeypatch.setattr(test_encrypt, "destroy_quietly", lambda *_args, **_kwargs: None)
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
 

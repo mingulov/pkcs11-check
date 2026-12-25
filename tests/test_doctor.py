@@ -165,3 +165,18 @@ def test_login_probe_cleanup_surfaces_ctypes_access_violation(
 
     with pytest.raises(OSError, match="access violation"):
         probe_login(Path("module.so"), "auto", 0, b"1234")
+
+
+@pytest.mark.parametrize(("count", "named"), [(None, False), (1, False), (2, True)])
+def test_doctor_says_how_to_use_a_second_token(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    count: int | None,
+    named: bool,
+) -> None:
+    mod = tmp_path / "m.so"
+    mod.write_bytes(b"\x7fELF")
+    _patch(monkeypatch, _manifest("ok", slot_count=count), LoginProbe("ok"))
+    doctor_cmd.doctor_command(module=mod, interface="auto", slot=0, pin="1234", timeout=10)
+    assert ("--other-slot" in capsys.readouterr().out) is named

@@ -34,6 +34,7 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
 from pkcs11_check.raw.recipes import (
     RSAUsage,
+    cut_short,
     decapsulate_key,
     destroy_quietly,
     encapsulate_key,
@@ -540,10 +541,6 @@ def _encapsulate_aes_key(rs: Any, public_key: int, attrs: dict[int, Any]) -> tup
 
 class TestMLKEMKeyGeneration:
     """ML-KEM key pair generation tests."""
-
-    def test_ml_kem_available(self, p11_module_session: Any) -> None:
-        """Check that ML_KEM mechanism is available."""
-        _skip_if_no_ml_kem(p11_module_session)
 
     def test_ml_kem_keypair_gen(self, p11_module_session: Any) -> None:
         """Generate an ML-KEM key pair."""
@@ -1747,7 +1744,7 @@ class TestMLKEMNegative:
                 _encap_attrs(),
                 "negative-test setup encapsulate",
             )
-            short_ct = ct[:-1]
+            short_ct = cut_short(ct, len(ct) - 1)
             handle = CK_OBJECT_HANDLE(0)
             mech = mech_simple(CKM_ML_KEM)
             tmpl = template(

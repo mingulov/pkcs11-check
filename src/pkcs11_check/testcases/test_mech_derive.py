@@ -47,7 +47,6 @@ from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_d
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
-    gen_aes_key,
     gen_ec_keypair,
     gen_secret_key,
     read_attributes,
@@ -114,6 +113,7 @@ from pkcs11_check.testcases._copy_mutability import (
 )
 from pkcs11_check.testcases._ec_export import (
     ConventionalECPoint,
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
@@ -122,6 +122,8 @@ from pkcs11_check.testcases._exact_search import (
     flip_last_byte,
     separate_search_records,
 )
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     import_secret_key_negotiated,
@@ -147,7 +149,6 @@ try:
         CKM_SHA512_224_KEY_DERIVATION,
         CKM_SHA512_256_KEY_DERIVATION,
         CKM_SHA512_KEY_DERIVATION,
-        CKM_SHA512_T_KEY_DERIVATION,
         CKM_SHAKE_128_KEY_DERIVATION,
         CKM_SHAKE_256_KEY_DERIVATION,
     )
@@ -160,7 +161,6 @@ try:
         int(CKM_SHA512_KEY_DERIVATION),
         int(CKM_SHA512_224_KEY_DERIVATION),
         int(CKM_SHA512_256_KEY_DERIVATION),
-        int(CKM_SHA512_T_KEY_DERIVATION),
         int(CKM_SHA3_224_KEY_DERIVATION),
         int(CKM_SHA3_256_KEY_DERIVATION),
         int(CKM_SHA3_384_KEY_DERIVATION),
@@ -168,6 +168,15 @@ try:
         int(CKM_SHAKE_128_KEY_DERIVATION),
         int(CKM_SHAKE_256_KEY_DERIVATION),
     }
+except ImportError:
+    pass
+
+# The one hash derivation with a parameter: the length of its result, t.
+_SHA512_T_DERIVE_ID: int = 0
+try:
+    from pkcs11_check.raw.types_std import CKM_SHA512_T_KEY_DERIVATION
+
+    _SHA512_T_DERIVE_ID = int(CKM_SHA512_T_KEY_DERIVATION)
 except ImportError:
     pass
 
@@ -843,7 +852,7 @@ def _derive_hkdf(rs: RawSession, entry: MechEntry) -> None:
 
 
 def _derive_ecdh(rs: RawSession, entry: MechEntry) -> None:
-    """ECDH1 (and cofactor): generate two P-256 keypairs, derive shared secret.
+    """ECDH1 (and cofactor): generate two keypairs, derive shared secret.
 
     The private key must have CKA_DERIVE=True.  The derived key uses
     CKA_CLASS=CKO_SECRET_KEY (required by the PKCS#11 spec for C_DeriveKey)
@@ -856,14 +865,14 @@ def _derive_ecdh(rs: RawSession, entry: MechEntry) -> None:
     priv_b, pub_b = 0, 0
     derived_key: int = 0
     try:
-        pub_a, priv_a = gen_ec_keypair(
-            rs.raw, rs.sh, _P256_OID, private_attrs={CKA_DERIVE: True, CKA_TOKEN: False}
+        pub_a, priv_a = gen_nist_keypair(
+            rs.raw, rs.sh, private_attrs={CKA_DERIVE: True, CKA_TOKEN: False}
         )
-        pub_b, priv_b = gen_ec_keypair(rs.raw, rs.sh, _P256_OID)
+        pub_b, priv_b = gen_nist_keypair(rs.raw, rs.sh)
         peer = read_conventional_ec_point_or_xfail(
             rs,
             pub_b,
-            ec.SECP256R1(),
+            nist_curve().host,
             label=f"{entry.mech_name}: peer public key",
         )
         peer_point = select_ecdh_point_form(
@@ -1425,6 +1434,9 @@ class TestMechDerive:
                 f"{entry.mech_name}: needs CK_AES_CBC_ENCRYPT_DATA_PARAMS struct -- "
                 "covered in test_aes_kdf.py"
             )
+
+        if _SHA512_T_DERIVE_ID and mech_id == _SHA512_T_DERIVE_ID:
+            pytest.skip(f"{entry.mech_name}: needs t -- covered in test_sha512_t.py")
 
         try:
             # Dispatch to per-family helpers

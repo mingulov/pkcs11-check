@@ -119,20 +119,6 @@ _VALID_INIT_RVCS: frozenset[int] = frozenset(
 class TestMechProbeNoRegistry:
     """Smoke-test vendor/unknown mechanisms that are not in the registry."""
 
-    def test_no_registry_entry(
-        self, p11_module_session: RawSession, mech_any_entry: MechEntry
-    ) -> None:
-        """Confirm mechanism is genuinely unregistered (skip if it has a config).
-
-        This test acts as a gate: it only runs for mechanisms where no registry
-        entry exists.  If all mechanisms are registered, the test count here will
-        be zero.
-        """
-        entry = mech_any_entry
-        if entry.config is not None:
-            pytest.skip(f"{entry.mech_name}: registered mechanism -- tested elsewhere")
-        # No assertion needed -- reaching here confirms it is unregistered.
-
     def test_has_operation_flag(
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:

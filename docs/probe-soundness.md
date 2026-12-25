@@ -103,6 +103,32 @@ The same hostile-marker doctrine covers the sibling suites
 `test_ffi_alignment.py` for misaligned pointers): marked arms observe, never
 fail; unmarked crashes stay loud.
 
+## A module whose work another process does
+
+A module may only pass the calls on: to a daemon, over a network, or to a service
+that has the keys. If a call kills that process, the probe process lives on and
+gets an error code, which is just what a bad argument should give. So the probe
+runner asks after the calls of a probe with bad arguments
+(`_probes/_survival.py`):
+
+- it opens and closes a new session, which costs two calls per probe;
+- it looks at the answer to the `C_CloseSession` for the session from before,
+  which comes anyway. A service that was started again at once does not know it.
+
+If one of them fails, the module did not survive, and the result is a `crash`,
+whatever the test makes of the error code. This holds for the hostile-marked arms
+too: the memory of the caller is not in the other process, so a short buffer of
+the caller is no excuse for its death.
+
+A token with room for one session, a module that never closes a session, and a
+probe that ends its session itself are no crash. If the module lives but answered
+`CKR_DEVICE_ERROR`, `CKR_DEVICE_REMOVED` or `CKR_TOKEN_NOT_PRESENT`, the report has
+a note: an application may take a working device for a broken one.
+
+Not asked: probes that work without a session or call `C_Finalize` themselves,
+and tests that run in the process of pytest. A probe with valid calls only passes
+`bad_arguments=False` to `probe_main` and costs no more than before.
+
 ## Truncation-correctness probes are a different thing
 
 A probe that asks "does the module silently **truncate** 64→32 and produce wrong

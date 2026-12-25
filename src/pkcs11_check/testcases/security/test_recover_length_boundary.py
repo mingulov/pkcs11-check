@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     fail_for_a_vendor_code,
@@ -38,11 +39,6 @@ pytestmark = [
 
 _ISIZE_MAX_64 = 0x7FFFFFFFFFFFFFFF
 _ISIZE_MAX_PLUS_1_64 = 0x8000000000000000
-# Oversized output-length: low 32 bits = 256 (matches a 256-byte output buffer),
-# high 32 bits set.  A module that writes only the low 32 bits of *pulDataLen
-# leaves the high half intact, producing a huge value that drives an OOB copy.
-_R6_INFLATED_PULDATALEN = (1 << 32) + 256
-
 _BOUNDARY_LENGTHS = [
     pytest.param(_ISIZE_MAX_64, id="isize_max"),
     pytest.param(_ISIZE_MAX_PLUS_1_64, id="isize_max_plus_1"),
@@ -193,14 +189,14 @@ class TestRecoverOutputLengthBoundary:
             result.returncode,
             result.stdout,
             result.stderr,
-            context=f"C_VerifyRecover(*pulDataLen={_R6_INFLATED_PULDATALEN:#x})",
+            context=f"C_VerifyRecover(*pulDataLen={(1 << 32) + rsa_len():#x})",
         )
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
             (CKR_BUFFER_TOO_SMALL,),
             label=(
-                f"C_VerifyRecover with *pulDataLen={_R6_INFLATED_PULDATALEN:#x} (high 32 bits set)"
+                f"C_VerifyRecover with *pulDataLen={(1 << 32) + rsa_len():#x} (high 32 bits set)"
             ),
             allow_ok=True,
         )

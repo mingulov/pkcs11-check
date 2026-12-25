@@ -26,6 +26,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._usable_sizes import rsa_len
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -979,7 +980,9 @@ def _check_protocol(
                 detail={"protocol": "rsa_attribute", **attr},
             )
         )
-    elif attr is not None and (attr.get("value_len") != 256 or attr.get("modulus_bits") != 2048):
+    elif attr is not None and (
+        attr.get("value_len") != rsa_len() or attr.get("modulus_bits") != 8 * rsa_len()
+    ):
         semantic.append(
             C.record_as(
                 "wrong_result",
@@ -987,7 +990,7 @@ def _check_protocol(
                 label=label,
                 operation="C_GetAttributeValue",
                 mechanism=mechanism,
-                summary=f"{label}: RSA modulus is inconsistent with requested RSA-2048 key",
+                summary=f"{label}: RSA modulus is inconsistent with the requested size",
                 detail={"protocol": "rsa_attribute", **attr},
             )
         )

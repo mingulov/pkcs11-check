@@ -29,8 +29,6 @@ from pkcs11_check.raw.pack import mech_bytes, mech_ccm_wrap, mech_ctr, mech_gcm_
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
-    gen_aes_key,
-    gen_rsa_keypair,
     gen_secret_key,
     read_attributes,
     wrap_key,
@@ -55,7 +53,12 @@ from pkcs11_check.raw.types_std import (
     CKK_RSA,
     CKM,
     CKM_AES_KEY_WRAP,
+    CKM_GOSTR3410_KEY_WRAP,
+    CKM_KEY_WRAP_SET_OAEP,
+    CKM_KIP_WRAP,
     CKM_SHA_1,
+    CKM_SKIPJACK_PRIVATE_WRAP,
+    CKM_SKIPJACK_RELAYX,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -81,6 +84,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     reject_or_classify,
     unwrap_key_for_mechanism_roundtrip,
@@ -173,6 +178,16 @@ try:
     _RSA_AES_KEY_WRAP_MECH_ID = int(CKM_RSA_AES_KEY_WRAP)
 except ImportError:
     pass
+
+# The standard demands a parameter from these, and the test does not build it. Without it the
+# right answer of a module is a refusal, which says nothing about the module's wrapping.
+_UNBUILT_PARAMETERS: dict[int, str] = {
+    int(CKM_GOSTR3410_KEY_WRAP): "CK_GOSTR3410_KEY_WRAP_PARAMS",
+    int(CKM_SKIPJACK_PRIVATE_WRAP): "CK_SKIPJACK_PRIVATE_WRAP_PARAMS",
+    int(CKM_SKIPJACK_RELAYX): "CK_SKIPJACK_RELAYX_PARAMS",
+    int(CKM_KEY_WRAP_SET_OAEP): "CK_KEY_WRAP_SET_OAEP_PARAMS",
+    int(CKM_KIP_WRAP): "CK_KIP_PARAMS",
+}
 
 # DES/3DES key types -- these mechanisms need a DES key, not an AES key, as the wrapping key
 _DES_KEY_TYPES: set[int] = {int(CKK_DES), int(CKK_DES2), int(CKK_DES3)}
@@ -299,6 +314,12 @@ def _make_wrap_mech_param(entry: MechEntry) -> Any:
     """
     mech_id = entry.mech_id
 
+    if mech_id in _UNBUILT_PARAMETERS:
+        pytest.skip(
+            f"{entry.mech_name}: this test does not call this mechanism, because it needs a "
+            f"parameter ({_UNBUILT_PARAMETERS[mech_id]}) that the framework does not build"
+        )
+
     # RSA_AES hybrid requires CK_RSA_AES_KEY_WRAP_PARAMS -- not covered here
     if _RSA_AES_KEY_WRAP_MECH_ID and mech_id == _RSA_AES_KEY_WRAP_MECH_ID:
         pytest.skip(f"{entry.mech_name}: RSA_AES hybrid wrap needs CK_RSA_AES_KEY_WRAP_PARAMS")
@@ -317,7 +338,7 @@ def _make_wrap_mech_param(entry: MechEntry) -> Any:
             return mech_ccm_wrap(
                 CKM(mech_id),
                 os.urandom(defaults.get("nonce_len", 12)),
-                data_len=16,
+                data_len=aes_len(128),
                 mac_len=defaults.get("mac_len", 16),
             )
         if style == "chacha20_poly1305":
@@ -522,7 +543,7 @@ def _target_unwrap_attrs(entry: MechEntry) -> dict[int, Any]:
     }
     config = entry.config
     if config is not None and config.input_constraint == "raw_block":
-        attrs[CKA_VALUE_LEN] = 16
+        attrs[CKA_VALUE_LEN] = aes_len(128)
     return attrs
 
 
@@ -622,6 +643,8 @@ class TestMechWrapRoundtrip:
             wrap_priv = None
 
         target_key = _build_target_aes_key(rs, entry)
+        # Again, because CCM states the length of the target, which is known only now.
+        mech_param = _make_wrap_mech_param(entry)
         unwrapped_key: int = 0
         original_value: bytes | None = None
 

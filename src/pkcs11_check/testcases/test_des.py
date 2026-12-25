@@ -1,9 +1,8 @@
 """Tests for DES and DES3 (Triple DES) PKCS#11 mechanisms.
 
 Covers key generation, encryption/decryption (ECB, CBC, CBC_PAD, OFB, CFB),
-MAC signing/verification (DES_MAC, DES3_CMAC), and key derivation availability
-checks for DES_ECB_ENCRYPT_DATA, DES_CBC_ENCRYPT_DATA, DES3_ECB_ENCRYPT_DATA,
-DES3_CBC_ENCRYPT_DATA.
+and MAC signing/verification (DES_MAC, DES3_CMAC). test_encrypt_data_kdf.py and
+test_des_kdf.py have the key derivation.
 
 DES: 8-byte (64-bit) key, 8-byte block.
 DES2: 16-byte (128-bit) key (two-key Triple DES), 8-byte block.
@@ -1173,59 +1172,6 @@ class TestDES3MAC:
         finally:
             destroy_quietly(rs.raw, rs.sh, key1)
             destroy_quietly(rs.raw, rs.sh, key2)
-
-
-# ---------------------------------------------------------------------------
-# DES key derivation by data encryption - mechanism availability checks only
-# ---------------------------------------------------------------------------
-
-
-class TestDESKeyDerivation:
-    """Availability checks for DES/DES3 key derivation by data encryption.
-
-    These mechanisms (DES_ECB_ENCRYPT_DATA, DES_CBC_ENCRYPT_DATA,
-    DES3_ECB_ENCRYPT_DATA, DES3_CBC_ENCRYPT_DATA) are used via derive_key()
-    with module-specific parameter structures. The tests here confirm the
-    mechanisms are advertised by the module; full derivation tests live in
-    the key derivation test suite.
-    """
-
-    def test_des_ecb_encrypt_data_available(self, p11_module_session: Any) -> None:
-        """Check CKM_DES_ECB_ENCRYPT_DATA is advertised when DES is supported."""
-        rs = p11_module_session
-        if not rs.has_mechanism("DES_KEY_GEN"):
-            pytest.skip("CKM_DES_KEY_GEN not supported - skipping derivation check")
-        if not rs.has_mechanism("DES_ECB_ENCRYPT_DATA"):
-            pytest.skip("CKM_DES_ECB_ENCRYPT_DATA not supported")
-        # Mechanism is present - no further operation needed for availability check
-        assert True
-
-    def test_des_cbc_encrypt_data_available(self, p11_module_session: Any) -> None:
-        """Check CKM_DES_CBC_ENCRYPT_DATA is advertised when DES is supported."""
-        rs = p11_module_session
-        if not rs.has_mechanism("DES_KEY_GEN"):
-            pytest.skip("CKM_DES_KEY_GEN not supported - skipping derivation check")
-        if not rs.has_mechanism("DES_CBC_ENCRYPT_DATA"):
-            pytest.skip("CKM_DES_CBC_ENCRYPT_DATA not supported")
-        assert True
-
-    def test_des3_ecb_encrypt_data_available(self, p11_module_session: Any) -> None:
-        """Check CKM_DES3_ECB_ENCRYPT_DATA is advertised when DES3 is supported."""
-        rs = p11_module_session
-        if not rs.has_mechanism("DES3_KEY_GEN"):
-            pytest.skip("CKM_DES3_KEY_GEN not supported - skipping derivation check")
-        if not rs.has_mechanism("DES3_ECB_ENCRYPT_DATA"):
-            pytest.skip("CKM_DES3_ECB_ENCRYPT_DATA not supported")
-        assert True
-
-    def test_des3_cbc_encrypt_data_available(self, p11_module_session: Any) -> None:
-        """Check CKM_DES3_CBC_ENCRYPT_DATA is advertised when DES3 is supported."""
-        rs = p11_module_session
-        if not rs.has_mechanism("DES3_KEY_GEN"):
-            pytest.skip("CKM_DES3_KEY_GEN not supported - skipping derivation check")
-        if not rs.has_mechanism("DES3_CBC_ENCRYPT_DATA"):
-            pytest.skip("CKM_DES3_CBC_ENCRYPT_DATA not supported")
-        assert True
 
 
 # DES weak keys (before parity adjustment) -- 4 weak + 12 semi-weak

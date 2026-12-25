@@ -45,6 +45,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_object_identity as identity_case
 from tests._skip_assert import assert_skips, assert_xfails
 
+pytestmark = pytest.mark.usefixtures("usual_sizes")
+
 _OK = int(CKR_OK)
 _TYPE_INVALID = int(CKR_ATTRIBUTE_TYPE_INVALID)
 _READ_ONLY = int(CKR_ATTRIBUTE_READ_ONLY)

@@ -40,13 +40,7 @@ from pkcs11_check.raw.bootstrap import (
     open_session,
     resolve_slot_id,
 )
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    digest_single,
-    gen_aes_key,
-    gen_rsa_keypair,
-    generate_random,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, digest_single, generate_random
 from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, last_asked, was_accepted
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
@@ -75,8 +69,10 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_harness_error, mark_python_finalized
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: Mint-convention test PIN for the throwaway path (I3: the configured PIN is
 #: never forwarded to a sacrificial child; same value as token_admin's).

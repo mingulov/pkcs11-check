@@ -255,7 +255,7 @@ def _crash_headline(
         if crash_phase is None and _probe_phase(stderr) == "closing":
             return (
                 f"{context}: module hung while closing -- the probe's calls had returned, "
-                f"but the process did not end within the time limit (session close, "
+                f"but the process did not end within the time limit (a new session, session close, "
                 f"C_Finalize, library unload or process exit)"
                 f"{_probe_limit_note(stderr)}\n{streams}"
             )

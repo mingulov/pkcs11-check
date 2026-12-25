@@ -37,7 +37,7 @@ import ctypes
 from collections.abc import Callable
 from typing import Any
 
-from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import attr_bool
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import AES, ask_for_aes_key, normal_size
 
 # Child->parent wire marker: the probe executed the provider call with
 # 1-byte-misaligned caller pointers. The parent must route such output as a
@@ -94,7 +95,7 @@ def _run_misaligned_scalar_attrs(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     storages: list[Any] = []
     for idx, (attr_type, ctype, attr_value) in enumerate(
         (
-            (CKA_VALUE_LEN, CK_ULONG, 16),
+            (CKA_VALUE_LEN, CK_ULONG, normal_size(ctx, AES, 128) // 8),
             (CKA_ENCRYPT, CK_BBOOL, 1),
             (CKA_DECRYPT, CK_BBOOL, 1),
             (CKA_TOKEN, CK_BBOOL, 0),
@@ -125,20 +126,14 @@ def _run_misaligned_mechanism_ptr(ctx: ProbeContext, _extra: dict[str, Any]) -> 
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
 
-    key_template = template(
-        attr_ulong(CKA_VALUE_LEN, 16),
+    key = CK_OBJECT_HANDLE(0)
+    rv, key.value = ask_for_aes_key(
+        raw,
+        sh,
+        128,
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
-    )
-    key = CK_OBJECT_HANDLE(0)
-    keygen_mech = mech_simple(CKM_AES_KEY_GEN)
-    rv = raw.C_GenerateKey(
-        sh,
-        keygen_mech.byref(),
-        key_template.ptr,
-        key_template.count,
-        ctypes.byref(key),
     )
     print(f"SETUP_RV:C_GenerateKey:{rv}", flush=True)
     if rv != CKR_OK:

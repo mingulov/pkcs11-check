@@ -78,7 +78,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKK_GENERIC_SECRET,
-    CKM_AES_KEY_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA256_HMAC,
     CKO_SECRET_KEY,
@@ -88,6 +87,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import delivery_unproved, refusal_for
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key
 
 
 def _template_ptr(attrs: Any) -> Any:
@@ -251,16 +251,15 @@ def _generate_aes_key(
     flag: bool = False,
 ) -> tuple[int | None, int]:
     """Generate an AES key with *false_attr*=flag; (None, rv) when refused."""
-    attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 32),
+    rv, key = ask_for_aes_key(
+        ctx.raw,
+        sh,
+        256,
         attr_bool(false_attr, flag),
         attr_bool(counterpart_attr, True),
         attr_bool(CKA_TOKEN, False),
     )
-    mech_kg = mech_simple(CKM_AES_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    rv = ctx.raw.C_GenerateKey(sh, mech_kg.byref(), _template_ptr(attrs), attrs.count, byref(key))
-    return (key.value, rv) if rv == CKR_OK else (None, rv)
+    return (key, rv) if rv == CKR_OK else (None, rv)
 
 
 def _flag_not_permitted(
@@ -426,4 +425,4 @@ def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
-    probe_main(_run, level=Level.LOGIN)
+    probe_main(_run, level=Level.LOGIN, bad_arguments=False)

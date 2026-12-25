@@ -17,9 +17,12 @@ import pytest
 from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.pack import mech_bytes, mech_oaep, mech_simple
 from pkcs11_check.raw.recipes import (
+    cut_short,
     destroy_quietly,
+    encrypt_single,
+    to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
@@ -45,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import fail_if_start_contradicts, judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
@@ -199,14 +203,20 @@ class TestDecryptDataErrors:
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
             exp = CKR_DECRYPT["rsa_ciphertext_wrong_length"]
+            try:
+                genuine = encrypt_single(rs.raw, rs.sh, _pub, CKM_RSA_PKCS, b"genuine")
+            except CkrAssertionError:  # audit-ok: setup only; C_Encrypt has its own tests
+                genuine = b""
+            if len(genuine) != rsa_len():
+                genuine = bytes(rsa_len())
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)
             judge_valid_start(rs, rv, "C_DecryptInit", CKM_RSA_PKCS)
-            # RSA-2048 expects 256-byte ciphertext, provide 128
-            data = (ctypes.c_ubyte * 128)(*([0] * 128))
-            out_len = CK_ULONG(256)
-            out_buf = (ctypes.c_ubyte * 256)()
-            rv = rs.raw.C_Decrypt(rs.sh, data, 128, out_buf, byref(out_len))
+            # No modulus of the possible sizes has only 128 bytes
+            short = cut_short(genuine, 128)
+            out_len = CK_ULONG(rsa_len())
+            out_buf = (ctypes.c_ubyte * rsa_len())()
+            rv = rs.raw.C_Decrypt(rs.sh, to_ubyte_buf(short), len(short), out_buf, byref(out_len))
             # crypto-correctness: accepting a wrong-length RSA ciphertext
             # (CKR_OK) is a break for any provider -> fail; an expected reject ->
             # pass; another clean reject code -> xfail (3-way assert_ckr).
@@ -264,10 +274,10 @@ class TestDecryptDataErrors:
                     actual=rv,
                     summary=f"RSA_PKCS_OAEP advertised but {detail}: {ckr_name(rv)}",
                 )
-            data = (ctypes.c_ubyte * 256)(*([0xEE] * 256))
-            out_len = CK_ULONG(256)
-            out_buf = (ctypes.c_ubyte * 256)()
-            rv = rs.raw.C_Decrypt(rs.sh, data, 256, out_buf, byref(out_len))
+            data = (ctypes.c_ubyte * rsa_len())(*([0xEE] * rsa_len()))
+            out_len = CK_ULONG(len(data))
+            out_buf = (ctypes.c_ubyte * len(data))()
+            rv = rs.raw.C_Decrypt(rs.sh, data, len(data), out_buf, byref(out_len))
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
