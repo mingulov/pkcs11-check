@@ -59,9 +59,7 @@ def begin() -> None:
         return
     end()
     with contextlib.suppress(OSError):
-        # The name can be guessed, and the common temporary folder is open to others.
-        follow = getattr(os, "O_NOFOLLOW", 0)
-        _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | follow, 0o600)
+        _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         _progress.path = Path(raw)
         _progress.state = {"nodeid": None, "module_loaded": False, "exit_at": None}
         _progress.save()  # the file has its space now, also if the disk gets full later

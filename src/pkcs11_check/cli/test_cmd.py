@@ -2862,7 +2862,7 @@ def _finish_cut_off_run(
         console.print(f"[red]Error:[/red] the reports could not be written: {exc}")
         if log.exists():
             console.print(f"The records of the tests are in {escape(str(log))}", soft_wrap=True)
-            temporary.remove(log)
+            temporary = [path for path in temporary if Path(path) not in (log, log.parent)]
     finally:
         for raw in temporary:
             path = Path(raw)
@@ -6119,6 +6119,7 @@ def test_command(
     # removed in cleanup_owned_resources. Isolated runs use a retained
     # state sibling instead (resume continuity), never a temp.
     owned_counters_dir: Path | None = None
+    log_folder: Path | None = None
     # C2: the resume-barrier plan, computed before preflight and threaded
     # to the runner (None on fresh runs and --isolation none).
     counters_barrier_plan: CountersBarrierPlan | None = None
@@ -6263,6 +6264,8 @@ def test_command(
             if path is not None:
                 with suppress(Exception):
                     path.unlink(missing_ok=True)
+        if log_folder is not None:
+            shutil.rmtree(log_folder, ignore_errors=True)
         # The none-path evidence temp is owned here; the isolated evidence
         # file is a retained state sibling and is never cleaned up.
         if isolation == "none" and preflight_evidence_path is not None:
@@ -6876,7 +6879,7 @@ def test_command(
         uninitialized = _announce_missing_pin(manifest.token_flags)
         so_check = _so_pin_check(
             _merged(so_pin, settings.so_pin),
-            _files_to_run(targets, state_file, resume=resume),
+            _files_to_run(targets, state_file, resume=resume and destructive),
             destructive=destructive,
         )
         if effective_pin or so_check or (uninitialized and not profile_user):
@@ -7635,10 +7638,14 @@ def test_command(
         # C2: the guard was acquired once at startup (same paths as the
         # isolated layout for json, the xml for junit, none for rich);
         # nothing to acquire here.
+        else:
+            # Others can write to the common folder for temporary files, and some files have a
+            # name that anybody can derive from the one of the log.
+            log_folder = Path(tempfile.mkdtemp(prefix="pkcs11-check-log-"))
         jsonl_fd, jsonl_raw = tempfile.mkstemp(
             prefix="pkcs11-check-jsonl-",
             suffix=".jsonl",
-            dir=str(results_path.parent) if output == "json" else None,
+            dir=log_folder or results_path.parent,
         )
         jsonl_path = Path(jsonl_raw)
         os.close(jsonl_fd)
@@ -7702,6 +7709,7 @@ def test_command(
                     deselect_path,
                     preflight_evidence_path,
                     owned_counters_dir,
+                    log_folder,
                 )
                 if path is not None
             ],

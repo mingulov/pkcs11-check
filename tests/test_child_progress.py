@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from io import StringIO
 from pathlib import Path
@@ -436,16 +437,39 @@ def test_a_file_that_cannot_be_deleted_does_not_say_cut_off(
     assert not progress.exists()
 
 
-@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="this system cannot refuse a link")
-def test_a_link_under_the_name_of_the_file_is_not_followed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("end", ["pass", "os._exit(3)"])
+def test_the_logs_of_the_processes_are_in_a_private_folder_that_goes_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
 ) -> None:
-    other, link = tmp_path / "other", tmp_path / "report.jsonl.progress"
-    other.write_text("not ours", encoding="utf-8")
-    link.symlink_to(other)
-    monkeypatch.setattr(child_progress, "_progress", child_progress._Progress())
-    monkeypatch.setenv(child_progress.PROGRESS_ENV, str(link))
-    child_progress.begin()
-    child_progress.note_test("test_a.py::test_one")
-    child_progress.end()
-    assert other.read_text(encoding="utf-8") == "not ours"
+    """Some files have a name that derives from the one of a log, so nobody may be there."""
+    common, seen = tmp_path / "common", tmp_path / "seen"
+    common.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(common))
+    target = tmp_path / "test_a.py"
+    target.write_text(
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "def test_one(request):\n"
+        "    folder = Path(request.config.option.report_log).parent\n"
+        f"    with open({str(seen)!r}, 'a', encoding='utf-8') as file:\n"
+        "        file.write(f'{oct(folder.stat().st_mode & 0o777)} {folder}\\n')\n"
+        f"    {end}\n"
+        "def test_two(): pass\n",
+        encoding="utf-8",
+    )
+    run_isolated_pytest_units(
+        [str(target)],
+        ["-p", "no:cacheprovider"],
+        timeout=100,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        stop_on_failure=False,
+        resume=False,
+        granularity="mixed",
+        console=Console(file=StringIO()),
+        report_config=None,
+    )
+    logs = {line.partition(" ")[::2] for line in seen.read_text(encoding="utf-8").splitlines()}
+    assert logs and all(Path(folder).parent == common for _, folder in logs)
+    assert os.name == "nt" or {mode for mode, _ in logs} == {"0o700"}
+    assert not [path.name for path in common.iterdir() if "log" in path.name or "json" in path.name]
