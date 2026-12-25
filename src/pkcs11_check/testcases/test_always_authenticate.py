@@ -94,6 +94,25 @@ def _context_specific_login(raw: Any, sh: int, pin: bytes) -> int:
     return int(raw.C_Login(sh, CKU_CONTEXT_SPECIFIC, pin_buf, len(pin)))
 
 
+def _must_work(rv: int, call: str) -> None:
+    """Fail if a step of a signature with a CKA_ALWAYS_AUTHENTICATE key is refused.
+
+    The module made the key and says that it has this attribute.
+    """
+    if rv != CKR_OK:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"CKA_ALWAYS_AUTHENTICATE key: {call}",
+            operation=call.partition("(")[0],
+            mechanism="CKM_SHA256_RSA_PKCS",
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{call} with a CKA_ALWAYS_AUTHENTICATE key: {ckr_name(rv)}, but the key "
+            "cannot be used without this step",
+        )
+
+
 def _try_gen_always_auth_keypair(rs: Any) -> tuple[int, int] | None:
     """Generate an RSA-2048 keypair with CKA_ALWAYS_AUTHENTICATE=True.
 
@@ -304,7 +323,7 @@ class TestAlwaysAuthenticateEnforcement:
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            assert rv_init == CKR_OK, f"C_SignInit failed: {ckr_name(rv_init)}"
+            _must_work(rv_init, "C_SignInit")
 
             # Attempt to sign without first calling CKU_CONTEXT_SPECIFIC login.
             # Spec: must return CKR_USER_NOT_LOGGED_IN.
@@ -363,7 +382,7 @@ class TestAlwaysAuthenticateEnforcement:
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            assert rv_init == CKR_OK, f"C_SignInit (sign-with-reauth): {ckr_name(rv_init)}"
+            _must_work(rv_init, "C_SignInit")
 
             # Context-specific re-auth
             rv_ctx = _context_specific_login(rs.raw, rs.sh, pin)
@@ -375,7 +394,7 @@ class TestAlwaysAuthenticateEnforcement:
                     actual=rv_ctx,
                     summary="Module does not implement CKU_CONTEXT_SPECIFIC login",
                 )
-            assert rv_ctx == CKR_OK, f"CKU_CONTEXT_SPECIFIC login failed: {ckr_name(rv_ctx)}"
+            _must_work(rv_ctx, "C_Login(CKU_CONTEXT_SPECIFIC)")
 
             # Sign should now succeed
             msg = b"always-auth-with-reauth"
@@ -383,9 +402,7 @@ class TestAlwaysAuthenticateEnforcement:
             sig_buf = (ctypes.c_ubyte * 256)()
             sig_len = CK_ULONG(256)
             rv_sign = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
-            assert rv_sign == CKR_OK, (
-                f"C_Sign after CKU_CONTEXT_SPECIFIC login failed: {ckr_name(rv_sign)}"
-            )
+            _must_work(rv_sign, "C_Sign")
             assert sig_len.value == 256, f"Unexpected sig length: {sig_len.value}"
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -427,7 +444,7 @@ class TestAlwaysAuthenticateEnforcement:
             # First sign: re-auth + sign should succeed.
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            assert rv_init == CKR_OK
+            _must_work(rv_init, "C_SignInit")
             rv_ctx = _context_specific_login(rs.raw, rs.sh, pin)
             if rv_ctx == int(CKR_FUNCTION_NOT_SUPPORTED):
                 xfail_as(
@@ -437,14 +454,14 @@ class TestAlwaysAuthenticateEnforcement:
                     actual=rv_ctx,
                     summary="Module does not implement CKU_CONTEXT_SPECIFIC login",
                 )
-            assert rv_ctx == CKR_OK
+            _must_work(rv_ctx, "C_Login(CKU_CONTEXT_SPECIFIC)")
 
             msg = b"first-sign"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
             sig_buf = (ctypes.c_ubyte * 256)()
             sig_len = CK_ULONG(256)
             rv1 = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
-            assert rv1 == CKR_OK, f"First C_Sign failed: {ckr_name(rv1)}"
+            _must_work(rv1, "C_Sign")
 
             # Second sign without a fresh re-auth: must fail.
             function, rv2 = attempt_sign()

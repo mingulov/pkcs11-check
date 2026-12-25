@@ -24,10 +24,13 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKM_AES_KEY_GEN,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_HOST_MEMORY,
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_USER_ALREADY_LOGGED_IN,
 )
 from pkcs11_check.testcases import _well_formed, test_always_authenticate, test_session_edge_cases
 from pkcs11_check.testcases.acvp import test_keygen_key_size_conformance as sizes
@@ -162,3 +165,29 @@ def test_the_small_size_is_not_blamed_for_the_refusal_of_every_pair() -> None:
     )
     with pytest.raises(XFailed, match="shows nothing"):
         test(None, _session(raw))
+
+
+def test_a_refused_call_names_its_function_and_the_buffer_that_the_module_asked_for() -> None:
+    def sign(_sh: int, _data: Any, _n: int, out: Any, length: Any) -> int:
+        length._obj.value = 144
+        return int(CKR_OK if out is None else CKR_ARGUMENTS_BAD)
+
+    raw: Any = SimpleNamespace(C_Sign=sign, C_EncapsulateKey=lambda *_a: int(CKR_HOST_MEMORY))
+    with pytest.raises(CkrAssertionError) as caught:
+        recipes._two_call_output(raw, "C_Sign", 1, None, 0)
+    assert str(caught.value).startswith(
+        "C_Sign with a buffer of 144 bytes, the size that it had asked for: "
+        "Unexpected CK_RV CKR_ARGUMENTS_BAD"
+    )
+    with pytest.raises(CkrAssertionError, match="^C_GenerateKeyPair: Unexpected CK_RV"):
+        recipes.gen_rsa_keypair(_Token(dislikes=int(CKA_SIGN)), 1, 2048)  # type: ignore[arg-type]
+
+
+def test_a_refused_step_of_a_context_login_is_named() -> None:
+    test_always_authenticate._must_work(int(CKR_OK), "C_SignInit")
+    with pytest.raises(pytest.fail.Exception, match="C_Login.*CKR_USER_ALREADY_LOGGED_IN"):
+        test_always_authenticate._must_work(
+            int(CKR_USER_ALREADY_LOGGED_IN), "C_Login(CKU_CONTEXT_SPECIFIC)"
+        )
+    (record,) = C.get_records()
+    assert (record.operation, record.severity) == ("C_Login", "HIGH")

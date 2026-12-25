@@ -151,10 +151,14 @@ from .types_std import (
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_RANDOM_NO_RNG,
@@ -519,6 +523,16 @@ def _resolve_mech(
     return mech_simple(mechanism)
 
 
+#: Answers to a call with a buffer that can be about the buffer.
+_MAY_BE_ABOUT_THE_BUFFER = (
+    CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
+)
+
+
 def _two_call_output(
     raw: RawPKCS11,
     call_fn: str,
@@ -607,7 +621,9 @@ def _two_call_output(
         out_len = CK_ULONG(size)
         rv = fn(*args, out_buf, byref(out_len))
     _note_output_result(session, call_fn, rv)
-    expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+    with_buffer = f" with a buffer of {size} bytes, the size that it had asked for"
+    context = call_fn + (with_buffer if rv in _MAY_BE_ABOUT_THE_BUFFER else "")
+    expect_rv(rv, CKR_OK, context=context, operation=call_fn)
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
         # provider output. Surface it typed (with both lengths) instead
@@ -832,7 +848,7 @@ def _parameters(attrs: Mapping[int, Any], its_type: object) -> str | None:
 def _expect_offered(rv: int, call: ObjectCall) -> None:
     """Judge the answer to a ``call`` with a template, which only its recipe can describe."""
     try:
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context=call.function)
     except CkrAssertionError as exc:
         _set_missing(exc, call)
         raise
@@ -858,8 +874,9 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
     if is_refusal(rv):
         note_refused_object(session, attrs)
     asked = describe_import(session, attrs)
+    name = "C_CreateObject"
     try:
-        expect_rv(rv, CKR_OK, operation="C_CreateObject", request=asked, details=_exactly(sent))
+        expect_rv(rv, CKR_OK, context=name, operation=name, request=asked, details=_exactly(sent))
     except CkrAssertionError as exc:
         same = exc.same_object
         only = () if same is None or attrs.get(CKA_TOKEN) else (same,)
@@ -1093,7 +1110,8 @@ def gen_keypair(
         "public key: ": numbers | dict(public_attrs or {}),
         "private key: ": fixed[1] | dict(private_attrs or {}),
     }
-    _expect_made(rv, both, request=("C_GenerateKeyPair", int(mechanism), asked))
+    name = "C_GenerateKeyPair"
+    _expect_made(rv, both, context=name, request=(name, int(mechanism), asked))
     _note_key(
         "C_GenerateKeyPair",
         pub_handle.value,
@@ -1767,7 +1785,7 @@ def verify_single(
     # Unexpected CKR: the operation may still be active (C_Verify did not
     # complete). Cancel before surfacing the wrong-code finding.
     try:
-        expect_rv(rv, CKR_OK, operation="C_Verify")
+        expect_rv(rv, CKR_OK, operation="C_Verify", context="C_Verify")
     except BaseException:
         _cancel_operation(raw, session, int(CKF_VERIFY))
         raise
@@ -1830,13 +1848,13 @@ def verify_recover_single(
     _note_output_result(session, "C_VerifyRecover", rv, size_query=True)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_VerifyRecover")
     rec_buf = _alloc_module_output(rec_len.value, what="C_VerifyRecover")
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), rec_buf, byref(rec_len))
     _note_output_result(session, "C_VerifyRecover", rv)
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_VerifyRecover")
     return True, bytes(rec_buf[: rec_len.value])
 
 
@@ -1853,7 +1871,7 @@ def digest_single(
     rv = _init_or_recover(
         raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
     )
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_DigestInit")
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_Digest", session, in_buf, len(data))
 
@@ -1872,11 +1890,11 @@ def digest_single_with_key(
     rv = _init_or_recover(
         raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
     )
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_DigestInit")
     rv = raw.C_DigestKey(session, key)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_DigestKey not supported by this module")
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_DigestKey")
     return _two_call_output(raw, "C_DigestFinal", session)
 
 
@@ -2456,7 +2474,13 @@ def read_attributes(
 
     # First call: query sizes
     rv1 = raw.C_GetAttributeValue(session, handle, tmpl, count)
-    expect_rv(rv1, CKR_OK, CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
+    expect_rv(
+        rv1,
+        CKR_OK,
+        CKR_ATTRIBUTE_SENSITIVE,
+        CKR_ATTRIBUTE_TYPE_INVALID,
+        context="C_GetAttributeValue",
+    )
 
     # Allocate buffers (skip unavailable attributes)
     buffers: list[Any] = []
@@ -2495,7 +2519,13 @@ def read_attributes(
 
     # Second call: read values
     rv2 = raw.C_GetAttributeValue(session, handle, tmpl, count)
-    expect_rv(rv2, CKR_OK, CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
+    expect_rv(
+        rv2,
+        CKR_OK,
+        CKR_ATTRIBUTE_SENSITIVE,
+        CKR_ATTRIBUTE_TYPE_INVALID,
+        context="C_GetAttributeValue",
+    )
 
     # The CKR actually observed for this read attempt, when it was a refusal code --
     # used below to populate AttrRefusal.ckr. Prefer rv2 (the call that actually
@@ -2849,7 +2879,7 @@ def get_object_size(
     """Return the size of an object in bytes."""
     size = CK_ULONG(0)
     rv = raw.C_GetObjectSize(session, handle, byref(size))
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_GetObjectSize")
     return size.value
 
 
@@ -2889,7 +2919,7 @@ def find_objects(
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
     else:
         rv = raw.C_FindObjectsInit(session, None, 0)
-    expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsInit", context="C_FindObjectsInit")
 
     handles = (CK_OBJECT_HANDLE * max_count)()
     result: list[int] = []
@@ -2897,7 +2927,7 @@ def find_objects(
         while len(result) < max_count:
             found, room = CK_ULONG(0), max_count - len(result)
             rv = raw.C_FindObjects(session, handles, room, byref(found))
-            expect_rv(rv, CKR_OK, operation="C_FindObjects")
+            expect_rv(rv, CKR_OK, operation="C_FindObjects", context="C_FindObjects")
             page = handles[: _found_count(found.value, room)]
             if set(page) <= set(result):
                 if page:
@@ -2915,7 +2945,7 @@ def find_objects(
         raise
 
     rv = raw.C_FindObjectsFinal(session)
-    expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal", context="C_FindObjectsFinal")
 
     return with_known_handles(raw, session, result, known)
 
@@ -3048,13 +3078,13 @@ def _walk_object_search(
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
     else:
         rv = raw.C_FindObjectsInit(session, None, 0)
-    expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsInit", context="C_FindObjectsInit")
     try:
         for _page in range(max_pages):
             handles = (CK_OBJECT_HANDLE * page_size)()
             found = CK_ULONG(0)
             rv = raw.C_FindObjects(session, handles, page_size, byref(found))
-            expect_rv(rv, CKR_OK, operation="C_FindObjects")
+            expect_rv(rv, CKR_OK, operation="C_FindObjects", context="C_FindObjects")
             raw_count = _found_count(found.value, page_size)
             if raw_count == 0 or sufficient([int(handles[i]) for i in range(raw_count)]):
                 break
@@ -3070,7 +3100,7 @@ def _walk_object_search(
             pass
         raise
     rv = raw.C_FindObjectsFinal(session)
-    expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal", context="C_FindObjectsFinal")
 
 
 def _proof_label_bytes(value: Any) -> bytes | None:
@@ -3508,7 +3538,7 @@ def unwrap_key(
     if CKA_VALUE_LEN not in (attrs or {}):
         # The size of the wrapped key is not known: under RSA every blob is equally long.
         details = (*details, hashlib.sha256(wrapped_key).hexdigest())
-    expect_rv(rv, CKR_OK, request=asked, details=details)
+    expect_rv(rv, CKR_OK, request=asked, details=details, context="C_UnwrapKey")
     _note_key("C_UnwrapKey", handle.value, attrs)
     return handle.value
 
@@ -3536,7 +3566,7 @@ def derive_key(
     )
     used = key_for("C_DeriveKey", int(base_key))
     asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked, details=mech.describe())
+    expect_rv(rv, CKR_OK, request=asked, details=mech.describe(), context="C_DeriveKey")
     _note_key("C_DeriveKey", handle.value, attrs)
     return handle.value
 
@@ -3545,7 +3575,7 @@ def generate_random(raw: RawPKCS11, session: int, length: int) -> bytes:
     """Generate random bytes using C_GenerateRandom."""
     buf = (ctypes.c_ubyte * length)()
     rv = raw.C_GenerateRandom(session, buf, length)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_GenerateRandom")
     return bytes(buf)
 
 
@@ -3616,7 +3646,7 @@ def input_random_bytes(
             )
         _record_host_random_note(advertised=observed.advertised, rv=int(rv))
         return os.urandom(length), True
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_GenerateRandom")
     return bytes(buf), False
 
 
@@ -3668,7 +3698,7 @@ def set_attributes(
     packed = pack_attrs(attrs)
     tmpl = template(*packed)
     rv = raw.C_SetAttributeValue(session, handle, tmpl.ptr, tmpl.count)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_SetAttributeValue")
 
 
 # --- Multipart operation helpers ---
@@ -3698,7 +3728,7 @@ def _multipart_output(
     would mis-attribute a spurious ``CKR_OPERATION_ACTIVE`` to a later call.
     """
     rv = getattr(raw, init_fn)(session, *init_args)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context=init_fn)
     _note_operation_started(session, init_fn)
     try:
         parts: list[bytes] = []
@@ -3725,7 +3755,7 @@ def _multipart_output(
             )
             if rv != CKR_OK:
                 _note_output_result(session, update_fn, rv)
-            expect_rv(rv, CKR_OK)
+            expect_rv(rv, CKR_OK, context=update_fn)
             if out_len.value > 0:
                 parts.append(bytes(out_buf[: out_len.value]))
         parts.append(_two_call_output(raw, final_fn, session))
@@ -3805,7 +3835,7 @@ def sign_multipart(
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_SignUpdate(session, in_buf, len(chunk))
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context="C_SignUpdate")
     signature = _two_call_output(raw, "C_SignFinal", session)
     if _KEY_OBSERVER is not None:
         _KEY_OBSERVER.signed(int(key), signature)
@@ -3837,7 +3867,7 @@ def verify_multipart(
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_VerifyUpdate(session, in_buf, len(chunk))
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context="C_VerifyUpdate")
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_VerifyFinal(session, sig_buf, len(signature))
     _note_operation_result(rv)
@@ -3845,7 +3875,7 @@ def verify_multipart(
         return True
     if rv in _VERIFY_FAIL_RVS:
         return False
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_VerifyFinal")
     return False  # unreachable
 
 
@@ -3862,11 +3892,11 @@ def digest_multipart(
     rv = _init_or_recover(
         raw, session, lambda: raw.C_DigestInit(session, mech.byref()), operation="C_DigestInit"
     )
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_DigestInit")
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_DigestUpdate(session, in_buf, len(chunk))
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context="C_DigestUpdate")
     return _two_call_output(raw, "C_DigestFinal", session)
 
 
@@ -3888,7 +3918,7 @@ def restore_operation_state(
     """C_SetOperationState -- restore previously saved operation state."""
     buf = to_ubyte_buf(state)
     rv = raw.C_SetOperationState(session, buf, len(state), encrypt_key, auth_key)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_SetOperationState")
 
 
 # --- Token/PIN management ---
@@ -3900,14 +3930,14 @@ def init_token(raw: RawPKCS11, slot_id: int, so_pin: bytes, label: str) -> None:
     label_buf = to_ubyte_buf(label_bytes)
     pin_buf = to_ubyte_buf(so_pin)
     rv = raw.C_InitToken(slot_id, pin_buf, len(so_pin), label_buf)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_InitToken")
 
 
 def init_pin(raw: RawPKCS11, session: int, pin: bytes) -> None:
     """Set user PIN with C_InitPIN."""
     pin_buf = to_ubyte_buf(pin)
     rv = raw.C_InitPIN(session, pin_buf, len(pin))
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_InitPIN")
 
 
 def set_pin(raw: RawPKCS11, session: int, old_pin: bytes, new_pin: bytes) -> None:
@@ -3915,7 +3945,7 @@ def set_pin(raw: RawPKCS11, session: int, old_pin: bytes, new_pin: bytes) -> Non
     old_buf = to_ubyte_buf(old_pin)
     new_buf = to_ubyte_buf(new_pin)
     rv = raw.C_SetPIN(session, old_buf, len(old_pin), new_buf, len(new_pin))
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_SetPIN")
 
 
 def seed_random(
@@ -3924,7 +3954,7 @@ def seed_random(
     """Seed the RNG with C_SeedRandom.  Returns the raw CK_RV."""
     buf = to_ubyte_buf(seed)
     rv = raw.C_SeedRandom(session, buf, len(seed))
-    expect_rv(rv, CKR_OK, *extra_ok)  # type: ignore[arg-type]
+    expect_rv(rv, CKR_OK, *extra_ok, context="C_SeedRandom")  # type: ignore[arg-type]
     return int(rv)
 
 
@@ -4178,7 +4208,7 @@ def _message_crypto(
     """
     mech = _resolve_mech(mechanism, mech_param)
     rv = getattr(raw, init_fn)(session, mech.byref(), key)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context=init_fn)
     try:
         msg_buf = to_ubyte_buf(msg_param) if msg_param else None
         msg_len = len(msg_param) if msg_param else 0
@@ -4199,7 +4229,7 @@ def _message_crypto(
             None,
             byref(out_len),
         )
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context=msg_fn)
         out_buf = (ctypes.c_ubyte * out_len.value)()
         rv = fn(
             session,
@@ -4212,9 +4242,9 @@ def _message_crypto(
             out_buf,
             byref(out_len),
         )
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context=msg_fn)
         rv = getattr(raw, final_fn)(session)
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, context=final_fn)
         return bytes(out_buf[: out_len.value])
     except BaseException:
         # A C_*Message call raised after C_Message*Init succeeded: cancel the
@@ -4341,7 +4371,7 @@ def encapsulate_key(
         byref(ct_len),
         byref(key_handle),
     )
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_EncapsulateKey")
     # Use the handle returned by whichever call actually created the key.
     final_handle = key_handle.value if key_handle.value else first_call_handle
     return final_handle, bytes(ct_buf[: ct_len.value])
@@ -4372,7 +4402,7 @@ def decapsulate_key(
         len(ciphertext),
         byref(key_handle),
     )
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_DecapsulateKey")
     return key_handle.value
 
 
@@ -4468,7 +4498,7 @@ def unwrap_key_authenticated(
         len(aad),
         byref(key_handle),
     )
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, context="C_UnwrapKeyAuthenticated")
     return key_handle.value
 
 
