@@ -13,7 +13,11 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.testcases._hss_known_answer import VERIFY_FUNCTIONS, check_hss_signature
+from pkcs11_check.testcases._stateful_known_answer import (
+    HSS,
+    VERIFY_FUNCTIONS,
+    check_published_signature,
+)
 from pkcs11_check.testcases.acvp.acvp_loader import (
     load_acvp_vectors,
     require_acvp_vectors,
@@ -58,4 +62,4 @@ class TestLmsSigVer:
     ) -> None:
         """A genuine signature is accepted, a changed one is refused."""
         label = f"{vector['source']} {vector['vector_id']}"
-        check_hss_signature(p11_module_session, function, label=label, **vector)
+        check_published_signature(p11_module_session, function, scheme=HSS, label=label, **vector)

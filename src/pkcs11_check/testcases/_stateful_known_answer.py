@@ -1,13 +1,14 @@
-"""Judge HSS signatures: published ones, and those that the module makes.
+"""Judge signatures of HSS, XMSS and XMSS^MT: published ones, and those that the module makes.
 
 The key of a published signature is imported, so a module that cannot generate one is asked too.
-Its CKA_VALUE is the whole key: the numbers of levels and types are inside, and a template must
-not give them again (PKCS #11 v3.2, HSS public key objects).
+CKA_VALUE is the whole public key. The numbers of levels and types of an HSS key are inside, and
+a template must not give them again; the parameter set of the other two is an attribute as well
+(PKCS #11 v3.2, HSS public key objects, XMSS public key objects).
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from pkcs11_check.classification import fail_as, set_mechanism
 from pkcs11_check.raw.pack import mech_simple
@@ -16,12 +17,17 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_KEY_TYPE,
+    CKA_PARAMETER_SET,
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VERIFY,
     CKF_VERIFY,
     CKK_HSS,
+    CKK_XMSS,
+    CKK_XMSSMT,
     CKM_HSS,
+    CKM_XMSS,
+    CKM_XMSSMT,
     CKO_PUBLIC_KEY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
@@ -43,14 +49,37 @@ from pkcs11_check.testcases.conftest import (
     skip_without_function,
 )
 
-#: The functions that check a whole message. CKM_HSS takes no parts with C_VerifyInit.
+#: The functions that check a whole message. After C_VerifyInit these schemes take no parts.
 VERIFY_FUNCTIONS = ("C_Verify", "C_VerifySignature")
 
 
-def check_hss_signature(
+class Scheme(NamedTuple):
+    name: str
+    mechanism: int
+    key_type: int
+
+    @property
+    def mechanism_name(self) -> str:
+        return f"CKM_{self.name}"
+
+
+HSS = Scheme("HSS", int(CKM_HSS), int(CKK_HSS))
+SCHEMES = {
+    scheme.name: scheme
+    for scheme in (
+        HSS,
+        Scheme("XMSS", int(CKM_XMSS), int(CKK_XMSS)),
+        Scheme("XMSSMT", int(CKM_XMSSMT), int(CKK_XMSSMT)),
+    )
+}
+
+
+def check_published_signature(
     rs: Any,
     function: str,
     *,
+    scheme: Scheme,
+    parameter_set: int | None = None,
     public_key: bytes,
     message: bytes,
     signature: bytes,
@@ -60,41 +89,49 @@ def check_hss_signature(
     vector_id: str,
 ) -> None:
     """Import ``public_key`` and judge what ``function`` says about ``signature``."""
-    skip_unless_mechanism(rs, "HSS")
-    skip_unless_mechanism_flag(rs, CKM_HSS, int(CKF_VERIFY))
+    skip_unless_mechanism(rs, scheme.name)
+    skip_unless_mechanism_flag(rs, scheme.mechanism, int(CKF_VERIFY))
     if function == "C_VerifySignature":
         available = rs.raw.available_function_names()
         for name in (verify_signature.START, function):
             if name not in available:
                 skip_without_function(rs, name)
-    set_mechanism("HSS", operation=function, expect_success=genuine)
+    set_mechanism(scheme.name, operation=function, expect_success=genuine)
     key = create_object(
         rs.raw,
         rs.sh,
         {
             CKA_CLASS: CKO_PUBLIC_KEY,
-            CKA_KEY_TYPE: CKK_HSS,
+            CKA_KEY_TYPE: scheme.key_type,
             CKA_TOKEN: False,
             CKA_VERIFY: True,
             CKA_VALUE: public_key,
+            **({} if parameter_set is None else {CKA_PARAMETER_SET: parameter_set}),
         },
     )
     try:
         if function == "C_Verify":
             try:
-                verified = verify_single(rs.raw, rs.sh, key, CKM_HSS, message, signature)
+                verified = verify_single(rs.raw, rs.sh, key, scheme.mechanism, message, signature)
             except AssertionError as exc:
                 if genuine:
                     judge_refused_genuine(exc, label, source=source, vector_id=vector_id)
                 verified = signature_rejected_or_xfail(exc, label)
         else:
             verified = _verify_signature_first(
-                rs, key, message, signature, genuine=genuine, label=label, vector_id=vector_id
+                rs,
+                scheme,
+                key,
+                message,
+                signature,
+                genuine=genuine,
+                label=label,
+                vector_id=vector_id,
             )
         if genuine:
             require_verified(
                 verified,
-                mechanism=CKM_HSS,
+                mechanism=scheme.mechanism,
                 label=label,
                 operation=function,
                 made_by=source,
@@ -105,7 +142,7 @@ def check_hss_signature(
             require_rejected(
                 verified,
                 what=f"the wrong signature {label}",
-                mechanism="CKM_HSS",
+                mechanism=scheme.mechanism_name,
                 operation=function,
             )
     finally:
@@ -114,6 +151,7 @@ def check_hss_signature(
 
 def _verify_signature_first(
     rs: Any,
+    scheme: Scheme,
     key: int,
     message: bytes,
     signature: bytes,
@@ -124,7 +162,7 @@ def _verify_signature_first(
 ) -> bool:
     """C_VerifySignatureInit and C_VerifySignature. Every refusal but the two verdicts is judged."""
     step = verify_signature.START
-    rv = verify_signature.start(rs.raw, rs.sh, mech_simple(CKM_HSS), key, signature)
+    rv = verify_signature.start(rs.raw, rs.sh, mech_simple(scheme.mechanism), key, signature)
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         skip_without_function(rs, step)
     if rv == CKR_OK:
@@ -136,10 +174,10 @@ def _verify_signature_first(
         classify_negative_rv(
             rv,
             SIGNATURE_REJECT_RVS,
-            label=f"CKM_HSS: the wrong signature {label}",
+            label=f"{scheme.mechanism_name}: the wrong signature {label}",
             kind="crypto",
             operation=step,
-            mechanism="CKM_HSS",
+            mechanism=scheme.mechanism_name,
         )
         return False
     if rv in SIGNATURE_REJECT_RVS:

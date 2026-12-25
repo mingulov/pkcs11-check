@@ -1,4 +1,4 @@
-"""The published HSS signatures: what a faulty module gets, and what a correct unusual one."""
+"""The published stateful signatures: what a faulty module gets, and what a correct unusual one."""
 
 from __future__ import annotations
 
@@ -11,15 +11,16 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases import test_stateful_sigs as hss
-from pkcs11_check.testcases._hss_known_answer import VERIFY_FUNCTIONS, require_hss_signature
+from pkcs11_check.testcases import test_stateful_sigs as stateful
 from pkcs11_check.testcases._hss_verify import hss_signature_is_valid
+from pkcs11_check.testcases._stateful_known_answer import VERIFY_FUNCTIONS, require_hss_signature
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.acvp.acvp_loader import has_acvp_inputs, load_acvp_vectors
 from tests._scripted_objects import ObjectStore, session
 
 VALUE = int(ck.CKA_VALUE)
-VECTOR = hss._HSS_VECTORS[0]
+_OF_HSS = [vector for vector in stateful._PUBLISHED if vector["scheme"] == "HSS"]
+VECTOR = _OF_HSS[0]
 
 
 @pytest.fixture(autouse=True)
@@ -80,7 +81,7 @@ class _Module(ObjectStore):
 def _ask(fault: str, message: str, function: str, module: _Module | None = None) -> None:
     module = module or _Module(fault)
     try:
-        hss.TestHSSKnownAnswers().test_signature_of_the_standard(
+        stateful.TestPublishedSignatures().test_published_signature(
             session(module), VECTOR, message, function
         )
     finally:
@@ -158,7 +159,7 @@ def test_the_host_judges_what_c_sign_made() -> None:
     assert {record.operation for record in C.get_records()} <= {"C_GetAttributeValue", None}
 
 
-@pytest.mark.parametrize("vector", hss._HSS_VECTORS, ids=lambda vector: str(vector["id"]))
+@pytest.mark.parametrize("vector", _OF_HSS, ids=lambda vector: str(vector["id"]))
 def test_the_host_verifies_the_vectors_of_the_standard(vector: dict[str, Any]) -> None:
     message, signature, key = (
         bytes.fromhex(vector[f"{part}_hex"]) for part in ("message", "signature", "public_key")
@@ -186,3 +187,27 @@ def test_the_host_agrees_with_every_vector_of_nist(algorithm: str) -> None:
         message = bytes.fromhex(vector["input"]["message"])
         genuine = hss_signature_is_valid(key, message, signature)
         assert genuine is vector["expected"]["testPassed"], vector["_vector_id"]
+
+
+@pytest.mark.parametrize("scheme", ["XMSS", "XMSSMT"])
+def test_the_key_of_xmss_is_imported_with_its_parameter_set(scheme: str) -> None:
+    """The host cannot verify these, so the fake only tells what it was given."""
+    (vector,) = (each for each in stateful._PUBLISHED if each["scheme"] == scheme)
+    given: list[Any] = []
+
+    class Telling(_Module):
+        def _verdict(self, message: bytes, signature: bytes) -> int:
+            given.append((self.objects[self.key], message, signature))
+            return int(ck.CKR_OK if message == b"\x25" else ck.CKR_SIGNATURE_INVALID)
+
+    module = Telling()
+    for message in ("genuine", "changed"):
+        stateful.TestPublishedSignatures().test_published_signature(
+            session(module), vector, message, "C_Verify"
+        )
+    (key, _, signature), _changed = given
+    assert key[int(ck.CKA_PARAMETER_SET)] == bytes(ck.CK_ULONG(1))
+    assert key[int(ck.CKA_KEY_TYPE)] == bytes(ck.CK_ULONG(getattr(ck, f"CKK_{scheme}")))
+    # PKCS #11 v3.2, table "XMSS Public Key Object Attributes", and RFC 8391, section 5.3.
+    assert key[VALUE][:4] == b"\0\0\0\1" and len(key[VALUE]) == 4 + 2 * 32
+    assert len(signature) == {"XMSS": 2500, "XMSSMT": 4963}[scheme]
