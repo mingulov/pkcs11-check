@@ -361,6 +361,20 @@ separately. A bare keyword such as `256` can catch a vector number from another 
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
 
+### Name one test file
+
+`test` and `list-tests` take paths and node-ids of tests. A name that does not
+exist as a path is looked for in the installed test cases, with or without
+`testcases/`, so these work in any folder:
+
+```bash
+uv run pkcs11-check list-tests test_digest.py
+uv run pkcs11-check test --module ./module.so testcases/test_slot.py wycheproof
+```
+
+If your current folder has a file or folder with that name, it is used. A node-id
+from `results.json` or a report, which has no slash at the start, works too.
+
 ### When a test file moves to another directory
 
 A release can move a whole test file. The move is recorded in the package, and
