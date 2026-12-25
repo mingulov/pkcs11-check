@@ -181,6 +181,7 @@ from pkcs11_check.core.file_runner import (
     _run_artifact_guard_paths,
     announce_provisioning,
     announce_run_limits,
+    append_junit_error_case,
     append_junit_incomplete_case,
     append_junit_run_limits,
     discover_auto_isolation_units,
@@ -2566,6 +2567,11 @@ def _where_the_results_are(
     if resumable:
         text += " When the cause is gone, the same command with --resume continues from there."
     return text
+
+
+def _refused_end(units: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The errors after the last test, such as a refused last C_Finalize: pytest shows none."""
+    return [test for unit in units for test in unit.get("tests", ()) if test.get("lifecycle")]
 
 
 def _where_the_records_are(log: Path) -> str:
@@ -8052,6 +8058,9 @@ def test_command(
             announce_run_limits([detail], coverage)
             if output == "junit":  # a report of an incomplete run gets it when it is written
                 append_junit_run_limits(junit_path, [detail], coverage)
+                for test in _refused_end([detail]):
+                    message = str(test.get("longrepr"))
+                    append_junit_error_case(junit_path, str(test["nodeid"]), "error", message)
                 if not_run and evidence_complete:
                     append_junit_incomplete_case(junit_path, stopped_text(not_run))
             if (
@@ -8079,25 +8088,28 @@ def test_command(
         # branch reads its assembled summary; rich/junit assemble the same
         # units in memory (identical grouping, no write).
         none_incomplete = False
+        end_errors: list[Mapping[str, Any]] = []
         if assembled_payload is not None:
             summary = assembled_payload.get("summary")
             none_incomplete = bool(
                 isinstance(summary, Mapping) and summary.get("incomplete", False)
             )
+            end_errors = _refused_end(assembled_payload.get("units", ()))
         elif none_scan is not None and raw_exit_code in {0, 1, 2, 3, 4}:
             file_counts, markers_by_target, completion = none_scan
             assert detail is not None
-            _, none_summary = _assemble_none_units(
+            none_units, none_summary = _assemble_none_units(
                 detail,
                 file_counts=file_counts,
                 markers_by_target=markers_by_target,
                 completion=completion,
             )
             none_incomplete = bool(none_summary.get("incomplete", False))
+            end_errors = _refused_end(none_units)
         if public_exit_code == 0 and none_incomplete:
             public_exit_code = 1
         # pytest itself has shown the totals and the failed tests.
-        end = []
+        end = _failed_test_lines({"units": [{"tests": end_errors}]}, None)
         if incomplete_cause or none_incomplete:
             cause = incomplete_cause or "reported units are incomplete"
             end.append(f"INCOMPLETE non-isolated pytest run: {cause}")

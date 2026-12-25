@@ -1583,19 +1583,24 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
 
     Returns ``False``, leaving the file alone, when it cannot be read as JUnit.
     """
+    return append_junit_error_case(path, "<run>", "incomplete", message)
+
+
+def append_junit_error_case(path: Path, name: str, kind: str, message: str) -> bool:
+    """Add an error that belongs to no test of a finished JUnit file, as above."""
     tree, suite = _read_junit(path)
     if tree is None or suite is None:
         return False
     try:
-        totals = {name: int(suite.get(name) or 0) + 1 for name in ("tests", "errors")}
+        totals = {key: int(suite.get(key) or 0) + 1 for key in ("tests", "errors")}
     except ValueError:
         return False
     case = ET.SubElement(
-        suite, "testcase", {"classname": "pkcs11-check", "name": "<run>", "time": "0.000"}
+        suite, "testcase", {"classname": "pkcs11-check", "name": name, "time": "0.000"}
     )
-    ET.SubElement(case, "error", {"type": "incomplete", "message": message})
-    for name, total in totals.items():
-        suite.set(name, str(total))
+    ET.SubElement(case, "error", {"type": kind, "message": _junit_sanitize_xml_text(message)})
+    for key, total in totals.items():
+        suite.set(key, str(total))
     _write_whole_xml(path, tree)
     return True
 

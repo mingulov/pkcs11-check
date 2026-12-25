@@ -233,6 +233,9 @@ from pkcs11_check.core._report_writers import (
     _junit_case_identity as _junit_case_identity,
 )
 from pkcs11_check.core._report_writers import (
+    append_junit_error_case as append_junit_error_case,
+)
+from pkcs11_check.core._report_writers import (
     append_junit_incomplete_case as append_junit_incomplete_case,
 )
 from pkcs11_check.core._report_writers import (

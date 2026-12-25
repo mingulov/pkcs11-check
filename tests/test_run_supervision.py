@@ -96,6 +96,39 @@ def test_the_notice_of_a_missing_function_is_in_every_output(tmp_path: Path, out
         assert len(texts) == 1 and said in texts[0]
 
 
+# The module of a run whose tests are over refuses the last C_Finalize.
+LAST_FINALIZE = """
+from collections import Counter
+from pkcs11_check import plugin
+
+class Raw:
+    call_log, used_mechanisms = {}, set()
+    mechanism_counts, mechanism_rv_counts = Counter(), {}
+    def available_function_names(self): return set()
+    def C_Finalize(self, reserved): return 5
+
+def pytest_collection_finish(session): session.config.stash[plugin._RAW_INSTANCE] = Raw()
+"""
+
+
+@pytest.mark.parametrize("output", ["rich", "junit", "json"])
+def test_a_refused_last_c_finalize_is_said_in_every_output(tmp_path: Path, output: str) -> None:
+    (tmp_path / "conftest.py").write_text(LAST_FINALIZE, encoding="utf-8")
+    file = tmp_path / f"out.{output}"
+    more = [] if output == "rich" else ["--output-file", str(file)]
+    done = _run(tmp_path, CLEAN, "-o", output, *more)
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    first = lines.index("Failed and crashed tests (1):")
+    said = "C_Finalize returned CKR_GENERAL_ERROR (0x00000005)"
+    assert lines[first + 1] == f"  ERROR C_Finalize::teardown: {said}"
+    if output == "junit":
+        suite = next(ET.parse(file).getroot().iter("testsuite"))
+        assert (suite.get("tests"), suite.get("errors")) == ("3", "1")
+        ((case, error),) = [(c, e) for c in suite.iter("testcase") for e in c.findall("error")]
+        assert (case.get("name"), error.get("message")) == ("C_Finalize::teardown", said)
+
+
 def _leftovers(folder: Path) -> list[str]:
     names = [path.name for path in (folder / "out").iterdir()]
     return [name for name in names if name.startswith(("pkcs11-check-jsonl", "pkcs11-check-prev"))]
