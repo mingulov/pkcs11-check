@@ -633,7 +633,11 @@ Flags: `--report-log` (path, or `NAME=path`, repeatable), `--results-json` (opti
 forms, for the totals and for crash and timeout findings; without it the report says
 "passed unknown"), `--provider` (names the provider for the single bare-path
 form; a plain name, because the files get it), `--out` (output directory), `--module-issues PATH` (known-issue enrichment; overrides
-`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2). Writes `<provider>.md` + `<provider>.jsonl` per provider, and
+`PKCS11_CHECK_MODULE_ISSUES` env; a named file that cannot be read is an error, exit 2).
+
+Writes for each provider `<provider>.md`, the report; `<provider>.xfail.md`, all expected
+failures by function, mechanism and return code (the report shows the most frequent ones); and
+`<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 

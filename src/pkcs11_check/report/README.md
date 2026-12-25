@@ -19,7 +19,7 @@ report.jsonl + results.json
    render.py   compact severity-first markdown
         │  __main__.py   CLI: read inputs, write the output files
         ▼
-<provider>.md / <provider>.jsonl  (+ _index.md / _universal.md)
+<provider>.md / <provider>.xfail.md / <provider>.jsonl  (+ _index.md / _universal.md)
 ```
 
 - **extract** (`extract.py`) - reads the pytest report log, pulls each call-phase report's
@@ -32,14 +32,17 @@ report.jsonl + results.json
   reducer over raw phase records, so the two totals legitimately differ
   (a marker xfail has no classification; a teardown deviation classifies
   after a passing call).
-- **render** (`render.py`) - emits the compact provider markdown: a counts line, crash and fail
+- **render** (`render.py`) - emits the compact provider markdown: a line with the numbers of
+  tests as in `results.json`, a line with the numbers of records (a test can have several; every
+  other number in the report counts records), crash and fail
   sections ordered by severity (`🔴 CRITICAL` → `🟠 HIGH` → `🟡 MEDIUM` → `⚪ LOW`) grouped within
-  each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a single collapsed `🟡 deviations · xfail`
-  section (one count line per xfail reason with a top example, never the full enumeration), and `⚪`
+  each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations · xfail`
+  section (for each xfail reason the 15 most frequent functions, mechanisms and return codes with
+  one test each; all of them are in `<provider>.xfail.md`), and `⚪`
   one-liners for sanctioned-refusal compliance and the migration backlog; unclassified finding
   details remain in the severity-ranked fail sections rather than being folded into that count.
-  The migration-backlog count stays one line, keeping the report near one screen even at
-  thousands of findings.
+  The migration-backlog count stays one line, so the report stays short even at thousands of
+  findings.
 - **correlate** (`correlate.py`) - `enrich()` annotates each group in place with a triage
   `category` / `routing` (provider fails, including unclassified fail-closed evidence, map to
   `PROVIDER_BUG`/`PROVIDER_REPORT`; xfails map to reason-specific deviation routes; passes map to
@@ -74,7 +77,9 @@ Crash findings are not emitted in-test (the process is dead); they are built run
 ## Output files
 
 - `<provider>.md` - compact, severity-first markdown (the report).
+- `<provider>.xfail.md` - every expected failure by reason, function, mechanism and return code,
+  with a count and one test.
 - `<provider>.jsonl` - one enriched group per line (machine-readable backing data).
-- `_index.md` - counts table per provider + top universal themes + links (multi-provider only).
+- `_index.md` - counts of tests per provider (of records without `--results-json`) + top universal themes + links (multi-provider only).
 - `_universal.md` - full cross-provider correlation (universal themes + outliers) (multi-provider
   only).

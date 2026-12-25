@@ -489,10 +489,9 @@ Evidence-only (dropped-execution) units hold no test outcomes, so they contribut
 no `<testcase>` elements: a run whose only incompleteness is restored execution
 evidence renders a green suite (`failures="0"`, `errors="0"`) while exiting `1`.
 Gate on the exit status and `results.json`, not on XML alone, when that evidence
-matters. Rich console output likewise carries no execution detail; it prints a
-one-line `INCOMPLETE` diagnostic when incompleteness flips an otherwise-green
-run to `1` (already-failing runs print no line; the line does not attribute
-the cause; re-run with `--output json` for detail).
+matters. The console carries no execution detail either. For every incomplete run,
+with any `--output`, it has at least one line that starts with `INCOMPLETE` and gives
+the reason (the text is for people and can change; `results.json` has the detail).
 
 ### Sharded runs
 `pkcs11-check shard-units` assigns whole files. With selectors, it projects

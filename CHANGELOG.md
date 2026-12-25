@@ -238,8 +238,10 @@ Which tests run:
 - A default run sends one wrong user PIN. See "Wrong PINs that a run sends"
   in `docs/commands.md`.
 - Totals rise: a skipped file is now counted once per case.
-- With `--isolation auto` or `file`, the end of a run lists the failed and
-  crashed tests (at most 50). In a log, names are no longer cut at 80 columns.
+- With `--isolation auto` or `file`, a run ends with the same lines for every
+  `--output`: the failed and crashed tests (at most 50), the totals, why the run
+  is incomplete, and where the reports are. Before, a run with `--output json`
+  showed none of it. In a log, names are no longer cut at 80 columns.
 
 ### Changed reports and exit codes
 
@@ -405,6 +407,15 @@ New checks. A module that passed before can fail or xfail them:
 - With `--isolation auto` or `file`, disabled tests of class targets ran.
 - `--isolation none` reported every clean run as incomplete.
 - `pkcs11-check-report` could present a broken-off run as complete.
+- The first line of the conformance report counts tests, as `results.json` does.
+  Before, "passed" counted tests, and "fail", "crash" and "xfail" beside it
+  counted records, of which one test can have several. Numbers of records are
+  now called so.
+- The conformance report counts the expected failures by function, mechanism
+  and return code, with one test each. Before, it had one example for each kind.
+  The new file `<provider>.xfail.md` has all of them.
+- A failure that no test classified stands in the conformance report with the
+  message of the error. Before, it was only a file and a line.
 - `pkcs11-check-report` without `--results-json` said "passed 0/0" and too few
   crashes. It now says "passed unknown". An output folder that it cannot write
   to, or a provider name that is a path, is an error with exit code 2.

@@ -14,7 +14,8 @@ Multiple providers (repeat ``--report-log NAME=path``; ``--results-json`` too)::
 
 Also callable as ``python -m pkcs11_check.report``.
 
-For each provider this writes ``<out>/<provider>.md`` (render) and
+For each provider this writes ``<out>/<provider>.md`` (render),
+``<out>/<provider>.xfail.md`` (all expected failures) and
 ``<out>/<provider>.jsonl`` (one enriched group per line). With more than one
 provider it also writes ``<out>/_index.md`` (counts table + top themes + links)
 and ``<out>/_universal.md`` (cross-provider correlation).
@@ -54,7 +55,7 @@ from pkcs11_check.report.extract import (
 from pkcs11_check.report.extract import (
     extract_groups,
 )
-from pkcs11_check.report.render import render_provider
+from pkcs11_check.report.render import render_provider, render_xfails, xfail_file_name
 
 _DISCLAIMER = (
     "> These are pkcs11-check's observations under a software-token threat model"
@@ -463,6 +464,11 @@ def _write_provider(
     (out_dir / f"{provider}.md").write_text(
         _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
     )
+    (out_dir / xfail_file_name(provider)).write_text(
+        _DISCLAIMER + "\n\n" + render_xfails(provider, groups),
+        encoding="utf-8",
+        errors=UNENCODABLE,
+    )
     with (out_dir / f"{provider}.jsonl").open("w", encoding="utf-8", errors=UNENCODABLE) as fh:
         for group in groups:
             fh.write(json.dumps(group, sort_keys=True, ensure_ascii=False) + "\n")
@@ -472,23 +478,29 @@ def _write_index(
     provider_groups: dict[str, list[dict[str, Any]]],
     correlation: dict[str, Any],
     out_dir: Path,
+    *,
+    summaries: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
     lines = [
         _DISCLAIMER,
         "",
         "# conformance index",
         "",
-        "| provider | fail | xfail | crash | migration backlog |",
+        "| provider | failed | xfailed | crashed | migration backlog |",
         "|---|---|---|---|---|",
     ]
     for provider in sorted(provider_groups):
-        # health.outcome_counts is the single source of truth, matching each
-        # provider header: `unclassified` is a separately visible migration-backlog
-        # subset of the provider fail total.
+        # Tests as results.json counts them. Without it there are only records, see the report.
+        # `unclassified` is a separately visible migration-backlog subset of the fail records.
         c = health.outcome_counts(provider_groups[provider])
+        summary = (summaries or {}).get(provider) or {}
+        cells = [
+            str(summary[key]) if key in summary else health.records(c[records])
+            for key, records in (("failed", "fail"), ("xfailed", "xfail"), ("crashed", "crash"))
+        ]
         lines.append(
-            f"| [{provider}]({provider}.md) | {c['fail']} | {c['xfail']} | "
-            f"{c['crash']} | {c['unclassified']} |"
+            f"| [{provider}]({provider}.md) | {' | '.join(cells)} | "
+            f"{health.records(c['unclassified'])} |"
         )
     lines.append("")
     lines.append("## top universal themes")
@@ -668,7 +680,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if len(provider_groups) > 1:
             correlation = correlate(provider_groups)
-            _write_index(provider_groups, correlation, out_dir)
+            summaries = {name: payload.get("summary") or {} for name, payload in payloads.items()}
+            _write_index(provider_groups, correlation, out_dir, summaries=summaries)
             _write_universal(correlation, out_dir)
     except OSError as exc:
         print(

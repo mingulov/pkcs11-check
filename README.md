@@ -135,12 +135,22 @@ token from scratch, run the suite, and read the results.
 ### Saving a report
 
 By default `pkcs11-check test` prints a human-readable summary and keeps **no**
-report file. In isolated runs, **Scheduler units** count files or individual
-targets completed by the runner. A unit can finish successfully even if all
-its cases were skipped. **Report counters** use the same outcome counts as
-the report, including any harness or recovery diagnostics. **Pre-execution**
-explains a subset of those skips, not extra cases. A proved-empty unit adds no
-skips; missing or incomplete evidence is not a zero.
+report file. Every run with `--isolation auto` or `file` ends with the same lines,
+whatever report it writes:
+
+- **Failed and crashed tests**: their names, at most 50. A process that something
+  outside ended is `KILLED`, not `CRASHED`.
+- **Report counters**: the same outcome counts as in the report, including any
+  harness or recovery diagnostics. `crash_limited` are tests that did not run
+  because their file had crashed too often.
+- **Pre-execution**: a subset of those skips, not extra cases. A proved-empty unit
+  adds no skips; missing or incomplete evidence is not a zero.
+- **INCOMPLETE**: only if tests have no result, with the reason.
+- **Scheduler units**: files or individual targets completed by the runner. A unit
+  can finish successfully even if all its cases were skipped.
+- **Reports**: the files that were written.
+
+With `--isolation none`, pytest prints the totals and the failures itself.
 
 To save a machine-readable report, add `--output json` and `--output-file`. The
 files are written next to the path you give:

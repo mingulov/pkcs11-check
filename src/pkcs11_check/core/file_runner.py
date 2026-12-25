@@ -26,6 +26,7 @@ from typing import IO, Any, Literal
 
 from rich.console import Console
 from rich.markup import escape
+from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
 from pkcs11_check.core._counters_durability import (
@@ -363,7 +364,13 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     _extract_option_value as _extract_option_value,
 )
-from pkcs11_check.core._run_units import _failed_test_lines, _report_counter_lines
+from pkcs11_check.core._run_units import (
+    _failed_test_lines,
+    _incomplete_lines,
+    _report_counter_lines,
+    _reports_line,
+    _unit_totals_line,
+)
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
 )
@@ -2920,7 +2927,7 @@ def _exit_code_for_no_pending_units(
     )
     # Nothing is pending, yet a unit can be without a result: the counter barrier of a
     # resumed run refuses to rerun a unit whose earlier process may still be alive.
-    reports_incomplete = False
+    output_state = state
     coverage_data: dict[str, Any] | None = None
     if report_config is not None:
         call_counters_data: dict[str, Any] | None = None
@@ -3073,8 +3080,6 @@ def _exit_code_for_no_pending_units(
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
                 _append_run_errors_to_junit(report_config.junit_path, without_result, None)
-            reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
-            _print_lines(console, _failed_test_lines(results_payload, report_config.output_path))
         else:
             write_isolated_report(
                 report_config,
@@ -3084,12 +3089,8 @@ def _exit_code_for_no_pending_units(
             )
             if report_config.output_format == "junit":
                 _append_run_errors_to_junit(report_config.output_path, without_result, None)
-            reports_incomplete = _payload_incomplete_for_details(
-                output_state,
-                merged_details,
-                owner_aliases,
-                console=console,
-                report=report_config.output_path,
+            results_payload = _build_isolated_json_payload(
+                output_state, per_unit_details=merged_details, owner_aliases=owner_aliases
             )
     else:
         inline_report_records_by_unit = {
@@ -3113,15 +3114,13 @@ def _exit_code_for_no_pending_units(
             ),
             collected_items or (),
         )
-        reports_incomplete = _payload_incomplete_for_details(
-            state, merged_details, owner_aliases, console=console
+        results_payload = _build_isolated_json_payload(
+            state, per_unit_details=merged_details, owner_aliases=owner_aliases
         )
     announce_run_limits(merged_details.values(), coverage_data)
-    _print_tests_without_result(console, without_result, isolation_hint=isolation_hint)
-    reports_incomplete = reports_incomplete or without_result.total > 0
-    if reports_incomplete and resume_exit_code == 0 and report_config is None:
-        console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
-    if reports_incomplete:
+    gaps = _tests_without_result(without_result, isolation_hint=isolation_hint)
+    _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
+    if results_payload["summary"]["incomplete"] or without_result.total > 0:
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
     if units:
         if without_result.units:
@@ -3140,34 +3139,35 @@ def _exit_code_for_no_pending_units(
     return resume_exit_code
 
 
-def _payload_incomplete_for_details(
+def _print_end_of_run(
+    console: Console,
+    payload: Mapping[str, Any],
     state: FileRunState,
-    details: dict[str, dict[str, Any]],
-    owner_aliases: _ReportOwnerAliases | None = None,
-    *,
-    console: Console | None = None,
-    report: Path | None = None,
-) -> bool:
-    """Whether units built from details would report incomplete (Task 3).
-
-    Builds the JSON payload in memory without writing anything, so non-JSON
-    report paths can apply the same exit rule as JSON ones. Selection,
-    coverage, counters, provenance, and run blocks never affect the flag.
-    """
-    payload = _build_isolated_json_payload(
-        state, per_unit_details=details, owner_aliases=owner_aliases
-    )
-    summary = payload.get("summary")
-    if console is not None and isinstance(summary, Mapping):
-        lines = _failed_test_lines(payload, report)
-        _print_lines(console, lines + _report_counter_lines(state, details, summary))
-    return bool(isinstance(summary, Mapping) and summary.get("incomplete", False))
+    details: Mapping[str, Mapping[str, Any]],
+    report_config: IsolatedReportConfig | None,
+    gaps: Sequence[str],
+) -> None:
+    """End every run with the same lines, whatever kind of report it writes."""
+    config = report_config
+    lines = _failed_test_lines(payload, config.output_path if config else None)
+    lines += _report_counter_lines(state, details, payload["summary"])
+    lines += _incomplete_lines(payload, gaps)
+    if state.results:
+        lines.append(_unit_totals_line(state))
+    if config is None:
+        lines.append(_reports_line())
+    else:
+        log = config.jsonl_path if config.jsonl_path and config.jsonl_path.exists() else None
+        lines.append(_reports_line(config.output_path, log, config.junit_path))
+    _print_lines(console, lines)
 
 
 def _print_lines(console: Console, lines: Iterable[str]) -> None:
     for line in lines:
         try:
-            console.print(line, markup=False, soft_wrap=True)
+            word, space, rest = line.partition(" ")
+            text = Text.assemble((word, "red" if word == "INCOMPLETE" else ""), space, rest)
+            console.print(text, soft_wrap=True)
         except (OSError, ValueError) as exc:
             # A closed output stream must not change the computed verdict.
             # Keep the calculation of the lines outside this I/O-only handler.
@@ -3197,6 +3197,7 @@ def _write_final_reports(
     profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
     workers: Mapping[str, Any] | None = None,
     without_result: WithoutResult = WithoutResult(),  # noqa: B008  # frozen
+    gaps: Sequence[str] = (),
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3216,7 +3217,7 @@ def _write_final_reports(
     quality_records = []
     quality_report_evidence = None
     merged_details = dict(per_unit_details)
-    reports_incomplete = False
+    output_state = state
     if report_config is not None:
         inline_report_records_by_unit: dict[str, Sequence[Mapping[str, Any]]] = {}
         for unit, records in state.report_records_by_unit.items():
@@ -3385,8 +3386,6 @@ def _write_final_reports(
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
                 _append_run_errors_to_junit(report_config.junit_path, without_result, workers)
-            reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
-            _print_lines(console, _failed_test_lines(results_payload, report_config.output_path))
         else:
             write_isolated_report(
                 report_config,
@@ -3396,12 +3395,8 @@ def _write_final_reports(
             )
             if report_config.output_format == "junit":
                 _append_run_errors_to_junit(report_config.output_path, without_result, workers)
-            reports_incomplete = _payload_incomplete_for_details(
-                output_state,
-                merged_details,
-                owner_aliases,
-                console=console,
-                report=report_config.output_path,
+            results_payload = _build_isolated_json_payload(
+                output_state, per_unit_details=merged_details, owner_aliases=owner_aliases
             )
     else:
         # No report configured (rich): no files to read the flag from, so
@@ -3434,28 +3429,26 @@ def _write_final_reports(
             ),
             collected_items or (),
         )
-        reports_incomplete = _payload_incomplete_for_details(
-            state, merged_details, owner_aliases, console=console
+        results_payload = _build_isolated_json_payload(
+            state, per_unit_details=merged_details, owner_aliases=owner_aliases
         )
     announce_run_limits(merged_details.values(), coverage_data)
-    return merged_details, reports_incomplete or without_result.total > 0
+    _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
+    incomplete = bool(results_payload["summary"]["incomplete"])
+    return merged_details, incomplete or without_result.total > 0
 
 
-def _print_units_without_result(
-    console: Console, units: int, tests: Sequence[int | None], *, stopped: bool
-) -> None:
-    """Say how many units have no final result and why; ``tests`` are their known tests."""
+def _units_without_result(units: int, tests: Sequence[int | None], *, stopped: bool) -> list[str]:
+    """How many units have no final result and why; ``tests`` are their known tests."""
     if not units:
-        return
+        return []
     known = [number for number in tests if number is not None]
     count = f" with {sum(known)} test(s)" if len(known) == len(tests) == units else ""
     why = "the run stopped at a failure" if stopped else "the run ended before they were finished"
-    console.print(f"[red]INCOMPLETE[/red] {units} test unit(s){count}: no final result, {why}")
+    return [f"{units} test unit(s){count}: no final result, {why}"]
 
 
-def _print_tests_without_result(
-    console: Console, without_result: WithoutResult, *, isolation_hint: bool
-) -> None:
+def _tests_without_result(without_result: WithoutResult, *, isolation_hint: bool) -> list[str]:
     """Say in one line that the end of a test process left tests without a final result."""
     if without_result.uncollected:
         left = f"tests in {without_result.uncollected} target(s) that could not be collected" + (
@@ -3464,9 +3457,9 @@ def _print_tests_without_result(
     elif without_result.tests:
         left = f"{len(without_result.tests)} test(s)"
     else:
-        return
+        return []
     hint = "; use --isolation auto" if isolation_hint else ""
-    console.print(f"[red]INCOMPLETE[/red] {left}: no final result, test process ended early{hint}")
+    return [f"{left}: no final result, test process ended early{hint}"]
 
 
 def _append_run_errors_to_junit(
@@ -5595,37 +5588,38 @@ def _run_isolated_pytest_units_impl(
         if profile_unstarted:
             left = replace(left, units=0)  # the report counts these as unstarted
         waiting = units_remaining_for_resume(units, state)
-        _print_units_without_result(
-            console,
+        gaps = _units_without_result(
             left.units,
             [None if (tests := tests_of(unit)) is None else len(tests) for unit in waiting],
             stopped=stopped is not None,
-        )
-        _print_tests_without_result(
-            console, left, isolation_hint=granularity == "file" and not stop_on_failure
+        ) + _tests_without_result(
+            left, isolation_hint=granularity == "file" and not stop_on_failure
         )
         if not _compare_files(state_file, state, console):
             exit_code = max(exit_code, 1)
-        merged_details, reports_incomplete = _write_final_reports(
-            per_unit_details=per_unit_details,
-            report_config=report_config,
-            state=state,
-            state_file=state_file,
-            collected_items=collected_items,
-            resume=resume,
-            executed_units=executed_units,
-            provenance=provenance,
-            parent_provenance_record=parent_provenance_record,
-            console=console,
-            on_summary_saved=on_summary_saved,
-            profile_unstarted_units=profile_unstarted,
-            profile_limit_reason=profile_limit_reason,
-            workers=pool.report() if pool is not None else None,
-            without_result=left,
-        )
+        try:
+            merged_details, reports_incomplete = _write_final_reports(
+                per_unit_details=per_unit_details,
+                report_config=report_config,
+                state=state,
+                state_file=state_file,
+                collected_items=collected_items,
+                resume=resume,
+                executed_units=executed_units,
+                provenance=provenance,
+                parent_provenance_record=parent_provenance_record,
+                console=console,
+                on_summary_saved=on_summary_saved,
+                profile_unstarted_units=profile_unstarted,
+                profile_limit_reason=profile_limit_reason,
+                workers=pool.report() if pool is not None else None,
+                without_result=left,
+                gaps=gaps,
+            )
+        except Exception:
+            _print_lines(console, _incomplete_lines({}, gaps))
+            raise
 
-    if exit_code == 0 and reports_incomplete and report_config is None:
-        console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     return _final_state_exit_code(state, exit_code, merged_details, reports_incomplete)
 
 
