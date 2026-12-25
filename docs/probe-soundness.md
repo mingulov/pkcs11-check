@@ -120,6 +120,39 @@ When the oversized magnitude is a **scalar value** in a correctly-sized struct
 under-provisioned. The module must validate/reject; a crash is a real
 internal-arithmetic bug. Keep these as-is.
 
+## Every call is watched for writes beside a buffer
+
+The call layer (`raw/red_zones.py`) gives the module a copy of each output buffer, list, number and
+information structure, and of each value in `C_GetAttributeValue`. A zone of 256 bytes with a known
+pattern stands in front of the copy and another one behind it. After the call both zones are
+compared, and so are the bytes that the caller has behind the length that it declared. A write
+there fails the test that made the call, as `self_contradiction`, whatever its own result is. What
+only goes to the module (data, PINs, templates, mechanism parameters) must be the same after the
+call; if not, the test fails as `wrong_result`. Data and output may be the same memory. The
+locations in a mechanism parameter that the standard calls an output are in a table there.
+
+Tests need nothing for this, and it works in probe processes too. It makes no further call to the
+module, takes a few microseconds for each call, and has no switch: without it the module would write
+into the memory of the test process, and a later test would pay for that.
+
+Not looked at, and counted by `red_zones.left_out()`: a buffer that is smaller than the length that
+the test declares, memory that Python did not allocate (a honeypot, a bad pointer on purpose),
+memory of unknown size (a cast of a part of a structure keeps no reference to the whole), and
+buffers that overlap in part. An output of more than 1 MiB is not copied: only the bytes that the
+caller has behind it are compared. Of data of more than 1 MiB only the two ends are compared. The
+parameter of a vendor-defined mechanism is left alone, because only the vendor knows what is output.
+
+What it cannot see:
+
+- Reading behind a buffer.
+- A write that is farther away than a zone. A write farther behind may hit the memory of the
+  process, as before.
+- A write behind an output inside a mechanism parameter (an IV, a tag, key material), or behind a
+  value in an inner template. The module gets the caller's own memory there.
+- Sessions with `CKF_ASYNC_SESSION`. The module keeps the pointers until `C_AsyncComplete`, so it
+  gets the caller's own memory.
+- Probes that call the module with plain `ctypes` (`_probes/raw_session.py`).
+
 ## Checklist before writing "unsound"
 
 - [ ] Did I make every caller buffer honest (mmap) and confirm the crash *disappears*?
