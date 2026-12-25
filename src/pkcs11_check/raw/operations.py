@@ -13,9 +13,9 @@ made them itself with the same mechanism, parameter and key, or it took the very
 this test. A test vector says it with `classification.set_mechanism`.
 
 C_EncapsulateKey, C_DecapsulateKey, C_UnwrapKey and C_DeriveKey do all in one call, which names the
-mechanism and the key. They are compared in the same way. Of the template of the new key only its
-class, type and length count: an error without a reason does not say that a label or a flag was
-the cause. The parameter of a derivation has to be the same, because it may be wrong too.
+mechanism and the key. Here only the same request counts, apart from the label and the ID of the
+new key: a token can have a policy for the attributes of a new key, and a limit for its size has
+two ends. The parameter of a derivation has to be the same too, because it may be wrong.
 
 This makes no call to the module, and keeps one entry for each kind.
 """
@@ -30,16 +30,15 @@ from . import key_login, known_state
 from .known_state import asks_for_login, is_known_key
 from .rv import NO_REASON_RVS, Asked, Work, last_call, this_test
 from .types_std import (
-    CK_ULONG,
-    CKA_CLASS,
-    CKA_KEY_TYPE,
-    CKA_VALUE_LEN,
+    CKA_ID,
+    CKA_LABEL,
     CKR_BUFFER_TOO_SMALL,
     CKR_OK,
 )
 
 _OK, _TOO_SMALL = int(CKR_OK), int(CKR_BUFFER_TOO_SMALL)
-_KIND_OF_KEY = frozenset({int(CKA_CLASS), int(CKA_KEY_TYPE), int(CKA_VALUE_LEN)})
+#: Names of an object. Everything else in a template can be the reason for a refusal.
+_ONLY_NAMES = frozenset({int(CKA_LABEL), int(CKA_ID)})
 
 
 class _Does(NamedTuple):
@@ -445,17 +444,17 @@ def _sealed_key(name: str, args: tuple[Any, ...]) -> tuple[tuple[object, ...], i
     return (about, parameter, hashlib.blake2b(sealed, digest_size=16).digest()), key
 
 
-def _new_key(template: Any, count: Any) -> dict[int, int] | None:
-    """Class, type and length that a template asks for, or None if it is not known."""
+def _new_key(template: Any, count: Any) -> dict[int, bytes] | None:
+    """What a template asks for, without the names of the key, or None if it is not known."""
     if template is None and _number(count) == 0:
         return {}
     parts = getattr(template, "_parts", None)
     if parts is None or len(parts) != _number(count):
         return None
     return {
-        int(part.attribute.type): int(part.storage.value)
+        int(part.attribute.type): b"" if part.storage is None else bytes(part.storage)
         for part in parts
-        if int(part.attribute.type) in _KIND_OF_KEY and isinstance(part.storage, CK_ULONG)
+        if int(part.attribute.type) not in _ONLY_NAMES
     }
 
 
@@ -475,10 +474,11 @@ def _work_of_whole(name: str, args: tuple[Any, ...]) -> Work | None:
         return None
     if name in _OPENS_A_SEALED_KEY:
         data = ()  # `_note_whole` compares it, together with the sealed key
-    size = new.pop(int(CKA_VALUE_LEN), None)
     asks = does.output is not None and not args[does.output]  # it proves nothing about the call
-    kind = (name, asks, mechanism, facts, data, *sorted(new.items()), size is None)
-    return Work(kind, (size or 0) + sum(_number(args[each]) for each in does.lengths))
+    # A token can have a policy for the new key, and a limit for its size at both ends. So
+    # another template or length is another request, and not more or less of the same.
+    lengths = tuple(_number(args[each]) for each in does.lengths)
+    return Work((name, asks, mechanism, facts, data, lengths, *sorted(new.items())), 0)
 
 
 def _note_whole(name: str, args: tuple[Any, ...], rv: int) -> None:

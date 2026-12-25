@@ -244,9 +244,15 @@ def test_a_whole_operation_that_worked_with_another_label(name: str, code: int) 
         {"key": 6},
         {"mechanism": int(ck.CKM_AES_ECB)},
         {"CKA_KEY_TYPE": ck.CKK_DES3},
-        {"CKA_VALUE_LEN": 64},  # perhaps a limit
+        {"CKA_VALUE_LEN": 64},  # perhaps a limit, which can have a lower end too
+        {"CKA_VALUE_LEN": 16},
+        {"CKA_SENSITIVE": False},  # perhaps a policy of the token
+        {"CKA_EXTRACTABLE": True},
+        {"CKA_TOKEN": True},
+        {"CKA_PRIVATE": False},
+        {"CKA_DECRYPT": True},
     ],
-    ids=["key", "mechanism", "type", "length"],
+    ids=lambda other: "-".join(map(str, *other.items())),
 )
 def test_another_whole_operation_contradicts_nothing(name: str, other: dict[str, Any]) -> None:
     module, raw = _whole_module()
