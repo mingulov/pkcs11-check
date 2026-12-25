@@ -7,10 +7,10 @@ while the operation is active, then completes the operation on possibly-freed
 state.  A conformant module either refuses the destroy, returns a clean error, or
 (snapshot-based) completes normally -- the one hard requirement is no crash.
 
-Output protocol lines (``DESTROY_RV:0x...``, ``SIGN_RV:0x...``, ``ENCRYPT_RV:0x...``,
-``EXPECTED:<hex>``, ``ENCRYPT_CT:<hex>``, ``SETUP_XFAIL:...`` etc.) are byte-identical
-to the original generated scripts so the parent (assert_subprocess_no_crash +
-classify_negative_rv + the ciphertext oracle) requires no changes.
+Output protocol lines: ``DESTROY_RV:0x...``, ``SIGN_RV:0x...``, ``ENCRYPT_RV:0x...``,
+``SETUP_XFAIL:...`` etc.; ``EXPECTED:<hex>`` is the right output, ``SIGN_OUT:<hex>``,
+``ENCRYPT_CT:<hex>`` and ``DECRYPT_OUT:<hex>`` the output after the destroy, and
+``EC_POINT:<hex>`` the public key of an ECDSA signature (empty: not readable).
 
 All probes run at Level.LOGIN; the parent forwards the PIN via
 ``run_probe(pin=pin_from_config(...))`` -> ``_P11CHECK_PIN`` (Invariant I3).
@@ -30,7 +30,7 @@ Dispatch on ``params.extra["probe"]``:
                        then C_Sign completed in session A (CWE-416 across sessions).
   ``"ecdsa_sign"``  -- EC private key destroyed between C_SignInit(CKM_ECDSA) and C_Sign.
   ``"rsa_decrypt"`` -- RSA private key destroyed between C_DecryptInit(CKM_RSA_PKCS) and
-                       C_Decrypt (invalid 256-zero-byte ciphertext; clean error acceptable).
+                       C_Decrypt of a ciphertext made here with the public key.
   ``"closed_session"`` -- AES session key of session A, read and used from session B after
                        C_CloseSession(A) destroyed it; the same calls work before the close.
 """
@@ -38,11 +38,13 @@ Dispatch on ``params.extra["probe"]``:
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import hmac
 import sys
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -68,6 +70,8 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_MODULUS,
+    CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -156,6 +160,42 @@ def _setup_aes_mech(mech: CK_MECHANISM, ckm_val: int, keepalive: list[Any]) -> N
         keepalive.append(gcm_params)
 
 
+def _live_output(raw: Any, sh: int, op: str, mech: CK_MECHANISM, key: int, data: Any) -> None:
+    """Print as ``EXPECTED:<hex>`` what C_Sign, C_Encrypt or C_Decrypt gives with the live key."""
+    if getattr(raw, f"C_{op}Init")(sh, ctypes.byref(mech), key) != CKR_OK:
+        return
+    call = getattr(raw, f"C_{op}")
+    length = CK_ULONG(0)
+    if call(sh, data, len(data), None, ctypes.byref(length)) != CKR_OK or not length.value:
+        return
+    buffer = (ctypes.c_ubyte * length.value)()
+    if call(sh, data, len(data), buffer, ctypes.byref(length)) == CKR_OK:
+        print("EXPECTED:" + bytes(buffer[: length.value]).hex())
+
+
+def _expect_hmac(raw: Any, sh: int, mech: CK_MECHANISM, key: int, value: Any, data: Any) -> None:
+    """Print the right HMAC: computed here for the key value, else made with the live key."""
+    if value is None:
+        _live_output(raw, sh, "Sign", mech, key, data)
+    else:
+        print("EXPECTED:" + hmac.new(bytes(value), bytes(data), hashlib.sha256).hexdigest())
+
+
+def _read_public(raw: Any, sh: int, key: int, *attributes: int) -> list[bytes] | None:
+    """The public attributes of a key in one call, or None if the token does not give them."""
+    buffers = [(ctypes.c_ubyte * 1024)() for _ in attributes]
+    tmpl = (CK_ATTRIBUTE * len(attributes))()
+    for entry, attribute, buffer in zip(tmpl, attributes, buffers, strict=True):
+        entry.type = attribute
+        entry.pValue = ctypes.cast(buffer, ctypes.c_void_p)
+        entry.ulValueLen = len(buffer)
+    if raw.C_GetAttributeValue(sh, key, tmpl, len(attributes)) != CKR_OK:
+        return None
+    if not all(0 < entry.ulValueLen <= 1024 for entry in tmpl):
+        return None
+    return [bytes(b[: e.ulValueLen]) for b, e in zip(buffers, tmpl, strict=True)]
+
+
 def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """CKM_SHA256_HMAC key destroyed between C_SignInit and C_Sign."""
     raw = ctx.raw
@@ -188,6 +228,7 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     tmpl[4].ulValueLen = 1
 
     key = CK_OBJECT_HANDLE(0)
+    value: Any = key_bytes
     rv = raw.C_CreateObject(
         sh,
         ctypes.cast(tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
@@ -195,6 +236,7 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(key),
     )
     if rv != CKR_OK:
+        value = None
         generated = probe_generated_instead(
             rv,
             raw,
@@ -214,6 +256,8 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.mechanism = CKM_SHA256_HMAC
     mech.pParameter = None
     mech.ulParameterLen = 0
+    data = (ctypes.c_ubyte * 16)(*range(16))
+    _expect_hmac(raw, sh, mech, key.value, value, data)
     rv = raw.C_SignInit(sh, ctypes.byref(mech), key.value)
     if rv != CKR_OK:
         emit_setup_xfail("C_SignInit", rv, "C_SignInit(CKM_SHA256_HMAC) failed")
@@ -226,7 +270,6 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
 
     # --- C_Sign on possibly-freed state ---
-    data = (ctypes.c_ubyte * 16)(*range(16))
     sig_len = CK_ULONG(0)
     sign_rv = raw.C_Sign(sh, data, 16, None, ctypes.byref(sig_len))
     print(f"SIGN_RV:0x{sign_rv:08x}")
@@ -234,16 +277,18 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         sig_buf = (ctypes.c_ubyte * sig_len.value)()
         sign_rv2 = raw.C_Sign(sh, data, 16, sig_buf, ctypes.byref(sig_len))
         print(f"SIGN_RV2:0x{sign_rv2:08x}")
+        if sign_rv2 == CKR_OK:
+            print("SIGN_OUT:" + bytes(sig_buf[: sig_len.value]).hex())
 
     cleanup()
 
 
-def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str, *, with_oracle: bool) -> None:
+def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str) -> None:
     """AES key destroyed mid-operation; ``op`` is ``"Encrypt"`` or ``"Decrypt"``.
 
-    When ``with_oracle`` is True (Encrypt only) the expected ciphertext is captured
-    with the live key first and printed as ``EXPECTED:<hex>``; the post-destroy
-    ciphertext is printed as ``ENCRYPT_CT:<hex>`` so the parent can compare them.
+    The output of the live key is printed first as ``EXPECTED:<hex>``, the output after
+    the destroy as ``ENCRYPT_CT:<hex>`` or ``DECRYPT_OUT:<hex>``, so that the parent can
+    compare them. The input of the GCM decryption is a wrong tag: it has no right output.
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
@@ -271,20 +316,12 @@ def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str, *, with_oracle: 
 
     keepalive: list[Any] = []
 
-    if with_oracle and op == "Encrypt":
-        # --- oracle: encrypt with live key to capture EXPECTED ciphertext ---
+    data = (ctypes.c_ubyte * 16)(*range(16))
+    wrong_tag = op == "Decrypt" and ckm_val == CKM_AES_GCM
+    if not wrong_tag:
         mech_ref = CK_MECHANISM()
         _setup_aes_mech(mech_ref, ckm_val, keepalive)
-        rv_ref = raw.C_EncryptInit(sh, ctypes.byref(mech_ref), aes_key)
-        if rv_ref == CKR_OK:
-            plain_ref = (ctypes.c_ubyte * 16)(*range(16))
-            exp_len = CK_ULONG(0)
-            rv_ref2 = raw.C_Encrypt(sh, plain_ref, 16, None, ctypes.byref(exp_len))
-            if rv_ref2 == CKR_OK and exp_len.value > 0:
-                exp_buf = (ctypes.c_ubyte * exp_len.value)()
-                rv_ref3 = raw.C_Encrypt(sh, plain_ref, 16, exp_buf, ctypes.byref(exp_len))
-                if rv_ref3 == CKR_OK:
-                    print("EXPECTED:" + bytes(exp_buf[: exp_len.value]).hex())
+        _live_output(raw, sh, op, mech_ref, aes_key, data)
 
     c_op_init = getattr(raw, f"C_{op}Init")
     c_op = getattr(raw, f"C_{op}")
@@ -299,28 +336,30 @@ def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str, *, with_oracle: 
         raise SystemExit(0)
     destroy_rv = raw.C_DestroyObject(sh, aes_key)
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
-    data = (ctypes.c_ubyte * 16)(*range(16))
     out_len = CK_ULONG(0)
     op_rv = c_op(sh, data, 16, None, ctypes.byref(out_len))
     print(f"{op_upper}_RV:0x{op_rv:08x}")
-    if op_rv == CKR_OK and out_len.value > 0:
+    # Without a plaintext the answer to the length query is 0, and the tag is still to check.
+    if op_rv == CKR_OK and (out_len.value > 0 or wrong_tag):
+        out_len.value = max(out_len.value, 16)
         out_buf = (ctypes.c_ubyte * out_len.value)()
         op_rv2 = c_op(sh, data, 16, out_buf, ctypes.byref(out_len))
         print(f"{op_upper}_RV2:0x{op_rv2:08x}")
-        if with_oracle and op == "Encrypt" and op_rv2 == CKR_OK:
-            print("ENCRYPT_CT:" + bytes(out_buf[: out_len.value]).hex())
+        if op_rv2 == CKR_OK:
+            prefix = "ENCRYPT_CT:" if op == "Encrypt" else "DECRYPT_OUT:"
+            print(prefix + bytes(out_buf[: out_len.value]).hex())
 
     cleanup()
 
 
 def _run_aes_encrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
-    """AES key destroyed between C_EncryptInit and C_Encrypt (with ciphertext oracle)."""
-    _aes_uaf(ctx, extra, "Encrypt", with_oracle=True)
+    """AES key destroyed between C_EncryptInit and C_Encrypt."""
+    _aes_uaf(ctx, extra, "Encrypt")
 
 
 def _run_aes_decrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """AES key destroyed between C_DecryptInit and C_Decrypt."""
-    _aes_uaf(ctx, extra, "Decrypt", with_oracle=False)
+    _aes_uaf(ctx, extra, "Decrypt")
 
 
 def _run_digest(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -690,6 +729,7 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     tmpl[4].ulValueLen = 1
 
     token_key = CK_OBJECT_HANDLE(0)
+    value: Any = key_bytes
     rv = raw.C_CreateObject(
         sh,
         ctypes.cast(tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
@@ -697,6 +737,7 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         ctypes.byref(token_key),
     )
     if rv != CKR_OK:
+        value = None
         generated = probe_generated_instead(
             rv,
             raw,
@@ -733,6 +774,8 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.mechanism = CKM_SHA256_HMAC
     mech.pParameter = None
     mech.ulParameterLen = 0
+    data = (ctypes.c_ubyte * 16)(*range(16))
+    _expect_hmac(raw, signer, mech, token_key.value, value, data)
     rv = raw.C_SignInit(signer, ctypes.byref(mech), token_key.value)
     if rv != CKR_OK:
         emit_setup_xfail("C_SignInit", rv, "C_SignInit(CKM_SHA256_HMAC) in session A failed")
@@ -746,7 +789,6 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
 
     # --- C_Sign in session A (operation may reference freed/invalid key) ---
-    data = (ctypes.c_ubyte * 16)(*range(16))
     sig_len = CK_ULONG(0)
     xsession_rv = raw.C_Sign(signer, data, 16, None, ctypes.byref(sig_len))
     print(f"XSESSION_SIGN_RV:0x{xsession_rv:08x}")
@@ -754,6 +796,8 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         sig_buf = (ctypes.c_ubyte * sig_len.value)()
         xsession_rv2 = raw.C_Sign(signer, data, 16, sig_buf, ctypes.byref(sig_len))
         print(f"XSESSION_SIGN_RV2:0x{xsession_rv2:08x}")
+        if xsession_rv2 == CKR_OK:
+            print("SIGN_OUT:" + bytes(sig_buf[: sig_len.value]).hex())
 
     # --- clean up session B and token object (best-effort; may already be gone) ---
     raw.C_DestroyObject(destroyer, token_key.value)
@@ -833,8 +877,6 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             raise SystemExit(0) from None
         raise
 
-    raw.C_DestroyObject(sh, pub_h)
-
     # --- C_SignInit with CKM_ECDSA ---
     mech = CK_MECHANISM()
     mech.mechanism = CKM_ECDSA
@@ -844,6 +886,7 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     if rv != CKR_OK:
         emit_setup_xfail("C_SignInit", rv, "C_SignInit(CKM_ECDSA) failed")
         raw.C_DestroyObject(sh, priv_h)
+        raw.C_DestroyObject(sh, pub_h)
         cleanup()
         raise SystemExit(0)
 
@@ -860,8 +903,26 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         sig_buf = (ctypes.c_ubyte * sig_len.value)()
         sign_rv2 = raw.C_Sign(sh, data, 32, sig_buf, ctypes.byref(sig_len))
         print(f"SIGN_RV2:0x{sign_rv2:08x}")
+        if sign_rv2 == CKR_OK:
+            print("SIGN_OUT:" + bytes(sig_buf[: sig_len.value]).hex())
+            point = _read_public(raw, sh, pub_h, CKA_EC_POINT)
+            print("EC_POINT:" + ("" if point is None else point[0].hex()))
 
+    raw.C_DestroyObject(sh, pub_h)
     cleanup()
+
+
+_RSA_PLAINTEXT = b"key destroyed during decryption"
+
+
+def _rsa_ciphertext(modulus: bytes, exponent: bytes) -> bytes | None:
+    """``_RSA_PLAINTEXT`` encrypted here for the public key, or None for no 2048-bit key."""
+    try:
+        numbers = rsa.RSAPublicNumbers(int.from_bytes(exponent), int.from_bytes(modulus))
+        blob = numbers.public_key().encrypt(_RSA_PLAINTEXT, padding.PKCS1v15())
+    except ValueError:
+        return None
+    return blob if len(blob) == 256 else None
 
 
 def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -882,6 +943,15 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             raise SystemExit(0) from None
         raise
 
+    # A wrong ciphertext may be answered with CKR_OK and random bytes (implicit rejection), so
+    # only a genuine one shows whether the right key was used.
+    ciphertext = (ctypes.c_ubyte * 256)(0)
+    public = _read_public(raw, sh, pub_h, CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+    if public is not None:
+        genuine = _rsa_ciphertext(*public)
+        if genuine is not None:
+            ciphertext = (ctypes.c_ubyte * 256)(*genuine)
+            print("EXPECTED:" + _RSA_PLAINTEXT.hex())
     raw.C_DestroyObject(sh, pub_h)
 
     # --- C_DecryptInit with CKM_RSA_PKCS ---
@@ -900,11 +970,7 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     destroy_rv = raw.C_DestroyObject(sh, priv_h)
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
 
-    # --- C_Decrypt on possibly-freed key reference (two-pass, modulus-sized zero input) ---
-    # 256 zero bytes is an invalid RSA-PKCS#1 v1.5 ciphertext; a clean decrypt error
-    # (e.g. CKR_FUNCTION_FAILED, CKR_ENCRYPTED_DATA_INVALID) is acceptable.  No crash is the
-    # only hard requirement.
-    ciphertext = (ctypes.c_ubyte * 256)(0)
+    # --- C_Decrypt on possibly-freed key reference (two-pass) ---
     dec_len = CK_ULONG(0)
     dec_rv = raw.C_Decrypt(sh, ciphertext, 256, None, ctypes.byref(dec_len))
     print(f"DECRYPT_RV:0x{dec_rv:08x}")
@@ -912,6 +978,8 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         dec_buf = (ctypes.c_ubyte * dec_len.value)()
         dec_rv2 = raw.C_Decrypt(sh, ciphertext, 256, dec_buf, ctypes.byref(dec_len))
         print(f"DECRYPT_RV2:0x{dec_rv2:08x}")
+        if dec_rv2 == CKR_OK:
+            print("DECRYPT_OUT:" + bytes(dec_buf[: dec_len.value]).hex())
 
     cleanup()
 
