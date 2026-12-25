@@ -11,21 +11,24 @@ CKR_ARGUMENTS_BAD must still fail loudly (provider signal preserved).
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
+    CKF_DECRYPT,
     CKF_END_OF_MESSAGE,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
     CKF_MULTI_MESSAGE,
     CKM_AES_CBC,
     CKR_ARGUMENTS_BAD,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_message_crypto
+from pkcs11_check.testcases import test_mech_message, test_message_crypto
 from tests._skip_assert import assert_skips
 
 _CT_FIXTURE = bytes((i + 1) % 256 for i in range(32))
@@ -59,8 +62,9 @@ def _fill(buf: Any, out_len: Any, data: bytes) -> None:
 class _FakeMessageRaw:
     """Fake token recording IV placement across the message-CBC legs."""
 
-    def __init__(self, *, init_rv: int = int(CKR_OK)) -> None:
+    def __init__(self, *, init_rv: int = int(CKR_OK), classic_decrypt: bytes = _PT_XVERIFY) -> None:
         self._init_rv = init_rv
+        self._classic_decrypt = classic_decrypt
         self.init_mechs: list[bytes | None] = []
         self.msg_params: list[bytes | None] = []
         self.msg_aads: list[bytes | None] = []
@@ -156,20 +160,25 @@ class _FakeMessageRaw:
     def C_Decrypt(self, _sh: int, _data: Any, _dl: int, out: Any, out_len: Any) -> int:  # noqa: N802
         # Must match the PKCS#11 entry-point name the recipe calls.
         if out is None:
-            out_len._obj.value = len(_PT_XVERIFY)
+            out_len._obj.value = len(self._classic_decrypt)
         else:
-            _fill(out, out_len, _PT_XVERIFY)
+            _fill(out, out_len, self._classic_decrypt)
         return int(CKR_OK)
 
 
 class _FakeRs:
-    def __init__(self, raw: _FakeMessageRaw, flags: set[int] | None = None) -> None:
+    def __init__(self, raw: Any, flags: set[int] | None = None) -> None:
         self.raw = raw
         self.sh = 1
         self._flags = (
             flags
             if flags is not None
-            else {int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT), int(CKF_MULTI_MESSAGE)}
+            else {
+                int(CKF_DECRYPT),
+                int(CKF_MESSAGE_ENCRYPT),
+                int(CKF_MESSAGE_DECRYPT),
+                int(CKF_MULTI_MESSAGE),
+            }
         )
 
     def has_mechanism(self, _name: str) -> bool:
@@ -250,11 +259,12 @@ def test_legs_skip_without_message_flags() -> None:
 
 def test_multipart_encrypt_routes_data_through_next() -> None:
     """Multipart encrypt: IV at Init/Begin, data via Next, AAD NULL/0 (#34)."""
-    raw = _FakeMessageRaw()
+    raw = _FakeMessageRaw(classic_decrypt=_PT_32)
     _run("test_message_encrypt_multipart", _FakeRs(raw))
-    assert len(raw.init_mechs) == 1
+    assert len(raw.init_mechs) == 2
     iv = raw.init_mechs[0]
     assert iv is not None and len(iv) == 16
+    assert raw.init_mechs[1] == iv  # C_Decrypt checks the ciphertext
     assert raw.begins == [(iv, None)]
     assert len(raw.nexts) == 2
     for _param, data in raw.nexts:
@@ -280,10 +290,17 @@ def test_multipart_decrypt_routes_data_through_next() -> None:
 def test_multipart_next_carries_end_of_message_flag() -> None:
     """Multipart legs pass CKF_END_OF_MESSAGE on every Next call (#34)."""
     for method in ("test_message_encrypt_multipart", "test_message_decrypt_multipart"):
-        raw = _FakeMessageRaw()
+        raw = _FakeMessageRaw(classic_decrypt=_PT_32)
         _run(method, _FakeRs(raw))
         assert raw.next_flags == [int(CKF_END_OF_MESSAGE)] * len(raw.nexts), method
         assert len(raw.nexts) == 2, method
+
+
+def test_multipart_encrypt_reports_a_wrong_ciphertext() -> None:
+    """What C_Decrypt makes of the ciphertext must be the plaintext."""
+    raw = _FakeMessageRaw(classic_decrypt=_PT_32[:-1] + b"B")
+    with pytest.raises(pytest.fail.Exception, match="does not match"):
+        _run("test_message_encrypt_multipart", _FakeRs(raw))
 
 
 def test_init_refusal_still_fails_loudly() -> None:
@@ -297,3 +314,65 @@ def test_init_refusal_still_fails_loudly() -> None:
         pytest.fail(f"expected a loud failure, got skip instead: {exc}")
     else:
         pytest.fail("expected AssertionError, method returned normally")
+
+
+class _BareInitRaw:
+    """A module that looks for the IV only in the message. ``answer`` is what it says then."""
+
+    def __init__(self, init_rv: int, answer: int) -> None:
+        self.init_rv, self.answer = init_rv, answer
+        self.messages: list[tuple[int, Any]] = []
+        self.finals = 0
+
+    def _init(self, *_args: Any) -> int:
+        return self.init_rv
+
+    def _message(self, _sh: int, _param: Any, size: int, aad: Any, *_args: Any) -> int:
+        self.messages.append((size, aad))
+        return self.answer
+
+    def _final(self, _sh: int) -> int:
+        self.finals += 1
+        return int(CKR_OK)
+
+    C_MessageEncryptInit = C_MessageDecryptInit = _init
+    C_EncryptMessage = C_DecryptMessage = _message
+    C_MessageEncryptFinal = C_MessageDecryptFinal = _final
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+@pytest.mark.parametrize("way", ["Encrypt", "Decrypt"])
+@pytest.mark.parametrize(
+    ("init_rv", "answer", "accepted"),
+    [
+        (CKR_MECHANISM_PARAM_INVALID, None, None),
+        (CKR_OK, CKR_MECHANISM_PARAM_INVALID, None),
+        (CKR_OK, CKR_ARGUMENTS_BAD, None),
+        (CKR_OK, CKR_OK, "Message"),
+    ],
+)
+def test_a_missing_iv_may_be_refused_by_the_init_or_by_the_message(
+    way: str, malformed: bool, init_rv: int, answer: int | None, accepted: str | None
+) -> None:
+    """The message has a parameter of its own, so an Init without the IV can be right."""
+    raw = _BareInitRaw(int(init_rv), int(answer or 0))
+
+    def judge() -> None:
+        test_mech_message._message_bad_param_init_must_reject(
+            _FakeRs(raw),  # type: ignore[arg-type]
+            entry=SimpleNamespace(mech_id=int(CKM_AES_CBC), mech_name="AES_CBC"),  # type: ignore[arg-type]
+            key=7,
+            init_name=f"C_Message{way}Init",
+            final_name=f"C_Message{way}Final",
+            malformed=malformed,
+            label=f"AES_CBC C_Message{way}Init",
+        )
+
+    if accepted is None:
+        judge()
+    else:
+        with pytest.raises(pytest.fail.Exception, match=f"C_{way}Message.*accepted invalid"):
+            judge()
+    asked = init_rv == CKR_OK
+    assert raw.messages == ([(int(malformed), None)] if asked else [])
+    assert raw.finals == int(asked)
