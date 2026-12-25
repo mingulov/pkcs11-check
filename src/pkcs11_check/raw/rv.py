@@ -61,17 +61,21 @@ class ObjectCall(NamedTuple):
 
     function: str
     mechanism: None = None
-    #: Class of the object, and its key or certificate type for a new one.
+    #: Class of the object, and its key or certificate type. For a search: the class it is for.
     object_class: object = None
     object_type: object = None
-    #: CKA_TOKEN and CKA_PRIVATE as the object was asked for, or None for the choice of the
-    #: module. For a copy: its new values, and in ``source`` those of the object it is of.
+    #: CKA_TOKEN and CKA_PRIVATE as the object was asked for. CKA_PRIVATE is None if that is
+    #: left to the module; CKA_TOKEN is false then. A copy has what it does not ask for from
+    #: the object it is of, which is described in ``source``.
     token: object = None
     private: object = None
     source: tuple[object, ...] = ()
     #: State of the session, see `known_state.session_state`. None also stands for a call of
     #: which something else is not known: it equals no other one, not even another None.
     session: tuple[object, ...] | None = None
+    #: The types of the attributes in the template that are not in `ORDINARY_ATTRIBUTES`. For
+    #: C_SetAttributeValue those of all: a module may let some of them be changed only.
+    attributes: tuple[int, ...] = ()
 
 
 class CkrAssertionError(AssertionError):
@@ -312,6 +316,11 @@ def last_asked(function: str, mechanism: int | None, rv: int) -> Asked:
     if seen is not None and seen[0][:2] == (function, mechanism) and seen[1] == int(rv):
         return seen[0]
     return Asked(function, mechanism)
+
+
+def last_object_call(function: str, rv: int) -> ObjectCall:
+    """What ``function`` was asked for, if it was the last call of this thread and gave ``rv``."""
+    return last_asked(function, None, rv).about or ObjectCall(function)
 
 
 def note_accepted(asked: Asked) -> None:

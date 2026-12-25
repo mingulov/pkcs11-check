@@ -280,16 +280,51 @@ def _handle(value: Any) -> int:
 
 
 def _about(name: str, args: tuple[Any, ...]) -> ObjectCall | None:
-    """What a call about an object asks for. A template is known to its recipe only."""
+    """What a call about an object asks for, or None if that is not known here.
+
+    The recipes describe a new object and a copy: only they know its template by value.
+    """
+    session = _handle(args[0])
+    state = known_state.session_state(session)
     if name == "C_FindObjectsInit":
-        return ObjectCall(name, session=known_state.session_state(_handle(args[0])))
+        types = _attribute_types(args[1], args[2])
+        its_class = _class_in(args[1])
+        if types is None or (its_class is None and int(CKA_CLASS) in types):
+            return None
+        return ObjectCall(
+            name,
+            object_class=its_class,
+            session=state,
+            attributes=known_state.unusual(types),
+        )
     if name not in ("C_DestroyObject", "C_SetAttributeValue"):
         return None
-    facts = known_state.object_facts.get(_handle(args[1]))
-    if facts is None:
+    facts = known_state.facts_of(session, _handle(args[1]))
+    types = () if name == "C_DestroyObject" else _attribute_types(args[2], args[3])
+    if facts is None or types is None:
         return None
-    state = known_state.session_state(_handle(args[0]))
-    return ObjectCall(name, object_class=facts[0], token=facts[1], private=facts[2], session=state)
+    return ObjectCall(name, None, *facts, session=state, attributes=types)
+
+
+def _attribute_types(template: Any, count: Any) -> tuple[int, ...] | None:
+    """The attribute types in a template, or None if it is not an array of that length.
+
+    Only memory that Python owns is read: a test may pass any address.
+    """
+    count = _handle(count)
+    if template is None and count == 0:
+        return ()
+    if not isinstance(template, ctypes.Array) or template._type_ is not CK_ATTRIBUTE:
+        return None
+    return tuple(sorted(int(each.type) for each in template)) if count == len(template) else None
+
+
+def _class_in(template: Any) -> int | None:
+    """The CKA_CLASS in a template that `pack` made."""
+    for each in getattr(template, "_packed", ()):
+        if each.attribute.type == CKA_CLASS and isinstance(each.storage, CK_ULONG):
+            return int(each.storage.value)
+    return None
 
 
 def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:

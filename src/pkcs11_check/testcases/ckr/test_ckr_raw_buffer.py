@@ -42,7 +42,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases._unjudged_refusal import missing_call, skip_missing
+from pkcs11_check.testcases._unjudged_refusal import missing_call, probe_session, skip_missing
 from pkcs11_check.testcases.ckr._subprocess import (
     names_undefined_code,
     parse_setup_refused_payload,
@@ -1510,7 +1510,13 @@ class TestBufferTooSmall:
             skip_missing(
                 "C_CreateObject is not supported by the module, nor another route to a key",
                 missing_call(
-                    ObjectCall("C_CreateObject", None, CKO_SECRET_KEY, CKK_GENERIC_SECRET)
+                    ObjectCall(
+                        "C_CreateObject",
+                        object_class=int(CKO_SECRET_KEY),
+                        object_type=int(CKK_GENERIC_SECRET),
+                        token=0,
+                        session=probe_session(pin_from_config(p11_config)),
+                    )
                 ),
             )
         _check_buffer_probe(

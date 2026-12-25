@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from pkcs11_check.raw.metadata_std import KEY_TYPE_NAMES, OBJECT_CLASS_NAMES
+from pkcs11_check.raw.metadata_std import ATTR_NAMES, KEY_TYPE_NAMES, OBJECT_CLASS_NAMES
 from pkcs11_check.raw.rv import ObjectCall
 from pkcs11_check.raw.types_std import CKO_CERTIFICATE, CKU_SO
 
@@ -30,10 +30,14 @@ def tag(call: ObjectCall) -> str:
         words.append(f"for {name}")
         if isinstance(object_type, int) and object_class != CKO_CERTIFICATE:
             words.append(KEY_TYPE_NAMES.get(object_type, f"type 0x{object_type:x}"))
-    object_words = (("private", call.private), ("token", call.token))
-    asked_for = [word for word, value in object_words if value]
+    # Without CKA_PRIVATE in the template the module chooses, and nothing is said about it.
+    asked_for = [] if call.private is None else ["private" if call.private else "public"]
+    asked_for += ["token"] if call.token else []
     if asked_for:
         words.append(f"as {' '.join(asked_for)} object")
+    if call.attributes:
+        names = (ATTR_NAMES.get(attr, f"attribute 0x{attr:x}") for attr in call.attributes)
+        words.append(f"with {' and '.join(dict.fromkeys(names))}")
     if call.session is not None:
         _slot, writable, user = call.session
         state = [] if writable else ["read-only"]
