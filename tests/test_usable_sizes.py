@@ -722,7 +722,9 @@ def test_a_request_has_one_name_in_every_process() -> None:
         "from pkcs11_check.testcases._usable_sizes import _digest;"
         "print(_digest((KeyUse.SIGN.name, 3, ((1, b'x'), (2, True)))))"
     )
-    done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
+    done = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, encoding="utf-8"
+    )
     asked = (_key_pairs.KeyUse.SIGN.name, 3, ((1, b"x"), (2, True)))
     assert done.stdout.strip() == sizes._digest(asked), done.stderr
 
