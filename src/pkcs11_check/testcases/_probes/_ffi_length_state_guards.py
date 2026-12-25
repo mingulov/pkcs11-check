@@ -9,10 +9,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-)
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKR_OK,
@@ -24,6 +21,7 @@ from pkcs11_check.testcases._probes._ffi_length_base import (
     _SetupRejected,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
 )

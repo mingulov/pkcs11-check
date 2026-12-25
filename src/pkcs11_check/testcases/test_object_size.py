@@ -11,12 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.recipes import (
-    create_object,
-    destroy_quietly,
-    gen_aes_key,
-    get_object_size,
-)
+from pkcs11_check.raw.recipes import create_object, destroy_quietly, get_object_size
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
@@ -31,6 +26,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,

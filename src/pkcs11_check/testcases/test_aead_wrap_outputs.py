@@ -16,13 +16,7 @@ from pkcs11_check.raw.pack import (
     mech_gcm_wrap,
     mech_gcm_wrap_generated_iv,
 )
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    get_mechanism_info,
-    read_attributes,
-    wrap_key,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info, read_attributes, wrap_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -57,6 +51,7 @@ from pkcs11_check.testcases._generated_iv import (
     fill_pattern,
     wrong_wrap_iv,
 )
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     is_known_error,
     skip_if_mech_param_unsupported,
@@ -199,7 +194,7 @@ def _is_trustworthy_value(value: Any) -> bool:
     """Return whether a recovered key value is safe to use as an equality oracle."""
     if value is MISSING_ATTRIBUTE:
         return False
-    return isinstance(value, bytes) and len(value) == 16
+    return isinstance(value, bytes) and len(value) == aes_len(128)
 
 
 def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
@@ -234,7 +229,7 @@ def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
         _validate_value(
             original,
             expected=None,
-            expected_len=16,
+            expected_len=aes_len(128),
             label=f"{mechanism}:target CKA_VALUE readback",
             mechanism=mechanism,
         )
@@ -274,7 +269,7 @@ def _target_records(case: _WrapCase, original: Any, start: int) -> list[C.Classi
     wrong = [record for record in mine if record.reason == "wrong_result"]
     if not wrong:
         mismatch = _validate_value(
-            original, expected=None, expected_len=16, label=label, mechanism=case.name
+            original, expected=None, expected_len=aes_len(128), label=label, mechanism=case.name
         )
         wrong = [] if mismatch is None else [mismatch]
     return wrong
@@ -355,7 +350,7 @@ def _check_wrap(
         mismatch = _validate_value(
             value,
             expected=original if _is_trustworthy_value(original) else None,
-            expected_len=16,
+            expected_len=aes_len(128),
             label=label,
             mechanism=case.name,
         )
@@ -465,12 +460,14 @@ def test_ccm_wrap_generated_nonce_roundtrip(
             "pNonce",
             lambda generator: mech_ccm_wrap_generated_nonce(
                 CKM_AES_CCM,
-                data_len=16,
+                data_len=aes_len(128),
                 nonce_len=IV_LEN,
                 nonce_generator=generator,
                 aad=aad,
                 mac_len=16,
             ),
-            lambda nonce: mech_ccm_wrap(CKM_AES_CCM, nonce, data_len=16, aad=aad, mac_len=16),
+            lambda nonce: mech_ccm_wrap(
+                CKM_AES_CCM, nonce, data_len=aes_len(128), aad=aad, mac_len=16
+            ),
         ),
     )

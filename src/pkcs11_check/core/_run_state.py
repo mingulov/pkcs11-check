@@ -166,6 +166,7 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
+from pkcs11_check.core.changed_pins import ACCEPTED_ENV as PIN_ACCEPTED_ENV
 from pkcs11_check.core.changed_pins import FOLDER_ENV as PIN_FOLDER_ENV
 from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
 from pkcs11_check.core.moved_tests import MovedTestsError, shipped_moved_tests
@@ -244,6 +245,7 @@ _POLICY_IGNORED_ENV_KEYS = {
     RUN_ID_ENV,
     PIN_FOLDER_ENV,  # a new one in each run, as the run id
     SECOND_TOKEN_ENV,  # known only after the preflight; the selection itself is compared
+    PIN_ACCEPTED_ENV,  # what this run has seen
     *_COUNTERS_IGNORED_ENV_KEYS,
 }
 
@@ -260,6 +262,7 @@ _STATE_IGNORED_ENV_KEYS = frozenset(
         RUN_ID_ENV,
         PIN_FOLDER_ENV,
         SECOND_TOKEN_ENV,
+        PIN_ACCEPTED_ENV,
         *_COUNTERS_IGNORED_ENV_KEYS,
     }
 )

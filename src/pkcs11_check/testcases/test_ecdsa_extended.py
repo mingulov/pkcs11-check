@@ -15,10 +15,8 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_ec_keypair,
     sign_single,
     verify_single,
 )
@@ -30,13 +28,15 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA3_512,
     CKM_ECDSA_SHA224,
 )
-from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
+from pkcs11_check.testcases._ec_export import nist_curve, parse_raw_dss_or_classify
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
     xfail_if_op_not_operational,
 )
+from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail
 
 pytestmark = pytest.mark.sign
 
@@ -68,8 +68,7 @@ class TestECDSAPrehash:
         if not rs.has_mechanism(mech_name):
             pytest.skip(f"CKM_{mech_name} not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             data = b"ECDSA prehash roundtrip test data"
             try:
@@ -98,8 +97,7 @@ class TestECDSAPrehash:
         if not rs.has_mechanism(mech_name):
             pytest.skip(f"CKM_{mech_name} not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             original = b"original message for ECDSA"
             tampered = b"tampered message for ECDSA"
@@ -141,8 +139,7 @@ class TestECDSAPrehash:
         if not rs.has_mechanism(mech_name):
             pytest.skip(f"CKM_{mech_name} not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+        pub, priv = gen_nist_keypair(rs.raw, rs.sh)
         try:
             label = f"CKM_{mech_name}:sign deterministic signing"
             data = b"nonce uniqueness test for ECDSA prehash"
@@ -152,8 +149,8 @@ class TestECDSAPrehash:
                 xfail_if_op_not_operational(exc, f"CKM_{mech_name}")
             parse_raw_dss_or_classify(
                 sig1,
-                half_len=32,
-                order=SECP256R1_ORDER,
+                half_len=nist_curve().size,
+                order=nist_curve().order,
                 label=label,
                 operation="C_Sign",
                 mechanism=f"CKM_{mech_name}",
@@ -161,8 +158,8 @@ class TestECDSAPrehash:
             sig2 = sign_single(rs.raw, rs.sh, priv, mech, data)
             parse_raw_dss_or_classify(
                 sig2,
-                half_len=32,
-                order=SECP256R1_ORDER,
+                half_len=nist_curve().size,
+                order=nist_curve().order,
                 label=label,
                 operation="C_Sign",
                 mechanism=f"CKM_{mech_name}",
@@ -187,8 +184,8 @@ class TestECDSAPrehash:
                 sig = sign_single(rs.raw, rs.sh, priv, mech, message)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=32,
-                    order=SECP256R1_ORDER,
+                    half_len=nist_curve().size,
+                    order=nist_curve().order,
                     label=f"CKM_{mech_name}:sign distinct-message r",
                     operation="C_Sign",
                     mechanism=f"CKM_{mech_name}",

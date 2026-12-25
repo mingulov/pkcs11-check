@@ -1259,8 +1259,18 @@ def test_montgomery_gen_no_curve_skips() -> None:
     assert_skips(_sealed, _rs(fake), "montgomery", "gen", "both", match="X448")
 
 
+def test_pqc_gen_uses_another_parameter_set() -> None:
+    fake = _MatrixFake(
+        {int(CKA_VALUE): "sensitive", int(CKA_SEED): "sensitive"},
+        gen_script=[int(CKR_MECHANISM_PARAM_INVALID), _OK],
+    )
+    _sealed(_rs(fake), "mlkem", "gen", "both")
+    _assert_sealed_summary("mlkem")
+    _assert_no_terminal_records()
+
+
 def test_pqc_gen_param_unsupported_skips() -> None:
-    fake = _MatrixFake(gen_script=[int(CKR_MECHANISM_PARAM_INVALID)])
+    fake = _MatrixFake(gen_script=[int(CKR_MECHANISM_PARAM_INVALID)] * 3)
     assert_skips(_sealed, _rs(fake), "mlkem", "gen", "both", match="parameter set")
 
 

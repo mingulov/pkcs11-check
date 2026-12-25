@@ -15,11 +15,9 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification
 from pkcs11_check.classification import fail_as
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_ecdh, mech_hkdf
 from pkcs11_check.raw.recipes import (
     derive_key,
@@ -66,6 +64,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
     ConventionalECPoint,
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
@@ -74,7 +73,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import (
     assert_correct,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     hmac_sign_or_xfail,
     import_secret_key_negotiated,
     xfail_if_known_ckr,
@@ -380,10 +379,8 @@ class TestECDHDerive:
     """ECDH key agreement - derive shared secret from two keypairs."""
 
     def _generate_ec_keypair(self, rs: Any) -> tuple[int, int]:
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        return gen_ec_keypair_or_xfail(
+        return gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
             needs=KeyUse.DERIVE,
         )
@@ -392,8 +389,8 @@ class TestECDHDerive:
         return read_conventional_ec_point_or_xfail(
             rs,
             pub_handle,
-            ec.SECP256R1(),
-            label="ECDH P-256 public key",
+            nist_curve().host,
+            label="ECDH public key",
         )
 
     def _select_ecdh_point_for_target(self, rs: Any, point: ConventionalECPoint) -> bytes:

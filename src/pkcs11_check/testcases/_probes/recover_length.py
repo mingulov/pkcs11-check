@@ -32,25 +32,14 @@ from __future__ import annotations
 import ctypes
 from typing import Any, NoReturn
 
-from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
     CK_ULONG,
-    CKA_CLASS,
-    CKA_KEY_TYPE,
-    CKA_MODULUS_BITS,
-    CKA_PUBLIC_EXPONENT,
-    CKA_SIGN_RECOVER,
-    CKA_TOKEN,
-    CKA_VERIFY_RECOVER,
-    CKK_RSA,
-    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_RSA_X_509,
-    CKO_PRIVATE_KEY,
-    CKO_PUBLIC_KEY,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
@@ -60,12 +49,14 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._probes._emit import emit_provider_finding
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._probes.sign_recover import gen_recover_keypair
+from pkcs11_check.testcases._usable_sizes import RSA, ask_with_usable_size, rsa_len
 from pkcs11_check.testcases.conftest import KEYPAIR_RUNTIME_REJECT_RVS
 
-# Oversized output-length: low 32 bits = 256 (matches a 256-byte output buffer),
-# high 32 bits set.  A module that writes only the low 32 bits of *pulDataLen
+# Oversized output-length: the low 32 bits match the output buffer, high 32 bits set.
+# A module that writes only the low 32 bits of *pulDataLen
 # leaves the high half intact, producing a huge value that drives an OOB copy.
-_R6_INFLATED_PULDATALEN = (1 << 32) + 256
+_R6_HIGH_BITS = 1 << 32
 
 # Clean, advertised-but-not-operational rejections acceptable during setup.
 # Matches the _RECOVER_SETUP_RVS definition in the original child script.
@@ -121,43 +112,17 @@ def _byte_array(data: bytes) -> Any:
 
 
 def _gen_recover_keypair(raw: Any, sh: int) -> tuple[Any, Any]:
-    """Generate a 2048-bit RSA keypair with SIGN_RECOVER / VERIFY_RECOVER attributes."""
-    pub_template = template(
-        attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
-        attr_ulong(CKA_KEY_TYPE, CKK_RSA),
-        attr_ulong(CKA_MODULUS_BITS, 2048),
-        attr_bool(CKA_TOKEN, False),
-        attr_bool(CKA_VERIFY_RECOVER, True),
-        attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
-    )
-    prv_template = template(
-        attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY),
-        attr_ulong(CKA_KEY_TYPE, CKK_RSA),
-        attr_bool(CKA_TOKEN, False),
-        attr_bool(CKA_SIGN_RECOVER, True),
-    )
-    kg_mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
-        sh,
-        kg_mech.byref(),
-        _template_ptr(pub_template),
-        pub_template.count,
-        _template_ptr(prv_template),
-        prv_template.count,
-        ctypes.byref(pub),
-        ctypes.byref(priv),
-    )
-    if rv != CKR_OK:
+    """Generate an RSA keypair with SIGN_RECOVER / VERIFY_RECOVER attributes."""
+    rv, pair = ask_with_usable_size(RSA, 2048, lambda bits: gen_recover_keypair(raw, sh, bits))
+    if pair is None:
         _setup_xfail_if_known(rv, "RSA recover keypair generation rejected")
         raise AssertionError(f"C_GenerateKeyPair returned {ckr_name(rv)}")
-    return pub, priv
+    return pair
 
 
 def _padded_recover_block(label: bytes) -> bytes:
-    """Build a PKCS#1 raw RSA-X_509 block padded for a 2048-bit key."""
-    pad_len = 256 - 3 - len(label)
+    """Build a PKCS#1 raw RSA-X_509 block as long as the modulus."""
+    pad_len = rsa_len() - 3 - len(label)
     return b"\x00\x01" + b"\xff" * pad_len + b"\x00" + label
 
 
@@ -208,8 +173,8 @@ def _run_sign_huge_data_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             _setup_xfail_if_known(rv, "C_SignRecoverInit rejected", known=_PRIVATE_KEY_SETUP_RVS)
             raise AssertionError(f"C_SignRecoverInit returned {ckr_name(rv)}")
         data = (ctypes.c_ubyte * 16)(*range(16))
-        sig_buf = (ctypes.c_ubyte * 256)()
-        sig_len = CK_ULONG(256)
+        sig_buf = (ctypes.c_ubyte * rsa_len())()
+        sig_len = CK_ULONG(rsa_len())
         print("TARGET:C_SignRecover")
         print(f"LEN:{data_len:#x}")
         rv = raw.C_SignRecover(sh, data, data_len, sig_buf, ctypes.byref(sig_len))
@@ -242,8 +207,8 @@ def _run_verify_huge_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
             raise AssertionError(f"C_VerifyRecoverInit returned {ckr_name(rv)}")
         signature = (ctypes.c_ubyte * 16)(*range(16))
-        recovered = (ctypes.c_ubyte * 256)()
-        recovered_len = CK_ULONG(256)
+        recovered = (ctypes.c_ubyte * rsa_len())()
+        recovered_len = CK_ULONG(rsa_len())
         print("TARGET:C_VerifyRecover")
         print(f"LEN:{sig_len:#x}")
         rv = raw.C_VerifyRecover(
@@ -285,8 +250,8 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
             _setup_xfail_if_known(rv, "C_VerifyRecoverInit rejected")
             raise AssertionError(f"C_VerifyRecoverInit returned {ckr_name(rv)}")
 
-        out_buf = (ctypes.c_ubyte * 256)()
-        out_len = CK_ULONG(_R6_INFLATED_PULDATALEN)
+        out_buf = (ctypes.c_ubyte * rsa_len())()
+        out_len = CK_ULONG(_R6_HIGH_BITS + rsa_len())
         print("TARGET:C_VerifyRecover")
         print(f"INFLATED_LEN:{out_len.value:#x}")
         rv = raw.C_VerifyRecover(

@@ -173,7 +173,7 @@ def test_an_in_process_run_has_the_binding_only_while_it_runs(
     Calls(monkeypatch)
     seen: list[str | None] = []
 
-    def fake_main(_args: list[str]) -> int:
+    def fake_main(_args: list[str], plugins: object = None) -> int:
         seen.append(os.environ.get(TARGET_BINDING_ENV))
         return 0
 

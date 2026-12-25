@@ -289,7 +289,7 @@ def _low_exponent(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
         monkeypatch,
         parameters,
         gen_rsa_keypair=refusing(code, "C_GenerateKeyPair"),
-        normal_size=gives(parameters.RSA_SIZES[0]),
+        normal_size=gives(2048),
         require_rsa_generation=gives(None),
     )
     rs = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=gives(True))

@@ -76,6 +76,7 @@ def compare_results_command(
     """Compare two pkcs11-check results.json files and report regressions."""
     from pkcs11_check.core.compare_results import (
         compare_results,
+        files_with_only_skips,
         follow_moved_files,
         project_results,
         project_side_info,
@@ -111,7 +112,9 @@ def compare_results_command(
         base_map, base_summary = project_results(base_data)
         curr_map, curr_summary = project_results(curr_data)
         comparison, base_map, curr_map = follow_moved_files(
-            compare_results(base_map, base_summary, curr_map, curr_summary),
+            compare_results(
+                base_map, base_summary, curr_map, curr_summary, files_with_only_skips(base_data)
+            ),
             (baseline, base_data, base_map, base_summary),
             (current, curr_data, curr_map, curr_summary),
         )

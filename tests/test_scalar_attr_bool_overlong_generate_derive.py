@@ -175,7 +175,7 @@ def test_derive_probe_uses_classified_point_reader_and_actual_ecdh_flags() -> No
 def test_derive_probe_initializes_all_pair_handles_before_generation() -> None:
     src = _src("test_bool_overlong_in_derive_ecdh")
     assert "pub_a = priv_a = pub_b = priv_b = 0" in src
-    assert src.index("pub_a = priv_a = pub_b = priv_b = 0") < src.index("gen_ec_keypair(")
+    assert src.index("pub_a = priv_a = pub_b = priv_b = 0") < src.index("gen_nist_keypair(")
 
 
 def test_derive_probe_cleans_pair_one_when_pair_two_generation_raises(
@@ -197,7 +197,7 @@ def test_derive_probe_cleans_pair_one_when_pair_two_generation_raises(
             return (11, 12)
         raise RuntimeError("second EC keypair generation failed")
 
-    monkeypatch.setattr(_mod, "gen_ec_keypair", _generate)
+    monkeypatch.setattr(_mod, "gen_nist_keypair", _generate)
     monkeypatch.setattr(_mod, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle))
 
     with pytest.raises(RuntimeError, match="second EC keypair"):
@@ -223,7 +223,7 @@ def test_derive_probe_destroys_returned_key_before_classifying_acceptance(
         has_mechanism_flag=lambda _mechanism, _flag: False,
     )
     point = SimpleNamespace(sec1_bytes=b"\x04" + b"\x01" * 64)
-    monkeypatch.setattr(_mod, "gen_ec_keypair", lambda *_a, **_k: (11, 12))
+    monkeypatch.setattr(_mod, "gen_nist_keypair", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(_mod, "read_conventional_ec_point_or_xfail", lambda *_a, **_k: point)
     monkeypatch.setattr(_mod, "select_ecdh_point_form", lambda value, **_k: value.sec1_bytes)
 
@@ -282,7 +282,7 @@ def _patch_derive_runtime(
     rs: SimpleNamespace,
     destroyed: list[int],
 ) -> None:
-    monkeypatch.setattr(_mod, "gen_ec_keypair", lambda *_a, **_k: (11, 12))
+    monkeypatch.setattr(_mod, "gen_nist_keypair", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(
         _mod,
         "read_conventional_ec_point_or_xfail",
@@ -333,7 +333,7 @@ def test_derive_malformed_setup_skips_derive_and_cleans_keys(
     rs = _derive_runtime_session(int(CKR_ATTRIBUTE_VALUE_INVALID), {}, flags)
     rs.raw.C_DeriveKey = lambda *_args: derive_calls.append(object())
     generated = iter(((11, 12), (13, 14)))
-    monkeypatch.setattr(_mod, "gen_ec_keypair", lambda *_a, **_k: next(generated))
+    monkeypatch.setattr(_mod, "gen_nist_keypair", lambda *_a, **_k: next(generated))
     monkeypatch.setattr(
         _mod,
         "read_conventional_ec_point_or_xfail",

@@ -73,7 +73,6 @@ from pkcs11_check.raw.recipes import (
     encapsulate_key,
     encrypt_single,
     function_is_missing,
-    gen_aes_key,
     gen_ec_keypair,
     gen_keypair,
     gen_rsa_keypair,
@@ -243,6 +242,7 @@ from pkcs11_check.testcases._local_verify import (
     ecdsa_local_prehashed,
     rsa_pkcs15_local,
 )
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, ml_kem_ciphertext_len
 from pkcs11_check.testcases._x931 import x931_sign_input
 from pkcs11_check.testcases.conftest import (
     import_rsa_private_key_negotiated,
@@ -391,7 +391,6 @@ RSA_DOWNSTREAM_MALFORMATIONS: tuple[str, ...] = (
 )
 
 #: Normative ML-KEM-768 sizes (FIPS 203): ciphertext 1088 bytes, secret 32.
-ML_KEM_768_CT_LEN = 1088
 ML_KEM_768_SECRET_LEN = 32
 
 #: Fixed known AES material shared by the QC4a symmetric legs.
@@ -2695,8 +2694,9 @@ def _kem_secret_template(tag: str) -> dict[Any, Any]:
 
 
 def _check_kem_ciphertext(ct: bytes, *, label: str, operation: str, spec_ref: str) -> None:
-    """An ML-KEM-768 ciphertext is normatively 1088 bytes (FIPS 203)."""
-    if len(ct) == ML_KEM_768_CT_LEN:
+    """FIPS 203 gives the length of a ciphertext: 1088 bytes for ML-KEM-768."""
+    expected = ml_kem_ciphertext_len()
+    if len(ct) == expected:
         return
     fail_as(
         "wrong_result",
@@ -2709,9 +2709,9 @@ def _check_kem_ciphertext(ct: bytes, *, label: str, operation: str, spec_ref: st
         spec_ref=spec_ref,
         summary=(
             f"{label}: successful encapsulate returned a malformed ciphertext "
-            f"(ct_len={len(ct)}, expected {ML_KEM_768_CT_LEN}); crypto wrong_result"
+            f"(ct_len={len(ct)}, expected {expected}); crypto wrong_result"
         ),
-        detail={"ct_len": len(ct), "expected_ct_len": ML_KEM_768_CT_LEN},
+        detail={"ct_len": len(ct), "expected_ct_len": expected},
     )
 
 

@@ -86,7 +86,6 @@ from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
     CKK_HOTP,
     CKM_AES_CMAC_GENERAL,
-    CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_CONCATENATE_BASE_AND_DATA,
     CKM_HOTP_KEY_GEN,
@@ -124,6 +123,7 @@ from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._usable_sizes import aes_len, ask_for_aes_key
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.ckr._subprocess import refused_start
 from pkcs11_check.testcases.conftest import (
@@ -550,7 +550,6 @@ class TestTemplateConstraintAttributes:
             attr_bool,
             attr_bytes,
             attr_template,
-            attr_ulong,
             mech_simple,
             template,
         )
@@ -565,23 +564,17 @@ class TestTemplateConstraintAttributes:
         allowed_label = b"pkcs11-check-wrap-template-allowed"
         denied_label = b"pkcs11-check-wrap-template-denied"
         nested_template = template(attr_bytes(CKA_LABEL, allowed_label))
-        wrapping_template = template(
-            attr_ulong(CKA_VALUE_LEN, 16),
-            attr_bool(CKA_WRAP, True),
-            attr_bool(CKA_TOKEN, False),
-            attr_template(CKA_WRAP_TEMPLATE, nested_template),
-        )
-        keygen_mech = mech_simple(CKM_AES_KEY_GEN)
         wrapping_key = CK_OBJECT_HANDLE(0)
         allowed_target = 0
         denied_target = 0
         try:
-            rv = rs.raw.C_GenerateKey(
+            rv, wrapping_key.value = ask_for_aes_key(
+                rs.raw,
                 rs.sh,
-                keygen_mech.byref(),
-                wrapping_template.ptr,
-                wrapping_template.count,
-                byref(wrapping_key),
+                128,
+                attr_bool(CKA_WRAP, True),
+                attr_bool(CKA_TOKEN, False),
+                attr_template(CKA_WRAP_TEMPLATE, nested_template),
             )
             if rv != CKR_OK:
                 if rv in _TEMPLATE_ATTR_SETUP_UNSUPPORTED_RVS:
@@ -698,25 +691,19 @@ class TestTemplateConstraintAttributes:
         allowed_label = b"pkcs11-check-unwrap-template-allowed"
         denied_label = b"pkcs11-check-unwrap-template-denied"
         nested_template = template(attr_bytes(CKA_LABEL, allowed_label))
-        keygen_mech = mech_simple(CKM_AES_KEY_GEN)
         unwrapping_key = CK_OBJECT_HANDLE(0)
         source_key = 0
         matching_unwrapped = 0
         violating_unwrapped = CK_OBJECT_HANDLE(0)
         try:
-            unwrapping_template = template(
-                attr_ulong(CKA_VALUE_LEN, 16),
+            rv, unwrapping_key.value = ask_for_aes_key(
+                rs.raw,
+                rs.sh,
+                128,
                 attr_bool(CKA_WRAP, True),
                 attr_bool(CKA_UNWRAP, True),
                 attr_bool(CKA_TOKEN, False),
                 attr_template(CKA_UNWRAP_TEMPLATE, nested_template),
-            )
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                keygen_mech.byref(),
-                unwrapping_template.ptr,
-                unwrapping_template.count,
-                byref(unwrapping_key),
             )
             if rv != CKR_OK:
                 if rv in _TEMPLATE_ATTR_SETUP_UNSUPPORTED_RVS:
@@ -800,7 +787,7 @@ class TestTemplateConstraintAttributes:
             matching_template = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -834,7 +821,7 @@ class TestTemplateConstraintAttributes:
             violating_template = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),

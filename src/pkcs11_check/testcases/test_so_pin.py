@@ -36,11 +36,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    set_pin,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, set_pin
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -78,6 +74,7 @@ from pkcs11_check.testcases._login_state import (
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import NO_SO_PIN, guard_so_lockout, resolve_so_pin
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     get_pin_bytes,

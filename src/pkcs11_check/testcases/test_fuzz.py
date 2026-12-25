@@ -20,14 +20,11 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     digest_single,
     encrypt_single,
-    gen_aes_key,
-    gen_rsa_keypair,
     sign_single,
     verify_single,
 )
@@ -60,11 +57,13 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     xfail_if_known_ckr,
 )
 
@@ -322,12 +321,12 @@ class TestRSAFuzz:
     @given(data=st.binary(min_size=1, max_size=500))
     @settings(max_examples=15, deadline=10000, suppress_health_check=_HC)
     def test_signature_length_constant(self, p11_raw_session: Any, data: bytes) -> None:
-        """RSA-2048 signature is always 256 bytes regardless of input."""
+        """An RSA signature is always as long as the modulus regardless of input."""
         rs = p11_raw_session
         pub, priv = _gen_fuzz_rsa_keypair(rs)
         try:
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS, "SHA256_RSA_PKCS", data)
-            assert len(sig) == 256
+            assert len(sig) == rsa_len()
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -375,10 +374,8 @@ class TestECDSAFuzz:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(
+        pub, priv = gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )

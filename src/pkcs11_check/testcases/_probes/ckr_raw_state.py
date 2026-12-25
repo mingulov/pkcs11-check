@@ -39,15 +39,14 @@ Launch with ``coverage="session"`` and ``pin=pin_from_config(p11_config)``.
 
 from __future__ import annotations
 
-from ctypes import byref, cast
+from ctypes import cast
 from typing import Any
 
-from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import attr_bool, mech_simple
 from pkcs11_check.raw.recipes import gen_secret_key, get_mechanism_list
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
@@ -56,7 +55,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKK_GENERIC_SECRET,
     CKM_AES_CMAC,
-    CKM_AES_KEY_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA256,
     CKM_SHA256_HMAC,
@@ -65,6 +63,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key
 
 
 def _template_ptr(attrs: Any) -> Any:
@@ -77,22 +76,20 @@ def _gen_key(ctx: ProbeContext) -> int | None:
     Returns the key handle, or ``None`` after printing the setup-refused line when
     ``C_GenerateKey`` cleanly refuses (advertised-but-not-operational keygen).
     """
-    mech_keygen = mech_simple(CKM_AES_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 32),
+    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    rv, key = ask_for_aes_key(
+        ctx.raw,
+        ctx.sh,
+        256,
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_SIGN, True),
         attr_bool(CKA_TOKEN, False),
     )
-    rv = ctx.raw.C_GenerateKey(
-        ctx.sh, mech_keygen.byref(), _template_ptr(attrs), attrs.count, byref(key)
-    )
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         return None
-    return key.value
+    return key
 
 
 def _double_encrypt_init(ctx: ProbeContext, key_handle: int) -> None:
