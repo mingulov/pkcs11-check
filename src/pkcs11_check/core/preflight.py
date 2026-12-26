@@ -76,7 +76,7 @@ from pkcs11_check.core.process_observation import (
 from pkcs11_check.core.second_token import PIN_ENVIRONMENT
 from pkcs11_check.core.target_binding import read_token, select_by_uri
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
-from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+from pkcs11_check.raw.extensions import STANDARD_MECHANISM_IDS
 from pkcs11_check.raw.rv import CkrAssertionError
 
 #: Env key carrying the retained preflight evidence path (parent-side only;
@@ -836,7 +836,7 @@ def _build_mechanism_name_to_id() -> dict[str, int]:
     testcases (import cycle), so the tiny rule is duplicated, not shared.
     """
     name_to_id: dict[str, int] = {}
-    for mech_id, mech_name in MECHANISM_NAMES.items():
+    for mech_name, mech_id in STANDARD_MECHANISM_IDS.items():
         name_to_id[mech_name] = mech_id
         short = mech_name.removeprefix("CKM_")
         if short != mech_name:

@@ -483,13 +483,12 @@ def resolve_mechanism_or_skip(name: str) -> CKM:
     extension registry. With no unambiguous mapping the caller declines
     via skip rather than guessing another mechanism's ID.
     """
-    from pkcs11_check.raw.extensions import lookup_mechanism_id
-    from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+    from pkcs11_check.raw.extensions import lookup_mechanism_id, standard_mechanism_id
 
     ckm_name = name if name.startswith("CKM_") else f"CKM_{name}"
-    for mechanism_id, mechanism_name in MECHANISM_NAMES.items():
-        if mechanism_name == ckm_name:
-            return CKM(mechanism_id, ckm_name)
+    standard_id = standard_mechanism_id(ckm_name)
+    if standard_id is not None:
+        return CKM(standard_id, ckm_name)
     vendor_id = lookup_mechanism_id(ckm_name)
     if vendor_id is not None:
         return CKM(vendor_id, ckm_name)
