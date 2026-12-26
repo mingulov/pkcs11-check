@@ -36,20 +36,14 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA384,
     CKM_SHA512,
     CKM_SHA_1,
-    CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_INDIGESTIBLE,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import DIGEST_RUNTIME_REJECT_RVS
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -61,18 +55,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.full
-
-_DIGEST_RUNTIME_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-)
 
 _DIGEST_KEY_PROTECTED_REJECT_RVS = (
     CKR_FUNCTION_FAILED,
@@ -101,7 +83,7 @@ def _digest_or_xfail(rs: Any, mechanism: Any, data: bytes) -> bytes:
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
-            _DIGEST_RUNTIME_REJECT_RVS,
+            DIGEST_RUNTIME_REJECT_RVS,
             f"{name} advertised but digest is not operational",
         )
     raise
@@ -136,7 +118,7 @@ def _digest_key_or_skip_or_xfail(rs: Any, key: int) -> bytes:
             pytest.skip("C_DigestKey not supported by this module")
         xfail_if_known_ckr(
             exc,
-            _DIGEST_RUNTIME_REJECT_RVS,
+            DIGEST_RUNTIME_REJECT_RVS,
             "SHA256 advertised but C_DigestKey is not operational",
         )
     raise
@@ -146,7 +128,7 @@ def _expect_digest_rv_or_xfail(rv: Any, context: str) -> None:
     try:
         expect_rv(rv, CKR_OK)
     except AssertionError as exc:
-        xfail_if_known_ckr(exc, _DIGEST_RUNTIME_REJECT_RVS, context)
+        xfail_if_known_ckr(exc, DIGEST_RUNTIME_REJECT_RVS, context)
 
 
 def _digest_key_reference_or_record(
@@ -492,7 +474,7 @@ class TestDigestKey:
         except AssertionError as exc:
             xfail_if_known_ckr(
                 exc,
-                _DIGEST_RUNTIME_REJECT_RVS,
+                DIGEST_RUNTIME_REJECT_RVS,
                 "C_CreateObject rejected protected AES key setup for C_DigestKey",
             )
             raise
