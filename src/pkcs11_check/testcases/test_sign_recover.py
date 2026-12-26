@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
 )
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -713,7 +714,15 @@ def test_key_without_the_recover_permission(p11_raw_session: Any, function: str)
             answers[allowed] = int(getattr(rs.raw, function)(rs.sh, mech.byref(), key))
             if not allowed and answers[allowed] == CKR_OK:
                 read = read_attributes(rs.raw, rs.sh, key, [attribute])
-                claimed = read.get(attribute) is False
+                value = attr_or_record(
+                    read,
+                    attribute,
+                    label=label,
+                    reason="not_operational",
+                    kind="metadata",
+                    inherit_mechanism=False,
+                )
+                claimed = value is not MISSING_ATTRIBUTE and value is False
                 classify_policy_enforcement(claimed=claimed, violated=True, label=label)
         judge_valid_start(rs, answers[True], function, CKM_RSA_X_509)
         classify_negative_rv(

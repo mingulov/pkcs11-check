@@ -25,6 +25,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
+    output_of,
     sign_single,
     to_ubyte_buf,
 )
@@ -90,7 +91,7 @@ def _accepted(function: str, label: str, what: str, expected: int) -> NoReturn:
 def _output(rs: Any, function: str, data: bytes) -> tuple[int, bytes]:
     out, out_len = (ctypes.c_ubyte * 256)(), CK_ULONG(256)
     rv = getattr(rs.raw, function)(rs.sh, to_ubyte_buf(data), len(data), out, byref(out_len))
-    return int(rv), bytes(out[: min(out_len.value, 256)])
+    return int(rv), output_of(function, int(rv), out, out_len.value)
 
 
 def _judge_mixed(
@@ -298,13 +299,14 @@ def test_digest_key_that_is_not_secret(p11_raw_session: Any, half: str) -> None:
     secret = 0
     try:
         secret = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}, purpose="key to digest")
-        control = _digest_key(rs, secret)
+        mech = mech_simple(CKM_SHA256)
+        control = _digest_key(rs, mech, secret)
         if control == CKR_FUNCTION_NOT_SUPPORTED:
             skip_missing_function("C_DigestKey")
         if control != CKR_OK:  # section 5.12.4 lets a token refuse any key
             classify_refusal(control, label="C_DigestKey of an AES key", operation="C_DigestKey")
             pytest.skip("the token digests no AES key, so its refusal of another key shows nothing")
-        rv = _digest_key(rs, pair[0] if half == "public" else pair[1])
+        rv = _digest_key(rs, mech, pair[0] if half == "public" else pair[1])
         label = f"C_DigestKey of a {half} key"
         if rv == CKR_OK:
             _accepted(
@@ -317,9 +319,8 @@ def test_digest_key_that_is_not_secret(p11_raw_session: Any, half: str) -> None:
                 destroy_quietly(rs.raw, rs.sh, handle)
 
 
-def _digest_key(rs: Any, key: int) -> int:
+def _digest_key(rs: Any, mech: PackedMechanism, key: int) -> int:
     """The answer of C_DigestKey in an operation of its own."""
-    mech = mech_simple(CKM_SHA256)
     expect_rv(rs.raw.C_DigestInit(rs.sh, mech.byref()), CKR_OK, operation="C_DigestInit")
     rv = int(rs.raw.C_DigestKey(rs.sh, key))
     out, out_len = (ctypes.c_ubyte * 64)(), CK_ULONG(64)

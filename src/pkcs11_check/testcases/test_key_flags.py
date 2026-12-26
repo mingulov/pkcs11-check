@@ -507,7 +507,9 @@ class TestHistoryAfterChange:
             for each, expected in ((attribute, not before), (history, False)):
                 label = f"{ATTR_NAMES[int(each)]} after a change of {name}"
                 _assert_required_flag(
-                    _required_flag(read, each, label=label), expected, label=label
+                    _required_flag(read, each, label=label, strict_delivery=True),
+                    expected,
+                    label=label,
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

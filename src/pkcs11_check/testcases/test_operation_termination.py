@@ -57,6 +57,7 @@ from pkcs11_check.raw.recipes import (
     import_dsa_public_key,
     import_secret_key,
     output_bytes,
+    output_of,
     sign_single,
     to_ubyte_buf,
     verify_single,
@@ -953,7 +954,7 @@ def _finish(rs: Any, function: str, data: bytes) -> tuple[int, bytes]:
     given = to_ubyte_buf(data)
     if not function.endswith("Final"):
         rv = getattr(rs.raw, function)(rs.sh, given, len(data), out, ctypes.byref(out_len))
-        return int(rv), bytes(out[: min(out_len.value, 256)])
+        return int(rv), output_of(function, int(rv), out, out_len.value)
     update = getattr(rs.raw, function.replace("Final", "Update"))
     rv = int(update(rs.sh, given, len(data), out, ctypes.byref(out_len)))
     if rv != CKR_OK:  # this ends the operation too

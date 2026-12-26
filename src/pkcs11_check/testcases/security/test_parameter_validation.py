@@ -38,6 +38,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_keypair,
+    output_of,
     read_attributes,
     sign_single,
     to_ubyte_buf,
@@ -606,7 +607,7 @@ class TestAeadLengthsOutOfRange:
         out, size = (ctypes.c_ubyte * 128)(), ctypes.c_ulong(128)
         call = getattr(rs.raw, f"C_{function}")
         rv = int(call(rs.sh, to_ubyte_buf(data), len(data), out, ctypes.byref(size)))
-        return rv, bytes(out[: min(size.value, 128)])
+        return rv, output_of(f"C_{function}", rv, out, size.value)
 
     @staticmethod
     def _judge_the_next(function: str, name: str, refusal: int, rv: int) -> None:

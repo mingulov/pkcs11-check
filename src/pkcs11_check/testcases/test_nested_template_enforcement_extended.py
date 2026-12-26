@@ -923,7 +923,15 @@ class TestHkdfDeriveTemplateEnforcement:
                 judge_valid_start(rs, exc.rv, "C_DeriveKey", CKM_HKDF_DERIVE)
                 raise
             read = read_attributes(rs.raw, rs.sh, derived, [CKA_EXTRACTABLE])
-            if read.get(CKA_EXTRACTABLE) is not False:
+            value = attr_or_record(
+                read,
+                CKA_EXTRACTABLE,
+                label=label,
+                reason="not_operational",
+                kind="metadata",
+                inherit_mechanism=False,
+            )
+            if value is not MISSING_ATTRIBUTE and value is not False:
                 _defer_policy_result(records, claimed=claimed, label=label)
         finally:
             for handle in (derived, base.value):
