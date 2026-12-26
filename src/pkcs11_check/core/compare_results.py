@@ -760,7 +760,7 @@ def follow_moved_files(
 
 
 #: Longer lists of tests are cut in the text without ``--verbose``.
-_SHOWN_CASES = 50
+SHOWN_CASES = 50
 
 
 def render_text(
@@ -856,7 +856,7 @@ def render_text(
             p(f"  REGRESSION: {name}")
 
     def list_cases(changes: tuple[CaseChange, ...], label: str = "") -> None:
-        shown = changes if verbose else changes[:_SHOWN_CASES]
+        shown = changes if verbose else changes[:SHOWN_CASES]
         for change in shown:
             least = "at least " if change.after == NOT_PASSED else ""
             if change.named or (change.number == 1 and change.after and not least):
@@ -994,6 +994,7 @@ def render_json(
     curr_map: dict[str, str],
     base_side: ResultsSideInfo,
     curr_side: ResultsSideInfo,
+    evidence: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the machine-readable comparison report as a JSON string.
 
@@ -1010,6 +1011,7 @@ def render_json(
     baseline, structurally distinct from the status STRING ``"absent"``.
     ``moved_files`` and ``raw`` exist only when a file moved: the other fields
     use the new name of a file with known cases, and ``raw`` has the unmapped facts.
+    ``evidence`` is the block of ``--require-complete``, absent without that option.
     """
     common = sorted(set(base_map) & set(curr_map))
     new_failures = [
@@ -1099,4 +1101,6 @@ def render_json(
                 for target, (base, curr) in cmp.raw.transitions.items()
             },
         }
+    if evidence is not None:
+        payload["evidence"] = dict(evidence)
     return json.dumps(payload, indent=2)

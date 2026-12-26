@@ -63,6 +63,12 @@ class CaseChanges:
     """Xfailed or skipped now; the baseline does not tell what they were before."""
     names_unknown: Mapping[str, str] = field(default_factory=dict)
     """Side to the reason why its passed tests have no names."""
+    missing_files: tuple[str, ...] = ()
+    """Files with a test in the baseline that the current run does not have."""
+    unnamed_files: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    """Side to the files of both runs in which a test of that side has no name."""
+    compared_by_number: tuple[str, ...] = ()
+    """Files of both runs that one of them skipped before it started: no test has a name."""
 
 
 @dataclass
@@ -87,6 +93,16 @@ class _File:
     @property
     def all_named(self) -> bool:
         return self.passed_named and len(self.named) >= self.total
+
+    @property
+    def only_a_number(self) -> bool:
+        """Whether the file was skipped before it started: nothing ran, and no test is named."""
+        return (
+            self.counted
+            and not self.named
+            and self.total > 0
+            and self.number("skipped") == self.total
+        )
 
 
 class CaseSide:
@@ -286,6 +302,27 @@ def compare_cases(
             for label, side in (("baseline", base), ("current", curr))
             if side.problem
         },
+        missing_files=tuple(
+            name
+            for name in sorted(base.files.keys() - curr.files.keys())
+            if base.files[name].total or not base.files[name].counted
+        ),
+        unnamed_files={
+            label: files
+            for label, side in (("baseline", base), ("current", curr))
+            if (
+                files := tuple(
+                    name
+                    for name in common
+                    if not (file := side.files[name]).all_named and not file.only_a_number
+                )
+            )
+        },
+        compared_by_number=tuple(
+            name
+            for name in common
+            if base.files[name].only_a_number or curr.files[name].only_a_number
+        ),
     )
 
 

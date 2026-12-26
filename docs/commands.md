@@ -678,6 +678,7 @@ uv run pkcs11-check compare-results baseline/results.json current/results.json
 uv run pkcs11-check compare-results base.json curr.json -v        # per-target detail
 uv run pkcs11-check compare-results base.json curr.json --no-fail # report without failing
 uv run pkcs11-check compare-results base.json curr.json --output json # machine-readable verdict
+uv run pkcs11-check compare-results base.json curr.json --require-complete # for CI: also exit 4 on a gap
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
@@ -695,8 +696,27 @@ same directory, so keep both files together. Without a log that fits, the output
 missing tests and tests that no longer pass are given as a number. A test that another one
 replaced is then not noticed, or counts as no longer passing if the new one does not pass.
 
-For release sign-off, require complete inputs in addition
-to a clean comparison. In JSON, check that `verdict` is `no-regressions`, that
+Use `--require-complete` in CI and for a release sign-off. It asks in addition whether every
+test of the baseline still has a result, and says so after the result of the comparison:
+
+| Exit code | Meaning with `--require-complete` |
+|---|---|
+| 0 | Nothing got worse, and every test of the baseline is accounted for |
+| 1 | A regression. It counts first; the gaps are still listed |
+| 2 | Wrong options or an unusable input file |
+| 4 | Nothing got worse as far as the files tell, but the evidence has a gap |
+
+A gap is an incomplete run on one of the two sides (also a missing shard), a baseline without
+any test, a file or test of the baseline without a result now, or tests whose names are not
+known, for example because a `report.jsonl` is missing. Equal numbers are not enough then: a
+test may have replaced another one. New tests are no gap, and a file that moved is followed as
+described below. The only exception is a file that was skipped before it started: nothing ran
+in it and it has only a number of tests, so that number is compared and a `NOTE` says it.
+`--no-fail` together with this option is refused. The option checks the continuity of the
+results in the two files. It does not check that both runs used the same test data or the same
+module, and does not say why a result changed.
+
+Without the option, check in JSON that `verdict` is `no-regressions`, that
 `incomplete` is `false`, and that there is no `missing_tests`: an incomplete input can still
 yield exit 0. The text output has an
 `INCOMPLETE` line for such an input, with the number of tests without a final result. Check the original
