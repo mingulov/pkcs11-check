@@ -626,7 +626,8 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `incomplete`: whether EITHER side was incomplete (timeout, crash limit,
   unverified completion, summary flags), re-derived per side via the same
   helper the writers use; `incomplete_by_side` carries the per-side booleans.
-  This flag does not change `verdict` or the comparison exit code by itself.
+  This flag does not change `verdict`, and the comparison exit code only with
+  `--require-complete`.
   A release sign-off should require `incomplete: false`, a clean verdict and
   accepted original execution and merge outcomes.
 - `tool_version`: `{baseline, current}` from `provenance.framework.version` per
@@ -658,17 +659,30 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   that was skipped before it started has no names, only a number of tests: it is
   the `same` when that number is equal on both sides, and `unknown` otherwise.
   `raw` is `{verdict, transitions}` without any mapping.
+- `evidence`: present only with `--require-complete`: `{complete, gaps, compared_by_number}`.
+  It does not change `verdict` or any other key. `gaps` is
+  `[{side, reason, detail, targets}]`; `side` is `baseline` or `current`, `detail` is text for
+  people, `targets` can be empty. `reason` is `incomplete_run`, `no_tests` (the baseline has no
+  test), `missing_files` or `missing_tests` (in the baseline, without a result now) or
+  `names_unknown` (tests in a file of both runs have no known name, so a replaced one would not
+  be noticed), `other_run` (the run IDs show that `report.jsonl` is not of the run of
+  `results.json`) or `run_not_proven` (names come from a `report.jsonl`, but one of the two files
+  has no run ID, as in earlier releases). `complete` is true when `gaps` is empty. `compared_by_number` names the files
+  that one run skipped before they started; they have only a number of tests, and fewer than
+  before are `missing_tests`.
 
 Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage
 errors (missing or unreadable input file, malformed JSON, a file that is no
-`results.json`, invalid `--output` value). Up to 0.3 a JSON file of
-another shape ended with 1 or 0. Report and errors go to stdout in
-both modes. In JSON mode every error is the adopted
-error envelope `{"status": "error", "errors": [...]}` on stdout with the exit
-preserved; an invalid `--output` value always reports human text (the mode is
-unknown, so json cannot be honored). Lifecycle-ID tolerance is out of scope
-here (owned by the 0.3.11 lifecycle item); unknown statuses of any shape follow
-the never-crash-never-silent rule above.
+`results.json`, invalid `--output` value, `--require-complete` with `--no-fail`). Only with
+`--require-complete`, 4 means that there is no regression but `evidence.complete` is false.
+The order is 2, 1, 4, 0: a regression keeps exit 1 also when evidence is missing. Code 3 is not
+used here, because it means a module that cannot be loaded or read in other commands. Up
+to 0.3 a JSON file of another shape ended with 1 or 0. Report and errors go to stdout in
+both modes. In JSON mode every error is the adopted error envelope `{"status": "error",
+"errors": [...]}` on stdout with the exit preserved; an invalid `--output` value always
+reports human text (the mode is unknown, so json cannot be honored). Lifecycle-ID
+tolerance is out of scope here (owned by the 0.3.11 lifecycle item); unknown statuses of
+any shape follow the never-crash-never-silent rule above.
 
 Compatibility: additive-only per the Stability commitment below -- new keys may
 be added but existing keys keep their meaning.

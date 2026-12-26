@@ -345,6 +345,37 @@ pytest may collect an empty-parameter skip placeholder instead. Count
 neither generated exercises, placeholders, nor a dry listing as executed
 known-answer comparisons; check the vector IDs and the outcomes.
 
+A selection can be empty. `list-tests` then prints no node-id, exits 0 and warns on stderr that
+the selection is empty. `test` with the same selection runs nothing and ends with
+`0 tests matched the selection (nothing to run)` and exit code 2. A test that was selected and
+skipped is different: the report has it, with the reason.
+
+#### Checks about validations (`fips`)
+
+`--marker fips` selects the checks of what a module tells about its validations. PKCS#11 v3.2
+has two places for that, and these are all the checks with this marker:
+
+| Test file | What it checks | When it is skipped |
+|---|---|---|
+| `test_validation_objects.py` | `CKO_VALIDATION` objects can be searched for; their type, authority type, level and module ID can be read; they cannot be changed | All but the search: the token shows no `CKO_VALIDATION` object |
+| `test_session_validation_flags.py` | `C_GetSessionValidationFlags` writes the flags of the last operation, and each set bit is the `CKA_VALIDATION_FLAG` of a validation object | The module does not have the function, or it returns `CKR_FUNCTION_NOT_SUPPORTED` |
+
+Modules without these v3.2 features skip most of them, which is no fault. The marker selects
+tests. It says nothing about an approval, a FIPS mode or a validation of the module: a run does
+not certify FIPS or Common Criteria compliance, whatever its result. `TestFIPSMode` in
+`test_vendor_extensions.py` is not in the selection. It keeps its name for saved node-ids, but
+it is a smoke test that reads the token flags, and none of these tells a FIPS mode.
+
+`--marker fips186_4_legacy` is independent of that. It selects the RSA vectors that NIST ACVP
+made for FIPS 186-2 and FIPS 186-4, in `acvp/test_acvp_rsa.py` and
+`acvp/test_acvp_rsa_keygen.py`; those for FIPS 186-5 have no such marker. Without the ACVP files
+(`pkcs11-check fetch-data acvp`) the selection is empty. Old vectors are test data and no
+statement about an approval either.
+
+`--match` and `--category` do not see these two markers on the tests of the suite, so saved
+name patterns select the same tests as before they existed. Use `--marker` for them. Your own
+test files can use both markers; there `--match` sees them like any other marker.
+
 ### Fast vs full: long-running test cases (`slow`)
 
 A small set of individually long-running cases (RSA-4096 ops/keygen, DSA/DH
@@ -649,6 +680,7 @@ uv run pkcs11-check compare-results baseline/results.json current/results.json
 uv run pkcs11-check compare-results base.json curr.json -v        # per-target detail
 uv run pkcs11-check compare-results base.json curr.json --no-fail # report without failing
 uv run pkcs11-check compare-results base.json curr.json --output json # machine-readable verdict
+uv run pkcs11-check compare-results base.json curr.json --require-complete # for CI: also exit 4 on a gap
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
@@ -662,12 +694,34 @@ this alone keeps exit 0, but the last line then says how many results are missin
 `NO REGRESSIONS`. A test that gets better is no regression.
 
 `results.json` has no names for tests that passed. They come from the `report.jsonl` in the
-same directory, so keep both files together. Without a log that fits, the output has a `NOTE`,
+same directory, so keep both files together. A log of another run is not used. Without a log that fits, the output has a `NOTE`,
 missing tests and tests that no longer pass are given as a number. A test that another one
 replaced is then not noticed, or counts as no longer passing if the new one does not pass.
 
-For release sign-off, require complete inputs in addition
-to a clean comparison. In JSON, check that `verdict` is `no-regressions`, that
+Use `--require-complete` in CI and for a release sign-off. It asks in addition whether every
+test of the baseline still has a result, and says so after the result of the comparison:
+
+| Exit code | Meaning with `--require-complete` |
+|---|---|
+| 0 | Nothing got worse, and every test of the baseline is accounted for |
+| 1 | A regression. It counts first; the gaps are still listed |
+| 2 | Wrong options or an unusable input file |
+| 4 | Nothing got worse as far as the files tell, but the evidence has a gap |
+
+A gap is an incomplete run on one of the two sides (also a missing shard), a baseline without
+any test, a file or test of the baseline without a result now, tests whose names are not
+known, for example because a `report.jsonl` is missing, or a `report.jsonl` that is of another
+run than the `results.json` next to it. The run IDs in both files show the last one. Files of
+0.4.0 and earlier have no run ID, so it is not proven that they belong together, and that is a
+gap too: make the baseline again with a version that writes run IDs. Equal numbers are not enough then: a
+test may have replaced another one. New tests are no gap, and a file that moved is followed as
+described below. The only exception is a file that was skipped before it started: nothing ran
+in it and it has only a number of tests, so that number is compared and a `NOTE` says it.
+`--no-fail` together with this option is refused. The option checks the continuity of the
+results in the two files. It does not check that both runs used the same test data or the same
+module, and does not say why a result changed.
+
+Without the option, check in JSON that `verdict` is `no-regressions`, that
 `incomplete` is `false`, and that there is no `missing_tests`: an incomplete input can still
 yield exit 0. The text output has an
 `INCOMPLETE` line for such an input, with the number of tests without a final result. Check the original
@@ -800,6 +854,22 @@ A test that ran more than once has the outcome that the other reports show: a la
 not erase a failure or a crash. When a process dies during a test, the checks of that attempt
 are lost and the test is listed as started without a saved result. A test that has a record in
 only one of the two reports cannot be compared; it is listed and does not change the exit code.
+
+All this looks at the attempts of a test together. If one attempt checked input A and the next
+one input B, every input has a result, but no attempt did the whole job. Such a test is listed
+under `Every planned input has a result, but only over several attempts`. With `--before` it is
+also listed if one attempt made all the earlier checks alone and now none does, with the same
+inputs, references and kinds of check. These lists do not change the exit code. An attempt
+without a readable record is unknown, for example when its process died during the test. If it
+could have been the whole one, the test is listed as not known instead.
+
+In the JSON, `only_combined` of a case is true, false or null for not known. `attempts` has one
+entry for each attempt: `number` (from the runner, or null), `phases`, `finished` (null when
+the log has no setup of it), `outcome`, `planned`, `checks`, `inputs` (how many have a result)
+and `complete`: whether this attempt reached its end and has a result for as many inputs as the
+largest plan of the test. A refusal is a result; a check that was not made is none. The names of
+inputs without a result are not known. `summary` and `changes` have the lists `only_combined`
+and `attempts_unknown`.
 
 So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
 and older reports, count as unknown. Unknown does not mean that nothing was checked.
