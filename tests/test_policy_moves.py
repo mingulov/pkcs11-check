@@ -320,3 +320,25 @@ def test_a_link_out_of_the_tree_is_not_collected(root: Path, tmp_path: Path) -> 
     assert not files_to_collect(["testcases/test_link.py::test_one"], _ledger(), root)
     found = _one(_check(root, expected=["testcases/test_link.py::test_one"]))
     assert (found.status, found.effect) == ("unresolved", _OUTSIDE)
+
+
+@pytest.mark.parametrize("policy", ["expected", "disabled"])
+@pytest.mark.parametrize(
+    ("record", "says"),
+    [
+        ({"type": "rename", "new": [f"{OTHER}::test_new"]}, f"now {OTHER}::test_new"),
+        (
+            {"type": "split", "new": [f"{OTHER}::test_a", f"{OTHER}::test_b"]},
+            f"now {OTHER}::test_a, {OTHER}::test_b",
+        ),
+        ({"type": "retire", "new": []}, "removed: it only looked at a list"),
+    ],
+)
+def test_a_record_of_its_own_says_what_became_of_the_case(
+    root: Path, policy: str, record: dict[str, object], says: str
+) -> None:
+    old = f"{OTHER}::test_old"
+    record |= {"old": old, "reason": "it only looked at a list", "release": "y", "reassess": False}
+    found = _one(_check(root, **{policy: [old]}, moved=_ledger(record)))
+    assert found.status == "unresolved"
+    assert says in found.effect and "it only looked at a list" in found.effect
