@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
-from pkcs11_check.compliance_profiles import BASELINE_ATTRIBUTES
+from pkcs11_check.compliance_profiles import BASELINE_ATTRIBUTES, PROFILE_TABLE
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
@@ -151,6 +151,63 @@ def test_one_fault_among_right_answers(
     assert others == {"delivered", "not_applicable"}
 
 
+def _others(module: _Module) -> dict[str, dict[str, Any]]:
+    ((_, facts),) = module.told
+    return {each["attribute"]: each for each in facts["other_requirements"]}
+
+
+def test_the_other_requirements_are_shown_with_the_objects_that_they_need(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    others = _others(_run(monkeypatch)[0])
+    assert set(others) == {"CKA_ID", "CKA_PROFILE_ID"}
+    assert others["CKA_ID"]["status"] == "no usable context"
+    assert {"CKO_CERTIFICATE", "CKO_PRIVATE_KEY"} <= set(others["CKA_ID"]["objects"])
+    assert "CKO_DATA" not in others["CKA_ID"]["objects"]
+    assert others["CKA_ID"]["precondition"] == _CONTEXTS[int(CKA_ID)].precondition
+    # The test read it to know which profiles there are.
+    assert others["CKA_PROFILE_ID"]["status"] == "read from a profile object"
+
+
+def test_a_fault_of_the_data_object_is_no_missing_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The code of the common call is about CKA_UNIQUE_ID, and must not be told for the label."""
+    module, shown, _ = _run(monkeypatch, without=(CKA_UNIQUE_ID,), undelivered=(CKA_LABEL,))
+    invalid = int(CKR_ATTRIBUTE_TYPE_INVALID)
+    result = {name: (each["result"], each["rv"]) for name, each in shown.items()}
+    assert result["CKA_UNIQUE_ID"] == ("not_supported", invalid)
+    assert result["CKA_LABEL"] == ("not_delivered", int(CKR_OK))
+    assert set(_others(module)) == {"CKA_ID", "CKA_PROFILE_ID"}
+
+
+def test_values_that_come_only_alone_are_on_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Alone(_Module):
+        def C_GetAttributeValue(self, session: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+            rv = _Module.C_GetAttributeValue(self, session, handle, wanted, n)
+            if n == 1:
+                return rv
+            for i in range(n):
+                if wanted[i].type in (CKA_LABEL, CKA_VALUE):
+                    wanted[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
+                    rv = int(CKR_ATTRIBUTE_TYPE_INVALID)
+            return rv
+
+    _, shown, records = _run(monkeypatch, C_GetAttributeValue=Alone.C_GetAttributeValue)
+    for name in ("CKA_LABEL", "CKA_VALUE"):
+        assert shown[name]["result"] == "not_delivered"
+        assert shown[name]["rv"] == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert [each.reason for each in records] == ["honest_deviation"] * 2
+    assert "only if it is asked for alone" in str(records[0].summary)
+
+
+def test_every_attribute_that_a_profile_requires_has_a_context() -> None:
+    """A new entry in the profile table needs a line in the mapping, or nobody would see it."""
+    for profile in PROFILE_TABLE.values():
+        assert profile.required_attributes
+        assert profile.required_attributes <= set(_CONTEXTS)
+    with pytest.raises(KeyError):
+        evidence.other_requirements({0x12345}, [], BASELINE_ATTRIBUTES)
+
+
 def test_a_private_object_is_right(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not _run(monkeypatch, changed={int(CKA_PRIVATE): b"\1"})[2]
 
@@ -164,6 +221,9 @@ def test_without_a_data_object_nothing_is_known(monkeypatch: pytest.MonkeyPatch)
             session(through_the_call_layer(module))
         )
     assert {each["result"] for each in told[0][1]["attributes"]} == {"no_object"}
+    status = {e["attribute"]: e["status"] for e in told[0][1]["other_requirements"]}
+    assert len(status) == 9 and status.pop("CKA_PROFILE_ID") == "read from a profile object"
+    assert set(status.values()) == {"no usable context"}
 
 
 def test_a_module_without_a_profile_object_is_not_asked(monkeypatch: pytest.MonkeyPatch) -> None:
