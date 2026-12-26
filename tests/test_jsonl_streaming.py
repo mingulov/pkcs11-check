@@ -585,23 +585,27 @@ def test_write_merged_jsonl_appends_parent_provenance_once(tmp_path: Path) -> No
     assert _provenance_versions(report_path) == ["parent-1.0"]
 
 
-def test_write_merged_jsonl_keeps_first_shard_provenance(tmp_path: Path) -> None:
-    """Legacy per-child shard records collapse to the first; parent's skipped (F4)."""
-    state_file = tmp_path / "state.json"
+@pytest.mark.parametrize("own", [True, False], ids=["with-record", "without"])
+def test_write_merged_jsonl_has_one_provenance_record(tmp_path: Path, own: bool) -> None:
+    """The record of the run replaces older ones of the shards; without it the first one stays.
+
+    A resume reads the report of the earlier run back into the shards, with its record.
+    """
     report_path = tmp_path / "report.jsonl"
+    call = {"$report_type": "TestReport", "nodeid": "a.py::t", "when": "call", "outcome": "passed"}
 
     assert _write_report_jsonl_from_record_sources(
-        state_file,
+        tmp_path / "state.json",
         units=["a.py", "b.py"],
         inline_records_by_unit={
-            "a.py": [_provenance("first-1.0")],
+            "a.py": [call, _provenance("first-1.0")],
             "b.py": [_provenance("second-2.0")],
         },
         output_path=report_path,
-        provenance_record=_provenance("parent-1.0"),
+        provenance_record=_provenance("parent-1.0") if own else None,
     )
 
-    assert _provenance_versions(report_path) == ["first-1.0"]
+    assert _provenance_versions(report_path) == ["parent-1.0" if own else "first-1.0"]
 
 
 def test_write_merged_jsonl_without_provenance_record_is_unchanged(tmp_path: Path) -> None:

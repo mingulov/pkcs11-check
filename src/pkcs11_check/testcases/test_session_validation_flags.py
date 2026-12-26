@@ -22,7 +22,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 
-pytestmark = [pytest.mark.needs_function("C_GetSessionValidationFlags")]
+pytestmark = [pytest.mark.fips, pytest.mark.needs_function("C_GetSessionValidationFlags")]
 
 _FUNCTION = "C_GetSessionValidationFlags"
 

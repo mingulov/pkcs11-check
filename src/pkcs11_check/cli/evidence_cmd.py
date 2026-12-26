@@ -19,6 +19,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from pkcs11_check.core._file_replace import output_problem
 from pkcs11_check.core.evidence.admit import (
     PredeclaredRoster,
     ShardExpectation,
@@ -302,6 +303,13 @@ def evidence_export_command(
             raise _ReportStreamError(str(exc)) from exc
         identity["raw_stream_bytes"] = str(streamed)
         identity["raw_stream_sha256"] = digest.hexdigest()
+
+    try:
+        problem = output_problem([ledger], [report])
+    except OSError as exc:
+        _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+    if problem is not None:
+        _die(output, 2, "Error", f"nothing is written, because {problem}")
 
     # Input-before-output ordering: the report stream opens eagerly, so a
     # missing input dies here (exit 2) before any staging exists. Priming

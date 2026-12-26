@@ -71,7 +71,7 @@ from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
-from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors
+from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors, with_legacy_mark
 from pkcs11_check.testcases.conftest import is_known_error, require_keygen_key_size
 
 pytestmark = [pytest.mark.kat, pytest.mark.acvp]
@@ -197,7 +197,7 @@ class TestRsaKeyGen:
     """RSA key generation tests using ACVP vectors."""
 
     @pytest.mark.parametrize(
-        "vec_id,vec", _RSA_KEYGEN_VECTORS, ids=[v[0] for v in _RSA_KEYGEN_VECTORS]
+        "vec_id,vec", with_legacy_mark(_RSA_KEYGEN_VECTORS), ids=[v[0] for v in _RSA_KEYGEN_VECTORS]
     )
     def test_rsa_keygen_basic(
         self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]
@@ -262,7 +262,7 @@ class TestRsaKeyGen:
             destroy_quietly(rs.raw, rs.sh, priv_key)
 
     @pytest.mark.parametrize(
-        "vec_id,vec", _RSA_KEYGEN_VECTORS, ids=[v[0] for v in _RSA_KEYGEN_VECTORS]
+        "vec_id,vec", with_legacy_mark(_RSA_KEYGEN_VECTORS), ids=[v[0] for v in _RSA_KEYGEN_VECTORS]
     )
     def test_rsa_keygen_attributes(
         self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]

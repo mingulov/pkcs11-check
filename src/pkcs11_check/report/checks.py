@@ -24,17 +24,69 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records,
     logical_test_vote,
     map_report_record_outcome,
+    marker_attempt_scope,
     outcome_is_higher,
     user_property_values,
 )
 
-#: From the strongest check to the weakest.
+#: The order in which checks are shown. It does not say that one replaces the next.
 _STRENGTH = ("reference_bytes", "length", "same_output", "presence")
+#: What else each check shows about the same input. Two outputs of the right length can differ,
+#: and two equal outputs can have the wrong length, so neither of these replaces the other. A
+#: comparison with a reference is taken for both: only one output is right then. It does not
+#: observe a second call, so a fault that comes and goes can need the repeated call as well.
+_ALSO_SHOWS = {
+    "reference_bytes": ("length", "same_output", "presence"),
+    "length": ("presence",),
+    "same_output": ("presence",),
+    "presence": (),
+}
 _STATUSES = ("match", "mismatch", "not_checked", "refused")
 _SHOWN = 20
 
 #: What was checked: operation, input and reference.
 _Key = tuple[str, str, str]
+
+
+_PHASES = ("setup", "call", "teardown")
+
+
+@dataclass
+class Attempt:
+    """One occurrence of a test: its phases, and what its own call recorded."""
+
+    #: The number that the runner gave to the process, if the log has one.
+    number: int | None = None
+    phases: list[str] = field(default_factory=list)
+    outcome: str | None = None
+    #: None when the call has no readable record of its checks.
+    checks: list[Mapping[str, Any]] | None = None
+    planned: int | None = None
+    setup_passed: bool = False
+    segment: int = field(default=0, repr=False)
+
+    @property
+    def finished(self) -> bool | None:
+        """Whether the attempt reached its end; None when the log has not even its start."""
+        return "teardown" in self.phases if "setup" in self.phases else None
+
+    @property
+    def inputs(self) -> int | None:
+        """How many inputs have a result, or None when nothing says so."""
+        if self.checks is None:
+            stopped = self.phases == ["setup"] or self.phases == ["setup", "teardown"]
+            # A setup that did not pass leaves no call. After one that passed, the process
+            # may have died in the call, and its records with it.
+            return 0 if stopped and not self.setup_passed else None
+        return len({c["input"] for c in self.checks if c["status"] != "not_checked"})
+
+    def covers(self, planned: int) -> bool | None:
+        return None if self.inputs is None else self.inputs >= planned
+
+    def complete(self, planned: int) -> bool | None:
+        """Whether this attempt alone has a result for ``planned`` inputs and reached its end."""
+        states = (self.covers(planned), self.finished)
+        return False if False in states else None if None in states else True
 
 
 @dataclass
@@ -51,7 +103,33 @@ class CaseChecks:
     #: An attempt started and did not end, for example because the process died. A later
     #: attempt that passes does not change this.
     unfinished: bool = False
+    attempts: list[Attempt] = field(default_factory=list)
     _started: bool = field(default=False, repr=False)
+
+    def attempt(self, phase: str, segment: int, number: int | None) -> Attempt:
+        """The attempt that this phase belongs to. No attempt has a phase twice."""
+        last = self.attempts[-1] if self.attempts else None
+        if last and last.segment == segment and phase == last.phases[-1] == "teardown":
+            return last  # A repeated teardown: nothing ran again.
+        if (
+            last is None
+            or last.segment != segment
+            or _PHASES.index(phase) <= _PHASES.index(last.phases[-1])
+        ):
+            last = Attempt(number, segment=segment)
+            self.attempts.append(last)
+        last.phases.append(phase)
+        return last
+
+    @property
+    def only_combined(self) -> bool | None:
+        """Whether the planned inputs all have a result, but in no attempt alone."""
+        if self.checks is None:
+            return None
+        covered = [attempt.covers(self.planned) for attempt in self.attempts]
+        if self.partial or True in covered:
+            return False
+        return None if None in covered else True
 
     def saw(self, phase: str) -> None:
         if phase == "setup":
@@ -70,6 +148,13 @@ class CaseChecks:
                 found[entry["status"]].add(_key(entry))
         wrong = {key[:2] for key in found["mismatch"]}
         return {key for key in found["match"] if key[:2] not in wrong}
+
+    def failed(self, check: str, key: _Key) -> bool:
+        """Whether this kind of check of this input was made and did not match."""
+        return any(
+            c["check"] == check and c["status"] == "mismatch" and _key(c)[:2] == key[:2]
+            for c in self.checks or ()
+        )
 
     def all_done(self) -> set[tuple[str, _Key]]:
         return {(check, key) for check in _STRENGTH for key in self.done(check)}
@@ -117,11 +202,15 @@ def _is_check(entry: Any) -> bool:
     )
 
 
-def _add_evidence(case: CaseChecks, record: dict[str, Any]) -> None:
+def _add_evidence(case: CaseChecks, attempt: Attempt, record: dict[str, Any]) -> None:
     values = user_property_values(record, PROPERTY)
-    if not values or case.unreadable:
+    if not values:
         return
     found = _parsed(values[0]) if len(values) == 1 else None
+    if found is not None:
+        attempt.checks, attempt.planned = found
+    if case.unreadable:
+        return
     if found is None:
         case.unreadable, case.checks, case.planned = True, None, 0
         return
@@ -150,7 +239,13 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
     The names do not depend on the folder in which the package was installed.
     """
     cases: dict[str, CaseChecks] = {}
+    segment, number = 0, None
     for record in iter_report_log_records(path):
+        if record.get("$report_type") in ("SessionStart", "IsolatedUnitReport"):
+            # Another process: no attempt goes on behind it.
+            segment += 1
+            if record["$report_type"] == "IsolatedUnitReport":
+                number = marker_attempt_scope(record)[1]
         nodeid, phase = record.get("nodeid"), record.get("when")
         if (
             record.get("$report_type") != "TestReport"
@@ -160,11 +255,16 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
             continue
         case = cases.setdefault(name_across_runs(nodeid), CaseChecks())
         case.saw(phase)
-        vote = logical_test_vote(phase, map_report_record_outcome(record))
+        attempt = case.attempt(phase, segment, number)
+        outcome = map_report_record_outcome(record)
+        attempt.setup_passed |= phase == "setup" and outcome == "passed"
+        vote = logical_test_vote(phase, outcome)
+        if vote is not None and outcome_is_higher(vote, attempt.outcome):
+            attempt.outcome = vote
         if vote is not None and outcome_is_higher(vote, case.outcome):
             case.outcome = vote
         if phase == "call":
-            _add_evidence(case, record)
+            _add_evidence(case, attempt, record)
     for case in cases.values():
         case.saw("setup")  # The log ended: whatever is still open did not finish.
     return cases
@@ -186,6 +286,8 @@ def compare_checks(
     gained: list[str] = []
     unknown: list[str] = []
     no_pass: list[str] = []
+    combined: list[str] = []
+    attempts_unknown: list[str] = []
     compared = 0
     for nodeid, old in sorted(before.items()):
         if not old.passed:
@@ -203,28 +305,58 @@ def compare_checks(
             continue
         compared += 1
         was, now_done = old.all_done(), new.all_done()
-        # A lost check is made up for only by a stronger one of the same input. A check of
-        # another input, or with another reference, does not replace it.
-        missing = {
-            (check, key)
-            for check, key in was - now_done
-            if not any(
-                key[:2] == other[:2] and _STRENGTH.index(kind) < _STRENGTH.index(check)
-                for kind, other in now_done
-            )
-        }
+        missing = _missing(was, new)
         text = f"{nodeid}: {_counts(old)} -> {_counts(new)}"
         if missing:
             lost.append(f"{text}; no longer: {_names(missing)}")
         elif now_done - was:
             gained.append(text)
+        if not missing and _in_one_attempt(was, old):
+            # Nothing is lost over all attempts. Did one of them do it alone, as before?
+            alone = _in_one_attempt(was, new)
+            if alone is None:
+                attempts_unknown.append(f"{nodeid}: {_attempts(new)}")
+            elif not alone:
+                combined.append(f"{nodeid}: {_attempts(new)}")
     return {
         "compared": compared,
         "lost": lost,
         "gained": gained,
         "unknown": unknown,
         "passed_only_before": no_pass,
+        "only_combined": combined,
+        "attempts_unknown": attempts_unknown,
     }
+
+
+def _missing(was: set[tuple[str, _Key]], new: CaseChecks) -> set[tuple[str, _Key]]:
+    """The earlier checks that ``new`` does not make up for.
+
+    A lost check is made up for only by one of the same input that shows the same, and never
+    if it was made and failed. A check of another input, or with another reference, does not
+    replace it.
+    """
+    now = new.all_done()
+    return {
+        (check, key)
+        for check, key in was - now
+        if new.failed(check, key)
+        or not any(key[:2] == other[:2] and check in _ALSO_SHOWS[kind] for kind, other in now)
+    }
+
+
+def _in_one_attempt(checks: set[tuple[str, _Key]], case: CaseChecks) -> bool | None:
+    """Whether one attempt made all these checks alone; None when that is not known."""
+    known = [attempt for attempt in case.attempts if attempt.inputs is not None]
+    if any(not _missing(checks, CaseChecks(checks=attempt.checks)) for attempt in known):
+        return True
+    return False if len(known) == len(case.attempts) else None
+
+
+def _attempts(case: CaseChecks) -> str:
+    """How many inputs each attempt has a result for."""
+    inputs = ["unknown" if a.inputs is None else str(a.inputs) for a in case.attempts]
+    return f"{len(inputs)} attempts with {', '.join(inputs)} of {case.planned} planned inputs"
 
 
 def _state(case: CaseChecks) -> str:
@@ -266,6 +398,12 @@ def summarize(cases: Mapping[str, CaseChecks]) -> dict[str, Any]:
         "refused": named("refused", passed=False),
         "partial": sorted(f"{n}: {_counts(c)}" for n, c in known.items() if c.partial),
         "passed_without_a_planned_check": named("not_checked", passed=True),
+        "only_combined": sorted(
+            f"{n}: {_attempts(c)}" for n, c in known.items() if c.only_combined
+        ),
+        "attempts_unknown": sorted(
+            f"{n}: {_attempts(c)}" for n, c in known.items() if c.only_combined is None
+        ),
     }
 
 
@@ -320,6 +458,20 @@ def main(args: list[str]) -> int:
                 "unfinished": case.unfinished,
                 "planned": case.planned,
                 "checks": case.checks,
+                "only_combined": case.only_combined,
+                "attempts": [
+                    {
+                        "number": attempt.number,
+                        "phases": attempt.phases,
+                        "finished": attempt.finished,
+                        "outcome": attempt.outcome,
+                        "planned": attempt.planned,
+                        "inputs": attempt.inputs,
+                        "complete": attempt.complete(case.planned),
+                        "checks": attempt.checks,
+                    }
+                    for attempt in case.attempts
+                ],
             }
             for nodeid, case in now.items()
             if case.checks is not None
@@ -333,6 +485,14 @@ def main(args: list[str]) -> int:
             print(f"Strongest completed check {check}: {count}")
         _print_list("The module refused the operation", summary["refused"])
         _print_list("Ended before every input was checked", summary["partial"])
+        _print_list(
+            "Every planned input has a result, but only over several attempts",
+            summary["only_combined"],
+        )
+        if summary["attempts_unknown"]:
+            _print_list(
+                "Not known whether one attempt had all planned inputs", summary["attempts_unknown"]
+            )
         _print_list("Started without a saved result", summary["no_result"])
         _print_list(
             "Passed although a planned check was not made",
@@ -344,4 +504,12 @@ def main(args: list[str]) -> int:
             _print_list("Checked less than before", changes["lost"])
             _print_list("Checked more than before", changes["gained"])
             _print_list("Cannot be compared", changes["unknown"])
+            _print_list(
+                "Checked by one attempt before, now only by several together",
+                changes["only_combined"],
+            )
+            if changes["attempts_unknown"]:
+                _print_list(
+                    "Checked by one attempt before, now not known", changes["attempts_unknown"]
+                )
     return 1 if changes and (changes["lost"] or changes["passed_only_before"]) else 0
