@@ -85,8 +85,6 @@ class TestDeriveKeyErrors:
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Using hash mechanism for derive -> CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
-        if not rs.has_mechanism("SHA256"):
-            pytest.skip("CKM_SHA256 not supported")
         key = gen_aes_key_or_xfail(
             rs,
             256,
