@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -278,6 +279,9 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
     # tagged tree's imports. (This script's own nodeids import above
     # already resolved to this tree.)
     os.environ["PYTHONPATH"] = str(worktree / "src")
+    if importlib.util.find_spec("psutil") is None:
+        # Versions before 0.5.0 import it, and to list their tests its name is enough.
+        (worktree / "src" / "psutil.py").write_text("", encoding="utf-8")
 
     try:
         stub_revision = _stub_revision_for_worktree(worktree)
