@@ -36,7 +36,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_keypair,
-    import_secret_key,
     read_attributes,
     sign_single,
     verify_single,
@@ -60,9 +59,10 @@ from pkcs11_check.raw.types_std import (
     CKD_NULL,
     CKF_EC_COMPRESS,
     CKF_EC_UNCOMPRESS,
+    CKF_ENCRYPT,
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
-    CKK_AES,
+    CKK_AES_XTS,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
     CKM_AES_CCM,
@@ -113,7 +113,9 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_refusal,
     gen_aes_key_or_xfail,
+    import_secret_key_negotiated,
     reject_or_classify,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.security._normal_keys import require_rsa_generation
@@ -852,59 +854,69 @@ class TestPssSaltLength:
 
 
 class TestXtsKeyValidation:
-    """Probe whether the module rejects XTS keys with identical halves.
+    """An AES-XTS key whose two halves are identical.
 
-    AES-XTS uses two independent 128-bit keys. If both halves are identical,
-    the tweak encryption degenerates, weakening the construction to ECB-like
-    behavior. NIST SP 800-38E forbids this.
+    XTS uses one half for the data and the other one for the tweak. If they are the same,
+    chosen ciphertexts tell an attacker more than they should. The FIPS 140 implementation
+    guidance therefore asks for different halves. PKCS#11 does not, and the ciphertext is the
+    one that XTS defines: a module may refuse such a key, when it is imported or used, or take it.
     """
 
     def test_xts_identical_keys(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_XTS"):
             pytest.skip("AES_XTS not supported")
-        # 256-bit key = 128-bit data key + 128-bit tweak key (identical)
-        half = b"\xaa" * 16
-        key_material = half + half  # Both halves identical
-        # crypto-correctness: identical XTS key halves degenerate the
-        # construction to ECB-like behavior (NIST SP 800-38E forbids it).
-        # Rejecting at import is a spec-correct rejection (pass). If import is
-        # accepted, the encrypt must reject -- accepting the encrypt is a break.
-        try:
-            key = import_secret_key(
-                rs.raw,
-                rs.sh,
-                CKK_AES,
-                key_material,
-                attrs={
-                    CKA_ENCRYPT: True,
-                    CKA_DECRYPT: True,
-                    CKA_TOKEN: False,
-                },
-            )
-        except AssertionError as import_exc:
-            reject_or_classify(
-                import_exc,
-                _WEAK_PARAM_REJECT_RVS,
-                label="AES-XTS import of a key with identical halves",
+        skip_unless_mechanism_flag(rs, "AES_XTS", int(CKF_ENCRYPT))
+        half, other = bytes.fromhex(_XTS_HALF), bytes.fromhex(_XTS_OTHER_HALF)
+        refused = _xts_refusal(rs, half + half)
+        if refused is None:
+            note(
+                "Module encrypts with an AES-XTS key that has two identical halves",
+                ComplianceLevel.VENDOR,
+                reference="FIPS 140-3 IG C.I: the two halves of an XTS key have to differ. "
+                "PKCS#11 has no such rule",
             )
             return
-        # Key was imported; try to use it
-        try:
-            mech = mech_bytes(CKM_AES_XTS, bytes(16))  # the data unit sequence number
-            pt = b"C" * 32  # At least two blocks
-            reject_exc: AssertionError | None = None
-            try:
-                encrypt_single(rs.raw, rs.sh, key, CKM_AES_XTS, pt, mech_param=mech)
-            except AssertionError as exc:
-                reject_exc = exc
-            reject_or_classify(
-                reject_exc,
-                _WEAK_PARAM_REJECT_RVS,
-                label="AES-XTS encrypt with identical key halves (NIST SP 800-38E violation)",
+        classify_refusal(
+            refused.rv,
+            label="AES-XTS key with identical halves",
+            operation=refused.called or refused.operation,
+            mechanism="CKM_AES_XTS",
+            any_reason=True,
+        )
+        # The refusal is about the halves only if the module takes different ones.
+        control = _xts_refusal(rs, half + other)
+        if control is not None:
+            judge_valid_request(
+                control.rv,
+                "AES-XTS encryption with two different halves",
+                control.called or control.operation or "C_EncryptInit",
             )
-        finally:
+
+
+_XTS_HALF = "3c4f1b9e72d805a6e1935dc84a07bf62"
+_XTS_OTHER_HALF = "a95e07d3168bf24cc97036e1bd528f14"
+
+
+def _xts_refusal(rs: Any, value: bytes) -> CkrAssertionError | None:
+    """Import ``value`` as an AES-XTS key and encrypt two blocks; the refusal, if there is one."""
+    key = 0
+    try:
+        key = import_secret_key_negotiated(
+            rs,
+            CKK_AES_XTS,
+            value,
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+            purpose="AES-XTS key import",
+        )
+        data_unit = mech_bytes(CKM_AES_XTS, bytes(16))  # the data unit sequence number
+        encrypt_single(rs.raw, rs.sh, key, CKM_AES_XTS, b"C" * 32, mech_param=data_unit)
+    except CkrAssertionError as exc:
+        return exc
+    finally:
+        if key:
             destroy_quietly(rs.raw, rs.sh, key)
+    return None
 
 
 # ---------------------------------------------------------------------------
