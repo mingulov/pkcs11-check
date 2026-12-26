@@ -141,6 +141,47 @@ def test_no_pin_and_no_key_bytes_are_in_the_report(tmp_path: Path) -> None:
         assert secret not in text
 
 
+def _values(report: dict[str, Any]) -> list[tuple[str, str]]:
+    steps = [step for case in report["cases"] for step in case["steps"]]
+    rows = [row for step in steps for row in (*step["differences"], *step["variations"])]
+    return [(row["expected"], row["observed"]) for row in rows if row["item"] != "return value"]
+
+
+def test_the_report_does_not_tell_which_of_many_values_has_the_pin(tmp_path: Path) -> None:
+    """One gap among many candidates would name the PIN."""
+    guesses = ("guess-one", PIN.decode(), "guess-two")
+    files = [document(START, OPEN, LOGIN, search("a"), read_label(each), END) for each in guesses]
+    stored = [document(*INFO).replace(b"RW_PUBLIC", b"RO_PUBLIC")]
+    report = run(target(tmp_path, pin=PIN), *files, *stored)
+    assert set(_values(report)) == {("not shown", "not shown")}
+    assert len(_values(report)) >= len(files + stored)
+    assert report["values_hidden"] is True
+    assert "no value is shown, because one of them contains a PIN" in "\n".join(text_lines(report))
+
+
+def test_a_file_without_a_login_hides_the_pin_too(tmp_path: Path) -> None:
+    token = pair(
+        "C_GetTokenInfo", '<SlotID value="7"/>', '<TokenInfo><Label value="other"/></TokenInfo>'
+    )
+    data = document(START, token, END)
+    for pins in ({"pin": PIN}, {"so_pin": PIN}):
+        report = run(target(tmp_path, **pins), data)
+        assert PIN.decode() not in json.dumps(report)
+        assert report["values_hidden"] is True
+    # Nobody gave a PIN: the label is a text like any other one.
+    report = run(target(tmp_path), data)
+    assert report["values_hidden"] is False
+    assert _values(report) == [("'other'", f"'{PIN.decode()}'")]
+
+
+def test_a_refused_call_keeps_its_return_values_when_the_others_are_hidden(tmp_path: Path) -> None:
+    label = document(START, OPEN, LOGIN, search("a"), read_label(PIN.decode()), END)
+    refused = document(START, pair("C_Finalize", rv="GENERAL_ERROR"))
+    case = run(target(tmp_path, pin=PIN), label, refused)["cases"][1]
+    row = case["steps"][1]["differences"][0]
+    assert (row["expected"], row["observed"]) == ("CKR_GENERAL_ERROR", "CKR_OK")
+
+
 def test_a_wrong_file_is_an_error_of_the_file(tmp_path: Path) -> None:
     report = run(target(tmp_path), b"<PKCS11>", document(*INFO))
     assert [case["verdict"] for case in report["cases"]] == ["error", "passed"]

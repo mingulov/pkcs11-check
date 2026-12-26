@@ -22,6 +22,7 @@ from pkcs11_check.scenario.interpreter import SO, USER
 from pkcs11_check.scenario.plan import Plan, make_plan
 from pkcs11_check.scenario.reader import MAX_FILE, ScenarioError
 from pkcs11_check.scenario.report import KIND, VERSION
+from pkcs11_check.scenario.values import NOT_SHOWN
 from pkcs11_check.scenario.worker import PIN_ENV, SO_PIN_ENV
 
 _WORKER = (sys.executable, "-m", "pkcs11_check.scenario.worker")
@@ -262,6 +263,32 @@ def objects_left(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(found.values())
 
 
+def _hide_values(records: Sequence[dict[str, Any]], target: Target) -> bool:
+    """Show no value at all if one of them has a PIN in it.
+
+    A file can try many texts. If only the one with the PIN were hidden, the report would tell its
+    author which it is. The child process knows only the PINs that its file needs, so all of them
+    are looked for here.
+    """
+    steps = [step for record in records for step in record["steps"]]
+    rows = [row for step in steps for row in (*step["differences"], *step["variations"])]
+    made = [each for record in records for each in record["objects_left"]]
+    pins = [pin.decode("utf-8", "backslashreplace") for pin in (target.pin, target.so_pin) if pin]
+    texts = [row[side] for row in rows for side in ("expected", "observed")]
+    texts += [each["label"] for each in made]
+    if not any(
+        text == NOT_SHOWN or (text.startswith("'") and any(pin in text for pin in pins))
+        for text in texts
+    ):
+        return False
+    for row in rows:
+        if row["item"] != "return value":
+            row["expected"] = row["observed"] = NOT_SHOWN
+    for each in made:
+        each["label"] = NOT_SHOWN
+    return True
+
+
 def _judge(record: dict[str, Any], child: _Child, timeout: int) -> None:
     ended = _ending(child, timeout)
     if ended is not None:
@@ -347,6 +374,7 @@ def run(
             "interface": slot.interface if slot else None,
             "slot": slot.index if slot else None,
         },
+        "values_hidden": _hide_values(records, target),
         "options": {"exact": exact, "destructive": destructive, "timeout": target.timeout},
         "cases": records,
     }

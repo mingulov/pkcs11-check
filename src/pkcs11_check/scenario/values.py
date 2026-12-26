@@ -142,6 +142,8 @@ _PUBLIC = frozenset(
 )
 _HIDDEN_TEXT = frozenset({"serialNumber"})
 _SHOWN_BYTES = 16
+#: Instead of a value with a PIN in it.
+NOT_SHOWN = "not shown"
 _SHOWN_TEXT = 80
 
 

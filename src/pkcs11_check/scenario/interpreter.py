@@ -46,7 +46,15 @@ from pkcs11_check.scenario.plan import (
     values_of,
 )
 from pkcs11_check.scenario.reader import ScenarioError
-from pkcs11_check.scenario.values import RETURNED, UNAVAILABLE, Reference, Value, is_secret, show
+from pkcs11_check.scenario.values import (
+    NOT_SHOWN,
+    RETURNED,
+    UNAVAILABLE,
+    Reference,
+    Value,
+    is_secret,
+    show,
+)
 
 #: That one scenario can make.
 MAX_TOKEN_OBJECTS = 100
@@ -853,7 +861,7 @@ class Interpreter:
         }
         if self._has_pin(wanted, actual):
             # Not only the PIN: the text around it could tell which one it is.
-            row["expected"] = row["observed"] = "not shown"
+            row["expected"] = row["observed"] = NOT_SHOWN
         elif (
             isinstance(wanted, bytes)
             and isinstance(actual, bytes)
@@ -1078,7 +1086,7 @@ class Interpreter:
                 "step": step.index,
                 "call": step.function,
                 "item": name,
-                "label": "not shown" if isinstance(label, bytes) and self._has_pin(label) else text,
+                "label": NOT_SHOWN if isinstance(label, bytes) and self._has_pin(label) else text,
             }
             if handle:
                 values = _private_values(template)
