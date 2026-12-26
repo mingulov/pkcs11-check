@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import ctypes
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from ctypes import byref
+from functools import partial
 from typing import Any
 
 import pytest
@@ -97,6 +98,8 @@ class Call:
         self.function, self.rv, self.output = function, rv, output
         #: Holds the results if C_AsyncComplete gave them.
         self.result: CK_ASYNC_DATA | None = None
+        #: Whether C_AsyncComplete gets a place for them.
+        self.wants_result = True
 
     @property
     def pending(self) -> bool:
@@ -133,30 +136,44 @@ def _time_to_wait(function: str) -> int:
     return min(limit, HUNG_PROBE_TIMEOUT_SECONDS) if _never_ended else limit
 
 
-def wait_for(
-    raw: Any, sh: int, function: str, result: CK_ASYNC_DATA | None, limit: float
-) -> tuple[int, bool]:
-    """Ask until ``function`` is complete, or for ``limit`` seconds.
+def wait_for_all(
+    questions: Sequence[tuple[Any, int, str, CK_ASYNC_DATA | None]], limit: float
+) -> list[tuple[int, bool]]:
+    """Ask until each call is complete, or for ``limit`` seconds.
 
-    Returns the last answer, and whether ``result`` stayed as it was with each CKR_PENDING. The
-    first question comes at once and the pauses grow: a short operation costs little time, and
-    a long one few calls, which may go over a network.
+    A question is the module, the session, the function and the place for the result. Each
+    round asks for every call that is still pending, in the given order: a module may do them
+    one after the other, so it may need any of them to be fetched first.
+
+    Returns for each the last answer, and whether the result stayed as it was with each
+    CKR_PENDING. The first questions come at once and the pauses grow: a short operation costs
+    little time, and a long one few calls, which may go over a network.
     """
     end = _clock() + limit
     pause = _FIRST_PAUSE
-    unchanged = True
+    answers = [(int(CKR_PENDING), True)] * len(questions)
     while True:
-        before = None if result is None else bytes(result)
-        rv = ask(raw, sh, function, result)
-        if rv != CKR_PENDING:
-            return rv, unchanged
-        if result is not None and bytes(result) != before:
-            unchanged = False
+        for number, (raw, sh, function, result) in enumerate(questions):
+            rv, unchanged = answers[number]
+            if rv != CKR_PENDING:
+                continue
+            before = None if result is None else bytes(result)
+            rv = ask(raw, sh, function, result)
+            if rv == CKR_PENDING and result is not None and bytes(result) != before:
+                unchanged = False
+            answers[number] = rv, unchanged
         left = end - _clock()
-        if left <= 0:
-            return rv, unchanged
+        if left <= 0 or all(rv != CKR_PENDING for rv, _unchanged in answers):
+            return answers
         _sleep(min(pause, left))
         pause = min(2 * pause, _LONGEST_PAUSE)
+
+
+def wait_for(
+    raw: Any, sh: int, function: str, result: CK_ASYNC_DATA | None, limit: float
+) -> tuple[int, bool]:
+    """`wait_for_all` for one call."""
+    return wait_for_all([(raw, sh, function, result)], limit)[0]
 
 
 class Session:
@@ -203,15 +220,15 @@ class Session:
         ``without_result`` passes NULL for the results, as the example of the standard does for
         functions that have none.
         """
-        if not call.pending:
-            return call
-        result = None if without_result else CK_ASYNC_DATA()
-        _kept.append(result)
-        limit = _time_to_wait(call.function)
-        call.rv, unchanged = wait_for(self.raw, self.sh, call.function, result, limit)
-        last_call.seen = last_call.work = None
-        call.result = result
-        if result is None and call.rv == CKR_ARGUMENTS_BAD:
+        if call.pending:
+            call.wants_result = not without_result
+            (judge,) = wait_in_turn([(self, call)])
+            judge()
+        return call
+
+    def judge_end(self, call: Call, unchanged: bool, limit: float) -> Call:
+        """Judge the last answer about a ``call`` that was pending, see `wait_for_all`."""
+        if call.result is None and call.rv == CKR_ARGUMENTS_BAD:
             return self._finish_after_refused_null(call)
         if not unchanged:
             _record_about_result(call, "changed *pResult although it answered CKR_PENDING")
@@ -244,6 +261,16 @@ class Session:
     ) -> Call:
         """Call ``function`` and wait until it is complete."""
         return self.finish(self.start(function, *args, output=output, keep=keep))
+
+    def last_answer(self, function: str) -> int:
+        """What C_AsyncComplete tells in the end about ``function``, which should not succeed."""
+        result = CK_ASYNC_DATA()
+        _kept.append(result)
+        rv, _unchanged = wait_for(self.raw, self.sh, function, result, _time_to_wait(function))
+        last_call.seen = last_call.work = None
+        if rv == CKR_PENDING:
+            _never_ended.add(function)
+        return rv
 
     def join(self, function: str, number: int, output: Output) -> Call:
         """C_AsyncJoin. The call is pending if the module took the identifier ``number``.
@@ -278,6 +305,32 @@ class Session:
                 rv = int(CKR_OK)
         last_call.seen = last_call.work = None
         return rv
+
+
+def wait_in_turn(calls: Sequence[tuple[Session, Call]]) -> list[Callable[[], object]]:
+    """Wait for all pending ``calls`` together, also of several sessions.
+
+    Returns for each the function that judges its end, so that a fault of one does not hide
+    another one.
+    """
+    pending = [(session, call) for session, call in calls if call.pending]
+    for _session, call in pending:
+        call.result = CK_ASYNC_DATA() if call.wants_result else None
+        _kept.append(call.result)
+    limit = max((_time_to_wait(call.function) for _session, call in pending), default=0)
+    answers = wait_for_all(
+        [(session.raw, session.sh, call.function, call.result) for session, call in pending], limit
+    )
+    last_call.seen = last_call.work = None
+    judges: list[Callable[[], object]] = []
+    left = iter(answers)
+    for session, call in calls:
+        if call.pending:
+            call.rv, unchanged = next(left)
+            judges.append(partial(session.judge_end, call, unchanged, limit))
+        else:
+            judges.append(lambda: None)
+    return judges
 
 
 def _never_ends(call: Call, why: str) -> None:
@@ -372,14 +425,17 @@ def open_asynchronous(rs: Any) -> Session:
 
 
 @contextmanager
-def asynchronous_session(rs: Any) -> Iterator[Session]:
-    """An asynchronous session for a test, which closes it. A note tells if nothing was pending."""
+def asynchronous_session(rs: Any, *, tell: bool = True) -> Iterator[Session]:
+    """An asynchronous session for a test, which closes it.
+
+    A note tells if nothing was pending, unless the test does that itself (``tell``).
+    """
     session = open_asynchronous(rs)
     try:
         yield session
     finally:
         session.close(limit=0 if _never_ended else None)
-    if not session.was_pending:
+    if tell and not session.was_pending:
         note(
             "no call in the asynchronous session was pending, so this test did not see an "
             "asynchronous completion",
