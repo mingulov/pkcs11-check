@@ -69,6 +69,7 @@ from pkcs11_check.testcases.acvp._mlkem_helpers import (
     load_mlkem_decap_vectors,
     load_mlkem_encap_vectors,
     load_mlkem_keygen_vectors,
+    load_mlkem_rejection_vectors,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error, xfail_if_known_ckr
@@ -116,7 +117,7 @@ _MLKEM_RUNTIME_REJECT_RVS = (
 
 _KEYGEN_VECTORS = load_mlkem_keygen_vectors()
 _ENCAP_VECTORS = load_mlkem_encap_vectors()
-_DECAP_VECTORS = load_mlkem_decap_vectors()
+_DECAP_VECTORS = [*load_mlkem_decap_vectors(), *load_mlkem_rejection_vectors()]
 
 
 def _skip_if_mlkem_capability_reject(exc: AssertionError, param_set: str, action: str) -> None:
@@ -472,6 +473,7 @@ class TestMlKemDecapsulate:
         if not rs.has_mechanism("ML_KEM"):
             pytest.skip("ML_KEM mechanism not supported by module")
 
+        case = f" ({vec['reason']})" if vec.get("reason") else ""
         priv_key = 0
         decap_handle = 0
         try:
@@ -499,7 +501,7 @@ class TestMlKemDecapsulate:
                 )
                 assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
             except AssertionError as exc:
-                _xfail_if_mlkem_runtime_reject(exc, vec_id)
+                _xfail_if_mlkem_runtime_reject(exc, f"{vec_id}{case}")
                 raise
 
             # The fixed corpus loader admits only rows with an expected answer.
@@ -518,7 +520,7 @@ class TestMlKemDecapsulate:
                 assert_correct(
                     actual=secret,
                     expected=vec["k"],
-                    label=f"{vec_id}: ML-KEM decapsulated shared secret",
+                    label=f"{vec_id}: ML-KEM decapsulated shared secret{case}",
                     operation="C_DecapsulateKey",
                     mechanism="ML_KEM",
                     source=vec.get("_source"),
