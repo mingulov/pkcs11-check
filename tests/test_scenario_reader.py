@@ -387,7 +387,7 @@ CREATE = pair("C_CreateObject", SESSION + "<Template/>", '<Object value="${H}"/>
 SIZE = pair("C_GetObjectSize", SESSION + '<Object value="${H}"/>', '<Size value="${N}"/>')
 
 
-@pytest.mark.parametrize("value", ["0x4141414141414141", "1", "${N}", "${Size}"])
+@pytest.mark.parametrize("value", ["0x41414141", "1", "${N}", "${Size}"])
 def test_a_handle_comes_only_from_the_module(value: str) -> None:
     def uses(handle: str) -> tuple[str, ...]:
         derive = (

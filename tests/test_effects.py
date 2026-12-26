@@ -225,7 +225,7 @@ def test_the_preview_has_the_selection_of_the_listing(
     assert ids == listing.stdout.splitlines()
     assert data["selected"] == len(ids) == len(pairs) - 2
     assert asked[0] == asked[1]
-    assert asked[0][0] == [str(_ROOT / "digest" / "test_sha3.py")]
+    assert [Path(each) for each in asked[0][0]] == [_ROOT / "digest" / "test_sha3.py"]
     assert "--p11-module" not in asked[0][1]
     assert data["basis"]["selection"] == "static"
     assert list(empty.iterdir()) == []
