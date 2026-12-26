@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from ctypes import POINTER, cast
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,10 +34,10 @@ _SELECTED = {
 _TOKEN_SMOKE = "test_vendor_extensions.py::TestFIPSMode::test_token_flags_readable"
 
 
-def _listed(marker: str, *targets: str) -> set[str]:
+def _listed(marker: str | None, *targets: str, match: str | None = None) -> set[str]:
     nodeids = enumerate_nodeids(
         list(targets),
-        match=None,
+        match=match,
         marker=marker,
         category=None,
         skip_slow=False,
@@ -75,6 +76,36 @@ def test_the_source_of_a_vector_decides_about_the_legacy_mark(algorithm: str, le
     assert tuple(values) == ("tc1", vector)
     names = [mark.name for mark in getattr(parameter, "marks", ())]
     assert names == (["fips186_4_legacy"] if legacy else [])
+
+
+def test_a_name_pattern_does_not_see_the_marker_of_the_validation_checks() -> None:
+    """``--match`` finds what it found before these tests had a marker."""
+    file = "test_validation_objects.py"
+    objects = {each for each in _SELECTED if each.startswith(file)}
+    assert _listed(None, file, match="fips") == set()
+    assert _listed(None, file, match="not fips") == objects
+    assert _listed("fips", file, match="not fips and type") == {
+        each for each in objects if "type" in each
+    }
+    # Other markers are found as before.
+    assert _listed(None, file, match="object and not fips") == objects
+    assert _TOKEN_SMOKE in _listed(None, "test_vendor_extensions.py", match="fips")
+
+
+def test_a_name_pattern_does_not_see_the_marker_of_a_vector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vectors = tmp_path / "acvp" / "gen-val" / "json-files" / "RSA-KeyGen-FIPS186-4"
+    vectors.mkdir(parents=True)
+    test = {"tcId": 1, "n": "c1", "e": "010001"}
+    projection = {"testGroups": [{"tgId": 1, "modulo": 2048, "tests": [test]}]}
+    (vectors / "internalProjection.json").write_text(json.dumps(projection), encoding="utf-8")
+    monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(tmp_path))
+    file = "acvp/test_acvp_rsa_keygen.py"
+    marked = _listed("fips186_4_legacy", file)
+    assert len(marked) == 2
+    assert _listed(None, file, match="legacy") == set()
+    assert _listed(None, file, match="not legacy") == _listed(None, file) > marked
 
 
 @pytest.mark.parametrize("marker", ["fips", "fips186_4_legacy"])
