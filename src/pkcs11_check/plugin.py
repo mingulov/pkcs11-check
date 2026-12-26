@@ -1406,7 +1406,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         _park_early_teardown_notes(item)
 
     # Provisioning events can originate from any test file; drain and clear unconditionally.
-    from pkcs11_check.testcases._provisioning import (
+    from pkcs11_check.core.provisioning_events import (
         clear_provisioning_events,
         get_provisioning_events,
     )

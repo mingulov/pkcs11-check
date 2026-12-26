@@ -26,6 +26,12 @@ from pydantic import SecretStr
 
 from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
+from pkcs11_check.core.provisioning_events import (  # noqa: F401 - also used through this module
+    ProvisioningEvent,
+    clear_provisioning_events,
+    get_provisioning_events,
+    record_provisioning_event,
+)
 from pkcs11_check.raw import sw_wrap
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.der import decode_ec_point
@@ -281,34 +287,6 @@ def _split_provision_cmd(cmd_str: str) -> list[str]:
     """Split an external-provision command line. POSIX shells use POSIX quoting;
     on Windows, backslash path separators must not be treated as escapes."""
     return shlex.split(cmd_str, posix=(sys.platform != "win32"))
-
-
-@dataclass(frozen=True)
-class ProvisioningEvent:
-    obj_class: str  # "secret" | "private" | "public" | "cert" | "data"
-    method: str  # "ran_via_create" | "ran_via_unwrap" | "ran_via_external" | "skipped_no_path"
-    # | "refused_import"
-
-
-_provisioning_events: list[ProvisioningEvent] = []
-
-
-def record_provisioning_event(obj_class: str, method: str) -> None:
-    """Append a ProvisioningEvent; best-effort — never raises (observability never breaks tests)."""
-    try:
-        _provisioning_events.append(ProvisioningEvent(obj_class, method))
-    except Exception:  # noqa: BLE001
-        return  # observability must never break a test; swallow silently
-
-
-def get_provisioning_events() -> list[ProvisioningEvent]:
-    """Return a copy of the current event list."""
-    return list(_provisioning_events)
-
-
-def clear_provisioning_events() -> None:
-    """Clear all accumulated provisioning events."""
-    _provisioning_events.clear()
 
 
 @dataclass(frozen=True)

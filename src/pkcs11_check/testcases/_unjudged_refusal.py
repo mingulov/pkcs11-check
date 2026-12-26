@@ -22,6 +22,7 @@ from pkcs11_check.classification import (
     record_as,
 )
 from pkcs11_check.core.missing_functions import tag
+from pkcs11_check.core.provisioning_events import record_provisioning_event
 from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.probe_lines import take_only
 from pkcs11_check.raw.rv import (
@@ -437,8 +438,6 @@ def _call_from(facts: object) -> ObjectCall | None:
 
 def _refused_import(exc: CkrAssertionError) -> Verdict:
     if not isinstance(exc, RefusedImportError):  # that one is counted where it is raised
-        from pkcs11_check.testcases._provisioning import record_provisioning_event
-
         record_provisioning_event("import", "refused_import")
     code = f" with {refusal_name(exc.rv)}" if is_vendor_defined_ckr(exc.rv) else ""
     return _expected(
