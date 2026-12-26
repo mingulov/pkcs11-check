@@ -517,6 +517,27 @@ def test_lookup_mechanism_id_returns_none_for_unknown_and_ambiguous() -> None:
         clear_extensions("rev-b")
 
 
+def test_a_name_that_one_vendor_uses_twice_is_not_unique_for_all() -> None:
+    from pkcs11_check.raw.extensions import (
+        clear_extensions,
+        lookup_mechanism_id,
+        register_extension,
+    )
+
+    clear_extensions("rev-a")
+    clear_extensions("rev-b")
+    twice = {0x8000E002: "CKM_REV_BAR", 0x8000E004: "REV_BAR"}
+    register_extension(namespace="rev-a", mechanisms=twice)
+    register_extension(namespace="rev-b", mechanisms={0x8000E003: "CKM_REV_BAR"})
+    try:
+        assert lookup_mechanism_id("CKM_REV_BAR", namespace="rev-a") is None
+        assert lookup_mechanism_id("CKM_REV_BAR", namespace="rev-b") == 0x8000E003
+        assert lookup_mechanism_id("CKM_REV_BAR") is None
+    finally:
+        clear_extensions("rev-a")
+        clear_extensions("rev-b")
+
+
 def test_lookup_mechanism_id_ignores_standard_mechanisms() -> None:
     from pkcs11_check.raw.extensions import lookup_mechanism_id
 

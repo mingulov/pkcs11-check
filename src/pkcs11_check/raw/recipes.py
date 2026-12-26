@@ -1262,6 +1262,7 @@ def gen_rsa_keypair(
     usage: RSAUsage = RSAUsage.SIGN | RSAUsage.DECRYPT,
     public_attrs: Mapping[Any, Any] | None = None,
     private_attrs: Mapping[Any, Any] | None = None,
+    mechanism: CKM = CKM_RSA_PKCS_KEY_PAIR_GEN,
 ) -> tuple[int, int]:
     """Generate an RSA key pair. Returns (pub_handle, priv_handle).
 
@@ -1283,7 +1284,7 @@ def gen_rsa_keypair(
     return gen_keypair(
         raw,
         session,
-        CKM_RSA_PKCS_KEY_PAIR_GEN,
+        mechanism,
         pub_base=[attr_ulong(CKA_MODULUS_BITS, bits)],
         priv_base=[],
         public_attrs=_pub_defaults,

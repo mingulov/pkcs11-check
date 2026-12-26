@@ -322,28 +322,18 @@ def lookup_mechanism_id(name: str, *, namespace: str | None = None) -> int | Non
     bare = name[4:] if name.startswith("CKM_") else name
     forms = {name, bare, f"CKM_{bare}"}
 
-    def _search(vendor: ExtensionNamespace) -> int | None:
-        found: int | None = None
-        for mech_id, mech_name in vendor.names["mechanisms"].items():
-            if mech_name in forms:
-                if found is not None:
-                    return None
-                found = mech_id
-        return found
-
-    if namespace is not None:
+    if namespace is None:
+        vendors = list(_EXTENSIONS.values())
+    else:
         vendor = _vendor_or_none(namespace)
-        if vendor is None:
-            return None
-        return _search(vendor)
+        vendors = [] if vendor is None else [vendor]
     matches = [
-        (vendor_name, mech_id)
-        for vendor_name, vendor in _EXTENSIONS.items()
-        if (mech_id := _search(vendor)) is not None
+        mech_id
+        for vendor in vendors
+        for mech_id, mech_name in vendor.names["mechanisms"].items()
+        if mech_name in forms
     ]
-    if len(matches) != 1:
-        return None
-    return matches[0][1]
+    return matches[0] if len(matches) == 1 else None
 
 
 def lookup_struct(name: str, *, namespace: str | None = None) -> Any | None:

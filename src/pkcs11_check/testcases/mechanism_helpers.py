@@ -1039,6 +1039,7 @@ def gen_keypair_for_mech(
                 needs,
                 public_attrs={CKA_VERIFY: True, CKA_ENCRYPT: True, CKA_TOKEN: False},
                 private_attrs={CKA_SIGN: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+                mechanism=CKM(keygen_mech),
             ),
         )
 
