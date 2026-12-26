@@ -14,6 +14,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     _alloc_writable_pointer,
     mech_ccm,
     mech_ecdh_aes_kw,
+    mech_hkdf,
     mech_rc2,
     mech_rc2_cbc,
     mech_sign_context,
@@ -40,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKH_HEDGE_PREFERRED,
     CKM_AES_CCM,
     CKM_ECDH_AES_KEY_WRAP,
+    CKM_HKDF_DERIVE,
     CKM_ML_DSA,
     CKM_RC2_CBC,
     CKM_RC2_ECB,
@@ -214,3 +216,18 @@ def test_mech_ecdh_aes_kw_packs_bits_kdf_and_shared_data() -> None:
     assert params.kdf == CKD_SHA256_KDF
     assert params.ulSharedDataLen == len(shared)
     assert _read(params.pSharedData, params.ulSharedDataLen) == shared
+
+
+def test_a_number_changed_after_packing_is_part_of_the_request() -> None:
+    """Otherwise the refusal of a changed field looks like one of the unchanged request."""
+    packed = mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256, salt=b"salt")
+    packed.byref()
+    before = packed.describe()
+    packed.params.hSaltKey = 77
+    assert packed.byref()._obj._numbers != before[1]
+    sent = packed.describe()
+    assert sent != before
+    packed.params.hSaltKey = 0  # what a module writes there is no part of what it got
+    assert packed.describe() == sent
+    packed.byref()
+    assert packed.describe() == before

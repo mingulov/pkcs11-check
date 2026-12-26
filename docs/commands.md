@@ -874,6 +874,25 @@ and `attempts_unknown`.
 So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
 and older reports, count as unknown. Unknown does not mean that nothing was checked.
 
+The command also reads the call counters of each attempt. They show what was called, not whether
+the module is right, and they change neither an outcome nor the exit code:
+
+- **Passed, but no call that could give the claimed result succeeded.** The test says that an
+  operation works, and the counters prove that none of its calls could have shown it. If the only
+  success can also be a question for the length of the output, if counters were lost, or if the log
+  has none, it is unknown and not listed.
+- **Destroys that the module refused**, with the return codes. A counter does not say whether that
+  was a clean-up or the subject of the test; the number of recorded clean-ups is added if there is
+  one. `CKR_OBJECT_HANDLE_INVALID` is left out: such an object was mostly destroyed before.
+- **Functions that were pending** (`CKR_PENDING`) in tests of asynchronous sessions.
+- **No memory, after refused destroys in the same process.** Names the first test whose destroy was
+  refused. It is a hint and not a cause: nobody knows whether those objects were still there.
+
+`--json` has all of it in `counters`: `attempts_without_counters` (no call at all, or unknown),
+`claims` (the number of attempts in each state: `result`, `result_or_length`, `no_result`,
+`unknown`), and the lists `claims_without_result`, `refused_destroys`, `pending` and
+`no_memory_after_refused_destroys`.
+
 ## Exact case batching (`--selection-manifest`)
 
 For oversized KAT suites on slow execution profiles (e.g. OP-TEE), exact case batching executes a deterministic slice of test cases from a single test file in one file subprocess without weakening the per-test watchdog or changing test node IDs.

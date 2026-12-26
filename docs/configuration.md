@@ -146,6 +146,12 @@ Faults that need two calls at the same moment can need thousands of rounds. The 
 
 A module that passes its calls on to a service can lose an application that is quiet for too long. Many such limits are 30 or 60 seconds, so `P11TEST_IDLE_SECONDS=90` finds most of them. The test needs a `--timeout` that is at least 30 seconds longer.
 
+## Memory next to the buffers of a call
+
+| Setting | Env | Default | Layers | Meaning |
+|---|---|---|---|---|
+| `watch_memory` | `P11TEST_WATCH_MEMORY` | `true` | env > TOML | On Linux the data of each call stands next to pages that nobody may touch, so a module that reads or writes beside one, or uses one after the call, is found. On macOS and Windows none of that is looked for, and the end of the run says so. On every system an output buffer has a pattern in it before the call, so output that is reported and was not written is found. See [Reads beside a buffer](probe-soundness.md#reads-beside-a-buffer-pages-that-nobody-may-touch). |
+
 ## Output and diagnostics
 
 | Setting | Env | Default | Layers | Meaning |

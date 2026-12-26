@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_VERIFY,
     CKF_MULTI_MESSAGE,
     CKM_AES_GCM,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -50,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -81,6 +83,7 @@ from pkcs11_check.testcases.conftest import (
     gen_edwards_keypair_or_xfail,
     gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_if_start_refused,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import (
@@ -1413,6 +1416,9 @@ class TestMechanismNullInnerParams:
             context=("C_EncryptInit(RSA_OAEP, pSourceData=NULL, ulSourceDataLen=16)"),
         )
         rv = _parse_prefixed_int(stdout, "TARGET_RV:")
+        if rv == CKR_MECHANISM_INVALID:
+            # Without CKF_ENCRYPT this says nothing about the parameter.
+            skip_if_start_refused(rs, rv, "C_EncryptInit", int(CKM_RSA_PKCS_OAEP))
         classify_negative_rv(
             rv,
             _PARAM_LENGTH_REJECT_RVS,

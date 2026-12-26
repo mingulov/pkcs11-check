@@ -43,9 +43,8 @@ The RV trace is a fourth sibling of that family.
 3. Enable by CLI option or env var.
 4. Never record secret material (PINs, key bytes, plaintext, `CKA_VALUE`).
    Add a meta-test that asserts no leak.
-5. *(Deferred, optional phase)* best-effort output **byte-length** per
-   output-producing call (length only, never the bytes). Pre-designed below;
-   lands after the core is proven, and can be dropped without touching core.
+5. Best-effort output **byte-length** per output-producing call (length only,
+   never the bytes).
 
 ## Non-goals
 
@@ -57,7 +56,7 @@ The RV trace is a fourth sibling of that family.
 - **No change to any test's outcome.** The trace is observational. It never
   influences pass/xfail/fail/skip, and the classification model is untouched.
 - **No new secret surface.** We capture only function names, mechanism ids, and
-  RVs (plus, in the deferred phase, output byte-lengths) - nothing that can carry
+  RVs (plus output byte-lengths) - nothing that can carry
   key/plaintext material.
 
 ## The contract (both sides agree)
@@ -85,16 +84,22 @@ The RV trace is a fourth sibling of that family.
   - `mech_params` *(optional)* - stacked sub-mechanism params (`{name: id}`,
     ids only) for mechanisms that carry them (RSA-OAEP, GCM, …). Deterministic.
   - `in_len` *(optional)* - input byte-length (ulDataLen) for single-shot ops.
-  - `out_len` *(optional)* - output byte-length, for output-producing ops on
-    `CKR_OK`/`CKR_BUFFER_TOO_SMALL`. **All optional fields are length/id only,
-    never key/plaintext bytes.**
+  - `out_len` *(optional)* - output byte-length. Present only on `CKR_OK` and
+    `CKR_BUFFER_TOO_SMALL` (there it is the length the module asks for), for:
+    `C_GetOperationState`, `C_Encrypt`, `C_EncryptUpdate`, `C_EncryptFinal`, `C_Decrypt`, `C_DecryptUpdate`, `C_DecryptFinal`, `C_Digest`, `C_DigestFinal`, `C_Sign`, `C_SignFinal`, `C_SignRecover`, `C_VerifyRecover`, `C_DigestEncryptUpdate`, `C_DecryptDigestUpdate`, `C_SignEncryptUpdate`, `C_DecryptVerifyUpdate`, `C_WrapKey`, `C_EncryptMessage`, `C_EncryptMessageNext`, `C_DecryptMessage`, `C_DecryptMessageNext`, `C_SignMessage`, `C_SignMessageNext`, `C_EncapsulateKey`, `C_WrapKeyAuthenticated`; and, with the length passed by value, `C_DigestXof`,
+    `C_DigestXofExtract` and `C_DigestXofFinal`. `0` is an empty output. The field
+    is absent for every other return code, for a NULL length pointer and for every
+    other function: list counts, object sizes, handles and asynchronous
+    identifiers are not output lengths. Traces written before a function was
+    listed lack the field. **All optional fields are length/id only, never
+    key/plaintext bytes.**
 - Sidecar (compact mode only): property `pkcs11_rv_trace_dropped` = integer
   count of elided leading entries, so truncation is never silent.
 
 ## Design
 
 Small seams, each following an existing pattern. §1/§3/§4 are v1; §2 (out_len)
-is the deferred phase.
+followed them.
 
 ### 1. Capture - `raw/api.py`
 
@@ -129,59 +134,23 @@ return ckr
 
 When tracing is off, `self._rv_trace is None` → no entry, no allocation,
 `user_properties` untouched. (The single new local `ckr` and the `is None`
-branch do not change any observable output.) The deferred out_len phase inserts
-one `_read_out_len(...)` call here behind the same `is None` guard.
+branch do not change any observable output.) The output length is read by one
+`_read_out_len(...)` call behind the tracing guard.
 
-### 2. Output length - `raw/api.py` *(DEFERRED - optional phase, not in v1 core)*
+### 2. Output length - `raw/api.py`
 
-Pre-designed and verified low-risk, but split out so v1 core stays minimal and
-the original contract is exact. Implement only when greenlit.
+`_OUTPUT_LEN_POINTER_ARG` maps each function to the position of its
+`CK_ULONG_PTR` output byte length, which is not always the last argument
+(`C_EncapsulateKey` has a key handle after it, `C_EncryptMessageNext` flags).
+`_OUTPUT_LEN_VALUE_ARG` holds the functions that take the length by value. Gating
+by name is essential: a `CK_ULONG` behind a pointer can also be a list count, an
+object size or an asynchronous identifier, and `C_DeriveKey` ends in a handle.
 
-**Verified:** every output-producing `C_*` routes through
-`recipes._two_call_output`, which passes the length as
-`byref(CK_ULONG(...))` and **always as the last positional argument**. So the
-length is `args[-1]._obj.value` universally - no per-function index table.
-
-Gate by a **function-name set**, not by reading blindly:
-
-```python
-_OUTPUT_LEN_FUNCS: frozenset[str] = frozenset({
-    "C_Encrypt", "C_Decrypt", "C_Sign", "C_Digest",
-    "C_EncryptUpdate", "C_DecryptUpdate",
-    "C_EncryptFinal", "C_DecryptFinal", "C_SignFinal", "C_DigestFinal",
-    "C_SignRecover", "C_VerifyRecover", "C_WrapKey",
-    # plus any other _two_call_output caller (authoritative set derived
-    # during implementation; kept honest by the drift-guard meta-test)
-})
-```
-
-The set is **essential**: `C_DeriveKey`, `C_UnwrapKey`, and
-`C_GenerateKeyPair` also have a `byref(handle)` last arg - reading it would
-mislabel a **key handle** as a length. Gating by name prevents that.
-
-```python
-def _read_out_len(name: str, args: tuple, rv: int) -> int | None:
-    if name not in _OUTPUT_LEN_FUNCS or rv not in _OUT_LEN_OK_RVS:
-        return None
-    try:
-        return int(args[-1]._obj.value)
-    except (AttributeError, TypeError, IndexError):
-        return None
-```
-
-`_OUT_LEN_OK_RVS = (CKR_OK, CKR_BUFFER_TOO_SMALL)` - both set a real length;
-other errors leave the `CK_ULONG` stale, so we skip them. The value is a
-**byte count**, never a buffer.
-
-This phase inserts, inside the `if self._rv_trace is not None:` block of `_call`:
-```python
-out = _read_out_len(name, args, result)
-if out is not None:
-    entry["out_len"] = out      # (entry built as a local first in this phase)
-```
-and ships a **drift-guard meta-test** asserting every `_two_call_output` caller
-name (grepped from `recipes.py`) is in `_OUTPUT_LEN_FUNCS`, so a future
-output-producing function cannot silently miss `out_len`.
+`_read_out_len` returns the value only on `CKR_OK` and `CKR_BUFFER_TOO_SMALL`;
+other codes leave the `CK_ULONG` stale. It reads the caller's own variable and
+never calls the module or touches the buffers. A meta-test takes every signature
+with a `CK_ULONG_PTR` and requires it to be in the table, at the declared
+position, or to be a named exception with a reason.
 
 ### 3. Lifecycle / gating - `fixtures.py`, `plugin.py`, `cli/test_cmd.py`
 
@@ -274,12 +243,11 @@ already uses lambda stubs / `_FakeRaw`; this drives the genuine choke point.)
 **Compact phase:** with `maxlen=N` and `>N` calls, assert the trace holds the
 last N with absolute `i`, and `rv_trace_dropped == total − N`.
 
-**Deferred out_len phase:** for a stubbed `C_Sign`-shaped call whose last arg is
-`byref(CK_ULONG(known))`, assert `out_len == known`; for a non-output function
-(and for `C_DeriveKey`, whose last arg is a handle), assert `out_len` absent;
-plus the **drift-guard** test (every `_two_call_output` caller ∈
-`_OUTPUT_LEN_FUNCS`). The whitelist for this phase becomes
-`{i, fn, mech, rv, rv_name, out_len}`.
+**Output length:** synthetic calls through the recording path for every function
+in the table (value, empty output, NULL pointer, error,
+`CKR_BUFFER_TOO_SMALL`), no length for the named exceptions, and the signature
+meta-test above (`tests/test_rv_trace_output_length.py`). A second drift guard
+requires every `_two_call_output` caller to be in the table.
 
 ## Phasing
 
@@ -288,11 +256,11 @@ plus the **drift-guard** test (every `_two_call_output` caller ∈
 2. **Compact** - ✅ shipped *with* core (the `deque(maxlen=N)` made it free):
    `enable_rv_trace(maxlen=N)`, `--p11-rv-trace-compact=N` /
    `PKCS11_CHECK_RV_TRACE_COMPACT`, `pkcs11_rv_trace_dropped` sidecar + test.
-3. **out_len + in_len** - ✅ shipped. `_OUTPUT_LEN_FUNCS` (the 12
-   `_two_call_output` callers; `out_len = args[-1]._obj.value`, gated on
-   `CKR_OK`/`CKR_BUFFER_TOO_SMALL`) + `_INPUT_LEN_ARG` (single-shot ulDataLen,
+3. **out_len + in_len** - ✅ shipped. `_OUTPUT_LEN_POINTER_ARG`
+   (every declared output length, gated on `CKR_OK`/`CKR_BUFFER_TOO_SMALL`) +
+   `_INPUT_LEN_ARG` (single-shot ulDataLen,
    `in_len`); both best-effort, length-only, present only when readable.
-   Drift-guard test keeps `_OUTPUT_LEN_FUNCS` honest. Verified on a software module
+   Meta-tests keep the table honest. Verified on a software module
    (`AES_CBC_PAD`: `in_len 32 → out_len 48`).
 3b. **Sub-mechanism params** - ✅ shipped. `PackedMechanism` stashes its
    stacked sub-params on the `CK_MECHANISM` struct (`_rv_trace_sub`); `_call`
@@ -386,7 +354,7 @@ investigation artifact). Left out to avoid reworking shared crash-test infra.
 | `testcases/_subprocess_result.py` | Failure text keeps any `P11_RV_TRACE_JSON:` marker even when normal stdout/stderr excerpts are truncated. | Subprocess |
 | `cli/test_cmd.py` | typer `--rv-trace`/`--rv-trace-compact`; `_build_pytest_args` append; `os.environ` export with `try/finally` cleanup. | Core |
 | `tests/test_rv_trace.py` (new) | stub-`_call` meta-tests 1-4. | Core |
-| `raw/api.py` + `tests/` | `_OUTPUT_LEN_FUNCS`, `_read_out_len`, one-line insert; drift-guard + length tests. | Deferred out_len |
+| `raw/api.py` + `tests/` | `_OUTPUT_LEN_POINTER_ARG`, `_read_out_len`, one-line insert; drift-guard + length tests. | out_len |
 
 ## Enabling (flags & env) - quick reference
 

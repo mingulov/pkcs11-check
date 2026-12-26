@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKM,
     CKM_AES_CBC,
     CKM_AES_GCM,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA1_RSA_PKCS_PSS,
     CKM_SHA224,
     CKM_SHA224_RSA_PKCS_PSS,
@@ -81,6 +82,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_rsa_keypair_or_xfail,
     is_known_refusal,
+    skip_if_start_not_offered,
     xfail_if_known_ckr,
 )
 
@@ -537,7 +539,11 @@ class TestRSAOAEPCrossVerify:
         pub, priv = _gen_readable_rsa_or_xfail(rs, 2048, label="RSA-OAEP cross-verify keygen")
         try:
             plaintext = b"OAEP cross-verify"
-            oaep, ct = oaep_encrypt(rs, pub, plaintext)
+            try:
+                oaep, ct = oaep_encrypt(rs, pub, plaintext)
+            except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
+                raise
 
             # Export private key components for cryptography
             crypto_priv = read_rsa_private_key_or_xfail(rs, priv)

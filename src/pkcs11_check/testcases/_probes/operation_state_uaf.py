@@ -967,6 +967,7 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     mech.ulParameterLen = 0
     rv = raw.C_DecryptInit(sh, ctypes.byref(mech), priv_h)
     if rv != CKR_OK:
+        print(f"DECRYPT_INIT_RV:0x{rv:08x}")
         emit_setup_xfail("C_DecryptInit", rv, "C_DecryptInit(CKM_RSA_PKCS) failed")
         raw.C_DestroyObject(sh, priv_h)
         cleanup()

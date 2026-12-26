@@ -754,12 +754,12 @@ def test_message_cipher_begin_has_no_output_length(name: str) -> None:
 
 
 def test_output_len_funcs_covers_two_call_output_callers() -> None:
-    """Drift guard: every _two_call_output caller must be in _OUTPUT_LEN_FUNCS."""
+    """Drift guard: every _two_call_output caller must be in _OUTPUT_LEN_POINTER_ARG."""
     import pathlib
     import re
 
     import pkcs11_check.raw.recipes as recipes_mod
-    from pkcs11_check.raw.api import _OUTPUT_LEN_FUNCS
+    from pkcs11_check.raw.api import _OUTPUT_LEN_POINTER_ARG
 
     src = pathlib.Path(recipes_mod.__file__).read_text(encoding="utf-8")
     direct_callers = set(re.findall(r'_two_call_output\(\s*raw,\s*"(C_\w+)"', src))
@@ -773,8 +773,8 @@ def test_output_len_funcs_covers_two_call_output_callers() -> None:
         )
     )
     assert multipart_finals, "regex found no _multipart_output final_fn (pattern drift?)"
-    missing = (direct_callers | multipart_finals) - _OUTPUT_LEN_FUNCS
-    assert not missing, f"output-producing recipes missing from _OUTPUT_LEN_FUNCS: {missing}"
+    missing = (direct_callers | multipart_finals) - set(_OUTPUT_LEN_POINTER_ARG)
+    assert not missing, f"output-producing recipes missing from _OUTPUT_LEN_POINTER_ARG: {missing}"
 
 
 # --- Sub-mechanism params (stacked mechanism config, deterministic) ---------

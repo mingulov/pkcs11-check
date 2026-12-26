@@ -24,6 +24,7 @@ from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import destroy_quietly, observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
+    Asked,
     CkrAssertionError,
     ObjectCall,
     ckr_name,
@@ -34,6 +35,7 @@ from pkcs11_check.raw.rv import (
     is_undefined_ckr,
     is_vendor_defined_ckr,
     refusal_name,
+    was_accepted,
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -50,6 +52,9 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
+    CKF_SIGN,
     CKK_EC,
     CKK_RSA,
     CKM,
@@ -644,7 +649,57 @@ def skip_if_use_not_offered(rs: Any, exc: BaseException, mechanism: int, flag: i
     flag is still judged by its result.
     """
     if isinstance(exc, CkrAssertionError) and exc.rv in _OPERATION_NOT_OFFERED_RVS:
+        _skip_if_flag_is_missing(rs, mechanism, flag)
+
+
+def _skip_if_flag_is_missing(rs: Any, mechanism: int, flag: int) -> None:
+    """Skip only if the token says that ``flag`` is not set.
+
+    Without C_GetMechanismInfo, or with an error from it, nothing is known and nothing excused:
+    the caller judges the refusal, and the tests of that function judge its error.
+    """
+    try:
+        offered = rs.has_mechanism_flag(mechanism, flag)
+    except (CkrAssertionError, NotImplementedError):
+        return
+    if not offered:
         skip_unless_mechanism_flag(rs, mechanism, flag)
+
+
+#: The flag by which C_GetMechanismInfo offers what each function starts.
+_FLAG_OF_START = {
+    "C_EncryptInit": CKF_ENCRYPT,
+    "C_DecryptInit": CKF_DECRYPT,
+    "C_SignInit": CKF_SIGN,
+}
+
+
+def skip_if_start_refused(rs: Any, rv: int, function: str, mechanism: int) -> None:
+    """Skip after ``function`` refused to start with ``rv``, if the flags do not offer that use.
+
+    To be called after the call, never instead of it: a token that does the operation without
+    the flag is judged by what it does. If it accepted this start earlier, it has the use, and
+    the refusal is left to the caller as well.
+    """
+    flag = _FLAG_OF_START.get(function)
+    if flag is None or rv not in _OPERATION_NOT_OFFERED_RVS:
+        return
+    start = Asked(function, int(mechanism))
+    if start[:2] in ever_accepted:
+        return
+    if rv == CKR_MECHANISM_INVALID:
+        was_accepted(start, rv)  # notes the assumption, for the comparison with earlier files
+    _skip_if_flag_is_missing(rs, mechanism, int(flag))
+
+
+def skip_if_start_not_offered(rs: Any, exc: BaseException, mechanism: int) -> None:
+    """`skip_if_start_refused` for an ``exc`` of a test that may start several operations.
+
+    A mechanism may be there for signatures or for wrapping only. A refusal by any other
+    function is left to the caller.
+    """
+    if isinstance(exc, CkrAssertionError):
+        skip_if_start_refused(rs, exc.rv, exc.called or exc.operation or "", mechanism)
 
 
 def skip_without_dual_operations(raw: Any, slot_id: int, function: str, why: str) -> None:
