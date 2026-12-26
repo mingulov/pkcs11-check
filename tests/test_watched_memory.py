@@ -787,12 +787,16 @@ _OTHER_LENGTHS = {
 
 
 @pytest.mark.parametrize("wanted", [True, False])
-def test_the_setting_decides(wanted: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_setting_decides(
+    wanted: bool, monkeypatch: pytest.MonkeyPatch, said: Callable[[], list[str]]
+) -> None:
     red_zones.watch_memory(not wanted)
     monkeypatch.setenv("P11TEST_WATCH_MEMORY", str(int(wanted)))
     ends: list[Callable[[], object]] = []
     plugin._watch_memory(SimpleNamespace(add_cleanup=ends.append))  # type: ignore[arg-type]
     assert bool(red_zones.environment()) == (wanted and not why_not)
+    red_zones._stop_watching(OSError(38, "mincore"))
+    assert len(said()) == (wanted and not why_not)
     ends[0]()
     assert not red_zones.environment()
 
@@ -1443,6 +1447,7 @@ def test_the_parameter_of_a_message_may_be_an_output(name: str, known: bool, wan
 def said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
     """What the end of the run would say. And no call may be an error of its test."""
     monkeypatch.setenv(changed_pins.FOLDER_ENV, str(tmp_path / "run"))
+    red_zones.watch_memory(True, changed_pins.remark)
     warnings.simplefilter("error")  # pytest sets it back
     return lambda: changed_pins.remarks(tmp_path / "run")
 
@@ -1492,6 +1497,7 @@ def test_without_a_command_the_end_of_pytest_says_it(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv(changed_pins.FOLDER_ENV, raising=False)
+    red_zones.watch_memory(True, changed_pins.remark)
     red_zones._stop_watching(OSError(38, "mincore"))
     red_zones._stop_watching(OSError(38, "mincore"))
     red_zones.watch_memory(False)

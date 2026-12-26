@@ -1584,13 +1584,11 @@ def _stop_watching(error: OSError) -> None:
 
     It can have closed its own process (seccomp), or there is a limit for the memory.
     """
-    from pkcs11_check.core import changed_pins
-
     if not _state.watches_pages:
         return
     _state.watches_pages = False
     text = f"{NOT_WATCHED} in a part of the run, because the system refused it: {error}."
-    if not changed_pins.remark(text):
+    if not _state.tell(text):
         _state.remark = text
 
 
@@ -1719,6 +1717,10 @@ class Finding(NamedTuple):
         return self.how in ("wrote", "wrote later")
 
 
+def _nobody(_text: str) -> bool:
+    return False
+
+
 @dataclass
 class _State:
     #: This is a probe process: its parent judges.
@@ -1747,7 +1749,8 @@ class _State:
     shapes: Counter[tuple[object, ...]] = field(default_factory=Counter)
     #: There was a call since the last look at the memory of all calls before.
     was_called: bool = False
-    #: What has to be said at the end, if no command does that.
+    #: Takes what has to be said at the end of the run. False: nobody does, so it is kept here.
+    tell: Callable[[str], bool] = _nobody
     remark: str = ""
 
 
@@ -1877,14 +1880,15 @@ def end_of_test() -> None:
     _state.tests += 1
 
 
-def watch_memory(wanted: bool = True) -> None:
+def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> None:
     """From now on look for more: output that is missing, and reads next to a buffer.
 
-    The second only if this system can tell.
+    The second only if this system can tell. ``tell`` gets the text if it stops to do so.
     """
     if _state.remark:
         print(_state.remark, file=sys.stderr)
         _state.remark = ""
+    _state.tell = tell
     _state.fills_outputs = wanted
     _state.watches_pages = wanted and forbidden_pages.available()
 

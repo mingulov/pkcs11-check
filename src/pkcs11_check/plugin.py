@@ -736,7 +736,7 @@ def _watch_memory(config: pytest.Config) -> None:
         wanted = load_selection_config().watch_memory
     except ConfigurationError:
         return  # the fixture with the settings says what is wrong
-    red_zones.watch_memory(wanted)
+    red_zones.watch_memory(wanted, changed_pins.remark)
     config.add_cleanup(lambda: red_zones.watch_memory(False))
 
 

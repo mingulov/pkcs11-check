@@ -20,6 +20,7 @@ from collections.abc import Callable
 from ctypes import byref
 from typing import Any
 
+from pkcs11_check.core import changed_pins
 from pkcs11_check.raw import probe_lines, red_zones
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_id
@@ -262,7 +263,7 @@ def main() -> None:
     faulthandler.enable()
     probe_lines.listen()
     red_zones.tell_parent()
-    red_zones.watch_memory(red_zones.WATCH_ENV in os.environ)
+    red_zones.watch_memory(red_zones.WATCH_ENV in os.environ, changed_pins.remark)
     params = ProbeParams.load(sys.argv[1])
     raw = RawPKCS11.from_lib(params.module_path, interface=params.interface or "auto")
     current = Current(raw)
