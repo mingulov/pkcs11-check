@@ -38,7 +38,8 @@ class TaggedObjects:
     ) -> None:
         if not self.all_removed and not self._remove():
             note(
-                f"token objects of this test may be left: their labels begin with {self.tag}",
+                f"token objects of this test may be left: their labels begin with {self.tag}, "
+                "or are lost",
                 ComplianceLevel.STANDARD,
             )
 

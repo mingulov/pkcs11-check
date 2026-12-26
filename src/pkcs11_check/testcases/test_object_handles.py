@@ -88,6 +88,7 @@ from pkcs11_check.testcases._own_objects import (
     cipher_work,
     hides_the_label,
     is_free_or_ours,
+    is_of_nobody,
     label_of,
     mac_work,
     named,
@@ -134,6 +135,8 @@ class _Names:
         self.rs, self.work = rs, work
         #: label -> what was in the object at first, for a module that does not show the label.
         self.marks: dict[bytes, bytes] = {}
+        #: The kinds of objects of which one has shown its label.
+        self.labelled: set[str] = set()
 
     def _mark(self, own: Own) -> bytes | None:
         """The value of a data object, a result of a secret key, or the value of a public key."""
@@ -175,9 +178,12 @@ class _Names:
         for own in live:
             rv, label = label_of(self.rs.raw, self.rs.sh, own.handle)
             if rv == CKR_OK and label == own.label:
+                self.labelled.add(own.what)
                 continue
             said: str | None = f"C_GetAttributeValue returned {ckr_name(rv)}"
-            if hides_the_label(rv, label):
+            if hides_the_label(rv, label) and own.what in self.labelled:
+                said = f"{said} and no label, but the module shows the label of such an object"
+            elif hides_the_label(rv, label):
                 said = self._without_label(own, live)
             elif rv == CKR_OK:
                 other = labels.get(label)
@@ -259,6 +265,8 @@ class _OldHandles:
         self.first: str | None = None
         self.crypto = False
         self.refusals: list[tuple[str, int]] = []
+        #: Whether every object of the token shows a label, once it was asked.
+        self.none_hides: bool | None = None
 
     def is_reused(self, own: Own) -> bool:
         """A new object has the number: every call is about that one now."""
@@ -294,6 +302,14 @@ class _OldHandles:
     def read(self, own: Own) -> bool:
         """Read the label. False if the handle may be that of an object of somebody else."""
         rv, label = label_of(self.rs.raw, self.rs.sh, own.handle)
+        if self._is_of_nobody(own, rv, label):
+            self._answer(
+                "C_GetAttributeValue",
+                own,
+                rv,
+                lambda: "it has an empty label, and a search finds no object without a label",
+            )
+            return False
         if hides_the_label(rv, label) or (
             rv == CKR_OK and label not in self.labels and label not in self.others
         ):
@@ -304,6 +320,14 @@ class _OldHandles:
             return False
         self._answer("C_GetAttributeValue", own, rv, lambda: self._whose(own, label))
         return rv == CKR_OK or rv in NO_OBJECT
+
+    def _is_of_nobody(self, own: Own, rv: int, label: bytes) -> bool:
+        """`is_of_nobody`, which may ask every object of the token, once for all old handles."""
+        if not hides_the_label(rv, label):
+            return False
+        if self.none_hides is None:
+            self.none_hides = is_of_nobody(self.rs.raw, self.rs.sh, own.handle, rv, label)
+        return self.none_hides
 
     def _made_by(self, result: bytes) -> Own | None:
         """The new key that makes the same result."""
@@ -524,10 +548,11 @@ class TestObjectReplacedByAnotherProcess:
         rv, label = label_of(rs.raw, rs.sh, old.handle)
         ended = "C_DestroyObject in another process"
         # The number can be that of an object of the user now.
-        theirs = hides_the_label(rv, label) or (
-            rv == CKR_OK and label != old.label and label not in labels
-        )
-        usable = rv in NO_OBJECT or (rv == CKR_OK and not theirs)
+        hidden = hides_the_label(rv, label)
+        theirs = rv == CKR_OK and label != old.label and label not in labels
+        if hidden:
+            theirs = not is_of_nobody(rs.raw, rs.sh, old.handle, rv, label)
+        usable = rv in NO_OBJECT or (rv == CKR_OK and not theirs and not hidden)
         started, result = -1, b""
         if work is not None and old.what == SECRET and usable:
             started = work.start(rs.raw, rs.sh, old.handle)
@@ -593,10 +618,10 @@ def _raw_secret(rs: Any) -> list[Own]:
 
 def _private_key(rs: Any) -> list[Own]:
     """The private key, and then the public one, which has a handle too."""
-    label = new_label()
+    label, other = new_label(), new_label()
     wanted = {CKA_DERIVE: True, CKA_LABEL: label}
-    public, private = gen_ec_keypair(rs.raw, rs.sh, P256, None, wanted)
-    return [Own(private, label, "private key"), Own(public, b"", "public key")]
+    public, private = gen_ec_keypair(rs.raw, rs.sh, P256, {CKA_LABEL: other}, wanted)
+    return [Own(private, label, "private key"), Own(public, other, "public key")]
 
 
 def _more(rs: Any, make_key: Callable[[Any], list[Own]], count: int) -> list[list[Own]]:

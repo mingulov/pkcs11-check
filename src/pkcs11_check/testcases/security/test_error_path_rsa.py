@@ -176,6 +176,8 @@ def _parse_rv(line: str, *, case_id: str, mechanism: str) -> dict[str, Any]:
     if stage not in allowed_stages:
         raise ValueError("RSA_RV stage does not belong to selected case")
     keys = _EXPECTED_RV_KEYS | ({"value_len"} if stage == "sign" else set())
+    if stage == "decrypt" and "opened" in payload:
+        keys |= {"opened"}
     _validate_common(payload, expected_keys=keys, case_id=case_id)
     expected_mechanism = "CKM_RSA_PKCS_KEY_PAIR_GEN" if stage == "keygen" else mechanism
     if not isinstance(payload.get("mechanism"), str) or payload["mechanism"] != expected_mechanism:
@@ -199,6 +201,10 @@ def _parse_rv(line: str, *, case_id: str, mechanism: str) -> dict[str, Any]:
         raise ValueError("rv is not a native-width CK_RV")
     if stage == "sign" and (type(payload.get("value_len")) is not int or payload["value_len"] < 0):
         raise ValueError("signature length is invalid")
+    if "opened" in payload and not (
+        payload["opened"] is True and rv == int(CKR_OK) and case_id == "decrypt:pkcs:truncated"
+    ):
+        raise ValueError("only a truncated ciphertext can be told to be opened")
     return payload
 
 
@@ -515,14 +521,29 @@ def _record_rv(
                 ),
                 detail={**detail, "oracle_disabled": True, "baseline_verified": False},
             )
+        if payload.get("opened"):
+            return C.record_as(
+                "accepted_invalid",
+                kind="crypto",
+                label=label,
+                operation=operation,
+                mechanism=item_mechanism,
+                expected=expected_rvs,
+                actual=rv,
+                summary=(
+                    f"{label}: only half of the ciphertext was given, and the plaintext of the "
+                    "whole one came out: the module reads past the given length"
+                ),
+                detail=detail,
+            )
         if stage == "decrypt" and item_mechanism == "CKM_RSA_PKCS":
             # RSA PKCS#1 v1.5 implicit rejection: the Bleichenbacher/Marvin-attack
             # countermeasure implemented by OpenSSL >= 3.2 and NSS by design. On a
             # padding failure the implementation returns CKR_OK with a deterministic
             # pseudo-random plaintext instead of an error CKR, precisely so the
-            # caller cannot use the return code as a padding oracle. This probe only
-            # observes the CK_RV protocol trace (no returned plaintext), so it
-            # cannot prove genuine forgery acceptance versus the countermeasure --
+            # caller cannot use the return code as a padding oracle. This probe tells
+            # about the plaintext only whether it is that of a truncated ciphertext, so
+            # it cannot prove genuine forgery acceptance versus the countermeasure --
             # the observation is real and worth keeping, but it must not be branded
             # a CRITICAL crypto break for behavior that is a conformant defense.
             return C.record_as(

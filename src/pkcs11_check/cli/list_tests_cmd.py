@@ -22,6 +22,7 @@ from pkcs11_check.cli._selection import (
     warn_unknown_variables,
 )
 from pkcs11_check.config import ConfigurationError
+from pkcs11_check.config_layers import load_selection_config
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 
 _err = Console(stderr=True)
@@ -59,6 +60,9 @@ def enumerate_nodeids(
     stale resume-unit suppression the two can still differ on that
     corner alone.
     """
+    # A wrong setting refuses the listing before anything is collected, also with
+    # ``include_disabled``, which never reaches the baseline that reads the settings.
+    load_selection_config()
     collect_targets = follow_moved_targets(targets, console=_err) or [_TESTCASES_DIR]
     args = _build_list_selection_args(
         match=match,
