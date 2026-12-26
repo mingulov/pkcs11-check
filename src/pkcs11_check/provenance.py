@@ -341,8 +341,7 @@ def _run_ldd_version() -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if result.returncode != 0:
-        return None
+    # The one of musl knows no options: it says who it is on stderr, and ends with 1.
     return (result.stdout or result.stderr or "").strip() or None
 
 

@@ -299,6 +299,25 @@ def test_detect_libc_musl_via_ldd(monkeypatch: pytest.MonkeyPatch) -> None:
     assert provenance_mod.detect_libc() == {"name": "musl", "version": "1.2.4", "source": "ldd"}
 
 
+def test_the_ldd_of_musl_answers_with_an_error_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It knows no options: it prints its name and version to stderr, and ends with 1."""
+    ldd = tmp_path / "ldd"
+    ldd.write_text(
+        "#!/bin/sh\n"
+        "printf 'musl libc (x86_64)\\nVersion 1.2.6\\nUsage: ldd [options]\\n' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    ldd.chmod(0o755)
+    monkeypatch.setattr(provenance_mod, "_gnu_libc_version", lambda: None)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/bin{os.pathsep}/usr/bin")
+    assert provenance_mod.detect_libc() == {"name": "musl", "version": "1.2.6", "source": "ldd"}
+    ldd.write_text("#!/bin/sh\necho 'ldd: no such option' >&2\nexit 1\n", encoding="utf-8")
+    assert provenance_mod.detect_libc() is None
+
+
 def test_detect_libc_musl_unparseable_version_omits_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

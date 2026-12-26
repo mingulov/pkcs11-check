@@ -30,7 +30,9 @@ def test_it_follows_what_the_process_takes_and_gives_back() -> None:
     before = _now()
     with mmap.mmap(-1, _BLOCK) as block:
         assert abs(_now() - before) < _OTHER, "memory that nobody touched is not in use"
-        block.write(b"x" * _BLOCK)
+        # In small pieces: macOS counts a second block of this size even after it was freed.
+        for _ in range(_BLOCK // _MIB):
+            block.write(b"x" * _MIB)
         full = _now()
     assert abs(full - before - _BLOCK) < _OTHER
     assert abs(_now() - before) < _OTHER, "the highest value of the past is not asked for"
