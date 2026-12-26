@@ -885,8 +885,13 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
                 entries = catalog.filter_registered(flag)
 
     if not entries:
-        # No catalog or no matching entries -- use a sentinel that triggers skip
-        entries = [pytest.param(None, marks=pytest.mark.skip("No mechanism catalog"))]
+        # The test keeps this name in both cases: it is in lists of disabled tests.
+        reason = (
+            "No mechanism catalog: the mechanisms of the module are not known"
+            if catalog is None
+            else "none of the mechanisms of the module fits this test"
+        )
+        entries = [pytest.param(None, marks=pytest.mark.skip(reason))]
         ids = ["no_catalog"]
     else:
         ids = [e.mech_name for e in entries]

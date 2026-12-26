@@ -200,7 +200,7 @@ class TestGenerateKeyErrors:
         """AES key size 0 -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session
         mech = mech_simple(CKM_AES_KEY_GEN)
-        tmpl = template(attr_ulong(CKA_VALUE_LEN, 0))
+        tmpl = template(attr_ulong(CKA_VALUE_LEN, 0), attr_bool(CKA_ENCRYPT, True))
         key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(
             rs.sh,
@@ -221,7 +221,7 @@ class TestGenerateKeyErrors:
         rs = p11_raw_session
         mech = mech_simple(CKM_AES_KEY_GEN)
         # AES CKA_VALUE_LEN is in bytes; 100 bits ~= 12.5 bytes, use 13
-        tmpl = template(attr_ulong(CKA_VALUE_LEN, 13))
+        tmpl = template(attr_ulong(CKA_VALUE_LEN, 13), attr_bool(CKA_ENCRYPT, True))
         key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(
             rs.sh,

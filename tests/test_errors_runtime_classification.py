@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,8 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKA_ENCRYPT,
+    CKA_VALUE_LEN,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DATA_LEN_RANGE,
@@ -782,3 +785,23 @@ def test_sign_empty_happy_path_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     test_errors.TestEmptyInputs().test_sign_empty_data(rs)
 
     assert C.get_records() == []
+
+
+@pytest.mark.parametrize("size", [*_CKR_SIZES, 1])
+def test_the_key_is_asked_for_with_the_use_that_is_tried(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    """Without CKA_ENCRYPT a module may refuse the use, and a key that works is not noticed."""
+    asked: list[int] = []
+
+    def _gen(_sh: int, _mechanism: Any, tmpl: Any, count: int, _key: Any) -> int:
+        asked.extend(tmpl[i].type for i in range(count))
+        return int(CKR_KEY_SIZE_RANGE)
+
+    rs = _session_with_mechanisms("AES_KEY_GEN", raw=SimpleNamespace(C_GenerateKey=_gen))
+    if size == 1:
+        test_errors.TestInvalidOperations().test_generate_key_invalid_size(rs)
+    else:
+        with contextlib.suppress(XFailed):
+            _CKR_SIZES[size](rs, False)
+    assert sorted(asked) == sorted([int(CKA_VALUE_LEN), int(CKA_ENCRYPT)])

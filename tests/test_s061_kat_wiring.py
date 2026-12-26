@@ -76,3 +76,25 @@ def test_collection_routes_kat_body_one_way(
         assert seen[body].count(anchor) == 1
     assert seen[_ROUND].count(target) == int(roundtrip), "round trip over/under-collected"
     assert seen[_KAT].count(target) == int(kat), "KAT over/under-collected"
+
+
+@pytest.mark.parametrize(
+    ("known", "says"), [(True, "none of the mechanisms"), (False, "not known")]
+)
+def test_the_skip_says_whether_the_mechanisms_are_known(
+    monkeypatch: pytest.MonkeyPatch, known: bool, says: str
+) -> None:
+    catalog = MechanismCatalog({}) if known else None
+    monkeypatch.setattr(plugin, "_ensure_mechanism_catalog", lambda _config: catalog)
+    meta = SimpleNamespace(
+        config=SimpleNamespace(stash={}),
+        fixturenames=["mech_digest_entry"],
+        function=None,
+        definition=SimpleNamespace(path=Path(sign.__file__)),
+        parametrize=Mock(),
+    )
+    monkeypatch.setattr(plugin, "_selected_entries_for_scenario", lambda *_a: [])
+    plugin.pytest_generate_tests(meta)
+    (entry,) = meta.parametrize.call_args.args[1]
+    assert says in entry.marks[0].args[0]
+    assert meta.parametrize.call_args.kwargs["ids"] == ["no_catalog"]  # a test keeps its name

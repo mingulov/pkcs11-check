@@ -118,18 +118,27 @@ def test_clean_wrong_ckr_does_not_hide_count_mismatch() -> None:
 
 @pytest.mark.parametrize(
     "field",
-    ["RETRY_OUTPUT_CORRECT", "FINAL_OK", "OUTPUT_LENGTH_WITHIN_DECLARED", "SIZE_SENTINEL_CORRECT"],
+    [
+        "RETRY_OUTPUT_CORRECT",
+        "OUTPUT_CORRECT",
+        "RETRY_MATCH",
+        "MATCH",
+        "FINAL_OK",
+        "OUTPUT_LENGTH_WITHIN_DECLARED",
+        "SIZE_SENTINEL_CORRECT",
+    ],
 )
 def test_zero_effect_field_is_structured_hard_failure(field: str) -> None:
-    """Every explicit zero-valued provider effect remains a structured failure."""
+    """Every such field is a failure, and its text says in words what the module did."""
     fields = {
         "CKR": "0x00000150",
         "GUARD_OVERWRITTEN": "0",
         "RETRY_CKR": "0x00000000",
         field: "0",
     }
-    with pytest.raises(pytest.fail.Exception, match=field):
+    with pytest.raises(pytest.fail.Exception, match=r"^C_EncryptFinal: ") as ended:
         classify_buffer_measurement(fields, context="C_EncryptFinal", expected_ckr=None)
+    assert field not in str(ended.value)
 
 
 def test_buffer_measurement_missing_ckr_is_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
