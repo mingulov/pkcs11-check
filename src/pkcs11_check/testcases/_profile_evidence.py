@@ -15,7 +15,7 @@ from pkcs11_check.classification import record_as
 from pkcs11_check.compliance_profiles import AttributeContext
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.recipes import AttrRefusal, read_attributes
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_PROFILE_ID,
@@ -126,28 +126,6 @@ def applicable(contexts: Iterable[AttributeContext], object_class: int) -> list[
     return [each.attribute for each in contexts if object_class in each.object_classes]
 
 
-def _asked_alone(
-    raw: Any, sh: int, handle: int, asked: Iterable[int], attrs: Mapping[Any, Any]
-) -> dict[int, Mapping[Any, Any]]:
-    """The answers for each of several missing attributes, asked for one by one.
-
-    One call has one return code for all its attributes. With two missing ones nobody can tell
-    which of them it is about. A module that shows everything is not asked again.
-    """
-    missing = [each for each in asked if each not in attrs]
-    if len(missing) < 2:
-        return {}
-    answers: dict[int, Mapping[Any, Any]] = {}
-    for attribute in missing:
-        refusal = refusal_for(attrs, attribute)
-        if refusal is None or refusal.leaked_len is not None or refusal.malformed:
-            continue  # This says something about the attribute itself.
-        answer = read_attributes(raw, sh, handle, [attribute], verify_delivery=True)
-        if attribute not in answer:  # A value that comes only now was missing all the same.
-            answers[attribute] = answer
-    return answers
-
-
 def examine(
     raw: Any,
     sh: int,
@@ -164,47 +142,66 @@ def examine(
     accepted in the template is a contradiction. One that only differs from the standard's
     default is a deviation.
     """
-    contexts = list(contexts)
-    asked = applicable(contexts, object_class)
-    attrs = read_attributes(raw, sh, handle, asked, verify_delivery=True)
-    alone = _asked_alone(raw, sh, handle, asked, attrs)
-    results = []
-    for attribute in (each.attribute for each in contexts):
-        if attribute not in asked:
-            results.append(Shown(attribute, Support.NOT_APPLICABLE))
-            continue
-        label = f"Baseline Provider profile: {ATTR_NAMES[attribute]} of {what}"
-        answer = alone.get(attribute, attrs)
-        value = attr_or_record(
-            answer, attribute, label=label, inherit_mechanism=False, strict_delivery=True
-        )
-        if value is MISSING_ATTRIBUTE:
-            refusal = refusal_for(answer, attribute)
-            if refusal is None:
-                doubt = delivery_unproved(answer, attribute)
-                answered = doubt or sentinel_without_ckr(answer, attribute)
-                rv = int(CKR_OK) if answered else None
-                results.append(Shown(attribute, Support.NOT_DELIVERED, rv))
+    asked = applicable(contexts := list(contexts), object_class)
+    results = {
+        each.attribute: Shown(each.attribute, Support.NOT_APPLICABLE)
+        for each in contexts
+        if each.attribute not in asked
+    }
+    #: What the common call refused, asked for again one by one, with the code of that call.
+    refused_together: dict[int, int] = {}
+    waiting = [asked]
+    while waiting:
+        together = waiting.pop(0)
+        attrs = read_attributes(raw, sh, handle, together, verify_delivery=True)
+        refused = [each for each in together if _is_clean(refusal_for(attrs, each))]
+        if len(refused) > 1:
+            # One call has one code for all its attributes. Nobody can tell which it is about.
+            waiting += [[each] for each in refused]
+        for attribute in together:
+            refusal = refusal_for(attrs, attribute)
+            if len(refused) > 1 and refusal is not None and attribute in refused:
+                refused_together[attribute] = int(refusal.ckr)
                 continue
-            clean = refusal.leaked_len is None and not refusal.malformed
-            says_no = clean and refusal.ckr == CKR_ATTRIBUTE_TYPE_INVALID
-            support = Support.NOT_SUPPORTED if says_no else Support.NOT_DELIVERED
-            results.append(Shown(attribute, support, int(refusal.ckr), refusal.reported_len))
-            continue
-        shown = _compared(attribute, value, expected[attribute])
-        results.append(shown)
-        if shown.support is Support.OTHER_VALUE:
-            requested = not isinstance(expected[attribute], (AnyValue, ByDefault))
-            record_as(
-                "self_contradiction" if requested else "honest_deviation",
-                kind="metadata",
-                label=label,
-                operation="C_GetAttributeValue",
-                inherit_mechanism=False,
-                summary=f"{label}: {shown.support}",
-                detail={"attribute": shown.name, "length": shown.length},
+            label = f"Baseline Provider profile: {ATTR_NAMES[attribute]} of {what}"
+            value = attr_or_record(
+                attrs, attribute, label=label, inherit_mechanism=False, strict_delivery=True
             )
-    return results
+            if value is MISSING_ATTRIBUTE:
+                if refusal is None:
+                    doubt = delivery_unproved(attrs, attribute)
+                    answered = doubt or sentinel_without_ckr(attrs, attribute)
+                    rv = int(CKR_OK) if answered else None
+                    results[attribute] = Shown(attribute, Support.NOT_DELIVERED, rv)
+                    continue
+                says_no = _is_clean(refusal) and refusal.ckr == CKR_ATTRIBUTE_TYPE_INVALID
+                support = Support.NOT_SUPPORTED if says_no else Support.NOT_DELIVERED
+                rv, length = int(refusal.ckr), refusal.reported_len
+                results[attribute] = Shown(attribute, support, rv, length)
+                continue
+            shown = _compared(attribute, value, expected[attribute])
+            problem: str = shown.support
+            requested = not isinstance(expected[attribute], (AnyValue, ByDefault))
+            contradicts = requested and shown.support is Support.OTHER_VALUE
+            if attribute in refused_together and shown.support is not Support.OTHER_VALUE:
+                shown = Shown(attribute, Support.NOT_DELIVERED, refused_together[attribute])
+                problem = "delivered only if it is asked for alone"
+            results[attribute] = shown
+            if shown.support in (Support.OTHER_VALUE, Support.NOT_DELIVERED):
+                record_as(
+                    "self_contradiction" if contradicts else "honest_deviation",
+                    kind="metadata",
+                    label=label,
+                    operation="C_GetAttributeValue",
+                    inherit_mechanism=False,
+                    summary=f"{label}: {problem}",
+                    detail={"attribute": shown.name, "length": shown.length},
+                )
+    return [results[each.attribute] for each in contexts]
+
+
+def _is_clean(refusal: AttrRefusal | None) -> bool:
+    return refusal is not None and refusal.leaked_len is None and not refusal.malformed
 
 
 def _compared(attribute: int, value: Any, wanted: Any) -> Shown:

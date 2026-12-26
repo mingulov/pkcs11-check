@@ -179,6 +179,26 @@ def test_a_fault_of_the_data_object_is_no_missing_context(monkeypatch: pytest.Mo
     assert set(_others(module)) == {"CKA_ID", "CKA_PROFILE_ID"}
 
 
+def test_values_that_come_only_alone_are_on_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Alone(_Module):
+        def C_GetAttributeValue(self, session: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+            rv = _Module.C_GetAttributeValue(self, session, handle, wanted, n)
+            if n == 1:
+                return rv
+            for i in range(n):
+                if wanted[i].type in (CKA_LABEL, CKA_VALUE):
+                    wanted[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
+                    rv = int(CKR_ATTRIBUTE_TYPE_INVALID)
+            return rv
+
+    _, shown, records = _run(monkeypatch, C_GetAttributeValue=Alone.C_GetAttributeValue)
+    for name in ("CKA_LABEL", "CKA_VALUE"):
+        assert shown[name]["result"] == "not_delivered"
+        assert shown[name]["rv"] == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert [each.reason for each in records] == ["honest_deviation"] * 2
+    assert "only if it is asked for alone" in str(records[0].summary)
+
+
 def test_every_attribute_that_a_profile_requires_has_a_context() -> None:
     """A new entry in the profile table needs a line in the mapping, or nobody would see it."""
     for profile in PROFILE_TABLE.values():
