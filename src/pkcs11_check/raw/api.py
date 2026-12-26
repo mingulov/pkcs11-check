@@ -18,7 +18,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, operations, types_std, without_login
+from . import known_state, metadata_std, operations, red_zones, types_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .pack import has_data
 from .rv import (
@@ -1144,7 +1144,7 @@ class RawPKCS11:
         observed = self._is_evidence
         asked = _asked(name, args, counter_mech_id) if observed else None
         work = operations.work_of(name, args) if observed and name in operations.DOES else None
-        result = int(func(*args))
+        result = red_zones.call(name, func, args, mech_id)
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1

@@ -97,6 +97,9 @@ from pkcs11_check._plugin_report_attach import (
     _record_accepted_writes as _record_accepted_writes,
 )
 from pkcs11_check._plugin_report_attach import (
+    _record_red_zones as _record_red_zones,
+)
+from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1288,6 +1291,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         _name_missing_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)
+        _record_red_zones(report)
         report.sections = [(name, shorten(name, text)) for name, text in report.sections]
     if report.when == "setup" and report.failed:
         # Also with a session for a whole file: pytest tries that only for the first test.

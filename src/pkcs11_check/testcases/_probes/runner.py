@@ -88,7 +88,7 @@ from pkcs11_check.core.process_observation import (
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
-from pkcs11_check.raw import without_login
+from pkcs11_check.raw import red_zones, without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
@@ -1470,13 +1470,12 @@ def _launch_probe(
             cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
-        out = _survival.judge(probe, out)
+        out = take_sizes_of_probe(_survival.judge(probe, out))
+        answers = take_generated_key_of_probe(take_choice_of_probe(out))
         return ProbeResult(
             returncode=rc,
-            stdout=without_login.take_from_probe(
-                take_from_probe(
-                    take_generated_key_of_probe(take_choice_of_probe(take_sizes_of_probe(out)))
-                )
+            stdout=red_zones.take_from_probe(
+                without_login.take_from_probe(take_from_probe(answers))
             ),
             stderr=err,
             observation=observation,

@@ -146,6 +146,64 @@ When the oversized magnitude is a **scalar value** in a correctly-sized struct
 under-provisioned. The module must validate/reject; a crash is a real
 internal-arithmetic bug. Keep these as-is.
 
+## Every call is watched for writes beside a buffer
+
+The call layer (`raw/red_zones.py`) gives the module a copy of each output buffer, list, number and
+information structure, and of each value in `C_GetAttributeValue`. A zone of 256 bytes with a known
+pattern stands in front of the copy and another one behind it. After the call both zones are
+compared, and so are the bytes that the caller has behind the length that it declared. A write
+there fails the test that made the call, as `self_contradiction`, whatever its own result is. What
+only goes to the module (data, PINs, templates, mechanism parameters) must be the same after the
+call; if not, the test fails as `wrong_result`. The locations in a mechanism parameter that the
+standard calls an output are in a table there. In `C_UnwrapKey`, `C_UnwrapKeyAuthenticated` and
+`C_DecapsulateKey` the module may change the whole mechanism, so all of that is an output.
+
+Tests need nothing for this, and it works in probe processes too. It makes no further call to the
+module, takes a few microseconds for each call, and has no switch: without it the module would write
+into the memory of the test process, and a later test would pay for that.
+
+A copy must never change what the module gets or what the test sees. So only plain shapes are
+copied: numbers, lists of numbers, structures and buffers without pointers, and the values of
+attributes. If anything about a call is not known for certain, the module gets the arguments of the
+test as they are, and nothing about this call is checked. `red_zones.left_out()` counts these calls
+and says why:
+
+- The output can have pointers in it: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`,
+  `C_AsyncComplete`, and an attribute that is a template or belongs to a vendor.
+- The mechanism is not in the standard, or its output is a one-time password, which is a structure
+  that points to itself. That goes for the whole operation, also for all operations of a session
+  after `C_SetOperationState`, until the next one starts.
+- Two arguments lead to the same memory: data that is encrypted in place, a tag behind its
+  ciphertext, a length in the buffer that it is for. What the module writes through one pointer it
+  must find through the other.
+- The parameter of a message function that is not one of those in the standard: it may be an output.
+- A pointer in a parameter or template leads to memory that is not known, so there could be another
+  pointer to an output.
+- The session has `CKF_ASYNC_SESSION`: the module keeps the pointers until `C_AsyncComplete`. The
+  same if a function has answered `CKR_PENDING` many times in a session without that flag.
+
+Counted there as well are single buffers that are not looked at, while the rest of the call is: a
+buffer that is smaller than the length that the test declares, and memory that Python did not
+allocate (a honeypot, a bad pointer on purpose). An output of more than 1 MiB is not copied: only
+the bytes that the caller has behind it are compared. Of data of more than 1 MiB only the two ends
+are compared.
+
+What it cannot see:
+
+- Reading behind a buffer.
+- A write that is farther away than a zone. A write farther behind may hit the memory of the
+  process, as before.
+- A write beside what only goes to the module (data, a PIN, a signature). It has no zones: the
+  module gets the memory of the test, and such a write damages the process as it would without the
+  layer. Only beside a value in a template and beside a parameter it is found, as far as the buffer
+  of the test reaches.
+- A write beside an output inside a mechanism parameter (an IV, a tag, key material). The module
+  gets the memory of the test there as well.
+- What AddressSanitizer would have said. In a module that is built with it, a read beside an output
+  was a report before. Now the copy stands in the middle of a larger piece of memory, so there is
+  none. A write there is still found, by the zones.
+- Probes that call the module with plain `ctypes` (`_probes/raw_session.py`).
+
 ## Checklist before writing "unsound"
 
 - [ ] Did I make every caller buffer honest (mmap) and confirm the crash *disappears*?

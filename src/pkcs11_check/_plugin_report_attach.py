@@ -754,6 +754,35 @@ def _record_accepted_writes(report: Any) -> None:
         write_protection.end_of_test()
 
 
+def _record_red_zones(report: Any) -> None:
+    """A write next to a buffer, or to data of the caller, is a finding, however the test ended.
+
+    The result of the test itself stays. This comes after every step that may turn a failure
+    into a skip or an expected failure.
+    """
+    from pkcs11_check import classification
+    from pkcs11_check.raw import red_zones
+    from pkcs11_check.raw.rv import ckr_name
+
+    for finding in red_zones.take_findings():
+        # Outside a buffer it damages the application. Of its own data the standard only says
+        # which locations receive something, and that the same call may follow with the same data.
+        classification.record_as(
+            "self_contradiction" if finding.outside else "wrong_result",
+            kind="policy" if finding.outside else "metadata",
+            label=f"{finding.function}: {finding.where}",
+            operation=finding.function,
+            mechanism=finding.mechanism,
+            inherit_mechanism=False,
+            expected="only the output of the call is written",
+            actual=ckr_name(finding.rv),
+            spec_ref="PKCS#11 v3.2 Sec.5.2",
+            summary=finding.text,
+        )
+    if getattr(report, "when", None) == "teardown":
+        red_zones.end_of_test()
+
+
 def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
     """Give the common verdict to a clean refusal that no test judged.
 
