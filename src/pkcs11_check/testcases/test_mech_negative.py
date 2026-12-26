@@ -91,6 +91,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -98,8 +99,10 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
@@ -157,6 +160,7 @@ _WRONG_KEY_SETUP_REJECTS = refusal_codes(
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
 )
+_MUST_STAY_RVS = (CKR_KEY_UNEXTRACTABLE, CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED)
 _MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 # EdDSA-only malformed policy: exact canonical PASS is CKR_MECHANISM_PARAM_INVALID;
@@ -1839,6 +1843,45 @@ class TestMissingPermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
+
+    def test_registry_wrap_of_a_key_that_must_stay(
+        self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
+    ) -> None:
+        """No mechanism that wraps may give a key with CKA_EXTRACTABLE=False.
+
+        PKCS#11 v3.2, section 5.18.3. An ordinary key has to be wrapped with the same mechanism.
+        """
+        rs = p11_raw_session
+        entry = mech_wrap_entry
+        _skip_if_not_secret_key_registry_case(entry)
+        config = entry.config
+        assert config is not None
+        label = f"{entry.mech_name} C_WrapKey of a key with CKA_EXTRACTABLE=False"
+        wrapping_key = gen_symmetric_key(
+            rs, entry, config, extra_attrs={CKA_WRAP: True, CKA_TOKEN: False}
+        )
+        targets: dict[bool, int] = {}
+        try:
+            mech = make_mech_param_or_skip(entry) or mech_simple(entry.mech_id)
+            for extractable in (False, True):
+                targets[extractable] = gen_aes_key_or_xfail(
+                    rs,
+                    128,
+                    attrs={CKA_EXTRACTABLE: extractable, CKA_TOKEN: False},
+                    purpose="key to wrap",
+                )
+            _claim_false_or_xfail(rs, targets[False], CKA_EXTRACTABLE, label)
+            rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, targets[False])
+            if rv == CKR_OK:
+                classify_policy_enforcement(claimed=True, violated=True, label=label)
+            control = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, targets[True])
+            judge_valid_start(rs, control, "C_WrapKey", int(entry.mech_id))
+            classify_negative_rv(
+                rv, _MUST_STAY_RVS, label=label, operation="C_WrapKey", mechanism=entry.mech_name
+            )
+        finally:
+            for handle in (wrapping_key, *targets.values()):
+                destroy_quietly(rs.raw, rs.sh, handle)
 
     def test_registry_unwrap_without_flag(
         self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
