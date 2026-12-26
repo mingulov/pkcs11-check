@@ -5994,6 +5994,13 @@ def test_command(
             err=True,
         )
         raise typer.Exit(2)
+    if isolation == "none" and settings.lost_connection_cmd is not None:
+        typer.echo(
+            "Error: lost_connection_cmd cannot be used with --isolation none: the other tests "
+            "would lose the connection too",
+            err=True,
+        )
+        raise typer.Exit(2)
     if worker_set is not None:
         if profile_user or profile_disposable_receipt is not None:
             typer.echo("Error: --worker-config is not available for profile runs", err=True)
@@ -6012,6 +6019,7 @@ def test_command(
                 (stop_on_failure, _where_set(ctx, "stop_on_failure")),
                 (recover_mode != "off" or recover_cmd is not None, "--recover-mode"),
                 (wrap_key_handle is not None, "--wrap-key-handle"),
+                (settings.lost_connection_cmd is not None, "lost_connection_cmd"),
             ):
                 if given:
                     typer.echo(f"Error: {option} cannot be used with several workers", err=True)
@@ -6171,6 +6179,8 @@ def test_command(
             "watch_memory": bool(settings.watch_memory),
             "stress_seconds": int(settings.stress_seconds),
             "idle_seconds": int(settings.idle_seconds),
+            "lost_connection_cmd": settings.lost_connection_cmd,
+            "restore_connection_cmd": settings.restore_connection_cmd,
             "skip_unsupported": bool(settings.skip_unsupported),
             "timeout_operation": int(settings.timeout_operation),
             "key_inject": settings.key_inject,

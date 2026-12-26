@@ -75,6 +75,8 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
     ConfigKeyTruth("watch_memory", None, ("env", "toml"), True),
     ConfigKeyTruth("stress_seconds", None, ("env", "toml"), 0),
     ConfigKeyTruth("idle_seconds", None, ("env", "toml"), 0),
+    ConfigKeyTruth("lost_connection_cmd", None, ("env", "toml"), None),
+    ConfigKeyTruth("restore_connection_cmd", None, ("env", "toml"), None),
     ConfigKeyTruth("max_sessions", None, (), None, "there is no reader"),
     ConfigKeyTruth("skip_unsupported", None, (), None, "it is locked on and cannot be disabled"),
     ConfigKeyTruth(
