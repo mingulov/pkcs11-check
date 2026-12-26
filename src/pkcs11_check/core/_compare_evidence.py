@@ -64,8 +64,9 @@ def evidence_gaps(
             )
         )
     lost = [case for moved in cmp.moved_files for case in moved.lost or ()]
-    if missing := total(cmp.cases.missing) + len(lost):
-        names = (*(change.name for change in cmp.cases.missing), *lost)
+    changes = (*cmp.cases.missing, *cmp.cases.fewer_by_number)
+    if missing := total(changes) + len(lost):
+        names = (*(change.name for change in changes), *lost)
         gaps.append(
             EvidenceGap(
                 "current",

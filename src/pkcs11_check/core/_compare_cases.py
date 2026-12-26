@@ -69,6 +69,8 @@ class CaseChanges:
     """Side to the files of both runs in which a test of that side has no name."""
     compared_by_number: tuple[str, ...] = ()
     """Files of both runs that one of them skipped before it started: no test has a name."""
+    fewer_by_number: tuple[CaseChange, ...] = ()
+    """Those of them with a lower number of tests now, unless ``missing`` has the file already."""
 
 
 @dataclass
@@ -293,6 +295,10 @@ def compare_cases(
             )
             worse += more_worse
             missing = missing or more_missing
+    by_number = tuple(
+        name for name in common if base.files[name].only_a_number or curr.files[name].only_a_number
+    )
+    said = {change.name.partition("::")[0] for change in missing}
     return CaseChanges(
         tuple(worse),
         tuple(missing),
@@ -318,10 +324,11 @@ def compare_cases(
                 )
             )
         },
-        compared_by_number=tuple(
-            name
-            for name in common
-            if base.files[name].only_a_number or curr.files[name].only_a_number
+        compared_by_number=by_number,
+        fewer_by_number=tuple(
+            CaseChange(name, "", "", fewer)
+            for name in by_number
+            if name not in said and (fewer := base.files[name].total - curr.files[name].total) > 0
         ),
     )
 

@@ -187,6 +187,43 @@ def test_a_file_skipped_before_it_started_is_compared_by_number(
     assert _reasons(evidence) == ([("current", "missing_tests")] if code else [])
 
 
+_SKIPS = {f"test_s{number}": "skipped" for number in range(5)}
+_THREE = dict(list(_SKIPS.items())[:3])
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "gap"),
+    [
+        (5, _THREE, "missing_tests"),
+        (5, _SKIPS, None),
+        (_SKIPS, 3, "missing_tests"),
+        (5, None, "missing_files"),
+        (5, 5, None),
+        (5, {"test_s0": "passed"}, "missing_tests"),
+    ],
+    ids=["fewer-named", "same-named", "named-then-fewer", "gone", "same", "fewer-passed"],
+)
+def test_a_side_with_only_a_number_is_compared_by_its_total(
+    tmp_path: Path, before: Any, after: Any, gap: str | None
+) -> None:
+    def run(name: str, tests: Any) -> Path:
+        if tests is None:
+            return _run(tmp_path / name, {_FILE: _ALL_PASS})
+        if isinstance(tests, int):
+            path = _run(tmp_path / name, {_OTHER: {}}, unnamed_skips=tests)
+        else:
+            path = _run(tmp_path / name, {_OTHER: tests})
+        return path
+
+    code, evidence, _text = _compare(run("a", before), run("b", after))
+    assert code == (4 if gap else 0)
+    assert _reasons(evidence) == ([("current", gap)] if gap else [])
+    if gap == "missing_tests":
+        lost = 5 - (after if isinstance(after, int) else len(after))
+        assert evidence["gaps"][0]["detail"].startswith(f"{lost} test(s)")
+        assert evidence["gaps"][0]["targets"] == ["test_slot.py"]
+
+
 def test_a_baseline_without_tests_proves_nothing(tmp_path: Path) -> None:
     base, curr = (_run(tmp_path / name, {}) for name in "ab")
     code, evidence, _text = _compare(base, curr)
