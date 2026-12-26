@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CK_VERSION,
     CKA_OBJECT_VALIDATION_FLAGS,
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
@@ -30,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
+    _CKStructure,
 )
 from pkcs11_check.report.profile import main
 from pkcs11_check.testcases import _nss_fips_status as vendor
@@ -454,6 +457,20 @@ def test_validation_objects_are_read_field_by_field(monkeypatch: pytest.MonkeyPa
     assert second["flag"] is None
 
 
+def test_more_validations_than_a_record_holds_are_no_complete_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(producer, "find_objects_exhaustive", lambda *_: list(range(70)))
+    # The first ones have another class: they must not use up the room.
+    monkeypatch.setattr(
+        producer, "_read_object", lambda _r, _s, h: None if h < 3 else _validation(flag=1 << h % 60)
+    )
+    found = producer.read_validations(None, 3)  # type: ignore[arg-type]
+    assert len(found["objects"]) == 64
+    row = _session_flags(1 << 61, found["objects"])
+    assert row["mapping_complete"] is False
+
+
 # --- the offline report --------------------------------------------------------------------
 
 
@@ -563,3 +580,14 @@ def test_text_of_a_module_cannot_leave_its_line(capsys, tmp_path) -> None:
     assert main(["--report", str(_report(tmp_path / "report.jsonl", record))]) == 0
     text = capsys.readouterr().out
     assert "\x1b" not in text and "a\\n" in text
+
+
+# --- the table of the NSS interface --------------------------------------------------------
+
+
+def test_the_nss_table_has_the_packing_of_the_other_structures() -> None:
+    """Its header is read inside the packed part of the PKCS#11 headers on Windows."""
+    assert issubclass(vendor._Functions, _CKStructure)
+    packed = sys.platform == "win32"
+    offset = ctypes.sizeof(CK_VERSION) if packed else ctypes.sizeof(ctypes.c_void_p)
+    assert vendor._Functions.NSC_NSSGetFIPSStatus.offset == offset

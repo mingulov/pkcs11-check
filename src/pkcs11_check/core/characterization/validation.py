@@ -188,7 +188,8 @@ def _decode_mask(mask: int, validations: Mapping[str, Any] | None) -> dict[str, 
     return {
         "validations": status,
         "unmapped_bits": mask & ~named,
-        "mapping_complete": complete and all(flags),
+        # A full list can be a cut one.
+        "mapping_complete": complete and all(flags) and len(flags) < MAX_OBJECTS,
     }
 
 

@@ -96,8 +96,10 @@ def text_lines(report: dict[str, Any]) -> list[str]:
             f"module {target['module']}, interface {target['interface']}, slot {target['slot']}"
             + (", exact comparison" if options["exact"] else ""),
             f"module sha256: {target['module_sha256']}",
-            "",
         ]
+        if report["values_hidden"]:
+            lines.append("no value is shown, because one of them contains a PIN")
+        lines.append("")
         for case in report["cases"]:
             lines += [*_case_lines(case), ""]
         counts = Counter(case["verdict"] for case in report["cases"])

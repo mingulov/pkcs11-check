@@ -375,9 +375,10 @@ class TestZeroLengthData:
         mech_name: str,
     ) -> None:
         rs = p11_raw_session
-        for name in (mech_check, mech_name.removeprefix("CKM_")):
-            if not rs.has_mechanism(name):
-                pytest.skip(f"CKM_{name} not supported")
+        if not rs.has_mechanism(mech_name.removeprefix("CKM_")):
+            if not rs.has_mechanism(mech_check):
+                pytest.skip(f"CKM_{mech_check} not supported")
+            mech_name = f"CKM_{mech_check}"  # the same signature without the digest
 
         if operation in ("encrypt", "decrypt") and "AES" in mech_name:
             setup_key = gen_aes_key_or_xfail(
@@ -412,6 +413,7 @@ class TestZeroLengthData:
                     "module_path": str(p11_config.module),
                     "slot_id": p11_config.slot,
                     "which": "zero_length_rsa",
+                    "mech_name": mech_name,
                 },
                 pin=pin_from_config(p11_config),
                 interface=getattr(p11_config, "interface", "auto"),
@@ -428,6 +430,7 @@ class TestZeroLengthData:
                     "module_path": str(p11_config.module),
                     "slot_id": p11_config.slot,
                     "which": "zero_length_ecdsa",
+                    "mech_name": mech_name,
                 },
                 pin=pin_from_config(p11_config),
                 interface=getattr(p11_config, "interface", "auto"),

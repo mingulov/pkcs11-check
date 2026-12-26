@@ -121,8 +121,13 @@ def read_validations(raw: RawPKCS11, session: int) -> dict[str, Any]:
         )
     except CkrAssertionError as exc:
         return {"ckr": int(exc.rv), "objects": []}
-    objects = [_read_object(raw, session, handle) for handle in found[:MAX_OBJECTS]]
-    return {"ckr": int(CKR_OK), "objects": [item for item in objects if item is not None]}
+    objects: list[dict[str, Any]] = []
+    for handle in found:
+        if len(objects) == MAX_OBJECTS:
+            break
+        if (item := _read_object(raw, session, handle)) is not None:
+            objects.append(item)
+    return {"ckr": int(CKR_OK), "objects": objects}
 
 
 def _indicator(source: str, rv: int | None, value: int | None) -> dict[str, Any]:

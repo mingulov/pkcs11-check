@@ -310,6 +310,7 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_VERIFY,
 )
 from pkcs11_check.testcases.mechanism_selection import (
+    AEAD_ROUNDTRIP,
     ENCRYPT_KAT,
     ENCRYPT_ROUNDTRIP,
     MAC_KAT,
@@ -323,6 +324,7 @@ _SCENARIO_BY_FIXTURE: dict[str, str] = {
     "mech_wrap_entry": WRAP_ROUNDTRIP,
     "mech_encrypt_entry": ENCRYPT_ROUNDTRIP,
     "mech_encrypt_kat_entry": ENCRYPT_KAT,
+    "mech_aead_entry": AEAD_ROUNDTRIP,
     "mech_sign_entry": SIGN_VERIFY_ROUNDTRIP,
     "mech_multipart_encrypt_entry": MULTIPART_ENCRYPT_ROUNDTRIP,
     "mech_multipart_sign_entry": MULTIPART_SIGN_VERIFY_ROUNDTRIP,

@@ -6,12 +6,17 @@ lists of (mech_id, mech_name, info, config) tuples for pytest parametrization.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pkcs11_check.raw.extensions import STANDARD_MECHANISM_IDS
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, MechConfig
+from pkcs11_check.raw.types_std import CKM_AES_GMAC
+from pkcs11_check.testcases.mechanism_registry import (
+    MECHANISM_REGISTRY,
+    MechConfig,
+    ParamRecipe,
+)
 
 
 @dataclass
@@ -31,6 +36,15 @@ class MechEntry:
     info_ckrs: tuple[int, ...] = ()
 
 
+def _config_for(mech_id: int, interface_version: str | None) -> MechConfig | None:
+    """The registry entry, with the parameter that the version of the module's interface has."""
+    config = MECHANISM_REGISTRY.get(mech_id)
+    if config is not None and mech_id == CKM_AES_GMAC and interface_version == "2.40":
+        # CK_GCM_PARAMS came with 3.0. Before: "a 12 byte initialization vector".
+        return replace(config, param_recipe=ParamRecipe("iv", {"iv_len": 12}))
+    return config
+
+
 class MechanismCatalog:
     """Catalog of mechanisms available on the current module."""
 
@@ -42,6 +56,7 @@ class MechanismCatalog:
         """Build from a CapabilityManifest with mechanism_info."""
         entries: dict[int, MechEntry] = {}
         mech_info = getattr(manifest, "mechanism_info", {}) or {}
+        version = getattr(manifest, "interface_version", None)
 
         # Build reverse map: name -> int (accept both "CKM_AES_CBC" and "AES_CBC")
         name_to_id: dict[str, int] = {}
@@ -59,7 +74,7 @@ class MechanismCatalog:
             display = MECHANISM_NAMES.get(mech_id, "")
             if mech_id in entries and f"CKM_{mname.removeprefix('CKM_')}" != display:
                 continue
-            config = MECHANISM_REGISTRY.get(mech_id)
+            config = _config_for(mech_id, version)
             # A partial read can still establish flags or either bound.
             # Do not let an unrelated missing field disable a usable flag.
             flags = info.get("flags")

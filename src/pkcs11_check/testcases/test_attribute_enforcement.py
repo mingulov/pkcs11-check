@@ -902,6 +902,13 @@ class TestTokenAttributePromotion:
             try:
                 set_attributes(rs.raw, rs.sh, key, {CKA_TOKEN: True})
             except CkrAssertionError as e:
+                fail_if_done(
+                    e,
+                    (),
+                    function="C_SetAttributeValue",
+                    label="CKA_TOKEN promotion",
+                    happened=lambda: told_as(rs, key, CKA_TOKEN, True) or "",
+                )
                 # Exact rv match (via CkrAssertionError.rv) avoids the
                 # CKR_SESSION_READ_ONLY ⊂ CKR_SESSION_READ_ONLY_EXISTS
                 # substring collision the older `code in msg` pattern hit.

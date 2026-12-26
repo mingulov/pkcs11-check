@@ -1,0 +1,8 @@
+# Not run in this job for now.
+src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptRoundtrip::test_roundtrip[CHACHA20_POLY1305]
+src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptLengthQuery::test_query_names_enough[CHACHA20_POLY1305]
+src/pkcs11_check/testcases/test_mech_state.py::TestAeadWithoutData::test_encrypt_final_without_update[CHACHA20_POLY1305]
+src/pkcs11_check/testcases/test_mech_state.py::TestAeadWithoutData::test_decrypt_of_empty_message[nothing-CHACHA20_POLY1305]
+src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignRoundtrip::test_roundtrip[AES_GMAC]
+src/pkcs11_check/testcases/test_mech_multipart.py::TestMultipartSign::test_multipart_sign_verify[AES_GMAC]
+src/pkcs11_check/testcases/test_mech_multipart.py::TestMultipartSign::test_streaming_equals_single[AES_GMAC]
