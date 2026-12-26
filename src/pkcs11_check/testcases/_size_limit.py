@@ -14,6 +14,7 @@ gets no additional calls.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 import pytest
@@ -50,6 +51,31 @@ _accepted: dict[tuple[str, int | None], int] = {}
 def reset_accepted_lengths() -> None:
     """Test hook: forget what the module accepted."""
     _accepted.clear()
+
+
+#: Whether `large_request` sends the data now: it finds the limit itself, and says more about it.
+_measuring: ContextVar[bool] = ContextVar("_measuring", default=False)
+
+#: The calls of a signature that see the message, or its length.
+_SIGNS = frozenset(
+    {"C_Sign", "C_SignUpdate", "C_SignFinal", "C_SignMessage", "C_SignMessageBegin"}
+    | {"C_SignMessageNext", "C_SignRecover"}
+)
+
+
+def signs_no_such_length(exc: BaseException) -> bool:
+    """Whether ``exc`` refused to sign a message because of its length.
+
+    The code says that the length is wrong for this module, not that the message is. For a
+    valid message that is an expected failure, whatever other codes a test lists: a limit is
+    not proven here, so a module that refuses short messages too is not called healthy either.
+    """
+    return (
+        not _measuring.get()
+        and isinstance(exc, CkrAssertionError)
+        and exc.rv == CKR_DATA_LEN_RANGE
+        and (exc.called or exc.operation) in _SIGNS
+    )
 
 
 def _kind(function: str, mechanism: int | None, size: int) -> tuple[object, ...]:
@@ -139,6 +165,7 @@ def large_request[T](
     ``functions`` are the calls of ``send`` that get the data. Everything that ``send`` raises
     keeps its verdict, but for a refusal by one of them that `judge_refused_length` explains.
     """
+    measured = _measuring.set(True)
     try:
         result = send(size)
     except CkrAssertionError as refused:
@@ -146,6 +173,8 @@ def large_request[T](
         if function in functions:
             judge_refused_length(send, size, refused.rv, function, mechanism=mechanism, small=small)
         raise
+    finally:
+        _measuring.reset(measured)
     for function in functions:
         _note_accepted(function, mechanism, size)
     return result

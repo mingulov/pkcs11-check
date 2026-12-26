@@ -145,6 +145,7 @@ from pkcs11_check.testcases._mechanism_requirements import (
 )
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._probes.runner import set_test_timeout
+from pkcs11_check.testcases._size_limit import signs_no_such_length
 
 
 def _test_time_limit(item: pytest.Item) -> float | None:
@@ -1585,10 +1586,16 @@ def xfail_if_known_ckr(
             is for a request that the module may refuse, or has to: what worked before with
             other data says nothing about it, see `_genuine_data.may_be_refused`.
         holds_valid_key: See `_genuine_data.calls_data_invalid`.
+
+    A valid request to sign that is refused with CKR_DATA_LEN_RANGE matches always, see
+    `_size_limit.signs_no_such_length`.
     """
     if genuine:
         fail_if_called_invalid(exc, label=msg, holds_valid_key=holds_valid_key)
     matched = _matched_ckr_name(exc, known_ckrs)
+    if matched is None and genuine and signs_no_such_length(exc):
+        matched = ckr_name(int(CKR_DATA_LEN_RANGE))
+        msg = f"{msg} for a message of this length"
     if matched is not None:
         from pkcs11_check import classification as C
 
