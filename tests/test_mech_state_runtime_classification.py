@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 
+from pkcs11_check import compliance
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -231,11 +232,15 @@ def test_encrypt_final_nonzero_length_fails(monkeypatch: pytest.MonkeyPatch) -> 
     _assert_fail_record("wrong_result", "crypto")
 
 
-def test_encrypt_final_buffer_mutation_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(Failed) as ei:
-        _run_encrypt_final(_ZeroDataRaw(flip_buffer=True), monkeypatch)
-    assert not isinstance(ei.value, XFailed)
-    _assert_fail_record("self_contradiction", "lifecycle")
+def test_encrypt_final_that_only_writes_into_the_buffer_gets_a_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The buffer was offered to the module, and the length says that there is no output."""
+    compliance.clear_notes()
+    _run_encrypt_final(_ZeroDataRaw(flip_buffer=True), monkeypatch)
+    assert get_records() == []
+    assert ["0 bytes" in each.description for each in compliance.get_notes()] == [True]
+    compliance.clear_notes()
 
 
 def test_encrypt_final_key_type_inconsistent_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
