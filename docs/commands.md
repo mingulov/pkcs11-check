@@ -55,6 +55,26 @@ The URI must match exactly one token whose fields the module reports consistentl
 
 With `--uri` the confirmation makes additional `C_GetTokenInfo` calls (and `C_GetSlotInfo` calls for the slot attributes). They are counted as session provisioning, not as calls made by a test. Planned shard runs, disposable profile runs and session-object profiling do not accept `--uri`; use `--slot` there.
 
+### A second token for the tests that use two
+
+Some tests need two tokens of one module at the same time, for example to show that a login on one of them is no login on the other, or that a key handle of one never works in a session of the other. They run only if you name the second token, because every other slot may hold somebody's real token. Without it they are skipped, and the text says how to name one.
+
+```bash
+export P11TEST_PIN=1234 P11TEST_OTHER_PIN=5678
+uv run pkcs11-check test --module /path/to/module.so --slot 0 --other-slot 1
+```
+
+`--other-slot` takes a position, as `--slot` does, or a PKCS#11 URI, as `--uri` does. `P11TEST_OTHER_SLOT` and `other_slot` in `pkcs11_check.toml` do the same. In a list for `--worker-config`, each `[[worker]]` has its own `other_slot`.
+
+| Setting | Meaning |
+|---|---|
+| `P11TEST_OTHER_PIN` | The user PIN of the second token. Without it nobody logs in there, and the tests that need a login on it are skipped |
+| `P11TEST_OTHER_SO_PIN` | The SO PIN of the second token, only for tests with `--destructive` that initialize it again |
+
+The PINs of the second token are its own: no PIN of the tested token is ever tried on it. They have no option on the command line, so that no other process can read them. Before the first test the run opens the second token once and tries its PIN once; the SO PIN only with `--destructive`. The run stops if the token is missing, refuses its PIN, is the tested token itself, or cannot be told apart from it by label, serial number, manufacturer and model. The head of the output and `second_token` under `run.selection` in `results.json` give its position.
+
+The tests create objects on the second token and remove them again, all with a label of their own. **With `--destructive` a test changes its user PIN and takes the change back, and with its SO PIN another one initializes it, which destroys everything on it.** Planned shard runs and profile runs do not accept a second token.
+
 ### Using several tokens at once
 
 A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
@@ -84,6 +104,8 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 | `slot` or `uri` | The token, selected as described above; give exactly one |
 | `env` | Variables that configure the provider for this target. Names that configure the test tool, pytest or Python are refused |
 | `pin_env`, `so_pin_env` | Names of the variables that hold the user PIN and the SO PIN. The PIN itself never goes into the file |
+| `other_slot` | A [second token](#a-second-token-for-the-tests-that-use-two) of this target: a position or a URI |
+| `other_pin_env`, `other_so_pin_env` | Names of the variables that hold the PINs of the second token |
 | `independent` | `true` states that this target is separate although the tool cannot tell it from another one |
 
 **What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
@@ -92,9 +114,9 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 **A module that stops taking objects.** After a refused import, an object like one that the same token accepted earlier in the run is sent, and the test fails if it is refused now. It gets a new label and ID, and a secret key a new value, because a module may allow each of them only once. That finding belongs to the token where it happened. **With several workers a module that stops taking objects at some point can pass**, because each token then sees fewer objects: if no such object was accepted on that token before, there is nothing to compare with. Test such a module with one worker. With `--isolation none` it can fail more tests, because one process also remembers the private keys, which are never written down for another one. A module that answers the same request in the same way every time gets the same results with any number of tokens.
 
-**What must be true of the tokens.** They must be separate, with the same mechanisms and capabilities. Before any test starts, each token is opened and compared with the first one, and each PIN is tried once. The run stops if a token is missing, refuses its PIN, answers the login differently from the others, differs in its capabilities, is listed twice, or cannot be told apart from another. Either every token has a PIN or none has; the same goes for the SO PIN. A target without `pin_env` uses the PIN of the run. Test processes also run side by side, so a daemon or a device behind the tokens must accept that. If the provider limits sessions or slows down under load, that limit applies to all the tokens together and can change results; compare with a run on one token before you rely on it.
+**What must be true of the tokens.** They must be separate, with the same mechanisms and capabilities. Before any test starts, each token is opened and compared with the first one, and each PIN is tried once. The run stops if a token is missing, refuses its PIN, answers the login differently from the others, differs in its capabilities, is listed twice, or cannot be told apart from another. Either every token has a PIN or none has; the same goes for the SO PIN. A target without `pin_env` uses the PIN of the run. A second token belongs to one worker alone: it must be neither a target nor the second token of another worker, and either every worker has one or none has. Test processes also run side by side, so a daemon or a device behind the tokens must accept that. If the provider limits sessions or slows down under load, that limit applies to all the tokens together and can change results; compare with a run on one token before you rely on it.
 
-`--workers` is 1 by default; then only the first target is used. The list replaces `--slot`, `--uri`, `P11TEST_SLOT` and `slot` in `pkcs11_check.toml`, and cannot be combined with them. With several workers, profile runs, `--isolation none`, `--resume`, `--stop-on-failure`, the recovery options and `--wrap-key-handle` are refused. `results.json` names the target of every test file under `workers`. If a target crashes or does not answer before the tests start, `failed_worker` names it.
+`--workers` is 1 by default; then only the first target is used. The list replaces `--slot`, `--uri`, `--other-slot`, `P11TEST_SLOT`, `P11TEST_OTHER_SLOT`, and `slot` and `other_slot` in `pkcs11_check.toml`, and cannot be combined with them. With several workers, profile runs, `--isolation none`, `--resume`, `--stop-on-failure`, the recovery options and `--wrap-key-handle` are refused. `results.json` names the target of every test file under `workers`. If a target crashes or does not answer before the tests start, `failed_worker` names it.
 
 **If a token is lost during the run.** After a file that did not pass, and once more at the end, a worker confirms that its token is still there. A lost token gets no more files; the other workers run them. The last worker goes on, as a run on one token does. The run then fails and is marked incomplete, and `lost_targets` in `results.json` gives the reason and the files that ran since the token was last confirmed: findings in them can come from the missing token and not from the module. A merge keeps this, and the report shows it first. A file that gives its token a new label or serial number looks like a lost token too; use `--workers 1` for such tests.
 
@@ -188,6 +210,8 @@ Without a configured SO PIN: none.
 
 The retry-countdown and `CKR_*` tests that lock a token on purpose use their own throwaway
 token and are not counted here.
+
+**Second token.** A default run sends no wrong PIN to a [second token](#a-second-token-for-the-tests-that-use-two). With `--destructive` and its user PIN, one test sends it one wrong user PIN, followed by a good login.
 
 **A good PIN that is refused later.** If the token accepted the PIN and then answers
 `CKR_PIN_INCORRECT` or `CKR_PIN_LOCKED` to the login before a test, no other test logs in, with any

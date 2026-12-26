@@ -22,6 +22,7 @@ from pkcs11_check.core.characterization.inventory_capture import (
 from pkcs11_check.core.characterization.profile_selection import SESSION_INDEPENDENT_NODES
 from pkcs11_check.core.loader import P11Module, load_module
 from pkcs11_check.core.profile_budget import seconds_remaining
+from pkcs11_check.core.second_token import PIN_ENVIRONMENT
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CK_INFO, CK_SLOT_INFO, CK_TOKEN_INFO
@@ -168,11 +169,7 @@ def run_blocked_discovery(
     limit = min(float(timeout), remaining) if remaining is not None else float(timeout)
     if not args or limit <= 0:
         return
-    env = {
-        k: v
-        for k, v in preflight_child_env(None).items()
-        if k.upper() not in ("P11TEST_PIN", "P11TEST_SO_PIN")
-    }
+    env = {k: v for k, v in preflight_child_env(None).items() if k.upper() not in PIN_ENVIRONMENT}
     if target_binding is not None:
         env[TARGET_BINDING_ENV] = target_binding
     try:
