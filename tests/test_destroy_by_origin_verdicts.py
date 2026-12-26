@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -130,10 +130,16 @@ def _fresh() -> Any:
     reset_usable_sizes()
     subject._no_data_objects.clear()
     classification.clear()
+    compliance.clear_notes()
     yield
     known_state.forget_everything()
     reset_usable_sizes()
     classification.clear()
+    compliance.clear_notes()
+
+
+def _noted() -> list[str]:
+    return [each.description for each in compliance.get_notes()]
 
 
 def _run(token: _Token, origin: str) -> list[tuple[str, str | None, str | None]]:
@@ -240,6 +246,13 @@ def test_an_rsa_pair_is_used_on_a_token_without_a_usual_curve() -> None:
     token = _Token(offers=_ALL | {_RSA}, curves=())
     assert _run(token, "C_GenerateKeyPair") == [] and not token.objects
     assert token.asked == ["EC", "EC", "EC", "RSA"]
+    assert _noted() == ["The token made no EC key pair, so an RSA key pair was destroyed instead."]
+
+
+def test_the_usual_objects_need_no_note() -> None:
+    for origin in _MAKERS:
+        _run(_Token(offers=_ALL | {_RSA}), origin)
+    assert _noted() == []
 
 
 def test_a_refused_curve_is_reported_without_rsa() -> None:
@@ -254,6 +267,7 @@ def test_a_key_is_created_on_a_token_without_data_objects() -> None:
     assert _run(token, "C_CreateObject") == []
     assert _run(token, "C_CopyObject") == [] and not token.objects
     assert token.asked == ["data", "key", "key"], "a token is asked once for a data object"
+    assert _noted() == ["The token made no data object, so a secret key was used instead."]
 
 
 @pytest.mark.parametrize("code", [ck.CKR_GENERAL_ERROR, ck.CKR_DEVICE_ERROR, 0x7FFFFFF1])
