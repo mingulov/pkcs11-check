@@ -143,7 +143,11 @@ def refuses_import(rv: int) -> bool:
 
 def _says_no(exc: BaseException) -> bool:
     """Whether ``exc`` is a refusal of a valid request with a code that means just that."""
-    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
+    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok:
+        return False
+    if signs_no_such_length(exc) and exc.is_more_than_worked():
+        return True  # the same with less data is no contradiction
+    if exc.accepted_before:
         return False
     function = exc.called or exc.operation
     if function in ABOUT_OBJECTS and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
