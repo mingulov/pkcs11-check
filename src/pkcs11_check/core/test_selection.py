@@ -8,7 +8,7 @@ import os
 import re
 import statistics
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
@@ -20,7 +20,7 @@ from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.collection import CollectedPytestItem
-from pkcs11_check.core.moved_tests import clean_path, shipped_moved_tests
+from pkcs11_check.core.moved_tests import MovedTests, clean_path, shipped_moved_tests
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
@@ -344,6 +344,19 @@ class DisabledMatcher:
         return _disabled_set_matches_file(self._aliases_by_tail.get(tail, ()), file_key, tail)
 
 
+def moved_old_path(moved: MovedTests, root: Path) -> Callable[[str], str | None]:
+    """Read the path of a disabled entry as the old place of a moved file, in any spelling."""
+    old_files = {(root.parent / old).resolve(): old for old in moved.files}
+
+    def old_path(head: str) -> str | None:
+        for path in (head, f"testcases/{head}"):
+            if moved.new_file(path) is not None:
+                return clean_path(path)
+        return next((old_files[p] for p in _candidate_files(head, root) if p in old_files), None)
+
+    return old_path
+
+
 def _follow_moved_entries(
     disabled_nodeids: set[str], form_sets: list[set[str]]
 ) -> tuple[set[str], tuple[tuple[str, str], ...]]:
@@ -358,14 +371,7 @@ def _follow_moved_entries(
     if not moved.files:
         return set(), ()
     root = get_testcases_root()
-    old_files = {(root.parent / old).resolve(): old for old in moved.files}
-
-    @cache  # a list can have thousands of entries for one file
-    def old_path(head: str) -> str | None:
-        for path in (head, f"testcases/{head}"):
-            if moved.new_file(path) is not None:
-                return clean_path(path)
-        return next((old_files[p] for p in _candidate_files(head, root) if p in old_files), None)
+    old_path = cache(moved_old_path(moved, root))  # thousands of entries can name one file
 
     waiting = {}
     for entry in _entries_without_exact_owner(disabled_nodeids, form_sets):

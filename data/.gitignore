@@ -8,3 +8,6 @@ x509-limbo/
 versions.json
 # Inter-process fetch guard (fetch-data creates it; never commit).
 versions.json.lock
+# Examples of the PKCS#11 Profiles standard (fetch-data pkcs11-profiles).
+pkcs11-profiles/
+.pkcs11-profiles-*/

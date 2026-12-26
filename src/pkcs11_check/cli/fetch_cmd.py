@@ -40,6 +40,7 @@ from pkcs11_check.core.corpus_snapshot import (
     selection_contains,
     source_pin_mismatches,
 )
+from pkcs11_check.scenario import source as profiles
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
     VERSIONS_FILE,
@@ -589,6 +590,36 @@ def _fetch_one_locked(
     return True
 
 
+def _fetch_profiles(data_dir: Path, *, force: bool) -> bool:
+    """Fetch the examples of the PKCS#11 Profiles standard, for the ``scenario`` command."""
+    console.print(f"\n[bold]{profiles.NAME}[/bold]: {profiles.TITLE} {profiles.VERSION}")
+    console.print(f"  terms: {profiles.TERMS}", soft_wrap=True)
+    # A current install returns before the lock: it needs no write.
+    if not force and profiles.is_installed(data_dir):
+        console.print(f"  already there: {escape(str(profiles.folder(data_dir)))}", soft_wrap=True)
+        return True
+    with wait_lock_file(
+        _fetch_lock_path(data_dir),
+        marker=_FETCH_LOCK_MARKER,
+        on_wait=lambda: console.print("  [dim]waiting for another fetch...[/dim]"),
+    ):
+        try:
+            count = profiles.install(
+                data_dir,
+                lambda url, dest: _download_with_progress(
+                    url, dest, f"Downloading {profiles.NAME}"
+                ),
+            )
+        except profiles.SourceError as exc:
+            console.print(f"  [red]{escape(str(exc))}[/red]", soft_wrap=True)
+            return False
+    console.print("  [green]Checksum OK[/green]")
+    console.print(
+        f"  Installed {count} files to {escape(str(profiles.folder(data_dir)))}", soft_wrap=True
+    )
+    return True
+
+
 def _status_payload(data_dir: Path) -> dict[str, object]:
     """Machine-readable status of each source (#132)."""
     sources = _load_manifest()
@@ -635,6 +666,13 @@ def _show_status(data_dir: Path) -> None:
                 f"[dim][{license_id}][/dim] "
                 f"[dim](pkcs11-check fetch-data {name})[/dim]"
             )
+    there = profiles.is_installed(data_dir)
+    mark = "[green]\u2713[/green]" if there else "[dim]-[/dim]"
+    hint = "" if there else f" [dim](pkcs11-check fetch-data {profiles.NAME})[/dim]"
+    console.print(
+        f"  {mark} {profiles.NAME:<14} {profiles.TITLE} {profiles.VERSION}, "
+        f"optional examples for `pkcs11-check scenario`{hint}"
+    )
     console.print()
     console.print(
         "[dim]Each archive carries its own license \u2014 see THIRD_PARTY_LICENSES.md.[/dim]"
@@ -773,10 +811,13 @@ def fetch_data_command(
             console.print(f"\n[red]Failed:[/red] {', '.join(failed)}")
             raise typer.Exit(code=1)
         console.print("\n[green]Done. All sources fetched.[/green]")
+    elif source == profiles.NAME:
+        if not _fetch_profiles(target, force=force):
+            raise typer.Exit(code=1)
     else:
         if source not in sources:
             console.print(f"[red]Unknown source:[/red] {source}")
-            console.print(f"Available: {', '.join(sources.keys())}")
+            console.print(f"Available: {', '.join([*sources, profiles.NAME])}")
             raise typer.Exit(code=2)
         target.mkdir(parents=True, exist_ok=True)
         if not _fetch_one(source, sources[source], target, force=force):

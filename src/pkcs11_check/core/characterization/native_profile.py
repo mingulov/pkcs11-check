@@ -52,6 +52,11 @@ from pkcs11_check.core.characterization.observation import (
     valid_observation,
 )
 from pkcs11_check.core.characterization.profile_selection import profile_node
+from pkcs11_check.core.characterization.validation import (
+    VALIDATION_PROPERTY,
+    describe_validation,
+    valid_validation,
+)
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
@@ -162,6 +167,8 @@ class _Attempt:
     field_evidence: dict[str, Any] | None = None
     setup_producer_diagnostics: set[bytes] = field(default_factory=set)
     producer_diagnostics: list[dict[str, Any]] = field(default_factory=list)
+    setup_validations: set[bytes] = field(default_factory=set)
+    validation: list[dict[str, Any]] = field(default_factory=list)
 
     def _cleanup_resolved(self) -> bool:
         statuses = {signature_cancel_status(row) for row in self.observations}
@@ -251,6 +258,11 @@ class _Attempt:
                     }
                 }
                 if self.field_evidence is not None
+                else {}
+            ),
+            **(
+                {"validation": [describe_validation(record) for record in self.validation]}
+                if self.validation
                 else {}
             ),
             "_inventories": self.inventory.retained(),
@@ -460,6 +472,11 @@ def profile_report(
                     for v in user_property_values(row, PRODUCER_DIAGNOSTIC_PROPERTY)
                     if valid_producer_diagnostic(v)
                 )
+                current.setup_validations.update(
+                    canonical(v)
+                    for v in user_property_values(row, VALIDATION_PROPERTY)
+                    if valid_validation(v)
+                )
                 current.setup_fields.update(
                     canonical(v)
                     for v in user_property_values(row, FIELD_PROPERTY)
@@ -592,6 +609,16 @@ def profile_report(
                 )
             ):
                 values = user_property_values(row, OBSERVATION_PROPERTY)
+                if status != "skipped":
+                    for record in user_property_values(row, VALIDATION_PROPERTY):
+                        if not valid_validation(record):
+                            invalid_observations += 1
+                        elif canonical(record) in current.setup_validations:
+                            setup_echoes += 1
+                        elif record in current.validation:
+                            duplicate_observations += 1
+                        else:
+                            current.validation.append(record)
                 seen_receipts: set[bytes] = set()
                 for value in values:
                     if not valid_observation(value):
