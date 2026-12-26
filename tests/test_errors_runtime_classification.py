@@ -38,6 +38,7 @@ def _session_with_mechanisms(*mechanisms: str, raw: Any | None = None) -> Simple
         raw=raw if raw is not None else object(),
         sh=1,
         has_mechanism=lambda name: name in names,
+        has_mechanism_flag=lambda _name, _flag: False,
     )
 
 
