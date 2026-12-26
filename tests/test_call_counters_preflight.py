@@ -143,6 +143,7 @@ def _ok_manifest() -> CapabilityManifest:
         slot_index=0,
         slot_count=1,
         mechanisms=["CKM_AES_CBC"],
+        token_flags=0,
     )
 
 

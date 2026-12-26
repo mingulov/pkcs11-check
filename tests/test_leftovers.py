@@ -158,7 +158,7 @@ _BROKEN = [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, ck.CKR_DEVICE_REMOVED, 0x8
 @pytest.mark.parametrize("rv", _BROKEN)
 def test_an_error_of_the_module_at_the_login_is_no_refused_pin(rv: int) -> None:
     token = _Token({1: _OURS}, login_rv=int(rv))
-    with pytest.raises(CkrAssertionError):
+    with pytest.raises(CkrAssertionError, match="C_Login returned"):
         look_on_token(token, 1, b"8642")
     assert token.logins == [b"8642"] and not token.searches
 

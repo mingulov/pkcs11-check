@@ -85,7 +85,7 @@ def test_doctor_hands_one_absolute_path_to_both_checks(
 
     def preflight(module: Path, **_: Any) -> CapabilityManifest:
         seen.append(module)
-        return CapabilityManifest("ok", str(module), "auto", "3.0", 0, 1, [])
+        return CapabilityManifest("ok", str(module), "auto", "3.0", 0, 1, [], token_flags=0)
 
     def login(module: Path, **_: Any) -> Any:
         seen.append(module)

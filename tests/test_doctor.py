@@ -27,6 +27,7 @@ def _manifest(
         slot_count=slot_count if status == "ok" else None,
         mechanisms=["CKM_AES_CBC"] if status == "ok" else [],
         error=error,
+        token_flags=0 if status == "ok" else None,
     )
 
 

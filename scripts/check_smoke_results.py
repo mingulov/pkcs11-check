@@ -1,4 +1,10 @@
-"""CI-only positive smoke gate. Run after a successful isolated test command."""
+"""CI-only positive smoke gate. Run after a successful isolated test command.
+
+Usage: python scripts/check_smoke_results.py RESULTS_JSON [MINIMUM]
+
+MINIMUM is the least number of passed tests. It is well below what the job passes today, so that
+a selection which shrinks does not stay green.
+"""
 
 from __future__ import annotations
 
@@ -52,7 +58,7 @@ def _passing_owners(path: Path) -> int:
     return sum(result == "passed" for result in winners.values())
 
 
-def check_smoke(path: Path) -> str:
+def check_smoke(path: Path, minimum: int = 1) -> str:
     """Require a complete result and a real passing call, not just a fixture pass."""
     doc = json.loads(path.read_bytes(), object_pairs_hook=_unique)
     summary = doc.get("summary") if isinstance(doc, dict) else None
@@ -74,8 +80,8 @@ def check_smoke(path: Path) -> str:
     ):
         if summary[key]:
             raise ValueError(f"smoke reports {key}={summary[key]}")
-    if not summary["passed"]:
-        raise ValueError("smoke requires at least one passing test")
+    if summary["passed"] < max(minimum, 1):
+        raise ValueError(f"smoke requires {max(minimum, 1)} passed tests, not {summary['passed']}")
 
     # Static skips need no call; every claimed pass needs its own winner.
     passed = _passing_owners(path.with_name("report.jsonl"))
@@ -89,6 +95,6 @@ def check_smoke(path: Path) -> str:
 
 if __name__ == "__main__":
     try:
-        print(check_smoke(Path(sys.argv[1])))
+        print(check_smoke(Path(sys.argv[1]), *map(int, sys.argv[2:3])))
     except (IndexError, OSError, ValueError, RecursionError) as exc:
         sys.exit(f"Smoke gate refused: {exc}")

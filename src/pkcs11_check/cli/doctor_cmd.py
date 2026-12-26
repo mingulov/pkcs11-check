@@ -146,7 +146,7 @@ def doctor_command(
     request: dict[str, Any] = {} if target_uri is None else {"target_uri": target_uri}
     pin_value = settings.pin.get_secret_value() if settings.pin is not None else None
     try:
-        with asking_for_token_flags(not pin_value):
+        with asking_for_token_flags(True):
             manifest = run_preflight_subprocess(
                 module,
                 interface=interface,
@@ -221,12 +221,19 @@ def doctor_command(
             "`pkcs11-check test --other-slot INDEX` also runs the tests that use two tokens; "
             "name only a token that they may write to",
         )
+    if manifest.token_flags is None:
+        ok = False
+        _line(
+            _BAD,
+            "token info",
+            "C_GetTokenInfo gives no answer (`pkcs11-check info` shows the code)",
+        )
     _line(_OK, "mechanisms advertised", f"{len(manifest.mechanisms)}")
 
     refused = [name for name, info in manifest.mechanism_info.items() if "error" in info]
     if refused:
         every = len(refused) == len(manifest.mechanism_info)
-        ok = not every
+        ok = ok and not every
         _line(
             _BAD if every else _WARN,
             "mechanism info",
@@ -297,7 +304,8 @@ def doctor_command(
     else:
         ok = False
         _line(_BAD, what, probe.detail or "login probe error")
-    pin_missing = ok and bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
+    needs_login = bool((manifest.token_flags or 0) & CKF_LOGIN_REQUIRED)
+    pin_missing = ok and not pin_value and needs_login
     at_reader = bool((manifest.token_flags or 0) & CKF_PROTECTED_AUTHENTICATION_PATH)
     if pin_missing:
         _line(_WARN, "PIN", NO_PIN_AT_READER if at_reader else NO_PIN_REASON)

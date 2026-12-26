@@ -193,9 +193,10 @@ def look_on_token(raw: Any, slot_id: int, pin: bytes | None, **how: Any) -> Left
             try:
                 login_user(raw, session, int(CKU_USER), pin)
             except CkrAssertionError as exc:
+                text = f"C_Login returned {ckr_name(exc.rv)}"
                 if exc.rv not in _REFUSED_PIN:
-                    raise  # the module failed, and nothing is known about the PIN
-                raise LoginRefusedError(f"C_Login returned {ckr_name(exc.rv)}") from None
+                    raise CkrAssertionError(text, exc.rv) from None
+                raise LoginRefusedError(text) from None
             logged_in = True
         return look(raw, session, **how)
     finally:

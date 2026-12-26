@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -38,9 +39,12 @@ class _Provider:
         self.pins: list[bytes] = []
         self.answer = LoginProbe("ok")
         self.runs: list[dict[str, Any]] = []
+        self.token_flags: int | None = 0
+        self.mechanism_info: dict[str, dict[str, Any]] = {}
 
     def preflight(self, module: Path, **options: Any) -> CapabilityManifest:
-        return CapabilityManifest("ok", str(module), "auto", "2.40", options["slot"], 1, [])
+        found = CapabilityManifest("ok", str(module), "auto", "2.40", options["slot"], 1, [])
+        return replace(found, token_flags=self.token_flags, mechanism_info=self.mechanism_info)
 
     def login(self, _module: Path, **options: Any) -> LoginProbe:
         if options["pin"]:
@@ -86,6 +90,20 @@ def _call(command: str, *arguments: str) -> Any:
 
 def _errors(output: str) -> list[str]:
     return [line for line in output.splitlines() if line.startswith("Error:")]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_doctor_does_not_call_a_module_good_that_describes_no_token(
+    provider: _Provider, refused: bool
+) -> None:
+    """`info` fails with such a module, and tests about the token do too."""
+    provider.token_flags = None
+    if refused:
+        provider.mechanism_info = {"CKM_A": {"error": "CKR_X"}, "CKM_B": {}}
+    result = _call("doctor", "--pin", _SECRET)
+    assert result.exit_code == 1, result.output
+    assert "C_GetTokenInfo" in result.output and "passed" not in result.output
+    assert "The module works" not in result.output
 
 
 # -- mistakes in the file -------------------------------------------------------------------
