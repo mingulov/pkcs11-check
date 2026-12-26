@@ -372,7 +372,9 @@ made for FIPS 186-2 and FIPS 186-4, in `acvp/test_acvp_rsa.py` and
 (`pkcs11-check fetch-data acvp`) the selection is empty. Old vectors are test data and no
 statement about an approval either.
 
-Your own test files can use both markers.
+`--match` and `--category` do not see these two markers on the tests of the suite, so saved
+name patterns select the same tests as before they existed. Use `--marker` for them. Your own
+test files can use both markers; there `--match` sees them like any other marker.
 
 ### Fast vs full: long-running test cases (`slow`)
 
@@ -692,7 +694,7 @@ this alone keeps exit 0, but the last line then says how many results are missin
 `NO REGRESSIONS`. A test that gets better is no regression.
 
 `results.json` has no names for tests that passed. They come from the `report.jsonl` in the
-same directory, so keep both files together. Without a log that fits, the output has a `NOTE`,
+same directory, so keep both files together. A log of another run is not used. Without a log that fits, the output has a `NOTE`,
 missing tests and tests that no longer pass are given as a number. A test that another one
 replaced is then not noticed, or counts as no longer passing if the new one does not pass.
 
@@ -707,8 +709,11 @@ test of the baseline still has a result, and says so after the result of the com
 | 4 | Nothing got worse as far as the files tell, but the evidence has a gap |
 
 A gap is an incomplete run on one of the two sides (also a missing shard), a baseline without
-any test, a file or test of the baseline without a result now, or tests whose names are not
-known, for example because a `report.jsonl` is missing. Equal numbers are not enough then: a
+any test, a file or test of the baseline without a result now, tests whose names are not
+known, for example because a `report.jsonl` is missing, or a `report.jsonl` that is of another
+run than the `results.json` next to it. The run IDs in both files show the last one. Files of
+0.4.0 and earlier have no run ID, so it is not proven that they belong together, and that is a
+gap too: make the baseline again with a version that writes run IDs. Equal numbers are not enough then: a
 test may have replaced another one. New tests are no gap, and a file that moved is followed as
 described below. The only exception is a file that was skipped before it started: nothing ran
 in it and it has only a number of tests, so that number is compared and a `NOTE` says it.

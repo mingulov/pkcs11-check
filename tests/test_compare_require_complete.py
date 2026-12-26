@@ -11,10 +11,25 @@ import pytest
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.moved_tests import shipped_moved_tests
 from tests._plain_cli_runner import PIPED, PlainCliRunner
-from tests.test_compare_lost_passes import _ALL_PASS, _FILE, _run
+from tests.test_compare_lost_passes import _ALL_PASS, _FILE
+from tests.test_compare_lost_passes import _run as _run_without_id
 
 _OTHER = "src/pkcs11_check/testcases/test_slot.py"
 _REPLACED = {"test_a": "passed", "test_b": "passed", "test_new": "passed"}
+
+
+def _add_log_id(directory: Path, run_id: str) -> None:
+    log = directory / "report.jsonl"
+    record = {"$report_type": "ProvenanceReport", "run_ids": [run_id]}
+    log.write_text(json.dumps(record) + "\n" + log.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def _run(directory: Path, files: dict[str, dict[str, str]], **options: Any) -> Path:
+    """A run whose two files name it."""
+    path = _run_without_id(directory, files, run_ids=[directory.name], **options)
+    if options.get("log", True):
+        _add_log_id(directory, directory.name)
+    return path
 
 
 def _compare(base: Path, curr: Path) -> tuple[int, dict[str, Any], str]:
@@ -149,6 +164,7 @@ def test_an_old_file_without_names_of_its_skipped_tests_is_not_enough(tmp_path: 
         ),
         encoding="utf-8",
     )
+    _add_log_id(base.parent, "a")
     base.write_text(json.dumps(data), encoding="utf-8")
     code, evidence, _text = _compare(base, curr)
     assert code == 4
@@ -246,6 +262,57 @@ def test_a_recorded_move_is_followed(tmp_path: Path, log: bool, code: int) -> No
     result, evidence, _text = _compare(base, curr)
     assert result == code
     assert evidence["complete"] is log
+
+
+@pytest.mark.parametrize("side", ["baseline", "current"])
+def test_the_log_of_another_run_is_no_evidence(tmp_path: Path, side: str) -> None:
+    """The numbers agree, so only the run IDs tell that a test is gone."""
+    base = _run(tmp_path / "a", {_FILE: _ALL_PASS})
+    curr = _run(tmp_path / "b", {_FILE: _REPLACED})
+    source, target = (curr, base) if side == "baseline" else (base, curr)
+    log = (source.parent / "report.jsonl").read_text(encoding="utf-8")
+    (target.parent / "report.jsonl").write_text(log, encoding="utf-8")
+    code, evidence, text = _compare(base, curr)
+    assert code == 4
+    assert _reasons(evidence) == [(side, "other_run"), (side, "names_unknown")]
+    assert "another run" in text
+
+
+def test_the_log_of_another_run_blocks_also_when_no_name_comes_from_it(tmp_path: Path) -> None:
+    base, curr = (_run(tmp_path / name, {_FILE: {"test_f": "failed"}}) for name in "ab")
+    _edit(curr, run_ids=["another"])
+    code, evidence, _text = _compare(base, curr)
+    assert code == 4
+    assert _reasons(evidence) == [("current", "other_run")]
+
+
+@pytest.mark.parametrize("missing", ["results", "log", "both"])
+def test_files_that_do_not_name_their_run_are_not_proven(tmp_path: Path, missing: str) -> None:
+    ids = {} if missing in ("results", "both") else {"run_ids": ["a"]}
+    base = _run_without_id(tmp_path / "a", {_FILE: _ALL_PASS}, **ids)
+    if missing == "results":
+        _add_log_id(tmp_path / "a", "a")
+    curr = _run(tmp_path / "b", {_FILE: _ALL_PASS})
+    code, evidence, text = _compare(base, curr)
+    assert code == 4
+    assert _reasons(evidence) == [("baseline", "run_not_proven")]
+    assert "no run ID" in text
+
+
+def test_a_merge_with_a_shard_without_a_log_is_the_same_run(tmp_path: Path) -> None:
+    base, curr = (_run(tmp_path / name, {_FILE: _ALL_PASS}) for name in "ab")
+    _edit(curr, run_ids=["b", "c"], run_ids_not_in_report=["c"])
+    assert _compare(base, curr)[0] == 0
+
+
+def test_a_moved_file_is_not_followed_by_the_log_of_another_run(tmp_path: Path) -> None:
+    old, new = next(iter(shipped_moved_tests().files.items()))
+    base = _run(tmp_path / "a", {f"src/pkcs11_check/{old}": _ALL_PASS})
+    curr = _run(tmp_path / "b", {f"src/pkcs11_check/{new}": _ALL_PASS})
+    _edit(curr, run_ids=["another"])
+    code, evidence, _text = _compare(base, curr)
+    assert code == 1
+    assert ("current", "other_run") in _reasons(evidence)
 
 
 @pytest.mark.parametrize("output", ["text", "json"])

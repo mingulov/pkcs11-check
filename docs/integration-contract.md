@@ -655,7 +655,9 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   people, `targets` can be empty. `reason` is `incomplete_run`, `no_tests` (the baseline has no
   test), `missing_files` or `missing_tests` (in the baseline, without a result now) or
   `names_unknown` (tests in a file of both runs have no known name, so a replaced one would not
-  be noticed). `complete` is true when `gaps` is empty. `compared_by_number` names the files
+  be noticed), `other_run` (the run IDs show that `report.jsonl` is not of the run of
+  `results.json`) or `run_not_proven` (names come from a `report.jsonl`, but one of the two files
+  has no run ID, as in earlier releases). `complete` is true when `gaps` is empty. `compared_by_number` names the files
   that one run skipped before they started; they have only a number of tests, and fewer than
   before are `missing_tests`.
 

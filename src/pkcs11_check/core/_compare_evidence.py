@@ -17,7 +17,13 @@ from pkcs11_check.core.compare_results import ResultsComparison, ResultsSideInfo
 EVIDENCE_INCOMPLETE_EXIT = 4
 
 type GapReason = Literal[
-    "incomplete_run", "no_tests", "missing_files", "missing_tests", "names_unknown"
+    "incomplete_run",
+    "no_tests",
+    "missing_files",
+    "missing_tests",
+    "other_run",
+    "run_not_proven",
+    "names_unknown",
 ]
 
 
@@ -76,6 +82,18 @@ def evidence_gaps(
             )
         )
     for name, _side in sides:
+        if log := cmp.cases.other_run.get(name):
+            gaps.append(
+                EvidenceGap(name, "other_run", f"the results are of another run than {log}")
+            )
+        if why := cmp.cases.run_not_proven.get(name):
+            gaps.append(
+                EvidenceGap(
+                    name,
+                    "run_not_proven",
+                    f"not proven that results.json and report.jsonl are of one run: {why}",
+                )
+            )
         if unnamed := cmp.cases.unnamed_files.get(name):
             why = cmp.cases.names_unknown.get(name, "results.json only counts some of them")
             gaps.append(
