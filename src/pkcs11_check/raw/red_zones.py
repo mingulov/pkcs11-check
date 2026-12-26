@@ -43,7 +43,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import suppress
-from ctypes import addressof, byref, sizeof
+from ctypes import addressof, alignment, byref, sizeof
 from dataclasses import dataclass, field
 from functools import cache
 from hashlib import shake_128
@@ -1285,6 +1285,8 @@ class _Tag(NamedTuple):
     test: int
     what: Any
     size: int
+    #: Bytes between its end and the end of the region.
+    gap: int
 
 
 class _Moved(NamedTuple):
@@ -1309,6 +1311,8 @@ class _Placed(NamedTuple):
     offset: int
     #: Where in the data an address of the caller was changed.
     pointers: list[int]
+    #: So many zeros are behind it in the region.
+    gap: int
 
 
 #: A template in a template in a parameter.
@@ -1436,13 +1440,16 @@ class _Inputs:
                     changed[at : at + POINTER] = there.to_bytes(POINTER, byteorder)
                     pointers.append(at)
             data = bytes(changed)
-        tag = _Tag(self.name, self.mechanism, _state.tests, what, size)
-        region = self.pools.place(data, tag, self.side)
+        # A test may declare an odd length for a number or a structure. At the end of a page it
+        # would then not be aligned, so there are a few bytes behind it.
+        gap = -size % alignment(same.thing.__class__) if start % ULONG == 0 else 0
+        tag = _Tag(self.name, self.mechanism, _state.tests, what, size, gap)
+        region = self.pools.place(data + bytes(gap), tag, self.side)
         if region is None:
             self.leave_out("no free region")
             return 0
         self.regions.append(region)
-        self.placed.append(_Placed(what, region, 0, data, same, offset, pointers))
+        self.placed.append(_Placed(what, region, 0, data, same, offset, pointers, gap))
         return region.address
 
     def place_together(
@@ -1472,23 +1479,28 @@ class _Inputs:
         blob = bytearray(starts.pop())
         for start, data in zip(starts, contents, strict=True):
             blob[start : start + len(data)] = data
-        tag = _Tag(self.name, self.mechanism, _state.tests, _PointedTo(place), len(blob))
+        tag = _Tag(self.name, self.mechanism, _state.tests, _PointedTo(place), len(blob), 0)
         region = self.pools.place(bytes(blob), tag, self.side)
         if region is None:
             return values
         self.regions.append(region)
-        for each, start, data in zip(together, starts, contents, strict=True):
+        ends = [*starts[1:], len(blob)]
+        for each, start, end, data in zip(together, starts, ends, contents, strict=True):
             address = region.address + start
             changed[each.at : each.at + POINTER] = address.to_bytes(POINTER, byteorder)
             pointers.append(each.at)
-            what = _PointedTo(place, each.name)
-            self.placed.append(_Placed(what, region, start, data, each.part, each.inside, []))
+            what, gap = _PointedTo(place, each.name), end - start - len(data)
+            self.placed.append(_Placed(what, region, start, data, each.part, each.inside, [], gap))
         return alone
 
     def judge(self, found: list[_Found]) -> None:
         """The module changed what it only has to read. The caller sees that as without a copy."""
-        for what, region, start, before, same, offset, pointers in self.placed:
-            now = self.pools.content(region)[start : start + len(before)]
+        for number, placed in enumerate(self.placed):
+            what, region, start, before, same, offset, pointers, gap = placed
+            content = self.pools.content(region)
+            now = content[start : start + len(before)]
+            if gap and any(content[start + len(before) :][:gap]):
+                self.judge_gap(number, content[start + len(before) :][:gap], found)
             if now == before:
                 continue
             found.append(_Found("changed", what, len(now), *_changes(before, now)))
@@ -1503,6 +1515,17 @@ class _Inputs:
             for i, byte in enumerate(now):
                 if byte != before[i]:
                     target[offset + i] = byte
+
+    def judge_gap(self, number: int, gap: bytes, found: list[_Found]) -> None:
+        """The module wrote behind this value, or in front of the next one if that is nearer."""
+        placed = self.placed[number]
+        first, last = len(gap) - len(gap.lstrip(b"\0")) + 1, len(gap.rstrip(b"\0"))
+        side, count = "behind", len(gap) - gap.count(0)
+        following = self.placed[number + 1] if number + 1 < len(self.placed) else placed
+        if following.region is placed.region and len(gap) - last + 1 < first:
+            side, placed = "in front of", following
+            first, last = len(gap) - last + 1, len(gap) - first + 1
+        found.append(_Found(side, placed.what, len(placed.data), count, first, last))
 
 
 #: The pointers in an object, or in each item of an array, its size, and whether it is an attribute.
@@ -1585,9 +1608,9 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
         if _is_only_zeros(hit):
             continue
         tag: Any = hit.region.tag
-        found.append(
-            _Found(hit.where, tag.what, tag.size, 0, hit.first or 0, hit.last or 0, page=hit)
-        )
+        away = tag.gap if hit.where == "behind" else 0
+        first, last = (hit.first or 0) + away, (hit.last or 0) + away
+        found.append(_Found(hit.where, tag.what, tag.size, 0, first, last, page=hit))
 
 
 def _stop_watching(error: OSError) -> None:
@@ -1641,8 +1664,8 @@ _RANDOM = (
 _NO_OUTPUT, _NOT_WRITTEN = re.compile(rb"\0{8,}"), re.compile(rb"\0{3,}")
 #: Less output than this could be equal to the pattern by accident.
 _JUDGED = 4
-#: And of longer output so much at its end.
-_JUDGED_END = 8
+#: And of longer output so much in a row.
+_IN_A_ROW = 8
 
 
 def _fill(name: str, copy: _Copy) -> bytes:
@@ -1673,28 +1696,21 @@ def _give_back_output(
     if size > declared or (rv != _OK and not isinstance(copy.what, _Value)):
         size = 0
     changed = _difference(now[:declared], copy.filled)
-    written = size
-    if size >= _JUDGED and not any(changed[max(size - _JUDGED_END, 0) : size]):
-        written = len(changed[:size].rstrip(b"\0"))
-        if rv == _OK:
-            found.append(_Found("not written", copy.what, size, size - written, 0, 0))
+    missing = [gap.span() for gap in _NO_OUTPUT.finditer(changed, 0, size)]
+    if _JUDGED <= size < _IN_A_ROW and not any(changed[:size]):
+        missing = [(0, size)]
+    if missing and rv == _OK:
+        count = sum(end - start for start, end in missing)
+        found.append(_Found("not written", copy.what, size, count, missing[0][0], 0))
     # A byte of the output can be equal to the pattern, so it has to go back. The rest is no
     # output: there a test looks for its own bytes, and must not find the pattern.
     end = size + len(changed[size:].rstrip(b"\0"))
+    missing += [gap.span() for gap in _NOT_WRITTEN.finditer(changed, size, end)]
     target = memoryview(copy.thing).cast("B")
-    for part in (_written(changed, 0, written, _NO_OUTPUT), _written(changed, size, end)):
-        for start, end in part:
-            target[copy.offset + start : copy.offset + end] = now[start:end]
-
-
-def _written(
-    changed: bytes, start: int, end: int, gaps: re.Pattern[bytes] = _NOT_WRITTEN
-) -> Iterator[_Range]:
-    """The parts between these gaps."""
-    while start < end:
-        gap = gaps.search(changed, start, end)
-        yield start, gap.start() if gap else end
-        start = gap.end() if gap else end
+    start = 0
+    for stop, after in [*missing, (end, end)]:
+        target[copy.offset + start : copy.offset + stop] = now[start:stop]
+        start = after
 
 
 def _difference(now: bytes | memoryview, filled: bytes) -> bytes:
@@ -1826,7 +1842,13 @@ def _describe(found: _Found, where: str, is_pin: bool) -> str:
         text = f"changed {where}, which is no output of this call"
         return text if is_pin else f"{text}: {count} of {size} bytes, the first at offset {first}"
     if how == "not written":
-        missing = "any of them" if count == size else f"the last {count} of them"
+        missing = f"{count} of them"
+        if count == size:
+            missing = "any of them"
+        elif count == size - first:
+            missing = f"the last {missing}"
+        else:
+            missing += f", the first at offset {first}"
         return f"reported {size} bytes of output in {where} and did not write {missing}"
     changed = f"byte {first} {how} it" if count == 1 else f"{count} bytes {how} it"
     if count > 1:

@@ -21,8 +21,8 @@ What is not seen:
 - Whether zeros were written there or the page was locked in memory (``mlock``). The page is then
   an own one of the process with nothing in it, and the kernel does not say why. A module may lock
   a page more than it got, so this alone is no fault.
-- An access to the rest of the buffer's own page: in front of a buffer at the end, behind one at
-  the start. Place it with a known pattern on that side to find writes there.
+- A read in the rest of the buffer's own page: in front of a buffer at the end, behind one at the
+  start. A write there is found when the region is given back, if it is not of zeros.
 - Which call did it, if threads make calls at the same time.
 """
 
@@ -32,7 +32,7 @@ import ctypes
 import mmap
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from functools import cache
 from itertools import chain, groupby
@@ -95,6 +95,7 @@ class Pool:
         self._all = self._watched = int.from_bytes(b"\1" * pages, "little")
         own = int.from_bytes(b"\1" * inner, "little")
         self._own = [own << 8 * (slot * self._span + 1) for slot in range(slots)]
+        self._zeros = bytes(self.room)
 
     def place(
         self, data: bytes, tag: object = None, side: Literal["end", "start"] = "end"
@@ -149,9 +150,11 @@ class Pool:
     def give_back(self, regions: Iterable[Region]) -> list[Hit]:
         """End of a call: take the hits, then forget the content and watch these regions too."""
         regions = list(regions)
+        hits: list[Hit] = []
         for region in regions:
             self._check_open(region)
-        hits = self.take_hits()
+            hits += self._written_beside(region)
+        hits += self.take_hits()
         for first, last in _runs(sorted(region.slot for region in regions)):
             self._forget(first * self._span, (last + 1) * self._span - 1)
         for region in regions:
@@ -172,6 +175,19 @@ class Pool:
     def _check_open(self, region: Region) -> None:
         if region.slot not in self._open or self._regions[region.slot] is not region:
             raise ValueError("this region was given back")
+
+    def _written_beside(self, region: Region) -> Iterator[Hit]:
+        """What is in the rest of its own pages now. There were only zeros."""
+        first = (region.slot * self._span + 1) * PAGE
+        start = region.address - self._base
+        front = self._memory[first:start]
+        behind = self._memory[start + region.size : first + self.room]
+        if not self._zeros.startswith(front):
+            near, far = len(front) - len(front.rstrip(b"\0")), len(front.lstrip(b"\0"))
+            yield Hit(region, "in front of", "write", near + 1, far)
+        if not self._zeros.startswith(behind):
+            near, far = len(behind) - len(behind.lstrip(b"\0")), len(behind.rstrip(b"\0"))
+            yield Hit(region, "behind", "write", near + 1, far)
 
     def _hit(self, first: int, last: int) -> Hit:
         """Pages in a row are one access. It belongs to the buffer of this call next to them."""
@@ -347,13 +363,38 @@ def _mincore() -> Any:
     return function
 
 
+#: `_PAGEMAP` when it is open, and the process that has opened it.
+_pagemap: tuple[int, int] | None = None
+
+
+def _pagemap_file() -> int:
+    """Opened once, when the first regions are tried, and again in each child process.
+
+    A program with keys may close itself to others (PR_SET_DUMPABLE). Then it cannot open this file
+    any more, but it can still read what is open.
+    """
+    global _pagemap
+    if _pagemap is None or _pagemap[1] != os.getpid():
+        _pagemap = os.open(_PAGEMAP, os.O_RDONLY), os.getpid()
+    return _pagemap[0]
+
+
+def _after_fork() -> None:
+    if _pagemap is not None:
+        with suppress(OSError):  # the first look that needs it says so
+            _pagemap_file()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
+
+
 def _is_own(page: int) -> bool:
     """Whether this page belongs to the process alone. If it was only read, all share one of zeros.
 
     OSError if there is no /proc.
     """
-    with open(_PAGEMAP, "rb", buffering=0) as entries:
-        entry = os.pread(entries.fileno(), 8, page * 8)
+    entry = os.pread(_pagemap_file(), 8, page * 8)
     if len(entry) < 8:
         raise OSError(f"{_PAGEMAP} is empty")
     return bool(int.from_bytes(entry, sys.byteorder) >> 56 & 1)

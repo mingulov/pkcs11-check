@@ -211,6 +211,32 @@ def test_a_write_is_found_with_its_place(libc: Any) -> None:
 
 
 @linux
+@pytest.mark.parametrize("room", [PAGE, 3 * PAGE])
+def test_a_write_into_the_rest_of_its_own_pages_is_found(room: int, libc: Any) -> None:
+    """Nobody else has that memory, and it has only zeros until the region is given back."""
+    pool = Pool(slots=4, room=room)
+    end, start = _place(pool, bytes(20), "end"), _place(pool, bytes(20), "start", side="start")
+    libc.memset(end.address - 5, 7, 2)
+    libc.memset(start.address + 20, 7, 1)
+    assert pool.take_hits() == []  # these pages may be in use
+    assert _short(pool.give_back([end, start])) == [
+        ("end", "in front of", "write", 4, 5),
+        ("start", "behind", "write", 1, 1),
+    ]
+    again = [_place(pool, b"x") for _ in range(4)]
+    assert pool.give_back(again) == [] and pool.take_hits() == []
+
+
+@linux
+def test_a_long_write_starts_at_the_buffer(libc: Any) -> None:
+    """It fills the rest of the page and goes on in the next one."""
+    pool = Pool(slots=2)
+    region = _place(pool, bytes(20), "data", side="start")
+    libc.memset(region.address + 20, 7, PAGE)
+    assert _short(pool.give_back([region]))[0] == ("data", "behind", "write", 1, PAGE - 20)
+
+
+@linux
 def test_a_zero_written_behind_a_buffer_is_no_read(libc: Any) -> None:
     pool = Pool(slots=2)
     region = _place(pool, b"text", "pLabel")
@@ -224,6 +250,7 @@ def test_without_proc_nothing_is_said_about_reads(
 ) -> None:
     """A correct module can lock a page in memory, and only /proc tells that from a read."""
     monkeypatch.setattr(forbidden_pages, "_PAGEMAP", "/nowhere/pagemap")
+    monkeypatch.setattr(forbidden_pages, "_pagemap", None)
     pool = Pool(slots=2)
     one, other = _place(pool, b"a", "one"), _place(pool, b"b", "other")
     libc.memset(other.address + 1, 5, 1)
@@ -507,6 +534,31 @@ os._exit(0)
         "with",
     )
     assert (result.returncode, result.stdout) == (0, "child 1\nparent 0\n"), result.stderr
+
+
+@linux
+def test_a_process_that_closes_itself_is_still_watched() -> None:
+    """A program with keys may do this, and then nobody but root can open /proc/self/pagemap."""
+    result = _run(
+        _START
+        + """
+libc = ctypes.CDLL(None)
+from pkcs11_check.raw import forbidden_pages
+assert forbidden_pages.available()
+child = os.fork()
+assert libc.prctl(4, 0) == 0 and libc.prctl(3) == 0
+ctypes.string_at(region.address + 4, 1)
+hits = pool.take_hits()
+if child:
+    os.waitpid(child, 0)
+print("parent" if child else "child", [hit.access for hit in hits], flush=True)
+os._exit(0)
+""",
+        "with",
+    )
+    assert (result.returncode, result.stdout) == (0, "child ['read']\nparent ['read']\n"), (
+        result.stderr
+    )
 
 
 @linux

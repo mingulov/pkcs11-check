@@ -199,15 +199,18 @@ What it cannot see:
 - Reading beside an output. Of data and parameters it is found, see below.
 - A write that is farther away than a zone. A write farther behind may hit the memory of the
   process, as before.
-- A write beside what only goes to the module (data, a PIN, a signature). It has no zones: the
-  module gets the memory of the test, and such a write damages the process as it would without the
-  layer. Only beside a value in a template and beside a parameter it is found, as far as the buffer
-  of the test reaches.
+- Without `watch_memory`, or where that is not possible: a write beside what only goes to the module
+  (data, a PIN, a signature). It has no zones: the module gets the memory of the test, and such a
+  write damages the process as it would without the layer. Only beside a value in a template and
+  beside a parameter it is found, as far as the buffer of the test reaches. With `watch_memory` it
+  is found beside each of them, see below.
 - A write beside an output inside a mechanism parameter (an IV, a tag, key material). The module
   gets the memory of the test there as well.
 - What AddressSanitizer would have said. In a module that is built with it, a read beside an output
   was a report before. Now the copy stands in the middle of a larger piece of memory, so there is
-  none. A write there is still found, by the zones.
+  none. A write there is still found, by the zones. With `watch_memory` data is a copy as well, and
+  a read beside it is found by the pages below: behind it in seven of eight calls, in front of it in
+  one of eight. For a run in which the sanitizer has to see data, set `watch_memory` to `false`.
 - Probes that call the module with plain `ctypes` (`_probes/raw_session.py`).
 
 ## Checklist before writing "unsound"
@@ -237,6 +240,10 @@ a repeat. Vectors make the same kind of object thousands of times, and each page
 the ninth template with the same attributes and lengths on, one of four values stands beside such a
 page and the others share one. A test that is repeated alone has its first templates in full again.
 
+A write beside one of them is found at both sides in every call, and is as severe as one beside an
+output. In the next page it is seen like a read. The rest of the buffer's own page, and the gap
+between two values that share a page, had only zeros before the call and are compared after it.
+
 A module that copies whole blocks of 16 bytes and so reads over the end of the data is found too,
 and that is right: the application may have no memory there. Reads of whole blocks that stay in the
 same page, as `strlen` of the C library makes them, are not.
@@ -245,7 +252,10 @@ A structure in such memory is a copy, and its pointers lead to copies. A wrong p
 send wrong data to the module, so nothing is guessed: `raw/pointer_fields.py` lists for each pointer
 where its length is, and a meta-test fails for a new one. A pointer stays as the test made it if the
 declared length is more than there is, if the memory is not known, or if the field may be an output.
-A pointer that is not aligned stays as well: a test sends it on purpose.
+A pointer that is not aligned stays as well: a test sends it on purpose. If the memory of the test is
+aligned and is a number or a structure, the copy is aligned too. With a declared length that is not
+a multiple of that, a few bytes are then between the copy and the page, and a read there is not
+seen.
 
 A page that has only zeros and belongs to the process now was either cleared or locked in memory
 (`mlock`), and the kernel does not say which. A module that rounds a length up to whole pages locks
@@ -256,18 +266,22 @@ output they are.
 It works on Linux, if `/proc` can be read. Elsewhere the run says once at its end that it did not
 look for reads and for later uses. Set `watch_memory` (`P11TEST_WATCH_MEMORY`) to `false` to do
 without it, for example to see whether a result comes from the other addresses. The text of such a
-finding names the setting. Writes are watched in any case. If the system refuses `mincore`,
-`/proc/self/pagemap` or more memory during the run, the process goes on without this, and the end of
-the run says that as well.
+finding names the setting. Writes beside an output are watched in any case. If the system refuses
+`mincore`, `/proc/self/pagemap` or more memory during the run, the process goes on without this, and
+the end of the run says that as well. `/proc/self/pagemap` is opened before the first call: a module
+may close its process to others (`PR_SET_DUMPABLE`), and could not be watched after that.
 
 What it cannot see:
 
 - A read in the rest of the page of the buffer itself, on the other side of it.
 - A read beside an output, or beside data of more than 64 KiB.
-- Zeros written behind data, a template or a parameter.
-- A read beside the IV of GCM when it encrypts, and a later use of it. No standard says that a token
-  puts its own IV there, but some do, and some do it only in `C_Encrypt`. So the module gets the
-  memory of the test. When it decrypts, both are found.
+- Zeros written beside data, a template or a parameter.
+- An access beside the IV of GCM when it encrypts or signs (AES-GMAC), and a later use of it. No
+  standard says that a token puts its own IV there, but some do, and some do it only in `C_Encrypt`.
+  So the module gets the memory of the test. When it decrypts, both are found. If the declared length
+  of that IV is 0, the same goes for the whole parameter.
+- An access beside the mechanism in `C_UnwrapKey`, `C_UnwrapKeyAuthenticated` and
+  `C_DecapsulateKey`: the module may change it, so it is an output.
 - Accesses in a call that an exception has ended, for example the time limit of the test.
 - Everything that is left alone above: lies about a length, asynchronous sessions, parameters of
   vendors, plain `ctypes` calls.
@@ -279,21 +293,24 @@ A module that returns `CKR_OK` with a length and leaves the buffer as it was han
 application. Zeros or the result of an earlier call can even look right. So, with `watch_memory`, an
 output buffer and each value in `C_GetAttributeValue` has a pattern in it before the call, another
 one each time. "That cryptographic output is placed there, and CKR_OK is returned" (section 5.2), so
-the pattern may not be in the reported output. If its last eight bytes, or all of four bytes or
-more, still have the pattern, the test fails as `self_contradiction`. If the test has failed because
-of the same call already, for example the check of `test_output_fields_written.py`, the text goes to
-that finding instead of a second one.
+the pattern may not be in the reported output. If eight bytes in a row still have it, at the end or
+anywhere else, or all bytes of an output of four to seven, the test fails as `self_contradiction`.
+By accident that happens in one of 2^64 places, or in one of 2^32 such short outputs. If the test
+has failed because of the same call already, for example the check of
+`test_output_fields_written.py`, the text goes to that finding instead of a second one.
 
-The test sees its own bytes again wherever the module wrote nothing, and after an error too. A
-module may use the whole buffer for its work. Left as they are: everything that has no copy (see
-above), outputs of less than four bytes or more than 1 MiB, and what a decryption returns: the tests
-know the right plaintext, and after an error not one byte may be missing that the module gives away.
-In the other functions a byte that is written behind the reported output, or before an error, can be
-equal to the pattern. If it is the last one there, in one of 256 cases, the test does not see it. If
-a module leaves out fewer than eight bytes in a row of its output, the test gets the pattern there
-and there is no finding of this kind: a byte of a right output can be equal to the pattern. The
-pattern has no 0 and no 255, so memory that a module has cleared is always seen. Single numbers and
-structures have no pattern: what they must have is for the tests to say.
+The test sees its own bytes again where the module wrote nothing, and after an error too. Only a gap
+of one or two bytes between others that it wrote behind its output or before an error keeps the
+pattern: these could be written ones that are equal to it. A module may use the whole buffer for its
+work. Left as they are: everything that has no copy (see above), outputs of less than four bytes or
+more than 1 MiB, and what a decryption returns: the tests know the right plaintext, and after an
+error not one byte may be missing that the module gives away. In the other functions a byte that is
+written behind the reported output, or before an error, can be equal to the pattern. If it is the
+last one there, in one of 256 cases, the test does not see it. If a module leaves out fewer than
+eight bytes in a row of its output, the test gets the pattern there and there is no finding of this
+kind: a byte of a right output can be equal to the pattern. The pattern has no 0 and no 255, so
+memory that a module has cleared is always seen. Single numbers and structures have no pattern: what
+they must have is for the tests to say.
 
 ## Memory that is used after the call
 

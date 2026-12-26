@@ -41,6 +41,8 @@ from pkcs11_check.testcases._probes.runner import run_probe
 OK = int(ck.CKR_OK)
 SESSION = 7
 PAGE = forbidden_pages.PAGE
+_ULONG = ctypes.sizeof(CK_ULONG)
+_PSS = ctypes.sizeof(ck.CK_RSA_PKCS_PSS_PARAMS)
 why_not = forbidden_pages.why_not()
 watched = pytest.mark.skipif(bool(why_not), reason=why_not or "it can")
 
@@ -79,14 +81,17 @@ def _bytes(data: bytes) -> Any:
     return (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
 
 
-#: A module reads (offset, count) at a buffer of this size.
-_Read = Callable[[int], list[tuple[int, int]]]
+#: A module reads so many bytes at an offset of a buffer of this size, or it writes these bytes.
+_Read = Callable[[int], list[tuple[int, int | bytes]]]
 
 
 def _read_all(address: int, size: int, more: _Read) -> bytes:
     content = ctypes.string_at(address, size)
-    for offset, count in more(size):
-        ctypes.string_at(address + offset, count)
+    for offset, what in more(size):
+        if isinstance(what, bytes):
+            ctypes.memmove(address + offset, what, len(what))
+        else:
+            ctypes.string_at(address + offset, what)
     return content
 
 
@@ -271,6 +276,30 @@ def test_a_read_in_front_is_found_now_and_then(
         findings += red_zones.take_findings()
     (finding,) = findings
     assert f"read in front of {where}" in finding.text
+
+
+@watched
+@pytest.mark.parametrize("bytes_away", [0, 1, 200])
+@pytest.mark.parametrize("side", ["in front of", "behind"])
+@pytest.mark.parametrize(("call", "content", "where"), _PLACES.values(), ids=_PLACES)
+def test_a_write_beside_what_is_only_read_is_always_found(
+    call: Callable[[_Read], bytes], content: bytes | None, where: str, side: str, bytes_away: int
+) -> None:
+    """At one side of a copy is a page that nobody may touch, and at the other the rest of its
+    own page. A write is seen in both.
+    """
+
+    def beside(size: int) -> list[tuple[int, int | bytes]]:
+        return [(size + bytes_away if side == "behind" else -1 - bytes_away, b"Z")]
+
+    for _ in range(2 * red_zones._START_EVERY):
+        seen = call(beside)
+        assert content is None or seen == content
+        red_zones._state.seen.clear()
+        (finding,) = red_zones.take_findings()
+        assert finding.how == "wrote" and finding.outside
+        assert f"wrote {side} {where.split(': the')[0]}" in finding.text
+        assert f": byte {bytes_away + 1} {side} it changed" in finding.text
 
 
 @pytest.mark.parametrize(("call", "content", "where"), _PLACES.values(), ids=_PLACES)
@@ -885,6 +914,33 @@ def test_output_that_is_missing_is_found(written: int, reported: int, says: str)
 
 
 @pytest.mark.parametrize(
+    ("missing", "says"),
+    [
+        ([range(24)], "did not write 24 of them, the first at offset 0;"),
+        ([range(8)], "did not write 8 of them, the first at offset 0;"),
+        ([range(8, 24)], "did not write 16 of them, the first at offset 8;"),
+        ([range(3, 11), range(20, 32)], "did not write 20 of them, the first at offset 3;"),
+        ([range(7), range(9, 16), range(25, 32)], ""),
+    ],
+)
+def test_output_can_be_missing_anywhere(missing: list[range], says: str) -> None:
+    """Eight bytes in a row are equal to the pattern once in 2 ** 64 times, wherever they are."""
+    gone = {i for each in missing for i in each}
+
+    def digest(_session: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
+        for i in set(range(32)) - gone:
+            out[i] = 1
+        out_len[0] = 32
+        return OK
+
+    out = _digest_into(_module(C_Digest=digest))
+    findings = red_zones.take_findings()
+    assert len(findings) == bool(says) and (not says or says in findings[0].text)
+    if says:
+        assert out == bytes(0xEE if i in gone else 1 for i in range(32))
+
+
+@pytest.mark.parametrize(
     ("written", "reported", "rv"),
     [
         (0, 32, ck.CKR_FUNCTION_FAILED),
@@ -1090,6 +1146,30 @@ def test_each_value_is_still_beside_a_page_now_and_then(row: int) -> None:
     _create_often(2 * red_zones._ALONE, one_more)
     (finding,) = red_zones.take_findings()
     assert f"points to for {constant_name(list(_ROWS)[row], 'CKA_')}, which" in finding.text
+
+
+@watched
+@pytest.mark.parametrize("side", ["in front of", "behind"])
+@pytest.mark.parametrize("row", range(len(_ROWS)))
+def test_a_write_between_two_values_is_always_found(row: int, side: str) -> None:
+    """They share a page, and the module writes into the gap between them."""
+    name = constant_name(list(_ROWS)[row], "CKA_")
+
+    def write(rows: Any) -> None:
+        at = rows[row].ulValueLen if side == "behind" else -1
+        ctypes.memset(rows[row].pValue + at, 0x5A, 1)
+
+    for _ in range(4 * red_zones._START_EVERY):
+        _create_often(1, write)
+        red_zones._state.seen.clear()
+        (finding,) = red_zones.take_findings()
+        assert finding.how == "wrote" and "argument 2 (CK_ATTRIBUTE_PTR)" in finding.where
+        # The gap in front of the first of them is the rest of the page, which is for all.
+        if name in finding.text:
+            assert f"wrote {side} data that argument 2" in finding.text
+            assert f": byte 1 {side} it changed" in finding.text
+        else:
+            assert side == "in front of" and "wrote in front of data that" in finding.text
 
 
 def test_a_changed_value_among_others_changes_the_original() -> None:
@@ -1466,6 +1546,7 @@ def test_a_system_that_no_longer_tells_is_no_error_of_the_test(
         _use(raw)
     else:
         monkeypatch.setattr(forbidden_pages, "_PAGEMAP", "/nowhere/pagemap")
+        monkeypatch.setattr(forbidden_pages, "_pagemap", None)
         _digest(lambda size: [(size, 1)])
     (text,) = said()
     assert "Reads next to a buffer and later uses of one were not looked for" in text
@@ -1581,6 +1662,53 @@ def test_a_pointer_that_is_not_aligned_stays_so(wanted: bool, kept: bool) -> Non
         raw.C_Digest(SESSION, data, 16, None, ctypes.byref(CK_ULONG()))
     assert {each % 8 for each in seen} == {(ctypes.addressof(storage) + 1) % 8}
     assert not red_zones.take_findings()
+
+
+@watched
+@pytest.mark.parametrize("what", ["number", "structure", "bytes"])
+def test_a_number_keeps_its_alignment_with_an_odd_length(what: str) -> None:
+    """A correct module reads a number there, and that must not be a misaligned one."""
+    size = {"number": _ULONG + 1, "structure": _PSS - 1, "bytes": _ULONG + 1}[what]
+    places, more = [], 0
+
+    def use(address: int, declared: int) -> int:
+        assert declared == size
+        places.append(address)
+        ctypes.string_at(address, size)
+        if more:
+            ctypes.memset(address + size + more - 1, 0x5A, 1)
+        return OK
+
+    def create(_session: int, rows: Any, _count: int, _handle: Any) -> int:
+        return use(rows[0].pValue, rows[0].ulValueLen)
+
+    def sign_init(_session: int, mechanism: Any, _key: int) -> int:
+        return use(mechanism[0].pParameter, mechanism[0].ulParameterLen)
+
+    raw = _module(C_CreateObject=create, C_SignInit=sign_init)
+    if what == "structure":
+        name = "C_SignInit"
+        given = packers.mech_pss(
+            ck.CKM_RSA_PKCS_PSS, hash_mech=ck.CKM_SHA256, mgf=ck.CKG_MGF1_SHA256, salt_len=32
+        )
+        given.ck.ulParameterLen = size
+        args: list[Any] = [given.byref(), 1]
+    else:
+        name = "C_CreateObject"
+        value = (CK_ULONG * 2)(4) if what == "number" else _bytes(bytes(2 * _ULONG))
+        rows = (CK_ATTRIBUTE * 1)()
+        rows[0].type, rows[0].ulValueLen = ck.CKA_CLASS, size
+        rows[0].pValue = ctypes.cast(value, ctypes.c_void_p)
+        args = [rows, 1, ctypes.byref(CK_ULONG())]
+    for more in (0, 1, 2, _ULONG):
+        for _ in range(red_zones._START_EVERY):
+            assert getattr(raw, name)(SESSION, *args) == OK
+            red_zones._state.seen.clear()
+            texts = [each.text for each in red_zones.take_findings()]
+            assert len(texts) == bool(more)
+            assert not more or f"has {size} bytes: byte {more} behind it changed" in texts[0]
+    is_aligned = [each % _ULONG == 0 for each in places]
+    assert all(is_aligned) == (what != "bytes")
 
 
 def test_a_changed_pointer_in_a_copy_is_one_of_the_caller() -> None:
