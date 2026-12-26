@@ -104,7 +104,7 @@ class TestRSAInterop:
             assert b"BEGIN PUBLIC KEY" in pem
 
             pub_parsed = serialization.load_pem_public_key(pem)
-            assert pub_parsed.key_size == 8 * rsa_len()  # type: ignore[union-attr]
+            assert pub_parsed.key_size == 8 * rsa_len(pub_h)  # type: ignore[union-attr]
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_h)
             destroy_quietly(rs.raw, rs.sh, priv_h)
@@ -210,7 +210,7 @@ class TestECDSAInterop:
         rs = p11_raw_session
         _require_mechanisms(rs, "EC_KEY_PAIR_GEN", "ECDSA")
         pub_h, priv_h = gen_nist_keypair(rs.raw, rs.sh)
-        curve = nist_curve()
+        curve = nist_curve(pub_h)
 
         data = b"ECDSA interop round-trip"
         digest = hashlib.sha256(data).digest()

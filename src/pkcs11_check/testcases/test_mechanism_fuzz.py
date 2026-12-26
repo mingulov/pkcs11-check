@@ -202,7 +202,7 @@ class TestSignParameterFuzz:
                     mechanism="CKM_SHA256_RSA_PKCS",
                 )
                 if rv2 == CKR_OK:
-                    assert out_len.value == rsa_len()
+                    assert out_len.value == rsa_len(priv_h)
             # Any non-crash result is acceptable
             good = mech_simple(CKM_SHA256_RSA_PKCS)
             require_mechanism(

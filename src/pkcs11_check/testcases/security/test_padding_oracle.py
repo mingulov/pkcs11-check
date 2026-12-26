@@ -885,7 +885,7 @@ class TestRSAPaddingOracle:
             for _ in range(10):
                 # Random garbage ciphertext
                 bad_ct, _ = input_random_bytes(
-                    rs.raw, rs.sh, rsa_len(), context=rs
+                    rs.raw, rs.sh, rsa_len(pub), context=rs
                 )  # 256 bytes = 2048 bits
                 _, error = _decrypt_result_or_error(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)
                 if error is not None:
@@ -934,7 +934,7 @@ class TestRSAPaddingOracle:
             oaep = oaep_for(rs, pub).packed
             error_types: set[str] = set()
             for _ in range(10):
-                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(), context=rs)
+                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(pub), context=rs)
                 _, error = _decrypt_result_or_error(
                     rs.raw,
                     rs.sh,
@@ -1797,7 +1797,7 @@ class TestTimingBasic:
             # session recovery and manufacture an oracle finding.
             bad_cts = []
             for _ in range(50):
-                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(), context=rs)
+                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(pub), context=rs)
                 # Below any modulus of that length: a module may refuse a larger number at
                 # once, and that quick answer says nothing about the padding.
                 bad_cts.append(bytes([bad_ct[0] & 0x7F]) + bad_ct[1:])

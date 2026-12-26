@@ -33,7 +33,6 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
 )
 from pkcs11_check.testcases import _well_formed, test_always_authenticate, test_session_edge_cases
-from pkcs11_check.testcases._usable_sizes import RSA, remember_size
 from pkcs11_check.testcases.acvp import test_keygen_key_size_conformance as sizes
 from pkcs11_check.testcases.conftest import asked_for, xfail_if_known_ckr
 
@@ -118,13 +117,13 @@ def test_a_refused_secret_key_names_its_attributes_but_no_value() -> None:
 @pytest.mark.parametrize("dislikes", [CKA_ALWAYS_AUTHENTICATE, CKA_SIGN])
 def test_an_attribute_is_blamed_only_if_the_pair_works_without_it(dislikes: int) -> None:
     raw = _Token(dislikes=int(dislikes))
-    remember_size(RSA, 2048)  # so the size is not the reason, and no other one is tried
     for _ in range(2):
         with pytest.raises(XFailed) as end:
             test_always_authenticate._try_gen_always_auth_keypair(_session(raw))
         blamed = "rejected CKA_ALWAYS_AUTHENTICATE=True" in str(end.value)
         assert blamed is (dislikes == CKA_ALWAYS_AUTHENTICATE)
-    assert raw.requests == 3  # the control is sent once
+    # The first time with each of the three sizes, then with one, and the control is sent once.
+    assert raw.requests == 3 + 1 + 1
 
 
 def test_an_accepted_attribute_costs_no_control(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -307,8 +307,10 @@ except ImportError:
     pass
 
 
-def _make_wrap_mech_param(entry: MechEntry) -> Any:
+def _make_wrap_mech_param(entry: MechEntry, target: int = 0) -> Any:
     """Return a mechanism parameter for the wrap mechanism, or None if not needed.
+
+    CCM states the length of ``target``, the key to wrap, or 16 bytes if there is no key.
 
     Returns None for no-param mechanisms (e.g. AES_ECB, AES_KEY_WRAP).
     Skips for mechanisms whose param construction is not yet implemented here.
@@ -339,7 +341,7 @@ def _make_wrap_mech_param(entry: MechEntry) -> Any:
             return mech_ccm_wrap(
                 CKM(mech_id),
                 os.urandom(defaults.get("nonce_len", 12)),
-                data_len=aes_len(128),
+                data_len=aes_len(target) if target else 16,
                 mac_len=defaults.get("mac_len", 16),
             )
         if style == "chacha20_poly1305":
@@ -528,8 +530,8 @@ def _build_target_aes_key(rs: RawSession, entry: MechEntry) -> int:
         raise
 
 
-def _target_unwrap_attrs(entry: MechEntry) -> dict[int, Any]:
-    """Build the unwrap template for the AES-128 target key.
+def _target_unwrap_attrs(entry: MechEntry, target: int = 0) -> dict[int, Any]:
+    """Build the unwrap template for the AES key ``target``, or for one of 16 bytes.
 
     CKM_RSA_X_509 wraps only the raw key bytes. The application must supply the
     key length separately when unwrapping, so include CKA_VALUE_LEN for that
@@ -544,7 +546,7 @@ def _target_unwrap_attrs(entry: MechEntry) -> dict[int, Any]:
     }
     config = entry.config
     if config is not None and config.input_constraint == "raw_block":
-        attrs[CKA_VALUE_LEN] = aes_len(128)
+        attrs[CKA_VALUE_LEN] = aes_len(target) if target else 16
     return attrs
 
 
@@ -645,7 +647,8 @@ class TestMechWrapRoundtrip:
 
         target_key = _build_target_aes_key(rs, entry)
         # Again, because CCM states the length of the target, which is known only now.
-        mech_param = _make_wrap_mech_param(entry)
+        mech_param = _make_wrap_mech_param(entry, target_key)
+        unwrap_attrs = _target_unwrap_attrs(entry, target_key)
         unwrapped_key: int = 0
         original_value: bytes | None = None
 
@@ -702,7 +705,7 @@ class TestMechWrapRoundtrip:
                     unwrapping_key=unwrap_handle,
                     wrapped_key=wrapped_blob,
                     mechanism=CKM(mech_id),
-                    attrs=_target_unwrap_attrs(entry),
+                    attrs=unwrap_attrs,
                     mech_param=mech_param,
                     purpose=f"{entry.mech_name} wrap/unwrap roundtrip",
                 )
@@ -827,7 +830,7 @@ class TestMechWrapRoundtrip:
                 unwrapping_key=wrap_handle,
                 wrapped_key=explicit_blob,
                 mechanism=CKM_AES_KEY_WRAP,
-                attrs=_target_unwrap_attrs(entry),
+                attrs=_target_unwrap_attrs(entry, target_key),
                 mech_param=mech_bytes(CKM_AES_KEY_WRAP, _AES_KEY_WRAP_EXPLICIT_IV),
                 purpose="AES_KEY_WRAP explicit-IV roundtrip",
             )
@@ -848,7 +851,7 @@ class TestMechWrapRoundtrip:
                     unwrapping_key=wrap_handle,
                     wrapped_key=explicit_blob,
                     mechanism=CKM_AES_KEY_WRAP,
-                    attrs=_target_unwrap_attrs(entry),
+                    attrs=_target_unwrap_attrs(entry, target_key),
                     mech_param=None,
                     purpose="AES_KEY_WRAP explicit-IV blob under default IV",
                     holds_valid_key=False,

@@ -410,7 +410,7 @@ class TestPublicSessionPrivateCreation:
                             CKA_KEY_TYPE: CKK_AES,
                             CKA_TOKEN: False,
                             CKA_PRIVATE: True,
-                            CKA_VALUE_LEN: aes_len(128),
+                            CKA_VALUE_LEN: aes_len(target),
                             CKA_LABEL: label,
                         },
                     )
@@ -490,7 +490,7 @@ class TestPublicSessionPrivateCreation:
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub,
-                nist_curve().host,
+                nist_curve(pub).host,
                 label="CKM_ECDH1_DERIVE: public-session peer public key",
             )
             peer_point = select_ecdh_point_form(
@@ -2689,7 +2689,7 @@ class TestSOPrivateCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                     CKA_PRIVATE: False,
-                    CKA_VALUE_LEN: aes_len(128),
+                    CKA_VALUE_LEN: aes_len(target),
                     CKA_LABEL: control_label,
                 }
                 _qc10a_run_positive_leg(
@@ -2708,7 +2708,7 @@ class TestSOPrivateCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                     CKA_PRIVATE: True,
-                    CKA_VALUE_LEN: aes_len(128),
+                    CKA_VALUE_LEN: aes_len(target),
                     CKA_LABEL: negative_label,
                 }
                 _qc10a_run_negative_leg(
@@ -2979,7 +2979,7 @@ class TestUserPrivateCreationControls:
                 CKA_KEY_TYPE: CKK_AES,
                 CKA_TOKEN: False,
                 CKA_PRIVATE: True,
-                CKA_VALUE_LEN: aes_len(128),
+                CKA_VALUE_LEN: aes_len(target),
                 CKA_LABEL: _qc10a_unique_label("uunwrap-priv"),
             }
             _qc10a_run_positive_leg(

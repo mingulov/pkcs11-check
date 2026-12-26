@@ -196,7 +196,7 @@ class TestMultiPartSign:
 
         def sign_and_verify(size: int) -> None:
             sig = _sign_or_xfail(rs, priv, b"Y" * size)
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
             require_verified(
                 _verify_or_xfail(rs, pub, b"Y" * size, sig), mechanism=CKM_SHA256_RSA_PKCS
             )

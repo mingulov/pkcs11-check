@@ -890,12 +890,12 @@ class TestUnwrapKeyErrors:
         try:
             mech = mech_simple(CKM_AES_KEY_WRAP)
             # Garbage wrapped data: AES-KW adds 8 bytes to the key
-            length = aes_len(128) + 8
+            length = 16 + 8
             garbage = (ctypes.c_ubyte * length)(*([0xFF] * length))
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, 16),
             )
             new_key = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_UnwrapKey(
@@ -971,7 +971,7 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(target)),
                 attr_bool(CKA_TOKEN, False),
             )
             _storage = make_bool_attr_overlong(tmpl, 3)
@@ -1065,7 +1065,7 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(target_handle)),
                 attr_bool(CKA_TOKEN, False),
             )
             new_key = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)

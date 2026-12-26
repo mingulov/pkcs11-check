@@ -326,7 +326,7 @@ class TestRSAFuzz:
         pub, priv = _gen_fuzz_rsa_keypair(rs)
         try:
             sig = _sign_or_xfail(rs, priv, CKM_SHA256_RSA_PKCS, "SHA256_RSA_PKCS", data)
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

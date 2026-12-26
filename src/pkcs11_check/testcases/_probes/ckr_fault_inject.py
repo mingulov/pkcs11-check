@@ -121,8 +121,8 @@ def _inject_device_error_on_sign(ctx: ProbeContext) -> None:
             print(f"SETUP_REFUSED:C_SignInit:0x{rv:08x}")
         else:
             data = (ctypes.c_ubyte * 4)(*b"test")
-            sig_len = CK_ULONG(rsa_len())
-            sig_buf = (ctypes.c_ubyte * rsa_len())()
+            sig_len = CK_ULONG(rsa_len(priv))
+            sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
             rv = ctx.raw.C_Sign(sh, data, 4, sig_buf, ctypes.byref(sig_len))
             if rv == CKR_DEVICE_ERROR:
                 print("OK:DEVICE_ERROR")

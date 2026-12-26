@@ -110,7 +110,7 @@ class TestRSAKeyLifecycle:
             # Sign
             data = b"RSA lifecycle test data"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
 
             # Export public key components
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])

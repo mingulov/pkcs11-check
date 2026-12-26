@@ -26,6 +26,7 @@ from pkcs11_check.testcases import (
     test_extended_mechanisms,
     test_pqc_sign,
 )
+from pkcs11_check.testcases._usable_sizes import ML_DSA, SizedKey
 from pkcs11_check.testcases.acvp import test_acvp_mldsa
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mldsa_context
 from tests._skip_assert import assert_runs, assert_skips
@@ -35,7 +36,7 @@ _PRIVATE_KEYS: dict[int, Any] = {
     int(ck.CKP_ML_DSA_65): mldsa.MLDSA65PrivateKey,
     int(ck.CKP_ML_DSA_87): mldsa.MLDSA87PrivateKey,
 }
-_PUBLIC, _PRIVATE = 11, 12
+_PUBLIC, _PRIVATE = (SizedKey(each, ML_DSA, ck.CKP_ML_DSA_65) for each in (11, 12))
 
 
 @pytest.fixture(autouse=True)
