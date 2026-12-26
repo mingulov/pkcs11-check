@@ -1097,11 +1097,26 @@ def corpus_receipt_v1(
     )
 
 
+def unknown_contract(payload: Mapping[str, Any]) -> str | None:
+    """Say which results contract ``payload`` follows if it is not known here, else None.
+
+    A file without ``contract_version`` is from before the stamp and is read as it always was.
+    Any other value or type than the known one cannot be interpreted.
+    """
+    version = payload.get("contract_version", RESULTS_CONTRACT_VERSION)
+    if version == RESULTS_CONTRACT_VERSION:
+        return None
+    return (
+        f"contract_version {version!r} is not known; this pkcs11-check reads "
+        f"{RESULTS_CONTRACT_VERSION!r} and files without one"
+    )
+
+
 def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None:
     """Agree on one contract across payloads: version, or None when all-legacy.
 
-    Missing (or empty) stamps count as legacy; a non-string stamp fails loud;
-    disagreement refuses the merge. Merger-made payloads (evidence-less
+    A missing stamp counts as legacy. A stamp that is not known here refuses the merge, also if
+    all payloads have it, and so does disagreement. Merger-made payloads (evidence-less
     synthetic shards and JSONL reconstructions, marked ``synthetic``) carry a
     merger-made stamp rather than a shard claim, so they do not vote: a lost
     shard warns instead of refusing its siblings' merge.
@@ -1110,13 +1125,9 @@ def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None
     for payload in payloads:
         if payload.get("synthetic") is True:
             continue
-        raw = payload.get("contract_version")
-        if raw is None or raw == "":
-            versions.add(LEGACY_CONTRACT_VERSION)
-        elif not isinstance(raw, str):
-            raise ValueError(f"shard contract_version is not a string: {raw!r}; refusing to merge")
-        else:
-            versions.add(raw)
+        if (problem := unknown_contract(payload)) is not None:
+            raise ValueError(f"a shard cannot be merged: {problem}")
+        versions.add(payload.get("contract_version", LEGACY_CONTRACT_VERSION))
     if len(versions) > 1:
         raise ValueError(
             "shard contract_version differs across merged payloads: "

@@ -92,6 +92,32 @@ def test_differential_requires_sibling_results_json(tmp_path) -> None:
     assert "sibling results.json not found" in result.output
 
 
+@pytest.mark.parametrize("more", [[], ["--allow-unverified-provenance"]])
+@pytest.mark.parametrize("version", ["2", "", None, 1])
+def test_differential_compares_no_results_of_an_unknown_contract(
+    tmp_path: Path, version: object, more: list[str]
+) -> None:
+    logs = [_write_artifact(tmp_path, name, {"t.py::x": "passed"}) for name in "ab"]
+    for log in logs:
+        _stamp(log, version)
+    result = runner.invoke(app, ["differential", f"a={logs[0]}", f"b={logs[1]}", "--all", *more])
+    assert result.exit_code == 2
+    assert f"contract_version {version!r}" in " ".join(result.output.split())
+
+
+def test_differential_compares_a_known_contract_with_an_old_file(tmp_path: Path) -> None:
+    logs = [_write_artifact(tmp_path, name, {"t.py::x": "passed"}) for name in "ab"]
+    _stamp(logs[0], "1")
+    result = runner.invoke(app, ["differential", f"a={logs[0]}", f"b={logs[1]}", "--all"])
+    assert result.exit_code == 0, result.output
+
+
+def _stamp(log: Path, version: object) -> None:
+    results = log.with_name("results.json")
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    results.write_text(json.dumps(payload | {"contract_version": version}), encoding="utf-8")
+
+
 def test_differential_rejects_framework_mismatch(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"})
     b = _write_artifact(tmp_path, "b", {"t.py::x": "passed"}, framework_version="v0.1.7")

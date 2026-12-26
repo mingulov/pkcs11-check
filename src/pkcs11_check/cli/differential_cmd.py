@@ -30,6 +30,7 @@ from pkcs11_check.core.differential import (
 )
 from pkcs11_check.core.report_log import SessionCompletionTracker, lifecycle_failed
 from pkcs11_check.core.run_metrics import run_is_incomplete
+from pkcs11_check.provenance import unknown_contract
 
 console = Console()
 _err = Console(stderr=True)
@@ -237,6 +238,8 @@ def _check_sibling(report_path: Path, *, verify_provenance: bool) -> ProvenanceF
         raise ValueError(f"cannot read provenance from {results_path}: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError(f"invalid sibling results.json: {results_path}")
+    if (problem := unknown_contract(payload)) is not None:
+        raise ValueError(f"cannot compare {results_path}: {problem}")
     _check_completion(payload, results_path)
     if not verify_provenance:
         return None

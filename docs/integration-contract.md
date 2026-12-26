@@ -570,6 +570,15 @@ has an `INCOMPLETE` line that counts the tests without a final result, and
 the result is followed by `(incomplete run)`. The exit code does not change.
 `--verbose` affects text only; the JSON shape is fixed.
 
+Both files are checked for `contract_version` before anything is compared. A file
+without the key (written before the stamp) and a file with `"1"` can be compared, in
+any combination. Any other value or type (`"2"`, `1`, `""`, `null`) is an input error,
+also when both files have the same one: exit 2, with `--no-fail` too, no verdict, and a
+message that names what each file has (with `--output json` in the
+`{"status": "error", "errors": [...]}` envelope). Earlier versions ignored the key.
+`differential` has the same rule for the `results.json` beside each report log, also with
+`--allow-unverified-provenance`, and `merge-shards` for each shard.
+
 JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
@@ -808,11 +817,10 @@ recorded digest against a nonempty pinned digest is stale.
 
 Merge rules (merge-time behavior, distinct from assembly-time rules above):
 
-- Version-stamp gate: an absent key, explicit `null`, or `""` on a real shard
-  all count as legacy votes, and the literal string `"legacy"` casts a legacy
-  vote too; any other nonempty string disagrees with the legacy vote, while
-  unanimous non-legacy strings agree with each other. More than one distinct
-  vote raises and the merge is rejected, as does any other non-string value.
+- Version-stamp gate: an absent key on a real shard counts as a legacy vote.
+  Any value other than `"1"` rejects the merge, also when all shards have the
+  same one (exit 2, nothing is written). Shards with `"1"` and shards without
+  the key do not merge with each other.
   The two synthetic shapes abstain before the stamp is read (the
   evidence-less missing-shard payload and JSONL salvage reconstructions --
   an exhaustive list); the final merge omits the stamp when no non-legacy
