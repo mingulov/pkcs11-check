@@ -280,12 +280,12 @@ def test_the_end_of_a_run_names_the_number() -> None:
 
 def test_the_end_of_a_run_in_one_process_reads_the_quality_report(tmp_path: Path) -> None:
     quality = tmp_path / "quality.json"
-    quality.write_text(json.dumps(_audit(tmp_path, _line("test_a", _PROHIBITED))), "utf-8")
+    quality.write_text(json.dumps(_audit(tmp_path, _line("test_a", _PROHIBITED))), encoding="utf-8")
     saved = refused_cleanups.saved_in(quality)
     (line,) = refused_cleanups.end_of_run_lines([saved])
     assert line.startswith("Refused clean-ups: 1 in 1 test, first testcases/test_x.py::test_a")
     for text in ("[]", "{}", '{"refused_cleanups": 3}', "?"):
-        quality.write_text(text, "utf-8")
+        quality.write_text(text, encoding="utf-8")
         assert refused_cleanups.end_of_run_lines([refused_cleanups.saved_in(quality)]) == []
     assert refused_cleanups.saved_in(tmp_path / "absent.json") == {}
 
@@ -334,7 +334,7 @@ def test_a_real_run_keeps_the_outcomes(tmp_path: Path) -> None:
         capture_output=True,
     )
     log = tmp_path / "report.jsonl"
-    lines = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+    lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     outcomes = {
         line["nodeid"].rpartition("::")[2]: line["outcome"]
         for line in lines
@@ -349,5 +349,5 @@ def test_a_real_run_keeps_the_outcomes(tmp_path: Path) -> None:
 
 def test_the_contract_names_the_property() -> None:
     contract = Path(__file__).resolve().parents[1] / "docs" / "integration-contract.md"
-    assert f"`{PROPERTY}`" in contract.read_text("utf-8")
+    assert f"`{PROPERTY}`" in contract.read_text(encoding="utf-8")
     assert refused_cleanups.VERSION == 1

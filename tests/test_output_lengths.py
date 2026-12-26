@@ -334,7 +334,9 @@ def test_no_test_case_cuts_an_output_in_silence() -> None:
     unchecked = [
         f"{path.relative_to(_SOURCES).as_posix()}:{node.lineno}"
         for path in sorted(_SOURCES.rglob("*.py"))
-        for node, function in _slices_up_to_a_told_length(ast.parse(path.read_text("utf-8")))
+        for node, function in _slices_up_to_a_told_length(
+            ast.parse(path.read_text(encoding="utf-8"))
+        )
         if not _is_checked(node, function)
     ]
     unchecked = [each for each in unchecked if each.split(":")[0] not in _CHECKED_ELSEWHERE]
