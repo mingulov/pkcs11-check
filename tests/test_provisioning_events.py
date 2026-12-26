@@ -13,6 +13,8 @@ Covers:
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -381,3 +383,33 @@ def test_rsa_private_force_unwrap_records_ran_via_unwrap(
     assert not any(e.method == "skipped_no_path" for e in events), (
         f"unexpected skipped_no_path in {events}"
     )
+
+
+_PLAIN = """
+import sys
+
+def test_plain():
+    assert 1 + 1 == 2
+
+def test_what_the_first_test_left_loaded():
+    heavy = ("cryptography", "pkcs11_check.testcases._provisioning")
+    assert [name for name in heavy if sys.modules.get(name)] == []
+"""
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["with", "without"])
+def test_a_project_without_pkcs11_does_not_load_cryptography(
+    tmp_path: Path, installed: bool
+) -> None:
+    """The plugin is active in each pytest run of an environment, whatever that run tests."""
+    (tmp_path / "test_plain.py").write_text(_PLAIN, encoding="utf-8")
+    hide = "" if installed else "import sys\nsys.modules['cryptography'] = None\n"
+    (tmp_path / "conftest.py").write_text(hide, encoding="utf-8")
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_plain.py"],
+        cwd=tmp_path,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert run.returncode == 0, run.stdout
+    assert "2 passed" in run.stdout and "error" not in run.stdout

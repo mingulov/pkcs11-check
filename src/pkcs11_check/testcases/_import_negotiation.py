@@ -15,6 +15,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.core.call_counters import probes_started
+from pkcs11_check.core.provisioning_events import record_provisioning_event
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.known_state import content, session_state
 from pkcs11_check.raw.rv import (
@@ -186,8 +187,6 @@ class RefusedImportError(CkrAssertionError):
     def __init__(
         self, rv: int, purpose: str, *, remembered: bool = False, given_up: bool = False
     ) -> None:
-        from pkcs11_check.testcases._provisioning import record_provisioning_event
-
         record_provisioning_event("import", "refused_import")
         how = "every form refused"
         if remembered:
