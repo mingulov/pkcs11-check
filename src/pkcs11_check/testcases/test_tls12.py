@@ -26,6 +26,7 @@ from _pytest.outcomes import Failed
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_ssl3_key_mat,
@@ -75,6 +76,7 @@ from pkcs11_check.raw.types_std import (
     CKM_TLS_KEY_AND_MAC_DERIVE,
     CKM_TLS_MAC,
     CKM_TLS_MASTER_KEY_DERIVE,
+    CKM_TLS_MASTER_KEY_DERIVE_DH,
     CKM_TLS_PRE_MASTER_KEY_GEN,
     CKM_TLS_PRF,
     CKO_SECRET_KEY,
@@ -433,6 +435,91 @@ def _create_tls_pms(rs: Any) -> int:
     return _create_generic_secret(rs, _PRE_MASTER_SECRET)
 
 
+def _check_tls_master_secret(rs: Any, mechanism: int, secret: bytes, *, with_version: bool) -> None:
+    """The master secret of TLS 1.0 and 1.1 from ``secret`` (RFC 2246, section 8.1)."""
+    name = ckm_name(mechanism)
+    if not rs.has_mechanism(name.removeprefix("CKM_")):
+        pytest.skip(f"{name} not supported")
+
+    pms = _create_generic_secret(rs, secret)
+    hard_results: list[C.Classification] = []
+    try:
+        mech = mech_ssl3_master_key_derive(
+            mechanism,
+            _CLIENT_RANDOM,
+            _SERVER_RANDOM,
+            with_version=with_version,
+        )
+        derived = derive_key(
+            rs.raw,
+            rs.sh,
+            pms,
+            mechanism,
+            attrs={
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                CKA_VALUE_LEN: 48,
+                CKA_SENSITIVE: False,
+                CKA_EXTRACTABLE: True,
+                CKA_DERIVE: True,
+                CKA_TOKEN: False,
+            },
+            mech_param=mech,
+        )
+        try:
+            expected = _tls_prf_legacy_md5_sha1(
+                secret,
+                b"master secret",
+                _CLIENT_RANDOM,
+                _SERVER_RANDOM,
+                48,
+            )
+            value = MISSING_ATTRIBUTE
+            if _guard_producer_handle(
+                derived,
+                label=f"{name}:C_DeriveKey output handle",
+                operation="C_DeriveKey",
+                mechanism=name,
+                records=hard_results,
+            ):
+                value = _read_provider_attribute(
+                    rs.raw,
+                    rs.sh,
+                    derived,
+                    CKA_VALUE,
+                    label=f"{name}:CKA_VALUE readback",
+                    mechanism=name,
+                    error_rvs=_TLS_ERROR_RVS,
+                )
+            mismatch = _validate_output(
+                value,
+                label=f"{name}:C_DeriveKey KAT (TLS 1.0/1.1 master secret)",
+                mechanism=name,
+                operation="C_DeriveKey",
+                expected_len=48,
+                expected=expected,
+            )
+            if mismatch is not None:
+                hard_results.append(mismatch)
+        finally:
+            if derived != 0:
+                destroy_quietly(rs.raw, rs.sh, derived)
+        _raise_strongest(hard_results)
+    except AssertionError as exc:
+        if is_known_refusal(exc, _TLS_ERROR_RVS):
+            classify(
+                "not_operational",
+                kind="crypto",
+                label=f"{name}:C_DeriveKey",
+                operation="C_DeriveKey",
+                mechanism=name,
+                summary=f"{name} not operational: {exc}",
+            )
+        raise
+    finally:
+        destroy_quietly(rs.raw, rs.sh, pms)
+
+
 def _derive_key_material_to_params(
     rs: Any,
     base_key: int,
@@ -597,87 +684,10 @@ class TestTLS10PreMasterKeyGen:
             pytest.skip("CKM_TLS_MASTER_KEY_DERIVE not supported")
 
     def test_tls_master_key_derive(self, p11_raw_session: Any) -> None:
-        """Attempt CKM_TLS_MASTER_KEY_DERIVE with proper struct params."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("TLS_MASTER_KEY_DERIVE"):
-            pytest.skip("CKM_TLS_MASTER_KEY_DERIVE not supported")
-
-        pms = _create_tls_pms(rs)
-        hard_results: list[C.Classification] = []
-        try:
-            mech = mech_ssl3_master_key_derive(
-                CKM_TLS_MASTER_KEY_DERIVE,
-                _CLIENT_RANDOM,
-                _SERVER_RANDOM,
-            )
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                pms,
-                CKM_TLS_MASTER_KEY_DERIVE,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                    CKA_VALUE_LEN: 48,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
-                    CKA_DERIVE: True,
-                    CKA_TOKEN: False,
-                },
-                mech_param=mech,
-            )
-            try:
-                expected = _tls_prf_legacy_md5_sha1(
-                    _PRE_MASTER_SECRET,
-                    b"master secret",
-                    _CLIENT_RANDOM,
-                    _SERVER_RANDOM,
-                    48,
-                )
-                value = MISSING_ATTRIBUTE
-                if _guard_producer_handle(
-                    derived,
-                    label="CKM_TLS_MASTER_KEY_DERIVE:C_DeriveKey output handle",
-                    operation="C_DeriveKey",
-                    mechanism="CKM_TLS_MASTER_KEY_DERIVE",
-                    records=hard_results,
-                ):
-                    value = _read_provider_attribute(
-                        rs.raw,
-                        rs.sh,
-                        derived,
-                        CKA_VALUE,
-                        label="CKM_TLS_MASTER_KEY_DERIVE:CKA_VALUE readback",
-                        mechanism="CKM_TLS_MASTER_KEY_DERIVE",
-                        error_rvs=_TLS_ERROR_RVS,
-                    )
-                mismatch = _validate_output(
-                    value,
-                    label="CKM_TLS_MASTER_KEY_DERIVE:C_DeriveKey KAT (TLS 1.0/1.1 master secret)",
-                    mechanism="CKM_TLS_MASTER_KEY_DERIVE",
-                    operation="C_DeriveKey",
-                    expected_len=48,
-                    expected=expected,
-                )
-                if mismatch is not None:
-                    hard_results.append(mismatch)
-            finally:
-                if derived != 0:
-                    destroy_quietly(rs.raw, rs.sh, derived)
-            _raise_strongest(hard_results)
-        except AssertionError as exc:
-            if is_known_refusal(exc, _TLS_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_TLS_MASTER_KEY_DERIVE:C_DeriveKey",
-                    operation="C_DeriveKey",
-                    mechanism="CKM_TLS_MASTER_KEY_DERIVE",
-                    summary=f"CKM_TLS_MASTER_KEY_DERIVE not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, pms)
+        """CKM_TLS_MASTER_KEY_DERIVE gives the master secret of TLS 1.0."""
+        _check_tls_master_secret(
+            p11_raw_session, CKM_TLS_MASTER_KEY_DERIVE, _PRE_MASTER_SECRET, with_version=True
+        )
 
     def test_tls_key_and_mac_derive_availability(self, p11_raw_session: Any) -> None:
         """Probe whether CKM_TLS_KEY_AND_MAC_DERIVE is advertised."""
@@ -797,10 +807,14 @@ class TestTLS10PreMasterKeyGen:
         finally:
             destroy_quietly(rs.raw, rs.sh, master_secret)
 
-    def test_tls_master_key_derive_dh_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_MASTER_KEY_DERIVE_DH is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_MASTER_KEY_DERIVE_DH"):
-            pytest.skip("CKM_TLS_MASTER_KEY_DERIVE_DH not supported")
+    def test_tls_master_key_derive_dh(self, p11_raw_session: Any) -> None:
+        """The same from a Diffie-Hellman secret, which has any length and no version in it.
+
+        An odd number of bytes: both halves of the PRF then contain the byte in the middle.
+        """
+        _check_tls_master_secret(
+            p11_raw_session, CKM_TLS_MASTER_KEY_DERIVE_DH, bytes(range(1, 34)), with_version=False
+        )
 
     def test_tls_prf_availability(self, p11_raw_session: Any) -> None:
         """Probe whether CKM_TLS_PRF is advertised."""
