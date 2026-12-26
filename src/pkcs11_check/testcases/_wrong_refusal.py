@@ -29,7 +29,13 @@ from pkcs11_check.raw.recipes import (
     output_left_by,
     read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_undefined_ckr,
+    last_call,
+    refusal_name,
+)
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -146,6 +152,29 @@ def fail_if_done(
     silent = rv in tuple(expected) or rv in _UNKNOWN_HERE or not refuses_the_request(rv)
     if found or (found is None and not silent):
         fail_if_it_happened(rv, function=function, label=label, happened=lambda: found)
+
+
+def fail_if_left_over(rs: Any, rv: int, label: bytes, *, function: str = "C_CreateObject") -> None:
+    """Fail if ``function`` refused a bad template with ``rv``, but made the object.
+
+    Only this template had ``label``, see `made_with_label`. Nothing was protected here, so a
+    module that cannot be searched is not blamed.
+    """
+    if not refuses_the_request(rv):
+        return
+    before = last_call.seen, last_call.work
+    try:
+        found = made_with_label(rs, label)
+    finally:
+        last_call.seen, last_call.work = before  # the test goes on with the answer to its call
+    if found:
+        fail_if_it_happened(
+            rv,
+            function=function,
+            label=f"{function} with a bad template",
+            happened=lambda: found,
+            kind="lifecycle",
+        )
 
 
 def judge_wrong_refusal(

@@ -61,12 +61,14 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     DATA_OBJECT,
     require_import,
     skip_if_not_offered,
 )
+from pkcs11_check.testcases._wrong_refusal import fail_if_left_over
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -105,15 +107,18 @@ def _judge_refusal(
     template: dict[Any, Any],
     label: str,
     *more: Any,
+    own: bytes | None = None,
 ) -> None:
     """Judge the refusal of a template that the module should refuse, or may refuse.
 
     A code about the template, or one of ``more``, is right. Another defined code is an
     expected failure. The refusal counts only if the module takes ``template``, which has
-    no defect.
+    no defect. Only the refused template had the label ``own``.
     """
     if refusal.rv in _NOT_ABOUT_THE_REQUEST:
         raise refusal
+    if own is not None:
+        fail_if_left_over(rs, refusal.rv, own)
     reject_or_classify(
         refusal,
         {*TEMPLATE_ERRORS, *more},
@@ -141,6 +146,7 @@ class TestMalformedAttributes:
                 rs.sh,
                 {
                     CKA_CLASS: 0xDEADBEEF,
+                    CKA_LABEL: (own := new_label()),
                     CKA_TOKEN: False,
                 },
             )
@@ -153,7 +159,7 @@ class TestMalformedAttributes:
                 summary="Module accepted invalid CKA_CLASS value 0xDEADBEEF",
             )
         except CkrAssertionError as e:
-            _judge_refusal(rs, e, DATA_OBJECT, "invalid CKA_CLASS")
+            _judge_refusal(rs, e, DATA_OBJECT, "invalid CKA_CLASS", own=own)
 
     def test_empty_value_on_aes_key(self, p11_raw_session: Any) -> None:
         """CKA_VALUE with empty bytes on AES key - must reject or accept."""
@@ -166,6 +172,7 @@ class TestMalformedAttributes:
                     CKA_CLASS: CKO_SECRET_KEY,
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: b"",
+                    CKA_LABEL: (own := new_label()),
                     CKA_TOKEN: False,
                 },
             )
@@ -173,7 +180,7 @@ class TestMalformedAttributes:
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
         except CkrAssertionError as e:
-            _judge_refusal(rs, e, AES_KEY, "empty AES key value", *_BAD_KEY_SIZE)
+            _judge_refusal(rs, e, AES_KEY, "empty AES key value", *_BAD_KEY_SIZE, own=own)
 
     def test_wrong_size_aes_value(self, p11_raw_session: Any) -> None:
         """AES key with 7-byte VALUE (not 16/24/32) - must reject or accept."""
@@ -186,6 +193,7 @@ class TestMalformedAttributes:
                     CKA_CLASS: CKO_SECRET_KEY,
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: b"\x00" * 7,
+                    CKA_LABEL: (own := new_label()),
                     CKA_TOKEN: False,
                 },
             )
@@ -193,7 +201,13 @@ class TestMalformedAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except CkrAssertionError as e:
             _judge_refusal(
-                rs, e, AES_KEY, "AES key value of 7 bytes", *_BAD_KEY_SIZE, CKR_DATA_LEN_RANGE
+                rs,
+                e,
+                AES_KEY,
+                "AES key value of 7 bytes",
+                *_BAD_KEY_SIZE,
+                CKR_DATA_LEN_RANGE,
+                own=own,
             )
 
     def test_value_len_zero_on_rsa(self, p11_raw_session: Any) -> None:
@@ -261,7 +275,7 @@ class TestMalformedAttributes:
                 rs.raw,
                 rs.sh,
                 {
-                    CKA_LABEL: "no-class",
+                    CKA_LABEL: (own := new_label()),
                     CKA_VALUE: b"data",
                     CKA_TOKEN: False,
                 },
@@ -275,7 +289,7 @@ class TestMalformedAttributes:
                 summary="Module accepted object without CKA_CLASS",
             )
         except CkrAssertionError as e:
-            _judge_refusal(rs, e, DATA_OBJECT, "missing CKA_CLASS")
+            _judge_refusal(rs, e, DATA_OBJECT, "missing CKA_CLASS", own=own)
 
     def test_conflicting_class_and_keytype(self, p11_raw_session: Any) -> None:
         """DATA object with KEY_TYPE attribute must be rejected or ignored."""
@@ -288,6 +302,7 @@ class TestMalformedAttributes:
                     CKA_CLASS: CKO_DATA,
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: b"conflicting",
+                    CKA_LABEL: (own := new_label()),
                     CKA_TOKEN: False,
                 },
             )
@@ -295,7 +310,7 @@ class TestMalformedAttributes:
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
         except CkrAssertionError as e:
-            _judge_refusal(rs, e, DATA_OBJECT, "data object with a key type")
+            _judge_refusal(rs, e, DATA_OBJECT, "data object with a key type", own=own)
 
 
 class TestLargeAttributes:
@@ -333,7 +348,7 @@ class TestLargeAttributes:
                 rs.sh,
                 {
                     CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: "big-value",
+                    CKA_LABEL: (own := new_label()),
                     CKA_VALUE: b"\xab" * (1024 * 1024),
                     CKA_TOKEN: False,
                 },
@@ -341,7 +356,7 @@ class TestLargeAttributes:
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
         except CkrAssertionError as e:
-            _judge_refusal(rs, e, DATA_OBJECT, "value of 1 MB", CKR_DEVICE_MEMORY)
+            _judge_refusal(rs, e, DATA_OBJECT, "value of 1 MB", CKR_DEVICE_MEMORY, own=own)
 
 
 class TestDuplicateAttributes:
