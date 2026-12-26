@@ -110,11 +110,13 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._usable_sizes import aes_len, ask_for_aes_key
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.ckr._subprocess import refused_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -678,7 +680,7 @@ class TestTemplateConstraintAttributes:
             pytest.skip("CKM_AES_KEY_WRAP not supported")
 
         allowed_label = b"pkcs11-check-unwrap-template-allowed"
-        denied_label = b"pkcs11-check-unwrap-template-denied"
+        denied_label = new_label()
         nested_template = template(attr_bytes(CKA_LABEL, allowed_label))
         unwrapping_key = CK_OBJECT_HANDLE(0)
         source_key = 0
@@ -833,6 +835,13 @@ class TestTemplateConstraintAttributes:
                     label="CKA_UNWRAP_TEMPLATE created-object enforcement",
                 )
             else:
+                fail_if_done(
+                    rv,
+                    _UNWRAP_TEMPLATE_ENFORCEMENT_RVS,
+                    function="C_UnwrapKey",
+                    label="C_UnwrapKey template violating CKA_UNWRAP_TEMPLATE",
+                    happened=lambda: made_with_label(rs, denied_label),
+                )
                 classify_negative_rv(
                     rv,
                     _UNWRAP_TEMPLATE_ENFORCEMENT_RVS,
@@ -865,7 +874,7 @@ class TestTemplateConstraintAttributes:
             pytest.skip("CKM_CONCATENATE_BASE_AND_DATA not supported")
 
         allowed_label = b"pkcs11-check-derive-template-allowed"
-        denied_label = b"pkcs11-check-derive-template-denied"
+        denied_label = new_label()
         base_value = b"A" * 16
         derive_data = b"B" * 16
         nested_template = template(attr_bytes(CKA_LABEL, allowed_label))
@@ -978,6 +987,13 @@ class TestTemplateConstraintAttributes:
                     label="CKA_DERIVE_TEMPLATE created-object enforcement",
                 )
             else:
+                fail_if_done(
+                    rv,
+                    _DERIVE_TEMPLATE_ENFORCEMENT_RVS,
+                    function="C_DeriveKey",
+                    label="C_DeriveKey template violating CKA_DERIVE_TEMPLATE",
+                    happened=lambda: made_with_label(rs, denied_label),
+                )
                 classify_negative_rv(
                     rv,
                     _DERIVE_TEMPLATE_ENFORCEMENT_RVS,

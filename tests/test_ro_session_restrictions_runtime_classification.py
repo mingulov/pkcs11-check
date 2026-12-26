@@ -54,5 +54,6 @@ def test_spec_reject_passes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_other_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tro, "made_with_label", lambda *_a: "")
     with pytest.raises(pytest.xfail.Exception):
         _run(monkeypatch, int(CKR_ACTION_PROHIBITED))

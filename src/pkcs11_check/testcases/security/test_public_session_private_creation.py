@@ -99,6 +99,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
     guard_so_lockout,
@@ -106,6 +107,7 @@ from pkcs11_check.testcases._so_login import (
     skip_if_so_pin_rejected,
 )
 from pkcs11_check.testcases._usable_sizes import AES, aes_len, gen_aes_key, normal_size
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_policy_enforcement,
@@ -342,6 +344,29 @@ def _classify_private_policy(
     C.raise_strongest(records)
 
 
+def _fail_if_made(
+    rs: Any,
+    exc: BaseException,
+    function: str,
+    public_sh: int,
+    pin_bytes: bytes | None,
+    label: bytes,
+) -> None:
+    """Fail if a public session refused to make the private object with ``label``, but did."""
+
+    def made() -> str | None:
+        _login_user_raw(rs.raw, public_sh, pin_bytes)  # only a user sees a private object
+        return made_with_label(rs, label, CKA_PRIVATE)
+
+    fail_if_done(
+        exc,
+        (CKR_USER_NOT_LOGGED_IN,),
+        function=function,
+        label=f"{function} of a CKA_PRIVATE=True object in a public session",
+        happened=made,
+    )
+
+
 class TestPublicSessionPrivateCreation:
     """Private-object creation must be rejected on a public (no-login) session.
 
@@ -365,6 +390,7 @@ class TestPublicSessionPrivateCreation:
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not advertised")
         label = f"pub-unwrap-priv-{id(self)}"
+        own = new_label()  # of the object that must not be made
 
         try:
             # Setup on the logged-in fixture session: public KEK + extractable target.
@@ -411,10 +437,11 @@ class TestPublicSessionPrivateCreation:
                             CKA_TOKEN: False,
                             CKA_PRIVATE: True,
                             CKA_VALUE_LEN: aes_len(target),
-                            CKA_LABEL: label,
+                            CKA_LABEL: own,
                         },
                     )
                 except AssertionError as exc:
+                    _fail_if_made(rs, exc, "C_UnwrapKey", public_sh, pin_bytes, own)
                     reject_or_classify(
                         exc,
                         (CKR_USER_NOT_LOGGED_IN,),
@@ -465,6 +492,7 @@ class TestPublicSessionPrivateCreation:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("CKM_EC_KEY_PAIR_GEN not advertised")
         label = f"pub-derive-ecdh-{id(self)}"
+        own = new_label()  # of the object that must not be made
 
         try:
             # Setup on the logged-in fixture session: derive-capable public EC key.
@@ -516,13 +544,14 @@ class TestPublicSessionPrivateCreation:
                             CKA_KEY_TYPE: CKK_GENERIC_SECRET,
                             CKA_TOKEN: False,
                             CKA_PRIVATE: True,
-                            CKA_LABEL: label,
+                            CKA_LABEL: own,
                         },
                         mech_param=mech_ecdh(
                             CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=peer_point
                         ),
                     )
                 except AssertionError as exc:
+                    _fail_if_made(rs, exc, "C_DeriveKey", public_sh, pin_bytes, own)
                     reject_or_classify(
                         exc,
                         (CKR_USER_NOT_LOGGED_IN,),
@@ -569,6 +598,7 @@ class TestPublicSessionPrivateCreation:
         if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("CKM_HKDF_DERIVE not advertised")
         label = f"pub-derive-hkdf-{id(self)}"
+        own = new_label()  # of the object that must not be made
 
         try:
             # Setup on the logged-in fixture session: derive-capable public secret key.
@@ -601,11 +631,12 @@ class TestPublicSessionPrivateCreation:
                                 CKA_TOKEN: False,
                                 CKA_PRIVATE: True,
                                 CKA_VALUE_LEN: 32,
-                                CKA_LABEL: label,
+                                CKA_LABEL: own,
                             },
                             mech_param=mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256),
                         )
                     except AssertionError as exc:
+                        _fail_if_made(rs, exc, "C_DeriveKey", public_sh, pin_bytes, own)
                         reject_or_classify(
                             exc,
                             (CKR_USER_NOT_LOGGED_IN,),
@@ -650,6 +681,7 @@ class TestPublicSessionPrivateCreation:
         _require_pin(p11_config)
         rs = p11_raw_session
         label = f"pub-copy-priv-{id(self)}"
+        own = new_label()  # of the object that must not be made
 
         try:
             # Setup on the logged-in fixture session: public data object.
@@ -676,10 +708,11 @@ class TestPublicSessionPrivateCreation:
                             source,
                             attrs={
                                 CKA_PRIVATE: True,
-                                CKA_LABEL: label,
+                                CKA_LABEL: own,
                             },
                         )
                     except AssertionError as exc:
+                        _fail_if_made(rs, exc, "C_CopyObject", public_sh, pin_bytes, own)
                         reject_or_classify(
                             exc,
                             (CKR_USER_NOT_LOGGED_IN,),

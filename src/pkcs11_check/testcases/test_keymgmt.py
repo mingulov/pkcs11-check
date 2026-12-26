@@ -124,7 +124,9 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_with_known_value,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._wrong_refusal import copied_from
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
@@ -695,7 +697,7 @@ def _import_copy_mutability_source(
         CKA_TOKEN: False,
         # R4-F1: copies inherit the source label, which the
         # guess/control/third adoption correlates against.
-        CKA_LABEL: "qc3a-copy-source-aes",
+        CKA_LABEL: new_label(),
     }
 
     def import_it() -> int:
@@ -1726,6 +1728,7 @@ class TestCopyForbiddenMutation:
                     COPY_FORBIDDEN_REFUSE_RVS,
                     label=label,
                     operation="C_CopyObject",
+                    happened=lambda: copied_from(rs, original, CKA_VALUE),
                 )
                 return
             # R4-F1 variant: the direct copy adopts only a correlated
@@ -1910,6 +1913,7 @@ class TestCopyForbiddenMutation:
                     COPY_FORBIDDEN_REFUSE_RVS,
                     label=label,
                     operation="C_CopyObject",
+                    happened=lambda: copied_from(rs, original, CKA_KEY_TYPE),
                 )
                 return
             try:
@@ -1943,6 +1947,7 @@ class TestCopyForbiddenMutation:
                     COPY_FORBIDDEN_REFUSE_RVS,
                     label=label,
                     operation="C_CopyObject",
+                    happened=lambda: copied_from(rs, original, CKA_CLASS),
                 )
                 return
             try:
@@ -1978,6 +1983,7 @@ class TestCopyForbiddenMutation:
                     COPY_FORBIDDEN_REFUSE_RVS,
                     label=label,
                     operation="C_CopyObject",
+                    happened=lambda: copied_from(rs, original, CKA_KEY_TYPE),
                 )
                 return
             try:
@@ -2013,6 +2019,7 @@ class TestCopyForbiddenMutation:
                     COPY_FORBIDDEN_REFUSE_RVS,
                     label=label,
                     operation="C_CopyObject",
+                    happened=lambda: copied_from(rs, original, CKA_CLASS),
                 )
                 return
             try:

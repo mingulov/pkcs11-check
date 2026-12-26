@@ -90,8 +90,12 @@ from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases._wrong_refusal import (
+    fail_if_done,
+    is_gone,
     judge_wrong_refusal,
+    leaves_nothing,
     left_with_label,
+    made_with_label,
     shows_change,
 )
 from pkcs11_check.testcases.conftest import (
@@ -257,6 +261,27 @@ def _login_ro(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
         expect_rv(rv, CKR_OK)
 
 
+def _fail_if_made(rs: Any, rv: int, label: bytes, function: str) -> None:
+    """Fail if a read-only session refused to make the token object with ``label``, but did."""
+    fail_if_done(
+        rv,
+        (CKR_SESSION_READ_ONLY,),
+        function=function,
+        label=f"{function} with CKA_TOKEN=True on a read-only session",
+        happened=lambda: made_with_label(rs, label, CKA_TOKEN),
+    )
+
+
+def _fail_if_destroyed(rs: Any, rv: int, key: int, label: str) -> None:
+    fail_if_done(
+        rv,
+        (CKR_SESSION_READ_ONLY,),
+        function="C_DestroyObject",
+        label="C_DestroyObject of a token object on a read-only session",
+        happened=lambda: is_gone(rs, key, label),
+    )
+
+
 class TestROTokenObjectCreation:
     """RO sessions must reject creation of token-persistent objects."""
 
@@ -275,10 +300,12 @@ class TestROTokenObjectCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: os.urandom(16),
                     CKA_TOKEN: True,
+                    CKA_LABEL: (own := new_label()),
                 }
             )
             obj_h = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_CreateObject(ro_sh, tmpl.ptr, tmpl.count, byref(obj_h))
+            _fail_if_made(rs, rv, own, "C_CreateObject")
             classify_negative_rv(
                 rv,
                 (CKR_SESSION_READ_ONLY,),
@@ -297,15 +324,17 @@ class TestROTokenObjectCreation:
         ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
         _login_ro(rs.raw, ro_sh, pin_bytes)
         try:
-            from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
+            from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
 
             tmpl = template(
                 attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
                 attr_bool(CKA_TOKEN, True),
+                attr_bytes(CKA_LABEL, own := new_label()),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)
             key_h = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_GenerateKey(ro_sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))
+            _fail_if_made(rs, rv, own, "C_GenerateKey")
             _xfail_if_aes_keygen_rv(
                 rv,
                 "AES_KEY_GEN advertised but RO restriction AES key generation is not operational",
@@ -343,11 +372,13 @@ class TestROTokenObjectCreation:
                 attr_bool(CKA_TOKEN, True),
                 attr_bool(CKA_VERIFY, True),
                 attr_bool(CKA_ENCRYPT, True),
+                attr_bytes(CKA_LABEL, own := new_label()),
             )
             priv_tmpl = template(
                 attr_bool(CKA_TOKEN, True),
                 attr_bool(CKA_SIGN, True),
                 attr_bool(CKA_DECRYPT, True),
+                attr_bytes(CKA_LABEL, own),
             )
             mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
             pub_h = CK_OBJECT_HANDLE(0)
@@ -362,6 +393,7 @@ class TestROTokenObjectCreation:
                 byref(pub_h),
                 byref(priv_h),
             )
+            _fail_if_made(rs, rv, own, "C_GenerateKeyPair")
             # Spec-preferred reject on a read-only session is CKR_SESSION_READ_ONLY.
             # Some modules validate the template before checking session type and
             # reject earlier (CKR_TEMPLATE_INCOMPLETE / CKR_TOKEN_WRITE_PROTECTED) --
@@ -479,7 +511,7 @@ class TestROTokenObjectMutation:
         """C_DestroyObject of token object in RO session must fail."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = "ro-destroy-test"
+        label = new_label().decode()
         key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -493,6 +525,7 @@ class TestROTokenObjectMutation:
                 found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
+                _fail_if_destroyed(rs, rv, key_h, label)
                 classify_negative_rv(
                     rv,
                     (CKR_SESSION_READ_ONLY,),
@@ -529,16 +562,24 @@ class TestROTokenObjectMutation:
                 except AssertionError as e:
                     if "C_SetAttributeValue succeeded" in str(e):
                         raise
+                    what = "change of a token object in a read-only session"
+                    fail_if_done(
+                        e,
+                        _RO_MUTATION_REJECT_RVS,
+                        function="C_SetAttributeValue",
+                        label=what,
+                        happened=lambda: shows_change(
+                            rs, key_h, CKA_LABEL, label, "ro-setattr-changed"
+                        ),
+                        right_too=True,
+                    )
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
-                        what = "change of a token object in a read-only session"
                         judge_wrong_refusal(
                             e,
                             (CKR_SESSION_READ_ONLY,),
                             function="C_SetAttributeValue",
                             label=what,
-                            happened=lambda: shows_change(
-                                rs, key_h, CKA_LABEL, label, "ro-setattr-changed"
-                            ),
+                            happened=leaves_nothing,  # looked above
                         )
                         raise
             finally:
@@ -574,6 +615,14 @@ class TestROTokenObjectMutation:
                     if not isinstance(e, CkrAssertionError):
                         raise
                     what = "copy of a token object to the token in a read-only session"
+                    fail_if_done(
+                        e,
+                        _RO_MUTATION_REJECT_RVS,
+                        function="C_CopyObject",
+                        label=what,
+                        happened=lambda: left_with_label(rs, label, key_h, CKA_TOKEN),
+                        right_too=True,
+                    )
                     # CKR_GENERAL_ERROR: the refusal may be right, and only the code is poor.
                     if (
                         e.rv != CKR_GENERAL_ERROR
@@ -586,7 +635,7 @@ class TestROTokenObjectMutation:
                         _RO_MUTATION_REJECT_RVS,
                         function="C_CopyObject",
                         label=what,
-                        happened=lambda: left_with_label(rs, label, key_h, CKA_TOKEN),
+                        happened=leaves_nothing,  # looked above
                     )
             finally:
                 close_session_quietly(rs.raw, ro_sh)
@@ -738,10 +787,12 @@ class TestROExactCKR:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_VALUE: os.urandom(16),
                     CKA_TOKEN: True,
+                    CKA_LABEL: (own := new_label()),
                 }
             )
             obj_h = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_CreateObject(ro_sh, tmpl.ptr, tmpl.count, byref(obj_h))
+            _fail_if_made(rs, rv, own, "C_CreateObject")
             classify_negative_rv(
                 rv,
                 (CKR_SESSION_READ_ONLY,),
@@ -755,7 +806,7 @@ class TestROExactCKR:
         """Destroy of token object in RO returns CKR_SESSION_READ_ONLY."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = "ro-ckr-destroy-test"
+        label = new_label().decode()
         key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -769,6 +820,7 @@ class TestROExactCKR:
                 found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
+                _fail_if_destroyed(rs, rv, key_h, label)
                 classify_negative_rv(
                     rv,
                     (CKR_SESSION_READ_ONLY,),
@@ -790,15 +842,17 @@ class TestROExactCKR:
         ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
         _login_ro(rs.raw, ro_sh, pin_bytes)
         try:
-            from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
+            from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
 
             tmpl = template(
                 attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8),
                 attr_bool(CKA_TOKEN, True),
+                attr_bytes(CKA_LABEL, own := new_label()),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)
             key_h = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_GenerateKey(ro_sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))
+            _fail_if_made(rs, rv, own, "C_GenerateKey")
             _xfail_if_aes_keygen_rv(
                 rv,
                 "AES_KEY_GEN advertised but RO restriction exact-CKR key generation "
@@ -906,12 +960,20 @@ class TestROWrapUnwrapRestrictions:
                             CKA_TOKEN: True,
                             CKA_SENSITIVE: False,
                             CKA_EXTRACTABLE: True,
+                            CKA_LABEL: (own := new_label()),
                         },
                     )
                     assert False, "Unwrap to TOKEN=True succeeded in RO session"
                 except AssertionError as e:
                     if "Unwrap to TOKEN=True succeeded" in str(e):
                         raise  # crypto-correctness acceptance must hard-fail
+                    fail_if_done(
+                        e,
+                        _RO_OR_UNSUPPORTED_RVS,
+                        function="C_UnwrapKey",
+                        label="C_UnwrapKey to TOKEN=True in RO session",
+                        happened=lambda: made_with_label(rs, own, CKA_TOKEN),
+                    )
                     reject_or_classify(
                         e,
                         _RO_OR_UNSUPPORTED_RVS,

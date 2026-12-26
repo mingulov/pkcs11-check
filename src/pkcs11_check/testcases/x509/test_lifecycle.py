@@ -54,6 +54,7 @@ from pkcs11_check.testcases._exact_search import (
 )
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, shows_change
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     reject_or_classify,
@@ -239,6 +240,14 @@ class TestCertificateLifecycle:
                 refusal = exc
             if refusal is None:
                 fail_if_made_differently(rs, h, CKA_MODIFIABLE, False, "C_CreateObject")
+            else:
+                fail_if_done(
+                    refusal,
+                    _LABEL_CHANGE_REFUSALS,
+                    function="C_SetAttributeValue",
+                    label="X509:modify CKA_LABEL on CKA_MODIFIABLE=False certificate",
+                    happened=lambda: shows_change(rs, h, CKA_LABEL, label_orig, label_new),
+                )
             reject_or_classify(
                 refusal,
                 _LABEL_CHANGE_REFUSALS,

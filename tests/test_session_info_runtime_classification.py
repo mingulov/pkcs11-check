@@ -28,6 +28,7 @@ def _run_ro_token_keygen(
     monkeypatch: pytest.MonkeyPatch, *, pin: bytes | None, keygen_rv: int
 ) -> None:
     monkeypatch.setattr(tsi, "raw_open_session", lambda *_a, **_k: 7)
+    monkeypatch.setattr(tsi, "made_with_label", lambda *_a: "")
     monkeypatch.setattr(tsi, "get_pin_bytes", lambda *_a, **_k: pin)
     monkeypatch.setattr(tsi, "login_user", lambda *_a, **_k: None)
     monkeypatch.setattr(tsi, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)

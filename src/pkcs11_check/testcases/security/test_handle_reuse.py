@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ENCRYPT,
@@ -38,7 +39,12 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
-from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, refuses_the_request
+from pkcs11_check.testcases._wrong_refusal import (
+    fail_if_done,
+    fail_if_it_happened,
+    made_with_label,
+    refuses_the_request,
+)
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -206,6 +212,18 @@ class TestHandleReuseAfterDestroy:
 
         tmpl = template(attr_string(CKA_LABEL, "new-label"))
         rv = rs.raw.C_SetAttributeValue(rs.sh, key, tmpl.ptr, tmpl.count)
+
+        def changed() -> str:
+            now = read_or_none(rs.raw, rs.sh, key, CKA_LABEL)
+            return "the destroyed key has the new label" if now == b"new-label" else ""
+
+        fail_if_done(
+            rv,
+            HANDLE_ERRORS,
+            function="C_SetAttributeValue",
+            label="C_SetAttributeValue with a destroyed handle",
+            happened=changed,
+        )
         _assert_destroyed_handle_error(rv, "C_SetAttributeValue")
 
     def test_copy_after_destroy(self, p11_raw_session: Any) -> None:
@@ -214,10 +232,17 @@ class TestHandleReuseAfterDestroy:
         if (key := _destroyed_key_to_change(rs)) is None:
             return
 
-        from pkcs11_check.raw.pack import attr_string, template
+        from pkcs11_check.raw.pack import attr_bytes, template
         from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
 
-        tmpl = template(attr_string(CKA_LABEL, "copied"))
+        tmpl = template(attr_bytes(CKA_LABEL, own := new_label()))
         new_h = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CopyObject(rs.sh, key, tmpl.ptr, tmpl.count, byref(new_h))
+        fail_if_done(
+            rv,
+            HANDLE_ERRORS,
+            function="C_CopyObject",
+            label="C_CopyObject with a destroyed handle",
+            happened=lambda: made_with_label(rs, own),
+        )
         _assert_destroyed_handle_error(rv, "C_CopyObject")

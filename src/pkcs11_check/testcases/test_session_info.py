@@ -20,6 +20,7 @@ from pkcs11_check.raw.bootstrap import (
 )
 from pkcs11_check.raw.pack import (
     attr_bool,
+    attr_bytes,
     attr_ulong,
     mech_simple,
     template,
@@ -30,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKF_RW_SESSION,
@@ -43,7 +45,9 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import aes_len
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -155,6 +159,7 @@ class TestSessionInfo:
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
                 attr_ulong(CKA_VALUE_LEN, aes_len(session_key_h)),
                 attr_bool(CKA_TOKEN, True),
+                attr_bytes(CKA_LABEL, own := new_label()),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)
             key_h = CK_OBJECT_HANDLE(0)
@@ -168,6 +173,13 @@ class TestSessionInfo:
                 (CKR_SESSION_READ_ONLY,)
                 if logged_in
                 else (CKR_SESSION_READ_ONLY, CKR_USER_NOT_LOGGED_IN)
+            )
+            fail_if_done(
+                rv,
+                expected,
+                function="C_GenerateKey",
+                label="C_GenerateKey with CKA_TOKEN=True on a read-only session",
+                happened=lambda: made_with_label(rs, own, CKA_TOKEN),
             )
             classify_negative_rv(
                 rv,
