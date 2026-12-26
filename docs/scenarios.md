@@ -70,9 +70,10 @@ The rules:
 - Every call is a request and the response that follows it. `rv` is the expected return value. An expected error such as `rv="USER_NOT_LOGGED_IN"` is a pass if the module returns it.
 - Names are those of the PKCS#11 specification without the prefix of the C type: `hSession` is `Session`, `pTemplate` is `Template`. Constants have no prefix either: `SHA256`, `PRIVATE_KEY`, `OK`. A number works too, for example for a vendor constant.
 - Bytes are hexadecimal. Labels are text. Booleans are `true` or `TRUE`, `false` or `FALSE`. Flags are separated by a blank or `|`.
-- An output buffer with `length="64"` is passed with that size. Without a length the call asks only for the length, and `${EncryptedData.length}` holds it for the next call. If an earlier answer gave another length than the file says, the real one is used.
+- An output buffer with `length="64"` is passed with that size. Without a length the call asks only for the length, and `${EncryptedData.length}` holds it for the next call. If the module answered this question with another length than the file says, the next call of the same function with the same handles uses the real one. A list such as `MechanismList` always gets enough room, because the number of its entries may vary.
 - `${Name}` in a response takes the value that the module returned, and in a later request it stands for it. The same name can be used again: the last call that returned it counts. A search that finds nothing takes the value away, so no later call works with an object of an earlier search.
 - `${...}` in a response that holds a value from another call is a comparison, like `SlotID` in the example, or decrypted `Data` that has to be `${RandomData}`. A handle is always a new value.
+- A handle in a request is `0` or a `${...}` that a call returned as a handle, and `OperationState` is a `${...}` that `C_GetOperationState` returned. Another value is refused, because a module could use it as an address.
 - The PIN is always `${Pin}`. It is the user PIN of the options, and the SO PIN for `UserType` `SO`, for `C_InitToken`, and for `C_SetPIN` while the security officer is logged in. `UserType` is `USER`, `SO` or `CONTEXT_SPECIFIC` and cannot be a `${...}`, because it decides which PIN is used. A file with a PIN in it is refused.
 - The first entry of the slot list is the slot that you select with `--slot` or `--uri`. Calls that work with another token are not made. The slot is looked up once, before the first scenario.
 - Only what a response names is compared. Text between the elements is a comment. The name of the file has no meaning.
@@ -88,9 +89,9 @@ The parameter of a mechanism is a hexadecimal `<Parameter value="..."/>` if it i
 </Mechanism>
 ```
 
-Bytes are refused wherever the module could read an address in them, because a file from somebody else could then name any place in the memory of the process. This is so for structures with pointers, such as the one of `AES_GCM`: write the fields. It is also so for every mechanism that this version does not know, vendor mechanisms included, because nobody can tell here what their parameter is; without a parameter they can be used. The `Parameter` of a message function can only be empty.
+Bytes are refused wherever the module could read an address in them, because a file from somebody else could then name any place in the memory of the process. This is so for structures with pointers, such as the one of `AES_GCM`: write the fields. It is also so for every mechanism that this version does not know, vendor mechanisms included, because nobody can tell here what their parameter is; without a parameter they can be used. In the same way an attribute that this version does not know, and every vendor attribute, can be read but not sent with a value. The `Parameter` of a message function can only be empty.
 
-Not supported: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`, the asynchronous functions, the fields of message parameters, and reading the contents of an attribute that is a template. A file that uses them is refused with the line, before any call.
+Not supported: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`, the asynchronous functions and sessions (`ASYNC_SESSION`), `C_WaitForSlotEvent` without `DONT_BLOCK`, the fields of message parameters, and reading the contents of an attribute that is a template. A file that uses them is refused with the line, before any call.
 
 ## Verdicts
 
@@ -99,11 +100,13 @@ Not supported: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`, the 
 | `passed` | Every call was made and answered as expected |
 | `failed` | Another return value, another value, or an output that no caller could use |
 | `crashed`, `hung` | The process ended, or gave no answer within `--timeout` seconds, in the named step |
-| `incomplete` | Something is missing: the PIN, an object that a search asks for, `--destructive`, a token in the right state |
+| `incomplete` | Something is missing: the PIN, an object that a search asks for, `--destructive`, a token in the right state; or the scenario needs more than the limits below |
 | `skipped` | The module does not have the function, or the token does not list the mechanism |
 | `error` | The file is wrong, or this command cannot run it |
 
 After another return value the rest is not run. After another value the scenario goes on.
+
+A search that finds nothing is `failed` only if it asks for an object that the scenario made and still has, by attributes that the scenario gave it. Otherwise the object is missing on the token, and the scenario is `incomplete`.
 
 Section 3.1 of the Profiles lets some items differ, for example the label and the serial number of a token, random and encrypted data, or the number of slots. The report shows them as `may vary`, and they do not fail. `--exact` compares them too, except handles, slots and the order of lists: use it for known answers in your own files.
 
@@ -117,7 +120,11 @@ A scenario makes the calls that are in its file, with these limits:
 
 - `C_InitToken`, `C_InitPIN` and `C_SetPIN` need `--destructive`.
 - `C_DestroyObject` and `C_SetAttributeValue` need `--destructive` if the object is not one that this scenario created, copied, generated, unwrapped, derived, encapsulated or decapsulated itself. This is so for every object that a search found, and for session objects too. An own object counts only as long as its handle is valid: until it is destroyed, its session or the last session is closed, or, if it may be private, the user logs out. After that the module may give the number to another object. Without the option the step is `incomplete`, the call is not made, and the reason names the option.
-- If the token refuses a PIN, there is no further login of the same user in the run, in this file and in all later ones, also if the file expects the refusal. Another wrong try could lock the token.
+- Every call that can put an object on the token needs `--destructive`: `C_CreateObject`, `C_CopyObject`, `C_GenerateKey`, `C_GenerateKeyPair`, and the functions that unwrap, derive, encapsulate or decapsulate a key, with `CKA_TOKEN` true. The new object can take the place of another one: some modules keep one object for each class and `CKA_ID`, and some tokens have a fixed place for each key. A copy without `CKA_TOKEN` counts as a token object if its original can be one. A key can have a template inside, such as `CKA_UNWRAP_TEMPLATE`, that sets `CKA_TOKEN` for the keys made from it. So a call that makes a key from a key that the scenario did not make needs the option too, unless its own template says `CKA_TOKEN` false. If the file alone shows the need, the module is not loaded; otherwise the step is `incomplete` and the call is not made.
+- After a login or another call with a PIN that did not succeed, there is no further one for the same user in the run, in this file and in all later ones, also if the file expects the answer, and also after a crash or a hang. Another wrong try could lock the token. Only an answer that surely came before the PIN check, such as `USER_ALREADY_LOGGED_IN`, does not count.
+- A scenario can make 100 token objects. The input and the buffers of a call, of all calls together, and the values of all names have limits too.
+
+None of the four examples of the standard needs `--destructive`: they only search and read.
 
 Token objects that a scenario creates and does not destroy are destroyed at the end, also if it stopped early, as long as a session is open and the handle is valid. The report names each one that may be left, by the step that made it and its label: after a crash or a hang, after the scenario closed its sessions, or if the module refused to destroy it.
 
@@ -127,4 +134,6 @@ Each scenario runs in its own process. The first look for the slot is one more p
 
 `--output-file` writes JSON with `kind` `pkcs11-check-scenario-report` and a `version`; other versions are refused. It has the module (file name and SHA-256), the interface and the slot, the options, and for each case the file name, its SHA-256, the archive and the place in it if the file is an unchanged part of the fetched archive, the verdict, the reason and all steps with expected and observed values. The text output is made from this file alone.
 
-PINs are not in the report. Bytes that could be a key, a plaintext or a random number are shown only by their length and the place of the first difference.
+PINs are not in the report. Bytes that could be a key, a plaintext or a random number are shown only by their length and the place of the first difference. This stays so if the scenario writes such a value somewhere else, for example into a label: after that all attributes are shown only by their length. If one value contains a PIN of the options, the whole report says `not shown` for every value, and `values_hidden` is true. If only that one were hidden, a file that tries many texts would find the PIN. Return values stay.
+
+This does not protect a secret from the author of a file: a file can compare a key with its own values step by step, and the verdicts tell the result. So run files of strangers only with a test token, and do not send them the report of a token with real keys.
