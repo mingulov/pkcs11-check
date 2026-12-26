@@ -743,6 +743,28 @@ exit codes stay visible. The remaining counts are **not** an overall CI
 verdict: do not ignore diagnostics, incomplete evidence or nonzero exits.
 Without these options the review is absent.
 
+## Watching a card leave its reader and come back
+
+`slot-events` shows what a client sees when a token is taken out and put back. Use a test card in a reader that nobody else uses:
+
+```bash
+uv run pkcs11-check slot-events --module /path/to/module.so --slot 0 --seconds 60
+```
+
+It asks `C_WaitForSlotEvent` without blocking, twice a second, for at most `--seconds`. Take the card out when it says so, wait for the message, and put the card back. After each event it reads the slots again, because only a visible change confirms an event. It follows the card by its label, serial number, manufacturer and model, not by its position, so it never takes another card for yours. It uses no PIN and opens no session. The report names the tokens `token 1`, `token 2` and has no serial number. `--output json` gives it as JSON, with a `version`.
+
+| Result | Meaning |
+|---|---|
+| `target event confirmed` | An event came for the slot of the card, and the slots show the change. The report also says whether the card was found again, and at which `--slot`. |
+| `inventory changed without an event` | A slot changed, and the module gave no event for it. |
+| `event without a visible change` | The slot of the card had an event, but the card is there as before. Several changes can share one event, so this proves nothing: repeat it more slowly. |
+| `unrelated event` | Only other slots had events. |
+| `no event seen` | None within the time. This is normal for a software token. |
+| `unsupported`, `refused` | `C_WaitForSlotEvent` is missing or returned an error. |
+| `ambiguous identity` | The card shows no serial number, or two tokens look the same. The command stops then. |
+
+The exit code is 0 only for the first result, 1 for the others, 2 for a mistake in the options and 3 if the module failed. This was tested with a scripted module with two slots, and not yet with a real reader.
+
 ## Recovering a crashing daemon
 
 A provider backed by a co-located daemon can crash the daemon mid-suite. Per-test isolation does not help: the test process does not crash, it just gets a persistent connectivity error, so every later test false-fails (a `CKR_DEVICE_REMOVED` cascade). Opt-in recovery detects the death between units and resumes once the daemon is back, without hiding the crash finding.
