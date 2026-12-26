@@ -366,6 +366,12 @@ has two places for that, and these are all the checks with this marker:
 |---|---|---|
 | `test_validation_objects.py` | `CKO_VALIDATION` objects can be searched for; their type, authority type, level and module ID can be read; they cannot be changed | All but the search: the token shows no `CKO_VALIDATION` object |
 | `test_session_validation_flags.py` | `C_GetSessionValidationFlags` writes the flags of the last operation, and each set bit is the `CKA_VALIDATION_FLAG` of a validation object | The module does not have the function, or it returns `CKR_FUNCTION_NOT_SUPPORTED` |
+| `test_session_validation_flags.py`, order of operations | The flags belong to the last operation that completed in this session: not to an earlier one, to another session, or to a digest that was refused, cancelled or not finished | As above, or the module gives all digests the same flags, so that its answers cannot be told apart |
+
+Which mechanism gets a flag is the policy of the module, so no test expects a certain flag. A
+flag that depends on an earlier operation or on another session is a failure, because the
+module then says two things about one operation. A digest that did not complete and still
+changes the flags is an expected failure.
 
 Modules without these v3.2 features skip most of them, which is no fault. The marker selects
 tests. It says nothing about an approval, a FIPS mode or a validation of the module: a run does

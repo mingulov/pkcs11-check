@@ -29,6 +29,8 @@ _PROFILE_ATTR_MODULE: Final = (
     "pkcs11_check.testcases.characterization_disposable._attribute_observation"
 )
 _PROFILE_ATTR_PROBES: Final = (
+    # Its record keeps an attribute that is not told as null, and the report says "not told".
+    "/src/pkcs11_check/testcases/characterization/_validation.py",
     "/src/pkcs11_check/testcases/characterization_disposable/probe_key_workflows.py",
     "/src/pkcs11_check/testcases/characterization_disposable/probe_keypair.py",
 )
@@ -416,7 +418,7 @@ class _Analyzer:
         return sorted(self.violations.values())
 
     def _is_profile_attr_predicate(self, module: str, name: str) -> bool:
-        # Recognize a boolean observation only at the two probes that explicitly
+        # Recognize a boolean observation only at the listed probes that explicitly
         # own absence. This grants no mapping access or value-presence proof.
         return (
             module == _PROFILE_ATTR_MODULE
