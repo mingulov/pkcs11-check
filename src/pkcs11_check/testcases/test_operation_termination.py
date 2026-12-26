@@ -35,13 +35,18 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import Classification, fail_as, raise_for_record, record_as
+from pkcs11_check.classification import (
+    Classification,
+    fail_as,
+    raise_for_record,
+    record_as,
+)
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.pack import mech_bytes, mech_simple
+from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_gcm, mech_simple
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     cut_short,
@@ -58,6 +63,8 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CKA_DECRYPT,
+    CKA_ENCRYPT,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
@@ -69,6 +76,8 @@ from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
     CKM,
     CKM_AES_CBC,
+    CKM_AES_CBC_PAD,
+    CKM_AES_GCM,
     CKM_DSA,
     CKM_DSA_SHA256,
     CKM_ECDSA,
@@ -99,7 +108,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
+from pkcs11_check.testcases._well_formed import judge_valid_request, judge_valid_start
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     classify_lifecycle_effect,
     classify_negative_rv,
     classify_refusal,
@@ -108,6 +119,7 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     reject_or_classify,
     skip_unless_create_object_supported,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -900,6 +912,115 @@ def test_null_argument_rejection_terminates_encrypt_decrypt_operation(
             rv,
             (CKR_ARGUMENTS_BAD,),
             label=f"{label} with NULL {null_arg} pointer and non-zero length",
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+
+
+class _Refused(NamedTuple):
+    """Input that C_Encrypt or C_Decrypt has to refuse: ``parts`` go to Update, or it is whole."""
+
+    mechanism: str
+    decrypts: bool
+    #: Bytes of input for the last call, or None for the one with a wrong tag.
+    size: int | None
+    parts: bool = False
+
+    @property
+    def last_call(self) -> str:
+        return ("C_Decrypt" if self.decrypts else "C_Encrypt") + ("Final" if self.parts else "")
+
+
+_REFUSED = {
+    "decrypt, less than a block": _Refused("AES_CBC_PAD", True, 15),
+    "decrypt, more than a block": _Refused("AES_CBC_PAD", True, 17),
+    "decrypt in parts, more than a block": _Refused("AES_CBC_PAD", True, 17, parts=True),
+    "decrypt, wrong tag": _Refused("AES_GCM", True, None),
+    "encrypt, less than a block": _Refused("AES_CBC", False, 15),
+    "encrypt in parts, more than a block": _Refused("AES_CBC", False, 17, parts=True),
+}
+
+
+def _packed(mechanism: str) -> PackedMechanism:
+    if mechanism == "AES_GCM":
+        return mech_gcm(CKM_AES_GCM, bytes(range(12)))
+    return mech_bytes(CKM_AES_CBC_PAD if mechanism == "AES_CBC_PAD" else CKM_AES_CBC, bytes(16))
+
+
+def _finish(rs: Any, function: str, data: bytes) -> tuple[int, bytes]:
+    """Give ``data`` to an active operation in one call, or in Update and Final."""
+    out, out_len = (ctypes.c_ubyte * 256)(), ctypes.c_ulong(256)
+    given = to_ubyte_buf(data)
+    if not function.endswith("Final"):
+        rv = getattr(rs.raw, function)(rs.sh, given, len(data), out, ctypes.byref(out_len))
+        return int(rv), bytes(out[: min(out_len.value, 256)])
+    update = getattr(rs.raw, function.replace("Final", "Update"))
+    rv = int(update(rs.sh, given, len(data), out, ctypes.byref(out_len)))
+    if rv != CKR_OK:  # this ends the operation too
+        return rv, b""
+    out_len = ctypes.c_ulong(256)
+    return int(getattr(rs.raw, function)(rs.sh, out, ctypes.byref(out_len))), b""
+
+
+@pytest.mark.parametrize("name", list(_REFUSED))
+def test_refused_data_ends_the_encryption_or_decryption(p11_raw_session: Any, name: str) -> None:
+    """Refused input ends the operation, and the next one gives the right result.
+
+    PKCS#11 v3.2, sections 5.8.2, 5.8.4, 5.10.2 and 5.10.4: the call "always terminates the
+    active" operation unless it returns CKR_BUFFER_TOO_SMALL or only tells a length.
+    """
+    rs = p11_raw_session
+    case = _REFUSED[name]
+    start = "C_DecryptInit" if case.decrypts else "C_EncryptInit"
+    skip_unless_mechanism_flag(rs, case.mechanism, int(CKF_ENCRYPT))
+    if case.decrypts:
+        skip_unless_mechanism_flag(rs, case.mechanism, int(CKF_DECRYPT))
+    key = gen_aes_key_or_xfail(
+        rs, 128, attrs={CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
+    )
+    mech = _packed(case.mechanism)
+    number = int(mech.ck.mechanism)
+
+    def init() -> int:
+        return int(getattr(rs.raw, start)(rs.sh, mech.byref(), key))
+
+    try:
+        rv = int(rs.raw.C_EncryptInit(rs.sh, mech.byref(), key))
+        judge_valid_start(rs, rv, "C_EncryptInit", number)
+        rv, sealed = _finish(rs, "C_Encrypt", _NEXT)
+        judge_valid_request(rv, f"encryption with {case.mechanism}", "C_Encrypt")
+        good, result = (sealed, _NEXT) if case.decrypts else (_NEXT, sealed)
+        bad = good[:-1] + bytes([good[-1] ^ 1]) if case.size is None else good[: case.size]
+
+        judge_valid_start(rs, init(), start, number)
+        rv, _ = _finish(rs, case.last_call, bad)
+        again = init()
+        label = f"{case.last_call} ({name})"
+        if again == CKR_OPERATION_ACTIVE:
+            _cancel_operation(rs.raw, rs.sh, int(CKF_DECRYPT if case.decrypts else CKF_ENCRYPT))
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=True,
+                label=f"{label} returned {ckr_name(rv)} but left the operation active "
+                f"(next {start} -> CKR_OPERATION_ACTIVE)",
+                label_tells_all=True,
+            )
+        judge_valid_start(rs, again, start, number)
+        after, given = _finish(rs, "C_Decrypt" if case.decrypts else "C_Encrypt", good)
+        expect_rv(after, CKR_OK, operation=case.last_call.removesuffix("Final"))
+        assert_correct(
+            label=f"{label}: the operation after it",
+            operation=case.last_call.removesuffix("Final"),
+            mechanism=f"CKM_{case.mechanism}",
+            expected=result,
+            actual=given,
+        )
+        classify_refusal(
+            rv,
+            label=label,
+            kind="crypto",
+            operation=case.last_call,
+            mechanism=f"CKM_{case.mechanism}",
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
