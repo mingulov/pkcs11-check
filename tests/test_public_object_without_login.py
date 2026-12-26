@@ -6,6 +6,7 @@ So a further session without a call of C_Login is no public one.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from types import ModuleType, SimpleNamespace
@@ -156,6 +157,30 @@ def test_a_public_object_that_is_not_found_is_a_deviation(
     (record,) = shared.get_records()
     assert (record.reason, record.operation) == ("honest_deviation", "C_FindObjects")
     assert len(token.removed) == 1, "the object stays on the token"
+
+
+_CROSS = test_object_visibility.TestSessionObjectCrossVisibility()
+_DESTROY = test_object_visibility.TestCrossSessionDestruction()
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        *(case[1] for case in _SESSION.values()),
+        _CROSS.test_session_object_visible_in_concurrent_session,
+        _DESTROY.test_destroy_session_object_cross_session,
+    ],
+)
+def test_a_session_object_that_another_session_does_not_find_is_a_deviation(
+    monkeypatch: pytest.MonkeyPatch, test: Any
+) -> None:
+    """All sessions of an application share its session objects."""
+    module = sys.modules[test.__func__.__module__]
+    monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
+    with pytest.raises(pytest.xfail.Exception, match="all sessions share"):
+        _run(monkeypatch, (module, test), _Token([]))
+    (record,) = shared.get_records()
+    assert (record.reason, record.operation) == ("honest_deviation", "C_FindObjects")
 
 
 @pytest.mark.parametrize("name", _PRIVATE)

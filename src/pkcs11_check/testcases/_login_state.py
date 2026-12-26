@@ -12,11 +12,11 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from ctypes import byref
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import fail_as, record_as
+from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -318,6 +318,24 @@ def note_if_a_pin_protects_nothing(rs: Any, found: Sequence[int]) -> None:
             summary="the token has a user PIN, but does not set CKF_LOGIN_REQUIRED, and a search "
             "without a login finds private objects: the PIN does not protect them",
         )
+
+
+def xfail_hidden_session_object() -> NoReturn:
+    """A search in another session does not find a session object that it may see.
+
+    PKCS#11: all sessions of an application have access to its session objects. Each test about
+    it ends here, so that the report has one cause for all of them.
+    """
+    label = "session object of another session of the same application"
+    xfail_as(
+        "honest_deviation",
+        label=label,
+        operation="C_FindObjects",
+        inherit_mechanism=False,
+        expected="the object",
+        actual="no object",
+        summary=f"{label}: a search does not find it, but all sessions share the session objects",
+    )
 
 
 @contextmanager

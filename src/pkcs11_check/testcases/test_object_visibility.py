@@ -57,6 +57,7 @@ from pkcs11_check.testcases._login_state import (
     fail_if_private_without_login,
     logged_out,
     note_if_a_pin_protects_nothing,
+    xfail_hidden_session_object,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._search_match import judge_public_object_without_login
@@ -660,16 +661,8 @@ class TestCrossSessionDestruction:
             sh_b = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
             try:
                 found_before = _find_data_by_label(rs.raw, sh_b, label)
-                # Session objects may or may not be visible cross-session
-                if len(found_before) == 0:
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "Session objects not visible across sessions "
-                        "(some modules isolate session objects)",
-                        ComplianceLevel.VENDOR,
-                    )
-                    return
+                if not found_before:
+                    xfail_hidden_session_object()
 
                 destroy_object(rs.raw, sh_a, h)
 
@@ -809,14 +802,8 @@ class TestSessionObjectCrossVisibility:
                 sh_b = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
                 try:
                     found = _find_data_by_label(rs.raw, sh_b, label)
-                    if len(found) == 0:
-                        from pkcs11_check.compliance import ComplianceLevel, note
-
-                        note(
-                            "Session objects not visible in concurrent "
-                            "sessions (module isolates session objects)",
-                            ComplianceLevel.VENDOR,
-                        )
+                    if not found:
+                        xfail_hidden_session_object()
                     else:
                         attrs = read_attributes(rs.raw, sh_b, found[0], [CKA_VALUE])
                         value = attr_or_record(

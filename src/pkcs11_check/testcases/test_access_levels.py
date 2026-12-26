@@ -134,6 +134,7 @@ from pkcs11_check.testcases._login_state import (
     logged_out,
     skip_if_open_to_all,
     used_without_login,
+    xfail_hidden_session_object,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
@@ -2295,15 +2296,8 @@ class TestAccessLevelMatrix:
                 )
                 with logged_out(rs, pin_bytes, sh=s1):
                     found = find_objects(rs.raw, s2, tmpl)
-                if len(found) == 0:
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "Session-public object not visible in another session "
-                        "(implementation-defined)",
-                        ComplianceLevel.VENDOR,
-                        reference="PKCS#11 spec: session object visibility",
-                    )
+                if not found:
+                    xfail_hidden_session_object()
             finally:
                 close_session_quietly(rs.raw, s2)
         finally:
