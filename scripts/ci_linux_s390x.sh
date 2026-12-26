@@ -18,16 +18,15 @@ dnf_install python3 python3-pip python3-cryptography softhsm git-core gcc uv
 
 cd /src
 git config --global --add safe.directory /src
-export UV_PYTHON=/usr/bin/python3 UV_LINK_MODE=copy
 python3 -m venv --system-site-packages /tmp/venv
-export VIRTUAL_ENV=/tmp/venv
 python=/tmp/venv/bin/python
+export UV_PYTHON="$python" UV_LINK_MODE=copy
 uv export --frozen --quiet --no-emit-project --no-header --extra dev \
     --prune cryptography --prune mypy --prune ruff --prune pytest-cov \
     > /tmp/requirements.txt
 uv pip install --quiet --require-hashes --no-build --no-deps -r /tmp/requirements.txt
 uv pip install --quiet --no-deps -e .
-uv pip check
+"$python" -m pip check
 
 module=/usr/lib64/pkcs11/libsofthsm2.so
 "$python" scripts/check_native_arch.py s390x "$module"
