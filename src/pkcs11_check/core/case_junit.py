@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -39,8 +39,8 @@ class CaseReport:
             else:
                 self._unproven[nodeid] = outcome
 
-    def correct(self, corrected: Mapping[str, Collection[str]]) -> None:
-        """Take over the failures that only the comparison of the shards has shown."""
+    def correct(self, corrected: Mapping[str, Mapping[str, str]]) -> None:
+        """Take over what only the comparison of the shards has shown."""
         for nodeid, phases in corrected.items():
             before = self.outcomes.get(nodeid, self._unproven.get(nodeid))
             after = corrected_outcome(before, phases)

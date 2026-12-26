@@ -190,14 +190,18 @@ class Change:
 type _Changes = dict[tuple[int, str], Change]
 
 
-def corrected_outcome(outcome: str | None, phases: Collection[str]) -> str | None:
-    """The outcome of a test if ``phases`` of it are failures now.
+def corrected_outcome(outcome: str | None, phases: Mapping[str, str]) -> str | None:
+    """The outcome of a test if ``phases`` of it have another outcome now.
 
-    A crash or a timeout is worse, and a test without an outcome has not finished: they stay.
+    That is ``failed``, or ``xfailed`` for what was a skip. A crash or a timeout is worse, and a
+    test without an outcome has not finished: they stay.
     """
     if outcome not in ("passed", "skipped", "xfailed", "xpassed", "failed"):
         return outcome
-    return "failed" if set(phases) == {"call"} else "error"
+    failed = {name for name, now in phases.items() if now == "failed"}
+    if not failed:
+        return "xfailed" if outcome == "skipped" else outcome
+    return "failed" if failed == {"call"} else "error"
 
 
 def _processes(
