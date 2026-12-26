@@ -193,15 +193,16 @@ _ORIGINS: dict[str, Callable[[Any], list[int]]] = {
 
 
 def _read_destroyable(rs: Any, handle: int, label: str) -> bool | None:
-    """The attribute, or None if the module does not know it."""
+    """The attribute, or None if the module does not tell it, which is recorded."""
     value = attr_or_record(
         read_attributes(rs.raw, rs.sh, handle, [CKA_DESTROYABLE]),
         CKA_DESTROYABLE,
         label=label,
         inherit_mechanism=False,
-        optional_if_absent=True,
     )
-    return None if value is MISSING_ATTRIBUTE else require_bool_attr(value, label)
+    if value is MISSING_ATTRIBUTE:
+        return None
+    return require_bool_attr(value, label)
 
 
 def _judge(destroyable: bool | None, rv: int, origin: str, what: str) -> None:
