@@ -8,10 +8,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.pack import mech_gcm, mech_gcm_generated_iv
+from pkcs11_check.raw.pack import mech_ccm, mech_gcm, mech_gcm_generated_iv
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
@@ -23,7 +23,9 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
+    CKF_ENCRYPT,
     CKK_AES,
+    CKM_AES_CCM,
     CKM_AES_GCM,
     CKR_OK,
 )
@@ -36,10 +38,12 @@ from pkcs11_check.testcases._unverified_plaintext import note_unverified_plainte
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     AEAD_CHANGED_DATA_RVS,
+    assert_correct,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
     reject_or_classify,
     skip_if_mech_param_unsupported,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.crossverify
@@ -521,3 +525,53 @@ class TestAESGCMProviderGeneratedIV:
             assert decrypted == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+@pytest.mark.parametrize(
+    ("name", "length"),
+    [
+        # CCM has a two-byte form for the length, and a six-byte form from 0xFF00 on.
+        pytest.param("AES_CCM", 0xFEFF, id="ccm-0xfeff"),
+        pytest.param("AES_CCM", 0xFF00, id="ccm-0xff00"),
+        pytest.param("AES_GCM", 0xFF00, id="gcm-0xff00"),
+    ],
+)
+def test_long_associated_data(p11_raw_session: Any, name: str, length: int) -> None:
+    """Associated data around the length where the encoding of CCM changes."""
+    rs = p11_raw_session
+    skip_unless_mechanism_flag(rs, name, CKF_ENCRYPT)
+    value = bytes(range(32))
+    key, value = secret_key_with_known_value(
+        rs,
+        lambda: _import_aes(rs, value),
+        key_type=CKK_AES,
+        value=value,
+        attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+    )
+    nonce, text = bytes(range(12)), b"long associated data"
+    aad = bytes(range(256)) * (length // 256) + bytes(length % 256)
+    try:
+        if name == "AES_CCM":
+            mechanism = CKM_AES_CCM
+            param = mech_ccm(mechanism, nonce, data_len=len(text), aad=aad, mac_len=16)
+            expected = AESCCM(value).encrypt(nonce, text, aad)
+        else:
+            mechanism = CKM_AES_GCM
+            param = mech_gcm(mechanism, nonce, aad=aad, tag_bits=128)
+            expected = AESGCM(value).encrypt(nonce, text, aad)
+        try:
+            sealed = encrypt_single(
+                rs.raw, rs.sh, key, mechanism, text, mech_param=param, output_overhead=16
+            )
+        except CkrAssertionError as exc:
+            judge_valid_request(exc.rv, f"{name} with {length} bytes of AAD", "C_Encrypt")
+            raise
+        assert_correct(
+            actual=sealed,
+            expected=expected,
+            label=f"{name} with {length} bytes of associated data",
+            operation="C_Encrypt",
+            mechanism=f"CKM_{name}",
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
