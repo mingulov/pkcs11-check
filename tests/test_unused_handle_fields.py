@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import get_notes
+from pkcs11_check.raw import known_state
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.testcases import _left_keys as left_keys
 from pkcs11_check.testcases import test_ssl3 as ssl3
@@ -120,9 +121,14 @@ CASES += [(_FIELDS.test_output_handles, mechanism) for mechanism in unused.KEY_M
     [
         ("", 0, "pass"),
         (LOOKS_UP, INVALID, "xfail"),
-        # A code without a reason, for what it did a moment ago. The call layer knows that of
-        # a request with one key only.
-        (LOOKS_UP, VENDOR, "fail"),
+        # A strict module: the number is no object. It is another request than the one with 0.
+        (LOOKS_UP, int(ck.CKR_ARGUMENTS_BAD), "xfail"),
+        (LOOKS_UP, int(ck.CKR_MECHANISM_PARAM_INVALID), "xfail"),
+        (LOOKS_UP, VENDOR, "xfail"),
+        # An error of the module is no refusal of the number.
+        (LOOKS_UP, int(ck.CKR_DEVICE_ERROR), "fail"),
+        (LOOKS_UP, int(ck.CKR_GENERAL_ERROR), "fail"),
+        (LOOKS_UP, int(ck.CKR_FUNCTION_FAILED), "fail"),
         (LOOKS_UP, UNDEFINED, "fail"),
         (MIXES_IN, 0, "fail"),
     ],
@@ -131,10 +137,27 @@ def test_a_field_that_does_not_count(
     test: Any, case: Any, fault: str, code: int, wanted: str
 ) -> None:
     module = Module(fault, code)
-    if code == VENDOR and test == _FIELDS.test_output_handles:
-        wanted = "xfail"
     assert _run(module, test, case) == wanted
     assert not module.objects
+    if fault == LOOKS_UP:
+        said = str(C.get_records()[-1].summary)
+        assert "C_DeriveKey returned" in said
+        assert "same request" not in said
+
+
+@pytest.mark.parametrize("name", unused.UNUSED_FIELDS)
+@pytest.mark.parametrize("code", [int(ck.CKR_ARGUMENTS_BAD), VENDOR])
+def test_a_number_that_it_took_before_is_a_contradiction(
+    monkeypatch: pytest.MonkeyPatch, name: str, code: int
+) -> None:
+    """The same request with the same number in the field worked in an earlier test."""
+    monkeypatch.setitem(known_state.sessions, 1, (0, True))
+    module = Module("", code)
+    assert _run(module, _FIELDS.test_input_handle, name) == "pass"
+    module.fault = LOOKS_UP
+    module._next_handle = 100  # the same handle for a second key, which counts in some of these
+    assert _run(module, _FIELDS.test_input_handle, name) == "fail"
+    assert "the module accepted the same request earlier" in str(C.get_records()[-1].summary)
 
 
 def test_a_value_that_the_module_keeps_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
