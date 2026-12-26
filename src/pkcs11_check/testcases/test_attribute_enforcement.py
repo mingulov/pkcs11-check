@@ -75,6 +75,7 @@ from pkcs11_check.testcases._wrong_refusal import (
     fail_if_done,
     is_gone,
     judge_wrong_refusal,
+    label_before,
     told_as,
     told_as_number,
 )
@@ -777,6 +778,7 @@ class TestDestroyable:
                 kind="policy",
             )
 
+            seen = label_before(rs, key, own)
             rv = rs.raw.C_DestroyObject(rs.sh, key)
             gone = rv == CKR_OK
             fail_if_done(
@@ -784,7 +786,7 @@ class TestDestroyable:
                 (CKR_ACTION_PROHIBITED,),
                 function="C_DestroyObject",
                 label="C_DestroyObject on CKA_DESTROYABLE=False key",
-                happened=lambda: is_gone(rs, key, own),
+                happened=lambda: is_gone(rs, key, own, seen),
             )
             classify_negative_rv(
                 rv,

@@ -77,15 +77,18 @@ A configured path that does not exist is an error (exit 2), never a silent full 
 ## Vendor-range mechanisms (KMAC)
 
 KMAC (Keccak MAC, NIST SP 800-185) has no OASIS-assigned code point in
-PKCS#11 through v3.2: no KMAC of any spelling appears in the v3.2
-`pkcs11t.h` header. A module exposing KMAC should only be doing so in its
-vendor range (at or above `CKM_VENDOR_DEFINED` = 0x80000000). This bit
-once in practice: FreeHSM advertised `CKM_KMAC128 = 0x4080` and
+PKCS #11 through v3.2. The [published PKCS #11 v3.2 header](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11t.h)
+has no KMAC identifiers. The [TC working header for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h#L1275-L1277)
+lists `CKM_KMAC128` and `CKM_KMAC256`. Those draft values fall outside
+the vendor range and do not belong in this option.
+
+Use this option only for vendor-defined values at or above
+`CKM_VENDOR_DEFINED` (0x80000000). FreeHSM once advertised `CKM_KMAC128 = 0x4080` and
 `CKM_KMAC256 = 0x4081`, which are historical unassigned values below
 the vendor range, i.e. neither standard mechanisms nor vendor-range
 values (framework issue #22).
 
-Because there is no standard name to key off, `TestKMAC` in
+For vendor-range KMAC, `TestKMAC` in
 `test_extended_mechanisms.py` runs only via explicit vendor opt-in.
 Register the module's code points with the repeatable flag:
 
@@ -142,6 +145,12 @@ The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a ca
 Faults that need two calls at the same moment can need thousands of rounds. The default finds the frequent ones and costs little; for the rare ones set `P11TEST_STRESS_SECONDS=60` and select the tests with `--marker stress`. A test uses at most half of `--timeout` for it, so raise that too for a longer run.
 
 A module that passes its calls on to a service can lose an application that is quiet for too long. Many such limits are 30 or 60 seconds, so `P11TEST_IDLE_SECONDS=90` finds most of them. The test needs a `--timeout` that is at least 30 seconds longer.
+
+## Memory next to the buffers of a call
+
+| Setting | Env | Default | Layers | Meaning |
+|---|---|---|---|---|
+| `watch_memory` | `P11TEST_WATCH_MEMORY` | `true` | env > TOML | On Linux the data of each call stands next to pages that nobody may touch, so a module that reads or writes beside one, or uses one after the call, is found. On macOS and Windows none of that is looked for, and the end of the run says so. On every system an output buffer has a pattern in it before the call, so output that is reported and was not written is found. See [Reads beside a buffer](probe-soundness.md#reads-beside-a-buffer-pages-that-nobody-may-touch). |
 
 ## Output and diagnostics
 

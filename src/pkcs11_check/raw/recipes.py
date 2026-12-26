@@ -1100,9 +1100,9 @@ def gen_secret_key(
     """
     tmpl = template(*pack_attrs(attrs))
     mech = mechanism if isinstance(mechanism, PackedMechanism) else mech_simple(mechanism)
-    details = mech.describe()
+    sent, details = mech.byref(), mech.describe()  # before the module writes an IV there
     key = CK_OBJECT_HANDLE(0) if handle is None else handle
-    rv = raw.C_GenerateKey(sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key))
+    rv = raw.C_GenerateKey(sh, sent, tmpl.ptr, tmpl.count, byref(key))
     asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
     _expect_made(rv, {"": attrs}, context=context, request=asked, details=details)
     made = None if CKA_PRIME_BITS in attrs else CKO_SECRET_KEY  # or domain parameters
@@ -2654,6 +2654,8 @@ def read_attributes(
 
     # Allocate buffers (skip unavailable attributes)
     buffers: list[Any] = []
+    # For `red_zones`, which cannot tell the size of a buffer from its address.
+    setattr(tmpl, "_buffers", buffers)
     # One recorded fill decision per attribute (fw#113): the comparisons
     # below must agree with what actually happened here, never re-derive it.
     filled_flags: list[bool] = []

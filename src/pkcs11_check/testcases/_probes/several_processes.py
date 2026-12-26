@@ -25,6 +25,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
     CKR_HOST_MEMORY,
@@ -102,6 +103,8 @@ class RealProcess:
             for line in lines:
                 if line.startswith(ANSWER):
                     self._answers.put(json.loads(line.removeprefix(ANSWER)))
+                elif line.startswith(red_zones.LINE):
+                    print(line, end="", flush=True)  # for the test, as from this process
         self._answers.put({"ended": self._process.wait()})
 
     def tell(self, *command: Any) -> None:

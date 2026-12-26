@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from pkcs11_check.core import changed_pins
 from pkcs11_check.core.call_counters import (
     current_receipts,
     flatten_current,
@@ -50,7 +51,7 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw import probe_lines, without_login, write_protection
+from pkcs11_check.raw import probe_lines, red_zones, without_login, write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -459,6 +460,8 @@ def probe_main(
     note_own_probe_spawn()
     probe_lines.listen()
     write_protection.tell_parent()
+    red_zones.tell_parent()
+    red_zones.watch_memory(red_zones.WATCH_ENV in os.environ, changed_pins.remark)
     without_login.probe_started(os.environ)
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)

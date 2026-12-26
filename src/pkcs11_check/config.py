@@ -123,6 +123,11 @@ class P11TestConfig(BaseSettings):
     rv_trace: bool = False
     rv_trace_compact: int | None = Field(default=None, ge=1)
 
+    # The buffers of each call stand next to pages that nobody may touch, where the system can tell
+    # whether somebody did, and outputs have a pattern in them before the call. See "Reads beside a
+    # buffer" in docs/probe-soundness.md.
+    watch_memory: bool = True
+
     # Tests with several threads or processes repeat their work for so long; 0: a few rounds.
     stress_seconds: int = Field(default=0, ge=0)
     # One test makes no call for so long and then looks whether anything is lost; 0: skipped.

@@ -542,6 +542,19 @@ def test_a_run_whose_pin_is_back_goes_on(tmp_path: Path, isolation: str) -> None
     assert summary["passed"] == 3 and not summary.get("incomplete")
 
 
+@pytest.mark.parametrize("isolation", ["file", "none"])
+def test_a_remark_of_a_test_process_is_at_the_end_of_the_run(
+    tmp_path: Path, isolation: str
+) -> None:
+    """It changes nothing else, and each is said once."""
+    remark = "changed_pins.remark('Something was [not] looked for')\n    " * 2
+    end = f"changed_pins.clear()\n    {remark}"
+    code, said, summary = _tell(tmp_path, end, "--isolation", isolation)
+    assert code == 0 and summary["passed"] == 3 and not summary.get("incomplete")
+    assert said.count("Something was [not] looked for") == 1, said
+    assert "Something" in said.splitlines()[-1]
+
+
 # --- the common login ---
 
 

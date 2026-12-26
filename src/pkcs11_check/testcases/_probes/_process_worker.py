@@ -1,8 +1,10 @@
 """One of the processes of ``several_processes``: it does what it is told and says what it saw.
 
 Commands come as lines on the standard input, answers go as lines to the standard output. The
-module may print something as well, so each answer begins with ``ANSWER``. If the process that
-gives the commands is gone, this one ends too, also from the middle of a call that hangs.
+module may print something as well, so each answer begins with ``ANSWER``. What the call layer
+found out about the memory of a call goes the same way, before the answer to the command. If the
+process that gives the commands is gone, this one ends too, also from the middle of a call that
+hangs.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from collections.abc import Callable
 from ctypes import byref
 from typing import Any
 
+from pkcs11_check.core import changed_pins
+from pkcs11_check.raw import probe_lines, red_zones
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_id
 from pkcs11_check.raw.recipes import OutputLengthOverrunError, set_pin, to_ubyte_buf
@@ -257,6 +261,9 @@ def _say(answer: dict[str, Any]) -> None:
 
 def main() -> None:
     faulthandler.enable()
+    probe_lines.listen()
+    red_zones.tell_parent()
+    red_zones.watch_memory(red_zones.WATCH_ENV in os.environ, changed_pins.remark)
     params = ProbeParams.load(sys.argv[1])
     raw = RawPKCS11.from_lib(params.module_path, interface=params.interface or "auto")
     current = Current(raw)
