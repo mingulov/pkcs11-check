@@ -48,16 +48,20 @@ from pkcs11_check.raw.recipes import (
     cut_short,
     destroy_quietly,
     get_mechanism_info,
+    read_attributes,
     sign_recover_single,
     verify_recover_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import (
+    CKA_SIGN_RECOVER,
+    CKA_VERIFY_RECOVER,
     CKF_SIGN_RECOVER,
     CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
@@ -67,11 +71,14 @@ from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
+    classify_policy_enforcement,
     has_function,
     skip_if_not_implemented,
+    skip_unless_mechanism_flag,
     skip_without_function,
 )
 
@@ -674,3 +681,48 @@ class TestSignRecoverRecipes:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+
+@pytest.mark.parametrize("function", ["C_SignRecoverInit", "C_VerifyRecoverInit"])
+def test_key_without_the_recover_permission(p11_raw_session: Any, function: str) -> None:
+    """A key with CKA_SIGN_RECOVER or CKA_VERIFY_RECOVER false is refused, and one with true not."""
+    rs = p11_raw_session
+    signs = function == "C_SignRecoverInit"
+    flag = CKF_SIGN_RECOVER if signs else CKF_VERIFY_RECOVER
+    attribute = CKA_SIGN_RECOVER if signs else CKA_VERIFY_RECOVER
+    skip_unless_mechanism_flag(rs, "RSA_X_509", flag)
+    if not has_function(rs, function):
+        skip_without_function(rs, function, CKM_RSA_X_509, flag)
+    label = f"{function} with a key that has no such permission"
+    handles: list[int] = []
+    try:
+        answers = {}
+        for allowed in (False, True):
+            permission = {attribute: allowed}
+            pair = gen_rsa_keypair(
+                rs.raw,
+                rs.sh,
+                2048,
+                public_attrs=None if signs else permission,
+                private_attrs=permission if signs else None,
+                usage=RSAUsage.RECOVER,
+            )
+            handles.extend(pair)
+            key = pair[1] if signs else pair[0]
+            mech = mech_simple(CKM_RSA_X_509)
+            answers[allowed] = int(getattr(rs.raw, function)(rs.sh, mech.byref(), key))
+            if not allowed and answers[allowed] == CKR_OK:
+                read = read_attributes(rs.raw, rs.sh, key, [attribute])
+                claimed = read.get(attribute) is False
+                classify_policy_enforcement(claimed=claimed, violated=True, label=label)
+        judge_valid_start(rs, answers[True], function, CKM_RSA_X_509)
+        classify_negative_rv(
+            answers[False],
+            (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+            label=label,
+            operation=function,
+            mechanism="CKM_RSA_X_509",
+        )
+    finally:
+        for handle in handles:
+            destroy_quietly(rs.raw, rs.sh, handle)
