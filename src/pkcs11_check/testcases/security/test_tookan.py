@@ -27,7 +27,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
     import_secret_key,
     read_attributes,
     unwrap_key,
@@ -92,6 +91,7 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases._wrong_refusal import fail_if_key_came_out
 from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,

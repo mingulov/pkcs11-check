@@ -169,13 +169,36 @@ _VERIFY_FAIL_RVS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
 _MAX_MECHANISM_COUNT = 100_000
 
 
+class CutShort(bytes):
+    """The first bytes of a genuine value; ``whole`` is what the caller's buffer holds."""
+
+    whole: bytes
+
+
+def cut_short(genuine: bytes, length: int) -> CutShort:
+    """Declare only *length* bytes of *genuine*, and still put all of it in the buffer.
+
+    A module that reads past the declared length then finds the genuine rest and accepts it
+    every time, not by chance. ``to_ubyte_buf`` gives the buffer and ``len`` the length;
+    a copy or a slice of the value loses the rest.
+    """
+    assert 0 <= length < len(genuine), (length, len(genuine))
+    short = CutShort(genuine[:length])
+    short.whole = bytes(genuine)
+    return short
+
+
 def to_ubyte_buf(data: bytes) -> ctypes.Array[ctypes.c_ubyte]:
     """Convert bytes to a ctypes c_ubyte array.
 
     Uses ``from_buffer_copy`` so large payloads (AEAD plaintext, wrapped keys,
     signed data) copy at memcpy speed instead of per-byte Python conversion
     that ``(c_ubyte * N)(*data)`` would impose.
+
+    A value made by ``cut_short`` gets the buffer of the whole value.
     """
+    if isinstance(data, CutShort):
+        data = data.whole
     n = len(data)
     if n == 0:
         return (ctypes.c_ubyte * 0)()
@@ -4694,6 +4717,7 @@ __all__ = [
     "sign_multipart",
     "sign_recover_single",
     "sign_single",
+    "cut_short",
     "to_ubyte_buf",
     "unwrap_key",
     "unwrap_key_authenticated",

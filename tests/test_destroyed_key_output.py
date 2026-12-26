@@ -184,7 +184,7 @@ def _outcome(
 ) -> tuple[str, str | None]:
     module = _Module(name, fault)
     monkeypatch.setattr(probe, "gen_aes_key", lambda *_a, **_kw: _AES)
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_a, **_kw: (_EC_PUBLIC, _EC))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_a, **_kw: (_EC_PUBLIC, _EC))
     monkeypatch.setattr(probe, "gen_rsa_keypair", lambda *_a, **_kw: (_RSA_PUBLIC, _RSA))
     monkeypatch.setattr(probe, "open_in_probe", lambda *_a: (2, True))
     ctx: Any = SimpleNamespace(raw=module, sh=1, slot_id=0, cleanup=lambda: None)

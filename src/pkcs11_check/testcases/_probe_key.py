@@ -15,8 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.pack import attr_ulong
-from pkcs11_check.raw.recipes import gen_keypair, gen_secret_key
+from pkcs11_check.raw.recipes import gen_secret_key
 from pkcs11_check.raw.rv import NO_REASON_RVS, CkrAssertionError, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -24,7 +23,6 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCAPSULATE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
-    CKA_PARAMETER_SET,
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKK_AES,
@@ -33,7 +31,9 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKP_ML_KEM_768,
 )
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
+from pkcs11_check.testcases._usable_sizes import AES, ML_KEM, sized, with_usable_size
 
 if TYPE_CHECKING:
     from pkcs11_check.testcases._probes.session import ProbeContext
@@ -45,8 +45,6 @@ SECRET_KEY: dict[Any, Any] = {
     CKA_VALUE_LEN: 32,
     CKA_TOKEN: False,
 }
-#: The length of a ciphertext for the keys of `probe_ml_kem_keys`.
-ML_KEM_CIPHERTEXT_LEN = 1088
 #: Printed by a probe without a key: the function that did not make it, and its code.
 NO_KEY_PREFIX = "NO_KEY:"
 _NO_KEY = re.compile(rf"^{NO_KEY_PREFIX}(C_\w+):(0x[0-9a-f]+)$", re.MULTILINE)
@@ -74,28 +72,34 @@ def probe_aes_key(ctx: ProbeContext, *uses: int) -> int | None:
     """An AES session key for which the attributes ``uses`` are true, 0, or None: see `_make`."""
     assert ctx.sh is not None
     sh = ctx.sh
-    attrs: dict[Any, Any] = {CKA_KEY_TYPE: CKK_AES, CKA_VALUE_LEN: 32, CKA_TOKEN: False}
+    attrs: dict[Any, Any] = {CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
     attrs |= dict.fromkeys(uses, True)
-    return _make("C_GenerateKey", lambda: gen_secret_key(ctx.raw, sh, CKM_AES_KEY_GEN, attrs), 0)
+
+    def generate(bits: int) -> int:
+        return gen_secret_key(ctx.raw, sh, CKM_AES_KEY_GEN, {**attrs, CKA_VALUE_LEN: bits // 8})
+
+    return _make("C_GenerateKey", lambda: with_usable_size(AES, 256, generate, asked=uses)[1], 0)
 
 
 def probe_ml_kem_keys(ctx: ProbeContext) -> tuple[int, int] | None:
-    """The public and the private key of an ML-KEM-768 session key pair: see `_make`."""
+    """The public and the private key of an ML-KEM session key pair: see `_make`.
+
+    `ml_kem_ciphertext_len` is the length of a ciphertext for them.
+    """
     assert ctx.sh is not None
     sh = ctx.sh
-    public = [attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768)]
+
     return _make(
         "C_GenerateKeyPair",
-        lambda: gen_keypair(
+        lambda: gen_pqc_keypair(
             ctx.raw,
             sh,
             CKM_ML_KEM_KEY_PAIR_GEN,
-            public,
-            [],
+            CKP_ML_KEM_768,
             {CKA_ENCAPSULATE: True, CKA_TOKEN: False},
             {CKA_DECAPSULATE: True, CKA_TOKEN: False, CKA_EXTRACTABLE: False},
         ),
-        (0, 0),
+        sized(ML_KEM, CKP_ML_KEM_768, (0, 0)),  # its caller asks for the length
     )
 
 

@@ -23,14 +23,12 @@ from ctypes import byref
 from typing import Any, NoReturn
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.bootstrap import close_session_quietly
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf
 from pkcs11_check.raw.recipes import (
@@ -42,7 +40,6 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     find_objects_exhaustive,
     find_objects_if_offered,
-    gen_aes_key,
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
@@ -95,18 +92,20 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
     guard_so_lockout,
     resolve_so_pin,
     skip_if_so_pin_rejected,
 )
+from pkcs11_check.testcases._usable_sizes import AES, aes_len, gen_aes_key, normal_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_policy_enforcement,
@@ -411,7 +410,7 @@ class TestPublicSessionPrivateCreation:
                             CKA_KEY_TYPE: CKK_AES,
                             CKA_TOKEN: False,
                             CKA_PRIVATE: True,
-                            CKA_VALUE_LEN: 16,
+                            CKA_VALUE_LEN: aes_len(target),
                             CKA_LABEL: label,
                         },
                     )
@@ -466,15 +465,13 @@ class TestPublicSessionPrivateCreation:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("CKM_EC_KEY_PAIR_GEN not advertised")
         label = f"pub-derive-ecdh-{id(self)}"
-        curve_oid = encode_named_curve_parameters("secp256r1")
 
         try:
             # Setup on the logged-in fixture session: derive-capable public EC key.
             try:
-                pub, priv = gen_ec_keypair(
+                pub, priv = gen_nist_keypair(
                     rs.raw,
                     rs.sh,
-                    curve_oid,
                     public_attrs={CKA_TOKEN: True, CKA_PRIVATE: False, CKA_LABEL: label},
                     private_attrs={
                         CKA_TOKEN: True,
@@ -493,7 +490,7 @@ class TestPublicSessionPrivateCreation:
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub,
-                ec.SECP256R1(),
+                nist_curve(pub).host,
                 label="CKM_ECDH1_DERIVE: public-session peer public key",
             )
             peer_point = select_ecdh_point_form(
@@ -2504,7 +2501,7 @@ class TestSOPrivateCreation:
                 CKA_ENCRYPT: True,
                 CKA_DECRYPT: True,
                 CKA_KEY_TYPE: CKK_AES,
-                CKA_VALUE_LEN: 16,
+                CKA_VALUE_LEN: normal_size(rs, AES, 128) // 8,
                 CKA_TOKEN: False,
                 CKA_PRIVATE: False,
                 CKA_LABEL: control_label,
@@ -2524,7 +2521,7 @@ class TestSOPrivateCreation:
                 CKA_ENCRYPT: True,
                 CKA_DECRYPT: True,
                 CKA_KEY_TYPE: CKK_AES,
-                CKA_VALUE_LEN: 16,
+                CKA_VALUE_LEN: normal_size(rs, AES, 128) // 8,
                 CKA_TOKEN: False,
                 CKA_PRIVATE: True,
                 CKA_LABEL: negative_label,
@@ -2692,7 +2689,7 @@ class TestSOPrivateCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                     CKA_PRIVATE: False,
-                    CKA_VALUE_LEN: 16,
+                    CKA_VALUE_LEN: aes_len(target),
                     CKA_LABEL: control_label,
                 }
                 _qc10a_run_positive_leg(
@@ -2711,7 +2708,7 @@ class TestSOPrivateCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                     CKA_PRIVATE: True,
-                    CKA_VALUE_LEN: 16,
+                    CKA_VALUE_LEN: aes_len(target),
                     CKA_LABEL: negative_label,
                 }
                 _qc10a_run_negative_leg(
@@ -2854,7 +2851,7 @@ class TestUserPrivateCreationControls:
             CKA_ENCRYPT: True,
             CKA_DECRYPT: True,
             CKA_KEY_TYPE: CKK_AES,
-            CKA_VALUE_LEN: 16,
+            CKA_VALUE_LEN: normal_size(rs, AES, 128) // 8,
             CKA_TOKEN: False,
             CKA_PRIVATE: True,
             CKA_LABEL: _qc10a_unique_label("ugen-priv"),
@@ -2982,7 +2979,7 @@ class TestUserPrivateCreationControls:
                 CKA_KEY_TYPE: CKK_AES,
                 CKA_TOKEN: False,
                 CKA_PRIVATE: True,
-                CKA_VALUE_LEN: 16,
+                CKA_VALUE_LEN: aes_len(target),
                 CKA_LABEL: _qc10a_unique_label("uunwrap-priv"),
             }
             _qc10a_run_positive_leg(

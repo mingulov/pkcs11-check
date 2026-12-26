@@ -41,6 +41,8 @@ from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 from pkcs11_check.testcases.security import test_ffi_alignment
 
+pytestmark = pytest.mark.usefixtures("usual_sizes")
+
 _MECH_DESC = "1-byte-misaligned typed CK_MECHANISM_PTR (undefined behavior on dereference)"
 _SCALAR_DESC = (
     "1-byte-misaligned CK_ATTRIBUTE.pValue scalar storage (CK_VOID_PTR, ambiguous contract)"

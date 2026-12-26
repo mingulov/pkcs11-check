@@ -10,15 +10,8 @@ import ctypes
 from typing import Any
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    gen_ec_keypair,
-    gen_keypair,
-    gen_rsa_keypair,
-    sign_single,
-)
+from pkcs11_check.raw.pack import attr_bytes
+from pkcs11_check.raw.recipes import destroy_quietly, gen_keypair, sign_single
 from pkcs11_check.raw.types_std import (
     CK_AES_CCM_PARAMS,
     CK_AES_GCM_PARAMS,
@@ -38,7 +31,6 @@ from pkcs11_check.raw.types_std import (
     CKA_DERIVE,
     CKA_EC_PARAMS,
     CKA_ENCRYPT,
-    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE_LEN,
@@ -67,12 +59,15 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKZ_DATA_SPECIFIED,
 )
+from pkcs11_check.testcases._ec_export import nist_curve
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_pqc_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probes._ffi_length_base import (
     _derived_secret_key_template,
     _import_generic_secret_derive_key,
     _setup_reject_or_raise,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -152,11 +147,8 @@ def _run_ecdh_null_public_data(ctx: ProbeContext, extra: dict[str, Any]) -> None
     sh: int = ctx.sh
     raw = ctx.raw
 
-    curve_oid = encode_named_curve_parameters("secp256r1")
     try:
-        pub, priv = gen_ec_keypair(
-            raw, sh, curve_oid, private_attrs={CKA_DERIVE: True, CKA_TOKEN: False}
-        )
+        pub, priv = gen_nist_keypair(raw, sh, private_attrs={CKA_DERIVE: True, CKA_TOKEN: False})
     except AssertionError as exc:
         _setup_reject_or_raise(exc, KEYPAIR_RUNTIME_REJECT_RVS, "EC keypair generation rejected")
 
@@ -165,7 +157,7 @@ def _run_ecdh_null_public_data(ctx: ProbeContext, extra: dict[str, Any]) -> None
         params.kdf = CKD_NULL
         params.ulSharedDataLen = 0
         params.pSharedData = None
-        params.ulPublicDataLen = 65
+        params.ulPublicDataLen = 2 * nist_curve(priv).size + 1
         params.pPublicData = None
         mech = CK_MECHANISM()
         mech.mechanism = CKM_ECDH1_DERIVE
@@ -347,15 +339,13 @@ def _run_mldsa_empty_context(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
     message = b"ML-DSA empty context pointer crash probe"
     try:
-        pub, priv = gen_keypair(
+        pub, priv = gen_pqc_keypair(
             raw,
             sh,
             CKM_ML_DSA_KEY_PAIR_GEN,
-            pub_base=[attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65)],
-            priv_base=[],
-            public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
-            private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
-            pub_skip={CKA_PARAMETER_SET},
+            CKP_ML_DSA_65,
+            {CKA_VERIFY: True, CKA_TOKEN: False},
+            {CKA_SIGN: True, CKA_TOKEN: False},
         )
     except AssertionError as exc:
         _setup_reject_or_raise(

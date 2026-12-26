@@ -9,7 +9,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from ctypes import byref
 from typing import Any, NoReturn
 
@@ -34,7 +34,9 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
 from pkcs11_check.raw.recipes import (
     RSAUsage,
+    cut_short,
     decapsulate_key,
+    describe_request,
     destroy_quietly,
     encapsulate_key,
     gen_keypair,
@@ -105,9 +107,12 @@ from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfai
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._hidden_secret import HiddenSecret, hides_values, look_at, new_secret
+from pkcs11_check.testcases._key_pairs import discard_with
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
+from pkcs11_check.testcases._oaep import with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._usable_sizes import ML_KEM, key_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -351,10 +356,8 @@ def _generate_ml_kem_keypair(
     """Generate an ML-KEM key pair with encapsulate/decapsulate capabilities.
 
     :param param_set: Optional parameter set int value.
-        If None, defaults to CKP_ML_KEM_768.
+        If None, ML-KEM-768, or another set if the token does not have that one.
     """
-    effective_param = param_set if param_set is not None else CKP_ML_KEM_768
-
     public_attrs = {
         CKA_TOKEN: False,
     }
@@ -371,16 +374,27 @@ def _generate_ml_kem_keypair(
     if CKA_DECAPSULATE_OVERRIDE is not None:
         private_attrs[CKA_DECAPSULATE] = CKA_DECAPSULATE_OVERRIDE
 
-    return gen_keypair(
-        rs.raw,
-        rs.sh,
-        CKM_ML_KEM_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
-        priv_base=[],
-        public_attrs=public_attrs,
-        private_attrs=private_attrs,
-        pub_skip={CKA_PARAMETER_SET},
-    )
+    def generate(each: int) -> tuple[int, int]:
+        return gen_keypair(
+            rs.raw,
+            rs.sh,
+            CKM_ML_KEM_KEY_PAIR_GEN,
+            pub_base=[attr_ulong(CKA_PARAMETER_SET, each)],
+            priv_base=[],
+            public_attrs=public_attrs,
+            private_attrs=private_attrs,
+            pub_skip={CKA_PARAMETER_SET},
+        )
+
+    if param_set is not None:
+        return generate(param_set)
+    return with_usable_size(
+        ML_KEM,
+        CKP_ML_KEM_768,
+        generate,
+        asked=describe_request(public_attrs, private_attrs),
+        discard=discard_with(rs.raw, rs.sh),
+    )[1]
 
 
 def _encap_attrs(
@@ -540,10 +554,6 @@ def _encapsulate_aes_key(rs: Any, public_key: int, attrs: dict[int, Any]) -> tup
 
 class TestMLKEMKeyGeneration:
     """ML-KEM key pair generation tests."""
-
-    def test_ml_kem_available(self, p11_module_session: Any) -> None:
-        """Check that ML_KEM mechanism is available."""
-        _skip_if_no_ml_kem(p11_module_session)
 
     def test_ml_kem_keypair_gen(self, p11_module_session: Any) -> None:
         """Generate an ML-KEM key pair."""
@@ -1028,6 +1038,13 @@ _HOST_PRIVATE_KEYS: dict[str, Any] = {
 }
 
 
+# The sets of them that a key of the module can have, with the name of the class of the host.
+_HOST_PUBLIC_KEYS: dict[int, tuple[str, str]] = {
+    int(CKP_ML_KEM_768): ("ML-KEM-768", "MLKEM768PublicKey"),
+    int(CKP_ML_KEM_1024): ("ML-KEM-1024", "MLKEM1024PublicKey"),
+}
+
+
 def _skip_without_ml_kem_on_the_host() -> NoReturn:
     pytest.skip("the Python package cryptography has no ML-KEM on this host")
 
@@ -1049,6 +1066,10 @@ class TestMLKEMWithAnotherImplementation:
         pub, priv = _generate_ml_kem_keypair(rs)
         opened = changed = 0
         try:
+            made = int(key_size(ML_KEM, pub))
+            if made not in _HOST_PUBLIC_KEYS:
+                pytest.skip("the token has only ML-KEM-512, and the host library has no such set")
+            name, host_class = _HOST_PUBLIC_KEYS[made]
             public = _read_attr_or_record(
                 rs.raw,
                 rs.sh,
@@ -1060,7 +1081,9 @@ class TestMLKEMWithAnotherImplementation:
             if public is MISSING_ATTRIBUTE:
                 return
             try:
-                secret, ciphertext = mlkem.MLKEM768PublicKey.from_public_bytes(public).encapsulate()
+                secret, ciphertext = (
+                    getattr(mlkem, host_class).from_public_bytes(public).encapsulate()
+                )
             except UnsupportedAlgorithm:
                 _skip_without_ml_kem_on_the_host()
             except ValueError as exc:
@@ -1071,7 +1094,7 @@ class TestMLKEMWithAnotherImplementation:
                     operation="C_GenerateKeyPair",
                     mechanism="CKM_ML_KEM_KEY_PAIR_GEN",
                     summary=(
-                        f"the generated public key of {len(public)} bytes is no ML-KEM-768 key "
+                        f"the generated public key of {len(public)} bytes is no {name} key "
                         f"for another implementation: {exc}"
                     ),
                 )
@@ -1085,7 +1108,7 @@ class TestMLKEMWithAnotherImplementation:
                 assert_correct(
                     actual=actual,
                     expected=expected,
-                    label="ML-KEM-768 secret from a ciphertext of another implementation",
+                    label=f"{name} secret from a ciphertext of another implementation",
                     operation="C_DecapsulateKey",
                     mechanism="CKM_ML_KEM",
                 )
@@ -1747,7 +1770,7 @@ class TestMLKEMNegative:
                 _encap_attrs(),
                 "negative-test setup encapsulate",
             )
-            short_ct = ct[:-1]
+            short_ct = cut_short(ct, len(ct) - 1)
             handle = CK_OBJECT_HANDLE(0)
             mech = mech_simple(CKM_ML_KEM)
             tmpl = template(
@@ -2038,7 +2061,7 @@ class TestMLKEMNegative:
         """ML-KEM mechanisms should reject RSA/other keys."""
         rs = p11_module_session
         _skip_if_no_ml_kem(rs)
-        from pkcs11_check.raw.recipes import gen_aes_key
+        from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
         key = gen_aes_key(rs.raw, rs.sh, 256)
         try:
@@ -2085,6 +2108,9 @@ class _EcdhKem:
     opened_lengths: tuple[int | None, ...] = (32,)
     _curve = ec.SECP256R1()
     _curve_name = encode_named_curve_parameters("secp256r1")
+
+    def with_hash(self, use: Callable[[Any], Any]) -> Any:
+        return use(self)
 
     def params(self) -> PackedMechanism:
         packed = mech_ecdh(self.mechanism, kdf=CKD_NULL, public_data=b"")
@@ -2140,13 +2166,25 @@ class _RsaKem:
     #: As for C_UnwrapKey, the ciphertext gives the length, and a strict module refuses another.
     opened_lengths: tuple[int | None, ...] = (None, 32)
 
-    def __init__(self, mechanism: CKM, name: str, scheme: Any) -> None:
+    def __init__(
+        self, mechanism: CKM, name: str, scheme: Any, packed: PackedMechanism | None = None
+    ) -> None:
         self.mechanism, self.name, self._scheme = mechanism, name, scheme
+        self._packed = packed
 
     def params(self) -> PackedMechanism:
         if self.mechanism == CKM_RSA_PKCS:
             return mech_simple(self.mechanism)
-        return mech_oaep(self.mechanism, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
+        return self._packed or mech_oaep(self.mechanism, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
+
+    def with_hash(self, use: Callable[[Any], Any]) -> Any:
+        """``use`` with this KEM, or for OAEP with the hash that the token takes."""
+        if self.mechanism == CKM_RSA_PKCS:
+            return use(self)
+        return with_usable_oaep(
+            lambda oaep: use(_RsaKem(self.mechanism, self.name, oaep.padding, oaep.packed)),
+            asked="a KEM",
+        )[1]
 
     def host_key(self) -> rsa.RSAPrivateKey:
         return rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -2180,7 +2218,7 @@ class _RsaKem:
         return key.decrypt(ciphertext, self._scheme)
 
 
-# Every token with OAEP has SHA-1 for it, and it is safe there.
+# The usual hash of OAEP, and safe there. A token that refuses it gets another (`with_hash`).
 _OAEP = padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)  # nosec B303
 _CLASSICAL_KEMS: tuple[Any, ...] = (
     _EcdhKem(),
@@ -2223,8 +2261,13 @@ class TestClassicalKEMWithAnotherImplementation:
         public = shared = 0
         try:
             public = kem.import_public(rs, host_key)
-            shared, ciphertext = _encapsulate(
-                rs, public, kem.mechanism, _encap_attrs(CKK_GENERIC_SECRET), kem.params()
+            kem, (shared, ciphertext) = kem.with_hash(
+                lambda each: (
+                    each,
+                    _encapsulate(
+                        rs, public, each.mechanism, _encap_attrs(CKK_GENERIC_SECRET), each.params()
+                    ),
+                )
             )
             try:
                 expected = kem.open(host_key, ciphertext)
@@ -2252,15 +2295,21 @@ class TestClassicalKEMWithAnotherImplementation:
         public, private = kem.generate(rs)
         opened = 0
         try:
-            secret, ciphertext = kem.seal(kem.read_public(rs, public))
-            try:
-                opened, _ = negotiate_request(
+            host_public = kem.read_public(rs, public)
+
+            def open_in_module(each: Any) -> tuple[bytes, int]:
+                secret, ciphertext = each.seal(host_public)
+                handle, _ = negotiate_request(
                     lambda attrs: _decapsulate(
-                        rs, private, kem.mechanism, ciphertext, attrs, kem.params()
+                        rs, private, each.mechanism, ciphertext, attrs, each.params()
                     ),
-                    [_encap_attrs(CKK_GENERIC_SECRET, length) for length in kem.opened_lengths],
-                    label=f"CKM_{kem.name} decapsulate",
+                    [_encap_attrs(CKK_GENERIC_SECRET, length) for length in each.opened_lengths],
+                    label=f"CKM_{each.name} decapsulate",
                 )
+                return secret, handle
+
+            try:
+                secret, opened = kem.with_hash(open_in_module)
             except CkrAssertionError as exc:
                 fail_if_called_invalid(
                     exc,

@@ -86,7 +86,8 @@ def test_an_exit_while_the_module_is_unloaded_is_a_crash(
     """Also with a code that this tool uses itself."""
     status, payload, _shown = _run(tmp_path, UNLOADED.replace("CODE", str(code)), granularity)
     summary = payload["summary"]
-    assert (status, summary["crashed"], summary["passed"]) == (1, 1, 2)
+    # The process of one test: the test counts once, as the crash.
+    assert (status, summary["crashed"], summary["passed"]) == (1, 1, 1 + (granularity != "test"))
     assert (summary["failed"], summary["error"], summary["incomplete"]) == (0, 0, False)
     assert f"exit code {code}" in json.dumps(payload["units"])
 

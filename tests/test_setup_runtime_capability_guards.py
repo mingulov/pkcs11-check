@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import (
     _block_cipher,
     _login_state,
+    _oaep,
     _rsa_export,
     conftest,
     test_access,
@@ -1419,6 +1420,7 @@ def test_ro_session_setup_aes_keygen_reject_is_xfail(
         )
 
 
+@pytest.mark.usefixtures("usual_sizes")
 def test_ro_session_negative_aes_operation_reject_is_xfail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2314,11 +2316,7 @@ def test_crossverify_missing_rsa_private_attrs_are_xfail(
         "gen_rsa_keypair",
         lambda *_args, **_kwargs: (1, 2),
     )
-    monkeypatch.setattr(
-        test_crossverify_extended,
-        "encrypt_single",
-        lambda *_args, **_kwargs: b"ct",
-    )
+    monkeypatch.setattr(_oaep, "encrypt_single", lambda *_args, **_kwargs: b"ct")
     monkeypatch.setattr(
         _rsa_export,
         "read_attributes",

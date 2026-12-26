@@ -464,6 +464,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     matters for `--isolation none`, where pytest.main() runs inside the CLI process: a
     self-exit there would skip results.json assembly and produce no output at all.
     """
+    device_gone.note_time_limit(settings.timeout)
     if not os.environ.get(UNIT_CHILD_ENV):
         if settings.method == "thread" and settings.timeout > 0:
             child_progress.note_timeout_exit(settings.timeout)
@@ -478,6 +479,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
 
 
 def pytest_timeout_cancel_timer(item: Any) -> bool | None:
+    device_gone.note_time_limit(None)
     timer = getattr(item, "_pkcs11_check_timeout_timer", None)
     if timer is None:
         return None

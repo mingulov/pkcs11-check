@@ -66,7 +66,7 @@ from pkcs11_check.raw.bootstrap import (
     resolve_slot_id,
 )
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, template
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -87,6 +87,7 @@ from pkcs11_check.testcases._probes._emit import GRANDCHILD_COVERAGE_ENV, HARNES
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._subprocess_preamble import ingest_subprocess_coverage
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: Bound on the inherited fork child's lifetime; the outer probe timeout is 15 s.
 _FORK_CHILD_TIMEOUT_S = 10.0

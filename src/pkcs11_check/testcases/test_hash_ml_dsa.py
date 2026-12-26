@@ -17,16 +17,13 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_hash_sign_context
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_keypair,
     sign_single,
     verify_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
@@ -54,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     hash_ml_dsa_mu,
@@ -62,10 +60,11 @@ from pkcs11_check.testcases._local_verify import (
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._usable_sizes import ML_DSA, key_size
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = [pytest.mark.pqc]
-# Availability checks do not require key generation. Gate each item below.
+# Each test skips for itself: there is no gate for the whole module.
 
 _MESSAGE = b"HashML-DSA pre-hash signature test message 2026"
 
@@ -102,25 +101,21 @@ def _skip_if_no(rs: Any, mech_name: str) -> None:
         pytest.skip(f"CKM_{mech_name} not supported by module")
 
 
-def _generate_ml_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[int, int]:
-    """Generate an ML-DSA key pair for HashML-DSA sign/verify."""
-    effective_param = param_set if param_set is not None else CKP_ML_DSA_65
-    return gen_keypair(
+def _generate_ml_dsa_keypair(rs: Any) -> tuple[int, int]:
+    """Generate an ML-DSA key pair for HashML-DSA sign/verify: of `_parameter_set`."""
+    return gen_pqc_keypair(
         rs.raw,
         rs.sh,
         CKM_ML_DSA_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
-        priv_base=[],
-        public_attrs={
-            CKA_VERIFY: True,
-            CKA_TOKEN: False,
-        },
-        private_attrs={
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-        },
-        pub_skip={CKA_PARAMETER_SET},
+        CKP_ML_DSA_65,
+        {CKA_VERIFY: True, CKA_TOKEN: False},
+        {CKA_SIGN: True, CKA_TOKEN: False},
     )
+
+
+def _parameter_set(key: int) -> int:
+    """The set of ``key``: ML-DSA-65, or what the token took instead."""
+    return int(key_size(ML_DSA, key))
 
 
 def _hash_message(hash_name: str) -> bytes:
@@ -154,10 +149,10 @@ def _check_signature(
     """
     label = f"CKM_{name} with {hash_name}"
     value = read_value_if_given(rs, public_key, label=f"{label}: public key")
-    known = value is not None and len(value) == ml_dsa_public_key_length(CKP_ML_DSA_65)
+    known = value is not None and len(value) == ml_dsa_public_key_length(_parameter_set(public_key))
     mu = hash_ml_dsa_mu(value, hash_name, message) if known and value is not None else b""
     host_verified = require_ml_dsa_signature(
-        CKP_ML_DSA_65,
+        _parameter_set(public_key),
         value,
         mu,
         sig,
@@ -176,10 +171,6 @@ class TestHashMLDSAGeneric:
     This mechanism requires a CK_HASH_SIGN_ADDITIONAL_CONTEXT parameter
     that specifies which hash algorithm to use.
     """
-
-    def test_mechanism_available(self, p11_module_session: Any) -> None:
-        """Check that CKM_HASH_ML_DSA is advertised by the module."""
-        _skip_if_no(p11_module_session, "HASH_ML_DSA")
 
     # Exercise the provider's hash-dispatch branch in the generic prehash path
     # across the SHA-2 sizes and the SHA-3 family, not just SHA-256.
@@ -239,11 +230,6 @@ class TestHashMLDSAVariants:
     pContext=NULL, ulContextLen=0), so we call sign/verify without
     mechanism_param.
     """
-
-    @pytest.mark.parametrize("mech_attr", _VARIANT_NAMES)
-    def test_mechanism_available(self, p11_module_session: Any, mech_attr: str) -> None:
-        """Check that the hash-specific HASH_ML_DSA variant is advertised."""
-        _skip_if_no(p11_module_session, mech_attr)
 
     @pytest.mark.parametrize("mech_attr", _VARIANT_NAMES)
     def test_sign_verify_roundtrip(self, p11_module_session: Any, mech_attr: str) -> None:

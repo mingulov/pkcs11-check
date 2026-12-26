@@ -3090,7 +3090,8 @@ def test_qc3b_reauth_missing_rsa_mechanism_skips() -> None:
 
 def test_qc3b_reauth_keygen_refused_voids() -> None:
     """I1: a refused RSA keygen voids the leg (sanctioned setup shape)."""
-    fake = _CopyFake(copy_mode="ignore", keypair_script=[_ATTR_VALUE_INVALID])
+    every_size = [_ATTR_VALUE_INVALID] * 3
+    fake = _CopyFake(copy_mode="ignore", keypair_script=every_size)
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     record = _assert_xfail_record("not_operational")
     assert record.kind == "metadata", record.kind

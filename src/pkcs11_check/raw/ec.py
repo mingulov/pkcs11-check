@@ -85,10 +85,18 @@ def encode_edwards_curve_name_parameters(name: str) -> bytes:
     return bytes([0x13, len(raw)]) + raw
 
 
-#: The two ways to name an Edwards curve give different names.
+#: The curveName strings, and the names that the OIDs of the same curves have here
+#: (RFC 8032 and RFC 7748, and RFC 8410; v3.2 sections 6.3.5 to 6.3.8).
+_CURVE_NAME_STRINGS: dict[str, str] = {
+    "edwards25519": "ed25519",
+    "edwards448": "ed448",
+    "curve25519": "x25519",
+    "curve448": "x448",
+}
+
 _NAMES: dict[bytes, str] = {
     **{oid: name for name, oid in _CURVE_OIDS.items()},
-    **{encode_edwards_curve_name_parameters(name): name for name in _EDWARDS_CURVE_NAMES},
+    **{bytes([0x13, len(name)]) + name.encode(): name for name in _CURVE_NAME_STRINGS},
 }
 
 
@@ -100,16 +108,13 @@ def named_curve(ec_params: bytes) -> str | None:
 def same_curve(one: bytes, other: bytes) -> bool:
     """Whether two CKA_EC_PARAMS name the same curve.
 
-    An Edwards curve may be given by its OID or by its name (v3.2 section 6.3.5). The standard
-    calls the keys of the two kinds incompatible, though the curve is the same.
+    An Edwards or Montgomery curve may be given by its OID or by its name. The standard calls
+    the keys of the two kinds incompatible, though the curve is the same.
     """
     names = [named_curve(params) for params in (one, other)]
-    first, second = (_OID_NAMES_OF_EDWARDS.get(name or "", name) for name in names)
+    first, second = (_CURVE_NAME_STRINGS.get(name or "", name) for name in names)
     return first is not None and first == second
 
-
-#: The names that the OIDs of the Edwards curves have here.
-_OID_NAMES_OF_EDWARDS = {"edwards25519": "ed25519", "edwards448": "ed448"}
 
 __all__ = [
     "encode_edwards_curve_name_parameters",

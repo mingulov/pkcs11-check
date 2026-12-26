@@ -11,13 +11,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.api import MissingExportError
-from pkcs11_check.raw.recipes import (
-    create_object,
-    destroy_quietly,
-    gen_aes_key,
-    gen_rsa_keypair,
-    generate_random,
-)
+from pkcs11_check.raw.recipes import create_object, destroy_quietly, generate_random
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -39,8 +33,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok, judge_repeated_call
 from pkcs11_check.testcases.conftest import classify_refusal, reject_or_classify
 

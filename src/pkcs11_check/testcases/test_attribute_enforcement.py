@@ -20,7 +20,6 @@ from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     destroy_quietly,
-    gen_rsa_keypair,
     read_attributes,
     set_attributes,
     sign_single,
@@ -69,7 +68,8 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
-from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -725,6 +725,7 @@ class TestDestroyable:
             purpose="CKA_DESTROYABLE=False setup",
         )
 
+        gone = False
         try:
             attrs = _read_attributes_or_xfail(
                 rs.raw,
@@ -761,6 +762,7 @@ class TestDestroyable:
             )
 
             rv = rs.raw.C_DestroyObject(rs.sh, key)
+            gone = rv == CKR_OK
             classify_negative_rv(
                 rv,
                 (CKR_ACTION_PROHIBITED,),
@@ -768,7 +770,8 @@ class TestDestroyable:
                 kind="policy",
             )
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            if not gone:
+                destroy_quietly(rs.raw, rs.sh, key)
 
     def test_destroyable_true_allows_destroy(self, p11_raw_session: Any) -> None:
         """C_DestroyObject should succeed when CKA_DESTROYABLE=True."""
@@ -779,9 +782,11 @@ class TestDestroyable:
             attrs={CKA_DESTROYABLE: True, CKA_TOKEN: False},
             purpose="CKA_DESTROYABLE=True setup",
         )
+        gone = False
         try:
             try:
                 rv = rs.raw.C_DestroyObject(rs.sh, key)
+                gone = rv == CKR_OK
                 expect_rv(rv, CKR_OK, context="C_DestroyObject on CKA_DESTROYABLE=True key")
             except CkrAssertionError as e:
                 xfail_if_known_ckr(
@@ -790,7 +795,8 @@ class TestDestroyable:
                     "C_DestroyObject on CKA_DESTROYABLE=True key is not operational",
                 )
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            if not gone:
+                destroy_quietly(rs.raw, rs.sh, key)
 
 
 class TestTokenAttributePromotion:
@@ -1561,6 +1567,7 @@ def _why_login_is_not_checked(rs: Any, key: int) -> str | None:
                     _cancel_operation(rs.raw, rs.sh, int(CKF_SIGN))
             if rv == CKR_OK:
                 _fail_signed_without_login(
+                    key,
                     int(length.value),
                     mechanism=f"CKM_{name}",
                     summary="the key reports CKA_ALWAYS_AUTHENTICATE TRUE but signs without the "
@@ -1574,24 +1581,24 @@ def _why_login_is_not_checked(rs: Any, key: int) -> str | None:
     return reason
 
 
-def _fail_signed_without_login(length: int, *, mechanism: str, summary: str) -> NoReturn:
-    """The verdict on CKR_OK from C_Sign for a key of 2048 bits that wants a login first."""
+def _fail_signed_without_login(key: int, length: int, *, mechanism: str, summary: str) -> NoReturn:
+    """The verdict on CKR_OK from C_Sign for a key that wants a login first."""
     detail = {
         "attribute": CKA_ALWAYS_AUTHENTICATE,
         "producer_operation": "C_GenerateKeyPair",
         "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
     }
-    if length != 256:
+    if length != rsa_len(key):
         fail_as(
             "wrong_result",
             kind="crypto",
             label="CKA_ALWAYS_AUTHENTICATE:first-sign-without-reauth",
             operation="C_Sign",
             mechanism=mechanism,
-            detail={**detail, "expected_length": 256, "actual_length": length},
+            detail={**detail, "expected_length": rsa_len(key), "actual_length": length},
             summary=(
                 "C_Sign without context-specific login returned CKR_OK "
-                "but produced an empty or malformed RSA-2048 signature"
+                "but produced an empty or malformed RSA signature"
             ),
         )
     fail_as(
@@ -1910,6 +1917,7 @@ class TestAlwaysAuthenticate:
                     ),
                 )
             _fail_signed_without_login(
+                priv,
                 len(sig),
                 mechanism="CKM_RSA_PKCS",
                 summary=(

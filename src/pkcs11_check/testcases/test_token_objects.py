@@ -30,7 +30,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     find_objects,
-    gen_aes_key,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -48,6 +47,7 @@ from pkcs11_check.testcases._asked_attributes import must_be_as_asked
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import open_in_place
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_lifecycle_refusal,

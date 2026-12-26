@@ -23,7 +23,6 @@ from pkcs11_check.raw.recipes import (
     destroy_object,
     destroy_quietly,
     digest_single,
-    gen_aes_key,
     generate_random,
     input_random_bytes,
     read_attributes,
@@ -82,6 +81,7 @@ from pkcs11_check.testcases._rsa_rejection import (
     sample_evidence,
 )
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -118,13 +118,9 @@ _DECRYPT_GARBAGE_RVS = {
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 }
 
-#: Fixed-garbage probe width: the 256 zero bytes are both the ciphertext and
-#: the output capacity (RSA-2048, so the mechanism maximum is 256 - 11 = 245).
-_GARBAGE_CAPACITY = 256
-
 
 def _fail_garbage_overrun(
-    *, first: V15Attempt, repeat: V15Attempt | None, bad_label: str
+    key: int, *, first: V15Attempt, repeat: V15Attempt | None, bad_label: str
 ) -> NoReturn:
     """Terminal ``wrong_result`` for an impossible garbage length claim.
 
@@ -148,7 +144,7 @@ def _fail_garbage_overrun(
             "attempt": bad_label,
             "reported": bad.reported_len,
             "capacity": bad.capacity,
-            "mechanism_max": _GARBAGE_CAPACITY - 11,
+            "mechanism_max": rsa_len(key) - 11,
             "first": attempt_evidence(first),
             "repeat": None if repeat is None else attempt_evidence(repeat),
         },
@@ -438,7 +434,7 @@ class TestInvalidOperations:
             needs=KeyUse.DECRYPT,
         )
         try:
-            garbage = bytes(_GARBAGE_CAPACITY)
+            garbage = bytes(rsa_len(priv))
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)
             if rv != CKR_OK:
@@ -451,8 +447,8 @@ class TestInvalidOperations:
                 )
                 return
             in_buf = (ctypes.c_ubyte * len(garbage))(*garbage)
-            out_len = CK_ULONG(_GARBAGE_CAPACITY)
-            out_buf = (ctypes.c_ubyte * _GARBAGE_CAPACITY)()
+            out_len = CK_ULONG(rsa_len(priv))
+            out_buf = (ctypes.c_ubyte * rsa_len(priv))()
             rv = rs.raw.C_Decrypt(
                 rs.sh,
                 in_buf,
@@ -467,11 +463,11 @@ class TestInvalidOperations:
                     phase="output",
                     init_rv=int(CKR_OK),
                     reported_len=reported,
-                    capacity=_GARBAGE_CAPACITY,
-                    output=bytes(out_buf[:reported]) if reported <= _GARBAGE_CAPACITY else None,
+                    capacity=rsa_len(priv),
+                    output=bytes(out_buf[:reported]) if reported <= rsa_len(priv) else None,
                 )
-                if reported > _GARBAGE_CAPACITY:
-                    _fail_garbage_overrun(first=first, repeat=None, bad_label="first")
+                if reported > rsa_len(priv):
+                    _fail_garbage_overrun(priv, first=first, repeat=None, bad_label="first")
                 # The first attempt's k-11 verdict floor is validated BEFORE
                 # the risky repeat, so a repeat fault cannot erase an
                 # established malformed-length finding (AMEND-1). The repeat
@@ -504,7 +500,7 @@ class TestInvalidOperations:
                         "not a proved plaintext exposure",
                         detail={
                             "reported": reported,
-                            "capacity": _GARBAGE_CAPACITY,
+                            "capacity": rsa_len(priv),
                             "mechanism_max": len(garbage) - 11,
                             "sample": sample_evidence(floor_obs),
                         },
@@ -517,8 +513,8 @@ class TestInvalidOperations:
                 if rv2 != CKR_OK:
                     repeat_attempt = V15Attempt(rv=int(rv2), phase="init", init_rv=int(rv2))
                 else:
-                    out_len2 = CK_ULONG(_GARBAGE_CAPACITY)
-                    out_buf2 = (ctypes.c_ubyte * _GARBAGE_CAPACITY)()
+                    out_len2 = CK_ULONG(rsa_len(priv))
+                    out_buf2 = (ctypes.c_ubyte * rsa_len(priv))()
                     rv2 = rs.raw.C_Decrypt(
                         rs.sh,
                         in_buf,
@@ -539,14 +535,14 @@ class TestInvalidOperations:
                             phase="output",
                             init_rv=int(CKR_OK),
                             reported_len=reported2,
-                            capacity=_GARBAGE_CAPACITY,
+                            capacity=rsa_len(priv),
                             output=bytes(out_buf2[:reported2])
-                            if reported2 <= _GARBAGE_CAPACITY
+                            if reported2 <= rsa_len(priv)
                             else None,
                         )
-                        if reported2 > _GARBAGE_CAPACITY:
+                        if reported2 > rsa_len(priv):
                             _fail_garbage_overrun(
-                                first=first, repeat=repeat_bad, bad_label="repeat"
+                                priv, first=first, repeat=repeat_bad, bad_label="repeat"
                             )
                         repeat_attempt = repeat_bad
                 obs = observe_v15_sample(
@@ -745,7 +741,7 @@ class TestEmptyInputs:
             # Two-call pattern: query length, then sign
             out_len = CK_ULONG(0)
             rv = rs.raw.C_Sign(rs.sh, None, 0, None, byref(out_len))
-            if rv == CKR_OK and out_len.value == 256:
+            if rv == CKR_OK and out_len.value == rsa_len(priv):
                 out_buf = (ctypes.c_ubyte * out_len.value)()
                 rv = rs.raw.C_Sign(
                     rs.sh,
@@ -755,7 +751,7 @@ class TestEmptyInputs:
                     byref(out_len),
                 )
                 if rv == CKR_OK:
-                    assert out_len.value == 256  # RSA-2048 signature
+                    assert out_len.value == rsa_len(priv)
                 else:
                     _xfail_on_empty_input_reject(
                         rv,
@@ -764,8 +760,8 @@ class TestEmptyInputs:
                         mechanism="SHA256_RSA_PKCS",
                     )
             elif rv == CKR_OK:
-                # CKR_OK with a zero (or short) length query: an RSA-2048
-                # signature is exactly 256 bytes -- wrong output, not a pass.
+                # CKR_OK with a zero (or short) length query: an RSA signature is
+                # as long as the modulus -- wrong output, not a pass.
                 classify(
                     "wrong_result",
                     kind="crypto",
@@ -774,7 +770,7 @@ class TestEmptyInputs:
                     mechanism="SHA256_RSA_PKCS",
                     actual=f"{out_len.value} bytes",
                     summary="signature length query for empty input must report "
-                    f"256 bytes, got {out_len.value} bytes",
+                    f"{rsa_len(priv)} bytes, got {out_len.value} bytes",
                 )
             else:
                 _xfail_on_empty_input_reject(

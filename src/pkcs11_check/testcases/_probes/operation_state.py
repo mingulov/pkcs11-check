@@ -31,7 +31,7 @@ from typing import Any
 
 from pkcs11_check.raw import CK_ATTRIBUTE_PTR, CK_MECHANISM, CK_OBJECT_HANDLE
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
-from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
+from pkcs11_check.raw.pack import attr_bool, attr_ulong
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -39,12 +39,10 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
     CKA_TOKEN,
-    CKA_VALUE_LEN,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKK_AES,
     CKM_AES_CBC,
-    CKM_AES_KEY_GEN,
     CKM_SHA256,
     CKO_SECRET_KEY,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -52,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_STATE_UNSAVEABLE,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key
 
 _CROSS_SESSION_PART1 = b"cross-session data"
 _CROSS_SESSION_PART2 = b"cross-session continuation"
@@ -288,20 +287,17 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     part1_buf = _byte_array(part1)
     part2_buf = _byte_array(part2)
 
-    # Build AES key-gen template
-    attrs = template(
+    h_key = CK_OBJECT_HANDLE(0)
+    rv, h_key.value = ask_for_aes_key(
+        raw,
+        sh,
+        256,
         attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
         attr_ulong(CKA_KEY_TYPE, CKK_AES),
-        attr_ulong(CKA_VALUE_LEN, 32),
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
     )
-
-    kg_mech = mech_simple(CKM_AES_KEY_GEN)
-
-    h_key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, kg_mech.byref(), _template_ptr(attrs), attrs.count, byref(h_key))
     if rv in (CKR_FUNCTION_NOT_SUPPORTED,):
         print(f"CKR:GenerateKey:0x{rv:08x}")
         return
@@ -454,4 +450,4 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
-    probe_main(_main, level=Level.LOGIN)
+    probe_main(_main, level=Level.LOGIN, bad_arguments=False)

@@ -22,11 +22,9 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import destroy_quietly, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -45,14 +43,11 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
-from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
+from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
 from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
-from pkcs11_check.testcases.conftest import gen_ec_keypair_or_xfail, xfail_if_known_ckr
+from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail, xfail_if_known_ckr
 
 pytestmark = pytest.mark.security
-
-# P-256 (secp256r1) group order — NIST FIPS 186-5 / SEC 2 §2.4.2 public constant.
-_P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 
 # Fixed 32-byte test message digest (SHA-256 of a deterministic string).
 _DATA = hashlib.sha256(b"pkcs11-check:ecdsa-low-s-posture-probe").digest()
@@ -109,12 +104,14 @@ class TestEcdsaLowSPosture:
         pub: int | None = None
         priv: int | None = None
         try:
-            pub, priv = gen_ec_keypair_or_xfail(
+            pub, priv = gen_nist_keypair_or_xfail(
                 rs,
-                encode_named_curve_parameters("secp256r1"),
                 public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
                 private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
             )
+
+            curve = nist_curve(pub)
+            width = 2 * curve.size
 
             try:
                 sig = sign_single(
@@ -123,7 +120,7 @@ class TestEcdsaLowSPosture:
                     priv,
                     CKM_ECDSA,
                     _DATA,
-                    output_size_hint=64,
+                    output_size_hint=width,
                 )
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(
@@ -132,40 +129,40 @@ class TestEcdsaLowSPosture:
                     "CKM_ECDSA advertised but sign is not operational",
                 )
 
-            if len(sig) != 64:
+            if len(sig) != width:
                 fail_as(
                     "wrong_result",
                     kind="crypto",
                     label="CKM_ECDSA signature length",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    expected="64 bytes",
+                    expected=f"{width} bytes",
                     actual=f"{len(sig)} bytes",
                     summary=(
-                        "CKM_ECDSA returned an unexpected P-256 signature length: "
-                        f"got {len(sig)}, expected 64"
+                        f"CKM_ECDSA returned an unexpected {curve.host.name} signature length: "
+                        f"got {len(sig)}, expected {width}"
                     ),
                 )
 
             public_key = read_ec_public_key_or_xfail(
-                rs, pub, ec.SECP256R1(), label="CKM_ECDSA low-s posture"
+                rs, pub, curve.host, label="CKM_ECDSA low-s posture"
             )
-            if not ecdsa_local_prehashed(public_key, _DATA, sig, hashes.SHA256(), 32):
+            if not ecdsa_local_prehashed(public_key, _DATA, sig, hashes.SHA256(), curve.size):
                 fail_as(
                     "wrong_result",
                     kind="crypto",
                     label="CKM_ECDSA signature",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
-                    summary="CKM_ECDSA returned a P-256 signature that does not verify on the "
+                    summary="CKM_ECDSA returned a signature that does not verify on the "
                     "host with the public key of the module",
                 )
 
-            # --- Parse raw r || s (each 32 bytes, big-endian) ---
-            r = int.from_bytes(sig[:32], "big")
-            s = int.from_bytes(sig[32:], "big")
+            # --- Parse raw r || s (each as long as a coordinate, big-endian) ---
+            r = int.from_bytes(sig[: curve.size], "big")
+            s = int.from_bytes(sig[curve.size :], "big")
 
-            half_n = _P256_N // 2
+            half_n = curve.order // 2
 
             # --- Record low-s posture ---
             test_id = "TestEcdsaLowSPosture.test_low_s_and_malleability"
@@ -186,8 +183,8 @@ class TestEcdsaLowSPosture:
                 )
 
             # --- Construct the malleable twin (r, n-s) and probe C_Verify ---
-            s2 = _P256_N - s
-            sig2 = r.to_bytes(32, "big") + s2.to_bytes(32, "big")
+            s2 = curve.order - s
+            sig2 = r.to_bytes(curve.size, "big") + s2.to_bytes(curve.size, "big")
 
             twin_accepted = _module_verifies(rs, pub, sig2, "malleable-twin")
 

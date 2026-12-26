@@ -36,7 +36,7 @@ import ctypes
 from typing import Any
 
 import pkcs11_check.raw.types_std as _types_std
-from pkcs11_check.raw.recipes import destroy_quietly, encapsulate_key, gen_aes_key, gen_rsa_keypair
+from pkcs11_check.raw.recipes import destroy_quietly, encapsulate_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_GCM_PARAMS,
@@ -54,7 +54,6 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
-    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE,
@@ -75,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
@@ -84,6 +84,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     hostile_unbacked_region,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, normal_size
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -218,66 +219,27 @@ def _create_data_object(ctx: ProbeContext) -> int | None:
 
 
 def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
-    """Generate an ML-KEM-768 session keypair for KEM template-count overflow probes.
+    """Generate an ML-KEM session keypair for KEM template-count overflow probes.
 
     Returns (pub_handle, priv_handle) on success.  On setup failure prints
     SETUP_XFAIL and returns None so the caller can return immediately.
     """
-    raw = ctx.raw
     assert ctx.sh is not None
-    sh: int = ctx.sh
-
-    param_set = CK_ULONG(CKP_ML_KEM_768)
-    pub_encapsulate = ctypes.c_ubyte(1)
-    pub_token = ctypes.c_ubyte(0)
-    priv_decapsulate = ctypes.c_ubyte(1)
-    priv_token = ctypes.c_ubyte(0)
     # NOTE (fw#117): no CKA_SENSITIVE request -- the pair is never read,
     # so the token chooses sensitivity. Asking FALSE fails on
     # always-sensitive modules (cf. fe177ee8).
-    priv_extractable = ctypes.c_ubyte(0)
-
-    def _set_bool_attr(attr: CK_ATTRIBUTE, attr_type: int, value_ref: ctypes.c_ubyte) -> None:
-        attr.type = attr_type
-        attr.pValue = ctypes.cast(ctypes.pointer(value_ref), ctypes.c_void_p)
-        attr.ulValueLen = 1
-
-    def _set_ulong_attr(attr: CK_ATTRIBUTE, attr_type: int, value_ref: CK_ULONG) -> None:
-        attr.type = attr_type
-        attr.pValue = ctypes.cast(ctypes.pointer(value_ref), ctypes.c_void_p)
-        attr.ulValueLen = ctypes.sizeof(value_ref)
-
-    pub_tmpl = (CK_ATTRIBUTE * 3)()
-    _set_bool_attr(pub_tmpl[0], CKA_ENCAPSULATE, pub_encapsulate)
-    _set_ulong_attr(pub_tmpl[1], CKA_PARAMETER_SET, param_set)
-    _set_bool_attr(pub_tmpl[2], CKA_TOKEN, pub_token)
-
-    # The standard forbids CKA_PARAMETER_SET for the private key (v3.2 table 288, footnote 4).
-    priv_tmpl = (CK_ATTRIBUTE * 3)()
-    _set_bool_attr(priv_tmpl[0], CKA_DECAPSULATE, priv_decapsulate)
-    _set_bool_attr(priv_tmpl[1], CKA_TOKEN, priv_token)
-    _set_bool_attr(priv_tmpl[2], CKA_EXTRACTABLE, priv_extractable)
-
-    keygen = CK_MECHANISM()
-    keygen.mechanism = CKM_ML_KEM_KEY_PAIR_GEN
-    keygen.pParameter = None
-    keygen.ulParameterLen = 0
-    pub = CK_OBJECT_HANDLE(0)
-    priv = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
-        sh,
-        ctypes.byref(keygen),
-        ctypes.cast(pub_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        len(pub_tmpl),
-        ctypes.cast(priv_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        len(priv_tmpl),
-        ctypes.byref(pub),
-        ctypes.byref(priv),
-    )
-    if rv != CKR_OK:
-        emit_setup_xfail("C_GenerateKeyPair", rv, "ML-KEM keypair generation rejected")
+    try:
+        return gen_pqc_keypair(
+            ctx.raw,
+            ctx.sh,
+            CKM_ML_KEM_KEY_PAIR_GEN,
+            CKP_ML_KEM_768,
+            {CKA_ENCAPSULATE: True, CKA_TOKEN: False},
+            {CKA_DECAPSULATE: True, CKA_TOKEN: False, CKA_EXTRACTABLE: False},
+        )
+    except CkrAssertionError as exc:
+        emit_setup_xfail("C_GenerateKeyPair", exc.rv, "ML-KEM keypair generation rejected")
         return None
-    return pub.value, priv.value
 
 
 def _finish_with_data(raw: Any, sh: int, function: str) -> int:
@@ -588,7 +550,7 @@ def _run_template_count_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> No
         mech_gen.ulParameterLen = 0
         attr = CK_ATTRIBUTE()
         attr.type = CKA_VALUE_LEN
-        vlen = CK_ULONG(32)
+        vlen = CK_ULONG(normal_size(ctx, AES) // 8)
         attr.pValue = ctypes.cast(ctypes.pointer(vlen), ctypes.c_void_p)
         attr.ulValueLen = ctypes.sizeof(vlen)
         try:

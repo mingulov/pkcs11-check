@@ -17,7 +17,6 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     sign_single,
@@ -28,8 +27,8 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKM_ECDSA,
 )
-from pkcs11_check.testcases._ec_export import SECP256R1_ORDER, parse_raw_dss_or_classify
-from pkcs11_check.testcases.conftest import gen_ec_keypair_or_xfail
+from pkcs11_check.testcases._ec_export import nist_curve, parse_raw_dss_or_classify
+from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail
 
 pytestmark = pytest.mark.security
 
@@ -54,10 +53,8 @@ class TestECDSANonceReuse:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(
+        pub, priv = gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
@@ -69,8 +66,8 @@ class TestECDSANonceReuse:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=32,
-                    order=SECP256R1_ORDER,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign distinct-digest r",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
@@ -104,10 +101,8 @@ class TestECDSANonceReuse:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(
+        pub, priv = gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
@@ -119,8 +114,8 @@ class TestECDSANonceReuse:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=32,
-                    order=SECP256R1_ORDER,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign distinct-digest r",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
@@ -163,10 +158,8 @@ class TestECDSADeterminism:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(
+        pub, priv = gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
@@ -208,10 +201,8 @@ class TestECDSAPublicRDistribution:
         rs = p11_raw_session
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("CKM_ECDSA not supported")
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(
+        pub, priv = gen_nist_keypair_or_xfail(
             rs,
-            curve_oid,
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
@@ -223,21 +214,24 @@ class TestECDSAPublicRDistribution:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
                 r, _ = parse_raw_dss_or_classify(
                     sig,
-                    half_len=32,
-                    order=SECP256R1_ORDER,
+                    half_len=nist_curve(pub).size,
+                    order=nist_curve(pub).order,
                     label="CKM_ECDSA:sign public r sample",
                     operation="C_Sign",
                     mechanism="CKM_ECDSA",
                 )
                 r_values.append(r)
 
-            msb_set = sum(1 for r in r_values if r >> 255)
+            curve = nist_curve(pub)
+            bits = curve.order.bit_length()
+            msb_set = sum(1 for r in r_values if r >> (bits - 1))
             ratio = msb_set / len(r_values)
-            small_r = sum(1 for r in r_values if r < (1 << 240))
+            small_r = sum(1 for r in r_values if r < (1 << (bits - 16)))
             note(
-                f"CKM_ECDSA public r distribution over {len(r_values)} signatures (P-256): "
+                f"CKM_ECDSA public r distribution over {len(r_values)} signatures "
+                f"({curve.host.name}): "
                 f"{msb_set}/{len(r_values)} with MSB set ({ratio:.1%}), "
-                f"{small_r} with r < 2^240; public-output diagnostic only",
+                f"{small_r} with r < 2^{bits - 16}; public-output diagnostic only",
                 ComplianceLevel.EXTENDED,
                 reference="FIPS 186-5",
             )

@@ -6,6 +6,9 @@ template. The test then says which use it needs: the usual template is sent firs
 module that takes it sees the same calls as ever, and only after a clean refusal the same
 template with nothing but the needed use.
 
+A test that needs an RSA pair of no certain size gets one that the token has (see
+``_usable_sizes``).
+
 Tests of key generation, of templates or of key policy keep their exact template and do
 not use this. Nor does a test that only checks whether a probe process will get its key
 pair: it must ask for exactly what the probe asks for.
@@ -19,6 +22,8 @@ from typing import Any
 
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.recipes import RSAUsage
 from pkcs11_check.raw.rv import ASSUMED_NEW, CkrAssertionError, note_request, refusal_name
 from pkcs11_check.raw.rv import Kind as Request
@@ -26,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_DERIVE,
     CKA_ENCRYPT,
+    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_SIGN_RECOVER,
     CKA_UNWRAP,
@@ -33,7 +39,10 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY_RECOVER,
     CKA_WRAP,
     CKM_EC_KEY_PAIR_GEN,
+    CKM_ML_DSA_KEY_PAIR_GEN,
+    CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKM_SLH_DSA_KEY_PAIR_GEN,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -41,6 +50,18 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._import_negotiation import refusal_codes
+from pkcs11_check.testcases._usable_sizes import (
+    EC,
+    ML_DSA,
+    ML_KEM,
+    RSA,
+    SIZES,
+    SLH_DSA,
+    key_size,
+    remember_size,
+    sized,
+    with_usable_size,
+)
 
 
 class KeyUse(Enum):
@@ -186,11 +207,31 @@ def gen_rsa_keypair(
     usage: RSAUsage = RSAUsage.SIGN | RSAUsage.DECRYPT,
     public_attrs: Attrs | None = None,
     private_attrs: Attrs | None = None,
+    exact: bool = False,
 ) -> KeyPair:
     """``recipes.gen_rsa_keypair``, and the uses besides ``needs`` may be given up.
 
-    Without ``needs`` it is the recipe itself: exactly this template.
+    Without ``needs`` it is exactly this template. Only the size is another one if the token
+    does not have ``bits``, unless the test is about this size and says so with ``exact``.
     """
+    if not exact and bits in SIZES[RSA]:
+
+        def generate_size(size: int) -> KeyPair:
+            return gen_rsa_keypair(
+                raw,
+                session,
+                size,
+                needs,
+                usage=usage,
+                public_attrs=public_attrs,
+                private_attrs=private_attrs,
+                exact=True,
+            )
+
+        templates = recipes.describe_request(public_attrs, private_attrs)
+        asked = (needs and needs.name, usage.value, templates)
+        discard = discard_with(raw, session)
+        return with_usable_size(RSA, bits, generate_size, asked=asked, discard=discard)[1]
 
     def usual() -> KeyPair:
         return recipes.gen_rsa_keypair(
@@ -203,7 +244,7 @@ def gen_rsa_keypair(
         )
 
     if needs is None:
-        return usual()
+        return sized(RSA, bits, usual())
     public_uses, private_uses = recipes.rsa_usage_attrs(usage)
 
     def generate(public: Attrs, private: Attrs) -> KeyPair:
@@ -211,7 +252,7 @@ def gen_rsa_keypair(
             raw, session, bits, usage=RSAUsage(0), public_attrs=public, private_attrs=private
         )
 
-    return generate_for_use(
+    pair = generate_for_use(
         int(CKM_RSA_PKCS_KEY_PAIR_GEN),
         needs,
         {**public_uses, **(public_attrs or {})},
@@ -219,6 +260,102 @@ def gen_rsa_keypair(
         generate,
         usual,
     )
+    return sized(RSA, bits, pair)
+
+
+_PQC_KINDS = {
+    int(CKM_ML_DSA_KEY_PAIR_GEN): ML_DSA,
+    int(CKM_ML_KEM_KEY_PAIR_GEN): ML_KEM,
+    int(CKM_SLH_DSA_KEY_PAIR_GEN): SLH_DSA,
+}
+
+
+def gen_pqc_keypair(
+    raw: Any,
+    session: int,
+    mechanism: int,
+    parameter_set: int,
+    public_attrs: Attrs,
+    private_attrs: Attrs,
+) -> KeyPair:
+    """An ML-DSA, ML-KEM or SLH-DSA pair of ``parameter_set``, or of a set that the token has.
+
+    ``_usable_sizes.key_size`` tells which set it is.
+    """
+
+    def generate(each: int) -> KeyPair:
+        return recipes.gen_keypair(
+            raw,
+            session,
+            mechanism,
+            pub_base=[attr_ulong(CKA_PARAMETER_SET, each)],
+            priv_base=[],
+            public_attrs=public_attrs,
+            private_attrs=private_attrs,
+            pub_skip={CKA_PARAMETER_SET},
+        )
+
+    kind = _PQC_KINDS[int(mechanism)]
+    asked = recipes.describe_request(public_attrs, private_attrs)
+    discard = discard_with(raw, session)
+    return with_usable_size(kind, parameter_set, generate, asked=asked, discard=discard)[1]
+
+
+def with_usable_curve(
+    raw: Any,
+    session: int,
+    generate: Callable[[bytes], KeyPair],
+    asked: object,
+    *,
+    partner: int = 0,
+) -> KeyPair:
+    """What ``generate`` gives for the parameters of P-256, or else of P-384 or P-521.
+
+    ``asked`` as in ``with_usable_size``. ``_ec_export.nist_curve`` tells the curve.
+    With ``partner``, a key of another pair, it is the curve of that one and no other: the two
+    can agree on a secret only then.
+    """
+    if partner:
+        curve = key_size(EC, partner)
+        return remember_size(EC, curve, generate(encode_named_curve_parameters(curve)), asked)
+    return with_usable_size(
+        EC,
+        SIZES[EC][0],
+        lambda curve: generate(encode_named_curve_parameters(curve)),
+        asked=asked,
+        discard=discard_with(raw, session),
+    )[1]
+
+
+def gen_nist_keypair(
+    raw: Any,
+    session: int,
+    public_attrs: Attrs | None = None,
+    private_attrs: Attrs | None = None,
+    *,
+    needs: KeyUse | None = None,
+    partner: int = 0,
+) -> KeyPair:
+    """`gen_ec_keypair` on P-256, or on another NIST curve that the token has.
+
+    ``partner`` as in ``with_usable_curve``.
+    """
+
+    def generate(curve_oid: bytes) -> KeyPair:
+        return gen_ec_keypair(raw, session, curve_oid, public_attrs, private_attrs, needs=needs)
+
+    asked = (needs and needs.name, recipes.describe_request(public_attrs, private_attrs))
+    return with_usable_curve(raw, session, generate, asked, partner=partner)
+
+
+def discard_with(raw: Any, session: int) -> Callable[[KeyPair], None]:
+    """The ``discard`` of ``with_usable_size`` for a key pair."""
+
+    def discard(pair: KeyPair) -> None:
+        for key in pair:
+            recipes.destroy_quietly(raw, session, key)
+
+    return discard
 
 
 def gen_ec_keypair(

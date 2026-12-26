@@ -355,3 +355,39 @@ def test_the_hash_variants_format_the_message_as_fips_204_says() -> None:
     assert {name.removeprefix("HASH_ML_DSA_") for name in test_hash_ml_dsa._HASH_VARIANTS} == set(
         expected
     )
+
+
+def _other_set_token(monkeypatch: pytest.MonkeyPatch, parameter_set: int) -> _KemToken:
+    """A token that makes ML-KEM keys of ``parameter_set`` only."""
+    token = _kem(monkeypatch)
+    private = {
+        int(ck.CKP_ML_KEM_768): mlkem.MLKEM768PrivateKey,
+        int(ck.CKP_ML_KEM_1024): mlkem.MLKEM1024PrivateKey,
+    }.get(parameter_set)
+
+    def generate(*_args: Any, pub_base: list[Any], **_kwargs: Any) -> tuple[int, int]:
+        asked = ctypes.c_ulong.from_address(pub_base[0].attribute.pValue).value
+        token.calls.append("generate")
+        if asked != parameter_set:
+            raise refusal(int(ck.CKR_PARAMETER_SET_NOT_SUPPORTED), "C_GenerateKeyPair")
+        if private is not None:
+            token.key = private.generate()
+            token.values[1] = token.key.public_key().public_bytes_raw()
+        return 1, 2
+
+    monkeypatch.setattr(test_kem, "gen_keypair", generate)
+    return token
+
+
+def test_the_host_seals_for_the_set_that_the_token_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = _other_set_token(monkeypatch, int(ck.CKP_ML_KEM_1024))
+    _MODULE_OPENS(token)
+    assert token.calls == ["generate", "generate", "read", *["decapsulate", "read"] * 2]
+
+
+def test_without_a_set_of_the_host_there_is_nothing_to_compare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _other_set_token(monkeypatch, int(ck.CKP_ML_KEM_512))
+    with pytest.raises(pytest.skip.Exception, match="ML-KEM-512"):
+        _MODULE_OPENS(token)

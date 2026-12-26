@@ -325,6 +325,7 @@ def _retry_wrap_with_valid_key(rs: RawSession, entry: MechEntry, function: str) 
             if function == "C_WrapKey":
                 target = _build_target_aes_key(rs, entry)
                 keys.append(target)
+                params = _make_wrap_mech_param(entry, target)
         except (Skipped, XFailed, CkrAssertionError):
             # audit-ok: without a key the caller reports the refusal of the first call.
             return None
@@ -334,7 +335,7 @@ def _retry_wrap_with_valid_key(rs: RawSession, entry: MechEntry, function: str) 
             params if params is not None else mech_simple(entry.mech_id),
             wrapping_key,
             target,
-            _target_unwrap_attrs(entry),
+            _target_unwrap_attrs(entry, target),
             bytes(256 if int(config.key_type) == int(CKK_RSA) else 32),
         )
     finally:

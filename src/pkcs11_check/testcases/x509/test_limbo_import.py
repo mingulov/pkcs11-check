@@ -10,7 +10,6 @@ the others also get the subject, issuer and serial number, copied from it byte b
 
 from __future__ import annotations
 
-import uuid
 from functools import partial
 from typing import Any
 
@@ -30,6 +29,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._import_negotiation import RefusalCodes
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, left_with_label
 from pkcs11_check.testcases.conftest import (
     TRUSTED_USER_SET_REJECT_RVS,
@@ -187,7 +187,7 @@ class TestLimboCertImport:
                 continue
 
             label = portable_label(f"{tc['id']}-ca-{i}")
-            own = f"limbo-{uuid.uuid4().hex[:16]}"  # to find what this test made
+            own = new_label().decode()  # to find what this test made
             h = None
             try:
                 try:

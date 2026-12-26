@@ -62,6 +62,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
+from pkcs11_check.testcases._usable_sizes import AES, EC, normal_size
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_KEYGEN, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_bool_attr_overlong,
@@ -248,7 +249,7 @@ class TestGenerateKeyErrors:
         exp = CKR_KEYGEN["genkey_template_inconsistent"]
         mech = mech_simple(CKM_AES_KEY_GEN)
         tmpl = template(
-            attr_ulong(CKA_VALUE_LEN, 32),
+            attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8),
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, False),
             attr_bool(CKA_PRIVATE, True),
@@ -275,7 +276,7 @@ class TestGenerateKeyErrors:
 
         mech = mech_simple(CKM_AES_KEY_GEN)
         tmpl = template(
-            attr_ulong(CKA_VALUE_LEN, 16),
+            attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_ENCRYPT, True),
             attr_bool(CKA_DECRYPT, True),
@@ -316,14 +317,15 @@ class TestGenerateKeyErrors:
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("AES_KEY_GEN not supported")
 
+        length = normal_size(rs, AES, 128) // 8
         mech = mech_simple(CKM_AES_KEY_GEN)
         tmpl = template(
-            attr_ulong(CKA_VALUE_LEN, 16),
+            attr_ulong(CKA_VALUE_LEN, length),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_ENCRYPT, True),
             attr_bool(CKA_DECRYPT, True),
         )
-        _storage = make_ulong_attr_with_length(tmpl, 0, 16, attr_len)
+        _storage = make_ulong_attr_with_length(tmpl, 0, length, attr_len)
         key = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(
             rs.sh,
@@ -481,7 +483,7 @@ class TestGenerateKeyPairErrors:
         exp = CKR_KEYGEN["genkey_attribute_type_invalid"]
         mech = mech_simple(CKM_AES_KEY_GEN)
         tmpl = template(
-            attr_ulong(CKA_VALUE_LEN, 32),
+            attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8),
             attr_bool(0xFFFFFFFF, True),  # Bogus attribute type
         )
         key = CK_OBJECT_HANDLE(0)
@@ -635,7 +637,7 @@ class TestGenerateKeyPairErrors:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC_KEY_PAIR_GEN not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
+        curve_oid = encode_named_curve_parameters(normal_size(rs, EC))
         mech = mech_simple(CKM_EC_KEY_PAIR_GEN)
         control_pub_tmpl = template(
             attr_bytes(CKA_EC_PARAMS, curve_oid),

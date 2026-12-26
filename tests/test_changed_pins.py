@@ -21,9 +21,10 @@ import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 from pydantic import SecretStr
 
-from pkcs11_check import classification
+from pkcs11_check import classification, fixtures
 from pkcs11_check.core import changed_pins
 from pkcs11_check.core.provider_workers import WORKER_ENV
+from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _changed_pin, _so_login, test_access_levels, test_so_pin
@@ -489,6 +490,51 @@ def test_a_run_whose_pin_is_back_goes_on(tmp_path: Path, isolation: str) -> None
     code, said, summary = _tell(tmp_path, ENDS["restored"], "--isolation", isolation)
     assert code == 0 and TEXT not in said, said
     assert summary["passed"] == 3 and not summary.get("incomplete")
+
+
+# --- the common login ---
+
+
+@pytest.mark.parametrize(
+    ("answer", "before", "stops"),
+    [
+        (ck.CKR_PIN_INCORRECT, "command", True),
+        (ck.CKR_PIN_LOCKED, "process", True),
+        (ck.CKR_PIN_INCORRECT, "", False),  # the user can have given a wrong one
+        (ck.CKR_DEVICE_ERROR, "process", False),
+    ],
+)
+def test_a_good_pin_that_is_refused_later_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: int, before: str, stops: bool
+) -> None:
+    raw = SimpleNamespace(C_Login=lambda *_args: OK)
+    config = SimpleNamespace(pin=SecretStr(PIN.decode()), slot=0, rv_trace=False)
+    module: Any = SimpleNamespace(raw=raw)
+    for name, value in (("slot_positions", [1]), ("resolve_slot_id", 1), ("open_session", 5)):
+        monkeypatch.setattr(bootstrap, name, lambda *_a, value=value, **_k: value)
+    monkeypatch.setattr(fixtures, "_teardown_session", lambda *_a, **_k: None)
+    monkeypatch.setattr(changed_pins, "_accepted", False)
+    monkeypatch.delenv(changed_pins.ACCEPTED_ENV, raising=False)
+    if before == "command":
+        monkeypatch.setenv(changed_pins.ACCEPTED_ENV, "1")
+    elif before:
+        assert fixtures._open_raw_session(module, config)[3]  # type: ignore[arg-type]
+    raw.C_Login = lambda *_args: int(answer)
+    with pytest.raises(CkrAssertionError):
+        fixtures._open_raw_session(module, config)  # type: ignore[arg-type]
+    texts = changed_pins.left(tmp_path)
+    assert (changed_pins.why_stopped() is not None) == bool(texts) == stops
+    if stops:
+        assert "C_Login returned CKR_PIN_" in texts[0] and PIN.decode() not in texts[0]
+
+
+@pytest.mark.parametrize("isolation", ["auto", "file", "test", "none"])
+def test_no_test_logs_in_after_a_good_pin_was_refused(tmp_path: Path, isolation: str) -> None:
+    end = "changed_pins.clear(); changed_pins.accepted(); changed_pins.refused('CKR_X', 'test_1')"
+    code, said, summary = _tell(tmp_path, end, "--isolation", isolation)
+    assert code == 2 and said.count("C_Login returned CKR_X before test_1") == 1, said
+    assert summary["incomplete"] is True
+    assert not (tmp_path / "next").exists() and not (tmp_path / "later").exists()
 
 
 @posix

@@ -1644,7 +1644,7 @@ class TestMessageEncrypt:
             pytest.skip("CKM_AES_GCM not supported")
 
         from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
-        from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, get_mechanism_info
+        from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
         from pkcs11_check.raw.types_std import (
             CK_ULONG,
             CKA_DECRYPT,
@@ -1655,6 +1655,7 @@ class TestMessageEncrypt:
             CKM_AES_GCM,
             CKR_OK,
         )
+        from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_GCM)
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
@@ -2142,7 +2143,7 @@ class TestMessageEncrypt:
             pytest.skip("CKM_AES_GCM not supported")
 
         from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
-        from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, get_mechanism_info
+        from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
         from pkcs11_check.raw.types_std import (
             CKA_DECRYPT,
             CKA_ENCRYPT,
@@ -2154,6 +2155,7 @@ class TestMessageEncrypt:
             CKR_KEY_TYPE_INCONSISTENT,
             CKR_OK,
         )
+        from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_GCM)
         if not (info["flags"] & int(CKF_MESSAGE_ENCRYPT)):
@@ -2233,7 +2235,7 @@ class TestMessageEncrypt:
             pytest.skip("CKM_AES_GMAC not supported")
 
         from pkcs11_check.raw.pack_mechanisms import mech_gcm
-        from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, get_mechanism_info
+        from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
         from pkcs11_check.raw.types_std import (
             CKA_SIGN,
             CKA_TOKEN,
@@ -2241,6 +2243,7 @@ class TestMessageEncrypt:
             CKM_AES_GMAC,
             CKR_OK,
         )
+        from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_AES_GMAC)
         if not (info["flags"] & int(CKF_MESSAGE_SIGN)):

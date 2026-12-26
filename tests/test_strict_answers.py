@@ -36,6 +36,7 @@ from pkcs11_check.testcases import test_sensitivity as sensitivity
 from pkcs11_check.testcases import test_session_exhaustion as exhaustion
 from pkcs11_check.testcases import test_v30_session as v30_session
 from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases._usable_sizes import EC, sized
 from pkcs11_check.testcases.security import test_dh_param_validation as dh_parameters
 from pkcs11_check.testcases.security import test_ffi_length_boundary as ffi_length
 from pkcs11_check.testcases.security import test_getattr_buffer_read as getattr_buffer
@@ -289,7 +290,7 @@ def _low_exponent(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
         monkeypatch,
         parameters,
         gen_rsa_keypair=refusing(code, "C_GenerateKeyPair"),
-        normal_size=gives(parameters.RSA_SIZES[0]),
+        normal_size=gives(2048),
         require_rsa_generation=gives(None),
     )
     rs = SimpleNamespace(raw=object(), sh=1, slot_id=0, has_mechanism=gives(True))
@@ -366,7 +367,7 @@ def test_a_key_that_may_not_derive_is_refused_with_a_reason(
     replace(
         monkeypatch,
         attribute_defaults,
-        _gen_minimal_pair=gives((1, 2)),
+        _gen_minimal_pair=gives(sized(EC, "secp256r1", (1, 2))),
         _check_bbool=gives((False, [])),
         gen_keypair=gives((3, 4)),
         derive_key=gives(5),

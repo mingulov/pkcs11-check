@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from ctypes import byref
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, NoReturn, Protocol
+from typing import Any, NamedTuple, NoReturn, Protocol
 
 import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -41,7 +41,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ASYNC_DATA,
     CK_OBJECT_HANDLE,
@@ -110,6 +110,15 @@ from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
 from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._usable_sizes import (
+    AES,
+    EC,
+    RSA,
+    SIZE_REFUSED_RVS,
+    SIZES,
+    expected_size,
+    with_usable_size,
+)
 from pkcs11_check.testcases.ckr._subprocess import refused_start
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -227,34 +236,38 @@ class Operation:
 
 
 _USES: dict[int, Any] = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
-_KEYS: dict[str, tuple[int, tuple[dict[int, Any], ...], tuple[int, ...]]] = {
-    "AES": (
+_VERIFIES: dict[int, Any] = {CKA_VERIFY: True, CKA_TOKEN: False}
+_SIGNS: dict[int, Any] = {CKA_SIGN: True, CKA_TOKEN: False}
+
+
+class _KeyKind(NamedTuple):
+    """A mechanism that makes keys, and its templates for one of the sizes that it may have."""
+
+    mechanism: int
+    sizes: str
+    templates: Callable[[Any], tuple[dict[int, Any], ...]]
+    classes: tuple[int, ...]
+
+
+_KEYS = {
+    "AES": _KeyKind(
         int(CKM_AES_KEY_GEN),
-        ({CKA_KEY_TYPE: CKK_AES, CKA_VALUE_LEN: 32, **_USES},),
+        AES,
+        lambda bits: ({CKA_KEY_TYPE: CKK_AES, CKA_VALUE_LEN: bits // 8, **_USES},),
         (int(CKO_SECRET_KEY),),
     ),
-    "EC": (
+    "EC": _KeyKind(
         int(CKM_EC_KEY_PAIR_GEN),
-        (
-            {
-                CKA_EC_PARAMS: encode_named_curve_parameters("secp256r1"),
-                CKA_VERIFY: True,
-                CKA_TOKEN: False,
-            },
-            {CKA_SIGN: True, CKA_TOKEN: False},
-        ),
+        EC,
+        lambda name: ({CKA_EC_PARAMS: encode_named_curve_parameters(name), **_VERIFIES}, _SIGNS),
         (int(CKO_PUBLIC_KEY), int(CKO_PRIVATE_KEY)),
     ),
-    "RSA": (
+    "RSA": _KeyKind(
         int(CKM_RSA_PKCS_KEY_PAIR_GEN),
-        (
-            {
-                CKA_MODULUS_BITS: 2048,
-                CKA_PUBLIC_EXPONENT: b"\x01\x00\x01",
-                CKA_VERIFY: True,
-                CKA_TOKEN: False,
-            },
-            {CKA_SIGN: True, CKA_TOKEN: False},
+        RSA,
+        lambda bits: (
+            {CKA_MODULUS_BITS: bits, CKA_PUBLIC_EXPONENT: b"\x01\x00\x01", **_VERIFIES},
+            _SIGNS,
         ),
         (int(CKO_PUBLIC_KEY), int(CKO_PRIVATE_KEY)),
     ),
@@ -265,8 +278,9 @@ class KeyGeneration:
     """C_GenerateKey or C_GenerateKeyPair, judged by the objects that the new handles name."""
 
     def __init__(self, kind: str) -> None:
-        self.mechanism, self._templates, self._classes = _KEYS[kind]
+        self.mechanism, self._sizes, self._templates, self._classes = _KEYS[kind]
         self.function = "C_GenerateKey" if len(self._classes) == 1 else "C_GenerateKeyPair"
+        self._size = expected_size(self._sizes, SIZES[self._sizes][0], self.function)
         self._mark = uuid.uuid4().bytes
         self._handles = [CK_OBJECT_HANDLE(0) for _ in self._classes]
 
@@ -275,7 +289,8 @@ class KeyGeneration:
 
     def start(self, session: Session) -> Call:
         mechanism = mech_simple(self.mechanism)
-        packed = [template(*pack_attrs({**each, CKA_ID: self._mark})) for each in self._templates]
+        templates = self._templates(self._size)
+        packed = [template(*pack_attrs({**each, CKA_ID: self._mark})) for each in templates]
         attributes = [part for each in packed for part in (each.ptr, each.count)]
         handles = [byref(each) for each in self._handles]
         return session.start(
@@ -285,6 +300,9 @@ class KeyGeneration:
     def deliver(self, rs: Any, session: Session, call: Call) -> None:
         """Wait for ``call``, judge its handles, and destroy the new keys."""
         session.finish(call)
+        if call.rv in SIZE_REFUSED_RVS and self._takes_another_size(rs):
+            call = self.start(session)
+            session.finish(call)
         require_ok(rs, call, self.mechanism, "the new key")
         if call.result is None:
             found = [int(each.value) for each in self._handles]
@@ -301,6 +319,25 @@ class KeyGeneration:
         classes = {object_class for object_class, _mark in told}
         if None not in classes and classes != set(self._classes):
             self._wrong_handle(f"it names objects of the classes {classes}")
+
+    def _takes_another_size(self, rs: Any) -> bool:
+        """Whether the ordinary session makes this key, but only with another size."""
+
+        def generate(size: Any) -> None:
+            self._size = size
+            call = self.start(Session(rs.raw, rs.sh, asynchronous=False))
+            expect_rv(call.rv, CKR_OK, operation=self.function)
+            for handle in self._handles:
+                destroy_quietly(rs.raw, rs.sh, int(handle.value))
+
+        refused = self._size
+        try:
+            with_usable_size(self._sizes, refused, generate, asked=self.function)
+        except CkrAssertionError as exc:
+            if exc.rv not in SIZE_REFUSED_RVS:
+                raise
+            self._size = refused  # no size works, so the caller judges the first answer
+        return bool(self._size != refused)
 
     def _look_at(self, rs: Any, handle: int) -> tuple[Any, Any]:
         """CKA_CLASS and CKA_ID, or None for what the module does not tell.

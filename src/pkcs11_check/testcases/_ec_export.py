@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -17,6 +17,9 @@ from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
+    CKM_ECDSA_SHA256,
+    CKM_ECDSA_SHA384,
+    CKM_ECDSA_SHA512,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
 )
@@ -25,6 +28,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_for,
 )
+from pkcs11_check.testcases._usable_sizes import EC, key_size
 
 
 class MalformedSignature(ValueError):  # noqa: N818
@@ -214,6 +218,39 @@ def split_raw_ecdsa(sig: bytes, coord_len: int) -> tuple[int, int]:
 
 # secp256r1 (P-256) group order n -- public curve constant (NIST FIPS 186-5, SEC 2).
 SECP256R1_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+
+class NistCurve(NamedTuple):
+    """What the host needs to know about a curve of `_usable_sizes`."""
+
+    host: ec.EllipticCurve
+    #: Bytes of a coordinate, and of each half of a signature.
+    size: int
+    #: The mechanism whose hash is as strong as the curve.
+    fits: int
+    order: int
+
+
+_NIST_CURVES = {
+    "secp256r1": NistCurve(ec.SECP256R1(), 32, int(CKM_ECDSA_SHA256), SECP256R1_ORDER),
+    "secp384r1": NistCurve(
+        ec.SECP384R1(),
+        48,
+        int(CKM_ECDSA_SHA384),
+        0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973,
+    ),
+    "secp521r1": NistCurve(
+        ec.SECP521R1(),
+        66,
+        int(CKM_ECDSA_SHA512),
+        (1 << 521) - 0x5AE79787C40D069948033FEB708F65A2FC44A36477663B851449048E16EC79BF7,
+    ),
+}
+
+
+def nist_curve(of: int | str) -> NistCurve:
+    """The curve of this name, or of this key from ``gen_nist_keypair``."""
+    return _NIST_CURVES[of if isinstance(of, str) else key_size(EC, of)]
 
 
 def assert_exact_dss_width_or_classify(

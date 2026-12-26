@@ -19,9 +19,11 @@ from pkcs11_check.raw.types_std import (
     CKA_MODULUS,
     CKA_PUBLIC_EXPONENT,
     CKA_VALUE,
+    CKF_VERIFY,
     CKM_ECDSA,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
+    CKM_ECDSA_SHA512,
     CKM_ML_DSA,
     CKM_ML_DSA_KEY_PAIR_GEN,
     CKM_RSA_PKCS,
@@ -34,11 +36,14 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512_RSA_PKCS_PSS,
     CKP_ML_DSA_65,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases import _ec_export, _usable_sizes
 from pkcs11_check.testcases import _signature_schemes as schemes
 from pkcs11_check.testcases._local_verify import MalformedSignature
+from pkcs11_check.testcases._usable_sizes import EC, ML_DSA, with_usable_size
 
 _DATA, _OTHER = schemes.MESSAGES[:2]
 _RS = SimpleNamespace(raw=None, sh=1)
@@ -87,22 +92,26 @@ def test_rsa(monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey) -> Non
     _judge(check, CKM_RSA_PKCS, raw)
 
 
-def test_ecdsa(monkeypatch: pytest.MonkeyPatch) -> None:
-    key = ec.generate_private_key(ec.SECP256R1())
+@pytest.mark.parametrize("name", list(_ec_export._NIST_CURVES))
+def test_ecdsa(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    curve = _ec_export._NIST_CURVES[name]
+    key = ec.generate_private_key(curve.host)
     point = key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
 
     def sign(algorithm: ec.ECDSA) -> bytes:
         r, s = utils.decode_dss_signature(key.sign(_DATA, algorithm))
-        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        return r.to_bytes(curve.size, "big") + s.to_bytes(curve.size, "big")
 
-    for told in (point, b"\x04\x41" + point):  # raw, or in an OCTET STRING
+    length = bytes([len(point)]) if len(point) < 128 else bytes([0x81, len(point)])
+    for told in (point, b"\x04" + length + point):  # raw, or in an OCTET STRING
         _tell(monkeypatch, {CKA_EC_POINT: told})
-        check = schemes._ecdsa_check(_RS, 1)
+        check = schemes._ecdsa_check(_RS, 1, curve)
         _judge(check, CKM_ECDSA_SHA256, sign(ec.ECDSA(hashes.SHA256())))
         _judge(check, CKM_ECDSA_SHA384, sign(ec.ECDSA(hashes.SHA384())))
+        _judge(check, CKM_ECDSA_SHA512, sign(ec.ECDSA(hashes.SHA512())))
         _judge(check, CKM_ECDSA, sign(ec.ECDSA(utils.Prehashed(hashes.SHA256()))))
         with pytest.raises(MalformedSignature):
-            check(schemes.Scheme(int(CKM_ECDSA_SHA256)), _DATA, bytes(63))
+            check(schemes.Scheme(int(CKM_ECDSA_SHA256)), _DATA, bytes(2 * curve.size - 1))
 
 
 def test_eddsa(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,8 +150,9 @@ def test_a_key_that_is_not_told_leaves_the_question_open(
 ) -> None:
     _tell(monkeypatch, values)
     scheme = schemes.Scheme(int(CKM_ECDSA_SHA256))
-    for make in (schemes._rsa_check, schemes._ecdsa_check, schemes._eddsa_check):
-        assert make(_RS, 1)(scheme, _DATA, b"") is None
+    ecdsa = schemes._ecdsa_check(_RS, 1, _ec_export._NIST_CURVES["secp256r1"])
+    for check in (schemes._rsa_check(_RS, 1), ecdsa, schemes._eddsa_check(_RS, 1)):
+        assert check(scheme, _DATA, b"") is None
 
 
 def test_only_a_refusal_to_tell_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,9 +182,9 @@ def _pair(monkeypatch: pytest.MonkeyPatch, answers: list[int]) -> tuple[Any, lis
 
     monkeypatch.setattr(schemes, "gen_keypair", generate)
     rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
-    sets = schemes._ML_DSA_SETS
+    _usable_sizes.reset_usable_sizes()
     try:
-        return schemes._pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), sets), asked
+        return schemes._pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), ML_DSA), asked
     except CkrAssertionError as exc:
         return exc.rv, asked
 
@@ -189,3 +199,19 @@ def test_another_parameter_set_is_tried_only_if_the_first_is_refused(
     assert _pair(monkeypatch, [refused] * 3) == (refused, [first, second, third])
     broken = int(CKR_DEVICE_ERROR)
     assert _pair(monkeypatch, [broken, 0]) == (broken, [first])
+
+
+@pytest.mark.parametrize(("only", "first"), [("secp256r1", 256), ("secp384r1", 384)])
+def test_the_hash_that_fits_the_curve_comes_first(only: str, first: int) -> None:
+    def generate(curve: str) -> int:
+        if curve != only:
+            raise CkrAssertionError("generate", int(CKR_CURVE_NOT_SUPPORTED), "C_GenerateKeyPair")
+        return 7
+
+    _curve, key = with_usable_size(EC, "secp256r1", generate, asked="signing")
+    rs = SimpleNamespace(has_mechanism_flag=lambda _mechanism, _flag: True)
+    signer = schemes.Signer().use(rs, lambda: 1)
+    signer._once("ECDSA", lambda: schemes.SigningKey(key, key, 64, lambda *_a: None))
+    listed = signer.listed("ECDSA", int(CKF_VERIFY))
+    assert listed[0].name == f"CKM_ECDSA_SHA{first}"
+    assert len(listed) == len(schemes.FAMILIES["ECDSA"])

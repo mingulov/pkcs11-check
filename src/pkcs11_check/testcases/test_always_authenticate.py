@@ -35,7 +35,6 @@ from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects_exhaustive,
-    gen_rsa_keypair,
     partition_proved_new,
     read_attributes,
 )
@@ -75,8 +74,10 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases.conftest import fail_for_a_vendor_code, is_known_error
 
@@ -330,8 +331,8 @@ class TestAlwaysAuthenticateEnforcement:
             # Spec: must return CKR_USER_NOT_LOGGED_IN.
             msg = b"always-auth-no-reauth-test"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            sig_buf = (ctypes.c_ubyte * 256)()
-            sig_len = CK_ULONG(256)
+            sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+            sig_len = CK_ULONG(rsa_len(priv))
             rv_sign = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
 
             if rv_sign == CKR_OK:
@@ -400,11 +401,11 @@ class TestAlwaysAuthenticateEnforcement:
             # Sign should now succeed
             msg = b"always-auth-with-reauth"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            sig_buf = (ctypes.c_ubyte * 256)()
-            sig_len = CK_ULONG(256)
+            sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+            sig_len = CK_ULONG(rsa_len(priv))
             rv_sign = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
             _must_work(rv_sign, "C_Sign")
-            assert sig_len.value == 256, f"Unexpected sig length: {sig_len.value}"
+            assert sig_len.value == rsa_len(priv), f"Unexpected sig length: {sig_len.value}"
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -437,8 +438,8 @@ class TestAlwaysAuthenticateEnforcement:
                 return "C_SignInit", rv_init
             msg = b"second-sign-needs-reauth"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            sig_buf = (ctypes.c_ubyte * 256)()
-            sig_len = CK_ULONG(256)
+            sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+            sig_len = CK_ULONG(rsa_len(priv))
             return "C_Sign", int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
 
         try:
@@ -459,8 +460,8 @@ class TestAlwaysAuthenticateEnforcement:
 
             msg = b"first-sign"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            sig_buf = (ctypes.c_ubyte * 256)()
-            sig_len = CK_ULONG(256)
+            sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+            sig_len = CK_ULONG(rsa_len(priv))
             rv1 = int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, byref(sig_len)))
             _must_work(rv1, "C_Sign")
 
@@ -610,7 +611,6 @@ _QC10B_FUNCTION_SCOPE: dict[str, str] = {
 
 _QC10B_AUTH_REJECT_RVS = (int(CKR_USER_NOT_LOGGED_IN),)
 _QC10B_BAD_CIPHERTEXT_RVS = (int(CKR_ENCRYPTED_DATA_INVALID),)
-_QC10B_RSA_BYTES = 256
 
 
 def _qc10b_grant_applies(function: str) -> bool:
@@ -1579,14 +1579,14 @@ def _qc10b_decrypt_raw(raw: Any, sh: int, data: bytes, *, capacity: int) -> tupl
     return rv, bytes(out_buf[: min(reported, capacity)]), reported
 
 
-def _qc10b_encrypt_raw(raw: Any, sh: int, data: bytes) -> tuple[int, bytes, int]:
+def _qc10b_encrypt_raw(raw: Any, sh: int, pub: int, data: bytes) -> tuple[int, bytes, int]:
     """C_Encrypt (RSA-2048 single shot); returns (rv, ciphertext, reported_len)."""
     in_buf = (ctypes.c_ubyte * len(data))(*data)
-    out_buf = (ctypes.c_ubyte * _QC10B_RSA_BYTES)()
-    out_len = CK_ULONG(_QC10B_RSA_BYTES)
+    out_buf = (ctypes.c_ubyte * rsa_len(pub))()
+    out_len = CK_ULONG(rsa_len(pub))
     rv = int(raw.C_Encrypt(sh, in_buf, len(data), out_buf, byref(out_len)))
     reported = int(out_len.value)
-    return rv, bytes(out_buf[: min(reported, _QC10B_RSA_BYTES)]), reported
+    return rv, bytes(out_buf[: min(reported, rsa_len(pub))]), reported
 
 
 def _qc10b_verify_rsa_signature(
@@ -1607,15 +1607,15 @@ def _qc10b_verify_rsa_signature(
     material or an undefined read RV fails. A clean side violating its
     shape fails before any unreadable yield.
     """
-    if len(sig) != _QC10B_RSA_BYTES:
+    if len(sig) != rsa_len(pub):
         fail_as(
             "wrong_result",
             kind="crypto",
             label=label,
             operation=operation,
             mechanism=mechanism,
-            detail={"expected_length": _QC10B_RSA_BYTES, "actual_length": len(sig)},
-            summary=f"{label}: signature length {len(sig)} != {_QC10B_RSA_BYTES}",
+            detail={"expected_length": rsa_len(pub), "actual_length": len(sig)},
+            summary=f"{label}: signature length {len(sig)} != {rsa_len(pub)}",
         )
     try:
         attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
@@ -1667,7 +1667,7 @@ def _qc10b_verify_rsa_signature(
         # Severity-first: a CLEAN value violating its shape constraint
         # is proven malformed even when its sibling is unreadable; only
         # the RSA build and verification below genuinely require both.
-        if _qc10b_rsa_shape_broken(modulus, exponent):
+        if _qc10b_rsa_shape_broken(pub, modulus, exponent):
             if modulus is MISSING_ATTRIBUTE:
                 modulus_type = "MISSING"
             else:
@@ -1693,17 +1693,17 @@ def _qc10b_verify_rsa_signature(
         record.detail = {**(record.detail or {}), "disposition": "unreadable-value"}
         classification.raise_for_record(record)
     else:
-        _qc10b_check_rsa_signature(label, operation, mechanism, msg, sig, modulus, exponent)
+        _qc10b_check_rsa_signature(pub, label, operation, mechanism, msg, sig, modulus, exponent)
 
 
-def _qc10b_rsa_shape_broken(modulus: Any, exponent: Any) -> bool:
+def _qc10b_rsa_shape_broken(pub: int, modulus: Any, exponent: Any) -> bool:
     """Whether a CLEAN value violates its RSA shape constraint.
 
     Each side is judged only when present: a MISSING side is
     unreadable, never malformed, so it never counts here.
     """
     if modulus is not MISSING_ATTRIBUTE and (
-        not isinstance(modulus, bytes) or len(modulus) != _QC10B_RSA_BYTES
+        not isinstance(modulus, bytes) or len(modulus) != rsa_len(pub)
     ):
         return True
     return exponent is not MISSING_ATTRIBUTE and (
@@ -1712,6 +1712,7 @@ def _qc10b_rsa_shape_broken(modulus: Any, exponent: Any) -> bool:
 
 
 def _qc10b_check_rsa_signature(
+    pub: int,
     label: str,
     operation: str,
     mechanism: str,
@@ -1721,7 +1722,7 @@ def _qc10b_check_rsa_signature(
     exponent: Any,
 ) -> None:
     """Malformed-shape check plus independent verification of an RSA signature."""
-    if _qc10b_rsa_shape_broken(modulus, exponent):
+    if _qc10b_rsa_shape_broken(pub, modulus, exponent):
         fail_as(
             "wrong_result",
             kind="metadata",
@@ -1799,15 +1800,15 @@ def _qc10b_rsa_ciphertext(rs: Any, sh: int, pub: int, msg: bytes, *, label: str)
         public_key = read_rsa_public_key_or_xfail(rs, pub, label=label)
         return public_key.encrypt(msg, padding.PKCS1v15())
     _qc10b_encrypt_init(rs, sh, pub, label=label)
-    rv_enc, ct, reported_enc = _qc10b_encrypt_raw(rs.raw, sh, msg)
+    rv_enc, ct, reported_enc = _qc10b_encrypt_raw(rs.raw, sh, pub, msg)
     _qc10b_stage_ok(rv_enc, operation="C_Encrypt", label=label)
     _qc10b_output_length_or_judge(
         reported_enc,
-        _QC10B_RSA_BYTES,
+        rsa_len(pub),
         operation="C_Encrypt",
         mechanism="CKM_RSA_PKCS",
         label=label,
-        expected_len=_QC10B_RSA_BYTES,
+        expected_len=rsa_len(pub),
     )
     return ct
 
@@ -1939,15 +1940,15 @@ class TestContextAuthTransitions:
         try:
             _qc10b_sign_init(rs, rs.sh, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
-            rv, sig, reported = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=_QC10B_RSA_BYTES)
+            rv, sig, reported = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=rsa_len(priv))
             _qc10b_positive_or_judge(
                 rv,
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -1959,7 +1960,7 @@ class TestContextAuthTransitions:
                 mechanism="CKM_SHA256_RSA_PKCS",
             )
             _qc10b_sign_init(rs, rs.sh, priv, after_terminal=True, label=label)
-            rv2, _, _ = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=_QC10B_RSA_BYTES)
+            rv2, _, _ = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=rsa_len(priv))
             _qc10b_grantless_or_judge(
                 rv2,
                 operation="C_Sign",
@@ -1985,15 +1986,15 @@ class TestContextAuthTransitions:
         try:
             _qc10b_sign_init(rs, rs.sh, priv1, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
-            rv, sig, reported = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=_QC10B_RSA_BYTES)
+            rv, sig, reported = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=rsa_len(priv1))
             _qc10b_positive_or_judge(
                 rv,
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv1),
+                expected_len=rsa_len(priv1),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2005,7 +2006,7 @@ class TestContextAuthTransitions:
                 mechanism="CKM_SHA256_RSA_PKCS",
             )
             _qc10b_sign_init(rs, rs.sh, priv2, after_terminal=True, label=label)
-            rv2, _, _ = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=_QC10B_RSA_BYTES)
+            rv2, _, _ = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=rsa_len(priv2))
             _qc10b_grantless_or_judge(
                 rv2,
                 operation="C_Sign",
@@ -2034,9 +2035,9 @@ class TestContextAuthTransitions:
             _qc10b_sign_init(rs, rs.sh, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
             _qc10b_sign_init(rs, s2, priv, after_terminal=False, label=label)
-            rv_misuse, _, _ = _qc10b_sign_raw(rs.raw, s2, msg, capacity=_QC10B_RSA_BYTES)
+            rv_misuse, _, _ = _qc10b_sign_raw(rs.raw, s2, msg, capacity=rsa_len(priv))
             rv_live, sig, live_reported = _qc10b_sign_raw(
-                rs.raw, rs.sh, msg, capacity=_QC10B_RSA_BYTES
+                rs.raw, rs.sh, msg, capacity=rsa_len(priv)
             )
             if not _qc10b_is_clean(rv_misuse) and rv_misuse != int(CKR_OK):
                 fail_as(
@@ -2082,11 +2083,11 @@ class TestContextAuthTransitions:
             if rv_live == int(CKR_OK):
                 _qc10b_output_length_or_judge(
                     live_reported,
-                    _QC10B_RSA_BYTES,
+                    rsa_len(priv),
                     operation="C_Sign",
                     mechanism="CKM_SHA256_RSA_PKCS",
                     label=label,
-                    expected_len=_QC10B_RSA_BYTES,
+                    expected_len=rsa_len(priv),
                 )
                 _qc10b_verify_rsa_signature(
                     rs,
@@ -2174,15 +2175,15 @@ class TestContextAuthTransitions:
         try:
             _qc10b_sign_init(rs, s2, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, s2, pin, label=label)
-            rv, sig, reported = _qc10b_sign_raw(rs.raw, s2, msg, capacity=_QC10B_RSA_BYTES)
+            rv, sig, reported = _qc10b_sign_raw(rs.raw, s2, msg, capacity=rsa_len(priv))
             _qc10b_positive_or_judge(
                 rv,
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2194,7 +2195,7 @@ class TestContextAuthTransitions:
                 mechanism="CKM_SHA256_RSA_PKCS",
             )
             _qc10b_sign_init(rs, s2, priv, after_terminal=True, label=label)
-            rv2, _, _ = _qc10b_sign_raw(rs.raw, s2, msg, capacity=_QC10B_RSA_BYTES)
+            rv2, _, _ = _qc10b_sign_raw(rs.raw, s2, msg, capacity=rsa_len(priv))
             _qc10b_grantless_or_judge(
                 rv2,
                 operation="C_Sign",
@@ -2205,15 +2206,15 @@ class TestContextAuthTransitions:
             )
             _qc10b_sign_init(rs, s2, priv, after_terminal=True, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, s2, pin, label=label)
-            rv3, sig3, reported3 = _qc10b_sign_raw(rs.raw, s2, msg, capacity=_QC10B_RSA_BYTES)
+            rv3, sig3, reported3 = _qc10b_sign_raw(rs.raw, s2, msg, capacity=rsa_len(priv))
             _qc10b_positive_or_judge(
                 rv3,
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 label=label,
                 reported_len=reported3,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2248,7 +2249,7 @@ class TestContextAuthTransitions:
             # under-estimate (below the 256-byte RSA-2048 size) misleads the
             # caller and would overrun a real buffer. Overestimates proceed to
             # the exactly-judged + independently verified followup below.
-            if reported < _QC10B_RSA_BYTES:
+            if reported < rsa_len(priv):
                 fail_as(
                     "wrong_result",
                     kind="crypto",
@@ -2256,15 +2257,15 @@ class TestContextAuthTransitions:
                     operation="C_Sign",
                     mechanism="CKM_SHA256_RSA_PKCS",
                     detail={
-                        "expected_length": _QC10B_RSA_BYTES,
+                        "expected_length": rsa_len(priv),
                         "actual_length": reported,
                     },
                     summary=(
                         f"{label}: length query reported {reported}, "
-                        f"below the {_QC10B_RSA_BYTES}-byte minimum"
+                        f"below the {rsa_len(priv)}-byte minimum"
                     ),
                 )
-            rv, sig, sig_reported = _qc10b_sign_raw(rs.raw, s2, msg, capacity=_QC10B_RSA_BYTES)
+            rv, sig, sig_reported = _qc10b_sign_raw(rs.raw, s2, msg, capacity=rsa_len(priv))
             _qc10b_preserved_or_judge(
                 rv,
                 operation="C_Sign",
@@ -2273,8 +2274,8 @@ class TestContextAuthTransitions:
                 phase="length-query-preservation",
                 label=label,
                 reported_len=sig_reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2306,7 +2307,7 @@ class TestContextAuthTransitions:
             _qc10b_bts_stage_or_judge(
                 rv_tiny, operation="C_Sign", mechanism="CKM_SHA256_RSA_PKCS", label=label
             )
-            rv, sig, reported = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=_QC10B_RSA_BYTES)
+            rv, sig, reported = _qc10b_sign_raw(rs.raw, rs.sh, msg, capacity=rsa_len(priv))
             _qc10b_preserved_or_judge(
                 rv,
                 operation="C_Sign",
@@ -2315,8 +2316,8 @@ class TestContextAuthTransitions:
                 phase="too-small-retry-preservation",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2348,7 +2349,7 @@ class TestContextAuthTransitions:
             _qc10b_stage_ok(rv_u1, operation="C_SignUpdate", label=label)
             rv_u2 = _qc10b_sign_update_raw(rs.raw, rs.sh, part2)
             _qc10b_stage_ok(rv_u2, operation="C_SignUpdate", label=label)
-            rv, sig, reported = _qc10b_sign_final_raw(rs.raw, rs.sh, capacity=_QC10B_RSA_BYTES)
+            rv, sig, reported = _qc10b_sign_final_raw(rs.raw, rs.sh, capacity=rsa_len(priv))
             _qc10b_preserved_or_judge(
                 rv,
                 operation="C_SignFinal",
@@ -2357,8 +2358,8 @@ class TestContextAuthTransitions:
                 phase="multipart-update-preservation",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2408,7 +2409,7 @@ class TestContextAuthTransitions:
             # premise (provably True here: a clean non-OK sign Update, BTS
             # included); its answer rides in the evidence below.
             terminal = _qc10b_is_terminal(function="sign", call="update", rv=rv_u)
-            rv_f, _, _ = _qc10b_sign_final_raw(rs.raw, rs.sh, capacity=_QC10B_RSA_BYTES)
+            rv_f, _, _ = _qc10b_sign_final_raw(rs.raw, rs.sh, capacity=rsa_len(priv))
             if rv_f == int(CKR_OPERATION_NOT_INITIALIZED):
                 return
             if rv_f == int(CKR_OK):
@@ -2484,15 +2485,15 @@ class TestContextAuthTransitions:
             _qc10b_ctx_login_or_xfail(rs.raw, s2, pin, label=label)
             rv_u = _qc10b_sign_update_raw(rs.raw, s2, part)
             _qc10b_stage_ok(rv_u, operation="C_SignUpdate", label=label)
-            rv, sig, reported = _qc10b_sign_final_raw(rs.raw, s2, capacity=_QC10B_RSA_BYTES)
+            rv, sig, reported = _qc10b_sign_final_raw(rs.raw, s2, capacity=rsa_len(priv))
             _qc10b_positive_or_judge(
                 rv,
                 operation="C_SignFinal",
                 mechanism="CKM_SHA256_RSA_PKCS",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
-                expected_len=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
+                expected_len=rsa_len(priv),
             )
             _qc10b_verify_rsa_signature(
                 rs,
@@ -2511,7 +2512,7 @@ class TestContextAuthTransitions:
             _qc10b_reuse_update_or_judge(
                 rv_u2, mechanism="CKM_SHA256_RSA_PKCS", label=f"{label} reuse"
             )
-            rv2, _, _ = _qc10b_sign_final_raw(rs.raw, s2, capacity=_QC10B_RSA_BYTES)
+            rv2, _, _ = _qc10b_sign_final_raw(rs.raw, s2, capacity=rsa_len(priv))
             _qc10b_grantless_or_judge(
                 rv2,
                 operation="C_SignFinal",
@@ -2538,14 +2539,14 @@ class TestContextAuthTransitions:
             ct = _qc10b_rsa_ciphertext(rs, rs.sh, pub, msg, label=label)
             _qc10b_decrypt_init(rs, rs.sh, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, rs.sh, pin, label=label)
-            rv, pt, reported = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=_QC10B_RSA_BYTES)
+            rv, pt, reported = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=rsa_len(priv))
             _qc10b_positive_or_judge(
                 rv,
                 operation="C_Decrypt",
                 mechanism="CKM_RSA_PKCS",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
             )
             if pt != msg:
                 fail_as(
@@ -2558,7 +2559,7 @@ class TestContextAuthTransitions:
                     summary=f"{label}: C_Decrypt output does not match the plaintext",
                 )
             _qc10b_decrypt_init(rs, rs.sh, priv, after_terminal=True, label=label)
-            rv2, _, _ = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=_QC10B_RSA_BYTES)
+            rv2, _, _ = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=rsa_len(priv))
             _qc10b_grantless_or_judge(
                 rv2,
                 operation="C_Decrypt",
@@ -2581,15 +2582,15 @@ class TestContextAuthTransitions:
         s2 = _qc10b_open_session_or_skip(rs)
         label = "context decrypt failure"
         msg = b"qc10b-decrypt-failure"
-        garbage = b"\x55" * _QC10B_RSA_BYTES
+        garbage = b"\x55" * rsa_len(priv)
         try:
             ct = _qc10b_rsa_ciphertext(rs, s2, pub, msg, label=label)
             _qc10b_decrypt_init(rs, s2, priv, after_terminal=False, label=label)
             _qc10b_ctx_login_or_xfail(rs.raw, s2, pin, label=label)
-            rv_bad, _, _ = _qc10b_decrypt_raw(rs.raw, s2, garbage, capacity=_QC10B_RSA_BYTES)
+            rv_bad, _, _ = _qc10b_decrypt_raw(rs.raw, s2, garbage, capacity=rsa_len(priv))
             _qc10b_failure_stage_or_judge(rv_bad, label=label)
             _qc10b_decrypt_init(rs, s2, priv, after_terminal=True, label=label)
-            rv2, _, _ = _qc10b_decrypt_raw(rs.raw, s2, ct, capacity=_QC10B_RSA_BYTES)
+            rv2, _, _ = _qc10b_decrypt_raw(rs.raw, s2, ct, capacity=rsa_len(priv))
             _qc10b_grantless_or_judge(
                 rv2,
                 operation="C_Decrypt",
@@ -2620,7 +2621,7 @@ class TestContextAuthTransitions:
             _qc10b_bts_stage_or_judge(
                 rv_tiny, operation="C_Decrypt", mechanism="CKM_RSA_PKCS", label=label
             )
-            rv, pt, reported = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=_QC10B_RSA_BYTES)
+            rv, pt, reported = _qc10b_decrypt_raw(rs.raw, rs.sh, ct, capacity=rsa_len(priv))
             _qc10b_preserved_or_judge(
                 rv,
                 operation="C_Decrypt",
@@ -2629,7 +2630,7 @@ class TestContextAuthTransitions:
                 phase="too-small-retry-preservation",
                 label=label,
                 reported_len=reported,
-                capacity=_QC10B_RSA_BYTES,
+                capacity=rsa_len(priv),
             )
             if pt != msg:
                 fail_as(

@@ -88,8 +88,11 @@ class _Module:
         return int(CKR_OK)
 
     def C_VerifyFinal(self, session: int, tag: Any, size: int) -> int:
-        given, right = ctypes.string_at(tag, size), self.mac.tag(self.mac.key, self.active[session])
+        right = self.mac.tag(self.mac.key, self.active[session])
         self.tried.append(size)
+        if self.behaviour == "reads a whole tag":  # whatever the caller declared
+            size = len(right)
+        given = ctypes.string_at(tag, size)
         rv = self._answer(given, right)
         if not (self.behaviour.startswith("active") and rv != CKR_OK):
             del self.active[session]
@@ -167,6 +170,14 @@ def test_an_accepted_tag_fails(behaviour: str, kind: str, accepted: str, multipa
     record = get_records()[-1]
     assert (record.reason, record.kind) == ("accepted_invalid", kind)
     assert record.operation == ("C_VerifyFinal" if multipart else "C_Verify")
+
+
+@_BOTH
+@pytest.mark.parametrize("name", list(_MACS))
+def test_a_module_that_reads_past_the_declared_length_is_found(name: str, multipart: bool) -> None:
+    accepted = "without its last byte, first eight bytes, first byte, empty, with one more byte"
+    with pytest.raises(pytest.fail.Exception, match=f"wrong length was accepted: {accepted}$"):
+        _run("reads a whole tag", name=name, multipart=multipart)
 
 
 @_BOTH

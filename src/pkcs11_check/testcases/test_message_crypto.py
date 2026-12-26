@@ -16,7 +16,6 @@ from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
-    gen_rsa_keypair,
     sign_single,
     to_ubyte_buf,
     verify_single,
@@ -44,11 +43,13 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
 )
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import fail_if_last_start_contradicts
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -750,7 +751,7 @@ class TestMessageSignVerify:
         try:
             sig = _message_sign(rs, priv, CKM_SHA256_RSA_PKCS, data)
             assert len(sig) > 0
-            assert len(sig) == 256
+            assert len(sig) == rsa_len(pub)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -821,7 +822,7 @@ class TestMessageSignVerify:
             sig = _message_sign_multipart(
                 rs, priv, CKM_SHA256_RSA_PKCS, [b"part one ", b"part two ", b"part three"]
             )
-            assert len(sig) == 256
+            assert len(sig) == rsa_len(pub)
             _assert_signature_verifies(
                 verify_single(
                     rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"part one part two part three", sig
@@ -849,7 +850,12 @@ class TestMessageSignVerify:
         data = b"correct data"
         try:
             result = _message_verify(
-                rs, pub, CKM_SHA256_RSA_PKCS, data, b"\x00" * 256, expect_valid=False
+                rs,
+                pub,
+                CKM_SHA256_RSA_PKCS,
+                data,
+                bytes(rsa_len(pub)),
+                expect_valid=False,
             )
             _assert_signature_rejected(result, operation="C_VerifyMessage")
             # One changed bit: a module that only looks for an empty signature takes it.

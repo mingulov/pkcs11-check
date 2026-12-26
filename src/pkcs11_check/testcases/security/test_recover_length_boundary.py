@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -38,11 +39,6 @@ pytestmark = [
 
 _ISIZE_MAX_64 = 0x7FFFFFFFFFFFFFFF
 _ISIZE_MAX_PLUS_1_64 = 0x8000000000000000
-# Oversized output-length: low 32 bits = 256 (matches a 256-byte output buffer),
-# high 32 bits set.  A module that writes only the low 32 bits of *pulDataLen
-# leaves the high half intact, producing a huge value that drives an OOB copy.
-_R6_INFLATED_PULDATALEN = (1 << 32) + 256
-
 _BOUNDARY_LENGTHS = [
     pytest.param(_ISIZE_MAX_64, id="isize_max"),
     pytest.param(_ISIZE_MAX_PLUS_1_64, id="isize_max_plus_1"),
@@ -189,19 +185,20 @@ class TestRecoverOutputLengthBoundary:
             interface=getattr(p11_config, "interface", "auto"),
         )
         _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
+        # The probe prints what it sent, 2^32 more than the length of its modulus.
+        sent = re.search(r"^INFLATED_LEN:(0x[0-9a-f]+)$", result.stdout, re.MULTILINE)
+        inflated = sent[1] if sent else "2^32 and more"
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
             result.stderr,
-            context=f"C_VerifyRecover(*pulDataLen={_R6_INFLATED_PULDATALEN:#x})",
+            context=f"C_VerifyRecover(*pulDataLen={inflated})",
         )
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
             (CKR_BUFFER_TOO_SMALL,),
-            label=(
-                f"C_VerifyRecover with *pulDataLen={_R6_INFLATED_PULDATALEN:#x} (high 32 bits set)"
-            ),
+            label=(f"C_VerifyRecover with *pulDataLen={inflated} (high 32 bits set)"),
             allow_ok=True,
         )
 

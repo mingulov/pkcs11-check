@@ -41,10 +41,10 @@ import pytest
 
 from pkcs11_check.classification import Classification, fail_as, raise_for_record, record_as
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
+    cut_short,
     decrypt_single,
     destroy_quietly,
     encrypt_multipart,
@@ -103,7 +103,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_refusal,
     gen_aes_key_or_xfail,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     reject_or_classify,
     skip_unless_create_object_supported,
@@ -163,9 +163,9 @@ def _bad_sig_variants(good_sig: bytes, wrong_value_sig: bytes) -> list[tuple[str
     """Malformations that should each be REJECTED -- and, per spec, each terminate
     the operation. Different non-compliant providers fail on different ones."""
     return [
-        ("too-short", good_sig[:-1]),
+        ("too-short", cut_short(good_sig, len(good_sig) - 1)),
         ("too-long", good_sig + b"\x00\x00"),
-        ("empty", b""),
+        ("empty", cut_short(good_sig, 0)),
         ("all-zero", bytes(len(good_sig))),
         ("wrong-value", wrong_value_sig),
     ]
@@ -264,13 +264,13 @@ def test_c_verify_terminates_after_rejected_rsa_signature(p11_raw_session: Any) 
 
 
 def test_c_verify_terminates_after_rejected_ecdsa_signature(p11_raw_session: Any) -> None:
-    """ECDSA P-256: a rejected C_Verify must leave no active operation."""
+    """ECDSA: a rejected C_Verify must leave no active operation."""
     rs = p11_raw_session
     if not rs.has_mechanism("ECDSA"):
         pytest.skip("ECDSA not supported by module")
-    pub, priv = gen_ec_keypair_or_xfail(rs, encode_named_curve_parameters("secp256r1"))
+    pub, priv = gen_nist_keypair_or_xfail(rs)
     try:
-        # CKM_ECDSA (raw) signs the message hash directly; P-256 -> 32-byte input.
+        # CKM_ECDSA (raw) signs the message hash directly; no curve is too small for 32 bytes.
         digest = hashlib.sha256(b"pkcs11-check operation-termination conformance probe").digest()
         good_sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
         wrong = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, hashlib.sha256(b"different").digest())

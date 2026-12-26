@@ -65,7 +65,7 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, import_secret_key
+from pkcs11_check.raw.recipes import destroy_quietly, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_GCM_MESSAGE_PARAMS,
@@ -98,11 +98,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
-from pkcs11_check.testcases._probe_key import (
-    ML_KEM_CIPHERTEXT_LEN,
-    SECRET_KEY,
-    probe_ml_kem_keys,
-)
+from pkcs11_check.testcases._probe_key import SECRET_KEY, probe_ml_kem_keys
 from pkcs11_check.testcases._probes._good_logins import (
     OWN_SO_PIN_ENV,
     PIN_REFUSED,
@@ -112,12 +108,8 @@ from pkcs11_check.testcases._probes._good_logins import (
     has_pin_reader,
     log_in_officer,
 )
-from pkcs11_check.testcases._probes.session import (
-    Level,
-    ProbeContext,
-    probe_main,
-    replace_session,
-)
+from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main, replace_session
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, ml_kem_ciphertext_len
 
 
 def tell_pin_path(ctx: ProbeContext, rv: int) -> None:
@@ -815,7 +807,7 @@ def _run_decrypt_message_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
 
 
 def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_DecapsulateKey(ct=NULL, ct_len=1088) with an ML-KEM key and mechanism.
+    """C_DecapsulateKey(ct=NULL) with an ML-KEM key, its mechanism and the right length.
 
     Prints ``not_supported`` and returns if C_DecapsulateKey is absent.
     """
@@ -835,7 +827,7 @@ def _run_decapsulate_key_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
         secret.ptr,
         secret.count,
         None,
-        ML_KEM_CIPHERTEXT_LEN,
+        ml_kem_ciphertext_len(keys[1]),
         ctypes.byref(new),
     )
     print(f"rv={int(rv)}")
