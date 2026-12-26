@@ -199,7 +199,10 @@ class PackedMechanism:
         self.ck._storage = storage
 
     def describe(self) -> tuple[object, ...]:
-        """All that is known about the parameter: its numbers, and a digest of its data."""
+        """All that is known about the parameter: its numbers, and a digest of its data.
+
+        The numbers are those of the last call, see `byref`: the module may write into them.
+        """
         data = hashlib.sha256()
         for part in (self.storage, *self._keepalive):
             if isinstance(part, ctypes.Array):
@@ -207,6 +210,8 @@ class PackedMechanism:
         return (self.ck.ulParameterLen, self.ck._numbers, data.hexdigest())
 
     def byref(self) -> Any:
+        """The argument for a call. A test may have changed a number since the last one."""
+        self.ck._numbers = _numbers(self.params, self.storage)
         if self.sub_mechanisms:
             with _mechanism_detail_lock:
                 _mechanism_detail_log.append((int(self.ck.mechanism), dict(self.sub_mechanisms)))

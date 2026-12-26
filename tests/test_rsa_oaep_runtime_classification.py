@@ -23,7 +23,7 @@ def test_oaep_hash_combo_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(test_rsa_oaep, "encrypt_single", _reject_oaep_params)
     monkeypatch.setattr(test_rsa_oaep, "destroy_quietly", lambda *_args: None)
 
-    rs = SimpleNamespace(raw=object(), sh=1)
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True)
 
     with pytest.raises(pytest.xfail.Exception, match="advertised RSA-OAEP parameters"):
         test_rsa_oaep.TestRSAOAEPHashCombos().test_oaep_sha384_roundtrip(rs)
@@ -61,5 +61,5 @@ def _decrypt_with_wrong_key(monkeypatch: pytest.MonkeyPatch, rv: int, output: by
         return rv
 
     raw = SimpleNamespace(C_DecryptInit=lambda *_a: int(CKR_OK), C_Decrypt=decrypt)
-    rs = SimpleNamespace(raw=raw, sh=1)
+    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism_flag=lambda *_a: True)
     test_rsa_oaep.TestRSAOAEPCrossVerify().test_wrong_key_decrypt_fails(rs)
