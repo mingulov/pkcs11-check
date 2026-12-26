@@ -12,11 +12,13 @@ the object of the request does not exist.
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.classification import fail_as
+from pkcs11_check.core.leftovers import LABEL_PREFIX
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
@@ -338,7 +340,7 @@ def _stored_label(rs: Any, want: bytes) -> bytes | None:
 
     Shown by a control object. It gets a label of the same length, because blanks may be added.
     """
-    own = LABEL_PREFIX + secrets.token_hex(len(want)).encode()
+    own = (LABEL_PREFIX + secrets.token_hex(len(want))).encode()
     own = own[: max(len(want), len(LABEL_PREFIX) + 8)]
     wanted: dict[int, Any] = {
         CKA_CLASS: CKO_DATA,
