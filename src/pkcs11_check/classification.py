@@ -21,6 +21,7 @@ Usage in tests::
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
@@ -294,15 +295,16 @@ def _is_about_a_mechanism(rec: Classification) -> bool:
 def _missing_functions(rec: Classification) -> tuple[str, ...]:
     """The functions of this test that ``rec`` may be about, if it is about their absence.
 
-    A record without a code tells it in its text.
+    A record without a code tells it in its text. A text with another code beside it is
+    about more than the missing function, and has to stay.
     """
     code, name = _code_of(sys.exc_info()[1], None), ckr_name(CKR_FUNCTION_NOT_SUPPORTED)
     if rec.actual_ckr is not None:
         is_about_it = rec.actual_ckr == name
+    elif named := set(re.findall(r"CKR_[A-Z0-9_]+", rec.summary)):
+        is_about_it = named == {name}
     else:
-        is_about_it = name in rec.summary or (
-            code is not None and code[0] == CKR_FUNCTION_NOT_SUPPORTED
-        )
+        is_about_it = code is not None and code[0] == CKR_FUNCTION_NOT_SUPPORTED
     if not is_about_it:
         return ()
     if rec.operation in unsupported_functions:

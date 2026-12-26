@@ -285,3 +285,16 @@ def test_the_number_alone_changes_nothing_and_says_so(demo: _Demo) -> None:
     result = PlainCliRunner().invoke(app, [*arguments, "--workers", "4"])
     assert result.exit_code == 0 and "--workers needs --worker-config" in result.output
     assert "workers" not in demo.runs[0] and demo.preflights == [("caller", 0)]
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_an_interrupted_run_names_resume_only_if_it_is_possible(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    def interrupted(*_: Any, **__: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", interrupted)
+    result = _test(count=count)
+    assert result.exit_code == 2 and "run incomplete" in result.output
+    assert ("--resume" in result.output) == (count == 1)

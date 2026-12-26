@@ -586,6 +586,7 @@ def test_worker_missing_module_exit3_receipted(tmp_path, tiny_root, qe3_so, monk
     _build_plan(tmp_path, qe3_so, tiny_root)
     result, attempt_dir = _invoke(tmp_path, tiny_root, tmp_path / "missing.so")
     assert result.exit_code == 3, result.output
+    assert "there is no such file" in " ".join(result.output.split())
     receipt = _receipt(attempt_dir)
     assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.public_exit_class == "module_unloadable"
@@ -604,6 +605,7 @@ def test_worker_module_mismatch_exit2_receipted(tmp_path, tiny_root, qe3_so, mon
     receipt = _receipt(attempt_dir)
     assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "module_mismatch"
+    assert "not the one that the plan was made with" in " ".join(result.output.split())
 
 
 @pytest.mark.timeout(180)
@@ -621,6 +623,7 @@ def test_worker_drift_refused_without_dispatch(tmp_path, tiny_root, qe3_so, monk
     receipt = _receipt(attempt_dir)
     assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "drift"
+    assert "not those of the plan" in " ".join(result.output.split())
     assert not (attempt_dir / "results.json").exists()
 
 
@@ -891,6 +894,7 @@ def test_worker_corpus_drift_refused_without_dispatch(
     receipt = _receipt(attempt_dir)
     assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "drift"
+    assert "not those of the plan" in " ".join(result.output.split())
     assert not (attempt_dir / "results.json").exists()
 
 

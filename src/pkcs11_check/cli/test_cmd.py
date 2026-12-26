@@ -2734,6 +2734,16 @@ class _EarlierReports:
 #: How a process ends that died. A kill from outside has the status of a crash.
 _DIED_KINDS = frozenset({"signal", "external-kill", "exception", "abrupt_exit"})
 
+# What a user is told when a planned shard is refused; the other reasons are told where
+# they are found.
+_WHY_NO_SHARD = {
+    "module_missing": "there is no such file as the module",
+    "module_mismatch": "the module is not the one that the plan was made with",
+    "preflight_failed": "the check of the module before the tests failed",
+    "capability_drift": "the module offers something else than when the plan was made",
+    "drift": "the tests, settings or test vectors here are not those of the plan",
+}
+
 #: Reports beside ``results.json`` that a run without isolation writes, without their suffix.
 _RESULT_SIBLINGS = ("coverage", "provisioning", "quality")
 
@@ -2922,7 +2932,7 @@ def _finish_cut_off_run(
     log = Path(facts["report_log"]) if "report_log" in facts else None
     if log is None or (planned is not None and not raised) or facts.get("reported"):
         console.print(f"[red]Error:[/red] the test process {what} outside of the tests")
-        code = 2 if returncode in {2, 3, 4} else 1
+        code = 2 if returncode in {None, 2, 3, 4} else 1
         if returncode is not None and facts.get("reported"):
             try:
                 found = _add_late_end(
@@ -3602,6 +3612,8 @@ def _run_planned_shard(
         )
 
     def _pre_dispatch_terminal(reason: str, code: int, exit_class: str) -> int:
+        if why := _WHY_NO_SHARD.get(reason):
+            console.print(f"[red]Error:[/red] the shard did not run: {why}", soft_wrap=True)
         # Publish counted-preflight evidence best-effort before the
         # receipt (tier-2 R7 Imp2): splicing the census into the
         # report stream and refreshing results counters mirrors
@@ -5923,6 +5935,7 @@ def test_command(
         raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
     worker_set = open_worker_set(ctx, worker_config, workers, settings.other_slot)
+    resumable = worker_set is None or not worker_set.parallel
     if worker_set is not None:
         # The first target takes the place of --slot or --uri.
         slot, target_uri = worker_set.first.slot or 0, worker_set.first.uri
@@ -7899,7 +7912,7 @@ def test_command(
                     )
                 except PublicationError as exc:
                     where_results = _where_the_results_are(
-                        state_file, report_config, resumable=worker_set is None
+                        state_file, report_config, resumable=resumable
                     )
                     # The runner rolled the publication back (evidence
                     # on the carrier: arm + restored identities); the
@@ -7944,10 +7957,9 @@ def test_command(
                 # JSONL, so only completed-unit findings upgrade; preserving
                 # in-flight evidence on abort paths is B1's failure-path
                 # preservation work, not this arm.
+                goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
-                    "[yellow]Interrupted[/yellow] -- run incomplete. "
-                    "The same command with --resume goes on with it.",
-                    soft_wrap=True,
+                    f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True
                 )
                 raise typer.Exit(code=_resume_exit_code(state_file, 2)) from None
             except StateFingerprintMismatchError as exc:
@@ -8031,9 +8043,7 @@ def test_command(
             except OSError as exc:
                 if not collection_phase and not hasattr(exc, "__notes__"):
                     exc.add_note(
-                        _where_the_results_are(
-                            state_file, report_config, resumable=worker_set is None
-                        )
+                        _where_the_results_are(state_file, report_config, resumable=resumable)
                     )
                 raise
             _warn_baseline_zero_match()

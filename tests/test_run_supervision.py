@@ -372,6 +372,23 @@ def test_a_report_that_cannot_be_written_does_not_look_complete(
     assert (code, summary["passed"], summary["incomplete"]) == (1, 0, True)
 
 
+@pytest.mark.parametrize(("returncode", "expected"), [(None, 2), (2, 2), (1, 1), (0, 1)])
+def test_an_interrupt_before_the_first_test_is_an_incomplete_run(
+    tmp_path: Path, returncode: int | None, expected: int
+) -> None:
+    from pkcs11_check.cli import test_cmd
+
+    code = test_cmd._finish_cut_off_run(
+        {},
+        returncode,
+        module=tmp_path / "dummy.so",
+        output="text",
+        output_file=None,
+        junit_file=None,
+    )
+    assert code == expected
+
+
 def _full_disk_at(folder: Path, writer: str) -> None:
     """Let the function ``writer`` of the command find the disk full."""
     (folder / "conftest.py").write_text(
