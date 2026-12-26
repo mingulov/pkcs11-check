@@ -21,6 +21,7 @@ from pkcs11_check.core.test_selection import moved_old_path, prepare_selection_m
 _EXPECTED = "expected failures"
 _DISABLED = "disabled entry"
 _PROMOTION = "isolation promotion"
+_OUTSIDE = "not one of the shipped tests, not looked at"
 _OWN_RECORD = "this case has a record of its own (split, rename or removal)"
 
 
@@ -68,20 +69,30 @@ def id_items(pairs: Iterable[tuple[str, str]]) -> list[Item]:
     return items
 
 
+def _is_shipped(path: Path, root: Path) -> bool:
+    """A file that is really inside the testcases tree, after ``..`` and links."""
+    return path.is_file() and path.resolve().is_relative_to(root.resolve())
+
+
 def files_to_collect(entries: Iterable[str], moved: MovedTests, root: Path) -> list[str]:
-    """The test files that the ID entries can mean, so that only these are collected."""
+    """The shipped test files that the ID entries can mean.
+
+    Collecting a file imports it, and a policy file can come from anywhere. So
+    nothing outside the testcases tree is ever returned.
+    """
     old_path = moved_old_path(moved, root)
     files: set[Path] = set()
     for entry in entries:
         head = clean_path(entry).partition("::")[0]
-        places = [root.parent / testcases_tail(head), Path(head)]
+        written = normalize_nodeid(entry).partition("::")[0]
+        places = [root.parent / testcases_tail(head), root.parent / written, Path(head)]
         if (old := old_path(head)) is not None:
             tail = testcases_tail(old)
             places += [root.parent / tail, root.parent / moved.files[tail]]
         files.update(
             path.resolve()
             for path in places
-            if path.name.startswith("test_") and path.suffix == ".py" and path.is_file()
+            if path.name.startswith("test_") and path.suffix == ".py" and _is_shipped(path, root)
         )
     return sorted(map(str, files))
 
@@ -120,12 +131,26 @@ class _Check:
             for tail in item.tails:
                 self.files[tail].add(item.file_key)
             self.by_case[item.case].append(item)
+        self.looked_at = {item.file_key for items in self.by_case.values() for item in items}
         self.selected = (
             None if selection is None else {tail for item in selection for tail in item.tails}
         )
 
     def _is_selected(self, tail: str) -> bool:
         return self.selected is None or tail in self.selected
+
+    def _is_outside(self, entry: str) -> bool:
+        """Whether the entry means a file elsewhere that nobody asked to collect."""
+        written = normalize_nodeid(entry).partition("::")[0]
+        shipped = self.root.parent / testcases_tail(clean_path(entry).partition("::")[0])
+        if _is_shipped(shipped, self.root):
+            return False
+        return any(
+            path.is_file()
+            and not _is_shipped(path, self.root)
+            and str(path.resolve()) not in self.looked_at
+            for path in (Path(written), self.root.parent / written, shipped)
+        )
 
     def _moved_entry(
         self, policy: str, entry: str, old: str, others: set[str]
@@ -154,6 +179,8 @@ class _Check:
 
     def expected(self, entry: str, others: set[str]) -> Finding | None:
         """The review compares ``testcases/`` tails exactly; so does this."""
+        if self._is_outside(entry):
+            return Finding("unresolved", _EXPECTED, entry, _OUTSIDE)
         tail = testcases_tail(entry)
         old = tail.partition("::")[0]
         if old not in self.moved.files:
@@ -186,8 +213,14 @@ class _Check:
         """Ask the matcher that runs use whether the entry still excludes its test."""
         head, sep, case = clean_path(entry).partition("::")
         if not sep:
-            why = "the entry names no test (path::test), so it excludes nothing"
-            return Finding("unresolved", _DISABLED, entry, why)
+            return Finding(
+                "unresolved",
+                _DISABLED,
+                entry,
+                "the entry names no test (path::test), so it excludes nothing",
+            )
+        if self._is_outside(entry):
+            return Finding("unresolved", _DISABLED, entry, _OUTSIDE)
         candidates = self.by_case.get(case, [])
         matcher = prepare_selection_matcher(
             {entry}, [(item.display, item.canonical) for item in candidates]
@@ -237,10 +270,12 @@ class _Check:
             )
             if shipped:
                 why = "a file of another installation; it is not moved to this one"
-            elif path.is_file():
+            elif not path.is_file():
+                why = _missing(tail, self.moved)
+            elif str(path) in self.looked_at:
                 return None
             else:
-                why = _missing(tail, self.moved)
+                why = _OUTSIDE
             return Finding("unresolved", policy, entry, why)
         new = self.moved.files.get(tail)
         if new is None:

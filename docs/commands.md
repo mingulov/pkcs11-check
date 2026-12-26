@@ -564,7 +564,9 @@ pkcs11-check list-tests --check-moves --expected-failures gaps.toml
 the entries of the `--expected-failures` file, the isolation promotions of
 `--policy-file` (default: `.pkcs11-check-isolation-policy.json` in the current
 folder) and the entries of the configured disabled-tests file. It collects tests
-only and changes no file. For example:
+only and changes no file. It imports the shipped tests only: an entry for
+another file is `unresolved` and that file is not looked at, unless you name it
+as a target. For example:
 
 ```text
 change: expected failures (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]

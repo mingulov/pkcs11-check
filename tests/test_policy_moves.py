@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.moved_tests import MovedTests, parse_moved_tests
-from pkcs11_check.core.policy_moves import Finding, check_policies, id_items
+from pkcs11_check.core.policy_moves import Finding, check_policies, files_to_collect, id_items
 from pkcs11_check.core.test_selection import get_testcases_root
+from tests._plain_cli_runner import PlainCliRunner
 
 OLD = "testcases/test_sha3.py"
 NEW = "testcases/digest/test_sha3.py"
@@ -211,7 +212,7 @@ def test_command_reports_the_shipped_move(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(disabled))
     before = [_sha256(path) for path in (gaps, promotions, disabled)]
 
-    result = CliRunner().invoke(
+    result = PlainCliRunner().invoke(
         app, ["list-tests", "--check-moves", "--expected-failures", "gaps.toml"]
     )
 
@@ -236,7 +237,7 @@ def test_command_refuses_unusable_options(
     args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    assert CliRunner().invoke(app, ["list-tests", *args]).exit_code == 2
+    assert PlainCliRunner().invoke(app, ["list-tests", *args]).exit_code == 2
 
 
 @pytest.mark.parametrize("entry", [OLD, OTHER])
@@ -244,3 +245,78 @@ def test_disabled_entry_that_names_only_a_file(root: Path, entry: str) -> None:
     found = _one(_check(root, disabled=[entry]))
     assert (found.status, found.current) == ("unresolved", None)
     assert "names no test" in found.effect
+
+
+# --- a saved policy never makes the check import a file -----------------------
+
+_OUTSIDE = "not one of the shipped tests, not looked at"
+
+
+def _marking_file(folder: Path, marker: Path) -> Path:
+    """A test file that leaves ``marker`` behind when something imports it."""
+    folder.mkdir()
+    path = folder / "test_marks.py"
+    path.write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('imported')\n"
+        "def test_one(): pass\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _link(link: Path, target: Path) -> str:
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("no symbolic links here")
+    return str(link)
+
+
+def _spelling(kind: str, outside: Path, tmp_path: Path) -> str:
+    if kind == "absolute":
+        return outside.as_posix()
+    if kind == "link":
+        return _link(tmp_path / "test_link.py", outside)
+    try:
+        return "testcases/" + Path(os.path.relpath(outside, get_testcases_root())).as_posix()
+    except ValueError:
+        pytest.skip("another drive")
+
+
+@pytest.mark.parametrize("kind", ["absolute", "dots", "link"])
+def test_a_file_outside_the_shipped_tests_is_not_imported(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    marker = tmp_path / "marker"
+    head = _spelling(kind, _marking_file(tmp_path / "outside", marker), tmp_path)
+    Path("gaps.toml").write_text(
+        f"version = 1\n[[case]]\nnodeid = '{head}::test_one'\nnote = 'n'\n"
+        "reason = 'not_operational'\n",
+        encoding="utf-8",
+    )
+    Path("disabled.txt").write_text(f"{head}::test_one\n", encoding="utf-8")
+    Path("policy.json").write_text(
+        json.dumps(
+            {"backends": {"fp": {"promoted_files": [str(get_testcases_root().parent / head)]}}}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", "disabled.txt")
+    args = ["list-tests", "--check-moves", "--expected-failures", "gaps.toml"]
+
+    result = PlainCliRunner().invoke(app, [*args, "--policy-file", "policy.json"])
+
+    assert result.exit_code == 0, result.output
+    assert not marker.exists()
+    assert result.stdout.count("unresolved: ") == 3, result.stdout
+    assert result.stdout.count(_OUTSIDE) == 3, result.stdout
+
+
+def test_a_link_out_of_the_tree_is_not_collected(root: Path, tmp_path: Path) -> None:
+    outside = _marking_file(tmp_path / "outside", tmp_path / "marker")
+    _link(root / "test_link.py", outside)
+
+    assert not files_to_collect(["testcases/test_link.py::test_one"], _ledger(), root)
+    found = _one(_check(root, expected=["testcases/test_link.py::test_one"]))
+    assert (found.status, found.effect) == ("unresolved", _OUTSIDE)
