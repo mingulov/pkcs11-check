@@ -38,7 +38,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm_message_generated_nonce,
     mech_gcm_message_generated_iv,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -383,7 +383,9 @@ def _encrypt(
         if rv != CKR_OK:
             refused = _RefusedError("C_EncryptMessage", rv)
             break
-        output = bytes(out[: length.value]) + packed.buffer_bytes(case.tag_buffer)
+        output = output_bytes("C_EncryptMessage", out, length.value) + packed.buffer_bytes(
+            case.tag_buffer
+        )
         messages.append(Message(session, operation, packed.buffer_bytes(case.iv_buffer), output))
     final = end_message(rs.raw, session, "C_MessageEncryptFinal")
     if refused is not None:

@@ -622,20 +622,20 @@ class TestExhaustiveInventoryPartition:
         assert raw.final_calls == 1
 
     def test_exhaustive_count_above_capacity_fails_and_finalizes(self) -> None:
-        from pkcs11_check.raw.recipes import find_objects_exhaustive
+        from pkcs11_check.raw.recipes import OutputLengthOverrunError, find_objects_exhaustive
 
         raw: Any = _InventoryRaw({11: {}})
         raw.count_override = 3
-        with pytest.raises(AssertionError, match="above capacity"):
+        with pytest.raises(OutputLengthOverrunError, match="3 handles"):
             find_objects_exhaustive(raw, 7, page_size=2)
         assert raw.final_calls == 1
 
     def test_a_plain_search_reports_an_impossible_count_too(self) -> None:
-        from pkcs11_check.raw.recipes import find_objects
+        from pkcs11_check.raw.recipes import OutputLengthOverrunError, find_objects
 
         raw: Any = _InventoryRaw({11: {}})
         raw.count_override = 3
-        with pytest.raises(AssertionError, match="above capacity"):
+        with pytest.raises(OutputLengthOverrunError, match="3 handles"):
             find_objects(raw, 7, max_count=2)
         assert raw.final_calls == 1
 

@@ -24,6 +24,8 @@ from pkcs11_check.raw.recipes import (
     destroy_labeled,
     destroy_quietly,
     find_objects_if_offered,
+    output_bytes,
+    output_of,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -86,7 +88,7 @@ def _read(raw: Any, sh: int, handle: int, attribute: int) -> tuple[int, bytes]:
     wanted = CK_ATTRIBUTE(attribute, ctypes.cast(buffer, ctypes.c_void_p), len(buffer))
     rv = int(raw.C_GetAttributeValue(sh, handle, ctypes.byref(wanted), 1))
     size = int(wanted.ulValueLen)
-    return rv, bytes(buffer[:size]) if rv == CKR_OK and size <= len(buffer) else b""
+    return rv, output_of("C_GetAttributeValue", rv, buffer, size)
 
 
 def _use(
@@ -109,7 +111,9 @@ def _use(
     data = (ctypes.c_ubyte * 16)(*range(16))
     out, size = (ctypes.c_ubyte * 512)(), CK_ULONG(512)
     rv = run(sh, data, len(data), out, ctypes.byref(size))
-    return int(rv), bytes(out)[: size.value] if rv == CKR_OK else b""
+    return int(rv), output_bytes(
+        "C_Encrypt" if secret else "C_Sign", out, size.value
+    ) if rv == CKR_OK else b""
 
 
 def _create(rs: Any, kind: str, label: str) -> tuple[int, list[int]]:

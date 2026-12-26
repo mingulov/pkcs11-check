@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     digest_single_with_key,
     import_secret_key,
+    output_bytes,
     read_attributes,
 )
 from pkcs11_check.raw.rv import expect_rv
@@ -422,7 +423,7 @@ class TestDigestKey:
             out_buf = (ctypes.c_ubyte * out_len.value)()
             rv = rs.raw.C_DigestFinal(rs.sh, out_buf, byref(out_len))
             _expect_digest_rv_or_xfail(rv, "SHA256 advertised but C_DigestFinal failed")
-            p11_digest = bytes(out_buf[: out_len.value])
+            p11_digest = output_bytes("C_DigestFinal", out_buf, out_len.value)
             # Compare with hashlib
             key_bytes = _digest_key_reference_or_record(
                 rs,

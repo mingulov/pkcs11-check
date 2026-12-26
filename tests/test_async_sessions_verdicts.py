@@ -206,6 +206,37 @@ def test_a_module_that_works_at_once_is_judged_as_well(
     assert "C_AsyncComplete" not in token.calls
 
 
+@pytest.mark.parametrize(
+    ("pending", "told"),
+    [
+        ((), "no call in the asynchronous session was pending"),
+        (("C_DigestInit",), "pending: C_DigestInit; C_Digest answered at once"),
+        (("C_Digest",), "pending: C_Digest; C_DigestInit answered at once"),
+        (("C_DigestInit", "C_Digest"), "pending: C_DigestInit, C_Digest"),
+    ],
+)
+def test_a_note_names_the_functions_that_were_pending(
+    monkeypatch: pytest.MonkeyPatch, pending: tuple[str, ...], told: str
+) -> None:
+    """A pending C_DigestInit does not show that the digest itself is asynchronous."""
+    token = AsyncToken(pending=lambda function: function in pending)
+    assert _run(monkeypatch, _DIGEST, token) == []
+    (noted,) = compliance.get_notes()
+    assert noted.description == told if pending else noted.description.startswith(told)
+
+
+def test_a_function_that_is_pending_at_times_is_named_as_such(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    updates = iter([True, False])
+    token = AsyncToken(pending=lambda function: function == "C_DigestUpdate" and next(updates))
+    assert _run(monkeypatch, _PARTS, token) == []
+    (noted,) = compliance.get_notes()
+    assert noted.description == (
+        "pending: C_DigestUpdate (not each time); C_DigestInit, C_DigestFinal answered at once"
+    )
+
+
 _FAIL, _XFAIL = "fail", "xfail"
 _LIFE = "self_contradiction"
 
@@ -364,8 +395,9 @@ def test_a_cancel_that_fails_proves_nothing(
     monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], args: tuple[Any, ...]
 ) -> None:
     assert _run(monkeypatch, test, AsyncToken("cancel_fails"), *args) == []
-    (told,) = compliance.get_notes()
+    told, pending = compliance.get_notes()
     assert "did not see a canceled operation" in told.description
+    assert pending.description.startswith("pending: ")
     token = AsyncToken("cancel_unsupported")
     with pytest.raises(pytest.skip.Exception, match="CKR_FUNCTION_NOT_SUPPORTED"):
         _run(monkeypatch, test, token, *args)
@@ -545,8 +577,9 @@ def test_the_same_result_a_second_time_is_a_note(
 ) -> None:
     """The standard does not say how long a module keeps a result."""
     assert _run(monkeypatch, test, AsyncToken("gives_it_twice"), *args) == []
-    (told,) = compliance.get_notes()
+    told, pending = compliance.get_notes()
     assert "gave the same result a second time" in told.description
+    assert pending.description.startswith("pending: ")
 
 
 def test_wrong_results_are_critical(monkeypatch: pytest.MonkeyPatch) -> None:

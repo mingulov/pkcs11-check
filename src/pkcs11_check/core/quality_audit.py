@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any, Literal, cast
 
+from pkcs11_check import refused_cleanups
 from pkcs11_check.core.hollow_coverage import assess_hollow_coverage
 from pkcs11_check.core.report_log import (
     F11_CONTRACT_VERSION,
@@ -514,6 +515,13 @@ def build_quality_audit(
         )
         warnings.append(f"HOLLOW COVERAGE: passing tests did not productively exercise {ops}")
 
+    refused = [
+        {"nodeid": str(record.get("nodeid")), "when": record.get("when"), **entry}
+        for record in report_records
+        for entry in refused_cleanups.refused_in(record.get("user_properties"))
+    ]
+    warnings.extend(f"REFUSED CLEAN-UP: {text}" for text in refused_cleanups.warnings_for(refused))
+
     return {
         "schema_version": SCHEMA_VERSION,
         "summary": summary,
@@ -523,6 +531,7 @@ def build_quality_audit(
         "selection_findings": selection_findings,
         "mechanism_findings": mechanism_findings,
         "hollow_coverage": hollow_coverage,
+        "refused_cleanups": refused,
         "data_quality_warnings": _dedupe_preserve_order(warnings),
         "classification_observability": _build_classification_observability(
             quality_report_evidence

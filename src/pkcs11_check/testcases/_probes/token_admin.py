@@ -48,6 +48,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw.recipes import output_bytes
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
@@ -81,6 +82,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._find_pages import read_find_pages
+from pkcs11_check.testcases._probes._emit import overrun_from
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
 TEST_SO_PIN = b"87654321"
@@ -359,6 +361,8 @@ def undefined_snapshot_records(
 
 def parse_child_output(rc: int, out: str, err: str, *, label: str) -> AdminTrace:
     """Parse one child result; crashes and incomplete output fail loud, never skip."""
+    if (overrun := overrun_from(out)) is not None:
+        raise overrun
     assert rc == 0, f"{label}: child failed (rc={rc}): {err[-300:]}"
     trace = parse_admin_trace(out)
     if not trace.no_slots:
@@ -1196,9 +1200,10 @@ def _read_stale_bytes(ctx: ProbeContext, sh: int, handle: int) -> tuple[int, byt
     attr.pValue = ctypes.cast(buf, ctypes.c_void_p)
     attr.ulValueLen = len(buf)
     rv = int(ctx.raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1))
-    if rv == int(CKR_OK):
-        return rv, bytes(buf[: int(attr.ulValueLen)])
-    if bytes(buf) == poison:
+    if rv == int(CKR_OK) and attr.ulValueLen <= len(buf):
+        return rv, bytes(buf[: attr.ulValueLen])
+    # A length beyond the buffer comes with the bytes too: the leak is the graver finding.
+    if bytes(buf) == poison and rv != int(CKR_OK):
         return rv, b""
     return rv, bytes(buf)
 
@@ -1213,8 +1218,7 @@ def _read_witness_bytes(ctx: ProbeContext, sh: int, handle: int) -> tuple[int, b
     rv = int(ctx.raw.C_GetAttributeValue(sh, handle, ctypes.byref(attr), 1))
     if rv != int(CKR_OK):
         return rv, b""
-    length = int(attr.ulValueLen)
-    return rv, bytes(buf[:length])
+    return rv, output_bytes("C_GetAttributeValue", buf, attr.ulValueLen)
 
 
 def _read_witness_flags(

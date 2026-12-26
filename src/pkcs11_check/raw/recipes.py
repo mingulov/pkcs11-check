@@ -27,6 +27,7 @@ from pkcs11_check.raw.rv import (
     note_object_call,
     same_was_accepted,
 )
+from pkcs11_check.refused_cleanups import note_refused_destroy
 
 from . import key_login, types_std
 from .api import RawPKCS11
@@ -41,6 +42,8 @@ from .known_state import (
     key_for,
     key_rules,
     made_by,
+    not_destroyable,
+    note_destroyable,
     object_facts,
     session_state,
     unusual,
@@ -226,14 +229,44 @@ class OutputLengthOverrunError(ImplausibleModuleLengthError):
     provider evidence.
     """
 
-    def __init__(self, *, call: str, capacity: int, reported: int) -> None:
+    def __init__(
+        self, *, call: str, capacity: int, reported: int, what: str = "output bytes"
+    ) -> None:
         self.call = call
         self.capacity = capacity
         self.reported = reported
+        self.what = what
         super().__init__(
-            f"{call}: module returned CKR_OK claiming {reported} output bytes "
+            f"{call}: module returned CKR_OK claiming {reported} {what} "
             f"but buffer capacity was {capacity}"
         )
+
+
+def fitting(function: str, capacity: int, reported: int, what: str = "output bytes") -> int:
+    """``reported``, the length or count that came with CKR_OK, if the buffer has that much room.
+
+    A slice up to a longer one would end at the buffer, and nobody would see that the module
+    named a wrong length.
+    """
+    if reported > capacity:
+        raise OutputLengthOverrunError(
+            call=function, capacity=capacity, reported=reported, what=what
+        )
+    return reported
+
+
+def output_bytes(function: str, buffer: Any, reported: int, *, room: int | None = None) -> bytes:
+    """The output of a call of ``function`` that returned CKR_OK.
+
+    ``room`` is the size that the module was told, if the buffer is larger than that.
+    """
+    capacity = len(buffer) if room is None else room
+    return bytes(buffer[: fitting(function, capacity, reported)])
+
+
+def output_of(function: str, rv: int, buffer: Any, reported: int) -> bytes:
+    """`output_bytes`, or nothing if the call was refused."""
+    return output_bytes(function, buffer, reported) if rv == CKR_OK else b""
 
 
 # Default ceiling for a single module-reported output allocation (H-6). No PKCS#11
@@ -632,14 +665,7 @@ def _two_call_output(
         except CkrAssertionError as exc:
             _keep_output(exc, call_fn, out_buf)
             raise
-        if out_len.value > len(out_buf):
-            # N-003: CKR_OK claiming more bytes than capacity -- malformed
-            # provider output. Surface it typed (with both lengths) instead
-            # of silently slicing to capacity.
-            raise OutputLengthOverrunError(
-                call=call_fn, capacity=len(out_buf), reported=out_len.value
-            )
-        return bytes(out_buf[: out_len.value])
+        return output_bytes(call_fn, out_buf, out_len.value)
     # Standard two-call pattern: query size with NULL, then allocate and call again.
     out_len = CK_ULONG(0)
     rv = fn(*args, None, byref(out_len))
@@ -665,12 +691,7 @@ def _two_call_output(
         exc.own_size = size
         _keep_output(exc, call_fn, out_buf)
         raise
-    if out_len.value > len(out_buf):
-        # N-003: CKR_OK claiming more bytes than capacity -- malformed
-        # provider output. Surface it typed (with both lengths) instead
-        # of silently slicing to capacity.
-        raise OutputLengthOverrunError(call=call_fn, capacity=len(out_buf), reported=out_len.value)
-    return bytes(out_buf[: out_len.value])
+    return output_bytes(call_fn, out_buf, out_len.value)
 
 
 def quick_session(
@@ -1006,6 +1027,7 @@ def _note_key(
     ordinary = not isinstance(value, bytes) or is_ordinary(value)
     rules = templates if policy is None else (policy,)
     given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
+    note_destroyable(int(handle), given_as)
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
     key_facts[int(handle)] = (*kind, size, exponent, ordinary)
     made = {CKA_CLASS: object_class, CKA_KEY_TYPE: _type_made_by(made_with)}
@@ -1600,15 +1622,27 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
     that never produced a provider RV) returns None, distinct from
     every CK_RV: inventing CKR_FUNCTION_FAILED for it would report a
     returned refusal the provider never made.
+
+    No object has the handle 0, so there is no call for it: the test made nothing. Anything else
+    than CKR_OK is recorded for the report, see `refused_cleanups`, and changes no verdict.
     """
+    number = getattr(handle, "value", handle)
+    if number == 0:
+        return None
+    # The call layer forgets an object that is gone, so this is asked first.
+    known = isinstance(number, int) and facts_of(session, number) is not None
+    asked_for = number in not_destroyable
+    rv = None
     try:
-        return int(raw.C_DestroyObject(session, handle))
+        rv = int(raw.C_DestroyObject(session, handle))
     except OSError as exc:
         if ctypes_access_violation_code(exc) is not None:
             raise
-        return None
-    except (AttributeError, ctypes.ArgumentError):
-        return None
+    except (AttributeError, ctypes.ArgumentError):  # audit-ok: recorded below
+        pass
+    if rv != CKR_OK:
+        note_refused_destroy(rv, known=known, asked_for=asked_for)
+    return rv
 
 
 def function_is_missing(rv: int, call: ObjectCall) -> bool:
@@ -1970,7 +2004,7 @@ def verify_recover_single(
     if rv in _VERIFY_FAIL_RVS:
         return False, b""
     expect_rv(rv, CKR_OK, context="C_VerifyRecover")
-    return True, bytes(rec_buf[: rec_len.value])
+    return True, output_bytes("C_VerifyRecover", rec_buf, rec_len.value)
 
 
 def digest_single(
@@ -3034,9 +3068,7 @@ def _note_repeating_search() -> None:
 
 def _found_count(reported: int, capacity: int) -> int:
     """PKCS #11 v3.2 §5.7.8: at most ulMaxObjectCount handles are returned."""
-    if reported > capacity:
-        raise AssertionError(f"C_FindObjects reported count {reported} above capacity {capacity}")
-    return reported
+    return fitting("C_FindObjects", capacity, reported, "handles")
 
 
 def find_objects(
@@ -3808,10 +3840,11 @@ def copy_object(
         byref(new_handle),
     )
     source = facts_of(session, int(handle))
+    changes = attrs or {}
     if source is None:
         _expect_offered(rv, ObjectCall("C_CopyObject"))
+        note_destroyable(new_handle.value, changes, like=int(handle))
         return new_handle.value
-    changes = attrs or {}
     copy = source._replace(
         token=_plain(changes.get(CKA_TOKEN, source.token)),
         private=_plain(changes.get(CKA_PRIVATE, source.private)),
@@ -3826,6 +3859,7 @@ def copy_object(
     )
     _expect_offered(rv, call)
     object_facts[new_handle.value] = copy
+    note_destroyable(new_handle.value, changes, like=int(handle))
     return new_handle.value
 
 
@@ -3845,6 +3879,7 @@ def set_attributes(
     except CkrAssertionError as exc:
         _compare_with_the_same(exc, call)
         raise
+    note_destroyable(int(handle), attrs, like=int(handle))
 
 
 # --- Multipart operation helpers ---
@@ -3904,7 +3939,7 @@ def _multipart_output(
                 _note_output_result(session, update_fn, rv)
             expect_rv(rv, CKR_OK, context=update_fn)
             if out_len.value > 0:
-                parts.append(bytes(out_buf[: out_len.value]))
+                parts.append(output_bytes(update_fn, out_buf, out_len.value))
         parts.append(_two_call_output(raw, final_fn, session))
         return b"".join(parts)
     except BaseException:
@@ -4225,6 +4260,9 @@ def get_mechanism_list(raw: RawPKCS11, slot_id: int) -> list[int]:
     ``test_output_fields_written`` reports it. A count the module never wrote is
     a finding, not an empty list. An entry it never wrote is left out instead of
     being returned as mechanism 0.
+
+    Every test needs this list, so a second answer with a larger count is cut to the room
+    here. The test of a too small buffer for ``C_GetMechanismList`` reports that count.
     """
     count = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
     expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)

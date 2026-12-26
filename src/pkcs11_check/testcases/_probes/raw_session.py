@@ -63,9 +63,11 @@ from pkcs11_check.raw import probe_lines
 from pkcs11_check.raw._platform import windows_dll_directory
 from pkcs11_check.raw.api import function_list_header_size
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
+from pkcs11_check.raw.recipes import OutputLengthOverrunError
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases._probes._emit import (
     emit_harness_error,
+    emit_output_overrun,
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
@@ -381,5 +383,8 @@ def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -
     note_probe_phase("call")
     try:
         run_fn(ctx, params.extra)
+    except OutputLengthOverrunError as exc:
+        emit_output_overrun(exc)
+        raise
     finally:
         note_probe_phase("closing")

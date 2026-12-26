@@ -31,6 +31,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_keypair,
     import_secret_key,
+    output_bytes,
     pack_attrs,
     read_attributes,
 )
@@ -383,7 +384,7 @@ def _record_mixed_safe_row(
                 ),
             )
         )
-    elif bytes(label_buf[: attr[1].ulValueLen]) != label:
+    elif (shown := output_bytes("C_GetAttributeValue", label_buf, reported_length)) != label:
         records.append(
             classification.record_as(
                 "wrong_result",
@@ -395,7 +396,7 @@ def _record_mixed_safe_row(
                 detail={
                     "attribute": {"name": "CKA_LABEL", "id": int(CKA_LABEL)},
                     "expected": repr(label),
-                    "actual": repr(bytes(label_buf[: attr[1].ulValueLen])),
+                    "actual": repr(shown),
                     "return_value": rv,
                 },
                 summary="C_GetAttributeValue did not populate the later safe CKA_LABEL row",

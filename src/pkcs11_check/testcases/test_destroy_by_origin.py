@@ -1,0 +1,251 @@
+"""Whatever way an object was made, its owner can remove it.
+
+``CKA_DESTROYABLE`` is true unless the client asks for something else, so an object that was
+made without it can be destroyed. A module that refuses leaves an object behind with each use.
+Every object here belongs to the session and has a label of its own.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from pkcs11_check.classification import record_as
+from pkcs11_check.raw.pack import PackedMechanism, mech_simple
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
+from pkcs11_check.raw.recipes import (
+    copy_object,
+    create_object,
+    derive_key,
+    destroy_quietly,
+    gen_ec_keypair,
+    gen_rsa_keypair,
+    read_attributes,
+    unwrap_key,
+    wrap_key,
+)
+from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
+from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
+    CKA_DERIVE,
+    CKA_DESTROYABLE,
+    CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
+    CKA_LABEL,
+    CKA_TOKEN,
+    CKA_UNWRAP,
+    CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKA_WRAP,
+    CKD_NULL,
+    CKF_DERIVE,
+    CKF_UNWRAP,
+    CKF_WRAP,
+    CKK_AES,
+    CKM_AES_ECB_ENCRYPT_DATA,
+    CKM_ECDH1_DERIVE,
+    CKM_SHA256_KEY_DERIVATION,
+    CKO_DATA,
+    CKO_SECRET_KEY,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+)
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    require_bool_attr,
+)
+from pkcs11_check.testcases._own_objects import P256, new_label
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
+from pkcs11_check.testcases._wrap_choice import (
+    AES_CBC_PAD_WRAP,
+    AES_KEY_WRAP,
+    AES_KEY_WRAP_KWP,
+    wrap_mechanism_or_skip,
+)
+from pkcs11_check.testcases.mechanism_helpers import gen_generic_secret
+
+pytestmark = pytest.mark.object
+
+
+def _session_object() -> dict[Any, Any]:
+    """What each request asks for. Nothing is said about ``CKA_DESTROYABLE``."""
+    return {CKA_TOKEN: False, CKA_LABEL: new_label()}
+
+
+def _secret_key() -> dict[Any, Any]:
+    return {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, **_session_object()}
+
+
+@contextmanager
+def _helper(rs: Any, *handles: int) -> Iterator[None]:
+    """The keys that only help to make the object."""
+    try:
+        yield
+    finally:
+        for handle in handles:
+            destroy_quietly(rs.raw, rs.sh, handle)
+
+
+def _created(rs: Any) -> list[int]:
+    value = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"destroy me"}
+    return [create_object(rs.raw, rs.sh, value | _session_object())]
+
+
+def _require(rs: Any, name: str) -> None:
+    if not rs.has_mechanism(name):
+        pytest.skip(f"the token does not offer CKM_{name}")
+
+
+def _generated(rs: Any) -> list[int]:
+    _require(rs, "AES_KEY_GEN")
+    return [gen_aes_key(rs.raw, rs.sh, 256, _session_object())]
+
+
+def _pair(rs: Any) -> list[int]:
+    public, private = _session_object(), _session_object()
+    if rs.has_mechanism("EC_KEY_PAIR_GEN"):
+        return list(gen_ec_keypair(rs.raw, rs.sh, P256, public, private))
+    _require(rs, "RSA_PKCS_KEY_PAIR_GEN")
+    return list(gen_rsa_keypair(rs.raw, rs.sh, 2048, public_attrs=public, private_attrs=private))
+
+
+def _derived(rs: Any) -> list[int]:
+    """With the first mechanism that the token offers; its result is not the question."""
+
+    def offers(*names: str) -> bool:
+        derives = rs.has_mechanism_flag(names[0], int(CKF_DERIVE))
+        return derives and all(rs.has_mechanism(name) for name in names)
+
+    base = {CKA_DERIVE: True}
+    mechanism: PackedMechanism
+    if offers("AES_ECB_ENCRYPT_DATA", "AES_KEY_GEN"):
+        mechanism = mech_string_data(CKM_AES_ECB_ENCRYPT_DATA, bytes(range(16)))
+        keys = [gen_aes_key(rs.raw, rs.sh, 256, base | _session_object())]
+    elif offers("SHA256_KEY_DERIVATION", "GENERIC_SECRET_KEY_GEN"):
+        mechanism = mech_simple(CKM_SHA256_KEY_DERIVATION)
+        keys = [gen_generic_secret(rs, 256, base | _session_object())]
+    elif offers("ECDH1_DERIVE", "EC_KEY_PAIR_GEN"):
+        peer = ec.generate_private_key(ec.SECP256R1()).public_key()
+        point = peer.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        mechanism = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
+        public, private = _session_object(), base | _session_object()
+        keys = [*gen_ec_keypair(rs.raw, rs.sh, P256, public, private)]
+    else:
+        pytest.skip(
+            "the token offers none of CKM_AES_ECB_ENCRYPT_DATA, CKM_SHA256_KEY_DERIVATION and "
+            "CKM_ECDH1_DERIVE with a key for it"
+        )
+    with _helper(rs, *keys):
+        attrs = {**_secret_key(), CKA_VALUE_LEN: 16}
+        number = int(mechanism.ck.mechanism)
+        return [derive_key(rs.raw, rs.sh, keys[-1], number, attrs, mech_param=mechanism)]
+
+
+def _unwrapped(rs: Any) -> list[int]:
+    _require(rs, "AES_KEY_GEN")
+    way = wrap_mechanism_or_skip(
+        rs,
+        (AES_KEY_WRAP, AES_KEY_WRAP_KWP, AES_CBC_PAD_WRAP),
+        instead_of=AES_KEY_WRAP.name,
+        flags=(int(CKF_WRAP), int(CKF_UNWRAP)),
+    )
+    wraps = {CKA_WRAP: True, CKA_UNWRAP: True}
+    key = gen_aes_key(rs.raw, rs.sh, 256, wraps | _session_object())
+    with _helper(rs, key):
+        source = gen_aes_key(rs.raw, rs.sh, 256, {CKA_EXTRACTABLE: True} | _session_object())
+        with _helper(rs, source):
+            blob = wrap_key(rs.raw, rs.sh, key, source, way.mechanism, mech_param=way.mech_param())
+        return [
+            unwrap_key(
+                rs.raw,
+                rs.sh,
+                key,
+                blob,
+                way.mechanism,
+                _secret_key(),
+                mech_param=way.mech_param(),
+            )
+        ]
+
+
+def _copied(rs: Any) -> list[int]:
+    if "C_CopyObject" not in rs.raw.available_function_names():
+        pytest.skip("the module has no C_CopyObject")
+    (source,) = _generated(rs) if rs.has_mechanism("AES_KEY_GEN") else _created(rs)
+    with _helper(rs, source):
+        return [copy_object(rs.raw, rs.sh, source, _session_object())]
+
+
+_ORIGINS: dict[str, Callable[[Any], list[int]]] = {
+    "C_CreateObject": _created,
+    "C_GenerateKey": _generated,
+    "C_GenerateKeyPair": _pair,
+    "C_DeriveKey": _derived,
+    "C_UnwrapKey": _unwrapped,
+    "C_CopyObject": _copied,
+}
+
+
+def _read_destroyable(rs: Any, handle: int, label: str) -> bool | None:
+    """The attribute, or None if the module does not tell it, which is recorded."""
+    value = attr_or_record(
+        read_attributes(rs.raw, rs.sh, handle, [CKA_DESTROYABLE]),
+        CKA_DESTROYABLE,
+        label=label,
+        inherit_mechanism=False,
+    )
+    if value is MISSING_ATTRIBUTE:
+        return None
+    return require_bool_attr(value, label)
+
+
+def _judge(destroyable: bool | None, rv: int, origin: str, what: str) -> None:
+    answer = f"C_DestroyObject returned {ckr_name(rv)}"
+    if destroyable is False:
+        record_as(
+            "honest_deviation",
+            kind="metadata",
+            label=f"CKA_DESTROYABLE of {what}",
+            operation=origin,
+            inherit_mechanism=False,
+            expected="CK_TRUE",
+            actual="CK_FALSE",
+            summary=f"CKA_DESTROYABLE of {what} reads false although the test did not ask for "
+            f"it, and the default is true; {answer}",
+        )
+    if rv == CKR_OK or (destroyable is False and not is_undefined_ckr(rv)):
+        return
+    reads = "true" if destroyable else "false" if destroyable is False else "nothing"
+    contradicts = destroyable and rv != CKR_FUNCTION_NOT_SUPPORTED
+    record_as(
+        "self_contradiction" if contradicts else "not_operational",
+        kind="lifecycle",
+        label=f"C_DestroyObject for {what}",
+        operation="C_DestroyObject",
+        inherit_mechanism=False,
+        expected=CKR_OK,
+        actual=rv,
+        summary=f"{answer} for {what}, whose CKA_DESTROYABLE reads {reads}",
+    )
+
+
+@pytest.mark.parametrize("origin", _ORIGINS)
+def test_an_object_can_be_destroyed(p11_raw_session: Any, origin: str) -> None:
+    """C_DestroyObject removes an object for which nobody asked for anything else."""
+    rs = p11_raw_session
+    left = _ORIGINS[origin](rs)
+    names = ("the public key", "the private key") if len(left) == 2 else ("the object",)
+    try:
+        for name in names:
+            what = f"{name} from {origin}"
+            destroyable = _read_destroyable(rs, left[0], f"CKA_DESTROYABLE of {what}")
+            _judge(destroyable, int(rs.raw.C_DestroyObject(rs.sh, left.pop(0))), origin, what)
+    finally:
+        for handle in left:
+            destroy_quietly(rs.raw, rs.sh, handle)

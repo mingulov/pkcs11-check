@@ -25,6 +25,7 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     generate_random,
     input_random_bytes,
+    output_bytes,
     read_attributes,
     sign_single,
     verify_single,
@@ -284,7 +285,7 @@ class TestInvalidOperations:
                         byref(out_len),
                     )
                     # If we got OK both times, the module accepted a short IV
-                    assert isinstance(bytes(out_buf[: out_len.value]), bytes)
+                    assert isinstance(output_bytes("C_Encrypt", out_buf, out_len.value), bytes)
                 else:
                     classify_negative_rv(
                         rv,

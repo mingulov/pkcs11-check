@@ -49,7 +49,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
-from pkcs11_check.raw.recipes import RSAUsage
+from pkcs11_check.raw.recipes import OutputLengthOverrunError, RSAUsage, output_bytes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
@@ -168,7 +168,7 @@ def _live_output(raw: Any, sh: int, op: str, mech: CK_MECHANISM, key: int, data:
         return
     buffer = (ctypes.c_ubyte * length.value)()
     if call(sh, data, len(data), buffer, ctypes.byref(length)) == CKR_OK:
-        print("EXPECTED:" + bytes(buffer[: length.value]).hex())
+        print("EXPECTED:" + output_bytes(f"C_{op}", buffer, length.value).hex())
         print("EXPECTED_FROM:live key")
 
 
@@ -192,7 +192,10 @@ def _read_public(raw: Any, sh: int, key: int, *attributes: int) -> list[bytes] |
         return None
     if not all(0 < entry.ulValueLen <= 1024 for entry in tmpl):
         return None
-    return [bytes(b[: e.ulValueLen]) for b, e in zip(buffers, tmpl, strict=True)]
+    return [
+        output_bytes("C_GetAttributeValue", b, e.ulValueLen)
+        for b, e in zip(buffers, tmpl, strict=True)
+    ]
 
 
 def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
@@ -277,7 +280,7 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         sign_rv2 = raw.C_Sign(sh, data, 16, sig_buf, ctypes.byref(sig_len))
         print(f"SIGN_RV2:0x{sign_rv2:08x}")
         if sign_rv2 == CKR_OK:
-            print("SIGN_OUT:" + bytes(sig_buf[: sig_len.value]).hex())
+            print("SIGN_OUT:" + output_bytes("C_Sign", sig_buf, sig_len.value).hex())
 
     cleanup()
 
@@ -346,7 +349,7 @@ def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str) -> None:
         print(f"{op_upper}_RV2:0x{op_rv2:08x}")
         if op_rv2 == CKR_OK:
             prefix = "ENCRYPT_CT:" if op == "Encrypt" else "DECRYPT_OUT:"
-            print(prefix + bytes(out_buf[: out_len.value]).hex())
+            print(prefix + output_bytes(f"C_{op}", out_buf, out_len.value).hex())
 
     cleanup()
 
@@ -790,12 +793,17 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     sig_len = CK_ULONG(0)
     xsession_rv = raw.C_Sign(signer, data, 16, None, ctypes.byref(sig_len))
     print(f"XSESSION_SIGN_RV:0x{xsession_rv:08x}")
-    if xsession_rv == CKR_OK:
-        sig_buf = (ctypes.c_ubyte * sig_len.value)()
-        xsession_rv2 = raw.C_Sign(signer, data, 16, sig_buf, ctypes.byref(sig_len))
-        print(f"XSESSION_SIGN_RV2:0x{xsession_rv2:08x}")
-        if xsession_rv2 == CKR_OK:
-            print("SIGN_OUT:" + bytes(sig_buf[: sig_len.value]).hex())
+    try:
+        if xsession_rv == CKR_OK:
+            sig_buf = (ctypes.c_ubyte * sig_len.value)()
+            xsession_rv2 = raw.C_Sign(signer, data, 16, sig_buf, ctypes.byref(sig_len))
+            print(f"XSESSION_SIGN_RV2:0x{xsession_rv2:08x}")
+            if xsession_rv2 == CKR_OK:
+                print("SIGN_OUT:" + output_bytes("C_Sign", sig_buf, sig_len.value).hex())
+    except OutputLengthOverrunError:
+        if destroy_rv != CKR_OK:
+            raw.C_DestroyObject(destroyer, token_key.value)  # it would stay on the token
+        raise
 
     # --- clean up session B and the token object, whose number is free once it is gone ---
     if destroy_rv != CKR_OK:
@@ -901,7 +909,7 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         sign_rv2 = raw.C_Sign(sh, data, 32, sig_buf, ctypes.byref(sig_len))
         print(f"SIGN_RV2:0x{sign_rv2:08x}")
         if sign_rv2 == CKR_OK:
-            print("SIGN_OUT:" + bytes(sig_buf[: sig_len.value]).hex())
+            print("SIGN_OUT:" + output_bytes("C_Sign", sig_buf, sig_len.value).hex())
             point = _read_public(raw, sh, pub_h, CKA_EC_POINT)
             print("EC_POINT:" + ("" if point is None else point[0].hex()))
 
@@ -977,7 +985,7 @@ def _run_rsa_decrypt(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         dec_rv2 = raw.C_Decrypt(sh, ciphertext, len(ciphertext), dec_buf, ctypes.byref(dec_len))
         print(f"DECRYPT_RV2:0x{dec_rv2:08x}")
         if dec_rv2 == CKR_OK:
-            print("DECRYPT_OUT:" + bytes(dec_buf[: dec_len.value]).hex())
+            print("DECRYPT_OUT:" + output_bytes("C_Decrypt", dec_buf, dec_len.value).hex())
 
     cleanup()
 

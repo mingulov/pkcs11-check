@@ -16,6 +16,7 @@ from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
+    output_bytes,
     sign_single,
     to_ubyte_buf,
     verify_single,
@@ -231,7 +232,7 @@ def _message_sign(
     rv = rs.raw.C_MessageSignFinal(rs.sh)
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_MessageSignFinal", advertised=True)
-    return bytes(sig_buf[: sig_len.value])
+    return output_bytes("C_SignMessage", sig_buf, sig_len.value)
 
 
 def _message_verify(
@@ -376,7 +377,7 @@ def _message_sign_multipart(
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_MessageSignFinal", advertised=True)
 
-    return bytes(sig_buf[: sig_len.value])
+    return output_bytes("C_SignMessageNext", sig_buf, sig_len.value)
 
 
 def _message_verify_multipart(
@@ -584,7 +585,7 @@ class TestMessageEncryptDecrypt:
                     rs.sh,
                     key,
                     CKM_AES_CBC,
-                    bytes(out_buf[: out_len.value]),
+                    output_bytes("C_EncryptMessageNext", out_buf, out_len.value),
                     mech_param=packed,
                 ),
                 expected=plaintext,
@@ -668,7 +669,7 @@ class TestMessageEncryptDecrypt:
                 _handle_message_rv(rv, "C_MessageDecryptFinal")
 
             assert_correct(
-                actual=bytes(out_buf[: out_len.value]),
+                actual=output_bytes("C_DecryptMessageNext", out_buf, out_len.value),
                 expected=plaintext,
                 label="AES_CBC:message multipart decrypt roundtrip",
                 operation="C_DecryptMessageNext",

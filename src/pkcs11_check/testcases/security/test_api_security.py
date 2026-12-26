@@ -45,6 +45,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     find_objects,
     import_secret_key,
+    output_of,
     read_attributes,
     set_attributes,
     wrap_key,
@@ -1253,9 +1254,7 @@ def _reauth_sign_complete(rs: Any, priv: int) -> tuple[int, bytes]:
     rv_sign = int(
         rs.raw.C_Sign(rs.sh, msg_buf, len(_QC3B_REAUTH_SIGN_MSG), sig_buf, byref(sig_len))
     )
-    if rv_sign != int(CKR_OK):
-        return rv_sign, b""
-    return rv_sign, bytes(sig_buf[: sig_len.value])
+    return rv_sign, output_of("C_Sign", rv_sign, sig_buf, sig_len.value)
 
 
 def _check_reauth_premise(

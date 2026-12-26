@@ -37,6 +37,7 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import fitting, output_bytes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -124,7 +125,7 @@ def _save(raw: Any, sh: int) -> bytes | None:
     rv = int(raw.C_GetOperationState(sh, state, ctypes.byref(length)))
     if not _accepted("C_GetOperationState", rv):
         return None
-    return bytes(state)[: length.value]
+    return output_bytes("C_GetOperationState", state, length.value)
 
 
 def _accepted(function: str, rv: int) -> bool:
@@ -245,6 +246,7 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     if result is None:
         _accepted(restore.function, restore.rv)
         return
+    fitting("C_DigestFinal", _ROOM, restore.length)
     if result != hashlib.sha256(FIRST + SECOND).digest():
         print("SETUP_XFAIL:the unchanged state gives a wrong digest", flush=True)
         return

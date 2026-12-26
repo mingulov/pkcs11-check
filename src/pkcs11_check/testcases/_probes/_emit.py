@@ -37,7 +37,10 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from re import fullmatch
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pkcs11_check.raw.recipes import OutputLengthOverrunError
 
 _RV_TRACE_MARKER = "P11_RV_TRACE_JSON:"
 
@@ -548,3 +551,28 @@ def emit_rv_trace(trace: list[dict[str, Any]]) -> None:
         )
     except (OSError, TypeError, ValueError):
         pass
+
+
+#: The line of a probe that was ended by a length beyond the buffer.
+_OUTPUT_OVERRUN = "OUTPUT_OVERRUN:"
+
+
+def emit_output_overrun(exc: OutputLengthOverrunError) -> None:
+    """Tell the parent about a length beyond the buffer; the parent judges it."""
+    from pkcs11_check.raw import probe_lines
+
+    probe_lines.tell(_OUTPUT_OVERRUN, [exc.call, exc.capacity, exc.reported, exc.what])
+
+
+def overrun_from(stdout: str) -> OutputLengthOverrunError | None:
+    """The error that `emit_output_overrun` told, or None."""
+    from pkcs11_check.raw import probe_lines
+    from pkcs11_check.raw.recipes import OutputLengthOverrunError
+
+    for told in probe_lines.take(_OUTPUT_OVERRUN, stdout)[0]:
+        if isinstance(told, list) and len(told) == 4:
+            call, capacity, reported, what = told
+            return OutputLengthOverrunError(
+                call=str(call), capacity=int(capacity), reported=int(reported), what=str(what)
+            )
+    return None

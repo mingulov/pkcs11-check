@@ -57,6 +57,7 @@ from typing import Any
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session
+from pkcs11_check.raw.recipes import output_of
 from pkcs11_check.raw.types_std import (
     CK_INTERFACE_PTR,
     CK_INTERFACE_PTR_PTR,
@@ -188,7 +189,7 @@ def _update(raw: RawPKCS11, sh: int, data: bytes) -> int:
 def _final(raw: RawPKCS11, sh: int) -> tuple[int, bytes]:
     out, out_len = (c_ubyte * 64)(), c_ulong(64)
     rv = int(raw.C_DigestFinal(sh, out, byref(out_len)))
-    return rv, bytes(out[: min(out_len.value, 64)])
+    return rv, output_of("C_DigestFinal", rv, out, out_len.value)
 
 
 def _open(raw: RawPKCS11, slot: int) -> int:

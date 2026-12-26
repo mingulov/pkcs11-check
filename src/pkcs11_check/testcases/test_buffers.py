@@ -22,6 +22,7 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     generate_random,
     import_secret_key,
+    output_bytes,
     read_attributes,
     sign_single,
     verify_single,
@@ -551,7 +552,7 @@ class TestOutputBufferEdgeCases:
             f"After 3 retries, correct-size C_DigestFinal returned 0x{rv:08x} — "
             f"state was not preserved"
         )
-        _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
+        _assert_digest_matches_reference(output_bytes("C_DigestFinal", out_buf, out_len.value), msg)
         for length in named:
             _judge_length_after_a_small_buffer(rs, length, 32, "C_DigestFinal", "CKM_SHA256")
 

@@ -22,11 +22,14 @@ from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError, open_session
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_bytes, template
 from pkcs11_check.raw.recipes import (
+    OutputLengthOverrunError,
     RSAUsage,
     destroy_quietly,
+    fitting,
     gen_aes_key,
     gen_rsa_keypair,
     get_mechanism_info,
+    output_bytes,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_undefined_ckr
@@ -118,11 +121,14 @@ type Job = Callable[[], None]
 def together(seen: Seen, *jobs: Job) -> None:
     """Run each job in a thread, all from the same moment on, and wait for them."""
     start = threading.Barrier(len(jobs))
+    overruns: list[OutputLengthOverrunError] = []
 
     def run(job: Job) -> None:
         start.wait()
         try:
             job()
+        except OutputLengthOverrunError as error:
+            overruns.append(error)
         except WrongError as error:
             seen.wrong.append(str(error))
         except RefusedError as error:
@@ -143,6 +149,8 @@ def together(seen: Seen, *jobs: Job) -> None:
         thread.start()
     for thread in threads:
         thread.join()
+    if overruns:
+        raise overruns[0]
 
 
 class Case:
@@ -224,7 +232,7 @@ class DestroyUsed(Case):
         out, size = (ctypes.c_ubyte * 64)(), CK_ULONG(64)
         data = to_ubyte_buf(self._DATA)
         rv = int(self.raw.C_Encrypt(session, data, len(self._DATA), out, byref(size)))
-        return bytes(out[: size.value]) if rv == CKR_OK else ("C_Encrypt", rv)
+        return output_bytes("C_Encrypt", out, size.value) if rv == CKR_OK else ("C_Encrypt", rv)
 
     def _expected(self, key: int) -> bytes:
         found = self._encrypt(self.main, key)
@@ -315,7 +323,10 @@ class OpenAndClose(Case):
         found, count = (CK_OBJECT_HANDLE * 8)(), CK_ULONG(0)
         call(self.raw, "C_FindObjects", session, found, 8, byref(count))
         call(self.raw, "C_FindObjectsFinal", session)
-        return [int(handle) for handle in found[: count.value]]
+        return [
+            int(handle)
+            for handle in found[: fitting("C_FindObjects", len(found), count.value, "handles")]
+        ]
 
     def _check(self, session: int, name: bytes, wanted: int) -> list[int]:
         """The objects with this name, of which there must be ``wanted``."""

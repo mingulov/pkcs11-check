@@ -21,7 +21,7 @@ from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.recipes import cut_short, to_ubyte_buf
+from pkcs11_check.raw.recipes import cut_short, output_bytes, output_of, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -170,7 +170,7 @@ def _sign_message(rs: Any, data: bytes, room: int) -> tuple[int, bytes]:
     out, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
     given = to_ubyte_buf(data)
     rv = int(rs.raw.C_SignMessage(rs.sh, None, 0, given, len(data), out, byref(length)))
-    return rv, bytes(out[: length.value])
+    return rv, output_of("C_SignMessage", rv, out, length.value)
 
 
 def _sign_message_in_parts(rs: Any, data: bytes, room: int) -> tuple[str, int, bytes]:
@@ -184,7 +184,7 @@ def _sign_message_in_parts(rs: Any, data: bytes, room: int) -> tuple[str, int, b
         rv = int(rs.raw.C_SignMessageNext(rs.sh, None, 0, given, len(part), *output))
         if rv != CKR_OK:
             return "C_SignMessageNext", rv, b""
-    return "C_SignMessageNext", rv, bytes(out[: length.value])
+    return "C_SignMessageNext", rv, output_bytes("C_SignMessageNext", out, length.value)
 
 
 def _started_with_login(signer: Signer, scheme: Scheme, rv: int) -> bool:

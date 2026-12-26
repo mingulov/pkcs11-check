@@ -35,6 +35,7 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     import_secret_key,
+    output_bytes,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
@@ -811,7 +812,7 @@ class TestAeadWithoutData:
                     rs.sh, to_ubyte_buf(part), len(part), buffer, byref(length)
                 )
             if rv == CKR_OK:
-                output += bytes(buffer[: length.value])
+                output += output_bytes(operation, buffer, length.value)
         return operation, rv, output
 
     def _require(

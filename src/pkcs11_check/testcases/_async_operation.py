@@ -193,8 +193,8 @@ class Session:
     def __init__(self, raw: Any, sh: int, *, asynchronous: bool = True) -> None:
         self.raw, self.sh = raw, sh
         self._asynchronous = asynchronous
-        #: Whether any call so far was pending.
-        self.was_pending = False
+        #: For each function that was called: whether its calls were pending.
+        self.answers: dict[str, set[bool]] = {}
 
     def start(
         self, function: str, *args: Any, output: Output | None = None, keep: object = None
@@ -208,11 +208,10 @@ class Session:
         _kept.append((args, output, keep))
         call = Call(function, int(getattr(self.raw, function)(self.sh, *args)), output)
         last_call.seen = last_call.work = None  # an ordinary session proves nothing for this one
+        self.answers.setdefault(function, set()).add(call.pending)
         if not call.pending:
             _judge_output(call)
-        elif self._asynchronous:
-            self.was_pending = True
-        else:
+        elif not self._asynchronous:
             request_session_reopen()
             fail_as(
                 "self_contradiction",
@@ -308,8 +307,21 @@ class Session:
         )
         last_call.seen = last_call.work = None
         call = Call(function, int(CKR_PENDING) if rv == CKR_OK else rv, output)
-        self.was_pending |= call.pending
+        self.answers.setdefault(function, set()).add(call.pending)
         return call
+
+    def what_was_pending(self) -> str:
+        """The functions that were pending, and those that answered at once."""
+        always = [name for name, answers in self.answers.items() if answers == {True}]
+        sometimes = [f"{name} (not each time)" for name, a in self.answers.items() if len(a) > 1]
+        at_once = [name for name, answers in self.answers.items() if answers == {False}]
+        if not always and not sometimes:
+            return (
+                "no call in the asynchronous session was pending, so this test did not see an "
+                "asynchronous completion"
+            )
+        text = f"pending: {', '.join(always + sometimes)}"
+        return f"{text}; {', '.join(at_once)} answered at once" if at_once else text
 
     def close(self, limit: float | None = None) -> int:
         """Close the session and return the answer.
@@ -450,17 +462,16 @@ def open_asynchronous(rs: Any) -> Session:
 def asynchronous_session(rs: Any, *, tell: bool = True) -> Iterator[Session]:
     """An asynchronous session for a test, which closes it.
 
-    A note tells if nothing was pending, unless the test does that itself (``tell``).
+    A note tells which functions were pending, unless the test does that itself (``tell``).
     """
     session = open_asynchronous(rs)
     try:
         yield session
     finally:
         session.close(limit=0 if _never_ended else None)
-    if tell and not session.was_pending:
+    if tell:
         note(
-            "no call in the asynchronous session was pending, so this test did not see an "
-            "asynchronous completion",
+            session.what_was_pending(),
             ComplianceLevel.STANDARD,
             reference="PKCS#11 v3.2 C_AsyncComplete",
             test_id=_enclosing_test_qualname(),
