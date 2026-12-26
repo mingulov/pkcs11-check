@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.ec import (
     encode_edwards_curve_name_parameters,
@@ -41,6 +41,7 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
+    gen_aes_key,
     gen_keypair,
     gen_secret_key,
     pack_attrs,
@@ -93,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_RSA_PKCS,
     CKM_SHA256_HMAC,
+    CKM_SHA256_HMAC_GENERAL,
     CKO_DATA,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
@@ -1189,6 +1191,48 @@ class TestBadParameters:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None and verify_key != sign_key:
                 destroy_quietly(rs.raw, rs.sh, verify_key)
+
+    @pytest.mark.parametrize("length", [0, 33])
+    def test_general_hmac_length(self, p11_raw_session: RawSession, length: int) -> None:
+        """PKCS#11 v3.2, section 6.22.3: the output "should be in the range 1-32"."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "SHA256_HMAC_GENERAL", int(CKF_SIGN))
+        attrs = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_SIGN: True, CKA_TOKEN: False}
+        label = f"CKM_SHA256_HMAC_GENERAL with an output of {length} bytes"
+
+        def sign(size: int) -> int:
+            """The first error of C_SignInit and C_Sign: the length may be looked at in both."""
+            mech = mech_ulong(CKM_SHA256_HMAC_GENERAL, size)
+            rv = int(rs.raw.C_SignInit(rs.sh, mech.byref(), key))
+            if rv != CKR_OK:
+                return rv
+            data, out, given = (ctypes.c_ubyte * 4)(), (ctypes.c_ubyte * 64)(), CK_ULONG(64)
+            return int(rs.raw.C_Sign(rs.sh, data, 4, out, byref(given)))
+
+        skip_unless_mechanism(rs, "GENERIC_SECRET_KEY_GEN")
+        key = gen_aes_key(rs.raw, rs.sh, 256, attrs=attrs, mechanism=CKM_GENERIC_SECRET_KEY_GEN)
+        try:
+            judge_valid_start(rs, sign(32), "C_SignInit", CKM_SHA256_HMAC_GENERAL)
+            rv = sign(length)
+            if rv == CKR_OK:
+                xfail_as(
+                    "honest_deviation",
+                    kind="crypto",
+                    label=label,
+                    operation="C_SignInit",
+                    mechanism="CKM_SHA256_HMAC_GENERAL",
+                    actual=rv,
+                    summary=f"{label} was accepted",
+                )
+            classify_refusal(
+                rv,
+                (CKR_MECHANISM_PARAM_INVALID,),
+                label=label,
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_HMAC_GENERAL",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_registry_verify_missing_required_param(
         self, p11_raw_session: RawSession, mech_sign_entry: MechEntry
