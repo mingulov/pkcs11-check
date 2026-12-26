@@ -151,6 +151,52 @@ def test_the_options_that_a_scenario_needs_are_known_before_the_run() -> None:
     assert (plan.needs_so_pin, plan.destructive) == (True, ("C_InitToken",))
 
 
+MECHANISM = '<Mechanism><Type value="AES_KEY_GEN"/></Mechanism>'
+NO_KEY = '<{} value="0"/>'
+KEYS = "<PublicKeyTemplate>{}</PublicKeyTemplate><PrivateKeyTemplate>{}</PrivateKeyTemplate>"
+
+
+@pytest.mark.parametrize(
+    ("function", "before", "after"),
+    [
+        ("C_CreateObject", "", ""),
+        ("C_CopyObject", NO_KEY.format("Object"), ""),
+        ("C_GenerateKey", MECHANISM, ""),
+        ("C_UnwrapKey", MECHANISM + NO_KEY.format("UnwrappingKey") + "<WrappedKey/>", ""),
+        (
+            "C_UnwrapKeyAuthenticated",
+            MECHANISM + NO_KEY.format("UnwrappingKey") + "<WrappedKey/>",
+            "<AssociatedData/>",
+        ),
+        ("C_DeriveKey", MECHANISM + NO_KEY.format("BaseKey"), ""),
+        ("C_EncapsulateKey", MECHANISM + NO_KEY.format("PublicKey"), "<Ciphertext/>"),
+        ("C_DecapsulateKey", MECHANISM + NO_KEY.format("PrivateKey"), "<Ciphertext/>"),
+        ("C_SetAttributeValue", NO_KEY.format("Object"), ""),
+    ],
+)
+def test_a_call_that_stores_an_object_is_known_before_the_run(
+    function: str, before: str, after: str
+) -> None:
+    def plan(attributes: str) -> tuple[str, ...]:
+        text = f"{SESSION}{before}<Template>{attributes}</Template>{after}"
+        return make_plan(document(OPEN, pair(function, text))).destructive
+
+    token = '<Attribute type="{}" value="{}"/>'
+    assert plan("") == plan(token.format("TOKEN", "false")) == ()
+    assert plan(token.format("TOKEN", "true")) == plan(token.format("0x1", "TRUE")) == (function,)
+    assert plan('<Attribute type="TOKEN"/>') == (function,)
+    # Nobody knows which of two a module takes.
+    assert plan(token.format("TOKEN", "true") + token.format("TOKEN", "false")) == (function,)
+
+
+def test_one_key_of_a_pair_on_the_token_is_enough() -> None:
+    token = '<Attribute type="TOKEN" value="true"/>'
+    for keys in ((token, ""), ("", token)):
+        text = SESSION + MECHANISM + KEYS.format(*keys)
+        plan = make_plan(document(OPEN, pair("C_GenerateKeyPair", text)))
+        assert plan.destructive == ("C_GenerateKeyPair",)
+
+
 @pytest.mark.parametrize("text", ["true", "TRUE"])
 def test_both_spellings_of_a_boolean(text: str) -> None:
     data = document(

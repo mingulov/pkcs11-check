@@ -103,8 +103,12 @@ def test_an_empty_second_search_is_reported_as_a_missing_object(tmp_path: Path) 
 def test_missing_options_are_named_and_nothing_is_loaded(tmp_path: Path) -> None:
     goal = target(tmp_path, "C_Initialize=abort")
     init = pair("C_InitPIN", SESSION + '<Pin value="${Pin}"/>')
-    report = run(goal, document(OPEN, LOGIN), document(OPEN, init))
-    assert [case["verdict"] for case in report["cases"]] == ["incomplete"] * 2
+    template = '<Template><Attribute type="TOKEN" value="true"/></Template>'
+    store = pair("C_CreateObject", SESSION + template)
+    report = run(goal, document(OPEN, LOGIN), document(OPEN, init), document(OPEN, store))
+    assert [case["verdict"] for case in report["cases"]] == ["incomplete"] * 3
+    assert "C_CreateObject" in report["cases"][2]["reason"]
+    assert "--destructive" in report["cases"][2]["reason"]
     assert "P11TEST_PIN" in report["cases"][0]["reason"]
     assert "--destructive" in report["cases"][1]["reason"]
     assert exit_code(report) == 1
@@ -181,7 +185,7 @@ def test_the_report_names_token_objects_after_a_crash(tmp_path: Path) -> None:
     template = '<Template><Attribute type="TOKEN" value="true"/></Template>'
     made = pair("C_CreateObject", SESSION + template, '<Object value="${Object}"/>')
     data = document(START, OPEN, made, session_info_of_session(), END)
-    report = run(target(tmp_path, "C_GetSessionInfo=abort"), data)
+    report = run(target(tmp_path, "C_GetSessionInfo=abort"), data, destructive=True)
     assert report["cases"][0]["objects_left"] == [
         {"step": 3, "call": "C_CreateObject", "item": "Object", "label": ""}
     ]

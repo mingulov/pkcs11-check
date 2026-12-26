@@ -177,7 +177,10 @@ def read_case(path: Path) -> Case:
 def missing_option(plan: Plan, target: Target, destructive: bool) -> str:
     """What the options have to give before this scenario can run, or nothing."""
     if plan.destructive and not destructive:
-        return f"{', '.join(plan.destructive)} changes the token: give --destructive to allow it"
+        return (
+            f"{', '.join(plan.destructive)} would change the token (a new object can take the "
+            "place of another one): give --destructive to allow it"
+        )
     if plan.needs_pin and not target.pin:
         return "needs the user PIN: set P11TEST_PIN or give --pin"
     if plan.needs_so_pin and not target.so_pin:
@@ -237,9 +240,22 @@ def _run_case(
             record["steps"][finished["step"] - 1] |= finished
     # Both were written when they happened, so a crash after that does not hide them.
     refused |= {line["pin_refused"] for line in child.lines if "pin_refused" in line}
-    record["objects_left"] = child.last("token_objects") or []
+    record["objects_left"] = objects_left(child.lines)
     _judge(record, child, target.timeout)
     return record
+
+
+def objects_left(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The token objects that the scenario made and nobody removed."""
+    found: dict[tuple[int, str], dict[str, Any]] = {}
+    for line in lines:
+        if (made := line.get("object_made")) is not None:
+            found[made["step"], made["item"]] = made
+        elif (gone := line.get("object_removed")) is not None:
+            found.pop((gone["step"], gone["item"]), None)
+        elif "token_cleared" in line:
+            found.clear()
+    return list(found.values())
 
 
 def _judge(record: dict[str, Any], child: _Child, timeout: int) -> None:

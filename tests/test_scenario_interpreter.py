@@ -7,8 +7,14 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw import types_std as std
-from pkcs11_check.scenario.interpreter import Interpreter, Outcome, Settings
+from pkcs11_check.scenario.interpreter import (
+    MAX_TOKEN_OBJECTS,
+    Interpreter,
+    Outcome,
+    Settings,
+)
 from pkcs11_check.scenario.plan import make_plan
+from pkcs11_check.scenario.runner import objects_left
 from tests._scenario_module import PIN, SLOTS, ScenarioModule
 from tests.test_scenario_reader import OPEN, SESSION, document, pair
 
@@ -252,7 +258,7 @@ def test_token_objects_that_a_scenario_leaves_are_removed() -> None:
         pair("C_CreateObject", SESSION + template.format(each), '<Object value="${Object}"/>')
         for each in ("true", "false")
     ]
-    run(module, pair("C_Initialize"), OPEN, *steps)
+    run(module, pair("C_Initialize"), OPEN, *steps, destructive=True)
     assert [arguments[1] for arguments in module.calls("C_DestroyObject")] == [5001]
 
 
@@ -370,7 +376,8 @@ def test_an_object_that_was_found_is_changed_only_with_destructive(change: Any) 
 @pytest.mark.parametrize("token", ["true", "false"])
 def test_an_object_of_the_scenario_can_be_changed_and_destroyed_once(token: str) -> None:
     module = ScenarioModule()
-    done = run(module, OPEN, create(token=token), change_label("${Key}"), destroy("${Key}"))
+    steps = (create(token=token), change_label("${Key}"), destroy("${Key}"))
+    done = run(module, OPEN, *steps, destructive=token == "true")
     assert statuses(done) == {"passed"}
     # Its number can belong to another object now.
     again = run(module, OPEN, create(), destroy("${Key}"), destroy("${Key}"))
@@ -387,7 +394,7 @@ def test_an_object_of_the_scenario_can_be_changed_and_destroyed_once(token: str)
 )
 def test_a_handle_that_ended_is_no_object_of_the_scenario(between: str) -> None:
     module = ScenarioModule()
-    done = run(module, OPEN, create(token="true"), between, destroy("${Key}"))
+    done = run(module, OPEN, create(), between, destroy("${Key}"))
     assert done[-1][1].status == "incomplete"
     assert module.calls("C_DestroyObject") == []
 
@@ -400,12 +407,15 @@ def test_a_private_object_ends_with_the_logout() -> None:
 
 
 def left(module: ScenarioModule, *steps: str) -> list[dict[str, Any]]:
+    return objects_left(notes_of(module, *steps))
+
+
+def notes_of(module: ScenarioModule, *steps: str) -> list[dict[str, Any]]:
     notes: list[dict[str, Any]] = []
-    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN)
+    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN, destructive=True)
     plan = make_plan(document(*steps))
     Interpreter(module, plan, settings, lambda *_: None, notes.append).run(lambda *_: None)
-    found: list[dict[str, Any]] = [each for each in notes if "token_objects" in each]
-    return found[-1]["token_objects"] if found else []
+    return notes
 
 
 def test_token_objects_that_stay_are_named() -> None:
@@ -439,3 +449,67 @@ def test_the_state_of_an_operation_goes_back_to_the_module() -> None:
     read = pair("C_GetOperationState", SESSION + '<OperationState length="64"/>')
     assert statuses(run(module, OPEN, read, pair("C_SetOperationState", back))) == {"passed"}
     assert bytes(module.calls("C_SetOperationState")[0][1]) == b"\x01\x02\x03"
+
+
+# ---- objects on the token ----------------------------------------------------------------
+
+STORED = '<Template><Attribute type="TOKEN" value="{}"/></Template>'
+KEY = '<Key value="${Key}"/>'
+GENERATE = '<Mechanism><Type value="AES_KEY_GEN"/></Mechanism>'
+
+
+def copy(template: str = "<Template/>", handle: str = "${Object.Object[0]}") -> str:
+    text = f'{SESSION}<Object value="{handle}"/>{template}'
+    return pair("C_CopyObject", text, '<NewObject value="${Copy}"/>')
+
+
+def test_a_token_object_that_is_known_only_at_run_time_needs_the_option() -> None:
+    read = '<Template><Attribute type="PRIVATE" {}/></Template>'
+    asked = SESSION + FIRST + read.format('length="1"')
+    flag = pair("C_GetAttributeValue", asked, read.format('value="${B}"'))
+    make = pair("C_GenerateKey", SESSION + GENERATE + STORED.format("${B}"), KEY)
+    for value, stored in ((b"\x01", True), (b"\x00", False)):
+        for destructive in (False, True):
+            module = ScenarioModule()
+            module.attributes[int(std.CKA_PRIVATE)] = value
+            last = run(module, OPEN, search("x"), flag, make, destructive=destructive)[-1][1]
+            allowed = destructive or not stored
+            assert last.status == ("passed" if allowed else "incomplete")
+            assert ("--destructive" in last.reason) is not allowed
+            assert bool(module.calls("C_GenerateKey")) is allowed
+
+
+def test_a_copy_is_where_its_original_is() -> None:
+    # The original was found, so it can be on the token.
+    for template, status in (("<Template/>", "incomplete"), (STORED.format("false"), "passed")):
+        module = ScenarioModule()
+        assert run(module, OPEN, search("x"), copy(template))[-1][1].status == status
+        assert bool(module.calls("C_CopyObject")) is (status == "passed")
+    assert statuses(run(ScenarioModule(), OPEN, create(), copy(handle="${Key}"))) == {"passed"}
+
+
+def test_the_number_of_token_objects_has_a_limit() -> None:
+    module = ScenarioModule()
+    steps = [create(token="true"), destroy("${Key}")] * (MAX_TOKEN_OBJECTS + 1)
+    last = run(module, OPEN, *steps, destructive=True)[-1][1]
+    assert last.status == "incomplete"
+    assert str(MAX_TOKEN_OBJECTS) in last.reason
+    assert len(module.calls("C_CreateObject")) == MAX_TOKEN_OBJECTS
+
+
+def test_each_token_object_is_told_once() -> None:
+    notes = notes_of(ScenarioModule(), OPEN, *[create(token="true")] * 50)
+    assert len(notes) == 100  # Made, and removed at the end.
+    assert max(len(str(note)) for note in notes) < 200
+
+
+def test_a_new_token_has_no_object_of_the_scenario() -> None:
+    init = '<SlotID value="7"/><Pin value="${Pin}"/><Label value="x"/>'
+    settings = Settings(SLOTS[0], SLOTS, PIN, PIN, destructive=True)
+    notes: list[dict[str, Any]] = []
+    close = pair("C_CloseSession", SESSION)
+    plan = make_plan(document(OPEN, create(token="true"), close, pair("C_InitToken", init)))
+    Interpreter(ScenarioModule(), plan, settings, lambda *_: None, notes.append).run(
+        lambda *_: None
+    )
+    assert objects_left(notes) == []

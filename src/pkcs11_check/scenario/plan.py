@@ -15,7 +15,13 @@ from pkcs11_check.raw import types_std
 from pkcs11_check.raw.api import constant_name
 from pkcs11_check.raw.attr_metadata import ATTR_VALUE_TYPES
 from pkcs11_check.raw.pointer_fields import pointer_fields
-from pkcs11_check.scenario.calls import DESTRUCTIVE, NOT_SUPPORTED, Parameter, parameters
+from pkcs11_check.scenario.calls import (
+    DESTRUCTIVE,
+    NOT_SUPPORTED,
+    STORING,
+    Parameter,
+    parameters,
+)
 from pkcs11_check.scenario.reader import Element, RawStep, ScenarioError, quoted, read_steps
 from pkcs11_check.scenario.values import (
     RETURNED,
@@ -117,7 +123,7 @@ class Plan:
     steps: list[Step] = field(default_factory=list)
     needs_pin: bool = False
     needs_so_pin: bool = False
-    #: The functions of the scenario that change the token for everybody.
+    #: The functions of the scenario that surely need ``--destructive``.
     destructive: tuple[str, ...] = ()
 
 
@@ -676,6 +682,22 @@ def is_officer_call(step: Step) -> bool:
     return step.function == "C_InitToken" or step.arguments.get("UserType") == int(types_std.CKU_SO)
 
 
+def token_values(template: Argument) -> list[Value | None]:
+    """What a template says about CKA_TOKEN. More than one: nobody knows which a module takes."""
+    assert isinstance(template, tuple)
+    return [each.value for each in template if each.type == int(types_std.CKA_TOKEN)]
+
+
+def _stores(step: Step) -> bool:
+    """The file says that the call puts an object on the token. A ``${...}`` is judged later."""
+    return step.function in STORING and any(
+        value != 0 and not isinstance(value, Reference)
+        for each in step.parameters
+        if each.kind == "template"
+        for value in token_values(step.arguments[each.name])
+    )
+
+
 def make_plan(data: bytes) -> Plan:
     """Read and check a scenario. Raises `ScenarioError`."""
     plan = Plan()
@@ -701,6 +723,8 @@ def make_plan(data: bytes) -> Plan:
         for name, kind in _returned(step):
             known.setdefault(name, set()).add(kind)
         plan.steps.append(step)
-    used = {step.function for step in plan.steps}
-    plan.destructive = tuple(sorted(used & DESTRUCTIVE))
+    needing = {
+        step.function for step in plan.steps if step.function in DESTRUCTIVE or _stores(step)
+    }
+    plan.destructive = tuple(sorted(needing))
     return plan

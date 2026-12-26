@@ -184,6 +184,10 @@ CREATING = frozenset(
     }
 )
 
+#: Their templates can put an object on the token. That may take the place of another one: some
+#: modules keep one object for each class and CKA_ID, and some tokens have fixed places for keys.
+STORING = CREATING | {"C_SetAttributeValue"}
+
 _INPUTS = frozenset(
     "handle slot bool flags CKU CKM CKS bytes text pin label state template mechanism".split()
 )

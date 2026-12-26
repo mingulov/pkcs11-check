@@ -97,8 +97,8 @@ def _run(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]], No
 
     def note(line: dict[str, Any]) -> None:
         # A label of the file, which could be the PIN.
-        objects = line.get("token_objects")
-        write(line if objects is None else {"token_objects": _without_pins(objects, given)})
+        made = line.get("object_made")
+        write(line if made is None else {"object_made": _without_pins([made], given)[0]})
 
     plan = make_plan(Path(request["scenario"]).read_bytes())
     interpreter = Interpreter(

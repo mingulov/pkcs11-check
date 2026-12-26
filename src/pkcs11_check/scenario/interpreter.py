@@ -22,6 +22,7 @@ from pkcs11_check.scenario.calls import (
     CHANGING_OBJECTS,
     CHECKING_PIN,
     CREATING,
+    STORING,
     Parameter,
 )
 from pkcs11_check.scenario.plan import (
@@ -38,9 +39,13 @@ from pkcs11_check.scenario.plan import (
     is_officer_call,
     normalized,
     structure_kinds,
+    token_values,
 )
 from pkcs11_check.scenario.reader import ScenarioError
 from pkcs11_check.scenario.values import UNAVAILABLE, Reference, Value, show
+
+#: That one scenario can make.
+MAX_TOKEN_OBJECTS = 100
 
 OK = int(types_std.CKR_OK)
 _TOO_SMALL = int(types_std.CKR_BUFFER_TOO_SMALL)
@@ -141,7 +146,7 @@ class Settings:
     pin: bytes | None = None
     so_pin: bytes | None = None
     exact: bool = False
-    #: Objects that the scenario did not make may be changed and destroyed.
+    #: Objects may be stored on the token, and those of others changed and destroyed.
     destructive: bool = False
     #: The users whose PIN the token refused in an earlier scenario.
     refused: frozenset[str] = frozenset()
@@ -162,7 +167,7 @@ class Interpreter:
     """Runs one plan on one loaded module.
 
     ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running, and
-    ``note`` at once if the token refused a PIN, and which token objects there are now.
+    ``note`` at once if the token refused a PIN, and each token object that is made or removed.
     """
 
     def __init__(
@@ -190,9 +195,8 @@ class Interpreter:
         self._refused = set(settings.refused)
         #: By the handle, as long as the handle surely names this object.
         self._made: dict[int, _Made] = {}
-        #: Token objects whose handle ended before they were destroyed.
-        self._left: list[_Made] = []
-        self._noted: list[dict[str, Any]] = []
+        #: The number of token objects that were made, also of those that are gone.
+        self._stored = 0
 
     def run(self, finished: Callable[[Step, Outcome], None]) -> None:
         """Run the steps until one ends the scenario, then clean up."""
@@ -342,9 +346,34 @@ class Interpreter:
                 "to allow the call"
             )
 
+    def _on_token(self, step: Step) -> list[bool]:
+        """For each template of a call: does it put an object on the token?"""
+        found = []
+        for template in (step.arguments[p.name] for p in step.parameters if p.kind == "template"):
+            values = token_values(template)
+            on_token = any(each is None or self._integer(each) != 0 for each in values)
+            if step.function == "C_CopyObject" and not values:
+                # A copy is where its original is.
+                original = self._made.get(self._integer(_known(step.arguments["Object"])))
+                on_token = original is None or original.may_be_on_token
+            found.append(on_token)
+        return found
+
+    def _check_storing(self, step: Step) -> None:
+        if step.function not in STORING or not (new := sum(self._on_token(step))):
+            return
+        if not self._settings.destructive:
+            raise UnresolvedError(
+                "the call can put an object on the token, which may take the place of another "
+                "one: give --destructive to allow it"
+            )
+        if self._stored + new > MAX_TOKEN_OBJECTS:
+            raise UnresolvedError(f"a scenario can make {MAX_TOKEN_OBJECTS} token objects at most")
+
     def _prepare(self, step: Step) -> _Call:
         self._check_pin(step)
         self._check_object(step)
+        self._check_storing(step)
         call = _Call()
         for parameter in step.parameters:
             argument = step.arguments.get(parameter.name)
@@ -797,13 +826,12 @@ class Interpreter:
             self._end_objects(lambda made: made.may_be_private)
         elif function == "C_InitToken":
             self._made.clear()
-            self._left.clear()
+            self._note({"token_cleared": True})
         elif function == "C_DestroyObject":
-            self._made.pop(call.arguments[1], None)
+            self._forget(call.arguments[1])
         elif function in CREATING:
             self._created = True
-            self._made |= _made_objects(step, call)
-        self._note_objects()
+            self._add_objects(step, call)
 
     def _end_sessions(self) -> None:
         self._sessions.clear()
@@ -812,19 +840,37 @@ class Interpreter:
 
     def _end_objects(self, ends: Callable[[_Made], bool]) -> None:
         """Forget handles that end: the module may give their numbers to other objects."""
-        for handle, made in list(self._made.items()):
-            if ends(made):
-                del self._made[handle]
-                if made.may_be_on_token:
-                    self._left.append(made)
+        self._made = {handle: made for handle, made in self._made.items() if not ends(made)}
 
-    def _note_objects(self) -> None:
-        """Tell which token objects there are, if that changed: a crash can come at any time."""
-        there = [each for each in (*self._left, *self._made.values()) if each.may_be_on_token]
-        objects = [each.origin for each in there]
-        if objects != self._noted:
-            self._noted = objects
-            self._note({"token_objects": objects})
+    def _forget(self, handle: int) -> None:
+        """The object is destroyed."""
+        made = self._made.pop(handle, None)
+        if made is not None and made.may_be_on_token:
+            self._note({"object_removed": made.origin})
+
+    def _add_objects(self, step: Step, call: _Call) -> None:
+        """Keep what the templates say of the new objects. A crash can come at any time."""
+        outputs = [each.name for each in step.parameters if each.kind == "new"]
+        templates = [step.arguments[p.name] for p in step.parameters if p.kind == "template"]
+        # A creating call has one template for each object, in the same order.
+        for name, handle, template, on_token in zip(
+            outputs, _new_handles(step, call), templates, self._on_token(step), strict=True
+        ):
+            assert isinstance(template, tuple)
+            given = {each.type: each.value for each in template}
+            label = given.get(int(types_std.CKA_LABEL))
+            origin = {
+                "step": step.index,
+                "call": step.function,
+                "item": name,
+                "label": show("text", label, "LABEL") if isinstance(label, bytes) else "",
+            }
+            if handle:
+                private = given.get(int(types_std.CKA_PRIVATE)) != 0
+                self._made[handle] = _Made(call.arguments[0], on_token, private, origin)
+            if handle and on_token:
+                self._stored += 1
+                self._note({"object_made": origin})
 
     def _clean_up(self) -> None:
         """Remove token objects that the scenario made and left, and end the module.
@@ -837,8 +883,7 @@ class Interpreter:
                 continue
             self._progress(0, "C_DestroyObject")
             if int(self._raw.C_DestroyObject(session, handle)) == OK:
-                del self._made[handle]
-                self._note_objects()
+                self._forget(handle)
         if self._initialized:
             self._progress(0, "C_Finalize")
             self._raw.C_Finalize(None)
@@ -948,31 +993,3 @@ def _makes_bytes(step: Step) -> bool:
 
 def _is_context_login(step: Step) -> bool:
     return step.arguments.get("UserType") == int(types_std.CKU_CONTEXT_SPECIFIC)
-
-
-def _made_objects(step: Step, call: _Call) -> dict[int, _Made]:
-    """What is known of the new objects by their templates, by their handles."""
-    outputs = [each.name for each in step.parameters if each.kind == "new"]
-    templates = [step.arguments[each.name] for each in step.parameters if each.kind == "template"]
-    found = {}
-    # A creating call has one template for each object, in the same order.
-    for name, handle, template in zip(outputs, _new_handles(step, call), templates, strict=True):
-        assert isinstance(template, tuple)
-        given = {each.type: each.value for each in template}
-        label = given.get(int(types_std.CKA_LABEL))
-        # A copy is where its original is, unless its template says something else.
-        is_copy = step.function == "C_CopyObject"
-        origin = {
-            "step": step.index,
-            "call": step.function,
-            "item": name,
-            "label": show("text", label, "LABEL") if isinstance(label, bytes) else "",
-        }
-        if handle:
-            found[handle] = _Made(
-                session=call.arguments[0],
-                may_be_on_token=given.get(int(types_std.CKA_TOKEN), int(is_copy)) != 0,
-                may_be_private=given.get(int(types_std.CKA_PRIVATE)) != 0,
-                origin=origin,
-            )
-    return found
