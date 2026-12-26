@@ -577,7 +577,8 @@ also when both files have the same one: exit 2, with `--no-fail` too, no verdict
 message that names what each file has (with `--output json` in the
 `{"status": "error", "errors": [...]}` envelope). Earlier versions ignored the key.
 `differential` has the same rule for the `results.json` beside each report log, also with
-`--allow-unverified-provenance`, and `merge-shards` for each shard.
+`--allow-unverified-provenance`, `merge-shards` for each shard, and
+`pkcs11-check-report` for each `--results-json`.
 
 JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code

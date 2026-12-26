@@ -40,6 +40,7 @@ from pkcs11_check.core.characterization.profile_selection import (
 )
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.provenance import unknown_contract
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
 
 _PROGRAM = "pkcs11-check-report profile"
@@ -93,6 +94,8 @@ def _results_summary(path: Path) -> tuple[dict[str, Any], list[str]]:
         payload.get("tool") == "pkcs11-check" and payload.get("kind") == "test-run",
         "Expected a native results.json test-run document.",
     )
+    problem = unknown_contract(payload)
+    require(problem is None, str(problem))
     summary = payload.get("summary")
     require(isinstance(summary, dict), "Native results.json lacks a summary.")
     assert isinstance(summary, dict)
