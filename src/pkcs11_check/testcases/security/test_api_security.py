@@ -155,6 +155,7 @@ from pkcs11_check.testcases._wrong_refusal import (
     copied_from,
     fail_if_done,
     fail_if_key_came_out,
+    gives_another_result,
     judge_wrong_refusal,
     key_in_output,
     leaves_nothing,
@@ -3912,11 +3913,7 @@ def _changed_all_the_same(
     if probe == "value":
         if read_or_none(rs.raw, rs.sh, key, CKA_VALUE) == PROBE_INJECTED_VALUE:
             return "CKA_VALUE reads as the new value now"
-        try:
-            same = _encrypt_block(rs, key, route.cipher) == baseline
-        except CkrAssertionError:
-            return None
-        return "" if same else "the key encrypts to something else now"
+        return gives_another_result(lambda: _encrypt_block(rs, key, route.cipher), baseline)
     ((attribute, forbidden),) = _table_template(probe, route).items()
     if isinstance(forbidden, bool):
         return told_as(rs, key, attribute, forbidden)

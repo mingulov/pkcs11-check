@@ -366,6 +366,16 @@ def test_a_destroyed_object() -> None:
     assert "not exist" in str(wrong_refusal.is_gone(rs, key, label))
 
 
+def test_a_hidden_key_is_used_again() -> None:
+    def refuses() -> bytes:
+        raise rv.CkrAssertionError("C_Encrypt", ERROR, operation="C_Encrypt")
+
+    look = wrong_refusal.gives_another_result
+    assert look(lambda: b"old", b"old") == ""
+    assert look(lambda: b"new", b"old") == "the key gives another result now"
+    assert look(refuses, b"old") is None
+
+
 def test_a_number_and_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
     told: list[Any] = [4, 5, None, 6, [2, 1], [1]]
     monkeypatch.setattr(wrong_refusal, "told_before_a_failure", lambda *_args: told.pop(0))

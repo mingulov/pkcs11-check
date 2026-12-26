@@ -268,6 +268,15 @@ def is_gone(rs: Any, handle: int, label: str | bytes) -> str | None:
     return "" if told == want else None
 
 
+def gives_another_result(use: Callable[[], bytes], before: bytes | None) -> str | None:
+    """`Look` for a changed key that cannot be read: ``use`` gave ``before`` with the old one."""
+    try:
+        result = use()
+    except CkrAssertionError:  # the key does not work any more, which is no proof of a new value
+        return None
+    return "" if result == before else "the key gives another result now"
+
+
 def key_in_output(exc: BaseException) -> str:
     """`Look` for a protected key in the buffer of the refused C_WrapKey or C_Decrypt."""
     written = sum(1 for byte in output_left_by(exc) if byte)
