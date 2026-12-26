@@ -182,7 +182,10 @@ def test_what_worked_before_is_not_missing(
     lost = {name for name, end in _EXPECTED.items() if end in ("failed", "error")}
     assert {name for name, reason in reasons.items() if reason == "self_contradiction"} == lost
     other = {name for name in _EXPECTED if name.startswith("test_new")} - _ON_PURPOSE
-    assert {name for name, reason in reasons.items() if reason == "not_operational"} == other
+    # One process knows that the function worked, and leaves the verdict of the test as it is.
+    changed = set() if workers is None else _ON_PURPOSE
+    operational = {name for name, reason in reasons.items() if reason == "not_operational"}
+    assert operational == other | changed
     text = (out / "report.jsonl").read_text(encoding="utf-8")
     for function in ("C_CreateObject", "C_CopyObject", "C_SetAttributeValue", "C_DestroyObject"):
         offered = f"the module offers {function}, but not for this request; it worked in "
@@ -196,7 +199,7 @@ def test_a_module_that_never_had_it_costs_only_skips(tmp_path: Path, units: list
     code, _shown = _run(out, units[1:])
     results = _load(out / "results.json")
     ends = set(_verdicts(results, out / "report.jsonl").values())
-    assert code == 0 and ends == {"skipped", "xfailed"}
+    assert code == 0 and ends == {"skipped"}
     (unit,) = results["units"]
     assert any(_LOST in reason for reason in unit["skip_reasons"])
 
