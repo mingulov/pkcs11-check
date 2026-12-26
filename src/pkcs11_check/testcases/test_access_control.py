@@ -116,6 +116,7 @@ from pkcs11_check.testcases._wrong_refusal import (
     copied_from,
     fail_if_done,
     judge_wrong_refusal,
+    label_before,
     leaves_nothing,
     shows_change,
 )
@@ -476,6 +477,7 @@ class TestModifiableAttribute:
                     ),
                 )
 
+            seen = label_before(rs, key_h, own)
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-false-after"})
             except CkrAssertionError as e:
@@ -491,7 +493,9 @@ class TestModifiableAttribute:
                     right,
                     function="C_SetAttributeValue",
                     label=label,
-                    happened=lambda: shows_change(rs, key_h, CKA_LABEL, own, "mod-false-after"),
+                    happened=lambda: shows_change(
+                        rs, key_h, CKA_LABEL, own, "mod-false-after", seen=seen
+                    ),
                     right_too=True,
                 )
                 if is_known_error(e, right):

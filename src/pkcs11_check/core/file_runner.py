@@ -499,6 +499,7 @@ from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
     after_tests,
     progress_file_for,
+    read_progress,
     running_test,
     settle,
     timeout_exit_was_due,
@@ -1874,6 +1875,10 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
 #: however short the limit of a single test is.
 _AFTER_TESTS_MIN_SECONDS = 60
 
+#: What a test process gets above the limit that its running test sets for itself. The process
+#: ends itself before that, unless the hang keeps it from doing so.
+_OWN_LIMIT_MARGIN_SECONDS = 60
+
 
 def _wait_for_child(
     proc: subprocess.Popen[bytes],
@@ -1881,11 +1886,13 @@ def _wait_for_child(
     cmd: list[str],
     env: Mapping[str, str] | None,
 ) -> None:
-    """``proc.wait`` with a shorter limit once the test process says that no test is left.
+    """``proc.wait`` with the limit that fits what the test process says it is doing.
 
-    Raises ``subprocess.TimeoutExpired`` as ``wait`` does. The limit after the tests is
-    twice the per-test ``--timeout`` and at least :data:`_AFTER_TESTS_MIN_SECONDS`; without
-    that option or a progress file there is the one limit only.
+    Raises ``subprocess.TimeoutExpired`` as ``wait`` does. A running test with a time limit of
+    its own (``pytest.mark.timeout``) gets all of it, and its time is not taken from the other
+    tests. Once no test is left, the limit is twice the per-test ``--timeout`` and at least
+    :data:`_AFTER_TESTS_MIN_SECONDS`. Without that option or a progress file there is the one
+    limit only.
     """
     progress = (env or {}).get(PROGRESS_ENV)
     try:
@@ -1896,16 +1903,35 @@ def _wait_for_child(
         proc.wait(timeout=timeout)
         return
     deadline = time.monotonic() + timeout
+    for_others = deadline
     limited = False
+    with_more_time: Any = None
+    since = 0.0
+    said: dict[str, Any] = {}
     while True:
         remaining = max(0.0, deadline - time.monotonic())
         try:
             proc.wait(timeout=min(1.0, remaining))
             return
         except subprocess.TimeoutExpired:
-            if remaining <= 1.0:
+            said = read_progress(Path(progress)) or said  # or it is being written just now
+            now, own = time.monotonic(), said.get("own_limit")
+            if not isinstance(own, int | float):
+                own = None
+            test = None if own is None else (said.get("nodeid"), own)
+            changed = test != with_more_time
+            if changed and with_more_time is not None:
+                for_others += now - since
+                deadline = for_others
+            if changed and own is not None:  # once for each test
+                since = now
+                deadline = max(for_others, now + own + _OWN_LIMIT_MARGIN_SECONDS)
+            with_more_time = test
+            if changed and (budget := seconds_remaining()) is not None:  # of the whole run
+                deadline = min(deadline, now + budget)
+            if remaining <= 1.0 and deadline <= now:
                 raise
-        if not limited and after_tests(Path(progress)):
+        if not limited and said.get("after_tests") is True:
             limited = True
             grace = max(2 * per_test, _AFTER_TESTS_MIN_SECONDS)
             deadline = min(deadline, time.monotonic() + grace)
@@ -2006,7 +2032,6 @@ def _run_subprocess_tee(
 
     remaining = seconds_remaining()
     wait_timeout = float(timeout) if remaining is None else min(float(timeout), max(0.0, remaining))
-    deadline = time.monotonic() + wait_timeout
     timed_out = False
     try:
         _wait_for_child(proc, wait_timeout, cmd, env)
@@ -2017,7 +2042,7 @@ def _run_subprocess_tee(
         timed_out = True
         _kill_process_tree(proc)
         proc.wait()
-        _join_readers_bounded(threads, grace=max(0.0, deadline + 0.5 - time.monotonic()))
+        _join_readers_bounded(threads, grace=0.5)
     except BaseException:
         # The child is detached (own session), so our SIGINT did not reach it, and no
         # error of ours does: contain the tree before propagating, or it orphans.

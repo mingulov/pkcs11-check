@@ -249,7 +249,10 @@ def test_a_search_that_ignores_its_template(
 def test_an_object_that_does_not_show_its_label_is_no_proof_of_nothing(
     monkeypatch: pytest.MonkeyPatch, shows: str
 ) -> None:
-    """Only the request had the label, so what the search finds is at least suspicious."""
+    """Only the request had the label, so what a search finds by it was made by the request.
+
+    That needs a search that obeys its template. Another one finds the objects of the user too.
+    """
 
     class Shows(ObjectStore):
         def C_GetAttributeValue(  # noqa: N802
@@ -265,6 +268,10 @@ def test_an_object_that_does_not_show_its_label_is_no_proof_of_nothing(
             finally:
                 self.objects = real
 
+        def matches(self, wanted: dict[int, bytes]) -> list[int]:
+            return super().matches(wanted if obeys else {})
+
+    obeys = True
     store = Shows()
     label = new_label()
     rs = _session(store, monkeypatch)
@@ -272,8 +279,13 @@ def test_an_object_that_does_not_show_its_label_is_no_proof_of_nothing(
     made = SimpleNamespace(_obj=SimpleNamespace(value=0))
     store.add({int(ck.CKA_LABEL): label}, made, "C_CreateObject")
 
-    assert made_with_label(rs, label) is None
-    assert list(store.objects) == [made._obj.value], "nobody knows whose it is"
+    if shows == "nothing":
+        obeys = False
+        assert made_with_label(rs, label) is None
+        obeys = True
+    assert made_with_label(rs, label)
+    left = [] if shows == "padded" else [made._obj.value]
+    assert list(store.objects) == left, "only an object that shows our label is destroyed"
 
 
 def test_labels_are_new_each_time(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -483,6 +483,8 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     item._pkcs11_check_timeout_timer = timer
     timer.start()
     _start_second_timer(settings.timeout)
+    if item.get_closest_marker("timeout") is not None:
+        child_progress.note_own_limit(settings.timeout)
     return True
 
 
