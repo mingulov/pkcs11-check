@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,13 +74,35 @@ class _Child:
         return self.returncode if is_crash_returncode(self.returncode) else None
 
 
+#: How long to wait for the files of a process that was ended.
+_FREE_SECONDS = 10.0
+
+
+def remove_when_free(path: Path) -> None:
+    """Remove a file that an ended process may still have open for a moment, as on Windows.
+
+    There the program of a virtual environment only starts the real one, which ends a little later.
+    A file that stays in use must not cost the results of the run.
+    """
+    limit = time.monotonic() + _FREE_SECONDS
+    while path.exists():
+        try:
+            path.unlink()
+        except PermissionError:
+            if time.monotonic() > limit:
+                return
+            time.sleep(0.05)
+
+
 def _start(
     target: Target, request: dict[str, Any], pins: tuple[bytes | None, bytes | None]
 ) -> _Child:
     env = preflight_child_env(None)
     for name, pin in zip((PIN_ENV, SO_PIN_ENV), pins, strict=True):
         env[name] = (pin or b"").decode("utf-8", "surrogateescape")
-    with tempfile.TemporaryDirectory(prefix="pkcs11-check-scenario-") as folder:
+    with tempfile.TemporaryDirectory(
+        prefix="pkcs11-check-scenario-", ignore_cleanup_errors=True
+    ) as folder:
         progress = Path(folder) / "progress.jsonl"
         progress.touch()
         data = request.pop("data", None)
@@ -123,6 +146,7 @@ def _start(
                 lines.append(json.loads(line))
             except ValueError:
                 continue  # The process ended while it wrote this line.
+        remove_when_free(progress)
     return _Child(lines, process.returncode, timed_out)
 
 

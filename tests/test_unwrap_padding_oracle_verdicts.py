@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases.security import _leak_statistics
 from pkcs11_check.testcases.security import test_padding_oracle as samplers
 from pkcs11_check.testcases.security import test_unwrap_padding_oracle as subject
 from pkcs11_check.testcases.security._leak_statistics import PROVEN, chance, tells_apart
@@ -90,6 +91,7 @@ def _same_draws_in_every_run(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     _DRAWN.seed(0)
     monkeypatch.setattr(subject, "secrets", _DRAWN)
     monkeypatch.setattr(samplers, "secrets", _DRAWN)
+    monkeypatch.setattr(_leak_statistics, "_shuffle", _DRAWN.shuffle)
     yield
 
 
@@ -550,3 +552,20 @@ def test_a_refused_value_that_is_given_all_the_same_fails(monkeypatch: pytest.Mo
     assert [(r.outcome, r.reason, r.operation) for r in records] == [
         ("fail", "self_contradiction", "C_GetAttributeValue")
     ] * 2
+
+
+def test_every_run_of_this_file_gets_the_same_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One module in 4096 gets no block of a kind that half of the draws make."""
+
+    def blocks() -> list[bytes]:
+        _DRAWN.seed(0)
+        seen: list[bytes] = []
+
+        def note(block: bytes) -> Answer:
+            seen.append(block)
+            return _BAD, b""
+
+        _run(monkeypatch, _Module(note))
+        return seen
+
+    assert blocks() == blocks()
