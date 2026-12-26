@@ -10,13 +10,18 @@ from typing import Any
 import pytest
 from rich.console import Console
 
+from pkcs11_check.cli import test_cmd
 from pkcs11_check.core import file_runner
-from pkcs11_check.core._jsonl_extract import extract_provenance_from_jsonl
+from pkcs11_check.core._jsonl_extract import (
+    extract_provenance_from_jsonl,
+    extract_run_ids_from_jsonl,
+)
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.call_counters import RUN_ID_ENV
 from pkcs11_check.core.compare_results import load_results_extras
 from pkcs11_check.core.differential import provenance_fingerprint
 from pkcs11_check.core.merge import merge_shard_dirs
-from pkcs11_check.provenance import framework_version, versions_used
+from pkcs11_check.provenance import framework_version, same_runs, versions_used
 from tests.test_run_identity import _passing_run
 
 _PIN = "PKCS11_CHECK_FRAMEWORK_VERSION"
@@ -40,7 +45,13 @@ class _Run:
         for unit in self.units:
             Path(unit).write_text("def test_case():\n    pass\n", encoding="utf-8")
 
-    def __call__(self, version: dict[str, Any], *, resume: bool) -> dict[str, Any]:
+    def add_unit(self, name: str) -> None:
+        self.units.append(str(self.out / name))
+        Path(self.units[-1]).write_text("def test_case():\n    pass\n", encoding="utf-8")
+
+    def __call__(
+        self, version: dict[str, Any], *, resume: bool, data: dict[str, Any] = _DATA
+    ) -> dict[str, Any]:
         """Run with this version; return what the results say about versions."""
         self._patch.setenv(_PIN, version["version"])
         console = StringIO()
@@ -57,10 +68,14 @@ class _Run:
             stop_on_failure=False,
             console=Console(file=console, force_terminal=False, width=1000),
             granularity="file",
-            provenance={"framework": version, "test_data": [_DATA]},
+            provenance={"framework": version, "test_data": [data]},
         )
         assert code == 0, console.getvalue()
         self.output = console.getvalue()
+        return self.said()
+
+    def said(self) -> dict[str, Any]:
+        """What the results say about versions; the report log has to say the same."""
         provenance = self.load("results.json")["provenance"]
         records = [
             json.loads(line)
@@ -121,6 +136,74 @@ def test_a_resume_with_the_same_version_is_not_mixed(run: _Run) -> None:
 def test_a_new_run_starts_again(run: _Run) -> None:
     run(A, resume=False)
     assert run(B, resume=False) == {"framework": B}
+
+
+class _Killed(BaseException):
+    """The end of the whole program, which no handler for errors sees."""
+
+
+@pytest.mark.parametrize("finished", [0, 1])
+def test_a_version_and_its_data_count_from_the_first_result(
+    run: _Run, monkeypatch: pytest.MonkeyPatch, finished: int
+) -> None:
+    other_data = {**_DATA, "fetched": {"commit": "b" * 40}}
+    run.add_unit("test_c.py")
+    run(A, resume=False)
+    run.forget(last_unit=True)
+    monkeypatch.setenv(RUN_ID_ENV, "run-2")
+    ran = []
+
+    def killed(cmd: list[str], **more: object) -> tuple[int, str, str]:
+        if len(ran) == finished:
+            raise _Killed
+        ran.append(cmd)
+        return _passing_run(cmd, **more)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_runner, "_run_subprocess_tee", killed)
+        with pytest.raises(_Killed):
+            run(B, resume=True, data=other_data)
+    assert len(ran) == finished
+    monkeypatch.delenv(RUN_ID_ENV)
+    said = run(A, resume=True)
+    results = run.load("results.json")
+    (data,) = results["provenance"]["test_data"]
+    if finished:
+        assert said["framework"] == {"used_versions": [A, B]}
+        assert data["used_commits"] == [None, "b" * 40]
+        assert results["run_ids"] == ["run-2"]
+    else:
+        assert said == {"framework": A}
+        assert data == _DATA
+        assert "run_ids" not in results
+
+
+@pytest.mark.parametrize("versions", [True, False], ids=["recorded", "old-state"])
+def test_a_failed_collection_keeps_the_version_in_the_log(
+    run: _Run, monkeypatch: pytest.MonkeyPatch, versions: bool
+) -> None:
+    monkeypatch.setenv(RUN_ID_ENV, "run-1")
+    run(A, resume=False)
+    if not versions:
+        run.forget(versions=True)
+    monkeypatch.setenv(RUN_ID_ENV, "run-2")
+    for _ in range(2):  # the second time it reads its own report back
+        test_cmd._persist_collection_failure(
+            diagnostic="cannot import a test file",
+            state_file=run.out / "state.json",
+            report_config=IsolatedReportConfig(
+                "json", run.out / "results.json", run.out / "report.jsonl"
+            ),
+            resume=True,
+            provenance={"framework": B, "test_data": [_DATA]},
+            module=Path("/tmp/module.so"),
+            console=Console(file=StringIO()),
+        )
+        expected = A if versions else {"used_versions": [None]}
+        assert run.said() == {"framework": expected, "written_by": B}
+        log = extract_run_ids_from_jsonl(run.out / "report.jsonl")
+        assert log == ["run-1"]
+        assert same_runs(run.load("results.json"), log)
 
 
 @pytest.mark.parametrize("pending", [False, True])

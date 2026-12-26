@@ -359,6 +359,14 @@ from pkcs11_check.core._run_units import (
     IsolationGranularity as IsolationGranularity,
 )
 from pkcs11_check.core._run_units import (
+    RanBy,
+    _failed_test_lines,
+    _incomplete_lines,
+    _report_counter_lines,
+    _reports_line,
+    _unit_totals_line,
+)
+from pkcs11_check.core._run_units import (
     RunnerGranularity as RunnerGranularity,
 )
 from pkcs11_check.core._run_units import (
@@ -369,13 +377,6 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._run_units import (
     _extract_option_value as _extract_option_value,
-)
-from pkcs11_check.core._run_units import (
-    _failed_test_lines,
-    _incomplete_lines,
-    _report_counter_lines,
-    _reports_line,
-    _unit_totals_line,
 )
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
@@ -3951,22 +3952,21 @@ def _run_isolated_pytest_units_impl(
     )
 
     if pending_units:
-        state.data_used = note_data_used(
-            state.data_used, provenance, earlier_results=bool(state.results)
+        earlier = bool(state.results)
+        state.ran_by = RanBy(
+            data_used=note_data_used(state.data_used, provenance, earlier_results=earlier),
+            versions_used=note_version_used(
+                state.versions_used, parent_provenance_record["framework"], earlier_results=earlier
+            ),
+            run_ids=known_run_ids([*state.run_ids, run_id_value]),
         )
-        state.versions_used = note_version_used(
-            state.versions_used,
-            parent_provenance_record["framework"],
-            earlier_results=bool(state.results),
-        )
-        state.run_ids = known_run_ids([*state.run_ids, run_id_value])
-        save_run_state(state_file, state)
-    if resume and (versions := mixed_versions(state.versions_used)):
+    history = state.ran_by or state
+    if resume and (versions := mixed_versions(history.versions_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run are from different versions of "
             f"pkcs11-check: {', '.join(versions)}. The report names each one."
         )
-    if resume and (mixed := mixed_data_sets(state.data_used)):
+    if resume and (mixed := mixed_data_sets(history.data_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run use test data of "
             f"different commits: {', '.join(mixed)}. The report names each one."

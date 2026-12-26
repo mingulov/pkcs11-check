@@ -675,7 +675,7 @@ be added but existing keys keep their meaning.
 ### Which run a file is from
 `results.json`, `quality.json` and the `ProvenanceReport` record of `report.jsonl` have
 `run_ids`: the IDs of the calls of `pkcs11-check test` that ran the tests. An ordinary run has
-one. A `--resume` adds its own if it ran at least one test unit, and none if it only wrote the
+one. A `--resume` adds its own with its first result, and none if it only wrote the
 reports again. A merge has those of all shards. Files with different lists are from different
 runs and must not be read together, even if the framework and the module were the same.
 
@@ -749,7 +749,7 @@ spelling only (see the version-stamp gate below).
   prints the pinned `commit` in its place. An incomplete receipt leaves only
   `fetched_commit`. A resumed isolated run describes the data its results came
   from, not the data there at resume time: the run state records the commits of
-  each invocation that ran tests (`data_used`). Where they differ from the
+  each invocation that has a result (`data_used`). Where they differ from the
   receipt on disk, `fetched` is left out and `fetched_commit` names the one
   commit, or `used_commits` lists them all (`null`: not recorded, as for results
   of a state file from an earlier release). An empty `used_commits` means the
@@ -762,7 +762,7 @@ spelling only (see the version-stamp gate below).
   commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin, which is not checked),
   `git-describe`, or `package`. It names the version that ran the tests: the run
-  state records that of each invocation that ran tests (`versions_used`). If a
+  state records that of each invocation that has a result (`versions_used`). If a
   `--resume` with another version only wrote the reports again, `written_by` names
   that one in the same form. If several versions ran tests, or the version of
   some results is not recorded (`null`, as after a resume from a state file of an
