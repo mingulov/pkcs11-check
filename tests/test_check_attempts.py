@@ -205,3 +205,14 @@ def test_the_text_names_the_test_once_in_each_list(
     assert "now only by several together: 1" in shown
     assert shown.count(f"{_NAME}: 2 attempts with 1, 1 of 2 planned inputs") == 2
     assert "ot known" not in shown
+
+
+@pytest.mark.parametrize("echoes", [1, 2])
+def test_a_repeated_teardown_is_no_attempt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], echoes: int
+) -> None:
+    echo = _attempt(_A)[-1:] * echoes
+    _code, report = _report(tmp_path, capsys, _attempt(_A), echo, _attempt(_B))
+    case = report["cases"][_NAME]
+    assert [each["phases"] for each in case["attempts"]] == [["setup", "call", "teardown"]] * 2
+    assert case["only_combined"] is True

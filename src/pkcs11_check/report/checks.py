@@ -109,6 +109,8 @@ class CaseChecks:
     def attempt(self, phase: str, segment: int, number: int | None) -> Attempt:
         """The attempt that this phase belongs to. No attempt has a phase twice."""
         last = self.attempts[-1] if self.attempts else None
+        if last and last.segment == segment and phase == last.phases[-1] == "teardown":
+            return last  # A repeated teardown: nothing ran again.
         if (
             last is None
             or last.segment != segment
