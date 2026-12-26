@@ -2,7 +2,7 @@
 
 Tests that real OpenSSL operations work through the pkcs11 provider,
 catching bugs such as segfault-on-decrypt and exit-crash issues found in some modules.
-Also tests p11-kit proxy transparency.
+Also tests the module through the p11-kit proxy.
 
 Requires: pkcs11-provider package, p11-kit
 Runs in subprocess to avoid crash contamination.
@@ -10,17 +10,26 @@ Runs in subprocess to avoid crash contamination.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.types_std import CKR_OK
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.conftest import assert_correct
 
 pytestmark = [pytest.mark.interop, pytest.mark.stress]
 
@@ -80,6 +89,13 @@ def _external_tool_interop_enabled() -> bool:
     return os.environ.get(_EXTERNAL_TOOL_INTEROP_ENV) == "1"
 
 
+def _require_opt_in(what: str) -> None:
+    if not _external_tool_interop_enabled():
+        pytest.skip(
+            f"external-tool interop disabled (set {_EXTERNAL_TOOL_INTEROP_ENV}=1 to {what})"
+        )
+
+
 def _run(
     cmd: list[str],
     env: dict[str, str] | None = None,
@@ -87,11 +103,7 @@ def _run(
     input_text: str | None = None,
 ) -> tuple[int, str, str]:
     """Run a command with argv isolation, return (exitcode, stdout, stderr)."""
-    if not _external_tool_interop_enabled():
-        pytest.skip(
-            "external-tool interop disabled "
-            f"(set {_EXTERNAL_TOOL_INTEROP_ENV}=1 to run foreign binaries)"
-        )
+    _require_opt_in("run foreign binaries")
     full_env = os.environ.copy()
     if env:
         full_env.update(env)
@@ -109,62 +121,111 @@ def _run(
     return r.returncode, r.stdout, r.stderr
 
 
+def _fail_if_crashed(rc: int, err: str, what: str) -> None:
+    """Fail if a signal ended a foreign program."""
+    if rc < 0:
+        fail_as(
+            "crash",
+            label=what,
+            summary=f"{what} was ended by signal {-rc}: {err[-300:]}",
+        )
+
+
+def _use_provider(openssl: str, module: str) -> dict[str, str]:
+    """The environment for the pkcs11-provider. Skip if openssl cannot load it."""
+    if not _have_pkcs11_provider():
+        pytest.skip("pkcs11-provider not installed")
+    env = {"PKCS11_PROVIDER_MODULE": module}
+    rc, _out, err = _run([openssl, "list", "-providers", "-provider", "pkcs11"], env=env)
+    _fail_if_crashed(rc, err, "openssl list with the pkcs11-provider")
+    if rc != 0:
+        pytest.skip(f"openssl cannot load the pkcs11-provider: {err[-300:]}")
+    return env
+
+
+@contextlib.contextmanager
+def _only_this_module(module: str) -> Iterator[None]:
+    """Let p11-kit, in every process that starts in the block, know only ``module``."""
+    with tempfile.TemporaryDirectory(prefix="pkcs11_check_p11kit_") as folder:
+        config = Path(folder) / "pkcs11"
+        (config / "modules").mkdir(parents=True)
+        (config / "pkcs11.conf").write_text("user-config: only\n", encoding="utf-8")
+        (config / "modules" / "checked.module").write_text(
+            f"module: {module}\ncritical: yes\n", encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": folder}):
+            yield
+
+
+def _list_through_p11kit(module: str) -> None:
+    """Skip if p11-kit does not use ``module``, and judge it if it cannot start it."""
+    _require_opt_in("run foreign binaries")
+    if shutil.which("p11-kit") is None:
+        pytest.skip("p11-kit binary not on PATH")
+    rc, out, err = _run(["p11-kit", "list-modules"])
+    _fail_if_crashed(rc, err, "p11-kit list-modules")
+    if rc != 0:
+        xfail_as(
+            "not_operational",
+            label="p11-kit list-modules",
+            summary=f"p11-kit cannot start the module (exit code {rc}): {err[-300:]}",
+        )
+    if module not in out:
+        pytest.skip("p11-kit does not use the configuration of the test, so not the module either")
+
+
 class TestOpenSSLPkcs11Provider:
     """OpenSSL pkcs11-provider interop (task 7.17)."""
 
     def test_provider_loads(self, p11_config: Any) -> None:
-        """pkcs11-provider can load and list the module."""
-        if not _have_pkcs11_provider():
-            pytest.skip("pkcs11-provider not installed")
+        """OpenSSL lists the pkcs11-provider with the module, without a crash."""
+        _use_provider(_require_openssl(), str(p11_config.module))
 
+    def test_openssl_dgst_via_pkcs11(self, p11_config: Any, p11_raw_session: Any) -> None:
+        """OpenSSL gets the right SHA-256 digest from the module, through the pkcs11-provider."""
         openssl = _require_openssl()
-        module = str(p11_config.module)
-
-        # Use PKCS11_PROVIDER_MODULE env var
+        env = _use_provider(openssl, str(p11_config.module))
+        if not p11_raw_session.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         rc, out, err = _run(
-            [openssl, "list", "-providers", "-provider", "pkcs11"],
-            env={"PKCS11_PROVIDER_MODULE": module},
-        )
-        # Provider may or may not load depending on token state
-        # The key test: no segfault (rc != -11)
-        assert rc != -11, f"OpenSSL pkcs11-provider segfaulted: {err}"
-
-    def test_openssl_dgst_via_pkcs11(self, p11_config: Any) -> None:
-        """SHA-256 digest via OpenSSL with pkcs11-provider (basic smoke test)."""
-        openssl = _require_openssl()
-        if not _have_pkcs11_provider():
-            pytest.skip("pkcs11-provider not installed")
-
-        _module = str(p11_config.module)
-
-        # Simple digest - doesn't need token login
-        rc, out, err = _run(
-            [openssl, "dgst", "-sha256", "-provider", "default"],
+            [openssl, "dgst", "-sha256", "-provider", "pkcs11", "-provider", "default"]
+            + ["-propquery", "provider=pkcs11"],
+            env=env,
             input_text="test",
         )
-        assert rc == 0, f"openssl dgst failed: {err}"
-        assert "SHA2-256" in out or "sha256" in out.lower() or len(out) > 10
+        _fail_if_crashed(rc, err, "openssl dgst with the pkcs11-provider")
+        if rc != 0:
+            xfail_as(
+                "not_operational",
+                label="SHA-256 through the pkcs11-provider",
+                mechanism="CKM_SHA256",
+                summary=f"openssl got no SHA-256 from the module: {err[-300:]}",
+            )
+        assert_correct(
+            actual=(out.split() or [""])[-1].lower(),
+            expected=hashlib.sha256(b"test").hexdigest(),
+            label="SHA-256 through the pkcs11-provider",
+            operation="C_Digest",
+            mechanism="CKM_SHA256",
+        )
 
     def test_openssl_genrsa_no_crash(self, p11_config: Any) -> None:
-        """OpenSSL RSA keygen via subprocess - must not segfault.
+        """OpenSSL makes an RSA key while the pkcs11-provider for the module is loaded.
 
-        SIGSEGV on RSA operations via pkcs11-provider (observed on some modules).
+        A provider that crashes on the way, or when the program ends, is the finding. The key
+        is one of OpenSSL: a key of the token could stay there.
         """
-        if not _have_pkcs11_provider():
-            pytest.skip("pkcs11-provider not installed")
-
         openssl = _require_openssl()
-        module = str(p11_config.module)
-
-        # Generate RSA key via OpenSSL with PKCS#11 - just verify no crash.  The openssl
-        # call runs in its own child process (via the _probes.openssl_genpkey wrapper
-        # module, launched with paths in the env - no source interpolation) so a provider
-        # RSA-keygen SIGSEGV kills only that child.
+        env = _use_provider(openssl, str(p11_config.module))
         rc, out, err = _run(
             [sys.executable, "-m", "pkcs11_check.testcases._probes.openssl_genpkey"],
-            env={"PKCS11_PROVIDER_MODULE": module, "P11CHECK_OPENSSL_BIN": openssl},
+            env={**env, "P11CHECK_OPENSSL_BIN": openssl},
         )
         assert_subprocess_completed(rc, out, err, context="OpenSSL genpkey subprocess wrapper")
+        told = [line.removeprefix("rc=") for line in out.splitlines() if line.startswith("rc=")]
+        assert told, f"no return code of openssl genpkey: {out!r}"
+        _fail_if_crashed(int(told[-1]), err, "openssl genpkey with the pkcs11-provider")
+        assert told[-1] == "0", f"openssl genpkey ended with {told[-1]}"
 
 
 class TestP11KitProxy:
@@ -175,35 +236,45 @@ class TestP11KitProxy:
         if not _have_p11kit():
             pytest.skip("p11-kit not installed")
 
-    def test_p11kit_list_modules(self) -> None:
-        """p11-kit can list registered modules."""
+    def test_p11kit_list_modules(self, p11_config: Any) -> None:
+        """p11-kit lists the module and its tokens."""
         if not _have_p11kit():
             pytest.skip("p11-kit not installed")
-        rc, out, err = _run(["p11-kit", "list-modules"])
-        # p11-kit may return 0 or non-zero depending on config
-        # The key test: no crash
-        assert rc != -11, f"p11-kit segfaulted: {err}"
+        module = str(p11_config.module)
+        with _only_this_module(module):
+            _list_through_p11kit(module)
 
     def test_load_module_via_p11kit(self, p11_config: Any) -> None:
-        """Load our module through p11-kit-proxy - must not crash."""
+        """The module starts through p11-kit-proxy and shows a token there."""
         proxy_path = _find_lib(_P11KIT_PROXY_PATHS)
         if proxy_path is None:
             pytest.skip("p11-kit not installed")
-        if not _external_tool_interop_enabled():
-            pytest.skip(
-                "external-tool interop disabled "
-                f"(set {_EXTERNAL_TOOL_INTEROP_ENV}=1 to load foreign modules)"
+        _require_opt_in("load foreign modules")
+        module = str(p11_config.module)
+        with _only_this_module(module):
+            _list_through_p11kit(module)
+            # A process of its own: a crash there does not end this one.
+            result = run_probe(
+                "p11kit_proxy_load",
+                {"module_path": str(proxy_path)},
+                coverage="session",
+                interface=getattr(p11_config, "interface", "auto"),
             )
-
-        # Use raw PKCS#11 API via subprocess (the _probes.p11kit_proxy_load module) to
-        # avoid crash contamination.
-        result = run_probe(
-            "p11kit_proxy_load",
-            {"module_path": str(proxy_path)},
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
         assert result.returncode == 0, (
             f"p11-kit proxy crashed (rc={result.returncode}): {result.stderr}"
         )
-        assert "OK:" in result.stdout or "ERROR:" in result.stdout
+        told = dict(line.split(":", 1) for line in result.stdout.splitlines() if ":" in line)
+        assert "ERROR" not in told, f"p11-kit proxy: {told['ERROR'].strip()}"
+        for name, function in (("INITIALIZE", "C_Initialize"), ("SLOTS", "C_GetSlotList")):
+            assert name in told, f"p11-kit proxy: no answer of {function}: {result.stdout!r}"
+            rv = int(told[name].split(":")[0], 16)
+            if rv != CKR_OK:
+                xfail_as(
+                    "not_operational",
+                    label=f"{function} through the p11-kit proxy",
+                    operation=function,
+                    expected=(CKR_OK,),
+                    actual=rv,
+                    summary=f"{function} returned {ckr_name(rv)} through the p11-kit proxy",
+                )
+        assert int(told["SLOTS"].split(":")[1]) > 0, "p11-kit proxy: the module shows no token"
