@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
 from pkcs11_check.testcases._rsa_range import above_every_modulus
@@ -205,7 +206,8 @@ class TestDecryptDataErrors:
             exp = CKR_DECRYPT["rsa_ciphertext_wrong_length"]
             try:
                 genuine = encrypt_single(rs.raw, rs.sh, _pub, CKM_RSA_PKCS, b"genuine")
-            except CkrAssertionError:  # audit-ok: setup only; C_Encrypt has its own tests
+            except CkrAssertionError as refused:  # C_Encrypt has its own tests
+                record_replaced(refused, "a genuine ciphertext to cut short", "zeros")
                 genuine = b""
             if len(genuine) != rsa_len(priv):
                 genuine = bytes(rsa_len(priv))

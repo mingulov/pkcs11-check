@@ -41,6 +41,8 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 
 _SCHEMA = 1
 _RSA_KEY_BITS = 2048
+#: What the ciphertext of the ``truncated`` variant holds.
+_PLAINTEXT = b"genuine"
 
 
 def _case_id(extra: dict[str, Any]) -> str:
@@ -80,6 +82,7 @@ def _emit_rv(
     mechanism: str,
     rv: int,
     value_len: int | None = None,
+    opened: bool = False,
 ) -> None:
     payload: dict[str, Any] = {
         "schema": _SCHEMA,
@@ -91,6 +94,8 @@ def _emit_rv(
     }
     if value_len is not None:
         payload["value_len"] = value_len
+    if opened:  # the plaintext of the whole ciphertext came out, though only half was given
+        payload["opened"] = True
     _emit("RSA_RV", payload)
 
 
@@ -143,7 +148,7 @@ def _make_bad_ct(variant: str, modulus: bytes, mod_len: int, mech: str = "pkcs")
             if mech == "pkcs"
             else padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None)
         )
-        return cut_short(public.encrypt(b"genuine", scheme), mod_len // 2)
+        return cut_short(public.encrypt(_PLAINTEXT, scheme), mod_len // 2)
     if variant == "extended":
         return os.urandom(mod_len + 16)
     if variant == "all_zeros":
@@ -186,6 +191,9 @@ def _pkcs_decrypt(raw: Any, sh: int, priv: int, bad_ct: bytes, mod_len: int, cas
         operation="C_Decrypt",
         mechanism="CKM_RSA_PKCS",
         rv=int(rv),
+        opened=rv == 0
+        and case.endswith(":truncated")
+        and bytes(out_buf[: min(out_len.value, len(out_buf))]) == _PLAINTEXT,
     )
 
 

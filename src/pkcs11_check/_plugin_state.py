@@ -7,6 +7,8 @@ modules all import them from here.
 
 from __future__ import annotations
 
+import contextlib
+import os
 from collections import Counter, defaultdict
 from pathlib import Path, PurePath
 from typing import Any
@@ -16,6 +18,7 @@ import pytest
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
 )
+from pkcs11_check.core.test_selection import get_testcases_root
 
 _MANIFEST_KEY: pytest.StashKey[CapabilityManifest | None] = pytest.StashKey()
 
@@ -85,6 +88,21 @@ def _is_testcase_item(item: pytest.Item) -> bool:
         item_path = item.fspath
     path = item_path if isinstance(item_path, PurePath) else Path(str(item_path))
     return "testcases" in path.parts[:-1]
+
+
+def _is_file_of_the_suite(path: Path) -> bool:
+    """Whether ``path`` lies below the testcases folder of the imported package.
+
+    Stricter than :func:`_is_testcase_item`: another project may have a
+    ``testcases`` folder too. ``samefile`` sees through links and the letter case
+    of file systems that ignore it.
+    """
+    root = get_testcases_root()
+    for folder in path.parents:
+        with contextlib.suppress(OSError):
+            if os.path.samefile(folder, root):
+                return True
+    return False
 
 
 def _has_dynamic_markers(item: pytest.Item) -> bool:

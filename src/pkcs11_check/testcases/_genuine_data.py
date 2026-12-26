@@ -15,11 +15,14 @@ from contextlib import contextmanager
 from typing import Any
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_DATA_INVALID,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_GENERAL_ERROR,
     CKR_SIGNATURE_INVALID,
@@ -46,6 +49,30 @@ _BAD_CIPHERTEXT = frozenset({CKR_ENCRYPTED_DATA_INVALID, CKR_AEAD_DECRYPT_FAILED
 #: The same from a decryption. From C_UnwrapKey and its relatives these two may also mean that
 #: the bytes inside are no key of the type in the template.
 _OR_NO_SUCH_KEY = frozenset({CKR_WRAPPED_KEY_INVALID, CKR_DATA_INVALID})
+
+
+#: Codes about the module or the device, and not about what was asked.
+_OWN_FAULT = frozenset({CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, CKR_GENERAL_ERROR})
+
+
+def record_replaced(refused: CkrAssertionError, wanted: str, used: str) -> None:
+    """A test goes on with ``used``, because the module refused to make ``wanted``.
+
+    A note says that the test is weaker. An error of the module itself, or a code that is not
+    defined, goes on record too: no other test may see it.
+    """
+    function = refused.called or refused.operation
+    text = f"{function or 'the module'} refused {wanted} with {ckr_name(refused.rv)}"
+    if refused.rv in _OWN_FAULT or is_undefined_ckr(refused.rv):
+        record_as(
+            "not_operational",
+            label=wanted,
+            operation=function,
+            actual=refused.rv,
+            summary=f"{text}; the test used {used} instead",
+        )
+        return
+    note(f"{text}; the test used {used} instead", ComplianceLevel.STANDARD)
 
 
 def calls_data_invalid(exc: BaseException, *, holds_valid_key: bool = False) -> bool:

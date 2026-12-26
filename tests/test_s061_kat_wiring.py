@@ -9,6 +9,7 @@ Sign-only PSS stays out of both. Lands with the plugin.py wiring hunk.
 from __future__ import annotations
 
 from inspect import signature
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -31,6 +32,7 @@ def _collected(config: Any, body: Any) -> list[str]:
         config=config,
         fixturenames=list(signature(body).parameters),
         function=body,
+        definition=SimpleNamespace(path=Path(sign.__file__)),
         parametrize=Mock(),
     )
     plugin.pytest_generate_tests(meta)

@@ -6,8 +6,10 @@ one token, and a fault is what this token or a module does wrong.
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,16 +17,26 @@ import pytest
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_ID,
+    CKA_LABEL,
     CKF_RW_SESSION,
+    CKF_USER_PIN_COUNT_LOW,
+    CKM_AES_ECB,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_CANT_LOCK,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
     CKR_SESSION_COUNT,
     CKR_USER_ALREADY_LOGGED_IN,
+    CKR_USER_NOT_LOGGED_IN,
     CKS_RO_PUBLIC_SESSION,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_PUBLIC_SESSION,
@@ -32,7 +44,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_several_processes
 from pkcs11_check.testcases._probes import several_processes as probe
-from pkcs11_check.testcases._probes._process_worker import Worker
+from pkcs11_check.testcases._probes._process_worker import Current, Worker
 from tests._scripted_objects import Attributes, ObjectStore, ulong
 
 _UNDEFINED = 0x7777
@@ -48,6 +60,12 @@ class _Token:
         self.sessions = 0
         self.last = 1
         self.was_killed = False
+        self.pin, self.old_pin, self.wrong_tries, self.flags = b"1234", b"", 0, 0
+        self.logins = 0
+        #: What a process that still sees a destroyed key gets for it.
+        self.destroyed_key_answer = int(CKR_KEY_HANDLE_INVALID)
+        self.encryptions = 0
+        self.before: dict[int, Attributes] = {}
 
     def number(self) -> int:
         self.last += 1
@@ -60,6 +78,8 @@ class _Module(ObjectStore):
     def __init__(self, token: _Token) -> None:
         super().__init__()
         self.token, self.objects = token, token.objects
+        if self._is("each process has objects of its own"):
+            self.objects = {}
         self.is_logged_in = False
         self.sessions: dict[int, int] = {}
         self.stale: Attributes | None = None
@@ -108,7 +128,15 @@ class _Module(ObjectStore):
         self.token.sessions -= 1
         return int(CKR_OK)
 
-    def C_Login(self, _session: int, _user: int, _pin: Any, _size: int) -> int:  # noqa: N802
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        info._obj.flags = self.token.flags
+        return int(CKR_OK)
+
+    def C_Login(self, _session: int, _user: int, pin: Any, size: int) -> int:  # noqa: N802
+        accepted = [self.token.pin, *([self.token.old_pin] if self._is("both PINs") else [])]
+        if bytes(pin[:size]) not in accepted:
+            self.token.wrong_tries += 1
+            return int(CKR_PIN_INCORRECT)
         others = any(module.is_logged_in for module in self.token.modules)
         if others and self._is("one login at a time"):
             return int(CKR_USER_ALREADY_LOGGED_IN)
@@ -120,6 +148,17 @@ class _Module(ObjectStore):
             return int(CKR_PIN_INCORRECT)
         self.is_logged_in = True
         return int(CKR_OK)
+
+    def C_SetPIN(  # noqa: N802
+        self, _session: int, old: Any, old_size: int, new: Any, new_size: int
+    ) -> int:
+        if bytes(old[:old_size]) != self.token.pin:
+            self.token.wrong_tries += 1
+            return int(CKR_PIN_INCORRECT)
+        if self._is("no new PIN") or (self._is("PIN history") and self.token.old_pin):
+            return int(CKR_PIN_INVALID)
+        self.token.old_pin, self.token.pin = self.token.pin, bytes(new[:new_size])
+        return int(CKR_DEVICE_ERROR if self._is("new PIN and an error") else CKR_OK)
 
     def C_Logout(self, _session: int) -> int:  # noqa: N802
         for module in self.token.modules if self._is("logout of all") else [self]:
@@ -137,9 +176,28 @@ class _Module(ObjectStore):
         return int(CKR_OK)
 
     def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        several = len(self.token.modules) > 1
+        key = operation == "C_GenerateKey"
+        if self._is("no objects") or (key and self._is("no keys")):
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
+        if self._is("no write after a new PIN") and self.token.pin != b"1234":
+            return int(CKR_USER_NOT_LOGGED_IN)
         self._next_handle = self.token.number()
-        kind = {int(CKA_CLASS): ulong(int(CKO_SECRET_KEY))}
+        if several and self._is("refuses, but makes it"):
+            super().add(attributes | {int(CKA_CLASS): ulong(int(CKO_SECRET_KEY))}, out, operation)
+            return int(CKR_FUNCTION_FAILED)
+        kind = {int(CKA_CLASS): ulong(int(CKO_SECRET_KEY))} if key else {}
         return super().add(attributes | kind, out, operation)
+
+    def C_SetAttributeValue(  # noqa: N802
+        self, session: int, handle: int, wanted: Any, n: int
+    ) -> int:
+        if self._is("no new label"):
+            return int(CKR_ATTRIBUTE_READ_ONLY)
+        rv = super().C_SetAttributeValue(session, handle, wanted, n)
+        if len(self.token.modules) > 1 and self._is("damages a changed object"):
+            self.objects[handle][int(CKA_LABEL)] = b"?"
+        return rv
 
     def C_DestroyObject(self, session: int, handle: int) -> int:  # noqa: N802
         self.stale = self.objects.get(handle)
@@ -164,7 +222,7 @@ class _Process:
 
     def __init__(self, token: _Token) -> None:
         self.token, self.module = token, _Module(token)
-        self.worker = Worker(self.module, 0, b"1234")
+        self.worker = Worker(self.module, 0, b"1234", "p11chk-0123456789-", b"8024")
         self.answers: list[dict[str, Any]] = [{"value": "loaded"}]
         self.is_killed = self.is_slow = False
 
@@ -182,6 +240,9 @@ class _Process:
         if command[1:] == (10**6, 3600):
             return  # it works until it is killed
         self.answers.append(self.worker.answer(*command))
+        if command[0] == "change_pin" and self.token.fault == "crash after the new PIN":
+            if command[2] == "other":
+                self.answers[-1] = {"ended": -11}
 
     def hear(self, until: float) -> dict[str, Any]:
         if self.is_slow:  # its calls return, but there are many
@@ -220,7 +281,9 @@ def _verdict(case: str, result: dict[str, Any]) -> str:
     try:
         test_several_processes.judge(case, result)
     except (pytest.fail.Exception, pytest.xfail.Exception):
-        return classification.get_records()[-1].reason
+        raised = classification.strongest_record(classification.get_records())
+        assert raised is not None
+        return raised.reason
     except pytest.skip.Exception:
         return "skip"
     return ""
@@ -275,7 +338,11 @@ def test_fewer_processes_do_the_work_where_a_token_has_few_sessions(case: str) -
         ("state-of-others", "logout of all", "wrong_result"),
         ("own-objects", "destroys nothing", "wrong_result"),
         ("own-objects", "found twice", "wrong_result"),
-        ("own-objects", "others see destroyed objects", "wrong_result"),
+        ("own-objects", "others see destroyed objects", ""),
+        ("own-objects", "damages a changed object", "wrong_result"),
+        ("changes-stay", "damages a changed object", "wrong_result"),
+        ("changes-stay", "each process has objects of its own", "wrong_result"),
+        ("changes-stay", "destroys nothing", "wrong_result"),
         ("one-is-killed", "a lock stays", "self_contradiction"),
         ("one-is-killed", "all lose their login", "wrong_result"),
     ],
@@ -283,6 +350,461 @@ def test_fewer_processes_do_the_work_where_a_token_has_few_sessions(case: str) -
 def test_a_fault_is_found(case: str, fault: str, reason: str) -> None:
     result = _run(case, _Token(fault), limit=1 if fault == "is slow" else 60)
     assert _verdict(case, result) == reason, result
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "_LATE_SECONDS", 0.01)
+
+
+class _Cached(_Module):
+    """Keeps the token in memory from the first login on.
+
+    What differs is how it writes: the whole copy (a fault), or only its own change. And when it
+    reads again: never, with the next session, the next login, or after some looks.
+    """
+
+    copy: dict[int, Attributes] | None = None
+    pin_at_login = b""
+
+    def C_Login(self, session: int, user: int, pin: Any, size: int) -> int:  # noqa: N802
+        rv = super().C_Login(session, user, pin, size)
+        if rv == CKR_OK and (self.copy is None or self._is("read again at a login")):
+            self._load()
+        self.token.logins += 1
+        if self._is("shown to a new process late"):
+            if self.token.logins == 2:
+                self.token.before = self.copy or {}
+            elif self.token.logins == 3:
+                self.copy = self.token.before
+        return rv
+
+    def _load(self) -> None:
+        self.copy = {handle: dict(told) for handle, told in self.token.objects.items()}
+        self.pin_at_login = self.token.pin
+
+    def C_OpenSession(self, *args: Any) -> int:  # noqa: N802
+        if self.copy is not None and self._is("read again with a session"):
+            self._load()
+        return super().C_OpenSession(*args)
+
+    def _changes(self) -> None:
+        """Before each change: what the token has is what this process remembers."""
+        if self.copy is None or self.token.fault not in ("writes all back", "writes objects back"):
+            return
+        self.token.objects.clear()
+        self.token.objects.update(self.copy)
+        if self._is("writes all back"):
+            self.token.pin = self.pin_at_login
+
+    def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+        self._changes()
+        rv = super().add(attributes, out, operation)
+        self._remember(out._obj.value)
+        return rv
+
+    def _remember(self, handle: int) -> None:
+        if self.copy is not None:
+            self.copy.pop(handle, None)
+            if handle in self.token.objects:
+                self.copy[handle] = dict(self.token.objects[handle])
+
+    def C_DestroyObject(self, session: int, handle: int) -> int:  # noqa: N802
+        self._changes()
+        rv = super().C_DestroyObject(session, handle)
+        self._remember(handle)
+        return rv
+
+    def C_SetAttributeValue(  # noqa: N802
+        self, session: int, handle: int, wanted: Any, n: int
+    ) -> int:
+        self._changes()
+        rv = super().C_SetAttributeValue(session, handle, wanted, n)
+        self._remember(handle)
+        return rv
+
+    def C_SetPIN(self, *args: Any) -> int:  # noqa: N802
+        rv = super().C_SetPIN(*args)
+        self.pin_at_login = self.token.pin
+        return rv
+
+    def C_GetMechanismList(self, _slot: int, listed: Any, count: Any) -> int:  # noqa: N802
+        count._obj.value = 1
+        if listed is not None:
+            listed[0] = int(CKM_AES_ECB)
+        return int(CKR_OK)
+
+    def C_EncryptInit(self, _session: int, _mechanism: Any, key: int) -> int:  # noqa: N802
+        self.token.encryptions += 1
+        assert self.copy is not None and key in self.copy
+        return self.token.destroyed_key_answer
+
+    def C_Encrypt(self, _s: int, _data: Any, _n: int, _out: Any, size: Any) -> int:  # noqa: N802
+        size._obj.value = 16
+        return int(CKR_OK)
+
+    def matches(self, wanted: Attributes) -> list[int]:
+        seen = self.token.objects if self.copy is None else self.copy
+        return [h for h, a in seen.items() if wanted.items() <= a.items()]
+
+    def C_GetAttributeValue(self, session: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+        shared, self.objects = self.objects, self.token.objects if self.copy is None else self.copy
+        try:
+            return super().C_GetAttributeValue(session, handle, wanted, n)
+        finally:
+            self.objects = shared
+
+
+def _run_cached(
+    case: str, fault: str, *, limit: float = 60, **settings: Any
+) -> tuple[_Token, dict[str, Any]]:
+    token = _Token(fault)
+    for name, value in settings.items():
+        setattr(token, name, value)
+
+    def start() -> _Process:
+        process = _Process(token)
+        process.module = module = _Cached(token)
+        process.worker = Worker(module, 0, b"1234", "p11chk-0123456789-", b"8024")
+        return process
+
+    return token, probe.run_case(case, start, number=2, rounds=1, seconds=5, limit=limit)
+
+
+def _run_with(
+    case: str, module: type[_Module], *, process: type[_Process] = _Process, **settings: Any
+) -> tuple[_Token, dict[str, Any]]:
+    token = _Token()
+    for name, value in settings.items():
+        setattr(token, name, value)
+
+    def start() -> _Process:
+        new = process(token)
+        new.module = module(token)
+        new.worker = Worker(new.module, 0, b"1234", "p11chk-0123456789-", b"8024")
+        return new
+
+    return token, probe.run_case(case, start, number=2, rounds=1, seconds=5, limit=60)
+
+
+def _summary() -> str:
+    return classification.get_records()[-1].summary
+
+
+def _notes() -> str:
+    return "; ".join(each.description for each in compliance.get_notes())
+
+
+def test_a_process_that_writes_its_old_copy_of_the_token_is_found() -> None:
+    _, result = _run_cached("changes-stay", "writes objects back")
+    assert _verdict("changes-stay", result) == "wrong_result"
+    for text in (
+        "1 of 3 keys is not there, but the call that made it returned CKR_OK",
+        "1 of 3 keys has the old label, but C_SetAttributeValue returned CKR_OK",
+        "1 of 1 keys is there, but C_DestroyObject returned CKR_OK",
+    ):
+        assert text in _summary()
+
+
+@pytest.mark.parametrize("really", ["the configured one", "the new one"])
+def test_a_crash_while_the_pin_is_set_back_leaves_it_unknown(really: str) -> None:
+    class Crashes(_Process):
+        def tell(self, *command: Any) -> None:
+            pin = self.token.pin
+            super().tell(*command)
+            if command[0] == "change_pin" and command[2] == "configured":
+                self.answers[-1] = {"ended": -11}
+                if really == "the new one":
+                    self.token.pin = pin
+
+    token, result = _run_with("pin-changes", _Module, process=Crashes)
+    assert _verdict("pin-changes", result) == "crash"
+    assert (result["token_pin"], token.wrong_tries) == ("unknown", 1)
+
+
+_DEVICE = int(CKR_DEVICE_ERROR)
+_ASIDE = {_DEVICE: "not_operational", _UNDEFINED: "self_contradiction"}
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_ATTRIBUTE_READ_ONLY)])
+@pytest.mark.parametrize("case", ["changes-stay", "own-objects", "pin-changes"])
+def test_an_error_for_the_new_label_is_no_note(case: str, rv: int) -> None:
+    class Module(_Module):
+        def C_SetAttributeValue(self, *_args: Any) -> int:  # noqa: N802
+            return rv
+
+    token, result = _run_with(case, Module)
+    assert _verdict(case, result) == _ASIDE.get(rv, "") and not token.objects, result
+    assert ("no label was changed" in _notes()) == (rv not in _ASIDE)
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_FUNCTION_NOT_SUPPORTED)])
+def test_an_error_for_the_key_is_no_note(rv: int) -> None:
+    class Module(_Module):
+        data_too = True
+
+        def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+            if operation == "C_GenerateKey" or not self.data_too:
+                return rv if operation == "C_GenerateKey" else int(CKR_FUNCTION_NOT_SUPPORTED)
+            return super().add(attributes, out, operation)
+
+    class Nothing(Module):
+        data_too = False
+
+    _, result = _run_with("changes-stay", Module)
+    assert _verdict("changes-stay", result) == _ASIDE.get(rv, ""), result
+    assert ("data objects were used" in _notes()) == (rv not in _ASIDE)
+    _, result = _run_with("changes-stay", Nothing)
+    assert _verdict("changes-stay", result) == _ASIDE.get(rv, "skip"), result
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_USER_NOT_LOGGED_IN)])
+def test_an_error_for_the_write_after_a_new_pin_is_no_note(rv: int) -> None:
+    class Module(_Module):
+        def add(self, attributes: Attributes, out: Any, operation: str) -> int:
+            return rv if self.token.pin != b"1234" else super().add(attributes, out, operation)
+
+    token, result = _run_with("pin-changes", Module)
+    assert _verdict("pin-changes", result) == _ASIDE.get(rv, ""), result
+    assert ("could not write" in _notes()) == (rv not in _ASIDE)
+    assert token.pin == b"1234"
+
+
+@pytest.mark.parametrize("rv", [_DEVICE, _UNDEFINED, int(CKR_OK)])
+def test_an_error_for_the_way_back_is_no_note(rv: int) -> None:
+    class Module(_Module):
+        def C_SetPIN(self, *args: Any) -> int:  # noqa: N802
+            back = self.token.pin != b"1234"
+            answer = super().C_SetPIN(*args)
+            return rv if back and answer == CKR_OK else answer
+
+    token, result = _run_with("pin-changes", Module)
+    assert _verdict("pin-changes", result) == _ASIDE.get(rv, ""), result
+    assert (token.pin, result["token_pin"]) == (b"1234", "configured")
+
+
+def test_a_worse_error_is_not_hidden_by_an_expected_failure() -> None:
+    result = _run_cached("changes-seen", "never read again")[1]
+    assert _verdict("changes-seen", result | {"no_new_label": _UNDEFINED}) != ""
+    with pytest.raises(pytest.fail.Exception):
+        test_several_processes.judge("changes-seen", result | {"no_new_label": _UNDEFINED})
+
+
+def test_a_destroyed_key_that_still_works_for_good_is_a_failure() -> None:
+    token, result = _run_cached(
+        "changes-seen", "never read again", destroyed_key_answer=int(CKR_OK)
+    )
+    assert _verdict("changes-seen", result) == "self_contradiction"
+    assert "a key still encrypts" in _summary() and token.encryptions == 1
+
+
+def test_a_destroyed_key_is_used_only_after_all_ways_to_see_the_change() -> None:
+    for fault in ("read again with a session", "read again at a login"):
+        token, result = _run_cached("changes-seen", fault, destroyed_key_answer=int(CKR_OK))
+        assert _verdict("changes-seen", result) == "" and not token.encryptions
+    token, result = _run_cached("changes-seen", "never read again")
+    assert _verdict("changes-seen", result) == "honest_deviation" and token.encryptions == 1
+    _, result = _run_cached("changes-seen", "never read again", destroyed_key_answer=_UNDEFINED)
+    assert _verdict("changes-seen", result) == "self_contradiction"
+
+
+def test_a_handle_that_shows_no_label_of_ours_is_not_used() -> None:
+    class Module(_Cached):
+        def C_GetAttributeValue(self, s: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+            if handle not in self.token.objects:
+                return int(CKR_OBJECT_HANDLE_INVALID)
+            return super().C_GetAttributeValue(s, handle, wanted, n)
+
+    token, result = _run_with(
+        "changes-seen", Module, fault="never read again", destroyed_key_answer=int(CKR_OK)
+    )
+    assert _verdict("changes-seen", result) == "honest_deviation" and not token.encryptions
+
+
+class _SeesWrong(_Module):
+    """The second process gets wrong answers about objects that are right on the token."""
+
+    number = 0
+    sessions_opened = 0
+    for_good = True
+
+    def C_Initialize(self, args: Any) -> int:  # noqa: N802
+        self.number = len(self.token.modules)
+        return super().C_Initialize(args)
+
+    def C_OpenSession(self, *args: Any) -> int:  # noqa: N802
+        self.sessions_opened += 1
+        return super().C_OpenSession(*args)
+
+    def is_wrong(self) -> bool:
+        return self.number == 1 and (self.for_good or self.sessions_opened == 1)
+
+
+class _SeesDamaged(_SeesWrong):
+    def C_GetAttributeValue(self, session: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+        rv = super().C_GetAttributeValue(session, handle, wanted, n)
+        if self.is_wrong() and rv == CKR_OK and wanted[0].type == CKA_ID and wanted[0].pValue:
+            ctypes.memset(wanted[0].pValue, 0x3F, 1)
+        return rv
+
+
+class _SeesTwice(_SeesWrong):
+    def matches(self, wanted: Attributes) -> list[int]:
+        return super().matches(wanted) * (2 if self.is_wrong() else 1)
+
+
+@pytest.mark.parametrize("for_good", [True, False])
+@pytest.mark.parametrize(
+    ("module", "text"), [(_SeesDamaged, "another content"), (_SeesTwice, "more than once")]
+)
+@pytest.mark.parametrize("case", ["changes-seen", "changes-stay"])
+def test_a_wrong_object_is_no_late_view(
+    case: str, module: type[_SeesWrong], text: str, for_good: bool
+) -> None:
+    kind = type("Module", (module,), {"for_good": for_good})
+    _, result = _run_with(case, kind)
+    assert _verdict(case, result) == "wrong_result", result
+    assert "for a running process" in _summary() and text in _summary()
+
+
+def test_without_time_for_a_second_look_nothing_is_called_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for seconds, verdict in ((9.0, ""), (100.0, "honest_deviation")):
+        slept: list[float] = []
+        monkeypatch.setattr(probe, "_LATE_SECONDS", seconds)
+        monkeypatch.setattr(probe.time, "sleep", slept.append)
+        _, result = _run_cached("changes-stay", "shown to a new process late", limit=15)
+        assert _verdict("changes-stay", result) == verdict, result
+        assert slept == ([seconds] if not verdict else [])
+        assert test_several_processes._may_leave(result) == bool(verdict)
+    assert "--timeout " in _summary() and "late or lost" in _summary()
+
+
+def test_few_tries_left_before_the_change_are_a_skip() -> None:
+    for fault in ("", "writes all back"):
+        token, result = _run_cached("pin-changes", fault, flags=int(CKF_USER_PIN_COUNT_LOW))
+        assert _verdict("pin-changes", result) == "skip" and not token.objects
+        assert (token.wrong_tries, token.pin, token.old_pin) == (0, b"1234", b"")
+
+
+def test_the_right_pin_that_is_called_wrong_beside_another_login_is_a_failure() -> None:
+    for case in ("changes-stay", "changes-seen", "pin-changes"):
+        token = _Token("right PIN is wrong")
+        assert _verdict(case, _run(case, token)) == "self_contradiction"
+        assert "C_Login returned CKR_PIN_INCORRECT" in _summary() and not token.objects
+
+
+def test_the_old_pin_is_back_and_nobody_sends_more_than_one_wrong_one() -> None:
+    token, result = _run_cached("pin-changes", "writes all back")
+    assert _verdict("pin-changes", result) == "wrong_result"
+    assert "the token has the old PIN again" in _summary()
+    assert (token.pin, token.wrong_tries, result["token_pin"]) == (b"1234", 1, "configured")
+
+
+@pytest.mark.parametrize(
+    ("fault", "when"),
+    [
+        ("read again with a session", "in a new session"),
+        ("read again at a login", "after a new login"),
+    ],
+)
+def test_a_late_view_is_a_note(fault: str, when: str) -> None:
+    token, result = _run_cached("changes-seen", fault)
+    assert _verdict("changes-seen", result) == "", result
+    assert when in _notes() and not token.objects
+    for case in ("changes-stay", "own-objects", "pin-changes"):
+        token, result = _run_cached(case, fault)
+        assert _verdict(case, result) == "" and not _notes(), result
+        assert not token.objects
+
+
+def test_a_change_that_a_new_process_sees_late_is_not_lost() -> None:
+    token, result = _run_cached("changes-stay", "shown to a new process late")
+    assert _verdict("changes-stay", result) == "" and not token.objects, result
+    assert "a new process did not see the changes of others at once" in _notes()
+
+
+def test_a_view_that_never_changes_is_an_expected_failure_and_nothing_is_lost() -> None:
+    token, result = _run_cached("changes-seen", "never read again")
+    assert _verdict("changes-seen", result) == "honest_deviation"
+    assert "(back, lost, old label)" in _summary() and not token.objects
+    _, result = _run_cached("changes-stay", "never read again")
+    assert _verdict("changes-stay", result) == "", result
+
+
+def test_a_running_process_that_sees_less_because_it_is_lost_is_a_failure() -> None:
+    """The view of the other one is right then: the token keeps nothing for anybody else."""
+    result = _run("changes-seen", _Token("each process has objects of its own"))
+    assert _verdict("changes-seen", result) == "wrong_result"
+    assert "a new process finds none of the 2 keys" in _summary()
+
+
+def test_the_object_of_a_refused_call_may_be_there() -> None:
+    result = _run("own-objects", _Token("refuses, but makes it"))
+    assert _verdict("own-objects", result) == "self_contradiction"
+    assert "C_GenerateKey returned CKR_FUNCTION_FAILED" in _summary()
+    assert "objects are there although a call refused them" in _notes()
+
+
+@pytest.mark.parametrize("case", ["changes-stay", "changes-seen", "pin-changes"])
+def test_another_way_where_the_token_lacks_something(case: str) -> None:
+    for lacks, text in (("no keys", "data objects were used"), ("no new label", "no label was")):
+        token = _Token(lacks)
+        result = _run(case, token)
+        assert _verdict(case, result) == "", result
+        assert text in _notes() and not token.objects
+    assert _verdict(case, _run(case, _Token("no objects"))) == "skip"
+    token = _Token("one login at a time")
+    assert _verdict(case, _run(case, token)) == "skip" and not token.objects
+
+
+def test_a_label_that_cannot_change_does_not_end_the_work_of_several() -> None:
+    result = _run("own-objects", _Token("no new label"))
+    assert _verdict("own-objects", result) == "", result
+
+
+def test_both_pins_work() -> None:
+    token = _Token("both PINs")
+    result = _run("pin-changes", token)
+    assert _verdict("pin-changes", result) == "wrong_result"
+    assert "takes the old PIN as well" in _summary() and token.pin == b"1234"
+
+
+@pytest.mark.parametrize(
+    ("fault", "known", "wrong_tries"),
+    [
+        ("", "configured", 1),
+        ("no new PIN", "configured", 0),
+        ("PIN history", "other", 1),
+        ("new PIN and an error", "configured", 1),
+        ("crash after the new PIN", "configured", 1),
+        ("no write after a new PIN", "configured", 1),
+    ],
+)
+def test_the_configured_pin_is_back_or_its_place_is_told(
+    fault: str, known: str, wrong_tries: int
+) -> None:
+    token = _Token(fault)
+    result = _run("pin-changes", token)
+    assert (result["token_pin"], token.wrong_tries) == (known, wrong_tries), result
+    assert (token.pin == b"1234") == (known == "configured")
+    verdict = _verdict("pin-changes", result)
+    expected = {"crash after the new PIN": "crash", "new PIN and an error": "not_operational"}
+    assert verdict == expected.get(fault, ""), result
+    assert ("could not write" in _notes()) == fault.startswith("no write")
+    assert ("pin_refused" in result) == (fault in ("no new PIN", "new PIN and an error"))
+
+
+def test_a_token_that_shows_few_tries_after_the_change_gets_no_wrong_pin() -> None:
+    class Module(_Module):
+        def C_SetPIN(self, *args: Any) -> int:  # noqa: N802
+            self.token.flags = int(CKF_USER_PIN_COUNT_LOW)
+            return super().C_SetPIN(*args)
+
+    token, result = _run_with("pin-changes", Module)
+    assert _verdict("pin-changes", result) == "" and "was not tried" in _notes()
+    assert (token.wrong_tries, token.pin) == (0, b"1234")
 
 
 def test_the_text_tells_how_many_processes_can_log_in() -> None:
@@ -296,6 +818,10 @@ def test_a_refusal_only_at_the_same_moment_is_told_apart_from_a_limit() -> None:
     result = {"processes": 6, "refused": [["C_Login", 6]], "ended": [], "late": [], "wrong": []}
     assert _verdict("login-together", result | {"served": [4, 6], "one_by_one": [6]}) != ""
     assert "one after the other all 6 could" in classification.get_records()[-1].summary
+
+
+#: They make too many calls for 80 seconds with 0.8 seconds each.
+_LONG = ("own-objects", "changes-stay", "changes-seen", "pin-changes")
 
 
 class _Clock:
@@ -336,7 +862,7 @@ def test_a_slow_module_gets_the_work_that_fits(
     def start() -> Slow:
         processes.append(Slow(token))
         processes[-1].module = module = _Counts(token)
-        processes[-1].worker = Worker(module, 0, b"1234")
+        processes[-1].worker = Worker(module, 0, b"1234", "", b"8024")
         return processes[-1]
 
     found = probe.run_case(case, start, number=10, rounds=2, seconds=10, limit=limit)
@@ -345,7 +871,7 @@ def test_a_slow_module_gets_the_work_that_fits(
     assert clock.now <= limit or verdict == "skip"
     if seconds < 0.01:
         assert found["processes"] == 10 and "time_for" not in found
-    if (seconds, limit) in ((0.8, 80), (3.5, 1500)):
+    if (seconds, limit) in ((0.8, 80), (3.5, 1500)) and not (limit == 80 and case in _LONG):
         assert found["processes"] >= 2
     if verdict == "skip":
         assert found["too_slow"] > limit * 0.5
@@ -385,6 +911,66 @@ def test_a_first_process_that_is_only_slow_is_no_fault() -> None:
         )
         token.modules.clear()
         assert _verdict("login-together", found) == verdict, found
+
+
+@pytest.mark.parametrize(("returned", "verdict"), [(0.0, "probe_incomplete"), (0.3, "skip")])
+@pytest.mark.parametrize("command", ["loaded", "start"])
+def test_only_a_process_of_which_a_call_returned_is_slow(
+    returned: float, verdict: str, command: str
+) -> None:
+    """The library may hang while it loads, or in the very first call."""
+    if command == "loaded" and returned:
+        return  # no call can return before the library is there
+    token = _Token()
+
+    class Late(_Process):
+        def hear(self, until: float) -> dict[str, Any]:
+            if command == "start" and len(self.answers) == 2:
+                return self.answers.pop(0)
+            time.sleep(max(0.0, until - time.monotonic()))
+            return {"late": "", "seconds": 0.0, "longest": returned}
+
+    found = probe.run_case(
+        "login-together", lambda: Late(token), number=3, rounds=1, seconds=1, limit=0.5
+    )
+    token.modules.clear()
+    assert _verdict("login-together", found) == verdict, found
+    if command == "loaded":
+        assert "did not finish to load" in classification.get_records()[-1].summary
+
+
+@pytest.mark.parametrize(
+    ("seconds", "verdict"), [(0.4, "skip"), (21.0, "crash")], ids=["slow", "hangs"]
+)
+def test_a_slow_first_call_is_told_apart_from_a_hang(seconds: float, verdict: str) -> None:
+    """C_Initialize may need longer than the limit, though the library was loaded in time."""
+    token = _Token()
+
+    class Late(_Process):
+        def hear(self, until: float) -> dict[str, Any]:
+            if self.answers[0] == {"value": "loaded"}:
+                return self.answers.pop(0)
+            time.sleep(max(0.0, until - time.monotonic()))
+            return {"late": "C_Initialize", "seconds": seconds, "longest": 0.0}
+
+    found = probe.run_case(
+        "login-together", lambda: Late(token), number=3, rounds=1, seconds=1, limit=0.5
+    )
+    token.modules.clear()
+    assert _verdict("login-together", found) == verdict, found
+    if verdict == "skip":
+        assert found["too_slow"] > 1.9  # half of it is for one call, twice the time of now
+
+
+def test_a_worker_in_a_call_tells_what_the_calls_before_took() -> None:
+    told: list[dict[str, Any]] = []
+    raw = SimpleNamespace(_call=lambda name: told.append(current.told()) or time.sleep(0.01))
+    current = Current(raw)
+    raw._call("C_Initialize")
+    raw._call("C_Login")
+    assert [each["call"] for each in told] == ["C_Initialize", "C_Login"]
+    assert told[0]["longest"] == 0.0 < 0.01 <= told[1]["longest"]
+    assert current.told()["call"] == ""
 
 
 def test_the_skip_names_a_time_limit_that_is_enough() -> None:
@@ -434,7 +1020,7 @@ def test_a_wrong_pin_is_tried_once_by_each_process_and_not_again() -> None:
     def start() -> _Process:
         process = _Process(token)
         process.module = Counts(token)
-        process.worker = Worker(process.module, 0, b"1234")
+        process.worker = Worker(process.module, 0, b"1234", "", b"8024")
         return process
 
     probe.run_case("login-together", start, number=6, rounds=9, seconds=5, limit=60)
@@ -450,7 +1036,8 @@ for line in sys.stdin:
     if command == ["die"]:
         os._exit(7)
     if command == ["how_long"]:
-        print("ANSWER:" + json.dumps({"call": "C_Login", "seconds": 33.0}), flush=True)
+        told = {"call": "C_Login", "seconds": 33.0, "longest": 2.0}
+        print("ANSWER:" + json.dumps(told), flush=True)
     elif command != ["silence"]:
         print("no newline at the end of this", end="")
         print("\\nANSWER:" + json.dumps({"value": command}), flush=True)
@@ -465,7 +1052,8 @@ def test_a_real_process_answers_ends_and_is_asked_what_it_does() -> None:
         process.tell("look", 1, 2.5)
         assert process.hear(late) == {"value": ["look", 1, 2.5]}
         process.tell("silence")
-        assert process.hear(time.monotonic()) == {"late": "C_Login", "seconds": 33.0}
+        late_answer = {"late": "C_Login", "seconds": 33.0, "longest": 2.0}
+        assert process.hear(time.monotonic()) == late_answer
         process.tell("look", 3)  # answered just before the question, which is answered late
         time.sleep(0.5)
         process.tell("how_long")

@@ -433,6 +433,7 @@ _probes/ffi_null_pointer.py::_run_init_pin_null
 _probes/ffi_null_pointer.py::_run_login_null_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_new_pin
 _probes/ffi_null_pointer.py::_run_set_pin_null_old_pin
+_probes/_process_worker.py::do_change_pin
 _probes/mutex_workload.py::_control
 _probes/token_admin.py::_init_token
 _probes/token_admin.py::_login
@@ -545,8 +546,8 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     assert "A default run sends one wrong user PIN" in text
     if document.endswith("commands.md"):
         for stated in (
-            "Up to 67 wrong user tries",
-            "so up to 69",
+            "Up to 68 wrong user tries",
+            "so up to 70",
             "up to 3 wrong SO tries",
             "two in the worst",
         ):
