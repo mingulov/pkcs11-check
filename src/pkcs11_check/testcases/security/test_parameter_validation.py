@@ -41,7 +41,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import NO_REASON_RVS, CkrAssertionError, ckr_name, is_refusal
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_refusal
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -109,7 +109,7 @@ from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases._usable_sizes import RSA, SIZES, gen_aes_key, normal_size, rsa_len
-from pkcs11_check.testcases._well_formed import judge_valid_request
+from pkcs11_check.testcases._well_formed import is_device_or_general_error, judge_valid_request
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -862,6 +862,7 @@ class TestXtsKeyValidation:
     chosen ciphertexts tell an attacker more than they should. The FIPS 140 implementation
     guidance therefore asks for different halves. PKCS#11 does not, and the ciphertext is the
     one that XTS defines: a module may refuse such a key, when it is imported or used, or take it.
+    Every refusal is right, also CKR_FUNCTION_FAILED: a library below may refuse the key itself.
     """
 
     def test_xts_identical_keys(self, p11_raw_session: Any) -> None:
@@ -884,7 +885,7 @@ class TestXtsKeyValidation:
             # The refusal is about the halves only if the module takes different ones.
             control = _xts_refusal(rs, half, other)
             operation = refused.called or refused.operation
-            if control is None and refused.rv in NO_REASON_RVS:
+            if control is None and is_device_or_general_error(refused.rv):
                 fail_as(
                     "self_contradiction",
                     kind="lifecycle",

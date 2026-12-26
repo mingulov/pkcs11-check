@@ -533,7 +533,9 @@ def test_a_wrong_xts_ciphertext_fails(monkeypatch: pytest.MonkeyPatch, refuses_s
 
 @pytest.mark.parametrize("step", ["import_rv", "encrypt_rv"])
 @pytest.mark.parametrize("sizes", [(32, 64), (64,)])
-@pytest.mark.parametrize("rv", [CKR_ATTRIBUTE_VALUE_INVALID, CKR_KEY_TYPE_INCONSISTENT])
+@pytest.mark.parametrize(
+    "rv", [CKR_ATTRIBUTE_VALUE_INVALID, CKR_KEY_TYPE_INCONSISTENT, CKR_FUNCTION_FAILED]
+)
 def test_xts_identical_halves_refused_passes(
     monkeypatch: pytest.MonkeyPatch, step: str, rv: int, sizes: tuple[int, ...]
 ) -> None:
@@ -552,7 +554,7 @@ def test_xts_refusal_of_every_key_shows_nothing(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.parametrize("step", ["import_rv", "encrypt_rv"])
-@pytest.mark.parametrize("rv", [CKR_DEVICE_ERROR, CKR_GENERAL_ERROR, CKR_FUNCTION_FAILED, 0x1234])
+@pytest.mark.parametrize("rv", [CKR_DEVICE_ERROR, CKR_GENERAL_ERROR, 0x1234])
 def test_xts_error_of_the_module_is_no_refusal_of_the_key(
     monkeypatch: pytest.MonkeyPatch, step: str, rv: int
 ) -> None:
