@@ -275,7 +275,8 @@ run, the process goes on without this, and the end of the run says that as well.
 What it cannot see:
 
 - A read in the rest of the page of the buffer itself, on the other side of it.
-- A read beside an output, or beside data of more than 64 KiB.
+- A read beside an output.
+- An access beside data of more than 64 KiB, which stays in the memory of the test.
 - Zeros written beside data, a template or a parameter.
 - An access beside the IV of GCM when it encrypts or signs (AES-GMAC), and a later use of it. No
   standard says that a token puts its own IV there, but some do, and some do it only in `C_Encrypt`.
