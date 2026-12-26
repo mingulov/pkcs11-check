@@ -11,7 +11,7 @@ apt_get() {
         sleep 30
     done
 }
-# PyPI has no i686 wheel for cryptography and psutil: the compilers and headers build them.
+# PyPI has no i686 wheel for cryptography: the compilers and headers build it.
 apt_get update -qq
 apt_get install -y -qq --no-install-recommends \
     softhsm2 gcc libc6-dev libssl-dev libffi-dev pkg-config git rustc cargo > /dev/null

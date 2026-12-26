@@ -26,7 +26,6 @@ dependencies = [
     "rich>=13.0",
     "pydantic>=2.0",
     "pydantic-settings[toml]>=2.2",
-    "psutil>=5.9",
     "pytest>=8.2.1",
     "pytest-benchmark>=5.2.3",
     "pytest-xdist>=3.5",
@@ -127,10 +126,6 @@ strict = true
 packages = ["pkcs11_check"]
 mypy_path = "src"
 exclude = ["pkcs11_check/testcases/data/"]
-
-[[tool.mypy.overrides]]
-module = ["psutil"]
-ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = ["pkcs11_check.testcases.data.*"]
