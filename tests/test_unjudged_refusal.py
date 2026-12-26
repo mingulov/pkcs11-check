@@ -30,6 +30,7 @@ from pkcs11_check.raw.rv import (
     share_requests,
     worked_in,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._probes import ckr_raw_state, session
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
@@ -112,7 +113,7 @@ def test_an_unlisted_mechanism_refused_with_another_code_is_recorded() -> None:
 def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: int) -> None:
     exc = _error(code, function)
     report = _judge(exc, _session(ECB))
-    if code == ck.CKR_PARAMETER_SET_NOT_SUPPORTED and function in _MAKES_KEY:
+    if code == ck.CKR_PARAMETER_SET_NOT_SUPPORTED and function in _parameter_sets._MAKES_KEY:
         # The token does not have this one set: a missing capability.
         assert report.outcome == "skipped" and not hasattr(report, "wasxfail")
         assert "parameter set" in report.longrepr[2] and not C.get_records()
