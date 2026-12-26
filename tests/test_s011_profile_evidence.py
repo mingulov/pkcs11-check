@@ -1,9 +1,9 @@
 """Pin what the profile checks can establish: partial observations, not conformance.
 
-The OASIS profile probes are inexpensive checks over a flat function table
-with empty attribute sets. This file pins that observed scope so any future
-extension of the evidence (required attributes, object support, published
-case receipts) is a deliberate change, not a silent reinterpretation.
+The OASIS profile probes are inexpensive checks over a flat function table and
+a few objects. This file pins that observed scope so any future extension of
+the evidence (object support, published case receipts) is a deliberate change,
+not a silent reinterpretation.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ def test_profile_table_keeps_known_flat_shape() -> None:
     for pid, width in _FUNCTION_COUNTS.items():
         row = profiles.PROFILE_TABLE[pid]
         assert len(set(row.required_functions)) == width
-        assert not row.required_attributes
+        assert row.required_attributes == {each.attribute for each in profiles.BASELINE_ATTRIBUTES}
 
 
 def test_authentication_signing_alternative_both_pass() -> None:

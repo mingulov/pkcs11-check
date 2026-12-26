@@ -25,7 +25,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_MECHANISM,
@@ -90,7 +90,7 @@ def _run_digest(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         )
         print(f"TARGET_RV:0x{rv2:08x}")
         if rv2 == CKR_OK:
-            print("DIGEST_HEX:" + bytes(out_buf[: out_len.value]).hex())
+            print("DIGEST_HEX:" + output_bytes("C_Digest", out_buf, out_len.value).hex())
     else:
         emit_setup_xfail("C_DigestInit", rv, "C_DigestInit not operational")
 
@@ -176,7 +176,7 @@ def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             )
             print(f"TARGET_RV:0x{rv3:08x}")
             if rv3 == CKR_OK:
-                print("HMAC_HEX:" + bytes(out_buf[: out_len.value]).hex())
+                print("HMAC_HEX:" + output_bytes("C_Sign", out_buf, out_len.value).hex())
         else:
             emit_setup_xfail("C_SignInit", rv2, "C_SignInit not operational")
     finally:

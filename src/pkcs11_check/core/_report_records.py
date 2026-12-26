@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check import refused_cleanups
 from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
@@ -1134,9 +1135,9 @@ def _write_report_jsonl_from_record_sources(
 ) -> bool:
     """Write merged report.jsonl from per-unit cache shards without loading all records.
 
-    ProvenanceReport records from shards keep first-wins (matching the
-    extractor); when none is present and ``provenance_record`` is given, it is
-    appended once, so a run carries exactly one framework version record.
+    ``provenance_record`` is appended once and replaces what a shard has: that can be the record
+    of an earlier publication, which a resume has read back from the old report. Without it the
+    first one from the shards stays (matching the extractor). So a run carries exactly one.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = output_path.with_suffix(".jsonl.tmp")
@@ -1326,7 +1327,7 @@ def _write_report_jsonl_from_record_sources(
                                 continue
                             framing_seen.add(scope)
                     if record.get("$report_type") == "ProvenanceReport":
-                        if provenance_seen:
+                        if provenance_seen or provenance_record is not None:
                             continue
                         provenance_seen = True
                     if (
@@ -1352,7 +1353,7 @@ def _write_report_jsonl_from_record_sources(
             # containing only the framework version would conjure a report.jsonl
             # for a run that recorded nothing. Absence is the designed signal
             # (a missing shard stream reads as partial at merge time).
-            if provenance_record is not None and not provenance_seen and wrote:
+            if provenance_record is not None and wrote:
                 out_fh.write(json.dumps(dict(provenance_record)) + "\n")
         if wrote:
             replace_when_free(tmp_path, output_path)
@@ -1394,9 +1395,9 @@ def _build_per_unit_details_from_record_sources(
 # the in-container quality pass holds ~3x less than the full records. Verified
 # byte-identical against real artifacts (tests/test_jsonl_streaming.py). If the
 # quality audit starts reading a new record field, add it here (the golden test
-# on quality.json will catch the omission). The single exception is a positive
-# call's pkcs11_claimed_op, re-attached below as a one-pair user_properties for
-# the hollow-pass oracle; every other user property stays dropped.
+# on quality.json will catch the omission). Two user properties are kept: a positive
+# call's pkcs11_claimed_op for the hollow-pass oracle, and the clean-ups that the
+# module refused; every other user property stays dropped.
 _QUALITY_AUDIT_RECORD_FIELDS = frozenset(
     {
         "$report_type",
@@ -1452,8 +1453,10 @@ def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str
         if report_type in {"TestReport", "SelectionReport"}:
             slim = {k: v for k, v in rec.items() if k in _QUALITY_AUDIT_RECORD_FIELDS}
             claim = _positive_call_claim(rec)
-            if claim is not None:
-                slim["user_properties"] = [["pkcs11_claimed_op", claim]]
+            kept: list[Any] = [] if claim is None else [["pkcs11_claimed_op", claim]]
+            kept += refused_cleanups.properties_of(rec.get("user_properties"))
+            if kept:
+                slim["user_properties"] = kept
             records.append(slim)
     return records
 
@@ -1666,6 +1669,9 @@ def write_quality_json_report(
         quality_report_evidence=quality_report_evidence,
         owner_aliases=owner_aliases,
     )
+    # So that a reader can tell whether this file belongs to the results and the log beside it.
+    identity = ("run_ids", "run_ids_not_in_report", "run_pairs_unproven")
+    payload |= {key: results[key] for key in identity if key in results}
     write_whole_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
@@ -2179,6 +2185,7 @@ def _build_detail_from_report_records(
     non_passing: list[dict[str, Any]] = []
     compliance_notes: list[dict[str, str]] = []
     seen_compliance_notes: set[tuple[tuple[str, str], ...]] = set()
+    refused: list[dict[str, Any]] = []
     skip_reasons: dict[str, int] = {}
     logical_outcomes: dict[str, str] = {}
     # Sparse lifecycle labels of current winners only: replaced winners
@@ -2304,6 +2311,10 @@ def _build_detail_from_report_records(
                 continue
             seen_compliance_notes.add(key)
             compliance_notes.append(note)
+        refused += [
+            {"nodeid": str(nodeid), **entry}
+            for entry in refused_cleanups.refused_in(rec.get("user_properties"))
+        ]
 
         mapped = _map_record_outcome(rec)
         _current_damage_file[0] = str(nodeid).split("::", 1)[0] or "<collection>"
@@ -2516,7 +2527,7 @@ def _build_detail_from_report_records(
                 )
 
     executions = execution_observations
-    if not any(counts.values()) and not compliance_notes and not executions:
+    if not any(counts.values()) and not compliance_notes and not executions and not refused:
         if not saw_evidence:
             refusal = _refusal_from_markers(static_markers)
             if refusal is not None:
@@ -2583,6 +2594,8 @@ def _build_detail_from_report_records(
         result["harness_error"] = True
     if compliance_notes:
         result["compliance_notes"] = compliance_notes
+    if refused:
+        result[refused_cleanups.IN_DETAIL] = refused
     if skip_reasons:
         result["skip_reasons"] = skip_reasons
     if executions:

@@ -477,6 +477,7 @@ def test_noncopyable_nonspec_rejection_is_visible_with_actual_ckr(
     monkeypatch.setattr(test_access_control, "_require_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_access_control, "_gen_access_control_aes_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(test_access_control, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_access_control, "copied_from", lambda *_a: "")
     monkeypatch.setattr(
         test_access_control,
         "read_attributes",

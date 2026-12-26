@@ -15,11 +15,24 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import template_from_dict
-from pkcs11_check.raw.recipes import find_objects, find_objects_exhaustive, read_attributes
+from pkcs11_check.raw.recipes import (
+    create_object,
+    destroy_quietly,
+    find_objects,
+    find_objects_exhaustive,
+    read_attributes,
+)
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_LABEL,
+    CKA_MODIFIABLE,
+    CKA_PRIVATE,
     CKA_PROFILE_ID,
+    CKA_TOKEN,
+    CKA_UNIQUE_ID,
+    CKA_VALUE,
+    CKO_DATA,
     CKO_PROFILE,
     CKP_AUTHENTICATION_TOKEN,
     CKP_BASELINE_PROVIDER,
@@ -30,7 +43,9 @@ from pkcs11_check.raw.types_std import (
     CKP_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases.conftest import reject_or_classify
+from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._unjudged_refusal import refuses_import
+from pkcs11_check.testcases.conftest import reject_or_classify, skip_refused
 
 # Known standard profile IDs (OASIS PKCS#11 Profiles v3.2, section 2.3):
 # the behavior-table IDs plus Complete, which is recognized but deliberately
@@ -538,3 +553,131 @@ class TestProfileBehavioralConformance:
                 "No advertised profile requires class-presence checks (only "
                 "Public Certificates Token does)"
             )
+
+
+class TestBaselineAttributes:
+    """The attributes of the Baseline Provider profile (Profiles v3.2, section 5.1, condition 3).
+
+    `compliance_profiles.BASELINE_ATTRIBUTES` says which objects have which attribute. The
+    other profiles of the table build on Baseline, and the Complete Provider has all attributes.
+    """
+
+    def test_attributes_of_a_data_object(self, p11_raw_session: Any) -> None:
+        """An own data object shows the attributes that the profile lists and that it has.
+
+        CKA_ID needs a key or a certificate and CKA_PROFILE_ID a profile object, so they are not
+        asked for here. The property of the test says so: this never proves the whole profile.
+        """
+        from pkcs11_check.compliance_profiles import BASELINE_ATTRIBUTES, STANDARD_PROFILE_IDS
+        from pkcs11_check.testcases import _profile_evidence as evidence
+
+        rs = p11_raw_session
+        pids, any_omitted = _read_profile_ids_detailed(rs)
+        if not pids:
+            pytest.skip(_skip_reason_for_no_profile_ids(any_omitted))
+        if not pids & STANDARD_PROFILE_IDS:
+            pytest.skip("the module advertises only profiles that the standard does not define")
+
+        def tell(shown: list[evidence.Shown]) -> None:
+            if _property_recorder:
+                _property_recorder[-1](
+                    "pkcs11_baseline_attributes_v1",
+                    {
+                        "scope": "one session data object, not the whole profile",
+                        "attributes": [each.as_property() for each in shown],
+                    },
+                )
+
+        label = new_label()
+        asked: dict[int, Any] = {
+            CKA_CLASS: CKO_DATA,
+            CKA_TOKEN: False,
+            CKA_LABEL: label,
+            CKA_VALUE: label[::-1],
+        }
+        expected: dict[int, Any] = {
+            **asked,
+            CKA_LABEL: label.decode(),
+            CKA_PRIVATE: evidence.AnyValue(),
+            CKA_MODIFIABLE: evidence.ByDefault(True),
+            CKA_UNIQUE_ID: evidence.NotEmpty(),
+        }
+        try:
+            handle = create_object(rs.raw, rs.sh, asked)
+        except CkrAssertionError as exc:
+            tell(evidence.without_object(BASELINE_ATTRIBUTES))
+            if not refuses_import(exc.rv):
+                raise
+            skip_refused(
+                exc.rv,
+                "the module makes no data object, so its attributes are not known",
+                label="Baseline Provider profile: data object",
+                operation="C_CreateObject",
+            )
+        try:
+            shown = evidence.examine(
+                rs.raw,
+                rs.sh,
+                handle,
+                BASELINE_ATTRIBUTES,
+                CKO_DATA,
+                expected,
+                what="a data object",
+            )
+        except CkrAssertionError as exc:
+            reject_or_classify(
+                exc,
+                (),
+                label="Baseline Provider profile: attributes of a data object",
+                kind="metadata",
+                operation=exc.operation,
+            )
+            raise
+        finally:
+            destroy_quietly(rs.raw, rs.sh, handle)
+        tell(shown)
+
+
+class TestPublicCertificates:
+    """Condition 8 of the Public Certificates Token profile (Profiles v3.2, section 5.5).
+
+    A process of its own makes the objects and logs out, see `_public_certificates`. Only these
+    objects are judged. Whether the token hides other certificates is said, and not judged.
+    """
+
+    def test_a_public_certificate_is_readable_without_login(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        """A certificate is found and read in a session in which nobody is logged in."""
+        from pkcs11_check.testcases._public_certificates import judge_certificate, public_view
+
+        self._require_the_profile(p11_raw_session)
+        judge_certificate(self._told(public_view(p11_raw_session, p11_config, pair=False)))
+
+    def test_a_key_is_found_by_the_id_of_its_certificate(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        """Certificate and private key have one CKA_ID, and it finds a key without a login.
+
+        The certificate is made for the public key that the module generated, so what belongs
+        together is known and not concluded from the CKA_ID or a label.
+        """
+        from pkcs11_check.testcases._public_certificates import judge_pair, public_view
+
+        self._require_the_profile(p11_raw_session)
+        judge_pair(self._told(public_view(p11_raw_session, p11_config, pair=True)))
+
+    @staticmethod
+    def _require_the_profile(rs: Any) -> None:
+        pids, any_omitted = _read_profile_ids_detailed(rs)
+        if not pids:
+            pytest.skip(_skip_reason_for_no_profile_ids(any_omitted))
+        if CKP_PUBLIC_CERTIFICATES_TOKEN not in pids:
+            pytest.skip("the module does not advertise the Public Certificates Token profile")
+
+    @staticmethod
+    def _told(facts: dict[str, Any]) -> dict[str, Any]:
+        if _property_recorder:
+            scope = "the objects of this test; other certificates may be hidden"
+            _property_recorder[-1]("pkcs11_public_certificates_v1", {"scope": scope, **facts})
+        return facts

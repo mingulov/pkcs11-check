@@ -127,6 +127,7 @@ from pkcs11_check.testcases._ec_export import parse_raw_dss_or_classify
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_use import use_of_imported_key
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
@@ -135,6 +136,7 @@ from pkcs11_check.testcases._signature_policy import (
 )
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._wrong_refusal import copied_from
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -2242,7 +2244,7 @@ class TestDSAPublicCopyObservations:
         """Copy with a different DSA public value must refuse or ignore it."""
         rs = p11_module_session
         label = "C_CopyObject DSA public CKA_VALUE different-value"
-        pub, priv = _stage_fixed_dsa_pair(rs, copyable=True)
+        pub, priv = _stage_fixed_dsa_pair(rs, label=new_label().decode(), copyable=True)
         try:
             sig = _qc6b_baseline_signature(rs, pub, priv, label=label)
             changed = flip_last_byte(_FIXED_DSA_Y)
@@ -2254,6 +2256,7 @@ class TestDSAPublicCopyObservations:
                     COPY_FORBIDDEN_REFUSE_RVS,
                     label=label,
                     operation="C_CopyObject",
+                    happened=lambda: copied_from(rs, pub, CKA_VALUE, priv),
                 )
                 return
             try:

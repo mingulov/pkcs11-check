@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_SIGNATURE_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes import operation_state_uaf as probe
 from pkcs11_check.testcases.security import test_operation_state_uaf as uaf
@@ -57,7 +58,7 @@ class _Module:
         self.probe_name = probe_name
         self.fault = fault
         self.key = 0
-        self.destroyed = False
+        self.destroyed = self.no_import = False
         self.calls: list[str] = []
 
     def _init(self, _sh: int, _mech: Any, key: int) -> int:
@@ -67,6 +68,8 @@ class _Module:
     C_SignInit = C_EncryptInit = C_DecryptInit = C_VerifyInit = _init
 
     def C_CreateObject(self, _sh: int, _tmpl: Any, _count: int, out: Any) -> int:  # noqa: N802
+        if self.no_import:
+            return int(CKR_TEMPLATE_INCONSISTENT)
         out._obj.value = _HMAC
         return int(CKR_OK)
 
@@ -140,10 +143,14 @@ class _Module:
     def C_Decrypt(self, _sh: int, *args: Any) -> int:  # noqa: N802
         return self._finish("Decrypt", *args)
 
-    def C_Verify(self, *_args: Any) -> int:  # noqa: N802
+    def C_Verify(self, _sh: int, data: Any, size: int, signature: Any, _length: int) -> int:  # noqa: N802
         if isinstance(self.fault, int):
             return self.fault
-        return int(CKR_OK if self.fault == "garbage" else CKR_SIGNATURE_INVALID)
+        if self.fault == "accepts":
+            return int(CKR_OK)
+        key = bytes(32) if self.fault == "garbage" or self.no_import else bytes(range(32))
+        right = hmac.new(key, bytes(data)[:size], hashlib.sha256).digest() == bytes(signature)
+        return int(CKR_OK if right else CKR_SIGNATURE_INVALID)
 
 
 _ECB, _GCM = (("AES-ECB", "AES_ECB", "CKM_AES_ECB"), ("AES-GCM", "AES_GCM", "CKM_AES_GCM"))
@@ -176,13 +183,15 @@ _TESTS: dict[str, tuple[Any, tuple[str, ...]]] = {
         (),
     ),
 }
-_ACCEPTED_WRONG_INPUT = ("decrypt_GCM", "verify")
+_ACCEPTED_WRONG_INPUT = ("decrypt_GCM",)
 
 
 def _outcome(
-    monkeypatch: pytest.MonkeyPatch, name: str, fault: str | int | None
+    monkeypatch: pytest.MonkeyPatch, name: str, fault: str | int | None, no_import: bool = False
 ) -> tuple[str, str | None]:
     module = _Module(name, fault)
+    module.no_import = no_import
+    monkeypatch.setattr(probe, "probe_generated_instead", lambda *_a, **_kw: _HMAC)
     monkeypatch.setattr(probe, "gen_aes_key", lambda *_a, **_kw: _AES)
     monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_a, **_kw: (_EC_PUBLIC, _EC))
     monkeypatch.setattr(probe, "gen_rsa_keypair", lambda *_a, **_kw: (_RSA_PUBLIC, _RSA))
@@ -243,7 +252,7 @@ def test_a_wrong_result_with_ckr_ok_fails(monkeypatch: pytest.MonkeyPatch, name:
     if name not in _ACCEPTED_WRONG_INPUT:
         live = name in ("encrypt_ECB", "decrypt_ECB")
         assert ("differs from that of the live key" in record.label) == live
-        assert ("not asked" in record.label) != live
+        assert ("not asked" in record.label) == (not live and name != "verify")
 
 
 def test_a_genuine_rsa_ciphertext_called_invalid_is_no_pass(
@@ -256,3 +265,18 @@ def test_a_hidden_public_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Then the ECDSA signature is not checked, which is reported, and RSA gets zero bytes."""
     assert _outcome(monkeypatch, "ecdsa", "public_key_hidden") == ("xfail", "not_operational")
     assert _outcome(monkeypatch, "rsa", "public_key_hidden")[0] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("fault", "ended"),
+    [
+        (None, ("pass", None)),
+        ("accepts", ("fail", "accepted_invalid")),
+        (int(CKR_KEY_HANDLE_INVALID), ("pass", None)),
+    ],
+)
+def test_a_verification_with_a_generated_key(
+    monkeypatch: pytest.MonkeyPatch, fault: str | int | None, ended: tuple[str, str | None]
+) -> None:
+    """Nobody knows its value, so the signature is wrong, and only CKR_OK shows a fault."""
+    assert _outcome(monkeypatch, "verify", fault, no_import=True) == ended

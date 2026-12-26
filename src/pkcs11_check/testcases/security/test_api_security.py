@@ -45,11 +45,13 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     find_objects,
     import_secret_key,
+    output_of,
     read_attributes,
     set_attributes,
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA,
@@ -151,11 +153,16 @@ from pkcs11_check.testcases._wrap_choice import (
 )
 from pkcs11_check.testcases._wrong_refusal import (
     Look,
+    copied_from,
+    fail_if_done,
     fail_if_key_came_out,
+    gives_another_result,
     judge_wrong_refusal,
     key_in_output,
+    leaves_nothing,
     left_with_label,
     told_as,
+    told_as_number,
 )
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -1247,9 +1254,7 @@ def _reauth_sign_complete(rs: Any, priv: int) -> tuple[int, bytes]:
     rv_sign = int(
         rs.raw.C_Sign(rs.sh, msg_buf, len(_QC3B_REAUTH_SIGN_MSG), sig_buf, byref(sig_len))
     )
-    if rv_sign != int(CKR_OK):
-        return rv_sign, b""
-    return rv_sign, bytes(sig_buf[: sig_len.value])
+    return rv_sign, output_of("C_Sign", rv_sign, sig_buf, sig_len.value)
 
 
 def _check_reauth_premise(
@@ -1766,6 +1771,7 @@ def _table_source_attrs(probe: str, route: _TableRoute = _ECB_ROUTE) -> dict[Any
         CKA_COPYABLE: True,
         CKA_SENSITIVE: False,
         CKA_EXTRACTABLE: True,
+        CKA_LABEL: new_label(),  # a copy inherits it
     }
     if probe == "allowed_mechanisms_widen":
         return {**base, CKA_ALLOWED_MECHANISMS: [route.cipher.mechanism]}
@@ -3678,6 +3684,7 @@ def _import_reauth_source(rs: Any, *, label: str) -> tuple[int, int]:
                 CKA_SIGN: True,
                 CKA_ALWAYS_AUTHENTICATE: True,
                 CKA_PRIVATE: True,
+                CKA_LABEL: new_label(),
             },
         )
     except CkrAssertionError as exc:
@@ -3774,6 +3781,7 @@ def _import_exponent_source(rs: Any, *, label: str) -> tuple[int, int]:
                 CKA_SENSITIVE: False,
                 CKA_EXTRACTABLE: True,
                 CKA_COPYABLE: True,
+                CKA_LABEL: new_label(),
             },
         )
     except CkrAssertionError as exc:
@@ -3845,6 +3853,13 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
             if probe == "label_control":
                 _classify_control_refusal(exc, label=label, operation="C_CopyObject")
                 return
+            fail_if_done(
+                exc,
+                COPY_FORBIDDEN_REFUSE_RVS,
+                function="C_CopyObject",
+                label=label,
+                happened=lambda: copied_from(rs, src, next(iter(_table_template(probe, route)))),
+            )
             if probe == "private_exponent":
                 # R2B3: read before classifying — a proved change fails
                 # before any alternate verdict can mask it.
@@ -3863,6 +3878,7 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
                 COPY_FORBIDDEN_REFUSE_RVS,
                 label=label,
                 operation="C_CopyObject",
+                happened=leaves_nothing,  # looked above
             )
             return
         try:
@@ -3885,6 +3901,24 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
             destroy_quietly(rs.raw, rs.sh, src_pub)
         if wrapper:
             destroy_quietly(rs.raw, rs.sh, wrapper)
+
+
+def _changed_all_the_same(
+    rs: Any, key: int, probe: str, route: _TableRoute, baseline: bytes | None
+) -> str | None:
+    """`Look` for the effect of a refused C_SetAttributeValue of *probe* on *key*."""
+    if probe == "private_exponent":
+        return leaves_nothing()  # it was read and compared already
+    if probe == "value":
+        if read_or_none(rs.raw, rs.sh, key, CKA_VALUE) == PROBE_INJECTED_VALUE:
+            return "CKA_VALUE reads as the new value now"
+        return gives_another_result(lambda: _encrypt_block(rs, key, route.cipher), baseline)
+    ((attribute, forbidden),) = _table_template(probe, route).items()
+    if isinstance(forbidden, bool):
+        return told_as(rs, key, attribute, forbidden)
+    return told_as_number(
+        rs, key, attribute, _table_source_attrs(probe, route)[attribute], forbidden
+    )
 
 
 def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
@@ -3957,6 +3991,7 @@ def _run_set_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
                 SET_FORBIDDEN_REFUSE_RVS,
                 label=label,
                 operation="C_SetAttributeValue",
+                happened=lambda: _changed_all_the_same(rs, src, probe, route, baseline),
             )
             return
         _verify_table_accept(

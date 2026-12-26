@@ -98,6 +98,8 @@ def test_user_trusted_unexpected_standard_refusal_is_visible(
     def reject(*_args: Any, **_kwargs: Any) -> int:
         raise CkrAssertionError("unexpected refusal", int(CKR_GENERAL_ERROR))
 
+    look = "pkcs11_check.testcases.x509.test_attributes.made_with_label"
+    monkeypatch.setattr(look, lambda *_a: "")
     with pytest.raises(XFailed):
         _run_user_trusted_import(monkeypatch, reject)
     assert classification.get_records()[-1].reason == "nonspec_reject"

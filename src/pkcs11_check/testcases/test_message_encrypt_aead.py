@@ -34,7 +34,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import PackedMechanism
-from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -258,7 +258,10 @@ class Operation:
                     byref(length),
                 )
             )
-            output = self._output(packed, bytes(out[: length.value])) if rv == CKR_OK else b""
+            output = b""
+            if rv == CKR_OK:
+                sent = output_bytes(self.way.message, out, length.value, room=room)
+                output = self._output(packed, sent)
             return Answer(self.way.message, rv, output, bytes(out))
 
         return self._send(message, send)
@@ -294,7 +297,7 @@ class Operation:
             )
             if rv != CKR_OK:
                 return Answer(self.way.next, rv, buffer=bytes(out))
-            collected += bytes(out[: length.value])
+            collected += output_bytes(self.way.next, out, length.value)
         return Answer(self.way.next, rv, self._output(packed, collected))
 
     def must_be_right(self, answer: Answer, message: Message, what: str) -> None:

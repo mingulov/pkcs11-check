@@ -24,7 +24,7 @@ from pkcs11_check.core import changed_pins
 from pkcs11_check.raw import probe_lines, red_zones
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_id
-from pkcs11_check.raw.recipes import set_pin, to_ubyte_buf
+from pkcs11_check.raw.recipes import OutputLengthOverrunError, set_pin, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
@@ -76,7 +76,7 @@ class Worker:
         """Do it, and tell the value or what went wrong."""
         try:
             return {"value": getattr(self, f"do_{command}")(*args)}
-        except WrongError as error:
+        except (WrongError, OutputLengthOverrunError) as error:
             return {"wrong": str(error)}
         except NoTokenError:
             return {"no_token": True}

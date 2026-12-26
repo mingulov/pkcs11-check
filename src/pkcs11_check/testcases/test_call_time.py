@@ -19,7 +19,7 @@ import pytest
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_bytes
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -131,7 +131,10 @@ def test_nothing_is_lost_while_the_application_waits(p11_raw_session: Any, p11_c
             out, size = to_ubyte_buf(bytes(32)), CK_ULONG(32)
             rv = raw.C_DigestFinal(session, out, byref(size))
             _expect("the operation", "C_DigestFinal", rv, seconds)
-            if bytes(out[: size.value]) != hashlib.sha256(b"".join(_PARTS)).digest():
+            if (
+                output_bytes("C_DigestFinal", out, size.value)
+                != hashlib.sha256(b"".join(_PARTS)).digest()
+            ):
                 fail_as(
                     "wrong_result",
                     kind="crypto",

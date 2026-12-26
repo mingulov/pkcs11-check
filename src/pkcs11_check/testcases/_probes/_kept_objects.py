@@ -12,7 +12,7 @@ import secrets
 from typing import Any, TypedDict
 
 from pkcs11_check.raw.pack import PackedMechanism, attr_bytes, attr_ulong, template
-from pkcs11_check.raw.recipes import create_object, find_objects, set_attributes
+from pkcs11_check.raw.recipes import create_object, find_objects, output_bytes, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -132,7 +132,7 @@ class KeptObjects:
         wanted[0].pValue = ctypes.addressof(room)
         if self._raw.C_GetAttributeValue(session, handle, wanted, 1) != CKR_OK:
             return None
-        return bytes(room[: wanted[0].ulValueLen])
+        return output_bytes("C_GetAttributeValue", room, wanted[0].ulValueLen)
 
     def use_destroyed(
         self, session: int, name: str, mechanism: PackedMechanism

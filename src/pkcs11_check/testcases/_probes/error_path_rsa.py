@@ -17,6 +17,7 @@ from typing import Any
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+from pkcs11_check.raw.recipes import output_bytes
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
@@ -193,7 +194,7 @@ def _pkcs_decrypt(raw: Any, sh: int, priv: int, bad_ct: bytes, mod_len: int, cas
         rv=int(rv),
         opened=rv == 0
         and case.endswith(":truncated")
-        and bytes(out_buf[: min(out_len.value, len(out_buf))]) == _PLAINTEXT,
+        and output_bytes("C_Decrypt", out_buf, out_len.value) == _PLAINTEXT,
     )
 
 

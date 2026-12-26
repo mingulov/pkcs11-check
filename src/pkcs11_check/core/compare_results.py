@@ -36,6 +36,7 @@ from pkcs11_check.core._compare_cases import (
     CaseChanges,
     CaseSide,
     compare_cases,
+    log_is_of_this_run,
     total,
 )
 from pkcs11_check.core._report_records import _static_skip_from_markers
@@ -433,6 +434,8 @@ def _with_case_changes(
         return (moved.new_nodeid(path) or path).removeprefix("testcases/")
 
     base, curr = (CaseSide(side[1], side[0], normalize) for side in (baseline, current))
+    # The cases of a moved file are compared by both logs.
+    base.log_used = curr.log_used = bool(renamed)
     cases = compare_cases(baseline[1], current[1], base, curr)
     new_names = {normalize_target(new) for new in renamed.values()}
     cases = replace(
@@ -594,7 +597,7 @@ _Occurrences = dict[tuple[str, str], Counter[tuple[int, str]]]
 
 
 def _case_records(
-    results_path: Path, units: list[dict[str, Any]], files: Mapping[str, str], moved: MovedTests
+    results_path: Path, data: Mapping[str, Any], files: Mapping[str, str], moved: MovedTests
 ) -> tuple[dict[str, tuple[_Occurrences, int]], dict[str, str]]:
     """Case records beside a results file, and why there are none for a file.
 
@@ -606,7 +609,7 @@ def _case_records(
     """
     totals: dict[str, int] = dict.fromkeys(files, 0)
     problems: dict[str, str] = {}
-    for unit in units:
+    for unit in data.get("units", []):
         file = f"testcases/{normalize_target(str(unit.get('target', '')))}".partition("::")[0]
         if file not in files:
             continue
@@ -617,6 +620,8 @@ def _case_records(
             problems[file] = f"{results_path}: no test counts for {normalize_target(file)}"
     log = results_path.with_name("report.jsonl")
     log_problems: list[str] = []
+    if log_is_of_this_run(data, log) is False:
+        log_problems.append("is of another run than the results")
     found: dict[str, _Occurrences] = {file: {} for file in files}
     skipped_units: dict[str, int] = {}
     attempt = 0
@@ -699,7 +704,7 @@ def follow_moved_files(
     sides = [
         (
             path,
-            data.get("units", []),
+            data,
             {f"testcases/{target}".partition("::")[0] for target in names},
         )
         for path, data, names, _summary in (baseline, current)
@@ -709,8 +714,8 @@ def follow_moved_files(
         return _with_case_changes(raw, baseline, current), baseline[2], current[2]
     places = {**rename, **{new: new for new in rename.values()}}
     (base_cases, base_problems), (curr_cases, curr_problems) = (
-        _case_records(path, units, {f: places[f] for f in names if f in places}, moved)
-        for path, units, names in sides
+        _case_records(path, data, {f: places[f] for f in names if f in places}, moved)
+        for path, data, names in sides
     )
     files: list[MovedFile] = []
     for old, new in sorted(rename.items()):
@@ -760,7 +765,7 @@ def follow_moved_files(
 
 
 #: Longer lists of tests are cut in the text without ``--verbose``.
-_SHOWN_CASES = 50
+SHOWN_CASES = 50
 
 
 def render_text(
@@ -856,7 +861,7 @@ def render_text(
             p(f"  REGRESSION: {name}")
 
     def list_cases(changes: tuple[CaseChange, ...], label: str = "") -> None:
-        shown = changes if verbose else changes[:_SHOWN_CASES]
+        shown = changes if verbose else changes[:SHOWN_CASES]
         for change in shown:
             least = "at least " if change.after == NOT_PASSED else ""
             if change.named or (change.number == 1 and change.after and not least):
@@ -994,6 +999,7 @@ def render_json(
     curr_map: dict[str, str],
     base_side: ResultsSideInfo,
     curr_side: ResultsSideInfo,
+    evidence: Mapping[str, Any] | None = None,
 ) -> str:
     """Render the machine-readable comparison report as a JSON string.
 
@@ -1010,6 +1016,7 @@ def render_json(
     baseline, structurally distinct from the status STRING ``"absent"``.
     ``moved_files`` and ``raw`` exist only when a file moved: the other fields
     use the new name of a file with known cases, and ``raw`` has the unmapped facts.
+    ``evidence`` is the block of ``--require-complete``, absent without that option.
     """
     common = sorted(set(base_map) & set(curr_map))
     new_failures = [
@@ -1099,4 +1106,6 @@ def render_json(
                 for target, (base, curr) in cmp.raw.transitions.items()
             },
         }
+    if evidence is not None:
+        payload["evidence"] = dict(evidence)
     return json.dumps(payload, indent=2)

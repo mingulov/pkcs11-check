@@ -41,7 +41,7 @@ import ctypes
 import hashlib
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes
 from pkcs11_check.raw.recipes import wrap_key as wrap_key_recipe
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -501,7 +501,7 @@ def _run_digest_key(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                 if rv != CKR_OK:
                     emit_setup_refused("C_DigestFinal", rv)
                     return
-                actual = bytes(digest_buf[: digest_len.value])
+                actual = output_bytes("C_DigestFinal", digest_buf, digest_len.value)
                 expected = hashlib.sha256(key_material).digest()
                 if actual != expected:
                     emit_provider_finding(

@@ -92,6 +92,63 @@ def test_differential_requires_sibling_results_json(tmp_path) -> None:
     assert "sibling results.json not found" in result.output
 
 
+@pytest.mark.parametrize("more", [[], ["--allow-unverified-provenance"]])
+@pytest.mark.parametrize("version", ["2", "", None, 1])
+def test_differential_compares_no_results_of_an_unknown_contract(
+    tmp_path: Path, version: object, more: list[str]
+) -> None:
+    logs = [_write_artifact(tmp_path, name, {"t.py::x": "passed"}) for name in "ab"]
+    for log in logs:
+        _stamp(log, version)
+    result = runner.invoke(app, ["differential", f"a={logs[0]}", f"b={logs[1]}", "--all", *more])
+    assert result.exit_code == 2
+    assert f"contract_version {version!r}" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("more", [[], ["--allow-unverified-provenance"]])
+def test_differential_does_not_take_the_results_of_another_run(
+    tmp_path: Path, more: list[str]
+) -> None:
+    logs = [_write_artifact(tmp_path, name, {"t.py::x": "passed"}) for name in "ab"]
+    args = ["differential", f"a={logs[0]}", f"b={logs[1]}", "--all", *more]
+    for log in logs:
+        _name_run(log, log.parent.name, log.parent.name)
+    good = runner.invoke(app, args)
+    assert good.exit_code == 0 and "same run" not in good.output
+    _name_run(logs[1], "c", "b")
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2 and "different runs" in " ".join(result.output.split())
+    _name_run(logs[1], None, "b")
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0
+    assert "nothing proves that" in " ".join(result.output.split())
+
+
+def _name_run(log: Path, results_run: str | None, log_run: str) -> None:
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    records = [each for each in records if each["$report_type"] != "ProvenanceReport"]
+    _write_records(log, [*records, {"$report_type": "ProvenanceReport", "run_ids": [log_run]}])
+    results = log.with_name("results.json")
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    payload.pop("run_ids", None)
+    if results_run is not None:
+        payload["run_ids"] = [results_run]
+    results.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_differential_compares_a_known_contract_with_an_old_file(tmp_path: Path) -> None:
+    logs = [_write_artifact(tmp_path, name, {"t.py::x": "passed"}) for name in "ab"]
+    _stamp(logs[0], "1")
+    result = runner.invoke(app, ["differential", f"a={logs[0]}", f"b={logs[1]}", "--all"])
+    assert result.exit_code == 0, result.output
+
+
+def _stamp(log: Path, version: object) -> None:
+    results = log.with_name("results.json")
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    results.write_text(json.dumps(payload | {"contract_version": version}), encoding="utf-8")
+
+
 def test_differential_rejects_framework_mismatch(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"})
     b = _write_artifact(tmp_path, "b", {"t.py::x": "passed"}, framework_version="v0.1.7")

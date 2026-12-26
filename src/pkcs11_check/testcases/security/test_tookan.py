@@ -91,8 +91,9 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
-from pkcs11_check.testcases._wrong_refusal import fail_if_key_came_out
+from pkcs11_check.testcases._wrong_refusal import copied_from, fail_if_done, fail_if_key_came_out
 from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     classify_refusal,
@@ -372,7 +373,7 @@ class TestSensitivePreservation:
         key = gen_aes_key_or_xfail(
             rs,
             256,
-            attrs={CKA_EXTRACTABLE: False},
+            attrs={CKA_EXTRACTABLE: False, CKA_LABEL: new_label()},  # a copy inherits it
         )
         try:
             # policy claim/effect-check. claimed = the original key reads back
@@ -408,10 +409,19 @@ class TestSensitivePreservation:
                     {CKA_EXTRACTABLE: True},
                 )
             except CkrAssertionError as exc:
+                what = "C_CopyObject CKA_EXTRACTABLE False-to-True escalation"
+                fail_if_done(
+                    exc,
+                    _COPY_ESCALATION_REJECT_RVS,
+                    function="C_CopyObject",
+                    label=what,
+                    happened=lambda: copied_from(rs, key, CKA_EXTRACTABLE),
+                    right_too=True,  # the copy would give the value of the key away
+                )
                 reject_or_classify(
                     exc,
                     _COPY_ESCALATION_REJECT_RVS,
-                    label="C_CopyObject CKA_EXTRACTABLE False-to-True escalation",
+                    label=what,
                     kind="policy",
                 )
                 return

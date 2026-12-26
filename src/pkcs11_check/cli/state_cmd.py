@@ -27,7 +27,7 @@ def _render_state_file(path: Path) -> None:
     try:
         # Read once: a running run replaces the file after each unit, and every
         # number shown has to be of the same checkpoint.
-        state = load_run_state(path)
+        state = load_run_state(path, look_only=True)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         _fail(f"damaged state file {path}: {type(exc).__name__}: {exc}")
     if state is None:

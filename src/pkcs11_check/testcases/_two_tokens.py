@@ -34,6 +34,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import (
     get_mechanism_list,
+    output_bytes,
     request_session_reopen,
     to_ubyte_buf,
 )
@@ -363,7 +364,7 @@ class Side:
         self.need(f"C_{operation}Init", self.sh, mechanism.byref(), key)
         out, size = (ctypes.c_ubyte * 1024)(), CK_ULONG(1024)
         self.need(f"C_{operation}", self.sh, to_ubyte_buf(data), len(data), out, byref(size))
-        return bytes(out[: size.value])
+        return output_bytes(f"C_{operation}", out, size.value)
 
 
 @dataclass
@@ -425,7 +426,7 @@ def digest_steps(side: Side, mechanism: int, data: bytes) -> Steps:
         yield
     out, size = (ctypes.c_ubyte * 128)(), CK_ULONG(128)
     side.need("C_DigestFinal", side.sh, out, byref(size))
-    return bytes(out[: size.value])
+    return output_bytes("C_DigestFinal", out, size.value)
 
 
 def encrypt_steps(side: Side, mechanism: PackedMechanism, key: int, data: bytes) -> Steps:
@@ -435,11 +436,11 @@ def encrypt_steps(side: Side, mechanism: PackedMechanism, key: int, data: bytes)
     for part in _halves(data):
         size = CK_ULONG(1024)
         side.need("C_EncryptUpdate", side.sh, to_ubyte_buf(part), len(part), out, byref(size))
-        result += bytes(out[: size.value])
+        result += output_bytes("C_EncryptUpdate", out, size.value)
         yield
     size = CK_ULONG(1024)
     side.need("C_EncryptFinal", side.sh, out, byref(size))
-    return result + bytes(out[: size.value])
+    return result + output_bytes("C_EncryptFinal", out, size.value)
 
 
 def mac_steps(side: Side, mechanism: int, key: int, data: bytes) -> Steps:
@@ -450,7 +451,7 @@ def mac_steps(side: Side, mechanism: int, key: int, data: bytes) -> Steps:
         yield
     out, size = (ctypes.c_ubyte * 128)(), CK_ULONG(128)
     side.need("C_SignFinal", side.sh, out, byref(size))
-    return bytes(out[: size.value])
+    return output_bytes("C_SignFinal", out, size.value)
 
 
 def search_steps(side: Side, label: bytes) -> Steps:

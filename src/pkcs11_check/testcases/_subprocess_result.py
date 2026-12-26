@@ -24,6 +24,7 @@ from pkcs11_check.testcases._probes._emit import (
     PROBE_PHASE_MARKER,
     PROBE_PHASE_SLOW,
     PROBE_PROGRESS_MARKER,
+    overrun_from,
 )
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
@@ -475,6 +476,8 @@ def assert_subprocess_completed(
                 f"{context}: a PKCS#11 function used by this probe is not "
                 "implemented by the module (absent from the function list)"
             )
+        if rc == 1 and (overrun := overrun_from(stdout)) is not None:
+            raise overrun  # before the caller's reason: the probe could not go on after it
         if rc == 1 and not already_attributed:
             from pkcs11_check.raw.without_login import refusal_from
             from pkcs11_check.raw.write_protection import refused_write_from

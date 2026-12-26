@@ -39,7 +39,13 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.pack_mechanisms import mech_string_data
-from pkcs11_check.raw.recipes import request_session_reopen, set_pin, to_ubyte_buf
+from pkcs11_check.raw.recipes import (
+    fitting,
+    output_bytes,
+    request_session_reopen,
+    set_pin,
+    to_ubyte_buf,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -244,8 +250,9 @@ class TestSlots:
                 side.need("C_GetSlotList", present, None, byref(count))
                 slots = (CK_SLOT_ID * max(count.value, 1))()
                 side.need("C_GetSlotList", present, slots, byref(count))
+            listed = slots[: fitting("C_GetSlotList", len(slots), count.value, "slots")]
             for each in two.both():
-                if each.slot_id not in slots[: count.value]:
+                if each.slot_id not in listed:
                     fail_mixed(
                         f"C_GetSlotList({present}) does not have the slot of {each.name}, while "
                         "a session is open on both",
@@ -272,7 +279,7 @@ class TestSlots:
             side.need("C_GetMechanismList", side.slot_id, None, byref(count))
             room = (CK_ULONG * max(count.value, 1))()
             side.need("C_GetMechanismList", side.slot_id, room, byref(count))
-            return set(room[: count.value])
+            return set(room[: fitting("C_GetMechanismList", len(room), count.value, "mechanisms")])
 
         with preparing("list its mechanisms"):
             before, _, after = (read(side) for side in (two.tested, two.second, two.tested))
@@ -291,6 +298,7 @@ class TestSlots:
             side.need("C_GetSlotList", False, None, byref(count))
             slots = (CK_SLOT_ID * max(count.value, 1))()
             side.need("C_GetSlotList", False, slots, byref(count))
+        listed = slots[: fitting("C_GetSlotList", len(slots), count.value, "slots")]
         for _ in range(count.value + 1):  # each slot has one flag, which the call clears
             slot = CK_SLOT_ID(0)
             rv = side.ask("C_WaitForSlotEvent", CKF_DONT_BLOCK, byref(slot), None)
@@ -299,7 +307,7 @@ class TestSlots:
             if rv != CKR_OK:
                 with preparing("tell about slot events"):
                     raise RefusedError(side, "C_WaitForSlotEvent", rv)
-            if slot.value not in slots[: count.value]:
+            if slot.value not in listed:
                 fail_mixed(
                     f"C_WaitForSlotEvent names the slot {slot.value}, which is not in the list",
                     "C_WaitForSlotEvent",
@@ -1000,7 +1008,7 @@ class TestHandles:
     def _wrap(side: Side, mechanism: PackedMechanism, wrapping: int, key: int) -> bytes:
         out, size = (ctypes.c_ubyte * 512)(), CK_ULONG(512)
         side.need("C_WrapKey", side.sh, mechanism.byref(), wrapping, key, out, byref(size))
-        return bytes(out[: size.value])
+        return output_bytes("C_WrapKey", out, size.value)
 
     @staticmethod
     def _opened(

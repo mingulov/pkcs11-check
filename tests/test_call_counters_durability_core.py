@@ -1058,6 +1058,32 @@ class TestRunSpecificCountersDir:
         texts = [str(found.message) for found in seen]
         assert not any("no allocated form" in text for text in texts), texts
 
+    @pytest.mark.parametrize("name", ["state.json.counters.json", "state.json.counters-of-monday"])
+    def test_reset_says_nothing_about_an_output_named_like_counters(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        """A counters home is a folder: an output and its guard lock are files."""
+        import warnings
+
+        from pkcs11_check.core._run_guard import run_artifact_guard
+        from pkcs11_check.core._run_units import IsolatedReportConfig
+        from pkcs11_check.core.file_runner import (
+            _reset_fresh_run_artifacts,
+            _run_artifact_guard_paths,
+        )
+
+        state_file = tmp_path / "state.json"
+        output = tmp_path / name
+        config = IsolatedReportConfig(output_format="json", output_path=output)
+        output.write_text("{}", encoding="utf-8")
+        with run_artifact_guard(*_run_artifact_guard_paths(state_file, config)):
+            assert (tmp_path / f"{name}.lock").is_file()
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                assert _reset_fresh_run_artifacts(state_file, config)
+        assert [str(found.message) for found in seen] == []
+        assert (tmp_path / f"{name}.lock").is_file()
+
 
 # --------------------------------------------------------------------------
 # Batch 2 (rc2 review findings C3/C4/C6/I4)

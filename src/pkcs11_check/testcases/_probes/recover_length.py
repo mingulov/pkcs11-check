@@ -33,7 +33,7 @@ import ctypes
 from typing import Any, NoReturn
 
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes
 from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
@@ -148,7 +148,7 @@ def _sign_recover(raw: Any, sh: int, priv: int, payload: bytes) -> bytes:
             rv, "C_SignRecover setup signing rejected", known=_PRIVATE_KEY_SETUP_RVS
         )
         raise AssertionError(f"C_SignRecover returned {ckr_name(rv)}")
-    return bytes(sig_buf[: sig_len.value])
+    return output_bytes("C_SignRecover", sig_buf, sig_len.value)
 
 
 # ---------------------------------------------------------------------------

@@ -41,7 +41,10 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Session validation flags: +1, the flag of a validation object (guarded).
 # Keys from an authenticated unwrap: +1, the attributes of the template (guarded).
 # Type and length of a derived key: +2, both guarded.
-EXPECTED_ATTR_OR_RECORD_SITES = 507
+# Attributes of the Baseline profile: +1 (guarded).
+# Public certificates without a login: +1 (guarded).
+# CKA_DESTROYABLE of an object of each origin: +1 (guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 510
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

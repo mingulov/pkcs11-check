@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from ctypes import byref
+from functools import partial
 from itertools import pairwise
 from typing import Any
 
@@ -29,6 +30,7 @@ from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     attr_array,
     attr_bool,
+    attr_bytes,
     attr_ulong,
     mech_simple,
     template,
@@ -57,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKA_HSS_LMOTS_TYPES,
     CKA_HSS_LMS_TYPES,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_PARAMETER_SET,
     CKA_SENSITIVE,
     CKA_SIGN,
@@ -84,12 +87,14 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_WRITE_PROTECTED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._stateful_known_answer import (
     SCHEMES,
     VERIFY_FUNCTIONS,
     check_published_signature,
     require_hss_signature,
 )
+from pkcs11_check.testcases._wrong_refusal import copied_from, fail_if_done
 from pkcs11_check.testcases.conftest import negative_rv_record, skip_if_token_write_protected
 from pkcs11_check.testcases.mechanism_vectors import load_vectors
 
@@ -275,7 +280,9 @@ def _destroy_pair(rs: Any, pub: int, priv: int) -> None:
     destroy_quietly(rs.raw, rs.sh, priv)
 
 
-def _generate_hss_keypair(rs: Any, *, token: bool = False) -> tuple[int, int]:
+def _generate_hss_keypair(
+    rs: Any, *, token: bool = False, private_label: bytes | None = None
+) -> tuple[int, int]:
     """Generate an HSS key pair with the smallest parameter set."""
     pub_tmpl = template(
         attr_bool(CKA_VERIFY, True),
@@ -289,6 +296,7 @@ def _generate_hss_keypair(rs: Any, *, token: bool = False) -> tuple[int, int]:
         attr_ulong(CKA_HSS_LEVELS, 1),
         attr_array(CKA_HSS_LMS_TYPES, [_LMS_SHA256_M32_H5]),
         attr_array(CKA_HSS_LMOTS_TYPES, [_LMOTS_SHA256_N32_W8]),
+        *([] if private_label is None else [attr_bytes(CKA_LABEL, private_label)]),
     )
     mech = mech_simple(CKM_HSS_KEY_PAIR_GEN)
     pub_h = CK_OBJECT_HANDLE(0)
@@ -1030,7 +1038,8 @@ class TestHSSState:
         rs = p11_raw_session
         _skip_if_no(rs, "HSS")
         _skip_if_no(rs, "HSS_KEY_PAIR_GEN")
-        pub, priv = _try_keygen(_generate_hss_keypair, rs, "HSS")
+        labelled = partial(_generate_hss_keypair, private_label=new_label())  # a copy inherits it
+        pub, priv = _try_keygen(labelled, rs, "HSS")
         refusal = int(CKR_OK)
         try:
             _read_expected_attributes(
@@ -1046,6 +1055,13 @@ class TestHSSState:
                 copy = copy_object(rs.raw, rs.sh, priv, {CKA_TOKEN: False})
             except CkrAssertionError as exc:
                 refusal = exc.rv
+                fail_if_done(
+                    exc,
+                    (CKR_ACTION_PROHIBITED,),
+                    function="C_CopyObject",
+                    label="C_CopyObject of an HSS private key",
+                    happened=lambda: copied_from(rs, priv, CKA_COPYABLE),
+                )
             else:
                 destroy_quietly(rs.raw, rs.sh, copy)
         finally:

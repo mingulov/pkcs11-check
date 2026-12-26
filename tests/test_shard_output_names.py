@@ -20,6 +20,8 @@ from pkcs11_check.cli.app import app
 from pkcs11_check.core import file_runner
 from pkcs11_check.core import shard_execution as shard
 from pkcs11_check.core._run_guard import run_artifact_guard
+from pkcs11_check.core._run_state import save_run_state
+from pkcs11_check.core._run_units import FileRunState
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_execution import HEX_B, _binding, _cli_root, _started
 
@@ -104,6 +106,11 @@ def _start(binding: shard.ShardBinding, output: Path, *, resume: bool = False) -
     return code, text.getvalue()
 
 
+def _wrote_before(folder: Path, name: str) -> None:
+    """Save that the run of this attempt wrote the result of this name."""
+    save_run_state(folder / STATE, FileRunState([], "", [], output_names=[name]))
+
+
 def _may_lie_there(
     binding: shard.ShardBinding,
     tmp_path: Path,
@@ -118,6 +125,8 @@ def _may_lie_there(
     if started:
         shard.write_shard_receipt(folder / "shard-receipt.json", _started(binding))
     (folder / name).write_text("", encoding="utf-8")
+    if started and name == output != "results.json":
+        _wrote_before(folder, name)
     admit = shard.admit_attempt_dir
     answers: list[bool] = []
 
@@ -300,6 +309,7 @@ def test_a_refused_attempt_folder_gets_no_lock_for_the_other_name(
     code, text = _start(binding, folder / "other.json", resume=resume)
     assert code == 2 and "foreign entries: ['mine.json']" in text
     assert "other.json.lock" not in _names(folder)
+    _wrote_before(folder, "mine.json")
     assert _begins(binding, folder / "mine.json", resume=True)
 
 

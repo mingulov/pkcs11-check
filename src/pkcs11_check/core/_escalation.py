@@ -432,6 +432,9 @@ def _promote_crashing_unit(
 
 
 def _record_result(state: FileRunState, result: FileRunResult) -> None:
+    if (now := state.ran_by) is not None:
+        state.data_used, state.versions_used = now.data_used, now.versions_used
+        state.run_ids, state.ran_by = now.run_ids, None
     for index, existing in enumerate(state.results):
         if existing.target == result.target:
             state.results[index] = result

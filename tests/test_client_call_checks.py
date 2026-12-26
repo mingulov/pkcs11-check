@@ -320,3 +320,136 @@ def test_a_refused_derivation_is_not_blamed_on_the_attribute(
 ) -> None:
     assert tls_run(monkeypatch, plain_rv=ck.CKR_MECHANISM_INVALID) == "xfail"
     assert classification.get_records()[-1].reason == "not_operational"
+
+
+class Slots:
+    """A module with the slots ``ids``. ``answers`` gives the code of a call that is refused.
+
+    It has no other functions, so a call for a session or an object ends a test.
+    """
+
+    def __init__(self, *ids: int, **answers: int) -> None:
+        self.ids, self.answers = list(ids), answers
+        self.calls: list[str] = []
+        self.count: int | None = len(ids)
+        self.filled: int | None = None
+        self.writes = True
+
+    def _answer(self, name: str) -> int:
+        self.calls.append(name)
+        return int(self.answers.get(name, OK))
+
+    def C_GetInfo(self, _info: Any) -> int:  # noqa: N802
+        return self._answer("C_GetInfo")
+
+    def C_GetSlotList(self, present: int, slots: Any, count: Any) -> int:  # noqa: N802
+        assert present == 1
+        rv = self._answer("count" if slots is None else "fill")
+        if rv != OK:
+            return rv
+        if slots is None:
+            if self.count is not None:
+                count._obj.value = self.count
+            return OK
+        room = count._obj.value
+        count._obj.value = len(self.ids) if self.filled is None else self.filled
+        if self.filled is None and room < len(self.ids):
+            return int(ck.CKR_BUFFER_TOO_SMALL)
+        if self.writes:
+            for number, each in enumerate(self.ids[:room]):
+                slots[number] = each
+        return OK
+
+    def C_GetSlotInfo(self, slot: int, _info: Any) -> int:  # noqa: N802
+        assert slot in self.ids
+        return self._answer("C_GetSlotInfo")
+
+    def C_GetTokenInfo(self, slot: int, _info: Any) -> int:  # noqa: N802
+        assert slot in self.ids
+        return self._answer("C_GetTokenInfo")
+
+
+ITERATOR = ["C_GetInfo", "count", "fill", "C_GetSlotInfo", "C_GetTokenInfo"]
+
+
+def iterate(raw: Slots, target: int) -> str | None:
+    """The note of the test, which passes in any case."""
+    compliance.clear_notes()
+    session: Any = SimpleNamespace(raw=raw, slot_id=target)
+    tcc.test_token_iterator_reaches_the_token(session)
+    assert classification.get_records() == []
+    notes = [each.description for each in compliance.get_notes()]
+    assert len(notes) <= 1
+    return notes[0] if notes else None
+
+
+@pytest.mark.parametrize(
+    ("ids", "target"),
+    [((7,), 7), ((0,), 0), ((5, 0), 0), ((9, 4, 7), 7), ((1, 2**32 - 2), 2**32 - 2)],
+    ids=str,
+)
+def test_the_iterator_reaches_the_slot_with_that_id(ids: tuple[int, ...], target: int) -> None:
+    raw = Slots(*ids)
+    assert iterate(raw, target) is None
+    assert raw.calls == ITERATOR
+
+
+@pytest.mark.parametrize(
+    ("refused", "told"),
+    [
+        ("C_GetInfo", "skips the module"),
+        ("count", "for the count returned CKR_DEVICE_ERROR, so the client gives up"),
+        ("fill", "with room for 2 slots returned CKR_DEVICE_ERROR"),
+        ("C_GetSlotInfo", "C_GetSlotInfo returned CKR_DEVICE_ERROR, so the client skips the slot"),
+        ("C_GetTokenInfo", "C_GetTokenInfo returned CKR_DEVICE_ERROR, so the client skips"),
+    ],
+)
+def test_each_refusal_ends_the_iterator(refused: str, told: str) -> None:
+    raw = Slots(3, 7, **{refused: int(ck.CKR_DEVICE_ERROR)})
+    assert told in (iterate(raw, 7) or "")
+    assert raw.calls == ITERATOR[: ITERATOR.index(refused) + 1]
+
+
+@pytest.mark.parametrize("asked", ITERATOR)
+def test_a_code_that_the_standard_does_not_know_is_a_failure(asked: str) -> None:
+    session: Any = SimpleNamespace(raw=Slots(3, 7, **{asked: 0x12345}), slot_id=7)
+    assert outcome(tcc.test_token_iterator_reaches_the_token, session) == "fail"
+    (record,) = classification.get_records()
+    function = asked if asked.startswith("C_") else "C_GetSlotList"
+    assert (record.operation, record.outcome) == (function, "fail")
+    # A vendor code is defined, so it stays a note.
+    classification.clear()
+    vendor = Slots(3, 7, **{asked: int(ck.CKR_VENDOR_DEFINED) + 1})
+    assert iterate(vendor, 7) is not None
+
+
+def _changed(count: int | None, ids: tuple[int, ...], **state: Any) -> Slots:
+    raw = Slots(*ids)
+    raw.count = count
+    for name, value in state.items():
+        setattr(raw, name, value)
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("raw", "told"),
+    [
+        # A position is not an ID: slot 1 is not the second entry.
+        (_changed(2, (0, 7)), "the count 2, and the slot is not among them"),
+        (_changed(0, ()), "the count 0, and the slot is not among them"),
+        (_changed(2, (7,)), "the count 1, and the slot is not among them"),
+        (_changed(1, (7, 1)), "CKR_BUFFER_TOO_SMALL and the count 2, so the client gives up"),
+        (_changed(0, (1,)), "CKR_BUFFER_TOO_SMALL and the count 1, so the client gives up"),
+        (_changed(None, (1,)), "no count, so it is not known"),
+        (_changed(200_000, (1,)), "the count 200000, so it is not known"),
+        (_changed(1, (1,), writes=False), "not all entries"),
+        (_changed(1, (7, 1), filled=2), "not all entries"),
+    ],
+)
+def test_a_list_without_the_slot_is_a_note(raw: Slots, told: str) -> None:
+    assert told in (iterate(raw, 1) or "")
+    assert "C_GetSlotInfo" not in raw.calls
+
+
+def test_a_shorter_list_with_the_slot_is_enough() -> None:
+    assert iterate(_changed(3, (4, 1)), 1) is None

@@ -31,6 +31,7 @@ from typing import Any
 
 from pkcs11_check.raw import CK_ATTRIBUTE_PTR, CK_MECHANISM, CK_OBJECT_HANDLE
 from pkcs11_check.raw.pack import attr_bool, attr_ulong
+from pkcs11_check.raw.recipes import output_bytes
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -126,7 +127,7 @@ def _run_digest_encrypt_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:EncryptUpdate_ref:0x{rv:08x}")
         return
-    ct_ref += bytes(out_buf[: out_len.value])
+    ct_ref += output_bytes("C_EncryptUpdate", out_buf, out_len.value)
 
     fin_len = c_ulong(64)
     fin_buf = (c_ubyte * 64)()
@@ -134,7 +135,7 @@ def _run_digest_encrypt_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:EncryptFinal_ref:0x{rv:08x}")
         return
-    ct_ref += bytes(fin_buf[: fin_len.value])
+    ct_ref += output_bytes("C_EncryptFinal", fin_buf, fin_len.value)
     ct_ref_hex = binascii.hexlify(bytes(ct_ref)).decode()
     print(f"CT_REF:{ct_ref_hex}")
 
@@ -162,7 +163,7 @@ def _run_digest_encrypt_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:DigestEncryptUpdate:0x{rv:08x}")
         return
-    ct_dual += bytes(deu_buf[: deu_len.value])
+    ct_dual += output_bytes("C_DigestEncryptUpdate", deu_buf, deu_len.value)
 
     # Finalise the encrypt operation
     efin_len = c_ulong(64)
@@ -171,7 +172,7 @@ def _run_digest_encrypt_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:EncryptFinal_dual:0x{rv:08x}")
         return
-    ct_dual += bytes(efin_buf[: efin_len.value])
+    ct_dual += output_bytes("C_EncryptFinal", efin_buf, efin_len.value)
     ct_dual_hex = binascii.hexlify(bytes(ct_dual)).decode()
     print(f"CT_DUAL:{ct_dual_hex}")
 
@@ -182,7 +183,7 @@ def _run_digest_encrypt_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:DigestFinal_dual:0x{rv:08x}")
         return
-    digest_dual = binascii.hexlify(bytes(d_buf[: d_len.value])).decode()
+    digest_dual = binascii.hexlify(output_bytes("C_DigestFinal", d_buf, d_len.value)).decode()
     print(f"DIGEST_DUAL:{digest_dual}")
     print("OK:digest_encrypt_update")
 
@@ -239,7 +240,7 @@ def _run_decrypt_digest_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:EncryptUpdate:0x{rv:08x}")
         return
-    ciphertext += bytes(eu_buf[: eu_len.value])
+    ciphertext += output_bytes("C_EncryptUpdate", eu_buf, eu_len.value)
 
     ef_len = c_ulong(64)
     ef_buf = (c_ubyte * 64)()
@@ -247,7 +248,7 @@ def _run_decrypt_digest_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:EncryptFinal:0x{rv:08x}")
         return
-    ciphertext += bytes(ef_buf[: ef_len.value])
+    ciphertext += output_bytes("C_EncryptFinal", ef_buf, ef_len.value)
     ct_hex = binascii.hexlify(bytes(ciphertext)).decode()
     print(f"CIPHERTEXT:{ct_hex}")
 
@@ -277,7 +278,7 @@ def _run_decrypt_digest_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:DecryptDigestUpdate:0x{rv:08x}")
         return
-    recovered += bytes(ddu_buf[: ddu_len.value])
+    recovered += output_bytes("C_DecryptDigestUpdate", ddu_buf, ddu_len.value)
 
     # Finalise the decrypt operation
     dfin_len = c_ulong(64)
@@ -286,7 +287,7 @@ def _run_decrypt_digest_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:DecryptFinal_dual:0x{rv:08x}")
         return
-    recovered += bytes(dfin_buf[: dfin_len.value])
+    recovered += output_bytes("C_DecryptFinal", dfin_buf, dfin_len.value)
     recovered_hex = binascii.hexlify(bytes(recovered)).decode()
     print(f"RECOVERED:{recovered_hex}")
 
@@ -297,7 +298,7 @@ def _run_decrypt_digest_update(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     if rv != CKR_OK:
         print(f"CKR:DigestFinal_dual:0x{rv:08x}")
         return
-    digest_dual = binascii.hexlify(bytes(d_buf[: d_len.value])).decode()
+    digest_dual = binascii.hexlify(output_bytes("C_DigestFinal", d_buf, d_len.value)).decode()
     print(f"DIGEST_DUAL:{digest_dual}")
     print("OK:decrypt_digest_update")
 
