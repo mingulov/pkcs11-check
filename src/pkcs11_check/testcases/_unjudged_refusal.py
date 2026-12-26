@@ -66,6 +66,7 @@ from pkcs11_check.testcases._import_negotiation import (
     RefusedImportError,
 )
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
+from pkcs11_check.testcases._size_limit import signs_no_such_length
 
 #: Calls that make a key or start an operation with it. Sessions, logins, searches
 #: and attribute reads are not here: every module must serve them. Only a module that has no
@@ -148,6 +149,8 @@ def _says_no(exc: BaseException) -> bool:
         return True
     if exc.operation == "C_CreateObject":
         return refuses_import(exc.rv)
+    if signs_no_such_length(exc):
+        return True
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
     if function in _POLICY_REFUSALS and exc.rv in _POLICY_REFUSALS[function]:

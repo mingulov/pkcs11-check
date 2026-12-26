@@ -169,6 +169,20 @@ def test_other_exceptions_stay_failures(exc: BaseException) -> None:
     assert _judge(exc, _session()).outcome == "failed"
 
 
+@pytest.mark.parametrize(
+    ("function", "before", "excused"),
+    [("C_Sign", False, True), ("C_SignUpdate", False, True), ("C_Sign", True, False)]
+    + [("C_Encrypt", False, False), ("C_SignInit", False, False)],
+)
+def test_a_message_that_is_too_long_to_sign_is_recorded(
+    function: str, before: bool, excused: bool
+) -> None:
+    """Unless the module signed as much before, or the code is about something else."""
+    exc = _error(ck.CKR_DATA_LEN_RANGE, function)
+    exc.accepted_before = before
+    assert hasattr(_judge(exc, _session(ECB)), "wasxfail") is excused
+
+
 def test_an_optional_function_the_module_lacks_is_a_skip() -> None:
     report = _judge(_error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_CopyObject", None))
     assert "C_CopyObject is not supported" in report.longrepr[2]
