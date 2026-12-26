@@ -52,6 +52,10 @@ def _run(root: Path, *arguments: str) -> tuple[int, str]:
 
 def _project(root: Path, files: int = 6) -> None:
     (root / "conftest.py").write_text(_CONFTEST, encoding="utf-8")
+    _project_files(root, files)
+
+
+def _project_files(root: Path, files: int) -> None:
     for number in range(files):
         (root / f"test_whole_{number}.py").write_text(_CASES.format(mark=""), encoding="utf-8")
     mark = "pytestmark = pytest.mark.independent_tests"
@@ -73,6 +77,25 @@ def test_parts_are_disjoint_and_complete(tmp_path: Path) -> None:
     assert len(set(full)) == len(full) == 140
     files = [{nodeid.partition("::")[0] for nodeid in part} for part in parts]
     assert files[0] & files[1] == {"test_divided.py"}
+
+
+def test_files_in_folders_are_in_one_part_each(tmp_path: Path) -> None:
+    _project(tmp_path, files=2)
+    for folder in ("family", "family/inner"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "__init__.py").write_text("", encoding="utf-8")
+        _project_files(tmp_path / folder, files=3)
+    full = _ids(tmp_path)
+    parts = [_ids(tmp_path, f"--ci-part={index}/2") for index in (1, 2)]
+
+    assert len(set(full)) == len(full) == 60 + 2 * 80
+    assert _ci_parts.problems(full, parts) == []
+    files = [{nodeid.partition("::")[0] for nodeid in part} for part in parts]
+    assert files[0] & files[1] == {
+        "test_divided.py",
+        "family/test_divided.py",
+        "family/inner/test_divided.py",
+    }
 
 
 def test_each_part_says_which_it_is_and_how_much_it_runs(tmp_path: Path) -> None:
@@ -200,9 +223,9 @@ def test_files_divided_by_test_keep_their_tests_apart() -> None:
         marks = [node for node in ast.walk(tree) if _is_mark(node)]
         if not marks:
             continue
-        assert marks == _marked_at_module_level(tree), f"{path.name}: mark the whole module"
-        assert not _order_dependencies(source), (path.name, _order_dependencies(source))
-        divided.append(path.name)
+        assert marks == _marked_at_module_level(tree), f"{path}: mark the whole module"
+        assert not _order_dependencies(source), (path, _order_dependencies(source))
+        divided.append(path)
     assert divided
 
 

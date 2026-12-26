@@ -9,7 +9,7 @@ Three pinned lists, one failure mode each:
    seam constant (any local name) or folds to a width literal via the S4
    folder -- a renamed ``_SENT = 0xFFFFFFFFFFFFFFFF`` is caught, not
    skipped for failing a name pattern.
-2. **Sim list.** Every ``tests/test_*contract*.py`` is either in
+2. **Sim list.** Every ``test_*contract*.py`` under ``tests/`` is either in
    ``tests/_llp64_sim_files.txt`` (rerun with the collapsed sentinel) or
    in ``_SIM_EXCLUSIONS`` with a reason. A file whose sentinel lives in a
    ctypes field value rather than a Python int constant cannot be
@@ -85,10 +85,26 @@ def _listed(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _contract_files() -> list[str]:
-    return sorted(
-        p.relative_to(_ROOT).as_posix() for p in (_ROOT / "tests").glob("test_*contract*.py")
-    )
+def _test_files(root: Path, pattern: str) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in (root / "tests").rglob(pattern))
+
+
+def _contract_files(root: Path = _ROOT) -> list[str]:
+    return _test_files(root, "test_*contract*.py")
+
+
+def _windows_abi_files(root: Path = _ROOT) -> list[str]:
+    return _test_files(root, "test_windows_abi*.py")
+
+
+def _module_name(path: Path) -> str:
+    """The name pytest imports a test file under: with the packages around it, if any."""
+    names = [path.stem]
+    for folder in path.parents:
+        if not (folder / "__init__.py").is_file():
+            break
+        names.insert(0, folder.name)
+    return ".".join(names)
 
 
 def census_in_source(source: str, module: str) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
@@ -152,7 +168,7 @@ def census_in_source(source: str, module: str) -> tuple[set[tuple[str, str]], se
 def _census_files() -> dict[str, str]:
     files = dict(_SEAM_FILES)
     for rel in _listed(_SIM_LIST):
-        files[rel] = Path(rel).stem
+        files[rel] = _module_name(_ROOT / rel)
     return files
 
 
@@ -229,10 +245,7 @@ def test_patch_sites_equal_census() -> None:
 
 def test_windows_contract_files_cover_contracts_and_platform_guards() -> None:
     listed = _listed(_WINDOWS_LIST)
-    windows_abi = {
-        p.relative_to(_ROOT).as_posix() for p in (_ROOT / "tests").glob("test_windows_abi*.py")
-    }
-    expected = sorted(set(_contract_files()) | _WINDOWS_REQUIRED | windows_abi)
+    expected = sorted({*_contract_files(), *_WINDOWS_REQUIRED, *_windows_abi_files()})
     assert listed == expected, (
         "windows-contracts list drifted (contracts + platform guards, sorted).\n"
         f"  missing: {sorted(set(expected) - set(listed))}\n"
