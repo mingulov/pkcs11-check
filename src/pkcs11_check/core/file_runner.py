@@ -542,7 +542,14 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
-from pkcs11_check.provenance import known_run_ids, mixed_data_sets, note_data_used
+from pkcs11_check.provenance import (
+    known_run_ids,
+    mixed_data_sets,
+    mixed_versions,
+    note_data_used,
+    note_version_used,
+    with_versions_used,
+)
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _MAX_TIMEOUT_RETRIES = 3
@@ -3912,12 +3919,26 @@ def _run_isolated_pytest_units_impl(
         state.data_used = note_data_used(
             state.data_used, provenance, earlier_results=bool(state.results)
         )
+        state.versions_used = note_version_used(
+            state.versions_used,
+            parent_provenance_record["framework"],
+            earlier_results=bool(state.results),
+        )
         state.run_ids = known_run_ids([*state.run_ids, run_id_value])
         save_run_state(state_file, state)
-    # The report names the runs that ran its tests, which this one may not have done.
+    # The report names the versions and the runs that ran its tests, which this one may not have.
+    parent_provenance_record = (
+        with_versions_used(parent_provenance_record, state.versions_used)
+        or parent_provenance_record
+    )
     parent_provenance_record.pop("run_ids", None)
     if state.run_ids:
         parent_provenance_record["run_ids"] = state.run_ids
+    if resume and (versions := mixed_versions(state.versions_used)):
+        console.print(
+            "[yellow]Warning:[/yellow] the results of this run are from different versions of "
+            f"pkcs11-check: {', '.join(versions)}. The report names each one."
+        )
     if resume and (mixed := mixed_data_sets(state.data_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run use test data of "

@@ -241,20 +241,26 @@ def _check_sibling(report_path: Path, *, verify_provenance: bool) -> ProvenanceF
     if not verify_provenance:
         return None
     if (fingerprint := provenance_fingerprint(payload)) is None:
-        if _names_resumed_data(payload):
+        if _names_resumed_run(payload):
             raise ValueError(
-                f"a resumed run does not have one known test data version for all of its "
-                f"results: {results_path}. Run that provider again without --resume. "
+                f"a resumed run does not have one known version of pkcs11-check and of the "
+                f"test data for all of its results: {results_path}. Run that provider "
+                "again without --resume. "
                 "The other way, --allow-unverified-provenance, skips every provenance "
-                "check, so it can hide a real difference in test data."
+                "check, so it can hide a real difference in the tests or the test data."
             )
         raise ValueError(f"incomplete framework/test-data provenance: {results_path}")
     return fingerprint
 
 
-def _names_resumed_data(payload: Mapping[str, Any]) -> bool:
+def _names_resumed_run(payload: Mapping[str, Any]) -> bool:
     provenance = payload.get("provenance")
-    entries = provenance.get("test_data") if isinstance(provenance, Mapping) else None
+    if not isinstance(provenance, Mapping):
+        return False
+    framework = provenance.get("framework")
+    if isinstance(framework, Mapping) and "used_versions" in framework:
+        return True
+    entries = provenance.get("test_data")
     return isinstance(entries, list) and any(
         isinstance(entry, Mapping) and "used_commits" in entry for entry in entries
     )
