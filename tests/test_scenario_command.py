@@ -82,6 +82,31 @@ def test_the_end_of_the_process_belongs_to_the_step_that_was_running(
     assert other["verdict"] == "passed"
 
 
+@pytest.mark.parametrize("held", [2, 1000], ids=["for a moment", "for good"])
+def test_a_file_that_the_ended_process_still_holds_does_not_end_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: int
+) -> None:
+    """On Windows a file cannot be removed while another process has it open."""
+    tries = []
+    unlink = Path.unlink
+
+    def refuse(path: Path, *arguments: Any, **options: Any) -> None:
+        if path.name == "progress.jsonl":
+            tries.append(path)
+            if len(tries) <= held:
+                raise PermissionError(13, "used by another process")
+        unlink(path, *arguments, **options)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(scenario_runner, "_FREE_SECONDS", 0.5)
+    scenario_runner.remove_when_free(progress := tmp_path / "progress.jsonl")
+    assert not tries  # It is not there.
+    progress.touch()
+    scenario_runner.remove_when_free(progress)
+    assert progress.exists() == (held == 1000)
+    assert len(tries) > 2
+
+
 def test_a_crash_while_the_slot_is_looked_for_runs_no_scenario(tmp_path: Path) -> None:
     with pytest.raises(TargetError, match="C_GetSlotList"):
         run(target(tmp_path, "C_GetSlotList=abort"), document(*INFO))
