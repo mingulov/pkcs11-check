@@ -59,6 +59,8 @@ class Module(ObjectStore):
         self.tired = self.tired_of_starts = False
         #: The answer to each change of an attribute, and to a look at another object than 5.
         self.change = self.look = 0
+        #: A change or copy is made, and `change` is returned all the same.
+        self.done_anyway = False
 
     def _judge(self, good: bool) -> int:
         return 0 if good and not self.tired else ERROR
@@ -72,10 +74,14 @@ class Module(ObjectStore):
         return code or super().add(attributes, out, operation)
 
     def C_SetAttributeValue(self, *arguments: Any) -> int:
-        return self.change or super().C_SetAttributeValue(*arguments)
+        if self.change and not self.done_anyway:
+            return self.change
+        return super().C_SetAttributeValue(*arguments) or self.change
 
     def C_CopyObject(self, *arguments: Any) -> int:
-        return self.change or super().C_CopyObject(*arguments)
+        if self.change and not self.done_anyway:
+            return self.change
+        return super().C_CopyObject(*arguments) or self.change
 
     def C_GetAttributeValue(self, session: int, handle: int, template: Any, count: int) -> int:
         look = 0 if handle == 5 else self.look
@@ -333,6 +339,16 @@ def test_a_change_that_is_refused(
 @pytest.mark.parametrize("test", [*_FORBIDDEN_CHANGES, *_READ_ONLY_SESSION])
 def test_a_forbidden_change_that_is_made(with_keys: Any, test: Callable[[Any], None]) -> None:
     assert outcome(lambda: test(with_keys)) == "fail"
+
+
+@pytest.mark.parametrize("code", [ERROR, VENDOR])
+@pytest.mark.parametrize("test", [*_FORBIDDEN_CHANGES, *_READ_ONLY_SESSION, *_OPTIONAL_CHANGES])
+def test_a_change_that_is_made_and_then_refused(
+    module: Module, with_keys: Any, test: Callable[[Any], None], code: int
+) -> None:
+    module.change, module.done_anyway = code, True
+    assert outcome(lambda: test(with_keys)) == "fail"
+    assert "it was done all the same" in str(C.get_records()[-1].summary)
 
 
 @pytest.mark.parametrize("test", _FORBIDDEN_CHANGES[2:4])

@@ -103,15 +103,16 @@ from pkcs11_check.testcases._attribute_values import (
     token_default_property,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import (
     logged_in_session,
     open_in_place,
     own_session_replaced,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, xfail_poor_code
+from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
+from pkcs11_check.testcases._wrong_refusal import judge_wrong_refusal, shows_change
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -382,12 +383,13 @@ class TestModifiableAttribute:
         """
         rs = p11_raw_session
         _require_aes_keygen(rs)
+        own = new_label().decode()  # only an object that shows it is judged
         try:
             key_h = gen_aes_key(
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_MODIFIABLE: False, CKA_LABEL: "mod-false-src"},
+                attrs={CKA_MODIFIABLE: False, CKA_LABEL: own},
             )
         except CkrAssertionError as e:
             if is_known_error(
@@ -482,12 +484,12 @@ class TestModifiableAttribute:
                 ):
                     return
                 label = "change of a CKA_MODIFIABLE=False key"
-                xfail_poor_code(e, label=label, kind="policy", inherit_mechanism=False)
-                classify_rv_validity_or_none(
-                    e.rv,
+                judge_wrong_refusal(
+                    e,
+                    (CKR_ACTION_PROHIBITED,),
+                    function="C_SetAttributeValue",
                     label=label,
-                    operation="C_SetAttributeValue",
-                    kind="policy",
+                    happened=lambda: shows_change(rs, key_h, CKA_LABEL, own, "mod-false-after"),
                 )
                 raise
 

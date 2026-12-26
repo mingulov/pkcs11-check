@@ -66,6 +66,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_SESSION_COUNT,
@@ -76,19 +77,23 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import (
     fail_if_called_invalid,
     require_verified,
-    xfail_poor_code,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
+from pkcs11_check.testcases._wrong_refusal import (
+    judge_wrong_refusal,
+    left_with_label,
+    shows_change,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -502,7 +507,7 @@ class TestROTokenObjectMutation:
         """C_SetAttributeValue on token object in RO session must fail."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = "ro-setattr-test"
+        label = new_label().decode()  # only an object that shows it is judged
         key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -526,14 +531,15 @@ class TestROTokenObjectMutation:
                         raise
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
                         what = "change of a token object in a read-only session"
-                        xfail_poor_code(e, label=what, kind="policy", inherit_mechanism=False)
-                        if isinstance(e, CkrAssertionError):
-                            classify_rv_validity_or_none(
-                                e.rv,
-                                label=what,
-                                operation="C_SetAttributeValue",
-                                kind="policy",
-                            )
+                        judge_wrong_refusal(
+                            e,
+                            (CKR_SESSION_READ_ONLY,),
+                            function="C_SetAttributeValue",
+                            label=what,
+                            happened=lambda: shows_change(
+                                rs, key_h, CKA_LABEL, label, "ro-setattr-changed"
+                            ),
+                        )
                         raise
             finally:
                 close_session_quietly(rs.raw, ro_sh)
@@ -546,7 +552,7 @@ class TestROTokenObjectMutation:
 
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = "ro-copy-test"
+        label = new_label().decode()  # a copy gets it too
         key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -562,26 +568,25 @@ class TestROTokenObjectMutation:
                 found = _find_ours(rs, ro_sh, label)
                 assert len(found) >= 1, "Token object not found in RO session"
                 try:
-                    copy_object(
-                        rs.raw,
-                        ro_sh,
-                        found[0],
-                        {CKA_LABEL: "ro-copy-result", CKA_TOKEN: True},
-                    )
+                    copy_object(rs.raw, ro_sh, found[0], {CKA_TOKEN: True})
                     assert False, "C_CopyObject succeeded on token object in RO session"
                 except AssertionError as e:
                     if not isinstance(e, CkrAssertionError):
                         raise
                     what = "copy of a token object to the token in a read-only session"
-                    xfail_poor_code(e, label=what, kind="policy", inherit_mechanism=False)
-                    if not is_known_error(e, _RO_MUTATION_REJECT_RVS) and not is_clean_refusal(e):
+                    # CKR_GENERAL_ERROR: the refusal may be right, and only the code is poor.
+                    if (
+                        e.rv != CKR_GENERAL_ERROR
+                        and not is_known_error(e, _RO_MUTATION_REJECT_RVS)
+                        and not is_clean_refusal(e)
+                    ):
                         raise
-                    classify_negative_rv(
-                        e.rv,
+                    judge_wrong_refusal(
+                        e,
                         _RO_MUTATION_REJECT_RVS,
+                        function="C_CopyObject",
                         label=what,
-                        operation="C_CopyObject",
-                        kind="policy",
+                        happened=lambda: left_with_label(rs, label, key_h, CKA_TOKEN),
                     )
             finally:
                 close_session_quietly(rs.raw, ro_sh)

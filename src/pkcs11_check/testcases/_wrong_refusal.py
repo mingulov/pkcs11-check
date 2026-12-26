@@ -139,6 +139,20 @@ def told_as(rs: Any, handle: int, attribute: int, forbidden: bool) -> str | None
     return f"{name} reads as {str(told).upper()} now" if told is forbidden else ""
 
 
+def shows_change(
+    rs: Any, handle: int, attribute: int, before: str, after: str, *, session: int | None = None
+) -> str | None:
+    """`Look` for a change of a text or a value. Only a value that was read is a proof."""
+    try:
+        told = read_or_none(rs.raw, rs.sh if session is None else session, handle, attribute)
+    except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
+        return None
+    if told == before.encode():
+        return ""
+    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+    return f"{name} reads as {after!r} now" if told == after.encode() else None
+
+
 def left_with_label(rs: Any, label: str, known: int, attribute: int) -> str | None:
     """`Look` for an object that a refused call made with the ``label`` of the object ``known``.
 
