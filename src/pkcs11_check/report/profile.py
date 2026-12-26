@@ -44,6 +44,7 @@ from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.provenance import unknown_contract
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
 from pkcs11_check.report.profile_requirements import requirements_document, requirements_lines
+from pkcs11_check.report.profile_validation import validation_lines
 
 _PROGRAM = "pkcs11-check-report profile"
 _EXECUTION_LIMIT_LABELS = {
@@ -338,6 +339,8 @@ def _render_text(
                     print(f"{label}  {line}")
                 for line in _field_lines(view, compact=not metadata_details):
                     print(f"{label}  {line}")
+                for line in validation_lines(view):
+                    print(f"{label}  {line}")
                 if (diagnostic := view.get("diagnostic_summary")) is not None:
                     for line in _completion_diagnostics(diagnostic):
                         print(f"{label}  {line}")
@@ -360,6 +363,8 @@ def _render_text(
         for line in _discovery_lines(view, compact=not metadata_details):
             print(line)
         for line in _field_lines(view, compact=not metadata_details):
+            print(line)
+        for line in validation_lines(view):
             print(line)
         for line in _admission_summary(view):
             print(line)

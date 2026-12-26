@@ -320,6 +320,25 @@ When the field is absent, the reporter does not infer a reason. A malformed
 or inconsistent diagnostic is omitted with exit 2, without erasing independently
 valid call receipts or counters.
 
+## Read validation indicators
+
+An attempt can have `validation`, a list with one record per completed or
+refused call, taken from the property `pkcs11_validation_v1`. It is separate
+from `observations`, so a match with a missing indicator is still a match.
+
+| Field | Meaning |
+| --- | --- |
+| `operation`, `mechanism_id`, `operation_ckr` | The call and its own return code. All are null in a record that only lists validation objects. |
+| `indicators[*].source` | `session_flags` and `object_flags` are the standard ways, `nss_session_status` and `nss_object_status` the NSS interface. |
+| `indicators[*].ckr`, `written`, `value` | The raw answer. `ckr` is null if the module does not offer this way. `written` is false if the module returned `CKR_OK` and wrote nothing, which is different from the value 0. |
+| `indicators[*].state` | `reported` for flags; `indicated` or `not-indicated` for the NSS status; `unsupported`, `query-error` or `unknown`. |
+| `indicators[*].validations` | For flags, one status per entry of `validations.objects`: `indicated`, `not-indicated`, `ambiguous` if a bit belongs to several validations or only a part of the bits is set, `unknown` if the object does not tell its flag. |
+| `indicators[*].unmapped_bits`, `mapping_complete` | Set bits that no validation object names, and whether all objects told their flag. |
+| `path_comparison` | `same` or `different`, if the standard and the NSS way both answered. |
+
+The texts of a validation object come from the module and can identify it. Older
+reports have no such records and are read as before.
+
 ## Read the native call counters
 
 With `--results-json`, the text view adds a separate C-function section. In
