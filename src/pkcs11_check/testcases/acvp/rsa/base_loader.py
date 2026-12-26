@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA3_224,
@@ -119,6 +121,16 @@ def _pkcs11_pss_mgf(hash_alg: str, mask_function: str | None) -> int | None:
     if normalized_mask not in _PKCS11_EXPRESSIBLE_PSS_MASK_FUNCTIONS:
         return None
     return _HASH_TO_MGF.get(hash_alg)
+
+
+def with_legacy_mark(vectors: list[tuple[str, dict[str, Any]]]) -> list[Any]:
+    """The vectors as test parameters; those made for FIPS 186-2 or 186-4 get the legacy mark."""
+    return [
+        pytest.param(vec_id, vec, marks=pytest.mark.fips186_4_legacy)
+        if vec["algorithm"].endswith(("FIPS186-2", "FIPS186-4"))
+        else (vec_id, vec)
+        for vec_id, vec in vectors
+    ]
 
 
 def load_siggen_pkcs15_vectors() -> list[tuple[str, dict[str, Any]]]:

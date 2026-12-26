@@ -157,3 +157,9 @@ def list_tests_command(
     _emit_nodeids(nodeids)
     selection = match or marker or category or "all"
     _err.print(f"[dim]{len(nodeids)} node-ids matched ({selection})[/dim]")
+    if not nodeids:
+        _err.print(
+            "[yellow]Warning:[/yellow] the selection is empty. Nothing was checked, and "
+            "test ends with exit code 2 for it.",
+            soft_wrap=True,
+        )

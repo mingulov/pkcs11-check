@@ -84,6 +84,7 @@ from .types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
     CK_SLOT_INFO,
+    CK_TOKEN_INFO,
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
@@ -4283,6 +4284,18 @@ def get_slot_info(raw: RawPKCS11, slot_id: int) -> Mapping[str, Any]:
         },
         transient=("flags",),
     )
+
+
+def get_token_flags(raw: RawPKCS11, slot_id: int) -> int:
+    """C_GetTokenInfo -- returns the token flags; flags the module never wrote are a finding."""
+    info = _read_delivered(
+        "C_GetTokenInfo",
+        CK_TOKEN_INFO,
+        lambda pointer: raw.C_GetTokenInfo(slot_id, pointer),
+        {"flags": "flags"},
+        transient=("flags",),
+    )
+    return int(info["flags"])
 
 
 # --- v3.0 Message-based crypto ---

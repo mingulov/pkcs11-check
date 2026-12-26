@@ -345,6 +345,35 @@ pytest may collect an empty-parameter skip placeholder instead. Count
 neither generated exercises, placeholders, nor a dry listing as executed
 known-answer comparisons; check the vector IDs and the outcomes.
 
+A selection can be empty. `list-tests` then prints no node-id, exits 0 and warns on stderr that
+the selection is empty. `test` with the same selection runs nothing and ends with
+`0 tests matched the selection (nothing to run)` and exit code 2. A test that was selected and
+skipped is different: the report has it, with the reason.
+
+#### Checks about validations (`fips`)
+
+`--marker fips` selects the checks of what a module tells about its validations. PKCS#11 v3.2
+has two places for that, and these are all the checks with this marker:
+
+| Test file | What it checks | When it is skipped |
+|---|---|---|
+| `test_validation_objects.py` | `CKO_VALIDATION` objects can be searched for; their type, authority type, level and module ID can be read; they cannot be changed | All but the search: the token shows no `CKO_VALIDATION` object |
+| `test_session_validation_flags.py` | `C_GetSessionValidationFlags` writes the flags of the last operation, and each set bit is the `CKA_VALIDATION_FLAG` of a validation object | The module does not have the function, or it returns `CKR_FUNCTION_NOT_SUPPORTED` |
+
+Modules without these v3.2 features skip most of them, which is no fault. The marker selects
+tests. It says nothing about an approval, a FIPS mode or a validation of the module: a run does
+not certify FIPS or Common Criteria compliance, whatever its result. `TestFIPSMode` in
+`test_vendor_extensions.py` is not in the selection. It keeps its name for saved node-ids, but
+it is a smoke test that reads the token flags, and none of these tells a FIPS mode.
+
+`--marker fips186_4_legacy` is independent of that. It selects the RSA vectors that NIST ACVP
+made for FIPS 186-2 and FIPS 186-4, in `acvp/test_acvp_rsa.py` and
+`acvp/test_acvp_rsa_keygen.py`; those for FIPS 186-5 have no such marker. Without the ACVP files
+(`pkcs11-check fetch-data acvp`) the selection is empty. Old vectors are test data and no
+statement about an approval either.
+
+Your own test files can use both markers.
+
 ### Fast vs full: long-running test cases (`slow`)
 
 A small set of individually long-running cases (RSA-4096 ops/keygen, DSA/DH

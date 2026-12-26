@@ -72,6 +72,7 @@ from pkcs11_check.testcases.acvp.rsa.base_loader import (
     load_siggen_pss_vectors,
     load_sigver_pkcs15_vectors,
     load_sigver_pss_vectors,
+    with_legacy_mark,
 )
 from pkcs11_check.testcases.conftest import (
     import_rsa_public_key_negotiated,
@@ -184,7 +185,9 @@ def _xfail_rsa_siggen_runtime_reject(exc: AssertionError, mech_name: str) -> Non
 class TestRsaPkcs15:
     """RSA-PKCS#1 v1.5 signature tests."""
 
-    @pytest.mark.parametrize("vec_id,vec", _PKCS15_SIGN, ids=[v[0] for v in _PKCS15_SIGN])
+    @pytest.mark.parametrize(
+        "vec_id,vec", with_legacy_mark(_PKCS15_SIGN), ids=[v[0] for v in _PKCS15_SIGN]
+    )
     def test_rsa_pkcs15_sign_verify(
         self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]
     ) -> None:
@@ -244,7 +247,9 @@ class TestRsaPkcs15:
 class TestRsaPss:
     """RSA-PSS signature tests."""
 
-    @pytest.mark.parametrize("vec_id,vec", _PSS_SIGN, ids=[v[0] for v in _PSS_SIGN])
+    @pytest.mark.parametrize(
+        "vec_id,vec", with_legacy_mark(_PSS_SIGN), ids=[v[0] for v in _PSS_SIGN]
+    )
     def test_rsa_pss_sign_verify(
         self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]
     ) -> None:
@@ -399,7 +404,9 @@ def _pkcs15_sigver_operability(rs: Any, mech_name: str, key_bits: int) -> Operab
 class TestRsaSigVer:
     """RSA signature verification tests with valid/invalid vectors."""
 
-    @pytest.mark.parametrize("vec_id,vec", _PKCS15_VER, ids=[v[0] for v in _PKCS15_VER])
+    @pytest.mark.parametrize(
+        "vec_id,vec", with_legacy_mark(_PKCS15_VER), ids=[v[0] for v in _PKCS15_VER]
+    )
     def test_rsa_pkcs15_verify(
         self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]
     ) -> None:
@@ -464,7 +471,7 @@ class TestRsaSigVer:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_key)
 
-    @pytest.mark.parametrize("vec_id,vec", _PSS_VER, ids=[v[0] for v in _PSS_VER])
+    @pytest.mark.parametrize("vec_id,vec", with_legacy_mark(_PSS_VER), ids=[v[0] for v in _PSS_VER])
     def test_rsa_pss_verify(
         self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]
     ) -> None:

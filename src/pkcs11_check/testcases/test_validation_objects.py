@@ -37,7 +37,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import reject_or_classify
 
-pytestmark = [pytest.mark.object]
+pytestmark = [pytest.mark.fips, pytest.mark.object]
 
 # Known CKV_TYPE values
 _KNOWN_VALIDATION_TYPES = {
