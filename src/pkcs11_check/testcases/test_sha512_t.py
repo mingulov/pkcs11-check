@@ -3,13 +3,19 @@
 "CKM_SHA512_T has a parameter, a CK_MAC_GENERAL_PARAMS, which holds the value of t in bits",
 with 0 < t < 512 and not 384 (PKCS #11 v3.2, "Truncated digest"). For the HMAC and the
 derivation the standard has the same t in its tables, but does not say how the caller gives it.
-These tests give it in the same way. There a refusal is only on record; a wrong value fails.
+These tests give it in the same way. There a refusal of an allowed t is only on record; a wrong
+value fails. A forbidden t is judged as for the digest, once an allowed t has worked.
+
+The parameter of CKM_SHA512_T_HMAC_GENERAL is the length of the MAC in bytes. It cannot say t, so
+no test here asks it for a forbidden t.
 
 test_mech_negative.py asks for the digest and the HMAC without a parameter.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from collections.abc import Callable
 from ctypes import byref, c_ubyte
 from typing import Any
@@ -17,7 +23,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import xfail_as
-from pkcs11_check.raw.pack import PackedMechanism, mech_ulong
+from pkcs11_check.raw.pack import PackedMechanism, mech_simple, mech_ulong
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
@@ -71,6 +77,28 @@ _PARAMETER_REFUSED = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 
 def _give(t: int, mechanism: int) -> PackedMechanism:
     return mech_ulong(mechanism, t)
+
+
+def _judge_forbidden(rv: int, name: str, what: str, operation: str) -> None:
+    classify_negative_rv(
+        rv,
+        _PARAMETER_REFUSED,
+        label=f"{name} with {what}",
+        kind="metadata",
+        operation=operation,
+        mechanism=name,
+    )
+
+
+def _derived_template(t: int) -> dict[Any, Any]:
+    return {
+        CKA_CLASS: CKO_SECRET_KEY,
+        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+        CKA_VALUE_LEN: t // 8,
+        CKA_TOKEN: False,
+        CKA_SENSITIVE: False,
+        CKA_EXTRACTABLE: True,
+    }
 
 
 def _import_key(rs: Any, usage: dict[Any, Any]) -> int:
@@ -130,14 +158,7 @@ class TestDigest:
         if rv == CKR_OK:  # The refusal may come with the digest.
             operation, out, length = "C_Digest", (c_ubyte * 64)(), CK_ULONG(64)
             rv = rs.raw.C_Digest(rs.sh, to_ubyte_buf(b"abc"), 3, out, byref(length))
-        classify_negative_rv(
-            rv,
-            _PARAMETER_REFUSED,
-            label=f"CKM_SHA512_T with t = {t}",
-            kind="metadata",
-            operation=operation,
-            mechanism="CKM_SHA512_T",
-        )
+        _judge_forbidden(rv, "CKM_SHA512_T", f"t = {t}", operation)
 
 
 class TestHmac:
@@ -180,6 +201,43 @@ class TestHmac:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @pytest.mark.parametrize("operation", ["C_Sign", "C_Verify"])
+    @pytest.mark.parametrize("t", _NOT_ALLOWED)
+    def test_t_that_is_not_allowed(self, p11_raw_session: Any, t: int, operation: str) -> None:
+        rs = p11_raw_session
+        skip_unless_mechanism(rs, "SHA512_T_HMAC")
+        name, verify = "CKM_SHA512_T_HMAC", operation == "C_Verify"
+        if verify and not rs.has_mechanism_flag(CKM_SHA512_T_HMAC, int(CKF_VERIFY)):
+            pytest.skip(f"{name}: no CKF_VERIFY")
+        key = _import_key(rs, {CKA_VERIFY if verify else CKA_SIGN: True})
+        try:
+            # An allowed t has to work first, or a refusal says nothing about t.
+            good, allowed = _give(256, CKM_SHA512_T_HMAC), hmac_sha512_t(256, _KEY, _MESSAGE)
+            args = (rs.raw, rs.sh, key, CKM_SHA512_T_HMAC, _MESSAGE)
+            if verify:
+                accepted = _unspecified_parameter(
+                    name, operation, lambda: verify_single(*args, allowed, mech_param=good)
+                )
+                require_verified(accepted, mechanism=CKM_SHA512_T_HMAC)
+            else:
+                _unspecified_parameter(name, operation, lambda: sign_single(*args, mech_param=good))
+
+            mech, step = _give(t, CKM_SHA512_T_HMAC), f"{operation}Init"
+            init = rs.raw.C_VerifyInit if verify else rs.raw.C_SignInit
+            rv = init(rs.sh, mech.byref(), key)
+            if rv == CKR_OK:  # The refusal may come with the first use.
+                step, data = operation, to_ubyte_buf(_MESSAGE)
+                if verify:
+                    # What a module has that only cuts SHA-512 to t bits.
+                    cut = hmac.new(_KEY, _MESSAGE, hashlib.sha512).digest()[: (t + 7) // 8]
+                    rv = rs.raw.C_Verify(rs.sh, data, len(_MESSAGE), to_ubyte_buf(cut), len(cut))
+                else:
+                    out, length = (c_ubyte * 64)(), CK_ULONG(64)
+                    rv = rs.raw.C_Sign(rs.sh, data, len(_MESSAGE), out, byref(length))
+            _judge_forbidden(rv, name, f"t = {t}", step)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
 
 class TestKeyDerivation:
     @pytest.mark.parametrize("t", [256, 160])
@@ -188,14 +246,7 @@ class TestKeyDerivation:
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA512_T_KEY_DERIVATION")
         name = "CKM_SHA512_T_KEY_DERIVATION"
-        attrs = {
-            CKA_CLASS: CKO_SECRET_KEY,
-            CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-            CKA_VALUE_LEN: t // 8,
-            CKA_TOKEN: False,
-            CKA_SENSITIVE: False,
-            CKA_EXTRACTABLE: True,
-        }
+        attrs = _derived_template(t)
         mech = _give(t, CKM_SHA512_T_KEY_DERIVATION)
         derived = 0
         base = _import_key(rs, {CKA_DERIVE: True})
@@ -220,3 +271,40 @@ class TestKeyDerivation:
             for key in (derived, base):
                 if key:
                     destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("t", [*_NOT_ALLOWED, None], ids=str)
+    def test_t_that_is_not_allowed(self, p11_raw_session: Any, t: int | None) -> None:
+        """None: no parameter at all, so there is no t."""
+        rs = p11_raw_session
+        skip_unless_mechanism(rs, "SHA512_T_KEY_DERIVATION")
+        name = "CKM_SHA512_T_KEY_DERIVATION"
+        base = _import_key(rs, {CKA_DERIVE: True})
+
+        def derive(mech: PackedMechanism) -> None:
+            derived = derive_key(
+                rs.raw,
+                rs.sh,
+                base,
+                CKM_SHA512_T_KEY_DERIVATION,
+                attrs=_derived_template(256),
+                mech_param=mech,
+            )
+            destroy_quietly(rs.raw, rs.sh, derived)
+
+        try:
+            # An allowed t has to work first, or a refusal says nothing about t.
+            good = _give(256, CKM_SHA512_T_KEY_DERIVATION)
+            _unspecified_parameter(name, "C_DeriveKey", lambda: derive(good))
+            rv: int = CKR_OK
+            try:
+                derive(
+                    mech_simple(CKM_SHA512_T_KEY_DERIVATION)
+                    if t is None
+                    else _give(t, CKM_SHA512_T_KEY_DERIVATION)
+                )
+            except CkrAssertionError as exc:
+                rv = exc.rv
+            what = "no parameter" if t is None else f"t = {t}"
+            _judge_forbidden(rv, name, what, "C_DeriveKey")
+        finally:
+            destroy_quietly(rs.raw, rs.sh, base)
