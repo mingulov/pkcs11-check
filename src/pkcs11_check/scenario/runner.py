@@ -331,9 +331,7 @@ def run(
             case.plan.needs_so_pin and SO in refused
         ):
             # Each more try could lock the token.
-            record = _case_record(
-                case, "incomplete", "the PIN was not accepted before"
-            )
+            record = _case_record(case, "incomplete", "the PIN was not accepted before")
         else:
             assert slot is not None
             record = _run_case(target, slot, case, refused, exact=exact, destructive=destructive)

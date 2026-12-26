@@ -564,3 +564,97 @@ def test_a_new_token_has_no_object_of_the_scenario() -> None:
         lambda *_: None
     )
     assert objects_left(notes) == []
+
+
+NESTED = '<Template><Attribute type="{}">{}</Attribute></Template>'
+TOKEN = '<Attribute type="TOKEN" value="{}"/>'
+MECHANISM = '<Mechanism><Type value="AES_ECB"/></Mechanism>'
+#: How each function makes a key from another one, and the template that the other key can have.
+FROM_KEY = {
+    "C_UnwrapKey": ("UnwrappingKey", "<WrappedKey/>", "", "UNWRAP_TEMPLATE"),
+    "C_UnwrapKeyAuthenticated": (
+        "UnwrappingKey", "<WrappedKey/>", "<AssociatedData/>", "UNWRAP_TEMPLATE",
+    ),
+    "C_DeriveKey": ("BaseKey", "", "", "DERIVE_TEMPLATE"),
+    "C_EncapsulateKey": ("PublicKey", "", "<Ciphertext/>", "ENCAPSULATE_TEMPLATE"),
+    "C_DecapsulateKey": ("PrivateKey", "", "<Ciphertext/>", "DECAPSULATE_TEMPLATE"),
+}  # fmt: skip
+
+
+def from_key(function: str, handle: str = "${Key}", template: str = "<Template/>") -> str:
+    name, before, after, _ = FROM_KEY[function]
+    text = f'{SESSION}{MECHANISM}<{name} value="{handle}"/>{before}{template}{after}'
+    return pair(function, text, '<Key value="${New}"/>')
+
+
+def key_with(template: str) -> str:
+    return pair("C_GenerateKey", SESSION + GENERATE + template, KEY)
+
+
+def last_of(*steps: str, destructive: bool = False) -> tuple[str, ScenarioModule]:
+    module = ScenarioModule()
+    return run(module, OPEN, *steps, destructive=destructive)[-1][1].status, module
+
+
+@pytest.mark.parametrize("function", FROM_KEY)
+def test_a_template_in_the_key_can_put_the_new_object_on_the_token(function: str) -> None:
+    nested = key_with(NESTED.format(FROM_KEY[function][3], TOKEN.format("true")))
+    status, module = last_of(nested, from_key(function))
+    assert status == "incomplete"
+    assert module.calls(function) == []
+    status, module = last_of(nested, from_key(function), destructive=True)
+    assert status == "passed"
+    # Only the new object: the key with the template is one of the session.
+    assert [arguments[1] for arguments in module.calls("C_DestroyObject")] == [5002]
+    explicit = from_key(function, template=STORED.format("false"))
+    assert last_of(nested, explicit)[0] == "passed"
+
+
+@pytest.mark.parametrize("function", FROM_KEY)
+def test_a_key_without_such_a_template_stores_nothing(function: str) -> None:
+    kind = FROM_KEY[function][3]
+    for template in ("<Template/>", NESTED.format(kind, TOKEN.format("false")),
+                     NESTED.format(kind, '<Attribute type="ENCRYPT" value="true"/>')):  # fmt: skip
+        assert last_of(key_with(template), from_key(function))[0] == "passed"
+
+
+@pytest.mark.parametrize("function", FROM_KEY)
+def test_nobody_knows_the_templates_of_a_key_that_was_found(function: str) -> None:
+    found = "${Object.Object[0]}"
+    module = ScenarioModule()
+    last = run(module, OPEN, search("x"), from_key(function, found))[-1][1]
+    assert last.status == "incomplete"
+    assert "--destructive" in last.reason
+    assert "CKA_TOKEN" in last.reason
+    explicit = from_key(function, found, STORED.format("false"))
+    assert last_of(search("x"), explicit)[0] == "passed"
+
+
+def test_a_template_stays_with_the_key() -> None:
+    nested = NESTED.format("UNWRAP_TEMPLATE", TOKEN.format("true"))
+    deeper = NESTED.format(
+        "UNWRAP_TEMPLATE", f'<Attribute type="DERIVE_TEMPLATE">{TOKEN.format("true")}</Attribute>'
+    )
+    later = pair("C_SetAttributeValue", f'{SESSION}<Object value="${{Key}}"/>{nested}')
+    unwrap, plain = from_key("C_UnwrapKey"), key_with("<Template/>")
+    session = STORED.format("false")
+    child = from_key("C_UnwrapKey", template=session)
+    for steps in (
+        (plain, later, unwrap),
+        (key_with(nested), copy(handle="${Key}"), from_key("C_UnwrapKey", "${Copy}")),
+        (plain, copy(nested, "${Key}"), from_key("C_UnwrapKey", "${Copy}")),
+        (key_with(deeper), child, from_key("C_DeriveKey", "${New}")),
+    ):
+        assert last_of(*steps)[0] == "incomplete"
+    assert last_of(plain, child, from_key("C_DeriveKey", "${New}"))[0] == "passed"
+
+
+def test_a_token_that_is_a_name_in_such_a_template_can_be_true() -> None:
+    read = '<Template><Attribute type="PRIVATE" {}/></Template>'
+    asked = SESSION + FIRST + read.format('length="1"')
+    flag = pair("C_GetAttributeValue", asked, read.format('value="${B}"'))
+    module = ScenarioModule()
+    module.attributes[int(std.CKA_PRIVATE)] = b"\x00"
+    nested = key_with(NESTED.format("DERIVE_TEMPLATE", TOKEN.format("${B}")))
+    done = run(module, OPEN, search("x"), flag, nested, from_key("C_DeriveKey"))
+    assert done[-1][1].status == "incomplete"

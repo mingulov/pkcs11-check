@@ -11,7 +11,7 @@ import re
 import sys
 from collections.abc import Callable, Mapping
 from ctypes import byref, sizeof
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pkcs11_check.raw import pack, types_std
@@ -21,6 +21,7 @@ from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.scenario.calls import (
     CHANGING_OBJECTS,
     CREATING,
+    FROM_KEY,
     STORING,
     WITH_PIN,
     Parameter,
@@ -175,6 +176,8 @@ class _Made:
     session: int
     may_be_on_token: bool
     may_be_private: bool
+    #: A template inside this key can put the objects on the token that are made from it.
+    may_store: bool
     #: For the report.
     origin: dict[str, Any]
 
@@ -182,8 +185,9 @@ class _Made:
 class Interpreter:
     """Runs one plan on one loaded module.
 
-    ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running, and
-    ``note`` before a PIN is used and after it was accepted, and each token object that is made or removed.
+    ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running,
+    ``note`` before a PIN is used and after it was accepted, and each token object that is made or
+    removed.
     """
 
     def __init__(
@@ -382,10 +386,28 @@ class Interpreter:
             on_token = any(each is None or self._integer(each) != 0 for each in values)
             if step.function == "C_CopyObject" and not values:
                 # A copy is where its original is.
-                original = self._made.get(self._integer(_known(step.arguments["Object"])))
+                original = self._made_by(step, "Object")
                 on_token = original is None or original.may_be_on_token
+            elif step.function in FROM_KEY and not values:
+                key = self._made_by(step, FROM_KEY[step.function])
+                on_token = key is None or key.may_store
             found.append(on_token)
         return found
+
+    def _made_by(self, step: Step, parameter: str) -> _Made | None:
+        """What is known of the object that a request names, if the scenario made it."""
+        return self._made.get(self._integer(_known(step.arguments[parameter])))
+
+    def _may_store(self, step: Step, template: tuple[Attribute, ...]) -> bool:
+        """Can a template inside of a new key put later objects on the token?"""
+        if any(_stores_later(each) for each in template):
+            return True
+        source = "Object" if step.function == "C_CopyObject" else FROM_KEY.get(step.function)
+        if source is None:
+            return False
+        # The new key can have got its templates from the other one.
+        other = self._made_by(step, source)
+        return other is None or other.may_store
 
     def _check_storing(self, step: Step) -> None:
         if step.function not in STORING or not (new := sum(self._on_token(step))):
@@ -393,7 +415,8 @@ class Interpreter:
         if not self._settings.destructive:
             raise UnresolvedError(
                 "the call can put an object on the token, which may take the place of another "
-                "one: give --destructive to allow it"
+                "one: give --destructive to allow it, or write CKA_TOKEN false in the template "
+                "of the call"
             )
         if self._stored + new > MAX_TOKEN_OBJECTS:
             raise UnresolvedError(f"a scenario can make {MAX_TOKEN_OBJECTS} token objects at most")
@@ -828,6 +851,8 @@ class Interpreter:
 
     def _follow(self, step: Step, rv: int, call: _Call) -> None:
         """Keep up with the sessions, the login and the objects of the scenario."""
+        if step.function == "C_SetAttributeValue":
+            self._change_object(step, call.arguments[1])
         if rv != OK:
             return
         function = step.function
@@ -877,6 +902,13 @@ class Interpreter:
         if made is not None and made.may_be_on_token:
             self._note({"object_removed": made.origin})
 
+    def _change_object(self, step: Step, handle: int) -> None:
+        """Whatever the call returned: a part of the template can be in the key now."""
+        made, template = self._made.get(handle), step.arguments["Template"]
+        assert isinstance(template, tuple)
+        if made is not None and any(_stores_later(each) for each in template):
+            self._made[handle] = replace(made, may_store=True)
+
     def _add_objects(self, step: Step, call: _Call) -> None:
         """Keep what the templates say of the new objects. A crash can come at any time."""
         outputs = [each.name for each in step.parameters if each.kind == "new"]
@@ -896,7 +928,8 @@ class Interpreter:
             }
             if handle:
                 private = given.get(int(types_std.CKA_PRIVATE)) != 0
-                self._made[handle] = _Made(call.arguments[0], on_token, private, origin)
+                may_store = self._may_store(step, template)
+                self._made[handle] = _Made(call.arguments[0], on_token, private, may_store, origin)
             if handle and on_token:
                 self._stored += 1
                 self._note({"object_made": origin})
@@ -1018,6 +1051,12 @@ def _makes_bytes(step: Step) -> bool:
     """The step gives the result of a key: a signature, not a digest or a random number."""
     makes = any(each.kind == "out" and each.name != "Digest" for each in step.parameters)
     return makes and step.function != "C_GetOperationState"
+
+
+def _stores_later(attribute: Attribute) -> bool:
+    """The attribute is a template that has a CKA_TOKEN which is not surely false."""
+    nested = attribute.nested or ()
+    return any(value != 0 for value in token_values(nested)) or any(map(_stores_later, nested))
 
 
 def _is_context_login(step: Step) -> bool:

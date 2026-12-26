@@ -188,6 +188,16 @@ CREATING = frozenset(
 #: modules keep one object for each class and CKA_ID, and some tokens have fixed places for keys.
 STORING = CREATING | {"C_SetAttributeValue"}
 
+#: They make an object from a key, and the parameter of that key. A template inside the key, such
+#: as CKA_UNWRAP_TEMPLATE, is added to the one of the call.
+FROM_KEY = {
+    "C_UnwrapKey": "UnwrappingKey",
+    "C_UnwrapKeyAuthenticated": "UnwrappingKey",
+    "C_DeriveKey": "BaseKey",
+    "C_EncapsulateKey": "PublicKey",
+    "C_DecapsulateKey": "PrivateKey",
+}
+
 _INPUTS = frozenset(
     "handle slot bool flags CKU CKM CKS bytes text pin label state template mechanism".split()
 )

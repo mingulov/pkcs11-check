@@ -115,6 +115,8 @@ class ScenarioModule:
         return OK
 
     _CreateObject = _CopyObject = _GenerateKey = _new_object
+    _UnwrapKey = _DeriveKey = _EncapsulateKey = _DecapsulateKey = _new_object
+    _UnwrapKeyAuthenticated = _new_object
 
 
 def _fill(array: Any, count: Any, values: Any) -> int:
