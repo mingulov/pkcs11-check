@@ -840,7 +840,11 @@ Merge rules (merge-time behavior, distinct from assembly-time rules above):
   -- base identity (including `present`), optional leaves, or selection
   values (version-vote disagreement rejects at the prior stamp gate) --
   merge raises and the merge is rejected; disagreement never silently picks
-  a winner.
+  a winner. The message names the fields that differ and, for `framework`, the
+  versions of each shard. A shard that was started with one version and resumed
+  with another has the results of both, so it merges only with shards that have
+  the same `used_versions`, and not with a shard that ran with the later version
+  alone. Run it again without `--resume`, with the version of the other shards.
 - The `status: mixed` marker covers only the some-missing case: the shards
   carrying provenance agree, but at least one merged payload carries no
   provenance at all (neither synthetic shape carries one). The

@@ -1384,6 +1384,43 @@ def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, 
             fetched.pop("fetched_at", None)
 
 
+def shard_difference(blocks: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """What differs between the ``provenance`` blocks of the named shards, or None."""
+    keys = {name: provenance_compare_key(block) for name, block in blocks.items()}
+    fields = sorted({field for key in keys.values() for field in key})
+    values = list(keys.values())
+    differing = [
+        field for field in fields if any(each.get(field) != values[0].get(field) for each in values)
+    ]
+    if not differing and all(each == values[0] for each in values):
+        return None
+    text = f"shard provenance differs in {', '.join(differing)}"
+    if "framework" not in differing:
+        return text
+    used = {name: versions_used(block.get("framework")) for name, block in blocks.items()}
+    named = {
+        name: ", ".join(str(each["version"]) if each else "not recorded" for each in versions)
+        or "not recorded"
+        for name, versions in used.items()
+    }
+    if len(set(named.values())) == 1:  # the same version, found in another way
+        sources = {
+            name: ", ".join(str(each.get("source")) for each in versions if each)
+            for name, versions in used.items()
+        }
+        named = {name: f"{version} (from {sources[name]})" for name, version in named.items()}
+    text += ". pkcs11-check versions that ran the tests: "
+    text += "; ".join(f"{name}: {versions}" for name, versions in named.items())
+    if any(len(versions) > 1 or None in versions for versions in used.values()):
+        text += (
+            ". A shard that was resumed with another version keeps both. "
+            "Run it again without --resume, with the version of the other shards"
+        )
+    else:
+        text += ". Run all shards with one version"
+    return text
+
+
 def direct_shard_blocks(
     payloads: Sequence[Mapping[str, Any]], key: str
 ) -> Iterator[tuple[int, dict[str, Any]]]:

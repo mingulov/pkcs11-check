@@ -241,8 +241,17 @@ def test_shards_of_two_versions_are_refused_as_before(run: _Run, tmp_path: Path)
     payload = json.loads((other / "results.json").read_text(encoding="utf-8"))
     payload["provenance"]["framework"] = {"used_versions": [A, B]}
     (other / "results.json").write_text(json.dumps(payload), encoding="utf-8")
-    with pytest.raises(ValueError, match="provenance differs"):
+    with pytest.raises(ValueError, match="provenance differs") as caught:
         merge_shard_dirs([run.out, other], tmp_path / "merged")
+    error = str(caught.value)
+    assert "framework" in error and "test_data" not in error
+    assert "out: v1; other: v1, v2-dirty" in error
+    assert "again without --resume" in error
+    payload["provenance"]["framework"] = B
+    (other / "results.json").write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="out: v1; other: v2-dirty") as caught:
+        merge_shard_dirs([run.out, other], tmp_path / "merged")
+    assert "--resume" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
