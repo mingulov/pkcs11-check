@@ -549,7 +549,7 @@ from pkcs11_check.provenance import (
     mixed_versions,
     note_data_used,
     note_version_used,
-    with_versions_used,
+    provenance_report,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
@@ -3134,7 +3134,9 @@ def _exit_code_for_no_pending_units(
                     attempt_history=state.attempt_history,
                     recovery_events=state.recovery_events,
                     collection_failure_path=collection_failure_sidecar_path(state_file),
-                    provenance_record=parent_provenance_record,
+                    provenance_record=provenance_report(
+                        parent_provenance_record["framework"], state.versions_used, state.run_ids
+                    ),
                 )
                 if wrote_report_jsonl or report_config.jsonl_path.exists():
                     coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
@@ -3419,7 +3421,9 @@ def _write_final_reports(
                     attempt_history=state.attempt_history,
                     recovery_events=state.recovery_events,
                     collection_failure_path=collection_failure_sidecar_path(state_file),
-                    provenance_record=parent_provenance_record,
+                    provenance_record=provenance_report(
+                        parent_provenance_record["framework"], state.versions_used, state.run_ids
+                    ),
                 )
                 if wrote_report_jsonl or report_config.jsonl_path.exists():
                     merged_details = _build_per_unit_details_from_record_sources(
@@ -3957,14 +3961,6 @@ def _run_isolated_pytest_units_impl(
         )
         state.run_ids = known_run_ids([*state.run_ids, run_id_value])
         save_run_state(state_file, state)
-    # The report names the versions and the runs that ran its tests, which this one may not have.
-    parent_provenance_record = (
-        with_versions_used(parent_provenance_record, state.versions_used)
-        or parent_provenance_record
-    )
-    parent_provenance_record.pop("run_ids", None)
-    if state.run_ids:
-        parent_provenance_record["run_ids"] = state.run_ids
     if resume and (versions := mixed_versions(state.versions_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run are from different versions of "

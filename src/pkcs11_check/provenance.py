@@ -242,6 +242,18 @@ def with_versions_used(
     return {**provenance, "framework": framework, "written_by": dict(writer)}
 
 
+def provenance_report(
+    framework: Mapping[str, Any],
+    used: Sequence[dict[str, Any] | None] | None,
+    run_ids: Sequence[str],
+) -> dict[str, Any]:
+    """The ``ProvenanceReport`` of a run that ``framework`` writes and the others ran."""
+    record = with_versions_used({"framework": dict(framework)}, used) or {}
+    if run_ids:
+        record["run_ids"] = list(run_ids)
+    return {"$report_type": "ProvenanceReport", **record}
+
+
 def known_run_ids(value: object) -> list[str]:
     """The run IDs in ``value``, each once; nothing if it is no list of them."""
     if not isinstance(value, list):
