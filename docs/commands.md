@@ -422,7 +422,7 @@ uv run pkcs11-check scenario case.xml --module /path/to/module.so --output-file 
 uv run pkcs11-check scenario --report report.json
 ```
 
-Runs the calls of an XML file in the format of the OASIS PKCS#11 Profiles and compares the answers, see [Call scenarios](scenarios.md).
+Runs the calls of an XML file in the format of the OASIS PKCS#11 Profiles and compares the answers, see [Call scenarios](scenarios.md). A file that can change or replace something on the token, also by storing a new object, needs `--destructive`.
 
 ## Test vector data
 
