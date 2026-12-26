@@ -499,6 +499,7 @@ from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
     after_tests,
     progress_file_for,
+    read_progress,
     running_test,
     settle,
     timeout_exit_was_due,
@@ -1874,6 +1875,10 @@ def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> li
 #: however short the limit of a single test is.
 _AFTER_TESTS_MIN_SECONDS = 60
 
+#: What a test process gets above the limit that its running test sets for itself. The process
+#: ends itself before that, unless the hang keeps it from doing so.
+_OWN_LIMIT_MARGIN_SECONDS = 60
+
 
 def _wait_for_child(
     proc: subprocess.Popen[bytes],
@@ -1881,11 +1886,12 @@ def _wait_for_child(
     cmd: list[str],
     env: Mapping[str, str] | None,
 ) -> None:
-    """``proc.wait`` with a shorter limit once the test process says that no test is left.
+    """``proc.wait`` with the limit that fits what the test process says it is doing.
 
-    Raises ``subprocess.TimeoutExpired`` as ``wait`` does. The limit after the tests is
-    twice the per-test ``--timeout`` and at least :data:`_AFTER_TESTS_MIN_SECONDS`; without
-    that option or a progress file there is the one limit only.
+    Raises ``subprocess.TimeoutExpired`` as ``wait`` does. A running test with a time limit of
+    its own (``pytest.mark.timeout``) gets all of it. Once no test is left, the limit is twice
+    the per-test ``--timeout`` and at least :data:`_AFTER_TESTS_MIN_SECONDS`. Without that option
+    or a progress file there is the one limit only.
     """
     progress = (env or {}).get(PROGRESS_ENV)
     try:
@@ -1897,15 +1903,25 @@ def _wait_for_child(
         return
     deadline = time.monotonic() + timeout
     limited = False
+    with_more_time: Any = None
     while True:
         remaining = max(0.0, deadline - time.monotonic())
         try:
             proc.wait(timeout=min(1.0, remaining))
             return
         except subprocess.TimeoutExpired:
-            if remaining <= 1.0:
+            said = read_progress(Path(progress))
+            own = said.get("own_limit")
+            test = (said.get("nodeid"), own)
+            if isinstance(own, int | float) and test != with_more_time:  # once for each test
+                with_more_time = test
+                allowed = own + _OWN_LIMIT_MARGIN_SECONDS
+                if (budget := seconds_remaining()) is not None:  # of the whole run
+                    allowed = min(allowed, budget)
+                deadline = max(deadline, time.monotonic() + allowed)
+            elif remaining <= 1.0:
                 raise
-        if not limited and after_tests(Path(progress)):
+        if not limited and said.get("after_tests") is True:
             limited = True
             grace = max(2 * per_test, _AFTER_TESTS_MIN_SECONDS)
             deadline = min(deadline, time.monotonic() + grace)
@@ -2018,9 +2034,9 @@ def _run_subprocess_tee(
         _kill_process_tree(proc)
         proc.wait()
         _join_readers_bounded(threads, grace=max(0.0, deadline + 0.5 - time.monotonic()))
-    except KeyboardInterrupt:
-        # The child is detached (own session), so our SIGINT did not reach it:
-        # contain the tree before propagating, or it orphans.
+    except BaseException:
+        # The child is detached (own session), so our SIGINT did not reach it, and no
+        # error of ours does: contain the tree before propagating, or it orphans.
         _kill_process_tree(proc)
         proc.wait()
         _join_readers_bounded(threads, grace=_POST_EXIT_DRAIN_GRACE_S)

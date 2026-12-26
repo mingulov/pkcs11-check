@@ -203,7 +203,7 @@ def test_ec_boundary_curve_not_supported_is_a_conformant_refusal(
     assert _run_ec_node(node, raw) == "pass"
     assert raw.mechanism_info_calls == [(3, int(CKM_EC_KEY_PAIR_GEN))]
     assert raw.generate_calls == [(7, int(CKM_EC_KEY_PAIR_GEN), expected_der)]
-    assert raw.destroy_calls == [(7, 0), (7, 0)]
+    assert raw.destroy_calls == []  # nothing was made
 
 
 def test_ec_boundary_successful_handles_are_cleaned_before_classification() -> None:
@@ -222,7 +222,7 @@ def test_ec_boundary_unexpected_recipe_exception_propagates() -> None:
     raw = RaisingRaw(int(CKR_OK))
     with pytest.raises(RuntimeError, match="raw boundary failure"):
         boundary.TestECKeySizeBoundary().test_ec_below_min_is_refused(_ec_session(raw))
-    assert raw.destroy_calls == [(7, 0), (7, 0)]
+    assert raw.destroy_calls == []  # nothing was made
 
 
 def test_non_ec_curve_not_supported_remains_a_noncanonical_refusal() -> None:

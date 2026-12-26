@@ -537,6 +537,10 @@ def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None
                 out = _stream_text(exc.stdout) + rest_out
                 err = _stream_text(exc.stderr) + rest_err
                 timed_out = True
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
         # Fold the grandchild's C_* traffic into this probe child's globals; a
         # grandchild whose counters never arrived (crash/timeout/corrupt) counts
         # one lost probe (fw#73). The legacy accumulators this also updates are

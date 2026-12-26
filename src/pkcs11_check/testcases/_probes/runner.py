@@ -1378,6 +1378,12 @@ def _launch_probe(
                 err += f"\n{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}{limit_note}\n"
                 err += f"{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC
+            except BaseException:
+                # Without this the end of the ``with`` waits for a child that may never end,
+                # for example when the time limit of the test breaks off the wait.
+                proc.kill()
+                proc.wait()
+                raise
 
         # A non-negative exit code alone cannot tell "the module called exit() from inside
         # the PKCS#11 call" apart from "Python raised and died normally" -- both arrive

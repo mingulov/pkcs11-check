@@ -462,9 +462,9 @@ def run_login_probe_subprocess(
             returncode = process.wait()
             raw_out, raw_err = b"", b""
             timed_out = True
-        except KeyboardInterrupt:
-            # run() parity: Ctrl-C kills the direct child instead of orphaning
-            # it; the interrupt propagates (no verdict on an aborted probe).
+        except BaseException:
+            # run() parity: Ctrl-C and any error kill the direct child instead of
+            # orphaning it, and propagate (no verdict on an aborted probe).
             process.kill()
             process.wait()
             raise

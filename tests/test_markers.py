@@ -11,7 +11,15 @@ import pytest
 
 from pkcs11_check.markers import MARKER_DEFINITIONS
 
-_BUILTIN_MARKERS = {"parametrize", "skip", "skipif", "usefixtures", "xfail", "filterwarnings"}
+_BUILTIN_MARKERS = {
+    "timeout",
+    "parametrize",
+    "skip",
+    "skipif",
+    "usefixtures",
+    "xfail",
+    "filterwarnings",
+}
 _MARKER_PATTERN = re.compile(r"pytest\.mark\.([A-Za-z_][A-Za-z0-9_]*)")
 
 
@@ -91,7 +99,7 @@ class TestMarkerDefinitions:
         testcases_dir = Path(__file__).resolve().parents[1] / "src" / "pkcs11_check" / "testcases"
         used = {
             marker
-            for path in testcases_dir.glob("test_*.py")
+            for path in testcases_dir.rglob("test_*.py")
             for marker in _MARKER_PATTERN.findall(path.read_text(encoding="utf-8"))
             if marker not in _BUILTIN_MARKERS
         }
