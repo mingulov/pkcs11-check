@@ -10,6 +10,7 @@ It prints facts and no verdict, one JSON object for each line, and no content of
 
 * ``VIEW_NOT_MADE:``  the call that refused an object, with its code
 * ``VIEW_IDS:``       whether certificate and private key have the same CKA_ID
+* ``VIEW_THEIRS:``    the same for a pair that was on the token before, if none could be made
 * ``VIEW_PUBLIC:`` / ``VIEW_USER:``  what `look` sees without and with the login
 * ``VIEW_NO_STEP:``   a logout or a second login that was refused, with its code
 * ``VIEW_LEFT:``      how many of the objects may still be there at the end, or null: not known
@@ -26,11 +27,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
 
 from pkcs11_check.raw.bootstrap import login_user, logout
+from pkcs11_check.raw.der import decode_ec_point, encode_ec_point
 from pkcs11_check.raw.pack import PackedAttribute, attr_bool, attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -53,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKA_MODULUS,
     CKA_PRIVATE,
     CKA_PUBLIC_EXPONENT,
+    CKA_PUBLIC_KEY_INFO,
     CKA_TOKEN,
     CKA_VALUE,
     CKM_EC_KEY_PAIR_GEN,
@@ -60,7 +64,9 @@ from pkcs11_check.raw.types_std import (
     CKO_CERTIFICATE,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
+    CKR_TEMPLATE_INCONSISTENT,
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import (
@@ -75,9 +81,13 @@ from pkcs11_check.testcases.x509.conftest import _build_cert_template
 
 NOT_MADE, IDS = "VIEW_NOT_MADE:", "VIEW_IDS:"
 PUBLIC, USER, LEFT = "VIEW_PUBLIC:", "VIEW_USER:", "VIEW_LEFT:"
-NO_STEP = "VIEW_NO_STEP:"
+NO_STEP, THEIRS = "VIEW_NO_STEP:", "VIEW_THEIRS:"
 #: So many certificates of others are read, where the token has none of ours.
 _SAMPLE = 4
+#: So many certificates of others are compared with the keys until one has its private key.
+_MOST_COMPARED = 8
+#: A module may refuse a search for an attribute that its keys do not have.
+_NO_SUCH_ATTRIBUTE = (CKR_ATTRIBUTE_TYPE_INVALID, CKR_TEMPLATE_INCONSISTENT)
 _KEYS = {"private": CKO_PRIVATE_KEY, "public": CKO_PUBLIC_KEY}
 
 
@@ -112,6 +122,15 @@ class Own:
     doubt: bool = False
     #: Since a logout a handle may be that of another object.
     logged_out: bool = False
+
+
+@dataclass
+class Theirs:
+    """A certificate and a private key of somebody else, with the same public key."""
+
+    ident: bytes
+    #: Public values by which a key is known, for each attribute the forms that are right.
+    public: dict[int, tuple[bytes, ...]]
 
 
 def _tell(mark: str, facts: object) -> None:
@@ -222,11 +241,109 @@ def make(raw: Any, slot: int, sh: int, own: Own, *, pair: bool) -> None:
     public, private, mechanism = _make_pair(raw, slot, sh, own)
     own.certificate = _certificate_for(_public_key(raw, sh, public, mechanism))
     certificate = _make_certificate(raw, sh, own)
-    one, other = (read_or_none(raw, sh, handle, CKA_ID) for handle in (certificate, private))
+    facts, ident = _compare_ids(raw, sh, certificate, private)
+    _tell(IDS, facts)
+    own.ident = ident or own.ident
+
+
+def _compare_ids(raw: Any, sh: int, *handles: int) -> tuple[dict[str, Any], bytes | None]:
+    """Whether certificate and private key show one CKA_ID, and that of the certificate."""
+    one, other = (read_or_none(raw, sh, handle, CKA_ID) for handle in handles)
     known = one is not None and other is not None
     lengths = [None if each is None else len(each) for each in (one, other)]
-    _tell(IDS, {"equal": one == other if known else None, "lengths": lengths})
-    own.ident = one or own.ident
+    return {"equal": one == other if known else None, "lengths": lengths}, one
+
+
+def _public_values(certificate: bytes | None) -> dict[int, tuple[bytes, ...]]:
+    """What a key for this certificate shows of its public key. Nothing if it cannot be read."""
+    try:
+        public = x509.load_der_x509_certificate(certificate or b"").public_key()
+        encoded = public.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    except (ValueError, UnsupportedAlgorithm):
+        return {}
+    values: dict[int, tuple[bytes, ...]] = {}
+    if isinstance(public, rsa.RSAPublicKey):
+        modulus = public.public_numbers().n
+        values[int(CKA_MODULUS)] = (modulus.to_bytes((modulus.bit_length() + 7) // 8, "big"),)
+    if isinstance(public, ec.EllipticCurvePublicKey):
+        point = public.public_numbers()
+        encoded_point = encode_ec_point(point.x, point.y, (public.key_size + 7) // 8)
+        # The standard has the DER form. A module that shows the plain one means the same.
+        values[int(CKA_EC_POINT)] = (encoded_point, decode_ec_point(encoded_point))
+    values[int(CKA_PUBLIC_KEY_INFO)] = (encoded,)
+    return values
+
+
+def _has_public_value(
+    raw: Any, sh: int, handle: int, public: dict[int, tuple[bytes, ...]]
+) -> bool | None:
+    """Whether a key has this public key. None if nobody can tell."""
+    for attribute, right in public.items():
+        if shown := read_or_none(raw, sh, handle, attribute):
+            # One public key can have several encodings with its algorithm.
+            return shown in right or (None if attribute == CKA_PUBLIC_KEY_INFO else False)
+    return None
+
+
+def _private_key_for(raw: Any, sh: int, public: dict[int, tuple[bytes, ...]]) -> int | None:
+    """The token private key with this public key, by that value and nothing else."""
+    for attribute in (CKA_MODULUS, CKA_PUBLIC_KEY_INFO):
+        if attribute not in public:
+            continue
+        value = public[int(attribute)][0]
+        wanted = template(
+            attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY),
+            attr_bool(CKA_TOKEN, True),
+            attr_bytes(attribute, value),
+        )
+        try:
+            found = find_objects(raw, sh, wanted)
+        except CkrAssertionError as exc:
+            if exc.rv in _NO_SUCH_ATTRIBUTE:
+                continue
+            raise
+        for handle in found:  # A search may leave out what it does not understand.
+            if read_or_none(raw, sh, handle, attribute) == value:
+                return handle
+    return None
+
+
+def find_theirs(raw: Any, sh: int) -> Theirs | None:
+    """A pair that somebody stored, known by its public key and not by CKA_ID or a label.
+
+    It is told, and returned if its CKA_ID is worth a search without a login.
+    """
+    examined = 0
+    facts: dict[str, Any] = {}
+    theirs = None
+    kind = attr_ulong(CKA_CLASS, CKO_CERTIFICATE)
+    try:
+        for each in find_objects_exhaustive(raw, sh, template(kind, attr_bool(CKA_TOKEN, True))):
+            if examined == _MOST_COMPARED:
+                break
+            examined += 1
+            public = _public_values(_read(raw, sh, each, CKA_VALUE)[0])
+            private = _private_key_for(raw, sh, public)
+            if private is not None:
+                facts["ids"], ident = _compare_ids(raw, sh, each, private)
+                if facts["ids"]["equal"] and ident:
+                    theirs = Theirs(ident, public)
+                break
+    except CkrAssertionError as exc:
+        facts["refused"] = {"function": exc.operation or exc.called, "rv": exc.rv}
+    _tell(THEIRS, facts | {"examined": examined})
+    return theirs
+
+
+def _their_key(raw: Any, sh: int, theirs: Theirs, what: str) -> str:
+    """Whether a search for class and CKA_ID finds the key with the right public key."""
+    wanted = template(attr_ulong(CKA_CLASS, _KEYS[what]), attr_bytes(CKA_ID, theirs.ident))
+    answers = [_has_public_value(raw, sh, e, theirs.public) for e in find_objects(raw, sh, wanted)]
+    if True in answers:
+        return "found"
+    return "unsure" if None in answers else "none"
 
 
 def _value(raw: Any, sh: int, handle: int, wanted: bytes | None) -> dict[str, Any]:
@@ -247,13 +364,16 @@ def _key(raw: Any, sh: int, own: Own, what: str) -> str:
     return "unsure" if any(hides_the_label(*each) for each in answers) else "none"
 
 
-def look(raw: Any, sh: int, own: Own) -> dict[str, Any]:
+def look(raw: Any, sh: int, own: Own, theirs: Theirs | None = None) -> dict[str, Any]:
     """The state of the session, and what it shows. A search that is refused ends it."""
     info = CK_SESSION_INFO()
     rv = int(raw.C_GetSessionInfo(sh, byref(info)))
     facts: dict[str, Any] = {"state": int(info.state) if rv == CKR_OK else None, "state_rv": rv}
     kind: PackedAttribute = attr_ulong(CKA_CLASS, CKO_CERTIFICATE)
     try:
+        if theirs is not None:
+            facts["keys"] = {what: _their_key(raw, sh, theirs, what) for what in _KEYS}
+            return facts
         everybody = find_objects_exhaustive(raw, sh, template(kind, attr_bool(CKA_TOKEN, True)))
         facts["certificates"] = len(everybody)
         if "certificate" in own.made:
@@ -306,14 +426,14 @@ def _clean(raw: Any, sh: int, own: Own, ident: bytes) -> int:
     return max(len(labeled()), len(own.handles) - gone)
 
 
-def _view(raw: Any, sh: int, own: Own, pin: bytes | None) -> bool:
+def _view(raw: Any, sh: int, own: Own, pin: bytes | None, theirs: Theirs | None) -> bool:
     """Look without and with the login. Whether the module took the logout and the login."""
     function = "C_Logout"
     try:
         if pin is not None:
             own.logged_out = True  # perhaps also if the answer is an error
             logout(raw, sh)
-        _tell(PUBLIC, look(raw, sh, own))
+        _tell(PUBLIC, look(raw, sh, own, theirs))
         if pin is not None:
             function = "C_Login"
             login_user(raw, sh, CKU_USER, pin)
@@ -321,7 +441,7 @@ def _view(raw: Any, sh: int, own: Own, pin: bytes | None) -> bool:
         _tell(NO_STEP, {"function": function, "rv": exc.rv})
         return False
     if pin is not None:
-        _tell(USER, look(raw, sh, own))
+        _tell(USER, look(raw, sh, own, theirs))
     return True
 
 
@@ -329,13 +449,15 @@ def run(raw: Any, slot: int, sh: int, *, tag: str, pair: bool, pin: bytes | None
     """The user is logged in if there is a ``pin``."""
     own = Own(labels_of(tag), ident=secrets.token_bytes(16) if pair else b"")
     ident = own.ident
+    theirs: Theirs | None = None
     try:
         make(raw, slot, sh, own, pair=pair)
     except NotMadeError as exc:
         _tell(NOT_MADE, exc.facts)
+        theirs = find_theirs(raw, sh) if pair else None
     served = True
-    if "certificate" in own.made or not pair:
-        served = _view(raw, sh, own, pin)
+    if "certificate" in own.made or not pair or theirs is not None:
+        served = _view(raw, sh, own, pin, theirs)
     left: int | None = None
     try:
         left = _clean(raw, sh, own, ident)
