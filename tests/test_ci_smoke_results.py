@@ -191,8 +191,8 @@ def _check_smoke_step(jobs: dict[str, Any], job: str, step: dict[str, Any]) -> N
         assert "pkcs11-check test" not in info["run"]
         assert "check_smoke_results.py" not in info["run"]
     assert not jobs[job].get("continue-on-error") and not step.get("continue-on-error")
-    # The Windows job runs the meta suite in two parts; the smoke runs once, with part 1.
-    if job == "smoke-windows":
+    # These jobs run the meta suite in two parts; the smoke runs once, with part 1.
+    if job in ("smoke-windows", "meta-macos"):
         assert 1 in jobs[job]["strategy"]["matrix"]["part"]
         assert step["if"] == "matrix.part == 1"
     else:
