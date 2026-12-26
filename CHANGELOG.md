@@ -184,6 +184,12 @@ Now a failure:
 - An asynchronous call that reports success without a result.
 - A vector case blocked by an operation that the module left active and
   cannot cancel. The case then runs again on a new session.
+- A bad argument that ends the process behind a module, such as a daemon. It
+  counted as a refusal. Each probe with bad arguments makes two more calls for
+  this.
+- A module that reads past the end of a short signature, MAC, tag, ciphertext or
+  wrapped key. The genuine value now lies behind the short length, so this is
+  found in every run and not only by chance.
 
 Now an expected failure (xfail):
 
@@ -211,6 +217,8 @@ Now an expected failure (xfail):
 - `CKR_FUNCTION_FAILED` for a wrong PIN or a destroyed key.
 - `CKR_PIN_LOCKED` for a wrong PIN when the right PIN still works.
 - A device, memory or general error as the refusal of changed data.
+- A key asked for with the OID of X25519 or X448 that shows the curve name
+  `curve25519` or `curve448`. It was a failure.
 
 No longer a failure:
 
@@ -263,6 +271,14 @@ No longer a failure:
 - AES-GCM with a tag of 0 bits, which PKCS#11 allows. The text says that the
   output has no authentication.
 - A token that limits the length of one request, or that is slow.
+- `CKM_ML_DSA_EXTERNAL_MU` in the general sign tests, which now send the 64
+  bytes that it needs.
+- A module that asks for an OAEP decryption buffer of the size of the modulus,
+  and an imported ML-DSA key without a seed that shows an empty `CKA_SEED`.
+- A module that requires t for `CKM_SHA512_T_KEY_DERIVATION`. The generic
+  derive tests leave it to the tests of SHA-512/t.
+- An RSA key pair that is refused with several threads, and also for one thread
+  alone.
 
 Now skipped, or no longer skipped:
 
@@ -308,6 +324,13 @@ Now skipped, or no longer skipped:
   with a key-size range that no AES key fits; tests whose key import is
   refused, which now generate a key; login tests that stopped early; ECDSA
   key generation without `CKM_ECDSA_SHA256`.
+- No longer skipped or an xfail: many tests that need a key only as a means.
+  They no longer insist on AES-256, RSA-2048, P-256, ML-DSA-65 or ML-KEM-768.
+  If the token refuses that size, they use another one that it has, and the
+  report says so. This includes the KEM, buffer and output-length tests.
+  RSA-OAEP tests use SHA-256 where SHA-1 is refused. A refusal counts only for
+  the same request: a token that wants AES-256 for wrapping keys is still tested
+  with AES-128 elsewhere.
 
 Which tests run:
 
@@ -324,6 +347,12 @@ Which tests run:
   `--output`: the failed and crashed tests (at most 50), the totals, why the run
   is incomplete, and where the reports are. Before, a run with `--output json`
   showed none of it. In a log, names are no longer cut at 80 columns.
+- Ten tests of the `ENCRYPT_DATA` derivations that could not fail are gone.
+  The new comparisons replace them.
+- 72 tests that only looked whether the module lists a mechanism are removed.
+  They could only pass or skip. Another test calls each of these mechanisms,
+  except `CKM_RSA_PKCS_NULL`, `CKM_PKCS12_PBE_EXPORT` and
+  `CKM_PKCS12_PBE_IMPORT`.
 
 ### Changed reports and exit codes
 
@@ -377,6 +406,8 @@ Which tests run:
   with the name of that hash.
 - When two long values differ, the report shows where. A skip for a missing
   mechanism flag names the flag, for example `CKF_DERIVE`.
+- The wrap tests do not call five mechanisms whose parameter they cannot build,
+  such as `CKM_KIP_WRAP`, and say so. Before, they called them without it.
 - A refused signature or MAC of the module itself has the function and the
   reason in the report. Before, it was an unclassified failure.
 - When a device stops answering, the run waits for it once and not for every
@@ -393,6 +424,10 @@ Which tests run:
   data of another commit than the pinned one.
 - `differential` refuses results resumed from an older state file. Run again
   without `--resume`.
+- A note gives the median and the slowest of 100 `C_GetSessionInfo` calls.
+- After a run of the whole suite, `test` names the mechanisms that the token
+  lists and no test called: at most 20 by name. With `--output json`,
+  `coverage.json` has all of them.
 
 ### Added
 
@@ -410,6 +445,17 @@ Commands and options:
 - `test --worker-config FILE --workers N` shares the test files among several
   independent tokens of one module. `results.json` names the token of each
   file, and `lost_targets` when a token was lost.
+- `test --other-slot INDEX|URI` (also `P11TEST_OTHER_SLOT`, or `other_slot` in
+  a `--worker-config`) names a second token. New tests then check that
+  sessions, logins, objects, handles, operations and threads of the two stay
+  apart. Without it they are skipped. Its PINs are `P11TEST_OTHER_PIN` and
+  `P11TEST_OTHER_SO_PIN`. With `--destructive`, a test changes its user PIN
+  and sets it back, and with its SO PIN another one initializes it, which
+  erases it. `doctor` says when there is a slot for this.
+- `docs/commands.md` explains how to use several slots of one server as
+  workers.
+- The settings `stress_seconds` and `idle_seconds` repeat the tests with
+  threads and processes for longer, and let one test wait without calls.
 - `--expected-failures` compares a reviewed list with a run, without changing
   outcomes. `--fail-on-now-passing` fails when a listed case passes.
 - `pkcs11-check-report` writes `<provider>.fail.md` with every different text of
@@ -441,14 +487,22 @@ New checks. A module that passed before can fail or xfail them:
 - Every output reported with `CKR_OK` is really written.
 - Short output buffers, also for HMAC signing and multi-part AES.
 - `C_CopyObject` keeps the usage restrictions of the source key.
-- One attribute given twice with different values.
+- One attribute given twice with different values, now also `CKA_TOKEN`,
+  `CKA_PRIVATE` and `CKA_CLASS`. Accepting it is a deviation; an object that
+  then contradicts itself is a failure.
 - `CKA_DERIVE=FALSE` on the keys used in a derivation.
-- A session key handle after its session is closed.
+- Old handles of objects that ended with a destroy, a logout, a closed session
+  or another process, also inside a mechanism parameter or a saved operation.
+  None may reach a newer object.
 - Reference values for MD2, MD5, RIPEMD and GOST digests.
 - MACs that are too short or too long.
 - Nothing remains active after a cancel or a rejected DSA verification.
 - Empty AES-GCM and ChaCha20-Poly1305 messages.
 - Threads with their own sessions, and application mutex callbacks.
+- Threads that destroy objects and close sessions while other threads work.
+- Up to ten processes that use one token at the same time, with logins, token
+  objects and a killed process. A slow module gets fewer of them, or a skip that
+  names the `--timeout` it needs.
 - Secret keys created with no or a false `CKA_VALUE_LEN`.
 - RSA padding errors that `C_UnwrapKey` reveals.
 - ML-KEM seeds and vectors; bad post-quantum key imports.
@@ -471,7 +525,7 @@ New checks. A module that passed before can fail or xfail them:
   sizes of generated AES and post-quantum keys.
 - Imported and unwrapped keys with `CKA_ENCRYPT` or `CKA_DECRYPT` false, and
   the public key data of certificates.
-- Two live keys with the same handle.
+- Two live objects with the same handle, also after others were destroyed.
 - Asynchronous sessions of PKCS#11 v3.2: results, short buffers, closing a
   session with a pending operation, `C_AsyncGetID` and `C_AsyncJoin`.
 - Message signatures and `C_VerifySignature` with every signature family, also
@@ -482,6 +536,19 @@ New checks. A module that passed before can fail or xfail them:
   implementation. KEMs with ECDH and RSA keys.
 - Subject, issuer and serial number of certificates. A token certificate
   outlives its session.
+- Known answers for HSS, XMSS and XMSS^MT signatures. Wrong signatures must be
+  refused.
+- The one-time passwords of RFC 4226 for HOTP, and the pointers in the result
+  of HOTP, SecurID and ACTI.
+- `CKM_SHA512_T`, its HMAC and its key derivation, compared with FIPS 180-4.
+  All three must refuse t = 0, 384 and 512, and the derivation a call without
+  t.
+- Keys derived with the `ECB_ENCRYPT_DATA` and `CBC_ENCRYPT_DATA` mechanisms
+  of DES, DES3, ARIA, Camellia and SEED, compared with published ciphertext.
+- The results of `CKM_TLS_MASTER_KEY_DERIVE_DH`, `CKM_MD2_KEY_DERIVATION`,
+  `CKM_EC_KEY_PAIR_GEN_W_EXTRA_BITS` and `CKM_ML_DSA_EXTERNAL_MU_GEN`.
+- A new session must not continue an operation of a closed one. After a logout
+  only a wrong result fails.
 
 ### Fixed
 
@@ -512,6 +579,8 @@ New checks. A module that passed before can fail or xfail them:
 - HKDF vectors run in one process and are much faster.
 - Runs with many expected failures are faster. Two files with about 1000 of
   them needed 13 and 25 seconds of CPU instead of 90 and 177.
+- The AES-XTS probe with equal key halves gave no data unit number, so a
+  module could refuse it before it looked at the keys.
 - With `--slot` above 0, child processes used the first token and could spend
   its PIN attempts.
 - The destructive tests with a NULL PIN sent a fixed PIN as the old one. They
@@ -519,7 +588,8 @@ New checks. A module that passed before can fail or xfail them:
 - Tests that lock a PIN on purpose could use the first token of the module when
   `PKCS11_CHECK_TOKEN_CONF_ENV` was not set. They now skip.
 - Tests could delete or change objects of the user if the module's search
-  ignored the template.
+  ignored the template, or if a key of the user got the handle of a destroyed
+  one.
 - A module that reports mechanism flags unreliably silently lost tests.
 - A wrong key size in the mechanism information switched off cipher tests.
 - ChaCha20 and Salsa20 AEAD tests gave the nonce length in bytes. PKCS#11
@@ -583,6 +653,12 @@ New checks. A module that passed before can fail or xfail them:
 
 - Pull requests now also check a 32-bit Linux process and native Windows on
   ARM64, with a subset of the tests.
+- Pull requests also run selected tests on the released Haskoki and BouncyHSM
+  modules, on four tokens each, and on slot 0 of NSS. They reach about 100
+  mechanisms that no job tested before.
+- Pull requests test FreeHSM 2.11.0, a newer TesseraHSM, and NSS 3.135 beside
+  the 3.120 of Ubuntu. `scripts/check_module_versions.py` shows how old the
+  pinned modules are.
 
 ### Migration
 
