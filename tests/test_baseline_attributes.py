@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _profile_evidence as evidence
 from pkcs11_check.testcases import test_profiles
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._profile_evidence import Support
 from tests._scripted_objects import Attributes, ObjectStore, session, through_the_call_layer, ulong
 
@@ -123,7 +124,9 @@ def test_a_correct_module_has_no_finding_and_no_object_stays(
     results = {name: each["result"] for name, each in shown.items()}
     assert results.pop("CKA_ID") == results.pop("CKA_PROFILE_ID") == "not_applicable"
     assert set(results.values()) == {"delivered"}
-    assert (shown["CKA_VALUE"]["rv"], shown["CKA_VALUE"]["length"]) == (int(CKR_OK), 25)
+    # The value is a label, too.
+    value = shown["CKA_VALUE"]
+    assert (value["rv"], value["length"]) == (int(CKR_OK), len(new_label()))
 
 
 @pytest.mark.parametrize(
