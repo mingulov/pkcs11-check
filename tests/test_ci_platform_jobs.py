@@ -176,13 +176,11 @@ def test_linux_musl_checks_the_c_library_the_findings_and_the_counts() -> None:
 @pytest.mark.parametrize("system", ["s390x", "musl"])
 def test_the_container_jobs_name_files_that_exist(system: str) -> None:
     script = (_ROOT / f"scripts/ci_linux_{system}.sh").read_text(encoding="utf-8")
-    groups = re.findall(r"^\s*(\S*)/test_\{([\w,]+)\}\.py", script, flags=re.MULTILINE)
-    files = [
-        _ROOT / folder.replace("$tests", "src/pkcs11_check/testcases") / f"test_{name}.py"
-        for folder, names in groups
-        for name in names.split(",")
-    ]
-    assert len(files) > 25 and [file for file in files if not file.is_file()] == []
+    # Each argument is one path, with one group of names in braces or without.
+    command = re.sub(r"(?m)^#.*$", "", script).replace("$tests", "src/pkcs11_check/testcases")
+    paths = re.findall(r"(?<=\s)([\w/]+/test_\w*)(?:\{([\w,]+)\})?\.py(?=\s)", command)
+    files = [_ROOT / f"{head}{name}.py" for head, names in paths for name in names.split(",")]
+    assert len(files) > 30 and [file for file in files if not file.is_file()] == []
     # A name that no longer exists would leave nothing out, without a word.
     for file, test in re.findall(r"--deselect (\S+)::(\w+)", script):
         assert f"def {test}(" in (_ROOT / file).read_text(encoding="utf-8")
