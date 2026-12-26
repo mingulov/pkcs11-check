@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from ctypes import Structure
@@ -113,7 +114,7 @@ def read_token(raw: Any, raw_id: int, *, with_slot_info: bool) -> TokenRead:
         token_ckrs=token_ckrs,
         slot_ckrs=slot_ckrs,
         changed=changed,
-        flags=None if flags is None else int.from_bytes(flags, "little"),
+        flags=None if flags is None else int.from_bytes(flags, sys.byteorder),
         identity=identity,
     )
 

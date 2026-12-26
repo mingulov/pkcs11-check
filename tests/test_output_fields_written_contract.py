@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import itertools
+import sys
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -87,7 +88,7 @@ class FakeModule:
             elif isinstance(value, tuple):
                 data = bytes(value)
             else:
-                data = value.to_bytes(field.size, "little")
+                data = value.to_bytes(field.size, sys.byteorder)
             if f"or:{operation}.{member}" in self.quirks:
                 old = ctypes.string_at(base + field.offset, field.size)
                 data = bytes(a | b for a, b in zip(old, data))
@@ -206,7 +207,7 @@ class FakeModule:
             if self._writes(f"C_GetInterfaceList.{name}"):
                 field = getattr(ck.CK_INTERFACE, name)
                 ctypes.memmove(
-                    base + field.offset, (0x1000).to_bytes(field.size, "little"), field.size
+                    base + field.offset, (0x1000).to_bytes(field.size, sys.byteorder), field.size
                 )
         _put(count, 1)
         return ck.CKR_OK
@@ -223,7 +224,7 @@ class FakeModule:
             return
         full = ctypes.sizeof(ck.CK_ULONG)
         width = full // 2 if f"short:{output}" in self.quirks else full
-        data = handle.to_bytes(full, "little")[:width]
+        data = handle.to_bytes(width, sys.byteorder)
         if f"or:{output}" in self.quirks:
             old = ctypes.string_at(pointer, width)
             data = bytes(a | b for a, b in zip(old, data, strict=True))

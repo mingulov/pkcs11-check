@@ -66,7 +66,12 @@ def test_a_run_has_few_jobs_at_a_time(name: str) -> None:
     jobs = _workflow(_WORKFLOWS / name)["jobs"]
     first = {job for job, body in jobs.items() if "needs" not in body}
     later = set(jobs) - first
+    # A job that waits for one job of the second stage takes over its machine.
+    follows = {job: jobs[job]["needs"] for job in later if isinstance(jobs[job]["needs"], str)}
+    second = later - set(follows)
+    assert set(follows.values()) <= second and len(set(follows.values())) == len(follows)
+    assert all(_width(jobs[job]) <= _width(jobs[before]) for job, before in follows.items())
     # The second stage waits for all of the first one, so the two never overlap.
-    assert all(set(jobs[job]["needs"]) == first for job in later)
-    for stage in (first, later):
+    assert all(set(jobs[job]["needs"]) == first for job in second)
+    for stage in (first, second):
         assert sum(_width(jobs[job]) for job in stage) <= _MOST_JOBS, sorted(stage)

@@ -21,10 +21,10 @@ def _pe(machine: int) -> bytes:
     return bytes(head) + b"PE\0\0" + struct.pack("<H", machine)
 
 
-def _elf(bits: int, machine: int) -> bytes:
+def _elf(bits: int, machine: int, *, big_endian: bool = False) -> bytes:
     head = bytearray(64)
-    head[:6] = b"\x7fELF" + bytes((bits, 1))
-    struct.pack_into("<H", head, 18, machine)
+    head[:6] = b"\x7fELF" + bytes((bits, 2 if big_endian else 1))
+    struct.pack_into(">H" if big_endian else "<H", head, 18, machine)
     return bytes(head)
 
 
@@ -34,6 +34,8 @@ def _elf(bits: int, machine: int) -> bytes:
         ("windows-arm64", _pe(0xAA64), _pe(0x8664)),
         ("i386", _elf(1, 0x03), _elf(2, 0x3E)),
         ("armv7", _elf(1, 0x28), _elf(2, 0xB7)),
+        ("s390x", _elf(2, 0x16, big_endian=True), _elf(2, 0x3E)),
+        ("s390x", _elf(2, 0x16, big_endian=True), _elf(1, 0x16, big_endian=True)),
     ],
 )
 def test_only_the_claimed_cpu_type_passes(

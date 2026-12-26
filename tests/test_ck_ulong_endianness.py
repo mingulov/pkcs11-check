@@ -21,7 +21,22 @@ import re
 from collections import Counter
 from pathlib import Path
 
-TESTCASES = Path(__file__).resolve().parents[1] / "src" / "pkcs11_check" / "testcases"
+PACKAGE = Path(__file__).resolve().parents[1] / "src" / "pkcs11_check"
+TESTCASES = PACKAGE / "testcases"
+
+# Outside of the test cases: every line with a fixed "little", counted for each file.
+FIXED_ORDER_OUTSIDE_TESTCASES = {
+    # A string of bytes becomes a number and the same string again, so that one operation
+    # works on all of it. The order only has to be the same both times.
+    "core/vector_checks.py": 2,
+    "raw/forbidden_pages.py": 4 + 3,  # and the order of the kernel, which it looks up
+    "raw/mechanism_evidence.py": 2,
+    "raw/red_zones.py": 2 + 1,  # and a question for the order of the machine
+    # RFC 8439 and the first ChaCha20: the block counter is little-endian.
+    "raw/pack_mechanisms.py": 2,
+    # A docstring that warns of it.
+    "raw/pack.py": 1,
+}
 
 # Spec-mandated little-endian, not platform-dependent. Keep this list minimal and justified.
 SPEC_MANDATED_LITTLE_ENDIAN = {
@@ -104,3 +119,15 @@ def test_no_hardcoded_little_endian_ck_ulong_decodes() -> None:
         "spec-mandated line markers drifted from the pin set "
         f"(marked={sorted(marked)}, pinned={sorted(SPEC_MANDATED_LITTLE_ENDIAN_LINES)})"
     )
+
+
+def test_no_fixed_byte_order_outside_the_test_cases() -> None:
+    """A number of the module has the byte order of the machine here too."""
+    found: Counter[str] = Counter()
+    for path in PACKAGE.rglob("*.py"):
+        if path.is_relative_to(TESTCASES):
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if re.search(r"""["']little["']""", line):
+                found[path.relative_to(PACKAGE).as_posix()] += 1
+    assert dict(found) == FIXED_ORDER_OUTSIDE_TESTCASES

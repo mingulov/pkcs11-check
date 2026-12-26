@@ -781,3 +781,30 @@ jobs:
           docker run --rm --platform linux/386 --security-opt seccomp=unconfined \
             -e PYTHONUNBUFFERED=1 -v "$PWD:/src" -v "$RUNNER_TEMP/uv-cache:/uv-cache" "$IMAGE" \
             bash /src/scripts/ci_linux32.sh
+
+  linux-s390x:
+    # Big-endian numbers, which no other job has. GitHub has no such machine, so QEMU emulates
+    # the processor in a container. scripts/ci_linux_s390x.sh does the work inside it: the meta
+    # tests of layouts, byte order and memory, then 16 functional files with SoftHSM2.
+    # NOT run here: test vectors, probes in separate processes, and all other tests.
+    # It starts when the short job provider-tessera has ended, so that no more than 12 jobs
+    # run at a time.
+    needs: provider-tessera
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Registers QEMU 10.2.3 in the kernel.
+      BINFMT: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      # The multi-platform index. Debian has no cryptography that is new enough.
+      IMAGE: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Let the kernel start s390x programs
+        run: docker run --privileged --rm "$BINFMT" --install s390x
+      - name: Meta tests and SoftHSM2 run in a big-endian container
+        run: |
+          docker run --rm --platform linux/s390x --ulimit core=0 \
+            -e PYTHONUNBUFFERED=1 -v "$PWD:/src" "$IMAGE" \
+            bash /src/scripts/ci_linux_s390x.sh

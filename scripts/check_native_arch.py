@@ -6,7 +6,7 @@ the host image. ``platform.machine()`` cannot tell (it reports the machine, not 
 process), so this reads the machine field of the PE or ELF header of the running
 interpreter and of every module given, and the ctypes sizes of this process.
 
-Usage: python scripts/check_native_arch.py {windows-arm64,i386,armv7} FILE...
+Usage: python scripts/check_native_arch.py {windows-arm64,i386,armv7,s390x} FILE...
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ ARCHES: dict[str, tuple[str, int, int, int]] = {
     "windows-arm64": ("PE", 0xAA64, 8, 4),
     "i386": ("ELF32", 0x03, 4, 4),
     "armv7": ("ELF32", 0x28, 4, 4),
+    "s390x": ("ELF64", 0x16, 8, 8),
 }
 
 
@@ -31,14 +32,15 @@ def binary_machine(path: Path) -> tuple[str, int]:
         head = stream.read(64)
         if head[:4] == b"\x7fELF" and len(head) >= 20:
             bits = {1: "ELF32", 2: "ELF64"}.get(head[4])
-            if bits is not None and head[5] == 1:
-                return bits, struct.unpack_from("<H", head, 18)[0]
+            order = {1: "<H", 2: ">H"}.get(head[5])
+            if bits is not None and order is not None:
+                return bits, struct.unpack_from(order, head, 18)[0]
         elif head[:2] == b"MZ" and len(head) >= 64:
             stream.seek(struct.unpack_from("<I", head, 60)[0])
             signature = stream.read(6)
             if len(signature) == 6 and signature[:4] == b"PE\0\0":
                 return "PE", struct.unpack_from("<H", signature, 4)[0]
-    raise ValueError(f"not a PE or little-endian ELF file: {path}")
+    raise ValueError(f"not a PE or ELF file: {path}")
 
 
 def wrong_files(arch: str, files: list[Path]) -> list[str]:
