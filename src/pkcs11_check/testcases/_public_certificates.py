@@ -13,17 +13,22 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.probe_lines import take
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.types_std import CKS_RO_PUBLIC_SESSION, CKS_RW_PUBLIC_SESSION
+from pkcs11_check.raw.types_std import (
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKS_RO_PUBLIC_SESSION,
+    CKS_RW_PUBLIC_SESSION,
+)
 from pkcs11_check.testcases._own_objects import named
 from pkcs11_check.testcases._probes import public_view as child
-from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases.conftest import skip_refused
+from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, skip_refused
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 _LABEL = "Public Certificates Token profile"
@@ -35,6 +40,7 @@ _MARKS = {
     "ids": child.IDS,
     "public": child.PUBLIC,
     "user": child.USER,
+    "no_step": child.NO_STEP,
     "left": child.LEFT,
 }
 
@@ -49,18 +55,23 @@ def facts_in(stdout: str) -> dict[str, Any]:
 
 
 def public_view(rs: Any, p11_config: Any, *, pair: bool) -> dict[str, Any]:
-    """Run the probe, and remove what a process that ended early left on the token."""
+    """Run the probe, and remove what its process left on the token.
+
+    The limit is given, because `run_probe` may start a probe without one a second time. With
+    the same tag that one could read the certificate of the first.
+    """
     tag = f"p11chk-{secrets.token_hex(6)}"
     result = run_probe(
         "public_view",
         {"module_path": str(p11_config.module), "slot_id": p11_config.slot, "tag": tag}
         | {"pair": pair},
         pin=pin_from_config(p11_config),
+        timeout=default_probe_timeout(),
         interface=getattr(p11_config, "interface", "auto"),
     )
     facts = facts_in(result.stdout)
     if facts["left"] != 0:
-        _remove(rs, tag)
+        _remove(rs, tag, facts["left"] or 0)
     assert_subprocess_no_crash(
         result.returncode,
         result.stdout,
@@ -71,17 +82,45 @@ def public_view(rs: Any, p11_config: Any, *, pair: bool) -> dict[str, Any]:
     return facts
 
 
-def _remove(rs: Any, tag: str) -> None:
-    left = False
+def _remove(rs: Any, tag: str, told: int) -> None:
+    """Remove the objects with our labels. The probe ``told`` how many it could not remove."""
+    gone, left = 0, False
     try:
         for label in child.labels_of(tag).values():
             for handle in named(rs.raw, rs.sh, label):
-                destroy_quietly(rs.raw, rs.sh, handle)
+                gone += destroy_quietly(rs.raw, rs.sh, handle) == CKR_OK
             left = left or bool(named(rs.raw, rs.sh, label))
     except CkrAssertionError:  # audit-ok: a cleanup; the end of the probe is judged next
         left = True
-    if left:
-        note(f"token objects may be left: their labels begin with {tag}", _STANDARD)
+    if left or gone < told:
+        note(
+            f"token objects may be left: their labels begin with {tag}, or are not shown",
+            _STANDARD,
+        )
+
+
+def _refused_step(facts: dict[str, Any], function: str, open_question: str) -> dict[str, Any]:
+    """The record of a refused logout or login: an error of the module itself is a failure."""
+    rv = facts["no_step"]["rv"]
+    return {
+        "reason": "probe_incomplete" if is_refusal_without_a_reason(rv) else "not_operational",
+        "label": f"{_LABEL}: {function} of the test",
+        "operation": function,
+        "inherit_mechanism": False,
+        "expected": CKR_OK,
+        "actual": rv,
+        "summary": f"{open_question}: {function} returned {ckr_name(rv)}",
+    }
+
+
+def _is_refused(facts: dict[str, Any], function: str) -> bool:
+    return facts["no_step"] is not None and facts["no_step"]["function"] == function
+
+
+def _record_refused_login(facts: dict[str, Any]) -> None:
+    """The second login has a verdict of its own. What was seen before it is judged as well."""
+    if _is_refused(facts, "C_Login"):
+        record_as(**_refused_step(facts, "C_Login", "it is not known what the login shows"))
 
 
 def _contradiction(what: str, summary: str, **more: Any) -> NoReturn:
@@ -99,6 +138,11 @@ def _contradiction(what: str, summary: str, **more: Any) -> NoReturn:
 def _require_a_public_view(facts: dict[str, Any]) -> dict[str, Any]:
     """The view of a session that said that nobody is logged in, with a complete search."""
     view = facts["public"]
+    if view is None and _is_refused(facts, "C_Logout"):
+        open_question = "it is not known what is readable without a login"
+        if facts["no_step"]["rv"] == CKR_FUNCTION_NOT_SUPPORTED:
+            pytest.skip(f"{open_question}: C_Logout returned CKR_FUNCTION_NOT_SUPPORTED")
+        classify(**_refused_step(facts, "C_Logout", open_question))
     if view is None:
         fail_as(
             "probe_incomplete",
@@ -142,6 +186,8 @@ def _skip_not_made(facts: dict[str, Any], unknown: str) -> None:
 
 def _with_login(facts: dict[str, Any], shown: bool) -> str:
     """What the second look, with the login, says about an object that the first did not find."""
+    if _is_refused(facts, "C_Login"):
+        return "and the second login was refused"
     if facts["user"] is None:
         return "in the same session, in which nobody was logged in at any time"
     if "refused" in facts["user"]:
@@ -151,6 +197,7 @@ def _with_login(facts: dict[str, Any], shown: bool) -> str:
 
 def judge_certificate(facts: dict[str, Any]) -> None:
     """The certificate of the test is found and read without a login."""
+    _record_refused_login(facts)
     view = _require_a_public_view(facts)
     user = facts["user"] or {}
     if (more := user.get("certificates", 0) - view["certificates"]) > 0 and view.get("own"):
@@ -161,11 +208,12 @@ def judge_certificate(facts: dict[str, Any]) -> None:
             reference=_REFERENCE,
         )
     if facts["not_made"] is not None:
+        with_login = user.get("certificates", "an unknown number")
         read = sum(each == "same" for each in view["sample"])
         note(
             f"without a login {view['certificates']} token certificates were found and {read} of "
-            f"{len(view['sample'])} asked for were read; with it {user.get('certificates')} were "
-            "found",
+            f"{len(view['sample'])} asked for were read; with it {with_login} "
+            "were found",
             _STANDARD,
             reference=_REFERENCE,
         )
@@ -205,6 +253,7 @@ def judge_certificate(facts: dict[str, Any]) -> None:
 
 def judge_pair(facts: dict[str, Any]) -> None:
     """The certificate has the CKA_ID of its private key, and that finds a key without a login."""
+    _record_refused_login(facts)
     unknown = "it is not known whether the CKA_ID of a certificate finds its key without a login"
     _skip_not_made(facts, unknown)
     ids = facts["ids"]
