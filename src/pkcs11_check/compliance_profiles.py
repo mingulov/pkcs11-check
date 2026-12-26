@@ -19,13 +19,28 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
+    CKA_ID,
+    CKA_LABEL,
+    CKA_MODIFIABLE,
+    CKA_PRIVATE,
+    CKA_PROFILE_ID,
+    CKA_TOKEN,
+    CKA_UNIQUE_ID,
+    CKA_VALUE,
     CKM_HKDF_DATA,
     CKO_CERTIFICATE,
     CKO_DATA,
+    CKO_DOMAIN_PARAMETERS,
+    CKO_HW_FEATURE,
+    CKO_MECHANISM,
+    CKO_OTP_KEY,
     CKO_PRIVATE_KEY,
     CKO_PROFILE,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKO_TRUST,
+    CKO_VALIDATION,
     CKP_AUTHENTICATION_TOKEN,
     CKP_BASELINE_PROVIDER,
     CKP_COMPLETE_PROVIDER,
@@ -58,6 +73,71 @@ class ProfileRequirements:
     inherits_from: int | None = None
 
 
+# --- Attributes of the Baseline Provider (§5.1, condition 3) ------------------
+
+_KEYS = frozenset(int(c) for c in (CKO_PUBLIC_KEY, CKO_PRIVATE_KEY, CKO_SECRET_KEY, CKO_OTP_KEY))
+_STORAGE = _KEYS | {int(c) for c in (CKO_DATA, CKO_CERTIFICATE, CKO_TRUST, CKO_DOMAIN_PARAMETERS)}
+_ALL_CLASSES = _STORAGE | {
+    int(c) for c in (CKO_HW_FEATURE, CKO_MECHANISM, CKO_PROFILE, CKO_VALIDATION)
+}
+
+
+@dataclass(frozen=True)
+class AttributeContext:
+    """The objects that have an attribute, so that no other object is asked for it."""
+
+    attribute: int
+    #: The classes in whose tables the standard (v3.2, section 4) lists it.
+    object_classes: frozenset[int]
+    #: What else has to be true before a missing value means a missing feature.
+    precondition: str
+    source: str
+
+
+#: One readable attribute proves one line of this table for one object, never the profile.
+BASELINE_ATTRIBUTES: tuple[AttributeContext, ...] = (
+    AttributeContext(int(CKA_CLASS), _ALL_CLASSES, "any object", "common attributes"),
+    AttributeContext(int(CKA_TOKEN), _STORAGE, "a storage object", "storage objects"),
+    AttributeContext(
+        int(CKA_VALUE),
+        frozenset({int(CKO_DATA), int(CKO_CERTIFICATE), int(CKO_SECRET_KEY)}),
+        "data: any; certificate: empty is right if CKA_URL is not; secret key: readable only if "
+        "it is not sensitive and is extractable. Other keys have it for some key types only, and "
+        "domain parameters, OTP keys and clocks have one of their own meaning",
+        "data objects, certificate objects, secret key objects",
+    ),
+    AttributeContext(
+        int(CKA_ID),
+        _KEYS | {int(CKO_CERTIFICATE)},
+        "a key or an X.509 certificate; empty by default",
+        "key objects, certificate objects",
+    ),
+    AttributeContext(
+        int(CKA_PRIVATE),
+        _STORAGE,
+        "a storage object; no fixed default",
+        "storage objects",
+    ),
+    AttributeContext(
+        int(CKA_MODIFIABLE), _STORAGE, "a storage object; true by default", "storage objects"
+    ),
+    AttributeContext(
+        int(CKA_LABEL), _STORAGE, "a storage object; empty by default", "storage objects"
+    ),
+    AttributeContext(
+        # The profiles document calls it CKA_UNIQUE_IDENTIFIER.
+        int(CKA_UNIQUE_ID),
+        _ALL_CLASSES,
+        "any object of a module with PKCS#11 v3.0 or later; the token makes the value",
+        "common attributes",
+    ),
+    AttributeContext(
+        int(CKA_PROFILE_ID), frozenset({int(CKO_PROFILE)}), "a profile object", "profile objects"
+    ),
+)
+_BASELINE_ATTRIBUTE_IDS = frozenset(each.attribute for each in BASELINE_ATTRIBUTES)
+
+
 # --- Baseline Provider (§5.1) -------------------------------------------------
 
 _BASELINE_FUNCTIONS = frozenset(
@@ -86,6 +166,7 @@ BASELINE_PROVIDER = ProfileRequirements(
     profile_id=int(CKP_BASELINE_PROVIDER),
     profile_name="Baseline Provider",
     required_functions=_BASELINE_FUNCTIONS,
+    required_attributes=_BASELINE_ATTRIBUTE_IDS,
     required_object_classes=frozenset({int(CKO_PROFILE)}),
 )
 
@@ -105,6 +186,7 @@ EXTENDED_PROVIDER = ProfileRequirements(
             "C_Logout",
         }
     ),
+    required_attributes=_BASELINE_ATTRIBUTE_IDS,
     required_object_classes=frozenset({int(CKO_PROFILE)}),
     inherits_from=int(CKP_BASELINE_PROVIDER),
 )
@@ -130,6 +212,7 @@ AUTHENTICATION_TOKEN = ProfileRequirements(
             # Either C_Sign OR (C_SignUpdate + C_SignFinal) — handled in test.
         }
     ),
+    required_attributes=_BASELINE_ATTRIBUTE_IDS,
     required_object_classes=frozenset(
         {int(CKO_PROFILE), int(CKO_PRIVATE_KEY), int(CKO_PUBLIC_KEY)}
     ),
@@ -143,6 +226,7 @@ PUBLIC_CERTIFICATES_TOKEN = ProfileRequirements(
     profile_id=int(CKP_PUBLIC_CERTIFICATES_TOKEN),
     profile_name="Public Certificates Token",
     required_functions=_BASELINE_FUNCTIONS,
+    required_attributes=_BASELINE_ATTRIBUTE_IDS,
     required_object_classes=frozenset({int(CKO_PROFILE), int(CKO_CERTIFICATE)}),
     inherits_from=int(CKP_BASELINE_PROVIDER),
 )
@@ -154,6 +238,7 @@ HKDF_TLS_TOKEN = ProfileRequirements(
     profile_id=CKP_HKDF_TLS_TOKEN_VALUE,
     profile_name="HKDF TLS Token",
     required_functions=_BASELINE_FUNCTIONS | frozenset({"C_DeriveKey"}),
+    required_attributes=_BASELINE_ATTRIBUTE_IDS,
     required_object_classes=frozenset({int(CKO_PROFILE), int(CKO_DATA), int(CKO_SECRET_KEY)}),
     required_mechanisms=frozenset({int(CKM_HKDF_DATA)}),
     inherits_from=int(CKP_BASELINE_PROVIDER),
@@ -206,6 +291,8 @@ def lookup_profile(profile_id: int) -> ProfileRequirements | None:
 
 __all__ = [
     "AUTHENTICATION_TOKEN",
+    "AttributeContext",
+    "BASELINE_ATTRIBUTES",
     "BASELINE_PROVIDER",
     "CKP_COMPLETE_PROVIDER_VALUE",
     "CKP_HKDF_TLS_TOKEN_VALUE",
