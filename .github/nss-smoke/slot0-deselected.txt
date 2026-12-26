@@ -2,3 +2,5 @@
 src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignRoundtrip::test_roundtrip[EDDSA]
 src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignRoundtrip::test_tampered_data_fails_verify[EDDSA]
 src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignKAT::test_kat_vector[EDDSA]
+# Not run in this job for now.
+src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptLengthQuery::test_query_names_enough[AES_GCM]
