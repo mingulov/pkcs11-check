@@ -6,7 +6,6 @@ session vs token objects, CKA_PRIVATE enforcement, cross-session semantics.
 
 from __future__ import annotations
 
-import uuid
 from typing import Any
 
 import pytest
@@ -53,6 +52,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_it_happened,
     refuses_the_request,
@@ -68,11 +68,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.access
-
-
-def _ulabel(prefix: str = "vis") -> str:
-    """Generate a unique label to avoid collisions between tests."""
-    return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
 
 _DATA_OBJECT_SETUP_REJECT_RVS = (
@@ -173,7 +168,7 @@ class TestSessionObjectLifecycle:
         """Session object not visible in new session after original closes."""
         rs = p11_raw_session
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("sess-gone")
+        label = new_object_label()
 
         # Create session object in session 1, then close it
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
@@ -196,7 +191,7 @@ class TestSessionObjectLifecycle:
         """Session CKO_DATA object disappears when session closes."""
         rs = p11_raw_session
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("sess-data")
+        label = new_object_label()
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -214,7 +209,7 @@ class TestSessionObjectLifecycle:
     def test_session_object_exists_while_session_open(self, p11_raw_session: Any) -> None:
         """Session object is findable within the same session."""
         rs = p11_raw_session
-        label = _ulabel("sess-alive")
+        label = new_object_label()
         key = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False, CKA_LABEL: label})
         try:
             found = _find_by_label(rs.raw, rs.sh, label)
@@ -233,7 +228,7 @@ class TestTokenObjectPersistence:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("tok-persist")
+        label = new_object_label()
 
         # Session 1: create token object
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
@@ -259,7 +254,7 @@ class TestTokenObjectPersistence:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("tok-data")
+        label = new_object_label()
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -297,7 +292,7 @@ class TestTokenObjectPersistence:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("tok-val")
+        label = new_object_label()
         payload = b"data-integrity-check-12345"
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
@@ -359,7 +354,7 @@ class TestPrivateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("priv-hidden")
+        label = new_object_label()
 
         # Create a private token object while logged in
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
@@ -395,7 +390,7 @@ class TestPrivateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("pub-visible")
+        label = new_object_label()
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -447,7 +442,7 @@ class TestPrivateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("priv-afterlogin")
+        label = new_object_label()
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -491,8 +486,8 @@ class TestCrossSessionModification:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("xmod")
-        new_label = _ulabel("xmod-updated")
+        label = new_object_label()
+        new_label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -532,7 +527,7 @@ class TestCrossSessionModification:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("xval")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -624,7 +619,7 @@ class TestCrossSessionDestruction:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("xdestroy")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         h = 0
@@ -657,7 +652,7 @@ class TestCrossSessionDestruction:
         """Session object destroyed in session A is gone from session B."""
         rs = p11_raw_session
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("xdestroy-sess")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -693,7 +688,7 @@ class TestTokenPrivateInteraction:
     def test_public_session_obj_visible_same_session(self, p11_raw_session: Any) -> None:
         """TOKEN=False, PRIVATE=False object visible in same session."""
         rs = p11_raw_session
-        label = _ulabel("pub-sess")
+        label = new_object_label()
         h = _create_data_obj(rs.raw, rs.sh, label, b"pub-session", token=False, private=False)
         try:
             found = _find_data_by_label(rs.raw, rs.sh, label)
@@ -704,7 +699,7 @@ class TestTokenPrivateInteraction:
     def test_private_session_obj_visible_same_session(self, p11_raw_session: Any) -> None:
         """TOKEN=False, PRIVATE=True object visible in same logged-in session."""
         rs = p11_raw_session
-        label = _ulabel("priv-sess")
+        label = new_object_label()
         try:
             h = _create_data_obj(rs.raw, rs.sh, label, b"priv-session", token=False, private=True)
         except AssertionError as exc:
@@ -722,7 +717,7 @@ class TestTokenPrivateInteraction:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("pub-tok")
+        label = new_object_label()
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -752,7 +747,7 @@ class TestTokenPrivateInteraction:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("priv-tok")
+        label = new_object_label()
 
         sh1 = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -806,7 +801,7 @@ class TestSessionObjectCrossVisibility:
         """
         rs = p11_raw_session
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("sess-xvis")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -862,7 +857,7 @@ class TestSessionObjectCrossVisibility:
         """
         rs = p11_raw_session
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("sess-owner-close")
+        label = new_object_label()
 
         sh_b = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -888,7 +883,7 @@ class TestTokenObjectImmediateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("immed")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -911,7 +906,7 @@ class TestTokenObjectImmediateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("immed-key")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         try:
@@ -948,9 +943,7 @@ class TestTokenObjectImmediateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        prefix = _ulabel("multi")
-        count = 5
-        labels = [f"{prefix}-{i}" for i in range(count)]
+        labels = [new_object_label() for _ in range(5)]
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         handles: list[int] = []
@@ -984,7 +977,7 @@ class TestTokenObjectImmediateVisibility:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _ulabel("immed-destroy")
+        label = new_object_label()
 
         sh_a = _open_rw_session(rs.raw, rs.slot_id, pin_bytes)
         h = 0

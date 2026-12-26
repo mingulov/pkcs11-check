@@ -926,6 +926,8 @@ _REFUSE_NONDEFAULT: tuple[tuple[str, Any], ...] = (
     ("watch_memory", True),
     ("stress_seconds", 0),
     ("idle_seconds", 0),
+    ("lost_connection_cmd", None),
+    ("restore_connection_cmd", None),
     ("skip_unsupported", True),
     ("timeout_operation", 30),
 )

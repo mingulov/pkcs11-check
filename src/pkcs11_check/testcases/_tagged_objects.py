@@ -8,11 +8,11 @@ process that removes the objects with this tag, and nothing else.
 from __future__ import annotations
 
 import math
-import secrets
 from types import TracebackType
 from typing import Any, Self
 
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.testcases._object_labels import new_tag
 from pkcs11_check.testcases._probes.runner import run_probe, time_for_probes
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 
@@ -24,7 +24,7 @@ class TaggedObjects:
 
     def __init__(self, p11_config: Any) -> None:
         self._config = p11_config
-        self.tag = f"p11chk-{secrets.token_hex(5)}-"
+        self.tag = new_tag()
         self.all_removed = False
 
     def __enter__(self) -> Self:

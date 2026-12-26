@@ -13,7 +13,6 @@ We open the second session RW without re-logging.
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -45,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import open_alongside
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     skip_if_data_objects_unsupported,
@@ -52,10 +52,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.security
-
-
-def _unique_label(prefix: str = "conc") -> bytes:
-    return f"{prefix}-{uuid.uuid4().hex[:8]}".encode()
 
 
 def _open_second_session(rs: Any, *, read_only_ok: bool = True) -> int:
@@ -87,7 +83,7 @@ class TestConcurrentSessions:
         """Object created in session A with TOKEN=True is visible in session B."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = _unique_label("vis")
+        label = new_object_label().encode()
 
         key = gen_aes_key_or_xfail(
             rs,
@@ -116,7 +112,7 @@ class TestConcurrentSessions:
         """Destroying a token object in session A is reflected in session B."""
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = _unique_label("destr")
+        label = new_object_label().encode()
 
         key = gen_aes_key_or_xfail(
             rs,
@@ -154,7 +150,7 @@ class TestConcurrentSessions:
             pytest.skip("CKM_AES_KEY_GEN not supported")
         cipher = block_cipher_or_skip(rs)
 
-        label = _unique_label("use")
+        label = new_object_label().encode()
         plaintext = b"concurrent-test!" * 2  # 32 bytes
 
         key = gen_aes_key_or_xfail(
@@ -201,7 +197,7 @@ class TestConcurrentObjectCreation:
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         labels: list[bytes] = []
         for i in range(20):
-            label = _unique_label(f"rapid-{i}")
+            label = new_object_label().encode()
             labels.append(label)
             key = gen_aes_key_or_xfail(
                 rs,
@@ -225,8 +221,8 @@ class TestConcurrentObjectCreation:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
 
-        label_a = _unique_label("sA")
-        label_b = _unique_label("sB")
+        label_a = new_object_label().encode()
+        label_b = new_object_label().encode()
 
         key_a = gen_aes_key_or_xfail(
             rs,
@@ -271,7 +267,7 @@ class TestConcurrentDataObjects:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         skip_if_data_objects_unsupported(rs)
-        label = _unique_label("data")
+        label = new_object_label().encode()
 
         obj = create_object(
             rs.raw,

@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -173,7 +174,7 @@ class TestSessionObjectLifecycle:
         pin_bytes = get_pin_bytes(p11_config)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
-        label = "token-lifecycle-test"
+        label = new_object_label()
 
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
         if pin_bytes is not None:

@@ -53,6 +53,18 @@ class _Commands(LazyGroup):
             "Show PKCS#11 module information: version, interfaces, slots, mechanisms.",
         ),
         LazyCommand(
+            "cleanup",
+            "pkcs11_check.cli.cleanup_cmd",
+            "cleanup_command",
+            "List what earlier runs left on a token, and remove it with --remove.",
+        ),
+        LazyCommand(
+            "slot-events",
+            "pkcs11_check.cli.slot_events_cmd",
+            "slot_events_command",
+            "Watch one token leave its slot and come back, and report what the module tells.",
+        ),
+        LazyCommand(
             "list",
             "pkcs11_check.cli.list_cmd",
             "list_command",

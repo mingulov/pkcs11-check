@@ -141,10 +141,32 @@ The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a ca
 |---|---|---|---|---|
 | `stress_seconds` | `P11TEST_STRESS_SECONDS` | `0` | env > TOML | Each test with several threads or processes repeats its work for so many seconds. `0` does a few rounds. |
 | `idle_seconds` | `P11TEST_IDLE_SECONDS` | `0` | env > TOML | One test makes no call for so many seconds, and then the session, the login, a session object and an operation must still be there. `0` skips it. |
+| `lost_connection_cmd` | `P11TEST_LOST_CONNECTION_CMD` | none | env > TOML | One test runs this command, which stops the other side of the module, and then each call must return an error. Without it the test is skipped. |
+| `restore_connection_cmd` | `P11TEST_RESTORE_CONNECTION_CMD` | none | env > TOML | Starts the other side again after that test. |
 
 Faults that need two calls at the same moment can need thousands of rounds. The default finds the frequent ones and costs little; for the rare ones set `P11TEST_STRESS_SECONDS=60` and select the tests with `--marker stress`. A test uses at most half of `--timeout` for it, so raise that too for a longer run.
 
 A module that passes its calls on to a service can lose an application that is quiet for too long. Many such limits are 30 or 60 seconds, so `P11TEST_IDLE_SECONDS=90` finds most of them. The test needs a `--timeout` that is at least 30 seconds longer.
+
+### When the other side of a module goes away
+
+For a module that passes its calls on to a service or over a network, `test_lost_connection.py` checks what the application gets when that service is gone. It must get an error code. It must not be ended by `SIGPIPE`, and no call may wait without an end.
+
+```toml
+# pkcs11_check.toml
+lost_connection_cmd = "systemctl --user stop my-hsm-service"
+restore_connection_cmd = "systemctl --user start my-hsm-service"
+```
+
+What the commands must do:
+
+* `lost_connection_cmd` ends the other side, or the connection to it, before it returns. Nothing may start the service again at once: if all calls still work, the test is skipped and says so. If the service has a process for each connection, end that one too.
+* `restore_connection_cmd` starts it again and returns; the service goes on in the background. It must also work if the service still runs. Then the test waits up to 20 seconds until a session opens. Leave it out if something else starts the service again, or if you run only this test. Without the service, the later tests of the run fail.
+* Exit code 0 means that it worked. Any other code is reported as a mistake in the settings, not as a finding about the module.
+
+Each command is split into words and run without a shell, so `|`, `>`, `*` and `$NAME` have no effect; put such things into a script. On Windows write paths with `/`, or in single quotes. A command has 30 seconds. After that it is ended with everything that it started. It gets no PIN and no key from the environment, and what it prints is not shown.
+
+The calls are made in a process of their own. With the default `--timeout` of 180, a call that does not return for about a minute counts as a hang, so a module with a longer time limit of its own needs a higher `--timeout`. The setting is refused with `--isolation none`, with several workers and in planned shards, because other tests would lose their connection too.
 
 ## Memory next to the buffers of a call
 

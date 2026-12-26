@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import re
 import sys
-import uuid
 from ctypes import byref, c_ubyte
 from typing import Any
 
@@ -132,6 +131,7 @@ from pkcs11_check.testcases._login_state import (
     require_state,
     skip_if_random_wants_a_login,
 )
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -354,7 +354,7 @@ class TestLoginStateTransitions:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         key_h = 0
         # A label of its own: a run that failed may have left an object of this test.
-        label = f"after-logout-{uuid.uuid4().hex[:12]}"
+        label = new_object_label()
         tmpl = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: label})
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
@@ -520,7 +520,7 @@ class TestConcurrentSessionLogin:
                 _login_user_raw(rs.raw, s1, pin_bytes)
 
                 # Create a private session object in s1
-                label = "shared-login-test"
+                label = new_object_label()
                 key_h = gen_aes_key_or_xfail(
                     rs,
                     attrs={
@@ -551,7 +551,7 @@ class TestConcurrentSessionLogin:
             s2,
         ):
             key_h = 0
-            label = f"logout-shared-{uuid.uuid4().hex[:12]}"
+            label = new_object_label()
             tmpl = template_from_dict({CKA_CLASS: CKO_SECRET_KEY, CKA_LABEL: label})
             try:
                 _login_user_raw(rs.raw, s1, pin_bytes)
@@ -1251,7 +1251,7 @@ class TestLogoutEffects:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            label = f"priv-logout-{uuid.uuid4().hex[:12]}"
+            label = new_object_label()
             gen_aes_key_or_xfail(
                 rs,
                 attrs={
@@ -1286,7 +1286,7 @@ class TestLogoutEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        label = f"pub-logout-{uuid.uuid4().hex[:12]}"
+        label = new_object_label()
         wanted, made = None, 0
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
@@ -1342,10 +1342,9 @@ class TestLogoutEffects:
             try:
                 _login_user_raw(rs.raw, s1, pin_bytes)
 
-                nonce = uuid.uuid4().hex[:12]
-                priv_label = f"qc9b-priv-session-{nonce}"
-                pub_label = f"qc9b-pub-session-{nonce}"
-                tok_label = f"qc9b-priv-token-{nonce}"
+                priv_label = new_object_label()
+                pub_label = new_object_label()
+                tok_label = new_object_label()
                 priv_h = gen_aes_key_or_xfail(
                     rs,
                     128,
@@ -1716,7 +1715,7 @@ class TestSessionCloseEffects:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        label = "token-survives-close"
+        label = new_object_label()
         s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)

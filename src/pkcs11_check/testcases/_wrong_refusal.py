@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.classification import fail_as
+from pkcs11_check.core.leftovers import LABEL_PREFIX
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
@@ -53,7 +54,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
 )
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
-from pkcs11_check.testcases._own_objects import LABEL_PREFIX, recent_labels
+from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import recent_labels
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -338,7 +340,7 @@ def _stored_label(rs: Any, want: bytes) -> bytes | None:
 
     Shown by a control object. It gets a label of the same length, because blanks may be added.
     """
-    own = LABEL_PREFIX + secrets.token_hex(len(want)).encode()
+    own = (LABEL_PREFIX + secrets.token_hex(len(want))).encode()
     own = own[: max(len(want), len(LABEL_PREFIX) + 8)]
     wanted: dict[int, Any] = {
         CKA_CLASS: CKO_DATA,
@@ -402,7 +404,7 @@ def _left(rs: Any, want: bytes, known: tuple[int, ...], attribute: int) -> str |
 
 def _search_obeys(rs: Any) -> bool:
     """Whether a search for a label that nobody has finds nothing, so that a find is a proof."""
-    nobodys = LABEL_PREFIX + secrets.token_hex(8).encode()
+    nobodys = new_object_label().encode()
     try:
         return not find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: nobodys}))
     except (CkrAssertionError, AttributeError):  # refused, or there is no search

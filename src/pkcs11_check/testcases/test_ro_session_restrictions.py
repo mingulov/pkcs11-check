@@ -85,6 +85,7 @@ from pkcs11_check.testcases._genuine_data import (
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
@@ -554,6 +555,7 @@ class TestROTokenObjectMutation:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         label = new_label().decode()  # only an object that shows it is judged
+        changed = new_object_label()
         key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -570,7 +572,7 @@ class TestROTokenObjectMutation:
                 assert len(found) >= 1, "Token object not found in RO session"
                 seen = label_before(rs, key_h, label)
                 try:
-                    set_attributes(rs.raw, ro_sh, found[0], {CKA_LABEL: "ro-setattr-changed"})
+                    set_attributes(rs.raw, ro_sh, found[0], {CKA_LABEL: changed})
                     # Should not succeed
                     assert False, "C_SetAttributeValue succeeded on token object in RO session"
                 except AssertionError as e:
@@ -583,7 +585,7 @@ class TestROTokenObjectMutation:
                         function="C_SetAttributeValue",
                         label=what,
                         happened=lambda: shows_change(
-                            rs, key_h, CKA_LABEL, label, "ro-setattr-changed", seen=seen
+                            rs, key_h, CKA_LABEL, label, changed, seen=seen
                         ),
                     )
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
@@ -748,7 +750,7 @@ class TestROCryptoOperations:
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("CKM_SHA256_RSA_PKCS not supported")
-        label = "ro-verify-rsa-test"
+        label = new_object_label()
         pub_h, priv_h = _gen_ro_setup_rsa_keypair(
             rs,
             rs.sh,
@@ -921,6 +923,7 @@ class TestROWrapUnwrapRestrictions:
                 pytest.skip("No AES wrap mechanism supported")
 
         # Create wrapping key and target in RW session
+        wrapping_label = new_object_label()
         wrapping_key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -931,7 +934,7 @@ class TestROWrapUnwrapRestrictions:
                 CKA_UNWRAP: True,
                 CKA_EXTRACTABLE: True,
                 CKA_SENSITIVE: False,
-                CKA_LABEL: "ro-unwrap-wrapkey",
+                CKA_LABEL: wrapping_label,
             },
         )
         target_h = import_secret_key(
@@ -957,7 +960,7 @@ class TestROWrapUnwrapRestrictions:
             # Open RO session, find wrapping key, try unwrap with TOKEN=True
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: "ro-unwrap-wrapkey"})
+                tmpl = template_from_dict({CKA_LABEL: wrapping_label})
                 found = find_objects(rs.raw, ro_sh, tmpl)
                 assert len(found) >= 1, "Wrapping key not found in RO session"
                 try:
@@ -1006,6 +1009,7 @@ class TestROWrapUnwrapRestrictions:
             if not rs.has_mechanism("AES_CBC_PAD"):
                 pytest.skip("No AES wrap mechanism supported")
 
+        wrapping_label = new_object_label()
         wrapping_key_h = _gen_ro_setup_aes_key(
             rs,
             rs.sh,
@@ -1016,7 +1020,7 @@ class TestROWrapUnwrapRestrictions:
                 CKA_UNWRAP: True,
                 CKA_EXTRACTABLE: True,
                 CKA_SENSITIVE: False,
-                CKA_LABEL: "ro-unwrap-session-wrapkey",
+                CKA_LABEL: wrapping_label,
             },
         )
         key_bytes = os.urandom(16)
@@ -1041,7 +1045,7 @@ class TestROWrapUnwrapRestrictions:
 
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
-                tmpl = template_from_dict({CKA_LABEL: "ro-unwrap-session-wrapkey"})
+                tmpl = template_from_dict({CKA_LABEL: wrapping_label})
                 found = find_objects(rs.raw, ro_sh, tmpl)
                 assert len(found) >= 1, "Wrapping key not found in RO session"
                 attrs = {
