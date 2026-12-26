@@ -13,8 +13,9 @@ operation, asserts CKR != CKR_OK, then destroys the key.
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from ctypes import byref
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -25,6 +26,7 @@ from pkcs11_check.raw.ec import (
     encode_named_curve_parameters,
 )
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     attr_bytes,
     attr_ulong,
     mech_bytes,
@@ -34,6 +36,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.pack_mechanisms import mech_string_data
 from pkcs11_check.raw.recipes import (
+    create_object,
     cut_short,
     derive_key,
     destroy_quietly,
@@ -61,13 +64,24 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKF_DECRYPT,
+    CKF_DERIVE,
+    CKF_ENCRYPT,
+    CKF_SIGN,
+    CKF_UNWRAP,
+    CKF_VERIFY,
+    CKF_WRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM,
+    CKM_AES_CMAC,
     CKM_AES_ECB,
+    CKM_AES_ECB_ENCRYPT_DATA,
+    CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
     CKM_ECDSA,
@@ -75,6 +89,7 @@ from pkcs11_check.raw.types_std import (
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_RSA_PKCS,
     CKM_SHA256_HMAC,
+    CKO_DATA,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -82,6 +97,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
@@ -104,6 +120,7 @@ from pkcs11_check.testcases._key_type_contracts import (
     DERIVES_FROM_ANY_SECRET_KEY,
     wrong_secret_key_type,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -119,6 +136,7 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     is_known_error,
     reject_or_classify,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -395,6 +413,100 @@ def _import_wrong_secret_key_or_xfail(
         raise
 
 
+class _KeyUse(NamedTuple):
+    """A call that takes a key."""
+
+    #: The mechanism to use, or a skip.
+    mechanism: Callable[[RawSession], PackedMechanism]
+    #: The permissions that a real key needs.
+    allowed: tuple[int, ...]
+    #: Sends the call with the object to judge. A real key is there for the other argument.
+    send: Callable[[RawSession, PackedMechanism, int, int], int]
+
+
+def _start(function: str) -> Callable[[RawSession, PackedMechanism, int, int], int]:
+    def send(rs: RawSession, mech: PackedMechanism, key: int, _real: int) -> int:
+        return int(getattr(rs.raw, function)(rs.sh, mech.byref(), key))
+
+    return send
+
+
+def _mechanism(name: str, number: int, flag: int) -> Callable[[RawSession], PackedMechanism]:
+    def choose(rs: RawSession) -> PackedMechanism:
+        skip_unless_mechanism_flag(rs, name, flag)
+        return mech_simple(number)
+
+    return choose
+
+
+def _send_wrap(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
+    return wrap_key_rv(rs.raw, rs.sh, mech, key, real)
+
+
+def _send_wrapped(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
+    return wrap_key_rv(rs.raw, rs.sh, mech, real, key)
+
+
+def _made_by(rs: RawSession, make: Callable[[], int]) -> int:
+    try:
+        destroy_quietly(rs.raw, rs.sh, make())
+    except CkrAssertionError as exc:
+        return int(exc.rv)
+    return int(CKR_OK)
+
+
+def _send_unwrap(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
+    number = int(mech.ck.mechanism)
+    blob = wrap_key(rs.raw, rs.sh, real, real, number)
+    attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
+    return _made_by(rs, lambda: unwrap_key(rs.raw, rs.sh, key, blob, number, attrs))
+
+
+def _send_derive(rs: RawSession, mech: PackedMechanism, key: int, _real: int) -> int:
+    attrs = _DERIVED_GENERIC_SECRET_ATTRS
+    number = int(mech.ck.mechanism)
+    return _made_by(rs, lambda: derive_key(rs.raw, rs.sh, key, number, attrs, mech_param=mech))
+
+
+def _derivation(rs: RawSession) -> PackedMechanism:
+    skip_unless_mechanism_flag(rs, "AES_ECB_ENCRYPT_DATA", int(CKF_DERIVE))
+    return mech_string_data(CKM_AES_ECB_ENCRYPT_DATA, bytes(16))
+
+
+_KEY_USES = {
+    "C_EncryptInit": _KeyUse(
+        lambda rs: block_cipher_or_skip(rs, int(CKF_ENCRYPT)).packed(),
+        (CKA_ENCRYPT,),
+        _start("C_EncryptInit"),
+    ),
+    "C_DecryptInit": _KeyUse(
+        lambda rs: block_cipher_or_skip(rs, int(CKF_DECRYPT)).packed(),
+        (CKA_DECRYPT,),
+        _start("C_DecryptInit"),
+    ),
+    "C_SignInit": _KeyUse(
+        _mechanism("AES_CMAC", CKM_AES_CMAC, int(CKF_SIGN)), (CKA_SIGN,), _start("C_SignInit")
+    ),
+    "C_VerifyInit": _KeyUse(
+        _mechanism("AES_CMAC", CKM_AES_CMAC, int(CKF_VERIFY)),
+        (CKA_VERIFY,),
+        _start("C_VerifyInit"),
+    ),
+    "C_WrapKey": _KeyUse(
+        _mechanism("AES_KEY_WRAP", CKM_AES_KEY_WRAP, int(CKF_WRAP)), (CKA_WRAP,), _send_wrap
+    ),
+    "C_WrapKey (key to wrap)": _KeyUse(
+        _mechanism("AES_KEY_WRAP", CKM_AES_KEY_WRAP, int(CKF_WRAP)), (CKA_WRAP,), _send_wrapped
+    ),
+    "C_UnwrapKey": _KeyUse(
+        _mechanism("AES_KEY_WRAP", CKM_AES_KEY_WRAP, int(CKF_UNWRAP)),
+        (CKA_WRAP, CKA_UNWRAP),
+        _send_unwrap,
+    ),
+    "C_DeriveKey": _KeyUse(_derivation, (CKA_DERIVE,), _send_derive),
+}
+
+
 class TestWrongKeyType:
     """EncryptInit/SignInit with wrong key type must be rejected.
 
@@ -516,6 +628,39 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+    @pytest.mark.parametrize("function", list(_KEY_USES))
+    def test_data_object_is_no_key(self, p11_raw_session: RawSession, function: str) -> None:
+        """An object of CKO_DATA has a CKA_VALUE, but it is no key.
+
+        The same call with a real key follows, because a module that always refuses shows nothing.
+        """
+        rs = p11_raw_session
+        use = _KEY_USES[function]
+        call = function.split(" ")[0]
+        mechanism = use.mechanism(rs)
+        attrs = {CKA_TOKEN: False, CKA_EXTRACTABLE: True, **dict.fromkeys(use.allowed, True)}
+        real = gen_aes_key_or_xfail(rs, attrs=attrs)
+        data = 0
+        try:
+            data = create_object(
+                rs.raw,
+                rs.sh,
+                {CKA_CLASS: CKO_DATA, CKA_TOKEN: False, CKA_VALUE: bytes(range(16))},
+            )
+            rv = use.send(rs, mechanism, data, real)
+            classify_refusal(
+                rv,
+                (CKR_KEY_HANDLE_INVALID,),
+                label=f"{function}: a data object as the key",
+                operation=call,
+            )
+            control = use.send(rs, mechanism, real, real)
+            judge_valid_start(rs, control, call, int(mechanism.ck.mechanism))
+        finally:
+            for handle in (real, data):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
 
     def test_registry_encrypt_wrong_key_type(
         self, p11_raw_session: RawSession, mech_encrypt_entry: MechEntry
