@@ -328,8 +328,9 @@ all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CM
 
 Use `--marker` for a pytest marker expression (`-m`). Both `--match` and
 `--category` use pytest keyword matching (`-k`). A nonempty `--match` takes
-precedence over `--category`. For example, a keyword in a file name can
-match even when a test has no marker with that name. Preview the selection
+precedence over `--category`. For example, a keyword in the name of a file or
+of its folder (`security`, `x509`) can match even when a test has no marker
+with that name. Preview the selection
 with `list-tests` using the same module, slot and filters. A preview shows
 what can be collected. Check the report for what actually ran.
 
