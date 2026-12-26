@@ -38,7 +38,6 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    find_objects,
     gen_aes_key,
     gen_ec_keypair,
     gen_keypair,
@@ -96,8 +95,17 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
-from pkcs11_check.testcases._further_session import READ_ONLY, open_alongside
-from pkcs11_check.testcases._own_objects import DATA, P256, SECRET, OwnObjects, new_label
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._further_session import READ_ONLY, READ_WRITE, open_alongside
+from pkcs11_check.testcases._own_objects import (
+    DATA,
+    P256,
+    SECRET,
+    OwnObjects,
+    label_of,
+    named,
+    new_label,
+)
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
@@ -121,6 +129,8 @@ class _Maker:
     call: Callable[[int, Any], tuple[int, list[int]]]
     object_class: int = int(CKO_SECRET_KEY)
     other_class: int = int(CKO_DATA)
+    #: The label of the other key of a pair.
+    second_label: bytes = b""
 
     def make(self, session: int, label: bytes, *given: PackedAttribute) -> tuple[int, list[int]]:
         """Ask for an object with ``given``, and with what every object needs besides."""
@@ -242,7 +252,8 @@ class _Makers:
             needs = {CKA_MODULUS_BITS: 2048, CKA_PUBLIC_EXPONENT: b"\x01\x00\x01"}
         else:
             pytest.skip("no mechanism to generate an EC or RSA key pair")
-        rest = {CKA_TOKEN: False} | ({} if public else needs)
+        second_label = new_label()
+        rest = {CKA_TOKEN: False, CKA_LABEL: second_label} | ({} if public else needs)
         other = template(*(attr_auto(int(attr), value) for attr, value in rest.items()))
 
         def call(session: int, wanted: Any) -> tuple[int, list[int]]:
@@ -264,7 +275,8 @@ class _Makers:
 
         classes = int(CKO_PUBLIC_KEY), int(CKO_PRIVATE_KEY)
         classes = classes if public else classes[::-1]
-        return _Maker("C_GenerateKeyPair", needs if public else {}, call, *classes)
+        attrs = needs if public else {}
+        return _Maker("C_GenerateKeyPair", attrs, call, *classes, second_label)
 
     def _public(self, rs: Any) -> _Maker:
         return self._pair(rs, public=True)
@@ -366,7 +378,8 @@ class _Makers:
             rs.raw.C_EncapsulateKey, packed.byref(), public, after=(room, byref(size))
         )
         rv, secret = _Maker("C_EncapsulateKey", attrs, encapsulate).make(rs.sh, new_label())
-        self.helpers += secret
+        for each in secret:  # only the ciphertext is needed
+            destroy_quietly(rs.raw, rs.sh, each)
         expect_rv(rv, CKR_OK, operation="C_EncapsulateKey")
         call = _one(rs.raw.C_DecapsulateKey, packed.byref(), private, after=(room, size.value))
         return _Maker("C_DecapsulateKey", attrs, _keep(call, packed))
@@ -424,13 +437,32 @@ class _Conflict:
         return int.from_bytes(told, sys.byteorder) if told and len(told) <= 8 else None
 
     def _found(self, label: bytes, *more: PackedAttribute) -> list[int]:
-        wanted = template(attr_bytes(CKA_LABEL, label), *more)
-        found = find_objects(self.rs.raw, self.rs.sh, wanted)
-        return [h for h in found if read_or_none(self.rs.raw, self.rs.sh, h, CKA_LABEL) == label]
+        return named(self.rs.raw, self.rs.sh, label, *more)
 
     def _destroy(self, made: list[int]) -> None:
         for each in made:
             destroy_quietly(self.rs.raw, self.rs.sh, each)
+
+    def _still_ours(self, made: list[int], label: bytes) -> list[int]:
+        """Of the handles from before a logout, those that name an object of this test.
+
+        The logout ended the private ones, and the login after it may have given their numbers
+        to keys of the user.
+        """
+        ours = {label, self.maker.second_label} - {b""}
+        return [h for h in made if label_of(self.rs.raw, self.rs.sh, h)[1] in ours]
+
+    def _beside(self, flags: int, what: str) -> int | None:
+        """A further session. A token without one has answered, and only ``what`` is not known."""
+        try:
+            return open_alongside(self.rs, flags=flags)
+        except pytest.skip.Exception:
+            note(
+                f"the token gives no further session, so nothing shows whether {what}",
+                ComplianceLevel.STANDARD,
+                reference="PKCS#11 CKA_TOKEN",
+            )
+            return None
 
     def judge(self) -> None:
         refused: list[int] = []
@@ -449,6 +481,8 @@ class _Conflict:
             try:
                 accepted.append(check(label, made, order))
             finally:
+                if self.attribute == CKA_PRIVATE and self.pin is not None:
+                    made = self._still_ours(made, label)
                 self._destroy(made)
         if self.attribute == CKA_TOKEN and (wrong := self._read_only()):
             accepted.append(wrong)
@@ -496,6 +530,8 @@ class _Conflict:
             why = f"{function} refuses one value for {self.name} as well: {ckr_name(rv)}"
             if rv == CKR_USER_NOT_LOGGED_IN and self.pin is None:
                 return f"{why}, and no PIN is set for a login"
+            if rv in NO_ROOM_RVS:
+                return f"the token has no room for one more object: {ckr_name(rv)}"
             try:
                 expect_rv(rv, CKR_OK, operation=function)
             except CkrAssertionError as refused:
@@ -519,7 +555,9 @@ class _Conflict:
 
     def _token(self, label: bytes, made: list[int], order: tuple[Any, Any]) -> str | None:
         """Make it again in a session that can be closed."""
-        session = open_alongside(self.rs)
+        session = self._beside(READ_WRITE, "the object outlives its session")
+        if session is None:
+            return None
         try:
             again = new_label()
             rv, handles = self.maker.make(session, again, *self._given(*order))
@@ -537,7 +575,9 @@ class _Conflict:
 
     def _read_only(self) -> str | None:
         """A read-only session makes no token object, whatever value it reads first."""
-        session = open_alongside(self.rs, flags=READ_ONLY)
+        session = self._beside(READ_ONLY, "a read-only session makes a token object")
+        if session is None:
+            return None
         labels: list[bytes] = []
         try:
             for order in (self.values, self.values[::-1]):

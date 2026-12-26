@@ -725,6 +725,7 @@ class TestDestroyable:
             purpose="CKA_DESTROYABLE=False setup",
         )
 
+        gone = False
         try:
             attrs = _read_attributes_or_xfail(
                 rs.raw,
@@ -761,6 +762,7 @@ class TestDestroyable:
             )
 
             rv = rs.raw.C_DestroyObject(rs.sh, key)
+            gone = rv == CKR_OK
             classify_negative_rv(
                 rv,
                 (CKR_ACTION_PROHIBITED,),
@@ -768,7 +770,8 @@ class TestDestroyable:
                 kind="policy",
             )
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            if not gone:
+                destroy_quietly(rs.raw, rs.sh, key)
 
     def test_destroyable_true_allows_destroy(self, p11_raw_session: Any) -> None:
         """C_DestroyObject should succeed when CKA_DESTROYABLE=True."""
@@ -779,9 +782,11 @@ class TestDestroyable:
             attrs={CKA_DESTROYABLE: True, CKA_TOKEN: False},
             purpose="CKA_DESTROYABLE=True setup",
         )
+        gone = False
         try:
             try:
                 rv = rs.raw.C_DestroyObject(rs.sh, key)
+                gone = rv == CKR_OK
                 expect_rv(rv, CKR_OK, context="C_DestroyObject on CKA_DESTROYABLE=True key")
             except CkrAssertionError as e:
                 xfail_if_known_ckr(
@@ -790,7 +795,8 @@ class TestDestroyable:
                     "C_DestroyObject on CKA_DESTROYABLE=True key is not operational",
                 )
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            if not gone:
+                destroy_quietly(rs.raw, rs.sh, key)
 
 
 class TestTokenAttributePromotion:

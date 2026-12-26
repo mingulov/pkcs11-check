@@ -13,6 +13,7 @@ objects and removes them again. ``stress_seconds`` repeats the work for longer.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import pytest
@@ -43,9 +44,15 @@ from pkcs11_check.testcases._further_session import (
     READ_ONLY,
     check_session_count_refusal,
 )
-from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe, stress_time
+from pkcs11_check.testcases._probes.runner import (
+    ProbeResult,
+    run_probe,
+    stress_time,
+    time_for_probes,
+)
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._tagged_objects import TaggedObjects
 from pkcs11_check.testcases._well_formed import skip_if_no_generator
 from pkcs11_check.testcases.conftest import skip_if_token_write_protected
 
@@ -65,6 +72,8 @@ _WORKLOADS = {
 #: The workloads in which threads destroy, close and create while others work, and the number of
 #: rounds. A token object may cost a slow write to flash memory, so there are few of these.
 _CHANGING = {"destroy-same": 40, "destroy-used": 40, "open-close": 20, "token-objects": 3}
+#: After one of these a token object may be left.
+_MAY_LEAVE = ("alone", "wrong", "refused", "crashed", "internal", "no_handle")
 _NEEDS = {"destroy-used": ("AES_KEY_GEN", "AES_CBC")}
 #: workload -> the function that gives its result
 _RESULT_OF = {
@@ -135,7 +144,9 @@ def _result(child: ProbeResult, context: str) -> dict[str, Any]:
     lines = [line for line in child.stdout.splitlines() if line.startswith("RESULT:")]
     if len(lines) != 1:
         fail_as(
-            "harness_error", label=context, summary=f"{context}: {len(lines)} results, expected 1"
+            "probe_incomplete",
+            label=context,
+            summary=f"{context}: {len(lines)} results, expected 1",
         )
     result = dict(json.loads(lines[0].removeprefix("RESULT:")))
     for line in child.stdout.splitlines():
@@ -297,7 +308,7 @@ def _check_session_refusal(rs: Any, result: dict[str, Any]) -> None:
         )
 
 
-def _run(p11_config: Any, workload: str, rounds: int) -> dict[str, Any]:
+def _run(p11_config: Any, workload: str, rounds: int, tag: str = "") -> dict[str, Any]:
     asked = getattr(p11_config, "stress_seconds", 0)
     params = {
         "module_path": str(p11_config.module),
@@ -305,11 +316,15 @@ def _run(p11_config: Any, workload: str, rounds: int) -> dict[str, Any]:
         "workload": workload,
         "threads": THREADS,
         "rounds": rounds,
+        "tag": tag,
     }
-    limit = 120
+    left = time_for_probes()
+    limit = 120 if left is None else max(5, min(120, math.floor(left)))
     if asked:
         seconds, limit = stress_time(asked)
         params |= {"rounds": 10**9, "seconds": seconds}
+    if tag:
+        limit = math.floor(limit * 0.7)  # the rest is for the removal of what may be left
     child = run_probe(
         "concurrent_sessions",
         params,
@@ -347,7 +362,12 @@ class TestConcurrentUnderOSLocking:
                 pytest.skip(f"CKM_{mechanism} not supported")
         if workload == "token-objects":
             skip_if_token_write_protected(rs.raw, rs.slot_id)
-        result = _run(p11_config, workload, _CHANGING[workload])
+        if workload == "token-objects":
+            with TaggedObjects(p11_config) as left:
+                result = _run(p11_config, workload, _CHANGING[workload], left.tag)
+                left.all_removed = not any(result.get(each) for each in _MAY_LEAVE)
+        else:
+            result = _run(p11_config, workload, _CHANGING[workload])
         _check_session_refusal(rs, result)
         judge(workload, result)
 

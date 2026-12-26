@@ -17,6 +17,7 @@ from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKF_RW_SESSION,
     CKO_SECRET_KEY,
+    CKR_CANT_LOCK,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
@@ -69,7 +70,9 @@ class _Module(ObjectStore):
     def C_Initialize(self, _args: Any) -> int:  # noqa: N802
         if self.token.modules:
             if self._is("one process"):
-                return int(CKR_GENERAL_ERROR)
+                return int(CKR_CANT_LOCK)
+            if self._is("a broken second process"):
+                return int(CKR_DEVICE_ERROR)
             if self._is("undefined code for the second"):
                 return _UNDEFINED
         if len(self.token.modules) > 3 and self._is("the fifth fails"):
@@ -109,6 +112,10 @@ class _Module(ObjectStore):
         others = any(module.is_logged_in for module in self.token.modules)
         if others and self._is("one login at a time"):
             return int(CKR_USER_ALREADY_LOGGED_IN)
+        if self._is("three users") and sum(m.is_logged_in for m in self.token.modules) == 3:
+            return int(CKR_FUNCTION_FAILED)
+        if len(self.token.modules) > 2 and self._is("no login beside others"):
+            return int(CKR_FUNCTION_FAILED)
         if others and self._is("right PIN is wrong"):
             return int(CKR_PIN_INCORRECT)
         self.is_logged_in = True
@@ -159,22 +166,27 @@ class _Process:
         self.token, self.module = token, _Module(token)
         self.worker = Worker(self.module, 0, b"1234")
         self.answers: list[dict[str, Any]] = [{"value": "loaded"}]
-        self.is_killed = False
+        self.is_killed = self.is_slow = False
 
     def tell(self, *command: Any) -> None:
         if len(self.token.modules) > 1 and command[0] == "look":
             if self.token.fault == "crash":
                 self.answers.append({"ended": -11})
                 return
-            if self.token.fault in ("hangs", "is slow"):
-                seconds = 60.0 if self.token.fault == "hangs" else 0.1
-                self.answers.append({"late": "C_GetTokenInfo", "seconds": seconds})
+            if self.token.fault == "hangs":
+                self.answers.append({"late": "C_GetTokenInfo", "seconds": 60.0})
+                return
+            if self.token.fault == "is slow":
+                self.is_slow = True
                 return
         if command[1:] == (10**6, 3600):
             return  # it works until it is killed
         self.answers.append(self.worker.answer(*command))
 
     def hear(self, until: float) -> dict[str, Any]:
+        if self.is_slow:  # its calls return, but there are many
+            time.sleep(max(0.0, until - time.monotonic()))
+            return {"late": "C_GetTokenInfo", "seconds": 0.1}
         return self.answers.pop(0)
 
     def kill(self) -> None:
@@ -190,14 +202,14 @@ class _Process:
                 module.is_logged_in = False
 
 
-def _run(case: str, token: _Token) -> dict[str, Any]:
+def _run(case: str, token: _Token, limit: float = 60) -> dict[str, Any]:
     processes: list[_Process] = []
 
     def start() -> _Process:
         processes.append(_Process(token))
         return processes[-1]
 
-    found = probe.run_case(case, start, number=6, rounds=2, seconds=5, limit=60)
+    found = probe.run_case(case, start, number=6, rounds=2, seconds=5, limit=limit)
     assert all(process.is_killed for process in processes)
     return found
 
@@ -251,6 +263,10 @@ def test_fewer_processes_do_the_work_where_a_token_has_few_sessions(case: str) -
         ("login-together", "right PIN is wrong", "self_contradiction"),
         ("login-together", "undefined code for the second", "self_contradiction"),
         ("login-together", "the fifth fails", "self_contradiction"),
+        ("login-together", "three users", "self_contradiction"),
+        ("own-objects", "three users", "self_contradiction"),
+        ("others-log-in", "no login beside others", "self_contradiction"),
+        ("login-together", "a broken second process", "not_operational"),
         ("others-log-in", "no session beside others", "self_contradiction"),
         ("others-log-in", "crash", "crash"),
         ("others-log-in", "hangs", "crash"),
@@ -265,8 +281,137 @@ def test_fewer_processes_do_the_work_where_a_token_has_few_sessions(case: str) -
     ],
 )
 def test_a_fault_is_found(case: str, fault: str, reason: str) -> None:
-    result = _run(case, _Token(fault))
+    result = _run(case, _Token(fault), limit=1 if fault == "is slow" else 60)
     assert _verdict(case, result) == reason, result
+
+
+def test_the_text_tells_how_many_processes_can_log_in() -> None:
+    assert _verdict("login-together", _run("login-together", _Token("three users"))) != ""
+    said = classification.get_records()[-1].summary
+    assert "at once (3 of 6 could log in), one after the other 3 could and the next one" in said
+    assert "got CKR_FUNCTION_FAILED" in said
+
+
+def test_a_refusal_only_at_the_same_moment_is_told_apart_from_a_limit() -> None:
+    result = {"processes": 6, "refused": [["C_Login", 6]], "ended": [], "late": [], "wrong": []}
+    assert _verdict("login-together", result | {"served": [4, 6], "one_by_one": [6]}) != ""
+    assert "one after the other all 6 could" in classification.get_records()[-1].summary
+
+
+class _Clock:
+    """Each call takes ``seconds``, and the module serves one process after the other."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+        self.now, self.seconds = 0.0, seconds
+        monkeypatch.setattr(probe, "time", self)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.mark.parametrize("case", list(probe.CASES))
+@pytest.mark.parametrize(
+    ("seconds", "limit"),
+    [(0.001, 80), (0.8, 80), (2.0, 80), (3.5, 200), (3.5, 1500), (10.0, 80), (30.0, 80)],
+)
+def test_a_slow_module_gets_the_work_that_fits(
+    monkeypatch: pytest.MonkeyPatch, case: str, seconds: float, limit: float
+) -> None:
+    clock, token = _Clock(monkeypatch, seconds), _Token()
+
+    class Slow(_Process):
+        def tell(self, *command: Any) -> None:
+            before = sum(self.module.call_counts.values())
+            super().tell(*command)
+            done = sum(self.module.call_counts.values()) - before
+            clock.now += seconds * done
+            if self.answers:
+                self.answers[-1] = self.answers[-1] | {"longest": seconds}
+
+    processes: list[Slow] = []
+
+    def start() -> Slow:
+        processes.append(Slow(token))
+        processes[-1].module = module = _Counts(token)
+        processes[-1].worker = Worker(module, 0, b"1234")
+        return processes[-1]
+
+    found = probe.run_case(case, start, number=10, rounds=2, seconds=10, limit=limit)
+    verdict = _verdict(case, found)
+    assert verdict in ("", "skip"), found
+    assert clock.now <= limit or verdict == "skip"
+    if seconds < 0.01:
+        assert found["processes"] == 10 and "time_for" not in found
+    if (seconds, limit) in ((0.8, 80), (3.5, 1500)):
+        assert found["processes"] >= 2
+    if verdict == "skip":
+        assert found["too_slow"] > limit * 0.5
+    else:
+        assert not token.objects and not token.modules
+
+
+class _Counts(_Module):
+    def __init__(self, token: _Token) -> None:
+        super().__init__(token)
+        self.call_counts: dict[str, int] = {}
+
+    def __getattribute__(self, name: str) -> Any:
+        if name.startswith("C_"):
+            counts = object.__getattribute__(self, "call_counts")
+            counts[name] = counts.get(name, 0) + 1
+        return super().__getattribute__(name)
+
+
+def test_a_first_process_that_is_only_slow_is_no_fault() -> None:
+    token = _Token("is slow")
+    for command, seconds, verdict in (("look", 0.4, "skip"), ("look", 21.0, "crash")):
+
+        class Late(_Process):
+            def hear(self, until: float, seconds: float = seconds) -> dict[str, Any]:
+                if len(self.answers) == 1:
+                    return self.answers.pop(0) | {"longest": seconds}
+                time.sleep(max(0.0, until - time.monotonic()))
+                return {"late": "C_GetTokenInfo", "seconds": seconds}
+
+            def tell(self, *told: Any, command: str = command) -> None:
+                if told[0] != command:
+                    self.answers.append(self.worker.answer(*told))
+
+        found = probe.run_case(
+            "login-together", lambda: Late(token), number=3, rounds=1, seconds=1, limit=0.5
+        )
+        token.modules.clear()
+        assert _verdict("login-together", found) == verdict, found
+
+
+def test_the_skip_names_a_time_limit_that_is_enough() -> None:
+    for case in probe.CASES:
+        timeout = test_several_processes._test_timeout_for(case, 200)
+        assert timeout * 0.8 * test_several_processes._share(case) * 0.9 >= 200
+
+
+def test_a_call_that_is_slower_than_the_others_wait_is_no_hang() -> None:
+    """20 seconds are a hang only where one process alone waits for less."""
+    token = _Token()
+
+    def answers(longest: float, seconds: float) -> dict[str, Any]:
+        class Waits(_Process):
+            def hear(self, until: float) -> dict[str, Any]:
+                if len(token.modules) > 1:
+                    return {"late": "C_Login", "seconds": seconds}
+                return super().hear(until) | {"longest": longest}
+
+        found = probe.run_case(
+            "login-together", lambda: Waits(token), number=3, rounds=1, seconds=1, limit=2
+        )
+        token.modules.clear()
+        return found
+
+    assert _verdict("login-together", answers(0.1, 21.0)) == "crash"
+    assert _verdict("login-together", answers(8.0, 21.0)) == "probe_incomplete"
 
 
 def test_the_sessions_of_a_dead_process_may_count_for_a_while() -> None:
@@ -321,6 +466,14 @@ def test_a_real_process_answers_ends_and_is_asked_what_it_does() -> None:
         assert process.hear(late) == {"value": ["look", 1, 2.5]}
         process.tell("silence")
         assert process.hear(time.monotonic()) == {"late": "C_Login", "seconds": 33.0}
+        process.tell("look", 3)  # answered just before the question, which is answered late
+        time.sleep(0.5)
+        process.tell("how_long")
+        process._asked += 1
+        assert process.hear(late) == {"value": ["look", 3]}
+        process.tell("look", 4)
+        assert process.hear(late) == {"value": ["look", 4]}
+        assert process._asked == 0
         process.tell("die")
         assert process.hear(late) == {"ended": 7}
         process.tell("look")  # nobody hears it, and that is no error here

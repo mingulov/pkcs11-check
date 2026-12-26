@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import secrets
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from ctypes import byref
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,9 +18,16 @@ import pytest
 
 from pkcs11_check.classification import record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.pack import PackedMechanism, mech_simple
+from pkcs11_check.raw.pack import (
+    PackedAttribute,
+    PackedMechanism,
+    attr_bytes,
+    mech_simple,
+    template,
+)
 from pkcs11_check.raw.recipes import (
     create_object,
+    find_objects,
     gen_aes_key,
     gen_ec_keypair,
     gen_rsa_keypair,
@@ -48,20 +55,29 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_STATE_UNSAVEABLE,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
-from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS, NO_ROOM_RVS
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from pkcs11_check.testcases.conftest import skip_refused
+from pkcs11_check.testcases.conftest import classify_refusal, skip_refused
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 DATA, SECRET, PAIR = "data object", "secret key", "key pair"
 #: One block, so that every mode of a block cipher takes it.
 _BLOCK = bytes(range(16))
+#: The handle names no object.
+NO_OBJECT = (CKR_OBJECT_HANDLE_INVALID, CKR_KEY_HANDLE_INVALID)
+#: There is an object, but the module does not tell the label.
+_LABEL_NOT_TOLD = (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_SENSITIVE, CKR_BUFFER_TOO_SMALL)
 
 
 def new_label() -> bytes:
@@ -237,6 +253,67 @@ def label_of(raw: Any, session: int, handle: int) -> tuple[int, bytes]:
     rv = int(raw.C_GetAttributeValue(session, handle, wanted, 1))
     size = int(wanted[0].ulValueLen)
     return rv, bytes(room[:size]) if rv == CKR_OK and size <= len(room) else b""
+
+
+def hides_the_label(rv: int, label: bytes) -> bool:
+    """Whether an answer of `label_of` is about an object, but does not say which one."""
+    return rv in _LABEL_NOT_TOLD or (rv == CKR_OK and not label)
+
+
+def named(raw: Any, session: int, label: bytes, *more: PackedAttribute) -> list[int]:
+    """The objects with this label, and with ``more``. Only these may be destroyed.
+
+    A module that ignores the template gives the objects of the user too, so each one has to
+    show the label. One that shows no labels has to find nothing for a label that nobody uses.
+    """
+
+    def search(wanted: bytes) -> list[int]:
+        return find_objects(raw, session, template(attr_bytes(CKA_LABEL, wanted), *more))
+
+    told = {handle: label_of(raw, session, handle) for handle in search(label)}
+    hidden = [handle for handle, answer in told.items() if hides_the_label(*answer)]
+    if hidden and search(new_label()):
+        hidden = []
+    return [h for h, answer in told.items() if answer == (CKR_OK, label) or h in hidden]
+
+
+def note_reused_number(what: str) -> None:
+    """The number of a dead object belongs to another one now, which the standard allows."""
+    note(
+        f"handle number reused: {what}",
+        ComplianceLevel.STANDARD,
+        reference="PKCS#11 object handles",
+    )
+
+
+def is_free_or_ours(
+    raw: Any, session: int, handle: int, labels: Container[bytes], what: str
+) -> bool:
+    """Ask before a call that uses, changes or destroys an object by the handle of a dead one.
+
+    A module may give the number to any other object, also to a key of the user that a login or
+    a search made visible. Only a handle that names nothing, or an object with one of our
+    ``labels``, may be used. ``what`` names the dead object.
+    """
+    rv, label = label_of(raw, session, handle)
+    if rv in NO_OBJECT or (rv == CKR_OK and label in labels):
+        return True
+    if rv == CKR_OK or hides_the_label(rv, label):
+        note_reused_number(f"an object that is not of this test has the number of {what}")
+        return False
+    classify_refusal(
+        rv,
+        HANDLE_ERRORS,
+        label=f"C_GetAttributeValue with the handle of {what}",
+        operation="C_GetAttributeValue",
+    )
+    note(
+        f"C_GetAttributeValue returned {ckr_name(rv)} for the handle of {what}, which does not "
+        "say whether another object has it now, so nothing else was called with it",
+        ComplianceLevel.STANDARD,
+        reference="PKCS#11 object handles",
+    )
+    return False
 
 
 @dataclass

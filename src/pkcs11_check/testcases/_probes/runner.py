@@ -965,7 +965,7 @@ def half_of_the_time_is_gone() -> bool:
     return _clock() - _test_started > _test_timeout / 2
 
 
-def _time_for_probes() -> float | None:
+def time_for_probes() -> float | None:
     """What is left of the running test's time for its probes, or ``None`` without a limit."""
     if not _test_timeout:
         return None
@@ -986,7 +986,7 @@ def default_probe_timeout() -> int:
     never gets less than ``HUNG_PROBE_TIMEOUT_SECONDS`` (or the usual limit, if that is
     shorter): a shorter one would call a slow machine a hang.
     """
-    left = _time_for_probes()
+    left = time_for_probes()
     usual = _usual_probe_timeout()
     if left is None:
         return usual
@@ -1110,7 +1110,7 @@ def run_probe(
         return launch(timeout=timeout)
     full = default_probe_timeout()
     short = HUNG_PROBE_TIMEOUT_SECONDS
-    left = _time_for_probes()
+    left = time_for_probes()
     # A short launch may have to be repeated. If the test has no time for a repeat that is at
     # least as long, one launch with the full limit is the better use of it.
     why = ""
