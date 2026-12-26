@@ -36,7 +36,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.recipes import (
     wrap_key as wrap_key_recipe,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_CLASS,
@@ -96,6 +96,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair, with_usable_curve
+from pkcs11_check.testcases._login_state import judge_logout, skip_if_open_to_all
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -113,7 +114,6 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     TRUSTED_USER_SET_REJECT_RVS,
     assert_correct,
-    classify_negative_rv,
     gen_aes_key_or_xfail,
     get_pin_bytes,
     is_known_error,
@@ -808,12 +808,10 @@ class TestSessionObjectsAfterLogout:
         rv = rs.raw.C_Logout(rs.sh)
         if rv != CKR_OK:
             destroy_quietly(rs.raw, rs.sh, private_key)
-            classify_negative_rv(
-                rv,
-                (),
-                label="C_Logout after session-object probe",
-            )
-            return
+            expect_rv(rv, CKR_OK, operation="C_Logout")
+        judge_logout(rs, rs.sh, int(rv))
+
+        skip_if_open_to_all(rs, "a logout need not end anything")
 
         # Successful logout invalidates all old private handles: probe
         # immediately after logout ...
@@ -887,12 +885,8 @@ class TestSessionObjectsAfterLogout:
         rv = rs.raw.C_Logout(rs.sh)
         if rv != CKR_OK:
             destroy_quietly(rs.raw, rs.sh, default_key)
-            classify_negative_rv(
-                rv,
-                (),
-                label="C_Logout after session-object probe",
-            )
-            return
+            expect_rv(rv, CKR_OK, operation="C_Logout")
+        judge_logout(rs, rs.sh, int(rv))
 
         # Re-login and check
         login_user(rs.raw, rs.sh, 1, pin_bytes)

@@ -35,6 +35,7 @@ from pkcs11_check.testcases._further_session import (
 from pkcs11_check.testcases._login_state import (
     judge_second_login,
     judge_wrong_pin,
+    log_out,
     logged_out,
     skip_at_pin_reader,
 )
@@ -168,18 +169,7 @@ class TestLogoutErrors:
             # settling logout (OK = was logged in, now out; NOT_LOGGED_IN =
             # already out). Safe: this fixture is function-scoped and its
             # teardown logout tolerates the logged-out state.
-            setup_rv = rs.raw.C_Logout(sh)
-            if setup_rv not in (CKR_OK, CKR_USER_NOT_LOGGED_IN):
-                xfail_as(
-                    "honest_deviation",
-                    kind="lifecycle",
-                    label="C_Logout precondition (logged-out state)",
-                    actual=int(setup_rv),
-                    summary=(
-                        "settling C_Logout returned "
-                        f"{ckr_name(setup_rv)}; cannot establish logged-out state"
-                    ),
-                )
+            log_out(rs, sh)
             rv = rs.raw.C_Logout(sh)
             if rv == CKR_USER_NOT_LOGGED_IN:
                 return

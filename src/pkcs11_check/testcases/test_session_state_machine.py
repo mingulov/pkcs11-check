@@ -124,11 +124,15 @@ from pkcs11_check.testcases._further_session import (
 )
 from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._login_state import (
+    fail_if_private_without_login,
+    judge_logout,
     judge_second_login,
+    log_out,
     logged_out,
     login_after_logout,
     logout_after_login,
     require_state,
+    skip_if_open_to_all,
     skip_if_random_wants_a_login,
     used_without_login,
 )
@@ -223,11 +227,6 @@ def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
         )
 
 
-def _logout(raw: Any, sh: int) -> None:
-    """Log out, for a test of what follows: an ignored refusal would leave the user logged in."""
-    expect_rv(raw.C_Logout(sh), CKR_OK, operation="C_Logout")
-
-
 def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
     """Login as USER, tolerating already-logged-in at token level."""
     if pin_bytes is None:
@@ -293,10 +292,11 @@ class TestLoginStateTransitions:
             # fresh handle does not imply public state. Settle to logged-out
             # first (safe: this fixture is function-scoped and its teardown
             # logout tolerates the logged-out state)...
-            _logout_safe(rs.raw, test_sh)
+            log_out(rs, test_sh)
             # ...and prove it with an explicit state observation.
             state = int(get_session_info(rs.raw, test_sh)["state"])
             if state not in (int(CKS_RO_PUBLIC_SESSION), int(CKS_RW_PUBLIC_SESSION)):
+                skip_if_open_to_all(rs, f"the session state reads {state}")
                 xfail_as(
                     "honest_deviation",
                     kind="lifecycle",
@@ -312,6 +312,7 @@ class TestLoginStateTransitions:
             tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY, CKA_PRIVATE: True})
             found = find_objects(rs.raw, test_sh, tmpl)
             if found:
+                skip_if_open_to_all(rs, "a search without a login finds private objects")
                 fail_as(
                     "self_contradiction",
                     kind="lifecycle",
@@ -373,12 +374,12 @@ class TestLoginStateTransitions:
             assert key_h != 0
 
             # Logout - should return to public state
-            rs.raw.C_Logout(test_sh)
+            log_out(rs, test_sh)
 
             # Private objects should no longer be visible
             found = find_objects(rs.raw, test_sh, tmpl)
             fail_if_public(rs, test_sh, found, label)
-            assert len(found) == 0, "Private object visible after logout - still in user state"
+            fail_if_private_without_login(rs, found)
         finally:
             if key_h:
                 _cleanup_owned_token_object(rs.raw, test_sh, pin_bytes, tmpl, label)
@@ -569,12 +570,12 @@ class TestConcurrentSessionLogin:
                 )
 
                 # Logout via s1
-                rs.raw.C_Logout(s1)
+                log_out(rs, s1)
 
                 # s2 should also lose access to private objects
                 found = find_objects(rs.raw, s2, tmpl)
                 fail_if_public(rs, s2, found, label)
-                assert len(found) == 0, "Private object visible in s2 after logout via s1"
+                fail_if_private_without_login(rs, found)
             finally:
                 if key_h:
                     _cleanup_owned_token_object(rs.raw, s1, pin_bytes, tmpl, label)
@@ -1267,12 +1268,12 @@ class TestLogoutEffects:
             found = find_objects(rs.raw, test_sh, tmpl)
             assert len(found) >= 1
 
-            rs.raw.C_Logout(test_sh)
+            log_out(rs, test_sh)
 
             # Should be invisible now
             found = find_objects(rs.raw, test_sh, tmpl)
             fail_if_public(rs, test_sh, found, label)
-            assert len(found) == 0, "Private session key visible after logout"
+            fail_if_private_without_login(rs, found)
         finally:
             # Session key is gone after logout (or session close)
             close_session_quietly(rs.raw, test_sh)
@@ -1296,7 +1297,7 @@ class TestLogoutEffects:
             # Afterwards the object may be hidden, if it is a private one.
             maker = "C_CreateObject" if kind == CKO_DATA else "C_GenerateKey"
             fail_if_other(_told_private(rs.raw, test_sh, made), CKA_PRIVATE, False, maker)
-            _logout(rs.raw, test_sh)
+            log_out(rs, test_sh)
             if not find_objects(rs.raw, test_sh, wanted):
                 fail_as(
                     "wrong_result",
@@ -1409,7 +1410,7 @@ class TestLogoutEffects:
 
                 # Logout via s1; the oracle below needs it to succeed.
                 logout_rv = rs.raw.C_Logout(s1)
-                if logout_rv != CKR_OK:
+                if logout_rv != CKR_OK:  # the objects are still there: remove them first
                     _abandon_held_open_operations(
                         rs.raw, s1, s2, find_staged=find_staged, digest_staged=digest_staged
                     )
@@ -1417,12 +1418,9 @@ class TestLogoutEffects:
                     destroy_quietly(rs.raw, s2, pub_h)
                     destroy_quietly(rs.raw, s1, tok_h)
                     tok_cleaned = True
-                    classify_negative_rv(
-                        logout_rv,
-                        (),
-                        label="C_Logout for object-lifetime oracle",
-                    )
-                    return
+                    expect_rv(logout_rv, CKR_OK, operation="C_Logout")
+                judge_logout(rs, s1, int(logout_rv))
+                skip_if_open_to_all(rs, "a logout need not end anything")
 
                 # Successful logout invalidates all old private handles:
                 # probe immediately after logout, from both sessions.
@@ -1543,7 +1541,7 @@ class TestLogoutEffects:
         refused = None
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            _logout(rs.raw, test_sh)
+            log_out(rs, test_sh)
             rand = generate_random(rs.raw, test_sh, 4)
             assert len(rand) == 4  # 32 bits = 4 bytes
         except CkrAssertionError as exc:
@@ -1895,8 +1893,10 @@ class TestLogoutWithoutLogin:
 
         # Clear any residual token-level login
         cleanup_sh = open_in_place(rs, flags, opener=raw_open_session)
-        rs.raw.C_Logout(cleanup_sh)
-        close_session_quietly(rs.raw, cleanup_sh)
+        try:
+            log_out(rs, cleanup_sh)
+        finally:
+            close_session_quietly(rs.raw, cleanup_sh)
 
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:

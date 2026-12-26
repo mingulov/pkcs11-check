@@ -88,6 +88,9 @@ class Token(_Token):
     def C_Logout(self, _sh: int) -> int:  # noqa: N802
         return OK
 
+    def C_GetSessionInfo(self, _sh: int, _info: Any) -> int:  # noqa: N802
+        return int(ck.CKR_FUNCTION_FAILED)
+
     def C_CloseSession(self, _sh: int) -> int:  # noqa: N802
         return OK
 

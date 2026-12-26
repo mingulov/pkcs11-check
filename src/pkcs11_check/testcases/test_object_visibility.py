@@ -53,7 +53,11 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
-from pkcs11_check.testcases._login_state import fail_if_private_without_login, logged_out
+from pkcs11_check.testcases._login_state import (
+    fail_if_private_without_login,
+    logged_out,
+    note_if_a_pin_protects_nothing,
+)
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._wrong_refusal import (
@@ -376,6 +380,7 @@ class TestPrivateVisibility:
                         fail_if_made_differently(
                             rs, each, CKA_PRIVATE, True, "C_CreateObject", session=sh_pub
                         )
+                note_if_a_pin_protects_nothing(rs, found)
                 fail_if_private_without_login(rs, found)
             finally:
                 close_session_quietly(rs.raw, sh_pub)

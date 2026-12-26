@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_LOGIN_REQUIRED,
     CKF_RW_SESSION,
     CKF_WRITE_PROTECTED,
     CKR_ATTRIBUTE_SENSITIVE,
@@ -90,8 +91,9 @@ class _Token:
         return int(CKR_OK)
 
     def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        info._obj.flags = 0 if "needs_no_login" in self.bugs else CKF_LOGIN_REQUIRED
         if "write_protected" in self.bugs:
-            info._obj.flags = CKF_WRITE_PROTECTED
+            info._obj.flags |= CKF_WRITE_PROTECTED
         return int(CKR_OK)
 
     def C_CloseAllSessions(self, _slot: int) -> int:  # noqa: N802
@@ -478,13 +480,24 @@ def test_use_of_a_labelled_object_fails_whatever_it_gives(kind: str) -> None:
 
 
 def test_a_refused_logout_is_not_a_policy_failure() -> None:
-    assert _run(_Token("logout_refused"), "public", "secret_key") == "xfail"
-    assert C.get_records()[-1].operation == "C_Logout"
+    with pytest.raises(CkrAssertionError) as refused:
+        _run(_Token("logout_refused"), "public", "secret_key")
+    assert (refused.value.operation, refused.value.rv) == ("C_Logout", CKR_FUNCTION_FAILED)
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("bug", "viewer"),
+    [("logout_does_nothing", "public"), ("public_search", "public"), ("so_search", "so")],
+)
+def test_a_token_that_needs_no_login_may_show_everything(bug: str, viewer: str) -> None:
+    assert _run(_Token("needs_no_login", bug), viewer, "secret_key") == "skip"
+    assert _run(_Token(bug), viewer, "secret_key") == "fail"
 
 
 def test_a_logout_that_does_nothing_fails() -> None:
     assert _run(_Token("logout_does_nothing"), "public", "secret_key") == "fail"
-    assert "login is still in place" in C.get_records()[-1].label
+    assert "login is still in place" in C.get_records()[-1].summary
 
 
 @pytest.mark.parametrize(
@@ -509,16 +522,16 @@ def test_a_refused_pin_is_not_tried_again(bug: str) -> None:
 
 
 def test_a_refused_officer_logout_is_not_called_ok() -> None:
-    assert _run(_Token("so_logout_refused"), "so", "secret_key") == "xfail"
+    with pytest.raises(CkrAssertionError) as refused:
+        _run(_Token("so_logout_refused"), "so", "secret_key")
+    assert (refused.value.operation, refused.value.rv) == ("C_Logout", CKR_FUNCTION_FAILED)
     # The user cannot log in again after that, which is a record of its own.
-    seen = [(r.outcome, r.operation, r.actual_ckr) for r in C.get_records()]
-    assert ("xfail", "C_Logout", "CKR_FUNCTION_FAILED") in seen
-    assert "fail" not in [outcome for outcome, *_ in seen]
+    assert "fail" not in [record.outcome for record in C.get_records()]
 
 
 def test_an_officer_logout_that_does_nothing_fails() -> None:
     assert _run(_Token("so_logout_does_nothing"), "so", "secret_key") == "fail"
-    assert "login is still in place" in C.get_records()[0].label
+    assert "login is still in place" in C.get_records()[0].summary
 
 
 def test_a_skip_does_not_hide_a_refused_relogin() -> None:

@@ -31,7 +31,6 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
-    CK_SESSION_INFO,
     CK_ULONG,
     CKA_CLASS,
     CKA_ENCRYPT,
@@ -48,19 +47,16 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
     CKR_USER_ALREADY_LOGGED_IN,
-    CKS_RO_USER_FUNCTIONS,
-    CKS_RW_SO_FUNCTIONS,
-    CKS_RW_USER_FUNCTIONS,
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._login_state import judge_logout, log_out, skip_if_open_to_all
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import so_session
 from pkcs11_check.testcases.conftest import (
-    classify_negative_rv,
     classify_refusal,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -204,7 +200,7 @@ def test_private_object_is_closed_to(
                 label=f"{context}: the normal user cannot find and use it",
             )
 
-        _logout(rs, context)
+        log_out(rs, rs.sh)
         logged_out = True
         if viewer == "so":
             with so_session(rs, p11_config) as other:
@@ -217,6 +213,7 @@ def test_private_object_is_closed_to(
             with further_or_own_session(rs, opener=open_session) as other:
                 breaches = _attempts(rs, other, kind, label, search, owned, expected, cipher)
         if breaches:
+            skip_if_open_to_all(rs, "; ".join(breaches))
             fail_as(
                 "self_contradiction",
                 kind="policy",
@@ -226,40 +223,12 @@ def test_private_object_is_closed_to(
                 inherit_mechanism=False,
             )
         if officer_logout is not None:
-            _check_logout(context, officer_logout)
             # A login that survived the officer's logout is visible on any session.
-            _assert_logged_out(rs, context, (CKS_RW_SO_FUNCTIONS,))
+            judge_logout(rs, rs.sh, officer_logout)
     finally:
         # After a logout the old private handle may be dead or reused, so search again.
         stale = {owned} if logged_out else set()
         _cleanup(rs, pin, search, label, set(handles) - stale, context)
-
-
-def _logout(rs: Any, context: str) -> None:
-    """Log the normal user out, and check the session says so."""
-    _check_logout(context, rs.raw.C_Logout(rs.sh))
-    _assert_logged_out(rs, context, (CKS_RO_USER_FUNCTIONS, CKS_RW_USER_FUNCTIONS))
-
-
-def _check_logout(context: str, rv: int) -> None:
-    if rv != CKR_OK:
-        xfail_as("not_operational", label=f"{context}: logout", operation="C_Logout", actual=rv)
-
-
-def _assert_logged_out(rs: Any, context: str, logged_in: tuple[int, ...]) -> None:
-    info = CK_SESSION_INFO()
-    rv = int(rs.raw.C_GetSessionInfo(rs.sh, ctypes.byref(info)))
-    if rv != CKR_OK:
-        classify_negative_rv(
-            rv, (), label=f"{context}: C_GetSessionInfo", operation="C_GetSessionInfo"
-        )
-    if info.state in logged_in:
-        fail_as(
-            "self_contradiction",
-            kind="lifecycle",
-            label=f"{context}: C_Logout returned CKR_OK and the login is still in place",
-            operation="C_Logout",
-        )
 
 
 def _cleanup(rs: Any, pin: bytes, search: Any, label: str, handles: set[int], context: str) -> None:

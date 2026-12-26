@@ -99,6 +99,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
+from pkcs11_check.testcases._login_state import log_out, login_required, skip_if_open_to_all
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._so_login import (
@@ -141,11 +142,6 @@ def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
         expect_rv(rv, CKR_OK)
 
 
-def _logout_safe(raw: Any, sh: int) -> None:
-    """Logout ignoring not-logged-in or closed-session errors."""
-    raw.C_Logout(sh)
-
-
 def _open_access_session_or_skip(rs: Any, flags: int) -> int:
     """Open an extra session for public-session scenarios."""
     try:
@@ -173,8 +169,10 @@ def _establish_public_session(
     if pin_bytes is None:
         pytest.skip("No PIN configured; cannot establish an unauthenticated session")
     pre_sh = _open_access_session_or_skip(rs, flags)
-    _logout_safe(rs.raw, pre_sh)
-    close_session_quietly(rs.raw, pre_sh)
+    try:
+        log_out(rs, pre_sh)
+    finally:
+        close_session_quietly(rs.raw, pre_sh)
     public_sh = _open_access_session_or_skip(rs, flags)
     return public_sh, pin_bytes
 
@@ -326,6 +324,7 @@ def _read_private_claim(
 
 
 def _classify_private_policy(
+    rs: Any,
     *,
     claimed: bool,
     read_record: C.Classification | None,
@@ -335,6 +334,9 @@ def _classify_private_policy(
     records: list[C.Classification] = []
     if read_record is not None:
         records.append(read_record)
+        if not login_required(rs):
+            C.raise_for_record(read_record)
+    skip_if_open_to_all(rs, "a session without a login made a private object")
     try:
         classify_policy_enforcement(claimed=claimed, violated=True, label=label)
     except BaseException as exc:
@@ -460,6 +462,7 @@ class TestPublicSessionPrivateCreation:
                     producer_mechanism="CKM_AES_KEY_WRAP",
                 )
                 _classify_private_policy(
+                    rs,
                     claimed=claimed,
                     read_record=read_record,
                     label="public (unauthenticated) session unwrapped a CKA_PRIVATE=True "
@@ -569,6 +572,7 @@ class TestPublicSessionPrivateCreation:
                     producer_mechanism="CKM_ECDH1_DERIVE",
                 )
                 _classify_private_policy(
+                    rs,
                     claimed=claimed,
                     read_record=read_record,
                     label="public (unauthenticated) session ECDH-derived a CKA_PRIVATE=True "
@@ -654,6 +658,7 @@ class TestPublicSessionPrivateCreation:
                         producer_mechanism="CKM_HKDF_DERIVE",
                     )
                     _classify_private_policy(
+                        rs,
                         claimed=claimed,
                         read_record=read_record,
                         label="public (unauthenticated) session HKDF-derived a CKA_PRIVATE=True "
@@ -729,6 +734,7 @@ class TestPublicSessionPrivateCreation:
                         producer_operation="C_CopyObject",
                     )
                     _classify_private_policy(
+                        rs,
                         claimed=claimed,
                         read_record=read_record,
                         label="public (unauthenticated) session C_CopyObject'd to a "
