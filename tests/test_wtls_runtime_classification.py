@@ -32,7 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases import test_wtls
+from pkcs11_check.testcases import _left_keys, test_wtls
 
 
 def _session_with_mechanisms(*mechanisms: str) -> SimpleNamespace:
@@ -276,6 +276,8 @@ def test_wtls_derive_invalid_digest_uses_negative_classifier(
     monkeypatch.setattr(test_wtls, "derive_key", _rejecting_derive_key)
     monkeypatch.setattr(test_wtls, "_derive_key_material_to_params", _rejecting_key_material)
     monkeypatch.setattr(test_wtls, "reject_or_classify", _reject_or_classify)
+    monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
+    monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 
     rs = _session_with_mechanisms(
         "WTLS_MASTER_KEY_DERIVE",
@@ -460,7 +462,8 @@ def test_wtls_key_material_rejects_template_protection_conflict(
         classifier_calls.append((exc, expected_rvs, label))
 
     monkeypatch.setattr(test_wtls, "_derive_key_material_to_params", _rejecting_key_material)
-    monkeypatch.setattr(test_wtls, "reject_or_classify", _reject_or_classify)
+    monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
+    monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 
     rs = _session_with_mechanisms(
         "WTLS_SERVER_KEY_AND_MAC_DERIVE",

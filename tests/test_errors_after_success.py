@@ -18,6 +18,7 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.raw import known_state, metadata_std, operations, recipes, rv
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
@@ -43,6 +44,8 @@ class Module:
 
         def call(*_args: Any) -> int:
             self.sent.append(name)
+            if name == "C_EncapsulateKey":
+                _args[6]._obj.value = 8
             return self.code if name == self.fails else 0
 
         return call
@@ -159,7 +162,7 @@ def _work(raw: Any, name: str, size: int, key: int = 5) -> str:
     return "pass"
 
 
-@pytest.mark.parametrize("name", sorted(operations.DOES))
+@pytest.mark.parametrize("name", sorted(operations.DOES.keys() - operations.WHOLE_CALLS.keys()))
 def test_every_call_that_does_an_operation(name: str) -> None:
     module = Module()
     raw = _raw(module)
@@ -189,6 +192,126 @@ def test_every_function_of_an_operation_is_known() -> None:
     of_a_key = {"C_DigestKey", "C_DigestXofKeyValue"}  # its size is not known
     of_any_length = {"C_DigestXofExtract", "C_DigestXofFinal"}  # the caller chooses the output
     assert names - operations.DOES.keys() == of_a_key | of_any_length
+
+
+_WHOLE = sorted(operations.WHOLE_CALLS)
+_AES_KEY = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE_LEN: 32}
+
+
+def _send_whole(
+    raw: Any,
+    name: str,
+    *,
+    key: int = 5,
+    mechanism: int = int(ck.CKM_ML_KEM),
+    data: bytes = b"sealed",
+    **changed: Any,
+) -> None:
+    attrs = _AES_KEY | {getattr(ck, attr): value for attr, value in changed.items()}
+    if name == "C_EncapsulateKey":
+        recipes.encapsulate_key(raw, 1, key, mechanism, attrs)
+    elif name == "C_DecapsulateKey":
+        recipes.decapsulate_key(raw, 1, key, mechanism, data, attrs)
+    elif name == "C_UnwrapKey":
+        recipes.unwrap_key(raw, 1, key, data, mechanism, attrs)
+    else:
+        given = mech_bytes(mechanism, data)
+        recipes.derive_key(raw, 1, key, mechanism, attrs, mech_param=given)
+
+
+def _whole_module(fails: str = "", code: int = 0) -> tuple[Module, Any]:
+    module = Module(fails, code)
+    return module, _raw(module)
+
+
+@pytest.mark.parametrize("code", _NO_REASON, ids=hex)
+@pytest.mark.parametrize("name", _WHOLE)
+def test_a_whole_operation_that_worked_with_another_label(name: str, code: int) -> None:
+    module, raw = _whole_module(name, code)
+    assert _ends(raw, lambda r: _send_whole(r, name, CKA_LABEL=b"a"), code) == "xfail", "the first"
+    module.fails = ""
+    assert _ends(raw, lambda r: _send_whole(r, name, CKA_LABEL=b"b"), code) == "pass"
+    module.fails = name
+    assert _ends(raw, lambda r: _send_whole(r, name, CKA_LABEL=b"c"), code) == "fail"
+    record = C.get_records()[-1]
+    assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
+
+
+@pytest.mark.parametrize("name", _WHOLE)
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"key": 6},
+        {"mechanism": int(ck.CKM_AES_ECB)},
+        {"CKA_KEY_TYPE": ck.CKK_DES3},
+        {"CKA_VALUE_LEN": 64},  # perhaps a limit, which can have a lower end too
+        {"CKA_VALUE_LEN": 16},
+        {"CKA_SENSITIVE": False},  # perhaps a policy of the token
+        {"CKA_EXTRACTABLE": True},
+        {"CKA_TOKEN": True},
+        {"CKA_PRIVATE": False},
+        {"CKA_DECRYPT": True},
+    ],
+    ids=lambda other: "-".join(map(str, *other.items())),
+)
+def test_another_whole_operation_contradicts_nothing(name: str, other: dict[str, Any]) -> None:
+    module, raw = _whole_module()
+    known_state.key_facts[6] = (*_AES[:2], 16, None)
+    assert _ends(raw, lambda r: _send_whole(r, name), _NO_REASON[0]) == "pass"
+    module.fails, module.code = name, _NO_REASON[0]
+    assert _ends(raw, lambda r: _send_whole(r, name, **other), module.code) == "xfail"
+
+
+@pytest.mark.parametrize("name", _WHOLE)
+def test_a_whole_operation_with_a_code_about_the_template(name: str) -> None:
+    code = int(ck.CKR_TEMPLATE_INCONSISTENT)
+    module, raw = _whole_module()
+    assert _ends(raw, lambda r: _send_whole(r, name), code) == "pass"
+    module.fails, module.code = name, code
+    assert _ends(raw, lambda r: _send_whole(r, name, CKA_TOKEN=True), code) == "xfail"
+
+
+@pytest.mark.parametrize("name", ["C_DecapsulateKey", "C_UnwrapKey", "C_DeriveKey"])
+def test_other_data_may_be_wrong(name: str) -> None:
+    """A changed ciphertext, or a point that is not on the curve, has to be refused."""
+    module, raw = _whole_module()
+    assert _ends(raw, lambda r: _send_whole(r, name), _NO_REASON[0]) == "pass"
+    module.fails, module.code = name, _NO_REASON[0]
+    assert _ends(raw, lambda r: _send_whole(r, name, data=b"broken one"), module.code) == "xfail"
+
+
+def test_a_length_of_a_ciphertext_does_not_prove_an_encapsulation() -> None:
+    class OnlyLengths(Module):
+        def __getattribute__(self, name: str) -> Any:
+            if name != "C_EncapsulateKey":
+                return super().__getattribute__(name)
+
+            def call(*args: Any) -> int:
+                args[6]._obj.value = 8
+                return _NO_REASON[0] if args[5] else 0
+
+            return call
+
+    raw = _raw(OnlyLengths())
+    for _ in range(2):
+        ends = _ends(raw, lambda r: _send_whole(r, "C_EncapsulateKey"), _NO_REASON[0])
+        assert ends == "xfail"
+
+
+@pytest.mark.parametrize("unknown", ["kind", "login", "list"])
+@pytest.mark.parametrize("name", _WHOLE)
+def test_a_key_that_may_have_to_be_refused(name: str, unknown: str) -> None:
+    module, raw = _whole_module()
+    if unknown == "kind":
+        known_state.key_facts.pop(5)
+    else:
+        uses = {int(ck.CKA_ALWAYS_AUTHENTICATE)} if unknown == "login" else set()
+        listed = frozenset({int(ck.CKM_SHA_1)}) if unknown == "list" else None
+        known_state.key_rules[5] = known_state.KeyRules(frozenset(uses), listed, None)
+    assert _ends(raw, lambda r: _send_whole(r, name), _NO_REASON[0]) == "pass"
+    module.fails, module.code = name, _NO_REASON[0]
+    changed = {"CKA_LABEL": b"other"}
+    assert _ends(raw, lambda r: _send_whole(r, name, **changed), module.code) == "xfail"
 
 
 def test_the_parts_of_an_operation_are_added() -> None:

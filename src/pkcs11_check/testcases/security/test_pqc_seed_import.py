@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, set_params
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_OK,
@@ -159,11 +159,17 @@ def _judge(
         )
     fail_if_output_is_wrong(facts, label=label, mechanism=mechanism)
     if "control_use_rv" in facts:
+        # The key itself was accepted, so this is no answer of C_CreateObject.
+        default = "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify"
+        function = facts.get("control_use_function") or default
         classify(
             "not_operational",
-            summary=f"{label}: the imported consistent key cannot be used",
+            summary=(
+                f"{label}: the import of a consistent key worked, but {function} with it returned "
+                f"{refusal_name(facts['control_use_rv'])}"
+            ),
             actual=facts["control_use_rv"],
-            **where,
+            **{**where, "operation": function},
         )
     if "control_use" not in facts:
         classify("probe_incomplete", summary=f"{label}: no control result", **where)

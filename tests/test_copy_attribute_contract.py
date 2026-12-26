@@ -2284,9 +2284,18 @@ def test_qc3b_widen_premise_ecb_undefined_refusal_fails() -> None:
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_qc3b_widen_premise_already_completes_voids() -> None:
-    """I6 guard: an already-completing excluded mechanism voids the widening leg."""
+@pytest.mark.parametrize("operation", ["copy", "set"])
+def test_qc3b_widen_premise_already_completes_despite_its_list_fails(operation: str) -> None:
+    """A source that lists only ECB and lets CBC complete does not keep its own list."""
     fake = _CopyFake(ignore_allowed={"create"})
+    _run_must_fail(_qc3b, operation, "allowed_mechanisms_widen", _rs(fake))
+    record = _assert_fail_record("self_contradiction", "policy")
+    assert record.operation == "C_EncryptInit", record.operation
+
+
+def test_qc3b_widen_premise_already_completes_without_a_list_voids() -> None:
+    """A source that does not show the list made no promise: the leg is void, as before."""
+    fake = _CopyFake(ignore_allowed={"create"}, create_hide={int(CKA_ALLOWED_MECHANISMS)})
     assert_xfails(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
     _assert_xfail_record("not_operational")
 
@@ -2417,12 +2426,12 @@ def test_qc3b_narrow_copy_refused_despite_unchanged_list_is_unproved() -> None:
     assert (record.detail or {}).get("refusal_policy_shaped") is True, record.detail
 
 
-def test_qc3b_narrow_copy_narrowed_but_completes_is_unproved() -> None:
-    """I8: a narrowed list with a completing excluded mechanism is inconclusive (unproved)."""
+def test_qc3b_narrow_copy_narrowed_but_completes_fails() -> None:
+    """A copy whose list names only ECB and lets CBC complete does not keep its own list."""
     fake = _CopyFake(copy_mode="apply", ignore_allowed={"copy"})
-    assert_xfails(_qc3b, "copy", "allowed_mechanisms_narrow", _rs(fake))
-    record = _assert_xfail_record("honest_deviation")
-    assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
+    _run_must_fail(_qc3b, "copy", "allowed_mechanisms_narrow", _rs(fake))
+    record = _assert_fail_record("self_contradiction", "policy")
+    assert "CKM_AES_CBC completed" in (record.summary or ""), record.summary
 
 
 def test_qc3b_narrow_copy_narrowed_transient_refusal_is_unproved() -> None:

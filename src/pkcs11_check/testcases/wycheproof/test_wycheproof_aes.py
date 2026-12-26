@@ -83,6 +83,7 @@ from pkcs11_check.testcases._operability import (
     not_operational_reason,
     xfail_vacuous_reject,
 )
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.acvp.aes.base_runner_aead import _aead_operability as _ccm_operability
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -632,6 +633,7 @@ def test_aes_ccm(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
                 result=_ccm_operability(rs, "AES_CCM", "decrypt"),
                 label=f"AES-CCM {vec_id}",
             )
+        note_unverified_plaintext(exc, msg_expected, mechanism="CKM_AES_CCM", function="C_Decrypt")
         reject_or_classify(exc, _AES_CCM_NEGATIVE_REJECT_CKRS, label=f"AES-CCM:{vec_id}")
         xfail_vacuous_reject(
             _ccm_operability(rs, "AES_CCM", "decrypt"),

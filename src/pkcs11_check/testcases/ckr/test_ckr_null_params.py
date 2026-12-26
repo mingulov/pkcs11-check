@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_OK
+from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -35,17 +35,18 @@ def _null_result(func_name: str, rc: int, out: str, err: str) -> int:
 
 
 def _judge_null_result(func_name: str, ckr: int) -> None:
-    """CKR_ARGUMENTS_BAD is right, CKR_OK is noted, and every other code is judged as such."""
-    if ckr == CKR_OK:
-        from pkcs11_check.compliance import ComplianceLevel, note
+    """CKR_ARGUMENTS_BAD is right. CKR_OK is a failure: the caller got nothing, and thinks it did.
 
-        note(
-            f"{func_name}(NULL): accepted without error",
-            ComplianceLevel.NOT_RECOMMENDED,
-            reference="PKCS#11 v3.2: CKR_ARGUMENTS_BAD",
-        )
-        return
-    classify_negative_rv(ckr, (CKR_ARGUMENTS_BAD,), label=f"{func_name}(NULL)", operation=func_name)
+    The worst case is C_GenerateRandom, because the caller then uses a buffer without random
+    bytes. security/test_ffi_null_pointer.py judges the same call in the same way.
+    """
+    classify_negative_rv(
+        ckr,
+        (CKR_ARGUMENTS_BAD,),
+        label=f"{func_name}(NULL)",
+        operation=func_name,
+        kind="policy" if func_name == "C_GenerateRandom" else "metadata",
+    )
 
 
 def _check_null_result(func_name: str, rc: int, out: str, err: str) -> None:

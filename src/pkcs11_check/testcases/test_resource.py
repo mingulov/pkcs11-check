@@ -175,7 +175,7 @@ def _check_destroyed_key_code(refused: CkrAssertionError, usual: str) -> None:
 
 
 def _judge_destroyed_key(rv: int, operation: str) -> None:
-    assert_no_module_fault(rv, f"{operation} with a destroyed key")
+    assert_no_module_fault(rv, f"{operation} with a destroyed key", of_bad_request=True)
     classify_negative_rv(
         rv,
         (CKR_KEY_HANDLE_INVALID, CKR_OBJECT_HANDLE_INVALID),
