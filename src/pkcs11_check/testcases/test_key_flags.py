@@ -489,7 +489,7 @@ class TestHistoryAfterChange:
     def test_change_leaves_the_history(
         self, p11_raw_session: Any, attribute: int, before: bool, history: int
     ) -> None:
-        """PKCS#11 v3.2, table 27: the two are true only if it was so all the time."""
+        """The two are true only if the key was so all the time (PKCS#11 v3.2, table 29)."""
         rs = p11_raw_session
         name = ATTR_NAMES[int(attribute)]
         key = _gen_aes_key_or_xfail(rs, 256, attrs={attribute: before, CKA_TOKEN: False})
