@@ -285,6 +285,31 @@ def test_one_session_at_a_time_is_enough(
         assert FIXTURE_SESSION not in token.closed
 
 
+@pytest.mark.parametrize("limits", [ONE, ONE_WRITER, NO_LIMIT], ids=["one", "one-writer", "none"])
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_token_that_wants_a_login_for_digests(
+    monkeypatch: pytest.MonkeyPatch, limits: tuple[int | None, int | None], broken: bool
+) -> None:
+    token = Token(*limits)
+    _fake(monkeypatch, token)
+
+    def digest(*_args: Any) -> bytes:
+        if broken or not token.logged_in:
+            raise CkrAssertionError("refused", int(CKR_USER_NOT_LOGGED_IN), "C_DigestInit")
+        return bytes(32)
+
+    monkeypatch.setattr(machine, "digest_single", digest)
+    monkeypatch.setattr(machine, "skip_unless_mechanism", lambda *_a: None)
+    rs: Any = SimpleNamespace(raw=token, sh=FIXTURE_SESSION, slot_id=0)
+    config = SimpleNamespace(pin="1234", so_pin=None)
+    test = machine.TestROvsRWSessionState().test_ro_session_can_digest
+    if not broken:
+        test(rs, config)
+        return
+    with pytest.raises(CkrAssertionError):
+        test(rs, config)
+
+
 @pytest.mark.parametrize("key_generation", [True, False])
 @pytest.mark.parametrize("fault", ["", "logout-hides-all"])
 def test_a_public_object_without_import_is_a_generated_key(

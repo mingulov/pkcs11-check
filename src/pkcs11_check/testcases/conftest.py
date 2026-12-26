@@ -94,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
 )
@@ -145,6 +146,7 @@ from pkcs11_check.testcases._mechanism_requirements import (
 )
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._probes.runner import set_test_timeout
+from pkcs11_check.testcases._size_limit import signs_no_such_length
 
 
 def _test_time_limit(item: pytest.Item) -> float | None:
@@ -1585,10 +1587,19 @@ def xfail_if_known_ckr(
             is for a request that the module may refuse, or has to: what worked before with
             other data says nothing about it, see `_genuine_data.may_be_refused`.
         holds_valid_key: See `_genuine_data.calls_data_invalid`.
+
+    A valid request to sign that is refused with CKR_DATA_LEN_RANGE matches always, see
+    `_size_limit.signs_no_such_length`. A valid request for a key of a parameter set that the
+    token does not have is a skip, see `_parameter_sets`.
     """
     if genuine:
         fail_if_called_invalid(exc, label=msg, holds_valid_key=holds_valid_key)
+        if (absent := _parameter_sets.skip_reason(exc)) is not None:
+            pytest.skip(absent)
     matched = _matched_ckr_name(exc, known_ckrs)
+    if matched is None and genuine and signs_no_such_length(exc):
+        matched = ckr_name(int(CKR_DATA_LEN_RANGE))
+        msg = f"{msg} for a message of this length"
     if matched is not None:
         from pkcs11_check import classification as C
 

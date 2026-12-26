@@ -26,6 +26,7 @@ from _pytest.outcomes import Failed
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_ssl3_key_mat,
@@ -48,7 +49,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     sign_single,
 )
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_VERSION,
@@ -79,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKM_TLS_PRE_MASTER_KEY_GEN,
     CKM_TLS_PRF,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -89,6 +91,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -103,6 +106,7 @@ from pkcs11_check.testcases._tls_recorders import (
     _record_wrong_attribute_with_prefix as _record_wrong_attribute_with_prefix,
 )
 from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
     destroy_returned_handles,
     is_known_refusal,
 )
@@ -118,6 +122,7 @@ _SERVER_RANDOM = bytes(range(32, 64))
 
 # CKR values for TLS mechanism operations that fail at the module level
 _TLS_ERROR_RVS = {
+    CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_FUNCTION_FAILED,
@@ -2094,8 +2099,40 @@ def _run_neg(p11_config: Any, probe: str) -> tuple[int, str, str]:
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
 
+def _judge_neg(out: str, attribute: int, *, function: str, mechanism: str) -> None:
+    """Judge the lines of the probe: the key without ``attribute`` must be refused for that."""
+    told = dict(line.split(":", 1) for line in out.splitlines() if ":" in line)
+    label = f"{function} with {mechanism} and {ATTR_NAMES[int(attribute)]}=False"
+    if "CKR" not in told and "SKIP" in told:
+        pytest.skip(out)
+    assert "CKR" in told, f"{label}: no answer in the output of the probe: {out!r}"
+    rv = int(told["CKR"], 16)
+    if "TOLD" in told:
+        fail_if_other(True, attribute, False, "C_CreateObject")
+    control = int(told.get("CONTROL", "0"), 16)
+    if control != CKR_OK and not is_undefined_ckr(rv):
+        C.xfail_as(
+            "not_operational",
+            label=f"{function} with {mechanism}",
+            operation=function,
+            mechanism=mechanism,
+            expected=(CKR_OK,),
+            actual=control,
+            summary=f"{label}: a key that has the attribute is refused too "
+            f"({ckr_name(control)}), so the refusal says nothing about the attribute",
+        )
+    classify_negative_rv(
+        rv,
+        (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+        label=label,
+        kind="policy",
+        operation=function,
+        mechanism=mechanism,
+    )
+
+
 class TestTLSNegativeAttributes:
-    """Verify modules reject TLS derive/sign when key attributes are False.
+    """Verify modules reject TLS derive/sign when key attributes are False, and only then.
 
     Uses RawPKCS11 in subprocess to bypass python-pkcs11 wrapper which
     strips derive_key/sign methods from keys with DERIVE=False/SIGN=False.
@@ -2109,10 +2146,8 @@ class TestTLSNegativeAttributes:
             pytest.skip("CKM_TLS12_MASTER_KEY_DERIVE not supported")
 
         rc, out, err = _run_neg(p11_config, "derive_without_derive_attr")
-        if "SKIP:" in out:
-            pytest.skip(out)
         assert rc == 0, f"Subprocess crashed: {err[-300:]}"
-        assert "FAIL:" not in out, "Module allowed derive with CKA_DERIVE=False"
+        _judge_neg(out, CKA_DERIVE, function="C_DeriveKey", mechanism="CKM_TLS12_MASTER_KEY_DERIVE")
 
     @pytest.mark.subprocess
     def test_sign_without_sign_attr(self, p11_config: Any, p11_raw_session: Any) -> None:
@@ -2122,7 +2157,5 @@ class TestTLSNegativeAttributes:
             pytest.skip("CKM_TLS12_MAC not supported")
 
         rc, out, err = _run_neg(p11_config, "sign_without_sign_attr")
-        if "SKIP:" in out:
-            pytest.skip(out)
         assert rc == 0, f"Subprocess crashed: {err[-300:]}"
-        assert "FAIL:" not in out, "Module allowed sign with CKA_SIGN=False"
+        _judge_neg(out, CKA_SIGN, function="C_SignInit", mechanism="CKM_TLS12_MAC")

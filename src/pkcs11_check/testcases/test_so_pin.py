@@ -67,6 +67,7 @@ from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._login_state import (
     judge_wrong_pin,
+    log_out,
     logged_out,
     officer_login_after,
     skip_at_pin_reader,
@@ -227,7 +228,7 @@ class TestSetPIN:
                     pin.set(s1, lambda new: set_pin(rs.raw, s1, pin_bytes, new))
                 except CkrAssertionError as exc:
                     judge_refused_change(rs, s1, exc, "C_SetPIN")
-                rs.raw.C_Logout(s1)
+                log_out(rs, s1)
 
             # Login with new PIN should work
             with _session_for_call(rs) as s2:

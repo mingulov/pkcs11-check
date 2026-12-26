@@ -313,13 +313,15 @@ def test_a_digest_that_cannot_take_data_is_reported(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize("right", [True, False])
-def test_the_digest_after_an_idle_cancel_has_to_be_right(
+def test_the_digest_after_a_cancel_has_to_be_right(
     monkeypatch: pytest.MonkeyPatch, right: bool
 ) -> None:
     """32 bytes are not enough: the value has to be the hash of the data."""
     raw = SimpleNamespace(
         available_function_names=lambda: {"C_SessionCancel"},
         C_SessionCancel=lambda _sh, _flags: int(CKR_OK),
+        C_DigestInit=lambda *_args: int(CKR_OK),
+        C_DigestUpdate=lambda *_args: int(CKR_OK),
     )
     rs: Any = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
     monkeypatch.setattr(

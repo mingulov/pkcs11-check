@@ -64,7 +64,14 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
-from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers, test_buffers
+from pkcs11_check.testcases import (
+    _ec_export,
+    _key_pairs,
+    _oaep,
+    _parameter_sets,
+    mechanism_helpers,
+    test_buffers,
+)
 from pkcs11_check.testcases import _usable_sizes as sizes
 from pkcs11_check.testcases._probes import ckr_raw_buffer, output_length
 from pkcs11_check.testcases._usable_sizes import AES, EC, ML_KEM, RSA
@@ -395,6 +402,22 @@ def test_a_pair_of_another_parameter_set(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     assert token.asked == [CKP_ML_KEM_768, CKP_ML_KEM_1024]
     assert sizes.ml_kem_ciphertext_len(public) == 1568
+
+
+def test_a_token_without_any_parameter_set_is_not_skipped() -> None:
+    """A test that takes any set shows that the mechanism does not work at all."""
+
+    def refuse(_size: int) -> int:
+        code = int(CKR_PARAMETER_SET_NOT_SUPPORTED)
+        raise CkrAssertionError("refused", code, "C_GenerateKeyPair")
+
+    for _again in range(2):
+        with pytest.raises(CkrAssertionError) as caught:
+            sizes.with_usable_size(sizes.ML_KEM, CKP_ML_KEM_768, refuse, asked="none works")
+        assert _parameter_sets.skip_reason(caught.value) is None
+    with pytest.raises(CkrAssertionError) as caught:
+        refuse(CKP_ML_KEM_768)
+    assert _parameter_sets.skip_reason(caught.value) is not None
 
 
 class _AesOnly:

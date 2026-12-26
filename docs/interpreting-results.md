@@ -294,6 +294,27 @@ somebody was logged in during the test, the standard does not
 list this code for the function (`C_FindObjectsInit`, for example), or the test is about the login
 state itself (marker `login_state`).
 
+## A token that needs no login
+
+PKCS#11 v3.2 describes `CKF_LOGIN_REQUIRED` as "True if there are some cryptographic functions that a
+user MUST be logged in to perform". A token that does not set it says that nobody has to log in, and
+some software tokens work like that on purpose. The standard also says of `CKA_PRIVATE` that a user
+may not access such an object "until the user has been authenticated to the token". A token without
+the flag has no such moment: everybody counts as authenticated.
+
+So a test of what a session without a login must not see or do is skipped if a token without the
+flag allows it. The reason starts with "the token needs no login (CKF_LOGIN_REQUIRED not set)". If
+the token refuses it all the same, the test passes. With the flag, the same behavior is a failure.
+
+Two things are still reported for a token without the flag. A user PIN that is set
+(`CKF_USER_PIN_INITIALIZED`) has to be checked: a wrong one that is accepted is a failure. And if
+such a token shows private objects to a session without a login, one test gives an expected failure
+that says so, because the PIN protects nothing then.
+
+A refused `C_Logout` leaves the user logged in. A test about a session without a login ends there
+with that refusal, and says nothing about the session. If `C_Logout` returns `CKR_OK` and
+`C_GetSessionInfo` still shows a login, on a token that sets the flag, `C_Logout` gets the failure.
+
 ## `hollow_coverage` - green that did not actually run the operation
 
 `quality.json` carries a `hollow_coverage` list flagging operations whose passing tests did not productively invoke them. For each operation a test declared (via `set_mechanism`), the oracle compares the number of passing tests claiming it against the number of productive (`CKR_OK`) invocations of that operation's function family; a large claimed-pass population with a near-zero ratio means most of those green passes never actually ran the operation. This catches the class of bug where, e.g., `C_Sign` executed only once across thousands of green "sign" tests - the green was hollow. It is a run-quality signal for triage (a `HOLLOW COVERAGE` line in `data_quality_warnings`), not a per-test verdict or a provider-bug accusation; the counts name the operation so a human can adjudicate.

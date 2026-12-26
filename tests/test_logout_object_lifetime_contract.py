@@ -36,6 +36,7 @@ from _pytest.outcomes import Failed, XFailed
 
 import pkcs11_check.compliance as compliance
 from pkcs11_check import classification as C  # noqa: N812 - matches project convention
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_CLASS,
@@ -743,18 +744,17 @@ def test_setup_readback_omission_xfails() -> None:
     assert any("CKA_PRIVATE readback" in record.label for record in records)
 
 
-def test_logout_failure_xfails_the_oracle() -> None:
+def test_logout_failure_ends_the_oracle() -> None:
     """Without a successful logout the destruction oracle cannot run."""
     raw = _FakeRaw(logout_rv=int(CKR_DEVICE_ERROR))
 
-    with pytest.raises(XFailed, match="C_Logout after session-object probe"):
+    with pytest.raises(CkrAssertionError) as refused:
         test_cve_regression.TestSessionObjectsAfterLogout().test_session_objects_after_logout(
             _session(raw), _config()
         )
 
-    records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "nonspec_reject"
+    assert (refused.value.operation, refused.value.rv) == ("C_Logout", CKR_DEVICE_ERROR)
+    assert C.get_records() == []
     # The explicit stimulus is cleaned up on the failed-logout path (the
     # default stimulus is a separate node with its own cleanup proof).
     assert len(raw.destroys) == 1
@@ -823,16 +823,15 @@ def test_default_attribute_object_destroyed_without_note(
     assert raw.destroys == []
 
 
-def test_default_visibility_logout_failure_xfails_the_oracle() -> None:
+def test_default_visibility_logout_failure_ends_the_oracle() -> None:
     """Without a successful logout the visibility observation cannot run."""
     raw = _FakeRaw(logout_rv=int(CKR_DEVICE_ERROR))
 
-    with pytest.raises(XFailed, match="C_Logout after session-object probe"):
+    with pytest.raises(CkrAssertionError) as refused:
         _run_default_visibility(raw)
 
-    records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "nonspec_reject"
+    assert (refused.value.operation, refused.value.rv) == ("C_Logout", CKR_DEVICE_ERROR)
+    assert C.get_records() == []
     assert len(raw.destroys) == 1
 
 
@@ -1173,16 +1172,15 @@ def test_digest_observation_skipped_without_sha256(
     assert any("remains usable" in d for d, _, _ in notes)
 
 
-def test_matrix_logout_failure_xfails_the_oracle() -> None:
+def test_matrix_logout_failure_ends_the_oracle() -> None:
     """Without a successful logout the lifetime oracle cannot run."""
     raw = _FakeRaw(logout_rv=int(CKR_DEVICE_ERROR))
 
-    with pytest.raises(XFailed, match="C_Logout for object-lifetime oracle"):
+    with pytest.raises(CkrAssertionError) as refused:
         _run_matrix(raw)
 
-    records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "nonspec_reject"
+    assert (refused.value.operation, refused.value.rv) == ("C_Logout", CKR_DEVICE_ERROR)
+    assert C.get_records() == []
     assert len(raw.destroys) == 3
 
 

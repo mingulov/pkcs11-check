@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_OK,
@@ -37,9 +38,9 @@ def _run_logout(monkeypatch: pytest.MonkeyPatch, logout_rvs: list[int]) -> None:
     )
 
 
-def test_logout_setup_declined_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """F-005: settling logout declined -> precondition unestablished -> xfail."""
-    with pytest.raises(pytest.xfail.Exception):
+def test_logout_setup_declined_is_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user may still be logged in, so the test says nothing about a logout without a login."""
+    with pytest.raises(CkrAssertionError, match="CKR_FUNCTION_FAILED"):
         _run_logout(
             monkeypatch,
             [int(CKR_FUNCTION_FAILED), int(CKR_USER_NOT_LOGGED_IN)],

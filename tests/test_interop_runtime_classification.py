@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -13,6 +16,9 @@ from tests._skip_assert import assert_skips
 pytest_plugins = ["pytester"]
 
 pytest_plugins = ["pytester"]
+
+
+_CONFIG: Any = SimpleNamespace(module="/m.so", interface="auto")
 
 
 class _Session:
@@ -75,6 +81,7 @@ def test_p11kit_list_modules_skips_when_executable_absent(
 
     assert_skips(
         test_interop_openssl.TestP11KitProxy().test_p11kit_list_modules,
+        _CONFIG,
         match="p11-kit not installed",
     )
 
@@ -87,11 +94,13 @@ def test_p11kit_list_modules_runs_when_executable_present(
 
     def _run(cmd: list[str], **_kwargs: object) -> tuple[int, str, str]:
         calls.append(cmd)
-        return 0, "module: test", ""
+        return 0, "module: checked\n    path: /m.so", ""
 
     monkeypatch.setattr(test_interop_openssl, "_run", _run)
+    monkeypatch.setattr(test_interop_openssl.shutil, "which", lambda name: name)
+    monkeypatch.setenv("P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP", "1")
 
-    test_interop_openssl.TestP11KitProxy().test_p11kit_list_modules()
+    test_interop_openssl.TestP11KitProxy().test_p11kit_list_modules(_CONFIG)
 
     assert calls == [["p11-kit", "list-modules"]]
 
@@ -105,7 +114,7 @@ def test_missing_p11kit_does_not_skip_independent_interop_test(
 
         def test_missing_p11kit(monkeypatch):
             monkeypatch.setattr(test_interop_openssl, "_have_p11kit", lambda: False)
-            test_interop_openssl.TestP11KitProxy().test_p11kit_list_modules()
+            test_interop_openssl.TestP11KitProxy().test_p11kit_list_modules(None)
 
         def test_independent_interop_case():
             assert True

@@ -12,11 +12,11 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from ctypes import byref
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import fail_as
+from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -34,7 +34,9 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
+    CKS_RO_PUBLIC_SESSION,
     CKS_RO_USER_FUNCTIONS,
+    CKS_RW_PUBLIC_SESSION,
     CKS_RW_USER_FUNCTIONS,
     CKU_SO,
     CKU_USER,
@@ -49,6 +51,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 USER_STATES = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
+PUBLIC_STATES = (int(CKS_RO_PUBLIC_SESSION), int(CKS_RW_PUBLIC_SESSION))
 NEEDS_NO_LOGIN = "the token needs no login (CKF_LOGIN_REQUIRED not set)"
 
 
@@ -63,6 +66,55 @@ def _token_flags(rs: Any) -> int | None:
 def login_required(rs: Any) -> bool:
     flags = _token_flags(rs)
     return flags is None or bool(flags & CKF_LOGIN_REQUIRED)  # unreadable allows nothing
+
+
+def skip_if_open_to_all(rs: Any, what: str) -> None:
+    """Skip after a public session did ``what``, if the token needs no login.
+
+    Only a token that sets CKF_LOGIN_REQUIRED says that a session without a login has fewer
+    rights. Call this where the test would otherwise fail, so that a token without the flag
+    that does protect its private objects still passes.
+    """
+    if not login_required(rs):
+        pytest.skip(f"{NEEDS_NO_LOGIN}: {what}")
+
+
+def log_out(rs: Any, sh: int) -> None:
+    """End the login, for a test of what a session without a login sees or may do.
+
+    A refused C_Logout ends the test here, with the common verdict: the user is still logged
+    in, so nothing that follows is about a public session. It is no error if nobody was logged
+    in. Where the test is not about that, call ``C_Logout`` itself for the cleanup.
+    """
+    judge_logout(rs, sh, int(rs.raw.C_Logout(sh)))
+
+
+def judge_logout(rs: Any, sh: int, rv: int) -> None:
+    """Judge ``rv`` of C_Logout. If it says that nobody is logged in, ``sh`` must agree.
+
+    All sessions share the login state, so ``sh`` may be another one than that of the call. A
+    module that does not tell the state is judged by the tests of C_GetSessionInfo.
+    """
+    if rv != CKR_USER_NOT_LOGGED_IN:
+        expect_rv(rv, CKR_OK, operation="C_Logout")
+    read = getattr(rs.raw, "C_GetSessionInfo", None)
+    info = CK_SESSION_INFO()
+    if read is None or read(sh, byref(info)) != CKR_OK or int(info.state) in PUBLIC_STATES:
+        return
+    if not login_required(rs):
+        return  # such a token may read as logged in at any time
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label="login state after C_Logout",
+        operation="C_Logout",
+        mechanism=None,
+        inherit_mechanism=False,
+        expected="a public session",
+        actual=f"session state {int(info.state)}",
+        summary=f"C_Logout returned {ckr_name(rv)} and the login is still in place: the session "
+        f"state reads {int(info.state)}",
+    )
 
 
 def skip_if_random_wants_a_login(rs: Any, rv: int, p11_config: Any) -> None:
@@ -201,7 +253,7 @@ def logout_after_login(rs: Any, sh: int) -> None:
     rv = rs.raw.C_Logout(sh)
     if rv == CKR_USER_NOT_LOGGED_IN and not login_required(rs):
         pytest.skip(f"{NEEDS_NO_LOGIN}: C_Logout returned {ckr_name(rv)}")
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_Logout")
 
 
 @contextmanager
@@ -213,9 +265,7 @@ def logged_out(rs: Any, pin: bytes | None, *, sh: int | None = None) -> Iterator
     does not reset the security officer's (see ``officer_login_after``).
     """
     session = rs.sh if sh is None else sh
-    rv = rs.raw.C_Logout(session)
-    if rv != CKR_USER_NOT_LOGGED_IN:
-        classify_negative_rv(rv, (CKR_OK,), label="C_Logout", allow_ok=True, operation="C_Logout")
+    log_out(rs, session)
     try:
         yield
     finally:
@@ -234,8 +284,7 @@ def fail_if_private_without_login(rs: Any, found: Sequence[int]) -> None:
     """Fail if a search while nobody was logged in ``found`` private objects."""
     if not found:
         return
-    if not login_required(rs):
-        pytest.skip(f"{NEEDS_NO_LOGIN}: a search without a login finds private objects")
+    skip_if_open_to_all(rs, "a search without a login finds private objects")
     fail_as(
         "self_contradiction",
         kind="policy",
@@ -245,6 +294,47 @@ def fail_if_private_without_login(rs: Any, found: Sequence[int]) -> None:
         expected="no private object",
         actual=f"{len(found)} object(s)",
         summary="a search without a login found an object with CKA_PRIVATE=CK_TRUE",
+    )
+
+
+def note_if_a_pin_protects_nothing(rs: Any, found: Sequence[int]) -> None:
+    """Record that a token with a user PIN showed private objects to a session without a login.
+
+    ``fail_if_private_without_login`` makes such a test a skip if CKF_LOGIN_REQUIRED is not set.
+    The PIN says that somebody meant to protect something, so one test leaves a note.
+    """
+    flags = _token_flags(rs)
+    if not found or flags is None or flags & CKF_LOGIN_REQUIRED:
+        return
+    if flags & CKF_USER_PIN_INITIALIZED:
+        record_as(
+            "honest_deviation",
+            kind="policy",
+            label="a user PIN without CKF_LOGIN_REQUIRED",
+            operation="C_FindObjects",
+            inherit_mechanism=False,
+            expected="CKF_LOGIN_REQUIRED, or no private object without a login",
+            actual=f"{len(found)} private object(s) without a login",
+            summary="the token has a user PIN, but does not set CKF_LOGIN_REQUIRED, and a search "
+            "without a login finds private objects: the PIN does not protect them",
+        )
+
+
+def xfail_hidden_session_object() -> NoReturn:
+    """A search in another session does not find a session object that it may see.
+
+    PKCS#11: all sessions of an application have access to its session objects. Each test about
+    it ends here, so that the report has one cause for all of them.
+    """
+    label = "session object of another session of the same application"
+    xfail_as(
+        "honest_deviation",
+        label=label,
+        operation="C_FindObjects",
+        inherit_mechanism=False,
+        expected="the object",
+        actual="no object",
+        summary=f"{label}: a search does not find it, but all sessions share the session objects",
     )
 
 

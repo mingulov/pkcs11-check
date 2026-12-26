@@ -41,7 +41,8 @@ def _run_generate_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
     Prints ``GENRAND_RV:0x%08x`` unconditionally, then ``UNDERFILL:%d`` when
     ``rv == CKR_OK``: 1 if the module wrote nothing past the 32-bit truncation offset or
-    nothing to a part of the last bytes, else 0.
+    nothing to a part of the last bytes, else 0.  An output too short for a sample has no
+    ``UNDERFILL`` line.
     """
     length = int(extra["length"])
     try:
@@ -51,7 +52,11 @@ def _run_generate_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         return
     # A truncating module casts the length to 32 bits (low bits = 8), writes 8 bytes, and
     # returns OK, so what stands at these places stays.  A fully-honoring module fills them.
-    looked_at = (_PROBE_OFFSET, length - _SAMPLE_SIZE)
+    looked_at = [
+        start
+        for start in (_PROBE_OFFSET, length - _SAMPLE_SIZE)
+        if 0 <= start <= length - _SAMPLE_SIZE
+    ]
     for start in looked_at:
         region.mark_unwritten(start, _SAMPLE_SIZE)
 
@@ -59,7 +64,7 @@ def _run_generate_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     rv = ctx.raw.C_GenerateRandom(ctx.sh, region.view, length)
     print(f"GENRAND_RV:0x{rv:08x}")
 
-    if rv == CKR_OK:
+    if rv == CKR_OK and looked_at:
         unwritten = [region.first_unwritten(start, _SAMPLE_SIZE) for start in looked_at]
         print(f"UNDERFILL:{any(at is not None for at in unwritten):d}")
 

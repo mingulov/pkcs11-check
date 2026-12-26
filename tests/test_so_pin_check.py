@@ -98,6 +98,18 @@ def test_a_token_that_takes_the_pin_only_at_its_reader_ends_the_run(
     assert (refusal is not None and "at its own reader" in refusal) is (status == "pin_unusable")
 
 
+def test_a_token_without_a_user_ends_the_run_with_one_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same answer about the security officer does not, see below."""
+    token = _Token(user=int(ck.CKR_USER_TYPE_INVALID))
+    found = _probe(monkeypatch, token)
+    assert found.status == "pin_unusable" and "(CKR_USER_TYPE_INVALID)" in found.detail
+    assert _SO_LOGIN not in token.said
+    refusal = test_cmd._login_refusal(found, 0)
+    assert refusal is not None and "run without a PIN" in refusal
+
+
 def test_a_token_without_a_user_pin(monkeypatch: pytest.MonkeyPatch) -> None:
     token = _Token(so=int(ck.CKR_PIN_INCORRECT))
     assert _probe(monkeypatch, token, b"").status == "so_pin_incorrect"
@@ -135,7 +147,6 @@ def test_what_the_one_so_login_finds(
         (ck.CKR_DEVICE_ERROR, True),
         (0x1234, True),
         (0x80000001, True),
-        (ck.CKR_USER_TYPE_INVALID, False),
         (ck.CKR_FUNCTION_NOT_SUPPORTED, False),
         (ck.CKR_SESSION_HANDLE_INVALID, False),
     ],

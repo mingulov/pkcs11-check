@@ -25,6 +25,7 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import (
     PackedMechanism,
@@ -683,16 +684,11 @@ class TestZeroDataFinal:
                     ),
                 )
             if bytes(out_buf) != canary:
-                fail_as(
-                    "self_contradiction",
-                    kind="lifecycle",
-                    label="C_EncryptFinal:zero-data encrypt final",
-                    operation="C_EncryptFinal",
-                    mechanism=f"CKM_{cipher.name}",
-                    summary=(
-                        "C_EncryptFinal:zero-data encrypt final: CKR_OK with "
-                        "zero output length but the caller buffer was mutated"
-                    ),
+                # The buffer was offered, and the module says that none of it is output.
+                note(
+                    "C_EncryptFinal without data returned CKR_OK and 0 bytes, but wrote into "
+                    "the output buffer",
+                    ComplianceLevel.STANDARD,
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

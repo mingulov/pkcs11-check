@@ -253,7 +253,7 @@ def _reserve(length: int) -> tuple[mmap.mmap, Any]:
     """A demand-zero mapping of ours and an array over all of it."""
     flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | getattr(mmap, "MAP_NORESERVE", 0)
     try:
-        mapping = mmap.mmap(-1, length, flags=flags)
+        mapping = mmap.mmap(-1, max(length, 1), flags=flags)  # no mapping is empty
     except (OSError, ValueError, OverflowError) as exc:
         raise HoneypotUnavailable(f"demand-zero mapping of {length} bytes failed: {exc}") from exc
     return mapping, (ctypes.c_ubyte * length).from_buffer(mapping)

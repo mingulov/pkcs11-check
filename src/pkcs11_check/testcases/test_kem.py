@@ -98,7 +98,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -1161,19 +1160,14 @@ class TestMLKEMWithAnotherImplementation:
             _skip_without_ml_kem_on_the_host()
         pub = shared = 0
         try:
-            try:
-                pub = import_pqc_public_key(
-                    rs.raw,
-                    rs.sh,
-                    key_type=int(CKK_ML_KEM),
-                    value=host_key.public_key().public_bytes_raw(),
-                    parameter_set=int(_PARAM_MAP[param_set]),
-                    attrs={CKA_ENCAPSULATE: True},
-                )
-            except CkrAssertionError as exc:
-                if exc.rv == CKR_PARAMETER_SET_NOT_SUPPORTED:
-                    pytest.skip(f"CKP_{param_set}: CKR_PARAMETER_SET_NOT_SUPPORTED")
-                raise
+            pub = import_pqc_public_key(
+                rs.raw,
+                rs.sh,
+                key_type=int(CKK_ML_KEM),
+                value=host_key.public_key().public_bytes_raw(),
+                parameter_set=int(_PARAM_MAP[param_set]),
+                attrs={CKA_ENCAPSULATE: True},
+            )
             shared, ciphertext = _encapsulate_ml_kem_or_xfail(
                 rs, pub, _encap_attrs(), "encapsulate"
             )

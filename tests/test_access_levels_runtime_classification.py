@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
     CKR_VENDOR_DEFINED,
+    CKS_RW_PUBLIC_SESSION,
     CKS_RW_USER_FUNCTIONS,
     CKU_CONTEXT_SPECIFIC,
 )
@@ -110,6 +111,11 @@ class _GetForbiddenMapping(dict[int, object]):
 
     def get(self, *_args: object, **_kwargs: object) -> object:
         raise AssertionError("provider attribute access must use membership and indexing")
+
+
+def _public_session_info(_session: object, info_ref: object) -> int:
+    info_ref._obj.state = CKS_RW_PUBLIC_SESSION  # type: ignore[attr-defined]
+    return int(CKR_OK)
 
 
 def _access_session() -> SimpleNamespace:
@@ -448,6 +454,7 @@ def test_public_private_missing_readback_is_still_claimed_as_policy_breach(
     monkeypatch.setattr(tal, "close_session_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(tal, "_login_user_raw", lambda *_a, **_k: None)
     session.raw.C_Logout = lambda *_a, **_k: int(CKR_OK)
+    session.raw.C_GetSessionInfo = _public_session_info
 
     with pytest.raises(Failed) as exc_info:
         tal.TestPublicSessionRestrictions().test_public_cannot_create_private_token_object(
@@ -1042,6 +1049,7 @@ def test_private_read_ckr_is_not_converted_to_a_policy_breach(
     monkeypatch.setattr(tal, "close_session_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(tal, "_login_user_raw", lambda *_a, **_k: None)
     session.raw.C_Logout = lambda *_a, **_k: int(CKR_OK)
+    session.raw.C_GetSessionInfo = _public_session_info
 
     with pytest.raises(pytest.xfail.Exception):
         tal.TestPublicSessionRestrictions().test_public_cannot_create_private_token_object(

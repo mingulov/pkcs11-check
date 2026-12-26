@@ -88,7 +88,12 @@ from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
 from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
-from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label, told_as_number
+from pkcs11_check.testcases._wrong_refusal import (
+    fail_if_done,
+    fail_if_left_over,
+    made_with_label,
+    told_as_number,
+)
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_attr_null_pointer,
@@ -125,7 +130,7 @@ class TestCreateObjectErrors:
         """Missing CKA_CLASS -> CKR_TEMPLATE_INCOMPLETE."""
         rs = p11_raw_session
         tmpl = template(
-            attr_bytes(CKA_LABEL, b"no-class"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bool(CKA_TOKEN, False),
         )
         handle = CK_OBJECT_HANDLE(0)
@@ -140,6 +145,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected template without CKA_CLASS",
             )
+        fail_if_left_over(rs, rv, own)
         assert_no_module_fault(rv, "C_CreateObject:missing-class", of_bad_request=True)
         classify_negative_rv(
             rv, TEMPLATE_ERRORS, label="C_CreateObject:missing-class", operation="C_CreateObject"
@@ -150,6 +156,7 @@ class TestCreateObjectErrors:
         """A secret key without CKA_KEY_TYPE, which has no default -> CKR_TEMPLATE_INCOMPLETE."""
         rs = p11_raw_session
         attrs: dict[int, Any] = {k: v for k, v in AES_KEY.items() if k != CKA_KEY_TYPE}
+        attrs[CKA_LABEL] = own = new_label()
         label = "C_CreateObject: secret key without CKA_KEY_TYPE"
         try:
             handle = create_object(rs.raw, rs.sh, attrs)
@@ -158,6 +165,7 @@ class TestCreateObjectErrors:
         else:
             destroy_quietly(rs.raw, rs.sh, handle)
             rv = int(CKR_OK)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(rv, TEMPLATE_ERRORS, label=label, operation="C_CreateObject")
         require_import(rs, rv, AES_KEY, "AES key")
 
@@ -167,6 +175,7 @@ class TestCreateObjectErrors:
         tmpl = template(
             attr_ulong(CKA_CLASS, 0xDEADBEEF),
             attr_bool(CKA_TOKEN, False),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
@@ -180,6 +189,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected invalid CKA_CLASS value",
             )
+        fail_if_left_over(rs, rv, own)
         assert_no_module_fault(rv, "C_CreateObject:invalid-class-value", of_bad_request=True)
         classify_negative_rv(
             rv,
@@ -197,6 +207,7 @@ class TestCreateObjectErrors:
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
             attr_bytes(CKA_VALUE, b"conflict"),
             attr_bool(CKA_TOKEN, False),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
@@ -204,6 +215,7 @@ class TestCreateObjectErrors:
             # Some modules ignore KEY_TYPE on DATA - acceptable
             destroy_quietly(rs.raw, rs.sh, handle.value)
         else:
+            fail_if_left_over(rs, rv, own)
             assert_no_module_fault(
                 rv, "C_CreateObject:conflicting-class-key-type", of_bad_request=True
             )
@@ -220,7 +232,7 @@ class TestCreateObjectErrors:
         rs = p11_raw_session
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_DATA),
-            attr_bytes(CKA_LABEL, b"bad-bbool-create"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(CKA_VALUE, b"value"),
             attr_bool(CKA_TOKEN, False),
         )
@@ -229,6 +241,7 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -253,7 +266,7 @@ class TestCreateObjectErrors:
         rs = p11_raw_session
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_DATA),
-            attr_bytes(CKA_LABEL, b"bad-class-len-create"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(CKA_VALUE, b"value"),
             attr_bool(CKA_TOKEN, False),
         )
@@ -262,6 +275,7 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -290,12 +304,14 @@ class TestCreateObjectErrors:
             attr_bytes(CKA_VALUE, b"\x01" * 16),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         _storage = make_ulong_attr_with_length(tmpl, 1, CKK_AES, attr_len)
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -317,12 +333,14 @@ class TestCreateObjectErrors:
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_ENCRYPT, True),
             attr_array(CKA_ALLOWED_MECHANISMS, [CKM_AES_ECB]),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         make_attr_null_pointer(tmpl, 6, sizeof(CK_ULONG))
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -346,11 +364,13 @@ class TestCreateObjectErrors:
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_ENCRYPT, True),
             attr_array(CKA_ALLOWED_MECHANISMS, [CKM_AES_ECB]),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         make_attr_null_pointer(tmpl, 6, 0)
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv != CKR_OK:
+            fail_if_left_over(rs, rv, own)
             classify_negative_rv(
                 rv,
                 TEMPLATE_ERRORS,
@@ -419,11 +439,13 @@ class TestCreateObjectErrors:
             attr_ulong(CKA_KEY_TYPE, CKK_RSA),
             attr_bytes(CKA_PUBLIC_EXPONENT, exponent),
             attr_bool(CKA_TOKEN, False),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -448,11 +470,13 @@ class TestCreateObjectErrors:
             attr_ulong(CKA_KEY_TYPE, CKK_RSA),
             attr_bytes(CKA_MODULUS, modulus),
             attr_bool(CKA_TOKEN, False),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -736,7 +760,7 @@ class TestCopyObjectErrors:
             },
         )
         try:
-            tmpl = template(attr_bool(CKA_TOKEN, False))
+            tmpl = template(attr_bool(CKA_TOKEN, False), attr_bytes(CKA_LABEL, own := new_label()))
             _storage = make_bool_attr_overlong(tmpl, 0)
             new_handle = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_CopyObject(
@@ -748,6 +772,7 @@ class TestCopyObjectErrors:
             )
             if rv == CKR_OK:
                 destroy_quietly(rs.raw, rs.sh, new_handle.value)
+            fail_if_left_over(rs, rv, own, function="C_CopyObject")
             classify_negative_rv(
                 rv,
                 TEMPLATE_ERRORS,

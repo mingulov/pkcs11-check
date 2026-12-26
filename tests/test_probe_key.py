@@ -455,4 +455,4 @@ def test_a_module_that_ignores_what_a_tls_key_may_do_is_noticed(
     """With a bad parameter such a module refused the request, which looked right."""
     ctx = SimpleNamespace(raw=Derives(parameter, ck.CKR_OK), sh=1)
     tls12._run(ctx, {"probe": probe})  # type: ignore[arg-type]
-    assert "FAIL:" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines() == ["CKR:0x00000000"]

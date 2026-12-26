@@ -19,7 +19,8 @@ from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import AttrReadResult
-from pkcs11_check.testcases import _local_verify, test_hash_ml_dsa, test_kem
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import _local_verify, _parameter_sets, test_hash_ml_dsa, test_kem
 from tests.test_genuine_data import refusal, verdict
 from tests.test_vendor_code_sites import gives, replace
 
@@ -181,8 +182,10 @@ def test_secrets_that_cannot_be_read_are_recorded(monkeypatch: pytest.MonkeyPatc
 def test_a_module_without_a_parameter_set(monkeypatch: pytest.MonkeyPatch) -> None:
     token = _kem(monkeypatch, "only 768")
     _HOST_OPENS(token, "ML_KEM_768")
-    with pytest.raises(pytest.skip.Exception, match="CKR_PARAMETER_SET_NOT_SUPPORTED"):
+    with pytest.raises(CkrAssertionError) as caught:
         _HOST_OPENS(token, "ML_KEM_1024")
+    # The run skips the test for it, see `_unjudged_refusal.judge`.
+    assert _parameter_sets.skip_reason(caught.value) is not None
 
 
 @pytest.mark.parametrize("name", ["ML_KEM_512", *_SETS])

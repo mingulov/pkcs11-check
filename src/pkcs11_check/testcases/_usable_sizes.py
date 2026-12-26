@@ -70,6 +70,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 
 AES = "AES key"
@@ -282,6 +283,7 @@ def with_usable_size[Size, Made](
             _say_so(request, usual, size, new=bool(refusals))
         return size, made
     _refused_with_all.add((request, usual))
+    _parameter_sets.note_none_works(refusals[0][1])
     raise refusals[0][1]
 
 
