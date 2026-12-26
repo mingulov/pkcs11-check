@@ -917,3 +917,43 @@ def test_an_object_that_a_change_puts_on_the_token_is_named() -> None:
     )
     close = pair("C_CloseSession", SESSION)
     assert [each["step"] for each in left(ScenarioModule(), OPEN, create(), change, close)] == [2]
+
+
+def test_an_object_that_can_have_become_private_ends_with_the_logout() -> None:
+    def change(attribute: str, rv: str) -> str:
+        template = f"<Template>{attribute}</Template>"
+        return pair("C_SetAttributeValue", f'{SESSION}<Object value="${{Key}}"/>{template}', rv=rv)
+
+    private = '<Attribute type="PRIVATE"{}/>'
+    label = '<Attribute type="LABEL" value="new"/>'
+    for attribute, rv, status in (
+        (private.format(' value="true"'), "OK", "incomplete"),
+        # A refused call can have changed a part.
+        (private.format(' value="true"'), "ATTRIBUTE_READ_ONLY", "incomplete"),
+        (private.format(""), "OK", "incomplete"),
+        (private.format(' value="false"'), "OK", "passed"),
+        (label, "OK", "passed"),
+    ):
+        module = ScenarioModule()
+        module.returns["C_SetAttributeValue"] = int(getattr(std, f"CKR_{rv}"))
+        steps = (login(), create(), change(attribute, rv), pair("C_Logout", SESSION))
+        done = run(module, OPEN, *steps, destroy("${Key}"))
+        assert (attribute, rv, done[-1][1].status) == (attribute, rv, status)
+        assert (("C_DestroyObject", 5001) in [(n, a[1]) for n, a in module.log if len(a) > 1]) is (
+            status == "passed"
+        )
+
+
+def test_a_copy_is_private_if_its_original_is() -> None:
+    logout = pair("C_Logout", SESSION)
+    both = '<Attribute type="PRIVATE" value="true"/><Attribute type="PRIVATE" value="false"/>'
+    for private, template, status in (
+        ("false", "<Template/>", "passed"),
+        ("true", "<Template/>", "incomplete"),
+        ("false", '<Template><Attribute type="PRIVATE" value="true"/></Template>', "incomplete"),
+        # Nobody knows which of two a module takes.
+        ("false", f"<Template>{both}</Template>", "incomplete"),
+    ):
+        steps = (login(), create(private=private), copy(template, "${Key}"), logout)
+        done = run(ScenarioModule(), OPEN, *steps, destroy("${Copy}"))
+        assert (private, template, done[-1][1].status) == (private, template, status)

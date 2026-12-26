@@ -1055,6 +1055,7 @@ class Interpreter:
             made,
             may_store=made.may_store or any(_stores_later(each) for each in template),
             may_be_on_token=on_token,
+            may_be_private=made.may_be_private or any(_private_values(template)),
             attributes=made.attributes | (sent if rv == OK else dict.fromkeys(sent)),
         )
         if on_token and not made.may_be_on_token:
@@ -1080,7 +1081,11 @@ class Interpreter:
                 "label": "not shown" if isinstance(label, bytes) and self._has_pin(label) else text,
             }
             if handle:
-                private = given.get(int(types_std.CKA_PRIVATE)) != 0
+                values = _private_values(template)
+                private = any(values) or not values
+                if step.function == "C_CopyObject" and not values:
+                    source = self._made_by(step, "Object")
+                    private = source is None or source.may_be_private
                 attributes: dict[int, int | bytes | None] = {} if on_token else {_TOKEN: 0}
                 if step.function == "C_CopyObject" and (original := self._made_by(step, "Object")):
                     attributes = dict(original.attributes)
@@ -1226,6 +1231,11 @@ def _fits(wanted: Mapping[int, int | bytes | None], made: _Made) -> bool:
     return all(
         value is not None and made.attributes.get(kind) == value for kind, value in wanted.items()
     )
+
+
+def _private_values(template: tuple[Attribute, ...]) -> list[bool]:
+    """For each CKA_PRIVATE of a template: it is not surely false."""
+    return [each.value != 0 for each in template if each.type == int(types_std.CKA_PRIVATE)]
 
 
 def _stores_later(attribute: Attribute) -> bool:
