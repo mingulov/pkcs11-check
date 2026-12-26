@@ -105,7 +105,7 @@ def test_the_host_computes_the_value(name: str, expected: str) -> None:
     assert test_misc_kdf._derived_on_the_host(name, b"\1\2", b"\3\4").hex() == expected
 
 
-def _wrong_type(mechanism: int) -> _Module:
+def _wrong_type(mechanism: int, fault: str = "") -> _Module:
     entry = MechEntry(
         mech_id=int(mechanism),
         mech_name=ckm_name(int(mechanism)).removeprefix("CKM_"),
@@ -114,7 +114,7 @@ def _wrong_type(mechanism: int) -> _Module:
         max_key_size=0,
         config=get_config(int(mechanism)),
     )
-    module = _Module()
+    module = _Module(fault)
     test_mech_negative.TestWrongKeyType().test_registry_derive_wrong_key_type(
         session(module), entry
     )
@@ -122,9 +122,22 @@ def _wrong_type(mechanism: int) -> _Module:
 
 
 @pytest.mark.parametrize("mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION])
-def test_there_is_no_wrong_type_for_these(mechanism: int) -> None:
-    with pytest.raises(pytest.skip.Exception, match="any type is a valid base key"):
+def test_an_ec_private_key_is_the_wrong_one_for_these(
+    monkeypatch: pytest.MonkeyPatch, mechanism: int
+) -> None:
+    """Any secret key will do for them, but a private key is none."""
+
+    def pair(rs: Any, **_kwargs: Any) -> tuple[int, int]:
+        for handle in (1, 2):
+            rs.raw.objects[handle] = {KEY_TYPE: ulong(int(ck.CKK_EC)), VALUE: bytes(32)}
+        return 1, 2
+
+    monkeypatch.setattr(test_mech_negative, "gen_nist_keypair_or_xfail", pair)
+    with pytest.raises(pytest.fail.Exception, match="wrong key type"):
         _wrong_type(mechanism)
+    assert C.get_records()[-1].reason == "accepted_invalid"
+    module = _wrong_type(mechanism, "refuses")
+    assert not module.objects
 
 
 def test_a_wrong_type_is_still_a_failure_for_others() -> None:

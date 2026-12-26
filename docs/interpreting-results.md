@@ -176,6 +176,8 @@ Collection, harness, process, finalization, recovery, and other file-level diagn
 
 The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM_ECDSA`, `CKM_ECDH`, `CKM_RSA_PKCS`) exercised with an **unsupported curve or key size** (brainpoolP224r1, Montgomery, RSA-1024). PKCS#11 has no per-curve capability flag, so the harness can only discover this by trying; a clean rejection of an unsupported curve is conformant, but it is recorded as a deviation and multiplied by the entire wycheproof/ACVP vector file - so one capability gap becomes thousands of `not_operational` xfails (the same curve produced the identical ~12k count across unrelated modules).
 
+A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the test is a skip that names the flag. The call is always made, so what a token does without the flag still counts.
+
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
 ## Notes that name a client

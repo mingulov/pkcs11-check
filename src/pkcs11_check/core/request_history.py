@@ -10,6 +10,7 @@ them, whichever process came first in time. It makes no call to the module.
 What a module refuses for want of a login is compared with all files, also with later ones:
 without a PIN nobody logs in between them. The same goes for a function that it says it does not
 have. If the function worked, but only for other requests, a skip becomes an expected failure.
+So does a skip for a use without its flag, if an earlier test had that use.
 
 An operation such as `C_Sign` is compared by the amount of its data: an error without a reason
 contradicts an earlier test that did the same with as much data or more.
@@ -48,6 +49,7 @@ from pkcs11_check.raw.rv import (
     ASSUMED_MISSING,
     ASSUMED_NEVER,
     ASSUMED_NEW,
+    ASSUMED_UNUSED,
     MOST_DATA,
     OBJECT_REFUSED,
     OBJECT_TAKEN,
@@ -150,6 +152,8 @@ class Change:
     offers: str = ""
     #: The two tests did the same operation, with other data.
     operation: bool = False
+    #: The test was skipped for a use without its flag, and the other one had that use.
+    used: bool = False
 
     @property
     def finding(self) -> str:
@@ -159,7 +163,9 @@ class Change:
         what = "module accepted the same request"
         if self.operation:
             what = "module did the same operation with as much data"
-        if not self.fails:
+        if self.used:
+            what = "module accepted this use"
+        elif not self.fails:
             alike = "same class, key type, curve and names of attributes"
             what = f"token took a similar object ({alike})"
         when = "later" if self.later else "earlier"
@@ -220,7 +226,11 @@ def _processes(
                 for name in (ACCEPTED, OBJECT_TAKEN, WORKS):
                     if name in note:
                         process.first.setdefault((name, str(note[name])), here)
-                for name, of in ((ASSUMED_NEW, ACCEPTED), (OBJECT_REFUSED, OBJECT_TAKEN)):
+                for name, of in (
+                    (ASSUMED_NEW, ACCEPTED),
+                    (ASSUMED_UNUSED, ASSUMED_UNUSED),
+                    (OBJECT_REFUSED, OBJECT_TAKEN),
+                ):
                     if name in note:
                         process.relied.append(((of, str(note[name])), here))
                 for name, of in ((ASSUMED_NEVER, ACCEPTED), (ASSUMED_MISSING, WORKS)):
@@ -257,7 +267,8 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
             relied.append((key, note, False))
     changes: dict[Path, _Changes] = {}
     for key, note, also_later in relied:
-        if (known := earliest.get(key)) is None:
+        wanted = (ACCEPTED, key[1]) if key[0] == ASSUMED_UNUSED else key
+        if (known := earliest.get(wanted)) is None:
             continue
         if not (is_before := known.is_before(note)) and not also_later:
             continue
@@ -278,6 +289,7 @@ def _compare(processes: Iterable[_Process]) -> dict[Path, _Changes]:
                 later,
                 offers=offers,
                 operation=key[0] == MOST_DATA,
+                used=key[0] == ASSUMED_UNUSED,
             )
     return changes
 
@@ -295,6 +307,8 @@ def _change_record(record: dict[str, Any], change: Change) -> bool:
         return True
     if change.offers:
         return _expect_function_that_works(record, change, first)
+    if change.used:
+        return _expect_use_that_worked(record, change, first)
     if record.get("outcome") == "failed" or not (
         record.get("outcome") == "skipped" or (change.fails and record.get("when") == "call")
     ):
@@ -343,6 +357,27 @@ def _expect_function_that_works(record: dict[str, Any], change: Change, said: st
         operation=function,
         expected_ckr=["CKR_OK"],
         actual_ckr="CKR_FUNCTION_NOT_SUPPORTED",
+        summary=text,
+    )
+    _classifications(record).append(asdict(verdict))
+    record |= {"wasxfail": text, "longrepr": f"{_XFAILED}{text}"}
+    return True
+
+
+def _expect_use_that_worked(record: dict[str, Any], change: Change, said: str) -> bool:
+    """Make an expected failure of a skip that ``said`` that a use has no flag."""
+    if record.get("outcome") != "skipped" or "wasxfail" in record:
+        return False
+    text = f"{said.removeprefix('Skipped: ')}; {change.text}"
+    outcome, severity = derive_verdict("not_operational", None)
+    verdict = Classification(
+        reason="not_operational",
+        outcome=outcome,
+        severity=severity,
+        label="a use without its flag",
+        operation=text.partition(":")[0],
+        expected_ckr=["CKR_OK"],
+        actual_ckr="CKR_MECHANISM_INVALID",
         summary=text,
     )
     _classifications(record).append(asdict(verdict))

@@ -127,6 +127,9 @@ from pkcs11_check._plugin_report_attach import (
     _skip_refused_write as _skip_refused_write,
 )
 from pkcs11_check._plugin_report_attach import (
+    _skip_use_without_its_flag as _skip_use_without_its_flag,
+)
+from pkcs11_check._plugin_report_attach import (
     _skip_without_a_pin as _skip_without_a_pin,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1305,6 +1308,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         if report.failed:
             _convert_missing_function_to_skip(report, call)
             _judge_unjudged_refusal(item, report, call)
+        _skip_use_without_its_flag(item, report, call)
         _name_missing_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)

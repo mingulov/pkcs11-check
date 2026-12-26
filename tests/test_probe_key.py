@@ -7,7 +7,7 @@ import inspect
 import io
 import sys
 from collections.abc import Callable, Iterator
-from ctypes import sizeof
+from ctypes import c_ulong, sizeof
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,6 +33,7 @@ from pkcs11_check.testcases.ckr import test_ckr_v30_raw as v30
 from pkcs11_check.testcases.ckr import test_ckr_v32_raw as v32
 from pkcs11_check.testcases.security import test_api_boundary as boundary
 from pkcs11_check.testcases.security import test_ffi_null_pointer as pointer
+from tests._scripted_objects import through_the_call_layer
 
 UNDEFINED = 0x1234
 #: Where a function has its keys, and where the template of a new key.
@@ -339,6 +340,47 @@ def test_a_second_signature_is_started_beside_a_first_one(
     test = state.TestOperationActive.test_double_sign_init
     assert verdict(ckr_raw_state, test, {}, raw) == expected
     assert raw.started == [offered]
+
+
+class SignsWithAnImportedKey(Signs):
+    """Has HMAC but no CKM_GENERIC_SECRET_KEY_GEN, and takes only keys of ``key_type``."""
+
+    def __init__(self, key_type: int, refusal: int = ck.CKR_MECHANISM_INVALID) -> None:
+        super().__init__({int(ck.CKM_SHA256_HMAC)}, ck.CKR_OPERATION_ACTIVE)
+        self.key_type, self.refusal = int(key_type), int(refusal)
+
+    def C_GenerateKey(self, sh: int, mechanism: Any, *rest: Any) -> int:  # noqa: N802
+        if mechanism._obj.mechanism == ck.CKM_GENERIC_SECRET_KEY_GEN:
+            return self.refusal
+        return int(super().C_GenerateKey(sh, mechanism, *rest))
+
+    def C_CreateObject(self, _sh: int, template: Any, count: int, new: Any) -> int:  # noqa: N802
+        given = {template[at].type: template[at] for at in range(count)}
+        asked = c_ulong.from_address(given[ck.CKA_KEY_TYPE].pValue).value
+        return int(self._make(new) if asked == self.key_type else ck.CKR_ATTRIBUTE_VALUE_INVALID)
+
+
+def _start_two_signatures(raw: Signs) -> None:
+    ctx = SimpleNamespace(raw=through_the_call_layer(raw), sh=1, slot_id=0)
+    ckr_raw_state._run(ctx, {"probe": "double_sign_init"})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("key_type", [ck.CKK_GENERIC_SECRET, ck.CKK_SHA256_HMAC])
+def test_a_second_signature_needs_no_generated_key(
+    capsys: pytest.CaptureFixture[str], key_type: int
+) -> None:
+    raw = SignsWithAnImportedKey(key_type)
+    _start_two_signatures(raw)
+    assert raw.started == [ck.CKM_SHA256_HMAC]
+    assert f"CKR:0x{int(ck.CKR_OPERATION_ACTIVE):08x}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("refusal", [ck.CKR_DEVICE_ERROR, UNDEFINED])
+def test_a_fault_of_the_generation_is_not_replaced_by_an_import(refusal: int) -> None:
+    raw = SignsWithAnImportedKey(ck.CKK_GENERIC_SECRET, refusal)
+    with pytest.raises(CkrAssertionError) as fault:
+        _start_two_signatures(raw)
+    assert fault.value.rv == refusal and not raw.started
 
 
 def test_a_signature_that_does_not_start_is_not_a_pass() -> None:

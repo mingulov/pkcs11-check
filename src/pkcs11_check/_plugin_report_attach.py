@@ -675,6 +675,27 @@ def _token_offers(item: pytest.Item, mechanism: int) -> bool | None:
     return None
 
 
+def _token_has_flag(item: pytest.Item, mechanism: int, flag: int) -> bool | None:
+    """Whether the token of ``item`` sets ``flag`` for ``mechanism``; None if that is not known.
+
+    A test that only starts a probe process has no session, so it gets one for this question.
+    """
+    from pkcs11_check.testcases._mechanism_requirements import flag_is_set
+
+    funcargs = getattr(item, "funcargs", None) or {}
+    for name in _RV_TRACE_RAW_SOURCES:
+        if hasattr(funcargs.get(name), "has_mechanism_flag"):
+            return flag_is_set(funcargs[name], mechanism, flag)
+    request = getattr(item, "_request", None)
+    if request is None:
+        return None
+    try:
+        session = request.getfixturevalue("p11_raw_session")
+    except (Exception, pytest.skip.Exception, pytest.fail.Exception):
+        return None  # the verdict of the test stays, and the tests of sessions judge this
+    return flag_is_set(session, mechanism, flag)
+
+
 def _skip_refused_write(report: Any, call: pytest.CallInfo[Any]) -> None:
     """Skip a test that ended at a write which a write-protected token refused.
 
@@ -864,7 +885,11 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
     from pkcs11_check.testcases._genuine_data import record_called_invalid
     from pkcs11_check.testcases._unjudged_refusal import judge
 
-    verdict = judge(excinfo.value, lambda mechanism: _token_offers(item, mechanism))
+    verdict = judge(
+        excinfo.value,
+        lambda mechanism: _token_offers(item, mechanism),
+        lambda mechanism, flag: _token_has_flag(item, mechanism, flag),
+    )
     if verdict is None:
         record_called_invalid(excinfo.value)
         return
@@ -875,6 +900,31 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
         return
     lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0
     report.longrepr = (str(getattr(report, "fspath", "")), (lineno or 0) + 1, f"Skipped: {text}")
+
+
+def _skip_use_without_its_flag(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Skip a test that called the refusal of a mechanism an expected failure itself.
+
+    "Advertised but not operational" is not true of a use for which the mechanism has no flag.
+    Anything else that the test recorded still decides its outcome.
+    """
+    if getattr(report, "when", None) not in ("setup", "call") or not hasattr(report, "wasxfail"):
+        return
+    from pkcs11_check import classification
+    from pkcs11_check.testcases._unjudged_refusal import refused_without_flag
+
+    def has_flag(mechanism: int, flag: int) -> bool | None:
+        return _token_has_flag(item, mechanism, flag)
+
+    ended_by = getattr(getattr(call, "excinfo", None), "value", None)
+    own = getattr(ended_by, "_pkcs11_check_classification", None)
+    text = refused_without_flag(own, has_flag)
+    if text is None:
+        return
+    # A probe that goes on after a refusal gives one record for each.
+    others = [rec for rec in classification.get_records() if rec is not own]
+    classification.drop_records([rec for rec in others if refused_without_flag(rec, has_flag)])
+    _skip_instead(report, ended_by, text)
 
 
 def _name_missing_function(report: Any, call: pytest.CallInfo[Any]) -> None:

@@ -43,8 +43,8 @@ from ctypes import cast
 from typing import Any
 
 from pkcs11_check.raw.pack import attr_bool, mech_simple
-from pkcs11_check.raw.recipes import gen_secret_key, get_mechanism_list
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.recipes import gen_secret_key, get_mechanism_list, import_secret_key
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CKA_DECRYPT,
@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
     CKK_GENERIC_SECRET,
+    CKK_SHA256_HMAC,
     CKM_AES_CMAC,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA256,
@@ -63,6 +64,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import ask_for_aes_key
 
 
@@ -130,15 +132,31 @@ def _double_digest_init(ctx: ProbeContext, _key_handle: int) -> None:
     print("OK")
 
 
+def _hmac_key(ctx: ProbeContext) -> int:
+    """A key for HMAC-SHA256: generated, or imported if the token cannot generate one."""
+    assert ctx.sh is not None
+    uses = {CKA_SIGN: True, CKA_TOKEN: False}
+    generic = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_VALUE_LEN: 32, **uses}
+    try:
+        return gen_secret_key(ctx.raw, ctx.sh, CKM_GENERIC_SECRET_KEY_GEN, generic)
+    except CkrAssertionError as exc:
+        if not is_clean_refusal(exc):
+            raise
+        refused = exc
+    for key_type in (CKK_GENERIC_SECRET, CKK_SHA256_HMAC):
+        try:
+            return import_secret_key(ctx.raw, ctx.sh, key_type, bytes(range(32)), uses)
+        except CkrAssertionError as exc:
+            if not is_clean_refusal(exc):
+                raise
+    raise refused
+
+
 def _double_sign_init(ctx: ProbeContext, key_handle: int) -> None:
     mech = mech_simple(CKM_AES_CMAC)
     rv1 = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key_handle)
     if rv1 == CKR_MECHANISM_INVALID:  # the token need not offer it: HMAC with a key for it
-        assert ctx.sh is not None
-        attrs = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_VALUE_LEN: 32, CKA_SIGN: True}
-        key_handle = gen_secret_key(
-            ctx.raw, ctx.sh, CKM_GENERIC_SECRET_KEY_GEN, {**attrs, CKA_TOKEN: False}
-        )
+        key_handle = _hmac_key(ctx)
         mech = mech_simple(CKM_SHA256_HMAC)
         rv1 = ctx.raw.C_SignInit(ctx.sh, mech.byref(), key_handle)
     expect_rv(rv1, CKR_OK)

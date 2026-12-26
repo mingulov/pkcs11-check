@@ -15,21 +15,27 @@ from typing import Literal, NamedTuple, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import Classification, record_as
+from pkcs11_check.classification import REFUSED_USES, Classification, record_as
 from pkcs11_check.core.missing_functions import tag
-from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.probe_lines import take_only
 from pkcs11_check.raw.rv import (
     ABOUT_OBJECTS,
+    ASSUMED_UNUSED,
     Asked,
     CkrAssertionError,
+    Kind,
     ObjectCall,
     ckr_name,
+    ever_accepted,
     is_refusal,
     is_vendor_defined_ckr,
     note_accepted,
+    note_kind_accepted,
+    note_request,
     note_works,
     refusal_name,
+    refused_mechanisms,
     same_was_accepted,
     was_accepted,
 )
@@ -51,6 +57,7 @@ from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
 )
+from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
 
 #: Calls that make a key or start an operation with it. Sessions, logins, searches
 #: and attribute reads are not here: every module must serve them. Only a module that has no
@@ -91,6 +98,8 @@ _WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})
 _GENERATES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
 
 Verdict = tuple[Literal["skip", "xfail"], str]
+#: Whether the token sets a flag for a mechanism, or None if that is not known.
+HasFlag = Callable[[int, int], bool | None]
 
 
 def is_clean_refusal(exc: BaseException) -> bool:
@@ -174,14 +183,72 @@ def note_uses_in_probe(path: str) -> None:
         if not isinstance(row, list) or len(row) != 5:
             continue
         _module, function, code, _count, mechanism = row
-        if type(code) is not int or code != CKR_OK or not isinstance(function, str):
+        if type(code) is not int or not isinstance(function, str):
+            continue
+        if code == CKR_MECHANISM_INVALID and type(mechanism) is int:
+            refused_mechanisms.add((function, mechanism))
+        if code != CKR_OK:
             continue
         note_works(function)
         if function in _STARTS_USE and type(mechanism) is int:
             note_accepted(Asked(function, mechanism))
+        elif function in FLAG_OF_FUNCTION and type(mechanism) is int:
+            note_kind_accepted((_USED_IN_PROBE, function, mechanism))
 
 
-def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict | None:
+#: Kind of a call other than a start of an operation that a probe process had accepted. Only
+#: the question for a missing flag looks at it.
+_USED_IN_PROBE = "used in a probe"
+
+
+_ABOUT_A_REFUSAL = ("not_operational", "nonspec_reject", "honest_deviation")
+
+
+def lacks_flag_for(function: str | None, mechanism: int, has_flag: HasFlag) -> str | None:
+    """The reason of a skip after ``function`` refused ``mechanism`` with CKR_MECHANISM_INVALID.
+
+    The code says that the mechanism cannot be used with this function. If the flag for that
+    use is not set either, the token does not offer it. None if the flag is set or not known.
+    Only for a refusal: what the module does without the flag is judged by its result.
+    """
+    flag = FLAG_OF_FUNCTION.get(function or "")
+    if flag is None or has_flag(mechanism, flag) is not False:
+        return None
+    uses: tuple[Kind, ...] = ((function, mechanism), (_USED_IN_PROBE, function, mechanism))
+    if not ever_accepted.isdisjoint(uses):
+        return None
+    note_request(ASSUMED_UNUSED, *uses)
+    return (
+        f"{function}: the token does not offer {ckm_name(mechanism)} for this, "
+        f"{mechanism_flag_name(flag)} is not set"
+    )
+
+
+def refused_without_flag(record: Classification | None, has_flag: HasFlag) -> str | None:
+    """The same for an expected failure ``record`` that a test gave itself.
+
+    If it may be about several refused calls, the flag must be missing for each of them. None
+    if the module accepted one of the mechanisms for the same function before in the run.
+    """
+    if record is None or record.reason not in _ABOUT_A_REFUSAL:
+        return None
+    uses: tuple[Asked, ...] = getattr(record, REFUSED_USES, ())
+    reasons: list[str] = []
+    for use in uses:
+        if use.mechanism is None:
+            return None
+        reason = lacks_flag_for(use.function, use.mechanism, has_flag)
+        if reason is None:
+            return None
+        reasons.append(reason)
+    return "; ".join(reasons) or None
+
+
+def judge(
+    exc: BaseException,
+    offers: Callable[[int], bool | None],
+    has_flag: HasFlag = lambda _mechanism, _flag: None,
+) -> Verdict | None:
     """Return the verdict and its text, or None if ``exc`` must stay a failure.
 
     ``offers`` tells whether the token lists a mechanism, or None if unknown.
@@ -197,6 +264,10 @@ def judge(exc: BaseException, offers: Callable[[int], bool | None]) -> Verdict |
         offered = getattr(exc, "offered", None)
         if (offers(exc.mechanism) if offered is None else offered) is False:
             return "skip", f"{function}: the token does not offer {name}"
+        flagged = getattr(exc, "flagged", None)
+        known: HasFlag = has_flag if flagged is None else lambda _mechanism, _flag: flagged
+        if (reason := lacks_flag_for(function, exc.mechanism, known)) is not None:
+            return "skip", reason
     if code == CKR_FUNCTION_NOT_SUPPORTED and exc.mechanism is None:
         return "skip", f"{function} is not supported by the module"
     what = function if name is None else f"{function}({name})"
@@ -291,13 +362,20 @@ _ANOTHER_PROCESS = object()
 REFUSED_CALL_MARKER = "REFUSED_CALL:"
 
 
-def refused_call_line(exc: CkrAssertionError, offered: bool | None) -> str:
-    """The line with which a probe process tells its parent what was refused."""
+def refused_call_line(
+    exc: CkrAssertionError, offered: bool | None, flagged: bool | None = None
+) -> str:
+    """The line with which a probe process tells its parent what was refused.
+
+    ``offered`` and ``flagged`` tell whether the token lists the mechanism, and whether it sets
+    the flag for this function. None if that is not known.
+    """
     facts = {
         "function": exc.called or exc.operation,
         "mechanism": exc.mechanism,
         "rv": int(exc.rv),
         "offered": offered,
+        "flagged": flagged,
         "key_made_by": getattr(exc, "key_made_by", None),
         "missing": exc.missing,
     }
@@ -320,6 +398,7 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
         # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
         exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
     setattr(exc, "offered", facts.get("offered"))
+    setattr(exc, "flagged", facts.get("flagged"))
     setattr(exc, "key_made_by", facts.get("key_made_by"))
     return exc if is_clean_refusal(exc) else None
 

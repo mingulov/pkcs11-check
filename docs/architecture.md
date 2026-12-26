@@ -295,13 +295,25 @@ test ends as a skip (feature not offered) or an expected failure, not as a pass.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
-`CKR_MECHANISM_INVALID` for a mechanism that the token does not list, or
-`CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`, otherwise an
+`CKR_MECHANISM_INVALID` for a mechanism that the token does not list or that has no flag for
+this use (see below), or `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`,
+otherwise an
 expected failure with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the run. A code that calls valid data invalid is a
 wrong result (`testcases/_genuine_data.py`). Do not add codes to that rule to
 make a test quiet, and do not rely on it for the subject of a test.
+
+A token may have a mechanism for some functions only, such as `CKM_RSA_PKCS` for signatures but
+not for encryption. `C_GetMechanismInfo` says so with a flag for each use (`FLAG_OF_FUNCTION`,
+`testcases/_mechanism_requirements.py`). Call the function first: what a module does without the
+flag is judged by its result. If it answers `CKR_MECHANISM_INVALID` and the flag is not set, the
+test is a skip that names the flag. This also holds if the test itself gives an expected failure
+for that code, also for a call in a probe process, so a test needs no code for it. If the test made
+several calls that were refused in this way, the flag must be missing for each of them. The refusal
+stays what it was if a flag is set or cannot be read, if the module accepted the mechanism for this
+function earlier in the run, or if the test recorded anything else. A test that notes the refusal
+of one of several mechanisms and goes on keeps that note.
 
 A module may lack a function as a whole, or only for some objects or sessions. A call that
 creates, copies, changes, destroys or searches objects is therefore known as an `ObjectCall`

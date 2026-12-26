@@ -14,6 +14,64 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.api import mechanism_flag_name
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKF_DECAPSULATE,
+    CKF_DECRYPT,
+    CKF_DERIVE,
+    CKF_DIGEST,
+    CKF_ENCAPSULATE,
+    CKF_ENCRYPT,
+    CKF_GENERATE,
+    CKF_GENERATE_KEY_PAIR,
+    CKF_MESSAGE_DECRYPT,
+    CKF_MESSAGE_ENCRYPT,
+    CKF_MESSAGE_SIGN,
+    CKF_MESSAGE_VERIFY,
+    CKF_SIGN,
+    CKF_SIGN_RECOVER,
+    CKF_UNWRAP,
+    CKF_VERIFY,
+    CKF_VERIFY_RECOVER,
+    CKF_WRAP,
+)
+
+#: The flag of C_GetMechanismInfo by which a token offers a mechanism for each function. The
+#: standard names none for C_DigestXofInit, so nothing is known about that one.
+FLAG_OF_FUNCTION: dict[str, int] = {
+    "C_EncryptInit": int(CKF_ENCRYPT),
+    "C_DecryptInit": int(CKF_DECRYPT),
+    "C_DigestInit": int(CKF_DIGEST),
+    "C_SignInit": int(CKF_SIGN),
+    "C_SignRecoverInit": int(CKF_SIGN_RECOVER),
+    "C_VerifyInit": int(CKF_VERIFY),
+    "C_VerifySignatureInit": int(CKF_VERIFY),
+    "C_VerifyRecoverInit": int(CKF_VERIFY_RECOVER),
+    "C_GenerateKey": int(CKF_GENERATE),
+    "C_GenerateKeyPair": int(CKF_GENERATE_KEY_PAIR),
+    "C_WrapKey": int(CKF_WRAP),
+    "C_WrapKeyAuthenticated": int(CKF_WRAP),
+    "C_UnwrapKey": int(CKF_UNWRAP),
+    "C_UnwrapKeyAuthenticated": int(CKF_UNWRAP),
+    "C_DeriveKey": int(CKF_DERIVE),
+    "C_EncapsulateKey": int(CKF_ENCAPSULATE),
+    "C_DecapsulateKey": int(CKF_DECAPSULATE),
+    "C_MessageEncryptInit": int(CKF_MESSAGE_ENCRYPT),
+    "C_MessageDecryptInit": int(CKF_MESSAGE_DECRYPT),
+    "C_MessageSignInit": int(CKF_MESSAGE_SIGN),
+    "C_MessageVerifyInit": int(CKF_MESSAGE_VERIFY),
+}
+
+
+def flag_is_set(rs: Any, mechanism: int, flag: int) -> bool | None:
+    """Whether the token of ``rs`` sets ``flag`` for ``mechanism``; None if it does not say.
+
+    Without C_GetMechanismInfo, or with an error from it, nothing is known.
+    """
+    try:
+        return bool(rs.has_mechanism_flag(int(mechanism), int(flag)))
+    except (AttributeError, CkrAssertionError, NotImplementedError):
+        return None
 
 
 def needs_mechanism(name: str) -> Callable[[Any], Any]:

@@ -392,18 +392,22 @@ def replace_session(ctx: ProbeContext, sh: int | None) -> None:
 
 def _emit_refused_call(raw: RawPKCS11, slot_id: int | None, exc: CkrAssertionError) -> None:
     """Tell the parent which call a refusal came from; the parent judges it (I4)."""
-    from pkcs11_check.raw.recipes import get_mechanism_list
+    from pkcs11_check.raw.recipes import get_mechanism_info, get_mechanism_list
+    from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
     from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refused_call_line
 
     if not is_clean_refusal(exc):
         return
     offered: bool | None = None
+    flagged: bool | None = None
     if slot_id is not None and exc.mechanism is not None and exc.rv == CKR_MECHANISM_INVALID:
         try:
             offered = exc.mechanism in {int(m) for m in get_mechanism_list(raw, slot_id)}
-        except CkrAssertionError:
-            offered = None
-    print(refused_call_line(exc, offered), flush=True)
+            if offered and (flag := FLAG_OF_FUNCTION.get(exc.called or "")):
+                flagged = bool(get_mechanism_info(raw, slot_id, exc.mechanism)["flags"] & flag)
+        except (AttributeError, CkrAssertionError, NotImplementedError):
+            pass  # not known, so nothing is excused
+    print(refused_call_line(exc, offered, flagged), flush=True)
 
 
 def _report_refused_start(function: str, exc: CkrAssertionError) -> None:
