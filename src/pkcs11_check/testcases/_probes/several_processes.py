@@ -254,7 +254,8 @@ class Group:
                 self._number = number
                 self._hangs_after = max(_HANGS_AFTER_SECONDS, 3 * number * self._longest_call)
                 return count
-        self.found["too_slow"] = start + alone + cost(2, 1)
+        # A little more, because the next run does not take the same time to the second.
+        self.found["too_slow"] = 1.1 * (start + alone + cost(2, 1))
         return 0
 
     def _is_slow_alone(self) -> bool:
@@ -273,7 +274,8 @@ class Group:
             return False
         found["late"] = []
         needed = _ALL_CALLS * self._longest_call + (self._loaded_in or 0.0)
-        found["too_slow"] = max(needed, 2 * self._limit)
+        # A first call that has not returned gets half of the time, so that has to be longer too.
+        found["too_slow"] = max(needed, (2 if self._longest_call else 4) * self._limit)
         return True
 
     def begin(

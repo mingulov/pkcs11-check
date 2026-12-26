@@ -434,7 +434,7 @@ def test_a_slow_first_call_is_told_apart_from_a_hang(seconds: float, verdict: st
     token.modules.clear()
     assert _verdict("login-together", found) == verdict, found
     if verdict == "skip":
-        assert found["too_slow"] > 0.9
+        assert found["too_slow"] > 1.9  # half of it is for one call, twice the time of now
 
 
 def test_a_worker_in_a_call_tells_what_the_calls_before_took() -> None:
