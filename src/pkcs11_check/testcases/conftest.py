@@ -94,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE as _MISSING_ATTRIBUTE,
 )
@@ -1588,10 +1589,13 @@ def xfail_if_known_ckr(
         holds_valid_key: See `_genuine_data.calls_data_invalid`.
 
     A valid request to sign that is refused with CKR_DATA_LEN_RANGE matches always, see
-    `_size_limit.signs_no_such_length`.
+    `_size_limit.signs_no_such_length`. A valid request for a key of a parameter set that the
+    token does not have is a skip, see `_parameter_sets`.
     """
     if genuine:
         fail_if_called_invalid(exc, label=msg, holds_valid_key=holds_valid_key)
+        if (absent := _parameter_sets.skip_reason(exc)) is not None:
+            pytest.skip(absent)
     matched = _matched_ckr_name(exc, known_ckrs)
     if matched is None and genuine and signs_no_such_length(exc):
         matched = ckr_name(int(CKR_DATA_LEN_RANGE))

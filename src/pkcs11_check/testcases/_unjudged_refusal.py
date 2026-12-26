@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKU_USER,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
@@ -284,6 +285,8 @@ def judge(
     """
     if not isinstance(exc, CkrAssertionError) or not is_clean_refusal(exc):
         return None
+    if (absent := _parameter_sets.skip_reason(exc)) is not None:
+        return "skip", absent
     if exc.operation == "C_CreateObject" and exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
         return _refused_import(exc)
     function, code = exc.called or exc.operation, int(exc.rv)

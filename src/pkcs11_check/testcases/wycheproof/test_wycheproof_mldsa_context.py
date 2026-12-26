@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
@@ -201,6 +202,8 @@ def test_mldsa_context(vec_id: str, vec: dict[str, Any], p11_module_session: Any
     try:
         priv, pub = _import_keys(rs, vec)
     except CkrAssertionError as import_exc:
+        if (absent := _parameter_sets.skip_reason(import_exc)) is not None:
+            pytest.skip(absent)
         reject_or_classify(
             import_exc,
             (),
