@@ -40,8 +40,7 @@ def _rows(module: Any, monkeypatch: pytest.MonkeyPatch, *, external: bool = True
         "signatureInterface": "external" if external else "internal",
     }
     vector = {"group": group, "input": _ROW, "expected": {"testPassed": True}}
-    monkeypatch.setattr(module, "load_acvp_vectors", lambda _name: [vector])
-    rows: list[Any] = module._load("SLH-DSA-sigVer-FIPS205")
+    rows: list[Any] = module._hashed([vector])
     return rows
 
 

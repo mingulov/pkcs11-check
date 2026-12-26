@@ -118,6 +118,7 @@ def _capture_gen_rsa_keypair(monkeypatch: Any) -> dict[str, Any]:
         usage: Any = None,
         public_attrs: Any = None,
         private_attrs: Any = None,
+        mechanism: Any = None,
     ) -> tuple[int, int]:
         captured["usage"] = usage
         return (1, 2)

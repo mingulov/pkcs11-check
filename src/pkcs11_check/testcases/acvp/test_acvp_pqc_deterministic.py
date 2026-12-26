@@ -38,10 +38,10 @@ if not ACVP_AVAILABLE:
 _SLH_DSA_SETS = ("SLH-DSA-SHA2-128f", "SLH-DSA-SHAKE-128f", "SLH-DSA-SHA2-256f")
 
 
-def deterministic_rows(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
+def deterministic_rows(vectors: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
     """The shortest message with a context for each parameter set."""
     chosen: dict[str, dict[str, Any]] = {}
-    for vector in load_acvp_vectors(algorithm):
+    for vector in vectors:
         group, row = vector["group"], vector["input"]
         name = group["parameterSet"]
         if (
@@ -58,8 +58,8 @@ def deterministic_rows(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 _ROWS = [
-    *deterministic_rows("ML-DSA-sigGen-FIPS204"),
-    *deterministic_rows("SLH-DSA-sigGen-FIPS205"),
+    *deterministic_rows(load_acvp_vectors("ML-DSA-sigGen-FIPS204")),
+    *deterministic_rows(load_acvp_vectors("SLH-DSA-sigGen-FIPS205")),
 ]
 
 
