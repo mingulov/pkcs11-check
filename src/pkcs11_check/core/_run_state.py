@@ -356,6 +356,8 @@ def _reconcile_recovery_attempts(
     path: Path,
     state: FileRunState,
     sidecar_attempts: list[dict[str, Any]],
+    *,
+    look_only: bool = False,
 ) -> None:
     if not sidecar_attempts:
         return
@@ -390,7 +392,8 @@ def _reconcile_recovery_attempts(
     ]
     for target in targets:
         state.report_records_by_unit.pop(target, None)
-        _delete_unit_report_record_cache(path, target)
+        if not look_only:
+            _delete_unit_report_record_cache(path, target)
 
 
 def _load_dead_tests(raw: object) -> dict[str, dict[str, Any]]:
@@ -425,8 +428,12 @@ def _load_data_used(raw: Any, *, has_results: bool) -> dict[str, list[str | None
     }
 
 
-def load_run_state(path: Path) -> FileRunState | None:
-    """Load a resumable runner state from disk."""
+def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | None:
+    """Load a resumable runner state from disk.
+
+    A run also removes the record caches of the attempts that its recovery journal
+    supersedes. With ``look_only`` no file is changed.
+    """
     if not path.exists():
         return None
 
@@ -517,7 +524,9 @@ def load_run_state(path: Path) -> FileRunState | None:
         data_used=_load_data_used(raw.get("data_used"), has_results=bool(results)),
         choice=dict(raw_choice) if isinstance(raw_choice := raw.get("choice"), Mapping) else None,
     )
-    _reconcile_recovery_attempts(path, state, _load_recovery_attempt_sidecar(path))
+    _reconcile_recovery_attempts(
+        path, state, _load_recovery_attempt_sidecar(path), look_only=look_only
+    )
     return state
 
 

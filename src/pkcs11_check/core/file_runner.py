@@ -5811,7 +5811,7 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
 
 def state_results_by_status(path: Path) -> dict[str, int]:
     """Return a small status histogram for a saved state file."""
-    state = load_run_state(path)
+    state = load_run_state(path, look_only=True)
     if state is None:
         return {}
 
