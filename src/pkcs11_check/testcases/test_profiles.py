@@ -652,7 +652,8 @@ class TestPublicCertificates:
         from pkcs11_check.testcases._public_certificates import judge_certificate, public_view
 
         self._require_the_profile(p11_raw_session)
-        judge_certificate(self._told(public_view(p11_raw_session, p11_config, pair=False)))
+        facts = public_view(p11_raw_session, p11_config, pair=False)
+        judge_certificate(self._told(facts, pair=False))
 
     def test_a_key_is_found_by_the_id_of_its_certificate(
         self, p11_raw_session: Any, p11_config: Any
@@ -660,12 +661,13 @@ class TestPublicCertificates:
         """Certificate and private key have one CKA_ID, and it finds a key without a login.
 
         The certificate is made for the public key that the module generated, so what belongs
-        together is known and not concluded from the CKA_ID or a label.
+        together is known and not concluded from the CKA_ID or a label. On a token that takes no
+        key pair, one that it has already is known by the public key in the certificate.
         """
         from pkcs11_check.testcases._public_certificates import judge_pair, public_view
 
         self._require_the_profile(p11_raw_session)
-        judge_pair(self._told(public_view(p11_raw_session, p11_config, pair=True)))
+        judge_pair(self._told(public_view(p11_raw_session, p11_config, pair=True), pair=True))
 
     @staticmethod
     def _require_the_profile(rs: Any) -> None:
@@ -676,8 +678,13 @@ class TestPublicCertificates:
             pytest.skip("the module does not advertise the Public Certificates Token profile")
 
     @staticmethod
-    def _told(facts: dict[str, Any]) -> dict[str, Any]:
+    def _told(facts: dict[str, Any], *, pair: bool) -> dict[str, Any]:
+        from pkcs11_check.testcases._public_certificates import still_unknown
+
         if _property_recorder:
             scope = "the objects of this test; other certificates may be hidden"
-            _property_recorder[-1]("pkcs11_public_certificates_v1", {"scope": scope, **facts})
+            if facts["theirs"] and "ids" in facts["theirs"]:
+                scope = "one certificate and its key that were on the token before"
+            told = {"scope": scope, "unknown": still_unknown(facts, pair=pair), **facts}
+            _property_recorder[-1]("pkcs11_public_certificates_v1", told)
         return facts
