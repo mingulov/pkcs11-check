@@ -2592,12 +2592,15 @@ def _reset_fresh_run_artifacts(
             # silently in place.
             continue
         if not _is_owned_counters_dir(state_file.name, candidate.name):
-            warnings.warn(
-                f"sibling {candidate} looks like a counters dir but matches "
-                "no allocated form; left in place",
-                UserWarning,
-                stacklevel=2,
-            )
+            # A counters home is a folder. A file of such a name is for example
+            # an output of the run or its guard lock: nothing to say about it.
+            if candidate.is_dir():
+                warnings.warn(
+                    f"sibling {candidate} looks like a counters dir but matches "
+                    "no allocated form; left in place",
+                    UserWarning,
+                    stacklevel=2,
+                )
             continue
         candidates.append(candidate)
     # Each canonical root acquires once (#88R44-[C]r6): aliases share
@@ -3020,6 +3023,16 @@ def _compare_files(state_file: Path, state: FileRunState, console: Console) -> b
     return True
 
 
+def _record_output_name(state_file: Path, state: FileRunState, output_path: Path) -> None:
+    """Save the name of a results file before it is written, so that a resume knows it.
+
+    Only a shard attempt asks for it: its resume admits a file that lies in its folder.
+    """
+    if _SHARD_BINDING_CTX.get() is not None and output_path.name not in state.output_names:
+        state.output_names.append(output_path.name)
+        save_run_state(state_file, state)
+
+
 def _exit_code_for_no_pending_units(
     *,
     state: FileRunState,
@@ -3168,6 +3181,7 @@ def _exit_code_for_no_pending_units(
                         )
                         announce_provisioning(provisioning_data["totals"])
             if report_config.output_format == "json":
+                _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
                     output_state,
@@ -3475,6 +3489,7 @@ def _write_final_reports(
                 )
             restore_deaths(state, merged_details, executed_units)
             if report_config.output_format == "json":
+                _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
                     output_state,
@@ -5836,7 +5851,7 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
 
 def state_results_by_status(path: Path) -> dict[str, int]:
     """Return a small status histogram for a saved state file."""
-    state = load_run_state(path)
+    state = load_run_state(path, look_only=True)
     if state is None:
         return {}
 
