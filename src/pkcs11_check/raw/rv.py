@@ -246,6 +246,8 @@ last_call = _LastCall()
 #: The functions and mechanisms that the module refused with CKR_MECHANISM_INVALID in the
 #: current test, also in its probe processes.
 refused_mechanisms: set[tuple[str, int]] = set()
+#: The functions that answered CKR_FUNCTION_NOT_SUPPORTED in the current test, likewise.
+unsupported_functions: set[str] = set()
 
 #: Every kind of request that the module accepted in this process. A module that accepted
 #: a request once and refuses the same kind later contradicts itself, however many tests

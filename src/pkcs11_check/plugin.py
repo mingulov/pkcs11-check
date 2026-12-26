@@ -124,6 +124,9 @@ from pkcs11_check._plugin_report_attach import (
     _rv_trace_properties_from_report as _rv_trace_properties_from_report,
 )
 from pkcs11_check._plugin_report_attach import (
+    _skip_for_want_of_a_function as _skip_for_want_of_a_function,
+)
+from pkcs11_check._plugin_report_attach import (
     _skip_refused_write as _skip_refused_write,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -1310,6 +1313,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
             _judge_unjudged_refusal(item, report, call)
         _skip_use_without_its_flag(item, report, call)
         _name_missing_function(report, call)
+        _skip_for_want_of_a_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)
         _record_red_zones(report)

@@ -337,7 +337,9 @@ in any test of the run, the test fails with `self_contradiction`. If the functio
 run, but only for calls that differ in any of these or that are not known, the test is an expected
 failure (`not_operational`): the module offers the function, but not for this request. The text
 names a test in which it worked. If the function never worked, the test is a skip that names the
-call. The same goes for every skip with the words "C_... is not supported by the module".
+call. The same goes for every skip with the words "C_... is not supported by the module", and for
+a test that reads the code itself and calls it an expected failure, also if it sent a bad request
+and expected another refusal: a module without the function did not look at the request.
 No request is sent to a working module to find out more. A call in a probe process is known only
 if the probe or its test says what it was. Of its successes only the names of the functions are
 noted.

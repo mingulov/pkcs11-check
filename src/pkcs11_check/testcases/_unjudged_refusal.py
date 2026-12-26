@@ -15,7 +15,12 @@ from typing import Literal, NamedTuple, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import REFUSED_USES, Classification, record_as
+from pkcs11_check.classification import (
+    MISSING_FUNCTIONS,
+    REFUSED_USES,
+    Classification,
+    record_as,
+)
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.probe_lines import take_only
@@ -37,7 +42,9 @@ from pkcs11_check.raw.rv import (
     refusal_name,
     refused_mechanisms,
     same_was_accepted,
+    unsupported_functions,
     was_accepted,
+    worked_in,
 )
 from pkcs11_check.raw.types_std import (
     CKR_ACTION_PROHIBITED,
@@ -180,13 +187,16 @@ def note_uses_in_probe(path: str) -> None:
         return
     rows = report.get("call_counters") if isinstance(report, dict) else None
     for row in rows if isinstance(rows, list) else ():
-        if not isinstance(row, list) or len(row) != 5:
+        if not isinstance(row, list) or len(row) not in (4, 5):
             continue
-        _module, function, code, _count, mechanism = row
+        # The fifth place, for the mechanism, is only there if the call had one.
+        _module, function, code, _count, mechanism = (*row, None)[:5]
         if type(code) is not int or not isinstance(function, str):
             continue
         if code == CKR_MECHANISM_INVALID and type(mechanism) is int:
             refused_mechanisms.add((function, mechanism))
+        if code == CKR_FUNCTION_NOT_SUPPORTED:
+            unsupported_functions.add(function)
         if code != CKR_OK:
             continue
         note_works(function)
@@ -242,6 +252,21 @@ def refused_without_flag(record: Classification | None, has_flag: HasFlag) -> st
             return None
         reasons.append(reason)
     return "; ".join(reasons) or None
+
+
+def refused_without_function(record: Classification | None) -> str | None:
+    """The reason of a skip after a test gave an expected failure ``record`` for a missing function.
+
+    None if the function worked before in this process, or if the record may be about a function
+    that is not in `ABOUT_OBJECTS`. What the call was about is not said: a test that sends a bad
+    request and gets this code cannot tell which part the module does not know.
+    """
+    if record is None or record.reason not in _ABOUT_A_REFUSAL:
+        return None
+    functions: tuple[str, ...] = getattr(record, MISSING_FUNCTIONS, ())
+    if not functions or any(each not in ABOUT_OBJECTS or each in worked_in for each in functions):
+        return None
+    return f"{functions[0]} is not supported by the module {tag(ObjectCall(functions[0]))}"
 
 
 def judge(
