@@ -155,7 +155,8 @@ compared, and so are the bytes that the caller has behind the length that it dec
 there fails the test that made the call, as `self_contradiction`, whatever its own result is. What
 only goes to the module (data, PINs, templates, mechanism parameters) must be the same after the
 call; if not, the test fails as `wrong_result`. The locations in a mechanism parameter that the
-standard calls an output are in a table there.
+standard calls an output are in a table there. In `C_UnwrapKey`, `C_UnwrapKeyAuthenticated` and
+`C_DecapsulateKey` the module may change the whole mechanism, so all of that is an output.
 
 Tests need nothing for this, and it works in probe processes too. It makes no further call to the
 module, takes a few microseconds for each call, and has no switch: without it the module would write
@@ -198,8 +199,15 @@ What it cannot see:
 - Reading beside an output. Of data and parameters it is found, see below.
 - A write that is farther away than a zone. A write farther behind may hit the memory of the
   process, as before.
-- A write behind an output inside a mechanism parameter (an IV, a tag, key material). The module
-  gets the caller's own memory there.
+- A write beside what only goes to the module (data, a PIN, a signature). It has no zones: the
+  module gets the memory of the test, and such a write damages the process as it would without the
+  layer. Only beside a value in a template and beside a parameter it is found, as far as the buffer
+  of the test reaches.
+- A write beside an output inside a mechanism parameter (an IV, a tag, key material). The module
+  gets the memory of the test there as well.
+- What AddressSanitizer would have said. In a module that is built with it, a read beside an output
+  was a report before. Now the copy stands in the middle of a larger piece of memory, so there is
+  none. A write there is still found, by the zones.
 - Probes that call the module with plain `ctypes` (`_probes/raw_session.py`).
 
 ## Checklist before writing "unsound"
