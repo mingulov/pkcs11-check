@@ -52,9 +52,6 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
-    CKF_DECRYPT,
-    CKF_ENCRYPT,
-    CKF_SIGN,
     CKK_EC,
     CKK_RSA,
     CKM,
@@ -133,6 +130,10 @@ from pkcs11_check.testcases._key_strength import KeyStrength
 
 # Re-exported, so that `from ...conftest import skip_unless_mechanism` still works; new
 # tests import these from _mechanism_requirements.
+from pkcs11_check.testcases._mechanism_requirements import (
+    FLAG_OF_FUNCTION,
+    flag_is_set,
+)
 from pkcs11_check.testcases._mechanism_requirements import (
     needs_mechanism as needs_mechanism,
 )
@@ -655,23 +656,11 @@ def skip_if_use_not_offered(rs: Any, exc: BaseException, mechanism: int, flag: i
 def _skip_if_flag_is_missing(rs: Any, mechanism: int, flag: int) -> None:
     """Skip only if the token says that ``flag`` is not set.
 
-    Without C_GetMechanismInfo, or with an error from it, nothing is known and nothing excused:
-    the caller judges the refusal, and the tests of that function judge its error.
+    If it does not say so, nothing is excused: the caller judges the refusal, and the tests of
+    C_GetMechanismInfo judge its error.
     """
-    try:
-        offered = rs.has_mechanism_flag(mechanism, flag)
-    except (CkrAssertionError, NotImplementedError):
-        return
-    if not offered:
+    if flag_is_set(rs, mechanism, flag) is False:
         skip_unless_mechanism_flag(rs, mechanism, flag)
-
-
-#: The flag by which C_GetMechanismInfo offers what each function starts.
-_FLAG_OF_START = {
-    "C_EncryptInit": CKF_ENCRYPT,
-    "C_DecryptInit": CKF_DECRYPT,
-    "C_SignInit": CKF_SIGN,
-}
 
 
 def skip_if_start_refused(rs: Any, rv: int, function: str, mechanism: int) -> None:
@@ -681,7 +670,7 @@ def skip_if_start_refused(rs: Any, rv: int, function: str, mechanism: int) -> No
     the flag is judged by what it does. If it accepted this start earlier, it has the use, and
     the refusal is left to the caller as well.
     """
-    flag = _FLAG_OF_START.get(function)
+    flag = FLAG_OF_FUNCTION.get(function)
     if flag is None or rv not in _OPERATION_NOT_OFFERED_RVS:
         return
     start = Asked(function, int(mechanism))

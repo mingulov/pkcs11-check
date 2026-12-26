@@ -153,6 +153,7 @@ def _every_fake_module_is_new() -> None:
     key_login.forget_everything()
     recipes.consume_session_reopen_request()
     rv.ever_accepted.clear()
+    rv.refused_mechanisms.clear()
     rv.worked_in.clear()
     rv.most_data.clear()
     rv.last_call.may_be_wrong = False

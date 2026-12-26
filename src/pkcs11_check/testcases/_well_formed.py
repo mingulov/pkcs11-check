@@ -61,13 +61,6 @@ from pkcs11_check.raw.types_std import (
     CKA_PUBLIC_EXPONENT,
     CKA_TOKEN,
     CKA_VALUE,
-    CKF_DECRYPT,
-    CKF_DIGEST,
-    CKF_ENCRYPT,
-    CKF_GENERATE,
-    CKF_GENERATE_KEY_PAIR,
-    CKF_SIGN,
-    CKF_VERIFY,
     CKK_AES,
     CKK_EC,
     CKK_RSA,
@@ -92,6 +85,7 @@ from pkcs11_check.testcases._import_negotiation import (
     _import_shape_key,
     create_object_negotiated,
 )
+from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
 
 _FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, *NO_ROOM_RVS)
 
@@ -314,18 +308,6 @@ def skip_if_not_offered(rs: Any, rv: int, mechanism: int) -> None:
         pytest.skip(f"{name} not supported, so its refusal shows nothing")
 
 
-#: The flag of C_GetMechanismInfo that offers the operation which a function starts.
-_INIT_FLAGS = {
-    "C_EncryptInit": CKF_ENCRYPT,
-    "C_DecryptInit": CKF_DECRYPT,
-    "C_DigestInit": CKF_DIGEST,
-    "C_SignInit": CKF_SIGN,
-    "C_VerifyInit": CKF_VERIFY,
-    "C_GenerateKey": CKF_GENERATE,
-    "C_GenerateKeyPair": CKF_GENERATE_KEY_PAIR,
-}
-
-
 def is_device_or_general_error(rv: int) -> bool:
     """For `remembered_request` around the import of an object that is always the same.
 
@@ -468,7 +450,9 @@ def judge_valid_start(
     if rv not in _FAULTS and rv != CKR_GENERAL_ERROR:
         skip_if_not_offered(rs, rv, mechanism)
         listed = name.removeprefix("CKM_")
-        if not (rs.has_mechanism(listed) and rs.has_mechanism_flag(listed, _INIT_FLAGS[function])):
+        if not (
+            rs.has_mechanism(listed) and rs.has_mechanism_flag(listed, FLAG_OF_FUNCTION[function])
+        ):
             pytest.skip(f"the token does not offer {function} for {name}")
     xfail_as(
         "not_operational",

@@ -30,6 +30,7 @@ from .rv import (
     note_accepted,
     note_worked,
     note_works,
+    refused_mechanisms,
 )
 from .types_std import *  # noqa: F401,F403,F405
 from .types_std import _CKStructure  # underscore name: not re-exported by ``*``
@@ -491,6 +492,7 @@ _INPUT_LEN_ARG = {
 _OUT_LEN_OK_RVS = (int(CKR_OK), int(CKR_BUFFER_TOO_SMALL))
 # int() of the OK constant, hoisted out of the per-call path.
 _CKR_OK_INT = int(CKR_OK)
+_CKR_MECHANISM_INVALID_INT = int(CKR_MECHANISM_INVALID)
 
 
 def _coerce_len(value: Any) -> int | None:
@@ -1159,6 +1161,8 @@ class RawPKCS11:
             _follow(name, args)
             if work is not None:
                 note_worked(work)
+        elif result == _CKR_MECHANISM_INVALID_INT and counter_mech_id is not None:
+            refused_mechanisms.add((name, counter_mech_id))
         if asked is not None and (work is not None or name in operations.CHANGES):
             operations.follow(name, args, asked, work, result)
         if mech_id is not None:

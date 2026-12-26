@@ -36,7 +36,10 @@ from pkcs11_check.raw.rv import (
     is_undefined_ckr,
     is_vendor_defined_ckr,
     refusal_name,
+    refused_mechanisms,
+    refused_uses,
 )
+from pkcs11_check.raw.types_std import CKR_MECHANISM_INVALID
 
 Outcome = Literal["pass", "xfail", "fail"]
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
@@ -127,6 +130,10 @@ class Classification:
     detail: dict[str, Any] | None = None
     schema: int = 1
 
+
+#: Attribute of a record about CKR_MECHANISM_INVALID: the calls that it may be about. It is not
+#: reported.
+REFUSED_USES = "_pkcs11_check_refused_uses"
 
 # Global collector for the current test run.
 _records: list[Classification] = []
@@ -258,7 +265,25 @@ def set_mechanism(
 
 def record(rec: Classification) -> None:
     """Record a classification for the current test."""
+    if rec.outcome == "xfail" and not hasattr(rec, REFUSED_USES) and _is_about_a_mechanism(rec):
+        # The clean-up of the test may make more calls, so they are noted now.
+        setattr(rec, REFUSED_USES, refused_uses(sys.exc_info()[1]))
     _records.append(rec)
+
+
+def _is_about_a_mechanism(rec: Classification) -> bool:
+    """Whether ``rec`` is about the code CKR_MECHANISM_INVALID.
+
+    Some probes tell their parent only a text, which ends with the code.
+    """
+    if rec.actual_ckr is not None:
+        return rec.actual_ckr == "CKR_MECHANISM_INVALID"
+    if rec.reason != "not_operational":
+        return False
+    code = _code_of(sys.exc_info()[1], None)
+    return (code is not None and code[0] == CKR_MECHANISM_INVALID) or rec.summary.endswith(
+        ": CKR_MECHANISM_INVALID"
+    )
 
 
 def raise_for_record(rec: Classification) -> NoReturn:
@@ -358,6 +383,7 @@ def clear() -> None:
     global _active_params, _active_source, _active_vector_id
     global _active_mechanism, _active_operation, _active_expect_success
     _records.clear()
+    refused_mechanisms.clear()
     _active_params = None
     _active_source = None
     _active_vector_id = None

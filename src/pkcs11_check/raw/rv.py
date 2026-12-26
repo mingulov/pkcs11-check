@@ -243,6 +243,10 @@ class _LastCall(threading.local):
 
 last_call = _LastCall()
 
+#: The functions and mechanisms that the module refused with CKR_MECHANISM_INVALID in the
+#: current test, also in its probe processes.
+refused_mechanisms: set[tuple[str, int]] = set()
+
 #: Every kind of request that the module accepted in this process. A module that accepted
 #: a request once and refuses the same kind later contradicts itself, however many tests
 #: lie between. Kinds differ in key size, so a refused size contradicts nothing.
@@ -514,6 +518,18 @@ def last_asked(function: str, mechanism: int | None, rv: int) -> Asked:
     if seen is not None and seen[0][:2] == (function, mechanism) and seen[1] == int(rv):
         return seen[0]
     return Asked(function, mechanism)
+
+
+def refused_uses(refused: BaseException | None) -> tuple[Asked, ...]:
+    """The calls that a verdict about CKR_MECHANISM_INVALID may be about.
+
+    That is the call of ``refused``, if the verdict is given while it is handled. A test that
+    reads the code itself can mean every call of the test that got this code.
+    """
+    if isinstance(refused, CkrAssertionError) and refused.rv == CKR_MECHANISM_INVALID:
+        if refused.called is not None and refused.mechanism is not None:
+            return (Asked(refused.called, refused.mechanism),)
+    return tuple(Asked(*use) for use in sorted(refused_mechanisms))
 
 
 def last_object_call(function: str, rv: int) -> ObjectCall:
