@@ -22,6 +22,7 @@ Fakes only; no provider is loaded.
 from __future__ import annotations
 
 import ctypes
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -110,7 +111,7 @@ def _decode_template(tmpl: Any, count: int) -> dict[int, Any]:
             assert alen == 1, (atype, alen)
             decoded[atype] = bool(raw[0]) if raw else False
         elif atype in (int(CKA_VALUE_LEN), int(CKA_CLASS), int(CKA_KEY_TYPE)):
-            decoded[atype] = int.from_bytes(raw, "little") if raw else 0
+            decoded[atype] = int.from_bytes(raw, sys.byteorder) if raw else 0
         else:
             decoded[atype] = raw
     return decoded
@@ -2212,12 +2213,12 @@ def _searched_template_key(tmpl: Any, count: int) -> tuple[int, bytes]:
         if attr_type == int(CKA_CLASS):
             seen_class = True
             length = int(tmpl[i].ulValueLen)
-            value = int.from_bytes(bytes(ctypes.string_at(tmpl[i].pValue, length)), "little")
+            value = int.from_bytes(bytes(ctypes.string_at(tmpl[i].pValue, length)), sys.byteorder)
             assert value == int(CKO_PUBLIC_KEY), value
         elif attr_type == int(CKA_KEY_TYPE):
             seen_key_type = True
             length = int(tmpl[i].ulValueLen)
-            value = int.from_bytes(bytes(ctypes.string_at(tmpl[i].pValue, length)), "little")
+            value = int.from_bytes(bytes(ctypes.string_at(tmpl[i].pValue, length)), sys.byteorder)
             assert value == int(CKK_EC), value
     assert seen_class and seen_key_type, "search template misses class/key-type scope"
     values = [

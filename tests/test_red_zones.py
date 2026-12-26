@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import sys
 import threading
 from collections import Counter, defaultdict
 from collections.abc import Callable
@@ -269,7 +270,8 @@ def test_an_output_may_be_equal_to_the_pattern() -> None:
 
 
 def test_the_length_that_is_asked_for_may_be_more_than_the_real_one() -> None:
-    raw = _digest_that(lambda _data, out, length: None if out else _write(length, 0))
+    lowest = 0 if sys.byteorder == "little" else ctypes.sizeof(CK_ULONG) - 1
+    raw = _digest_that(lambda _data, out, length: None if out else _write(length, lowest))
     asked = _digest(raw, None, 0)
     assert asked == 32 ^ 0xFF
     out = (ctypes.c_ubyte * asked)()
