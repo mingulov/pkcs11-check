@@ -1,0 +1,294 @@
+{
+  "mechanism": "CKM_SHA_1_HMAC_GENERAL / CKM_SHA224_HMAC_GENERAL / CKM_SHA256_HMAC_GENERAL / CKM_SHA384_HMAC_GENERAL / CKM_SHA512_HMAC_GENERAL / CKM_SHA512_224_HMAC_GENERAL / CKM_SHA512_256_HMAC_GENERAL / CKM_SHA3_224_HMAC_GENERAL / CKM_SHA3_256_HMAC_GENERAL / CKM_SHA3_384_HMAC_GENERAL / CKM_SHA3_512_HMAC_GENERAL",
+  "family": "hmac_general",
+  "key_type": "CKK_*_HMAC",
+  "source": "RFC 2202 and hashlib",
+  "vectors": [
+    {
+      "id": "SHA_1_HMAC_GENERAL_hi_there_10bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA_1_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 160,
+      "input_hex": "4869205468657265",
+      "mac_hex": "b617318655057264e28b",
+      "source": "RFC 2202",
+      "params": {
+        "mac_len": 10
+      }
+    },
+    {
+      "id": "SHA_1_HMAC_GENERAL_hi_there_20bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA_1_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 160,
+      "input_hex": "4869205468657265",
+      "mac_hex": "b617318655057264e28bc0b6fb378c8ef146be00",
+      "source": "RFC 2202",
+      "params": {
+        "mac_len": 20
+      }
+    },
+    {
+      "id": "SHA224_HMAC_GENERAL_hi_there_14bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA224_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 224,
+      "input_hex": "4869205468657265",
+      "mac_hex": "1abbc7c42cf4ca9f9d7b624564cb",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 14
+      }
+    },
+    {
+      "id": "SHA224_HMAC_GENERAL_hi_there_28bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA224_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 224,
+      "input_hex": "4869205468657265",
+      "mac_hex": "1abbc7c42cf4ca9f9d7b624564cb72d7b0945ea0a615095904a0fd34",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 28
+      }
+    },
+    {
+      "id": "SHA256_HMAC_GENERAL_hi_there_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA256_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 256,
+      "input_hex": "4869205468657265",
+      "mac_hex": "198a607eb44bfbc69903a0f1cf2bbdc5",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "SHA256_HMAC_GENERAL_hi_there_32bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA256_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 256,
+      "input_hex": "4869205468657265",
+      "mac_hex": "198a607eb44bfbc69903a0f1cf2bbdc5ba0aa3f3d9ae3c1c7a3b1696a0b68cf7",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 32
+      }
+    },
+    {
+      "id": "SHA384_HMAC_GENERAL_hi_there_24bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA384_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 384,
+      "input_hex": "4869205468657265",
+      "mac_hex": "b6a8d5636f5c6a7224f9977dcf7ee6c7fb6d0c48cbdee973",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 24
+      }
+    },
+    {
+      "id": "SHA384_HMAC_GENERAL_hi_there_48bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA384_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 384,
+      "input_hex": "4869205468657265",
+      "mac_hex": "b6a8d5636f5c6a7224f9977dcf7ee6c7fb6d0c48cbdee9737a959796489bddbc4c5df61d5b3297b4fb68dab9f1b582c2",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 48
+      }
+    },
+    {
+      "id": "SHA512_HMAC_GENERAL_hi_there_32bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA512_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 512,
+      "input_hex": "4869205468657265",
+      "mac_hex": "637edc6e01dce7e6742a99451aae82df23da3e92439e590e43e761b33e910fb8",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 32
+      }
+    },
+    {
+      "id": "SHA512_HMAC_GENERAL_hi_there_64bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA512_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 512,
+      "input_hex": "4869205468657265",
+      "mac_hex": "637edc6e01dce7e6742a99451aae82df23da3e92439e590e43e761b33e910fb8ac2878ebd5803f6f0b61dbce5e251ff8789a4722c1be65aea45fd464e89f8f5b",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 64
+      }
+    },
+    {
+      "id": "SHA512_224_HMAC_GENERAL_hi_there_14bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA512_224_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 224,
+      "input_hex": "4869205468657265",
+      "mac_hex": "1badb13037a9921dcbcf5edff1bd",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 14
+      }
+    },
+    {
+      "id": "SHA512_224_HMAC_GENERAL_hi_there_28bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA512_224_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 224,
+      "input_hex": "4869205468657265",
+      "mac_hex": "1badb13037a9921dcbcf5edff1bd1590f75223a46c417da696aa87bd",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 28
+      }
+    },
+    {
+      "id": "SHA512_256_HMAC_GENERAL_hi_there_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA512_256_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 256,
+      "input_hex": "4869205468657265",
+      "mac_hex": "aaa0fdd1d8016134427d29c723fdbb4d",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "SHA512_256_HMAC_GENERAL_hi_there_32bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA512_256_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 256,
+      "input_hex": "4869205468657265",
+      "mac_hex": "aaa0fdd1d8016134427d29c723fdbb4d6dc55403636b0c44b8b86e43fe9551e3",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 32
+      }
+    },
+    {
+      "id": "SHA3_224_HMAC_GENERAL_hi_there_14bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_224_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 224,
+      "input_hex": "4869205468657265",
+      "mac_hex": "50ff66e3df74cb355a121a8663d0",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 14
+      }
+    },
+    {
+      "id": "SHA3_224_HMAC_GENERAL_hi_there_28bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_224_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 224,
+      "input_hex": "4869205468657265",
+      "mac_hex": "50ff66e3df74cb355a121a8663d04cf2d905044fb2492cf296489264",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 28
+      }
+    },
+    {
+      "id": "SHA3_256_HMAC_GENERAL_hi_there_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_256_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 256,
+      "input_hex": "4869205468657265",
+      "mac_hex": "8aa94ca788d56dccf58d1e05d754e27a",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "SHA3_256_HMAC_GENERAL_hi_there_32bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_256_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 256,
+      "input_hex": "4869205468657265",
+      "mac_hex": "8aa94ca788d56dccf58d1e05d754e27a2ccd5c5d11740ac555f0f6d1dd1892c6",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 32
+      }
+    },
+    {
+      "id": "SHA3_384_HMAC_GENERAL_hi_there_24bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_384_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 384,
+      "input_hex": "4869205468657265",
+      "mac_hex": "1bdfe73fb21d3e900f224c49f13aa1877f846ca8fbdec830",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 24
+      }
+    },
+    {
+      "id": "SHA3_384_HMAC_GENERAL_hi_there_48bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_384_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 384,
+      "input_hex": "4869205468657265",
+      "mac_hex": "1bdfe73fb21d3e900f224c49f13aa1877f846ca8fbdec8307723395271880c9a26b327bd6e2e3fb3d42e03441d7129d7",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 48
+      }
+    },
+    {
+      "id": "SHA3_512_HMAC_GENERAL_hi_there_32bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_512_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 512,
+      "input_hex": "4869205468657265",
+      "mac_hex": "5893d604ee94776dc9ca0ad942389214de7296f7ec85354600315eeaeade9232",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 32
+      }
+    },
+    {
+      "id": "SHA3_512_HMAC_GENERAL_hi_there_64bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_SHA3_512_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 512,
+      "input_hex": "4869205468657265",
+      "mac_hex": "5893d604ee94776dc9ca0ad942389214de7296f7ec85354600315eeaeade92327fd7f15d2f389211c5789c873a6c6b4debf9bb054b53cbced96ff16323de4ebb",
+      "source": "computed with hashlib",
+      "params": {
+        "mac_len": 64
+      }
+    }
+  ]
+}

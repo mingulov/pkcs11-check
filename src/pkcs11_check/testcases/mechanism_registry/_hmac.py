@@ -225,6 +225,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_legacy.json",
         notes="HMAC-RIPEMD-128",
     )
 
@@ -234,6 +235,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_legacy.json",
         notes="HMAC-RIPEMD-160",
     )
 
@@ -260,6 +262,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-1-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -271,6 +274,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-224-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -282,6 +286,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-256-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -293,6 +298,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-384-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -304,6 +310,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-512-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -315,6 +322,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-512/224-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -326,6 +334,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA-512/256-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -337,6 +346,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA3-224-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -348,6 +358,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA3-256-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -359,6 +370,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA3-384-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -370,6 +382,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_general.json",
         notes="HMAC-SHA3-512-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -381,6 +394,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_legacy.json",
         notes="HMAC-RIPEMD-128-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 
@@ -392,6 +406,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_legacy.json",
         notes="HMAC-RIPEMD-160-GENERAL: variable output length via CK_MAC_GENERAL_PARAMS",
     )
 

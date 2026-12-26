@@ -2903,6 +2903,585 @@ def generate_blowfish_cbc_pad() -> dict:
     }
 
 
+def _vector_file(family: str, key_type: str, source: str, vectors: list[dict]) -> dict:
+    """The content of a vector file whose rows name their own mechanism."""
+    names = dict.fromkeys(vector["mechanism_name"] for vector in vectors)
+    return {
+        "mechanism": " / ".join(names),
+        "family": family,
+        "key_type": key_type,
+        "source": source,
+        "vectors": vectors,
+    }
+
+
+def _mac_row(
+    name: str, case: str, key: bytes, data: bytes, mac: bytes, source: str, mac_len: int | None
+) -> dict:
+    """One MAC vector. ``mac_len`` is the parameter of a general-length mechanism."""
+    row: dict = {
+        "id": f"{name}_{case}",
+        "type": "positive",
+        "mechanism_name": f"CKM_{name}",
+        "key_hex": key.hex(),
+        "key_bits": len(key) * 8,
+        "input_hex": data.hex(),
+        "mac_hex": (mac if mac_len is None else mac[:mac_len]).hex(),
+        "source": source,
+    }
+    if mac_len is not None:
+        row["id"] += f"_{mac_len}bytes"
+        row["params"] = {"mac_len": mac_len}
+    return row
+
+
+def _md2(data: bytes) -> bytes:
+    """MD2 as in RFC 1319. Its table comes from the digits of pi."""
+
+    def digits_of_pi():
+        # The spigot of Rabinowitz and Wagon, as Gibbons wrote it.
+        q, r, t, k, n, x = 1, 0, 1, 1, 3, 3
+        while True:
+            if 4 * q + r - t < n * t:
+                yield n
+                q, r, n = 10 * q, 10 * (r - n * t), (10 * (3 * q + r)) // t - 10 * n
+            else:
+                q, r, t, k, n, x = (
+                    q * k,
+                    (2 * q + r) * x,
+                    t * x,
+                    k + 1,
+                    (q * (7 * k + 2) + r * x) // (t * x),
+                    x + 2,
+                )
+
+    digit = digits_of_pi()
+
+    def below(n: int) -> int:
+        while True:
+            x, y = next(digit), 10
+            if n > 10:
+                x, y = x * 10 + next(digit), 100
+            if n > 100:
+                x, y = x * 10 + next(digit), 1000
+            if x < n * (y // n):
+                return x % n
+
+    table = list(range(256))
+    for i in range(2, 257):
+        j = below(i)
+        table[j], table[i - 1] = table[i - 1], table[j]
+
+    pad = 16 - len(data) % 16
+    data += bytes([pad]) * pad
+    checksum, last = bytearray(16), 0
+    for start in range(0, len(data), 16):
+        for j in range(16):
+            checksum[j] ^= table[data[start + j] ^ last]
+            last = checksum[j]
+    state = bytearray(48)
+    for start in range(0, len(data) + 16, 16):
+        block = (data + bytes(checksum))[start : start + 16]
+        for j in range(16):
+            state[16 + j] = block[j]
+            state[32 + j] = state[16 + j] ^ state[j]
+        t = 0
+        for j in range(18):
+            for k in range(48):
+                state[k] ^= table[t]
+                t = state[k]
+            t = (t + j) % 256
+    return bytes(state[:16])
+
+
+def _ripemd128(data: bytes) -> bytes:
+    """RIPEMD-128 as its authors published it."""
+    left = (
+        list(range(16))
+        + [7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8]
+        + [3, 10, 14, 4, 9, 15, 8, 1, 2, 7, 0, 6, 13, 11, 5, 12]
+        + [1, 9, 11, 10, 0, 8, 12, 4, 13, 3, 7, 15, 14, 5, 6, 2]
+    )
+    right = (
+        [5, 14, 7, 0, 9, 2, 11, 4, 13, 6, 15, 8, 1, 10, 3, 12]
+        + [6, 11, 3, 7, 0, 13, 5, 10, 14, 15, 8, 12, 4, 9, 1, 2]
+        + [15, 5, 1, 3, 7, 14, 6, 9, 11, 8, 12, 2, 10, 0, 4, 13]
+        + [8, 6, 4, 1, 3, 11, 15, 0, 5, 12, 2, 13, 9, 7, 10, 14]
+    )
+    left_shift = (
+        [11, 14, 15, 12, 5, 8, 7, 9, 11, 13, 14, 15, 6, 7, 9, 8]
+        + [7, 6, 8, 13, 11, 9, 7, 15, 7, 12, 15, 9, 11, 7, 13, 12]
+        + [11, 13, 6, 7, 14, 9, 13, 15, 14, 8, 13, 6, 5, 12, 7, 5]
+        + [11, 12, 14, 15, 14, 15, 9, 8, 9, 14, 5, 6, 8, 6, 5, 12]
+    )
+    right_shift = (
+        [8, 9, 9, 11, 13, 15, 15, 5, 7, 7, 8, 11, 14, 14, 12, 6]
+        + [9, 13, 15, 7, 12, 8, 9, 11, 7, 7, 12, 7, 6, 15, 13, 11]
+        + [9, 7, 15, 11, 8, 6, 6, 14, 12, 13, 5, 14, 13, 13, 7, 5]
+        + [15, 5, 8, 11, 14, 14, 6, 14, 6, 9, 12, 9, 12, 5, 15, 8]
+    )
+    mask = 0xFFFFFFFF
+    functions = (
+        lambda x, y, z: x ^ y ^ z,
+        lambda x, y, z: (x & y) | (~x & mask & z),
+        lambda x, y, z: (x | (~y & mask)) ^ z,
+        lambda x, y, z: (x & z) | (y & ~z & mask),
+    )
+    left_add = (0, 0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC)
+    right_add = (0x50A28BE6, 0x5C4DD124, 0x6D703EF3, 0)
+
+    def run(state, words, order, shifts, adds, reverse):
+        a, b, c, d = state
+        for i in range(64):
+            f = functions[3 - i // 16 if reverse else i // 16]
+            t = (a + f(b, c, d) + words[order[i]] + adds[i // 16]) & mask
+            s = shifts[i]
+            a, d, c, b = d, c, b, ((t << s) | (t >> (32 - s))) & mask
+        return a, b, c, d
+
+    state = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476]
+    padded = data + b"\x80" + bytes((55 - len(data)) % 64) + (len(data) * 8).to_bytes(8, "little")
+    for start in range(0, len(padded), 64):
+        block = padded[start : start + 64]
+        words = [int.from_bytes(block[i : i + 4], "little") for i in range(0, 64, 4)]
+        a, b, c, d = run(state, words, left, left_shift, left_add, False)
+        e, f, g, h = run(state, words, right, right_shift, right_add, True)
+        state = [
+            (state[1] + c + h) & mask,
+            (state[2] + d + e) & mask,
+            (state[3] + a + f) & mask,
+            (state[0] + b + g) & mask,
+        ]
+    return b"".join(word.to_bytes(4, "little") for word in state)
+
+
+def _hmac_with(digest, key: bytes, data: bytes) -> bytes:
+    """HMAC (RFC 2104) over a digest with a 64-byte block."""
+    key = (digest(key) if len(key) > 64 else key).ljust(64, b"\x00")
+    inner = digest(bytes(b ^ 0x36 for b in key) + data)
+    return digest(bytes(b ^ 0x5C for b in key) + inner)
+
+
+def generate_hmac_legacy() -> dict:
+    """HMAC with MD5, RIPEMD-128 and RIPEMD-160, with full and with cut length.
+
+    HMAC with MD2 is not here: nobody published a value, and implementations differ in the
+    block size (the 16 bytes that MD2 works on, or the 64 bytes that RFC 2104 names).
+    """
+    import hmac
+
+    digests = (
+        ("MD5", 16, lambda key, data: hmac.digest(key, data, "md5"), "RFC 2202"),
+        ("RIPEMD128", 16, lambda key, data: _hmac_with(_ripemd128, key, data), "RFC 2286"),
+        ("RIPEMD160", 20, lambda key, data: hmac.digest(key, data, "ripemd160"), "RFC 2286"),
+    )
+    vectors = []
+    for digest, size, mac, source in digests:
+        cases = (
+            ("hi_there", b"\x0b" * size, b"Hi There"),
+            ("long_key", b"\xaa" * 80, b"Test Using Larger Than Block-Size Key - Hash Key First"),
+        )
+        for case, key, data in cases:
+            if digest != "MD5":  # hmac_md5.json has the fixed length
+                name = f"{digest}_HMAC"
+                vectors.append(_mac_row(name, case, key, data, mac(key, data), source, None))
+            for mac_len in (size // 2, size):
+                name = f"{digest}_HMAC_GENERAL"
+                vectors.append(_mac_row(name, case, key, data, mac(key, data), source, mac_len))
+    return _vector_file("hmac_legacy", "CKK_GENERIC_SECRET", "RFC 2202 and RFC 2286", vectors)
+
+
+def generate_hmac_general() -> dict:
+    """HMAC with SHA-1, SHA-2 and SHA-3 and an output length.
+
+    The key has the length of the digest: a module may refuse another one for a typed key.
+    """
+    import hashlib
+    import hmac
+
+    vectors = []
+    names = "SHA_1 SHA224 SHA256 SHA384 SHA512 SHA512_224 SHA512_256"
+    for name in [*names.split(), "SHA3_224", "SHA3_256", "SHA3_384", "SHA3_512"]:
+        digest = "sha1" if name == "SHA_1" else name.lower()
+        size = hashlib.new(digest).digest_size
+        key, data = b"\x0b" * size, b"Hi There"
+        source = "RFC 2202" if name == "SHA_1" else "computed with hashlib"
+        for mac_len in (size // 2, size):
+            mac = hmac.digest(key, data, digest)
+            vectors.append(
+                _mac_row(f"{name}_HMAC_GENERAL", "hi_there", key, data, mac, source, mac_len)
+            )
+    return _vector_file("hmac_general", "CKK_*_HMAC", "RFC 2202 and hashlib", vectors)
+
+
+def _aes_ecb(key: bytes, block: bytes) -> bytes:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    return encryptor.update(block) + encryptor.finalize()
+
+
+def _aes_cbc_mac(key: bytes, data: bytes) -> bytes:
+    """CBC-MAC as in FIPS 113, with AES: zero IV, zero padding, the last block."""
+    state = bytes(16)
+    for start in range(0, len(data), 16):
+        block = data[start : start + 16].ljust(16, b"\x00")
+        state = _aes_ecb(key, bytes(a ^ b for a, b in zip(state, block, strict=True)))
+    return state
+
+
+def _aes_xcbc_mac(key: bytes, data: bytes) -> bytes:
+    """AES-XCBC-MAC as in RFC 3566."""
+    k1, k2, k3 = (_aes_ecb(key, bytes([i]) * 16) for i in (1, 2, 3))
+    whole = bool(data) and len(data) % 16 == 0
+    if not whole:
+        data += b"\x80"
+        data += bytes(-len(data) % 16)
+    last = bytes(a ^ b for a, b in zip(data[-16:], k2 if whole else k3, strict=True))
+    return _aes_cbc_mac(k1, data[:-16] + last)
+
+
+def generate_aes_mac() -> dict:
+    """The MACs with AES: CMAC (RFC 4493), CBC-MAC (FIPS 113) and XCBC-MAC (RFC 3566)."""
+    from cryptography.hazmat.primitives.ciphers.algorithms import AES
+    from cryptography.hazmat.primitives.cmac import CMAC
+
+    def cmac(key: bytes, data: bytes) -> bytes:
+        mac = CMAC(AES(key))
+        mac.update(data)
+        return mac.finalize()
+
+    # The key and the message of RFC 4493 and of SP 800-38A.
+    key = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+    text = bytes.fromhex(
+        "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51"
+        "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+    )
+    vectors = []
+    for size in (0, 16, 40, 64):
+        mac = cmac(key, text[:size])
+        vectors.append(_mac_row("AES_CMAC", f"{size}", key, text[:size], mac, "RFC 4493", None))
+        for mac_len in (8, 16):
+            row = _mac_row(
+                "AES_CMAC_GENERAL", f"{size}", key, text[:size], mac, "RFC 4493", mac_len
+            )
+            vectors.append(row)
+    source = "FIPS 113 with AES; the first block is ECB of SP 800-38A"
+    for size in (16, 40, 64):
+        mac = _aes_cbc_mac(key, text[:size])
+        vectors.append(_mac_row("AES_MAC", f"{size}", key, text[:size], mac[:8], source, None))
+        for mac_len in (8, 16):
+            vectors.append(
+                _mac_row("AES_MAC_GENERAL", f"{size}", key, text[:size], mac, source, mac_len)
+            )
+    key, text = bytes(range(16)), bytes(range(34))
+    for size in (0, 3, 16, 20, 32, 34):
+        mac = _aes_xcbc_mac(key, text[:size])
+        vectors.append(_mac_row("AES_XCBC_MAC", f"{size}", key, text[:size], mac, "RFC 3566", None))
+        vectors.append(
+            _mac_row("AES_XCBC_MAC_96", f"{size}", key, text[:size], mac[:12], "RFC 3566", None)
+        )
+    return _vector_file("aes_mac", "CKK_AES", "RFC 4493, FIPS 113 and RFC 3566", vectors)
+
+
+def _cipher_row(
+    name: str, case: str, key: bytes, params: dict, plaintext: bytes, ciphertext: bytes, source: str
+) -> dict:
+    return {
+        "id": f"{name}_{case}",
+        "type": "positive",
+        "mechanism_name": f"CKM_{name}",
+        "key_type": "symmetric",
+        "key_bits": len(key) * 8,
+        "key_hex": key.hex(),
+        "params": params,
+        "plaintext_hex": plaintext.hex(),
+        "ciphertext_hex": ciphertext.hex(),
+        "source": source,
+    }
+
+
+def generate_des_feedback() -> dict:
+    """DES in OFB and CFB with 8 and 64 bits: the example text of FIPS 81."""
+    from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+
+    key = bytes.fromhex("0123456789abcdef")
+    iv = bytes.fromhex("1234567890abcdef")
+    plaintext = b"Now is the time for all "
+
+    def des(block: bytes) -> bytes:
+        encryptor = Cipher(TripleDES(key * 3), modes.ECB()).encryptor()
+        return encryptor.update(block) + encryptor.finalize()
+
+    vectors = []
+    for name, size, cipher_feedback in (
+        ("DES_OFB64", 8, False),
+        ("DES_OFB8", 1, False),
+        ("DES_CFB64", 8, True),
+        ("DES_CFB8", 1, True),
+    ):
+        register, ciphertext = iv, b""
+        for start in range(0, len(plaintext), size):
+            stream = des(register)[:size]
+            part = plaintext[start : start + size]
+            part = bytes(a ^ b for a, b in zip(part, stream, strict=True))
+            ciphertext += part
+            register = register[size:] + (part if cipher_feedback else stream)
+        params = {"iv_hex": iv.hex()}
+        vectors.append(_cipher_row(name, "fips81", key, params, plaintext, ciphertext, "FIPS 81"))
+    return _vector_file("des_feedback", "CKK_DES", "FIPS 81", vectors)
+
+
+def generate_camellia_ctr() -> dict:
+    """Camellia in counter mode: the nine test vectors of RFC 5528 section 4.1."""
+    from cryptography.hazmat.decrepit.ciphers.algorithms import Camellia
+    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+
+    vectors, single, counted = [], b"Single block msg", bytes(range(36))
+    # number, key, nonce and IV, plaintext
+    for number, key_hex, block_hex, plaintext in (
+        (1, "ae6852f8121067cc4bf7a5765577f39e", "000000300000000000000000", single),
+        (2, "7e24067817fae0d743d6ce1f32539163", "006cb6dbc0543b59da48d90b", counted[:32]),
+        (3, "7691be035e5020a8ac6e618529f9a0dc", "00e0017b27777f3f4a1786f0", counted[:36]),
+        (4, "16af5b145fc9f579c175f93e3bfb0eed863d06ccfdb78515", "0000004836733c147d6d93cb", single),
+        (
+            5,
+            "7c5cb2401b3dc33c19e7340819e0f69c678c3db8e6f6a91a",
+            "0096b03b020c6eadc2cb500d",
+            counted[:32],
+        ),
+        (
+            6,
+            "02bf391ee8ecb159b959617b0965279bf59b60a786d3e0fe",
+            "0007bdfd5cbd60278dcc0912",
+            counted[:36],
+        ),
+        (
+            7,
+            "776beff2851db06f4c8a0542c8696f6c6a81af1eec96b4d37fc1d689e6c1c104",
+            "00000060db5672c97aa8f0b2",
+            single,
+        ),
+        (
+            8,
+            "f6d66d6bd52d59bb0796365879eff886c66dd51a5b6a99744b50590c87a23884",
+            "00faac24c1585ef15a43d875",
+            counted[:32],
+        ),
+        (
+            9,
+            "ff7a617ce69148e4f1726e2f43581de2aa62d9f805532edff1eed687fb54153d",
+            "001cc5b751a51d70a1c11148",
+            counted[:36],
+        ),
+    ):
+        key, block = bytes.fromhex(key_hex), bytes.fromhex(block_hex) + b"\x00\x00\x00\x01"
+        # Camellia has no CTR mode in cryptography: encrypt the counter blocks one by one.
+        encryptor = Cipher(Camellia(key), modes.ECB()).encryptor()
+        first, blocks = int.from_bytes(block, "big"), -(-len(plaintext) // 16)
+        stream = b"".join(encryptor.update((first + i).to_bytes(16, "big")) for i in range(blocks))
+        ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream, strict=False))
+        params = {"iv_hex": block.hex()}
+        vectors.append(
+            _cipher_row(
+                "CAMELLIA_CTR",
+                f"{number}",
+                key,
+                params,
+                plaintext,
+                ciphertext,
+                f"computed with Camellia-ECB of `cryptography`, equal to RFC 5528 TV #{number}",
+            )
+        )
+    return _vector_file("camellia_ctr", "CKK_CAMELLIA", "RFC 5528", vectors)
+
+
+def _salsa20_stream(key: bytes, nonce: bytes, counter: int, length: int) -> bytes:
+    """The key stream of Salsa20 with a 32-byte key, as Bernstein specified it."""
+    mask = 0xFFFFFFFF
+
+    def word(data: bytes, i: int) -> int:
+        return int.from_bytes(data[4 * i : 4 * i + 4], "little")
+
+    constant, stream = b"expand 32-byte k", b""
+    rounds = (
+        ((0, 4, 8, 12), (5, 9, 13, 1), (10, 14, 2, 6), (15, 3, 7, 11))
+        + ((0, 1, 2, 3), (5, 6, 7, 4), (10, 11, 8, 9), (15, 12, 13, 14))
+    )  # fmt: skip
+    while len(stream) < length:
+        place = counter.to_bytes(8, "little")
+        start = [word(constant, 0), *(word(key, i) for i in range(4)), word(constant, 1)]
+        start += [word(nonce, 0), word(nonce, 1), word(place, 0), word(place, 1)]
+        start += [word(constant, 2), *(word(key, i) for i in range(4, 8)), word(constant, 3)]
+        x = list(start)
+        for _ in range(10):
+            for a, b, c, d in rounds:
+                for target, first, second, shift in (
+                    (b, a, d, 7),
+                    (c, b, a, 9),
+                    (d, c, b, 13),
+                    (a, d, c, 18),
+                ):
+                    t = (x[first] + x[second]) & mask
+                    x[target] ^= ((t << shift) | (t >> (32 - shift))) & mask
+        stream += b"".join(
+            ((a + b) & mask).to_bytes(4, "little") for a, b in zip(x, start, strict=True)
+        )
+        counter += 1
+    return stream[:length]
+
+
+_SUNSCREEN = (
+    b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for "
+    b"the future, sunscreen would be it."
+)
+_JABBERWOCKY = (
+    b"'Twas brillig, and the slithy toves\nDid gyre and gimble in the wabe:\n"
+    b"All mimsy were the borogoves,\nAnd the mome raths outgrabe."
+)
+_JABBERWOCKY_KEY = "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0"
+
+
+def generate_chacha20() -> dict:
+    """ChaCha20 with a 32-bit counter, for inputs that RFC 8439 prints with their output."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+
+    vectors, counted = [], bytes(range(32))
+    for case, key, nonce, counter, plaintext, section in (
+        ("text", counted, "000000000000004a00000000", 1, _SUNSCREEN, "2.4.2"),
+        ("zero", bytes(32), "00" * 12, 0, bytes(64), "A.1 #1"),
+        ("zero_next_block", bytes(32), "00" * 12, 1, bytes(64), "A.1 #2"),
+        ("nonce", bytes(32), "00" * 11 + "02", 0, bytes(64), "A.1 #5"),
+        ("block_42", bytes.fromhex(_JABBERWOCKY_KEY), "00" * 11 + "02", 42, _JABBERWOCKY, "A.2 #3"),
+    ):
+        place = counter.to_bytes(4, "little")
+        encryptor = Cipher(algorithms.ChaCha20(key, place + bytes.fromhex(nonce)), None).encryptor()
+        ciphertext = encryptor.update(plaintext)
+        params = {"iv_hex": nonce, "counter_le_hex": place.hex()}
+        source = f"computed with `cryptography`, equal to RFC 8439 section {section}"
+        vectors.append(_cipher_row("CHACHA20", case, key, params, plaintext, ciphertext, source))
+    return _vector_file("chacha20", "CKK_CHACHA20", "RFC 8439", vectors)
+
+
+def generate_salsa20() -> dict:
+    """Salsa20 from the computation above, which the published example confirms.
+
+    The example for a 32-byte key in section 9 of "Salsa20 specification" (D. J. Bernstein) has
+    an input of 16 bytes: the nonce, and then the 64-bit counter of the block.
+    """
+    vectors = []
+    key = bytes([*range(1, 17), *range(201, 217)])
+    nonce, counter = bytes(range(101, 109)), int.from_bytes(bytes(range(109, 117)), "little")
+    own = "own computation, confirmed by the example of the Salsa20 specification, section 9"
+    for case, start, plaintext, source in (
+        ("specification", counter, bytes(64), "Salsa20 specification, section 9"),
+        ("two_blocks", 0, _SUNSCREEN, own),
+        ("second_block", 1, _SUNSCREEN[64:], own),
+        ("counter_over_32_bits", 2**32 - 1, _SUNSCREEN, own),
+    ):
+        params = {"iv_hex": nonce.hex(), "counter_le_hex": start.to_bytes(8, "little").hex()}
+        stream = _salsa20_stream(key, nonce, start, len(plaintext))
+        ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream, strict=True))
+        vectors.append(_cipher_row("SALSA20", case, key, params, plaintext, ciphertext, source))
+    return _vector_file("salsa20", "CKK_SALSA20", "Salsa20 specification", vectors)
+
+
+def generate_poly1305() -> dict:
+    """Poly1305 on its own: texts, and the sums of RFC 8439 A.3 at the edge of the modulus."""
+    from cryptography.hazmat.primitives.poly1305 import Poly1305
+
+    vectors, zero, ones = [], "00" * 16, "ff" * 16
+    text_key = "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"
+    one, two = "01" + "00" * 15, "02" + "00" * 15
+    for case, key_hex, data, section in (
+        ("text", text_key, b"Cryptographic Forum Research Group", "2.5.2"),
+        ("empty", text_key, b"", None),
+        ("long_text", _JABBERWOCKY_KEY, _JABBERWOCKY, "A.3 #4"),
+        ("reduced_twice", two + zero, bytes.fromhex(ones), "A.3 #5"),
+        ("sum_over_128_bits", two + ones, bytes.fromhex(two), "A.3 #6"),
+        ("carry", one + zero, bytes.fromhex(ones + "f0" + "ff" * 15 + "11" + "00" * 15), "A.3 #7"),
+        ("modulus", one + zero, bytes.fromhex(ones + "fb" + "fe" * 15 + "01" * 16), "A.3 #8"),
+        ("below_modulus", two + zero, bytes.fromhex("fd" + "ff" * 15), "A.3 #9"),
+    ):
+        key = bytes.fromhex(key_hex)
+        source = "computed with `cryptography`, " + (
+            f"equal to RFC 8439 section {section}"
+            if section
+            else "and the second half of the key by RFC 8439 section 2.5"
+        )
+        tag = Poly1305.generate_tag(key, data)
+        vectors.append(_mac_row("POLY1305", case, key, data, tag, source, None))
+    return _vector_file("poly1305", "CKK_POLY1305", "RFC 8439", vectors)
+
+
+#: The start of a DigestInfo of PKCS#1 v1.5, up to the digest.
+_DIGEST_INFO = {
+    "MD2": "3020300c06082a864886f70d020205000410",
+    "MD5": "3020300c06082a864886f70d020505000410",
+    "RIPEMD128": "301d300906052b24030202050004" + "10",
+    "RIPEMD160": "3021300906052b24030201050004" + "14",
+    "SHA256": "3031300d060960864801650304020105000420",
+}
+
+
+def generate_rsa_deterministic() -> dict:
+    """RSA signatures without a random part, with the key of rsa_pkcs1_sha256.json.
+
+    PKCS#1 v1.5 with the old digests, the same padding around a finished DigestInfo
+    (CKM_RSA_PKCS), a whole block (CKM_RSA_X_509) and X9.31 with SHA-1.
+    """
+    import hashlib
+
+    file = json.loads((OUTPUT_DIR / "rsa_pkcs1_sha256.json").read_text(encoding="utf-8"))
+    names = ("key_bits", "n_hex", "e_hex", "d_hex", "p_hex", "q_hex")
+    names += ("dmp1_hex", "dmq1_hex", "iqmp_hex")
+    rsa_key = {name: file["vectors"][0][name] for name in names}
+    n, d = int(rsa_key["n_hex"], 16), int(rsa_key["d_hex"], 16)
+    size, message = (n.bit_length() + 7) // 8, b"hello"
+
+    def pkcs1_block(info: bytes) -> bytes:
+        return b"\x00\x01" + b"\xff" * (size - len(info) - 3) + b"\x00" + info
+
+    def power(block: bytes) -> int:
+        return pow(int.from_bytes(block, "big"), d, n)
+
+    digests = {
+        "MD2": _md2(message),
+        "MD5": hashlib.md5(message, usedforsecurity=False).digest(),
+        "RIPEMD128": _ripemd128(message),
+        "RIPEMD160": hashlib.new("ripemd160", message, usedforsecurity=False).digest(),
+        "SHA256": hashlib.sha256(message).digest(),
+    }
+    info = {name: bytes.fromhex(_DIGEST_INFO[name]) + value for name, value in digests.items()}
+    rows = [
+        (f"{name}_RSA_PKCS", message, power(pkcs1_block(info[name])), "PKCS#1 v1.5 (RFC 8017)")
+        for name in ("MD2", "MD5", "RIPEMD128", "RIPEMD160")
+    ]
+    block = pkcs1_block(info["SHA256"])
+    rows.append(("RSA_PKCS", info["SHA256"], power(block), "PKCS#1 v1.5 (RFC 8017)"))
+    rows.append(("RSA_X_509", block, power(block), "RFC 8017, RSASP1"))
+    tail = hashlib.sha1(message, usedforsecurity=False).digest() + b"\x33\xcc"
+    block = b"\x6b" + b"\xbb" * (size - len(tail) - 2) + b"\xba" + tail
+    signature = power(block)
+    rows.append(("SHA1_RSA_X9_31", message, min(signature, n - signature), "ANSI X9.31"))
+    vectors = [
+        {
+            "id": f"{name}_hello",
+            "type": "positive",
+            "mechanism_name": f"CKM_{name}",
+            "key_type": "asymmetric",
+            **rsa_key,
+            "input_hex": data.hex(),
+            "signature_hex": _i2b(value, size),
+            "params": {},
+            "source": source,
+        }
+        for name, data, value, source in rows
+    ]
+    return _vector_file("rsa_deterministic", "CKK_RSA", "RFC 8017 and ANSI X9.31", vectors)
+
+
 GENERATORS = {
     "aes_ecb": generate_aes_ecb,
     "aes_cbc": generate_aes_cbc,
@@ -2983,6 +3562,15 @@ GENERATORS = {
     "aes_ccm": generate_aes_ccm,
     "chacha20_poly1305": generate_chacha20_poly1305,
     "ecdsa_sha1": generate_ecdsa_sha1,
+    "hmac_legacy": generate_hmac_legacy,
+    "hmac_general": generate_hmac_general,
+    "aes_mac": generate_aes_mac,
+    "des_feedback": generate_des_feedback,
+    "camellia_ctr": generate_camellia_ctr,
+    "chacha20": generate_chacha20,
+    "poly1305": generate_poly1305,
+    "salsa20": generate_salsa20,
+    "rsa_deterministic": generate_rsa_deterministic,
 }
 
 

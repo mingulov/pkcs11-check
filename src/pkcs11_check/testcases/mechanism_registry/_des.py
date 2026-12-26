@@ -144,6 +144,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_fixed,
         expected_flags=_DES_ENC,
+        vector_file="des_feedback.json",
         notes="DES-OFB64: 64-bit output feedback stream mode, requires 8-byte IV",
     )
 
@@ -158,6 +159,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_fixed,
         expected_flags=_DES_ENC,
+        vector_file="des_feedback.json",
         notes="DES-OFB8: 8-bit output feedback stream mode, requires 8-byte IV",
     )
 
@@ -172,6 +174,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_fixed,
         expected_flags=_DES_ENC,
+        vector_file="des_feedback.json",
         notes="DES-CFB64: 64-bit cipher feedback stream mode, requires 8-byte IV",
     )
 
@@ -186,6 +189,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_fixed,
         expected_flags=_DES_ENC,
+        vector_file="des_feedback.json",
         notes="DES-CFB8: 8-bit cipher feedback stream mode, requires 8-byte IV",
     )
 

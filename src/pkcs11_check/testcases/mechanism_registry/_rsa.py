@@ -124,6 +124,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         multi_part_supported=False,
         keygen_recipe=_rsa,
         expected_flags=_ENC_DEC | _SIG_VER | _WRP_UWRP,
+        vector_file="rsa_deterministic.json",
         notes="RSA PKCS#1 v1.5 padding: encrypt/decrypt, sign/verify, wrap/unwrap",
     )
 
@@ -163,6 +164,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         input_constraint="raw_block",
         keygen_recipe=_rsa,
         expected_flags=_ENC_DEC | _SIG_VER,
+        vector_file="rsa_deterministic.json",
         notes="Raw RSA (no padding): X.509 format; leading zeros are modulus padding",
     )
 
@@ -443,6 +445,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         is_keypair=True,
         keygen_recipe=_rsa,
         expected_flags=_SIG_VER,
+        vector_file="rsa_deterministic.json",
         notes="RIPEMD-128 + RSA PKCS#1 v1.5 sign/verify (legacy)",
     )
 
@@ -453,6 +456,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         is_keypair=True,
         keygen_recipe=_rsa,
         expected_flags=_SIG_VER,
+        vector_file="rsa_deterministic.json",
         notes="RIPEMD-160 + RSA PKCS#1 v1.5 sign/verify (legacy)",
     )
 
@@ -463,5 +467,6 @@ def populate(registry: dict[int, MechConfig]) -> None:
         is_keypair=True,
         keygen_recipe=_rsa,
         expected_flags=_SIG_VER,
+        vector_file="rsa_deterministic.json",
         notes="SHA-1 + RSA X9.31 hash-and-sign",
     )

@@ -1,0 +1,142 @@
+"""`cryptography` agrees with the published values that the tests for modules use."""
+
+from __future__ import annotations
+
+import ctypes
+
+import pytest
+from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+from cryptography.hazmat.primitives.cmac import CMAC
+from cryptography.hazmat.primitives.keywrap import aes_key_unwrap
+
+from pkcs11_check.testcases.test_cipher_known_answers import (
+    AEAD,
+    CHACHA20,
+    CMAC_OF_40_BYTES,
+    OTHERS,
+    PUBLISHED,
+    CipherCase,
+    ctr_reference,
+)
+
+
+def _cases(names: str) -> dict[str, CipherCase]:
+    return {case.name: case for case in PUBLISHED if case.name.startswith(names)}
+
+
+def test_aes_examples_of_sp800_38a() -> None:
+    iv = bytes(range(16))
+    for name, mode in {
+        "AES-ECB": modes.ECB(),  # nosec B305
+        "AES-CBC": modes.CBC(iv),
+        "AES-CTR": modes.CTR(bytes(range(0xF0, 0x100))),
+    }.items():
+        case = _cases("AES")[name]
+        cipher = Cipher(algorithms.AES(case.key), mode).encryptor()
+        assert cipher.update(case.plaintext) == case.ciphertext, name
+    # The feedback modes from single blocks.
+    ecb = Cipher(algorithms.AES(_cases("AES")["AES-OFB"].key), modes.ECB()).encryptor()  # nosec B305
+    for name, size in (("AES-CFB8", 1), ("AES-CFB128", 16), ("AES-OFB", 16)):
+        case, register, result = _cases("AES")[name], iv, b""
+        for at in range(0, len(case.plaintext), size):
+            stream = ecb.update(register)[:size]
+            block = bytes(
+                a ^ b for a, b in zip(case.plaintext[at : at + size], stream, strict=True)
+            )
+            result += block
+            register = (register + (stream if name == "AES-OFB" else block))[-16:]
+        assert result == case.ciphertext, name
+
+
+def test_des_examples() -> None:
+    des, triple = _cases("DES"), _cases("TDES")["TDES-ECB"]
+    for case, mode in (
+        (des["DES-ECB"], modes.ECB()),  # nosec B305
+        (des["DES-CBC"], modes.CBC(bytes.fromhex("1234567890abcdef"))),
+        (triple, modes.ECB()),  # nosec B305
+    ):
+        key = case.key * (24 // len(case.key))
+        assert Cipher(TripleDES(key), mode).encryptor().update(case.plaintext) == case.ciphertext
+
+
+def _chacha20_block(state: list[int], *, for_a_key: bool = False) -> bytes:
+    """RFC 8439 section 2.3; ``for_a_key`` is HChaCha20 of draft-irtf-cfrg-xchacha."""
+    words = list(state)
+
+    def quarter(a: int, b: int, c: int, d: int) -> None:
+        for one, two, three, turn in ((a, b, d, 16), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)):
+            words[one] = (words[one] + words[two]) % 2**32
+            mixed = words[three] ^ words[one]
+            words[three] = (mixed << turn | mixed >> (32 - turn)) % 2**32
+
+    for _ in range(10):
+        for at in range(4):
+            quarter(at, 4 + at, 8 + at, 12 + at)
+        for at in range(4):
+            quarter(at, 4 + (at + 1) % 4, 8 + (at + 2) % 4, 12 + (at + 3) % 4)
+    if for_a_key:
+        words = words[:4] + words[12:]
+    else:
+        words = [(a + b) % 2**32 for a, b in zip(words, state, strict=True)]
+    return b"".join(word.to_bytes(4, "little") for word in words)
+
+
+def _words(data: bytes) -> list[int]:
+    return [int.from_bytes(data[at : at + 4], "little") for at in range(0, len(data), 4)]
+
+
+@pytest.mark.parametrize("case", CHACHA20, ids=lambda case: case.name)
+def test_chacha20_at_the_end_of_the_counter(case: CipherCase) -> None:
+    constants = _words(b"expand 32-byte k")
+    parameter = case.parameter().params
+    bits, nonce = parameter.blockCounterBits, bytes(parameter.ulNonceBits // 8)
+    size = bits // 8
+    start = int.from_bytes(ctypes.string_at(parameter.pBlockCounter, size), "little")
+    key = case.key
+    if len(nonce) == 24:
+        key = _chacha20_block(constants + _words(key + nonce[:16]), for_a_key=True)
+        nonce = nonce[16:]
+    stream = b"".join(
+        _chacha20_block(constants + _words(key + (start + number).to_bytes(size, "little") + nonce))
+        for number in range(len(case.plaintext) // 64)
+    )
+    assert stream == case.ciphertext
+
+
+def test_a_counter_of_few_bits_leaves_the_nonce_alone() -> None:
+    key, block = bytes(16), bytes(12) + b"\0\0\0\2"
+    whole = ctr_reference(key, block, 128, bytes(32))
+    assert ctr_reference(key, block, 2, bytes(32)) == whole
+    with pytest.raises(AssertionError, match="start again"):
+        ctr_reference(key, block, 2, bytes(48))
+
+
+def test_authenticated_examples() -> None:
+    gcm, chacha = AEAD
+    nonce, aad = bytes.fromhex("cafebabefacedbaddecaf888"), "feedfacedeadbeef" * 2 + "abaddad2"
+    sealed = AESGCM(gcm.key).encrypt(nonce, gcm.plaintext, bytes.fromhex(aad))
+    assert sealed == gcm.ciphertext
+    nonce, aad = bytes.fromhex("070000004041424344454647"), "50515253c0c1c2c3c4c5c6c7"
+    sealed = ChaCha20Poly1305(chacha.key).encrypt(nonce, chacha.plaintext, bytes.fromhex(aad))
+    assert sealed == chacha.ciphertext
+
+
+def test_long_nonce_wrap_padding_and_cmac() -> None:
+    whole_blocks, long_nonce = OTHERS[1], OTHERS[2]
+    # A whole block of padding, for a text of whole blocks.
+    padded = aes_key_unwrap(whole_blocks.key, whole_blocks.ciphertext)
+    assert padded == whole_blocks.plaintext + b"\x08" * 8
+    assert aes_key_unwrap(OTHERS[0].key, OTHERS[0].ciphertext) == OTHERS[0].plaintext + b"\4" * 4
+
+    # HChaCha20 makes the key from the first 16 bytes of the nonce.
+    nonce, aad = bytes(range(0x40, 0x58)), bytes.fromhex("50515253c0c1c2c3c4c5c6c7")
+    state = _words(b"expand 32-byte k" + long_nonce.key + nonce[:16])
+    key = _chacha20_block(state, for_a_key=True)
+    sealed = ChaCha20Poly1305(key).encrypt(bytes(4) + nonce[16:], long_nonce.plaintext, aad)
+    assert sealed == long_nonce.ciphertext
+
+    mac = CMAC(algorithms.AES(_cases("AES")["AES-ECB"].key))
+    mac.update(_cases("AES")["AES-ECB"].plaintext[:40])
+    assert mac.finalize() == CMAC_OF_40_BYTES

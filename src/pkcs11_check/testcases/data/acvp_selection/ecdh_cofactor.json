@@ -1,0 +1,39 @@
+{
+  "source": "NIST ACVP, usnistgov/ACVP-Server at 975de31eb83d87039ec88934fdc47d8c312b892d: KAS-ECC-CDH-Component",
+  "license": "LicenseRef-NIST-PD",
+  "made_by": "scripts/select_acvp_vectors.py",
+  "vectors": [
+    {
+      "id": "KAS-ECC-CDH-Component-1.0-tc26",
+      "curve": "K-163",
+      "privateIut_hex": "0073508a657a86d23cccc743de7172417124fd297f",
+      "publicServerX_hex": "00ed1ee5ff0f25ceb2144980dd676b931014630544",
+      "publicServerY_hex": "05a1716fca1eb415a8009a8a2c1e0c09a3a8a8b0f5",
+      "z_hex": "05427a0c6ae5e5d573ed7bee45194be7da9f0b552f"
+    },
+    {
+      "id": "KAS-ECC-CDH-Component-1.0-tc51",
+      "curve": "B-163",
+      "privateIut_hex": "00d13e011f85318b842da4ef03ac056dad1f103812",
+      "publicServerX_hex": "03aa089c1f2201789c80553ba4ee3101a6d082e44c",
+      "publicServerY_hex": "045b093829d1b902c030c40ee3bfc5c695e11d8d68",
+      "z_hex": "02103be2d1604a18eea541a13fe256cb651d63b863"
+    },
+    {
+      "id": "KAS-ECC-CDH-Component-Sp800-56Ar3-tc26",
+      "curve": "K-163",
+      "privateIut_hex": "03cb7dd5dd737d5d6983bb4412a61961cd5c024768",
+      "publicServerX_hex": "00775aaa3c4f7bcd24e95e147448481e94627d0f40",
+      "publicServerY_hex": "059d862700dc17800d4ed7c2b66f95e9d27ef17b37",
+      "z_hex": "0130b2b7c2aa9d12b22793fd3cf9a14303f5f894ee"
+    },
+    {
+      "id": "KAS-ECC-CDH-Component-Sp800-56Ar3-tc51",
+      "curve": "B-163",
+      "privateIut_hex": "032b15b36c7507d3bba6dc816efebc379cfe268db9",
+      "publicServerX_hex": "01d9567141963a8ef55fc4aca21bbfe2c70f444b35",
+      "publicServerY_hex": "00ed6471919fc457ec0ba104d70fb109dca6933cf2",
+      "z_hex": "05bbc3983d6cba82a6fc226dabea89f677d6d297e4"
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "source": "NIST ACVP, usnistgov/ACVP-Server at 975de31eb83d87039ec88934fdc47d8c312b892d: ECDSA-SigVer-1.0",
+  "license": "LicenseRef-NIST-PD",
+  "made_by": "scripts/select_acvp_vectors.py",
+  "vectors": [
+    {
+      "id": "ECDSA-SigVer-1.0-tc155",
+      "curve": "P-256",
+      "hash": "SHA-1",
+      "valid": false,
+      "message_hex": "bab1d9547ae9cc154349510d55c4cb3d6e1aa2d885ee5052a359c1874d2dcbe78fe423707b30258067ae41f8430450cfa9feca77706abcde225484a06934c385429412a593753b3892134242cc72a627f92abb11b30e7ca28ab7e5b668b793a9f00e6bea2b4afa650f7d85ed0c4795070bed58fcdeb493ad7f3ef08dda4bb618",
+      "qx_hex": "25044c5b3af644daa4f7b484410debfc767e6f9b76c89f804573c9ac89dfab32",
+      "qy_hex": "61aa2f20a5c6abfaa7a1267a5e0e40e618f3e6df493323cdb751db6877fa2009",
+      "r_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "s_hex": "497ef31cf82b8f7f0c5e242975b46fab6e6bee050de8ecf07d5462fa3c671388"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc160",
+      "curve": "P-256",
+      "hash": "SHA-1",
+      "valid": true,
+      "message_hex": "630e67663a816e2ac670dd9e1faffc0f62d9527bec37ea35a00f48e8fdbc274b18f959c4fde0b0c85605980e411120530df01e9aa242f5bdd36547eb4ac4305e7e1eaf3f0209008173f4bee2f5be9ae7fb92ad2d1aa66ac7385bcefd6123bc14e88dccdcf81be6ba1e38400c0a2e18a162a90e07d918eb4afaa75be8c41eb9b4",
+      "qx_hex": "896ec37a03c674778658bf35604d46d085709bd3bd66b4c4ec67d4b5436d85f5",
+      "qy_hex": "a1b69f48ac63da31fceb8f5b1cbf115e981ac475725888a836c5c97ea6758e1f",
+      "r_hex": "5c53f8ed3b4d29b41c7700de452e119f881ae53544abce7df9390838b0713871",
+      "s_hex": "a72d96416c62190fc863146e1cc133e513a8ac53aa3086c7b4943949bac25034"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc162",
+      "curve": "P-256",
+      "hash": "SHA2-224",
+      "valid": false,
+      "message_hex": "53035ac3dfd9af55be643819887b5db474b210277154bf71b4924b423892d2114a48b1111ea44fa9fa66fd80c787531555e3cfaf2fe908051478682f82a9bcbce5ffa1dc91b297446140117a5ad4ea1cc1ceecf44fb711ec2542c3b5e8b0e90be15855b1a415e342d71f6740d52e48d82e51e06cb59d153ab046f274f46f63c8",
+      "qx_hex": "0f911f07fbce15c4a4aec8473a2509ecbdca791697c096d610efa2154bf01d42",
+      "qy_hex": "e86668f7d6557389ba0ce86a2a76ebe98d1513a7a1c5b0e2145a402c13667dc5",
+      "r_hex": "b3fca8de24793a4a52f648897746b811c7b9e877256228cceb83ca0947129813",
+      "s_hex": "a7e80486058154856b59f25b2545bc469c3fcf5c29e81bc4feda0bc7a7338ca5"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc167",
+      "curve": "P-256",
+      "hash": "SHA2-224",
+      "valid": true,
+      "message_hex": "2e5089042625d7141a1114edfedf2a778950b7a59bb129e1209113e1114a6c35678eaf539098eee1b877c24bad38c7658c3ce8f5e9bd89dda41a9d14078f8cdc5dc125c644b7b47246a063258fcdfbbda61b709d26caf78d54f40a450a34811b9c5219a8f66d80fdda0ebfe04bded2ae5fa84888ab292e766a1c33c4b48e8006",
+      "qx_hex": "2869be05ce8718b6c2888dc7e2c0bc15ca0ed532bcf9c29c1bdf7b84af12dc17",
+      "qy_hex": "dae59422fc56a829555de678e39312e4e25698895102ac13cb0e69cc5960e121",
+      "r_hex": "fd7a1d23f0f2106a6c37e59731fb2e29e4bb0a096b70273858f7a5be59ba139a",
+      "s_hex": "324914ff296e8b54bac1140a22c1f0f03a109dc603ec486f8ecd5480c38981e1"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc204",
+      "curve": "P-256",
+      "hash": "SHA3-224",
+      "valid": false,
+      "message_hex": "2cc92d7e98662011172a1029829c24e8b253d20120ec94230016edae5321aa06c1e66bf65c09c31e6fdebe3dbaee9335a6dd811caedda397bf8a885b8490f0d667cb1816d1cac6336f80dfc38454ad8972723e43f811d1d9fc3cc1233c329e4ea24391687706a7e5217a2e80b7a0d481adc48e22de921af933901c78afe7ae9d",
+      "qx_hex": "2f92c4cb80f97a317f4c3d87e4ffdbde12ce74f66c8dc5d44223ab40526f97f9",
+      "qy_hex": "71fde17f1447787740fe3ed35d79e6fd634d4cbe99c7d11299c32023ae5f24df",
+      "r_hex": "0cdbcdd4d98ef055f63ee535636c0fb4f894e338aad99a598d3d19f5d9bbcca3",
+      "s_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc205",
+      "curve": "P-256",
+      "hash": "SHA3-224",
+      "valid": true,
+      "message_hex": "fa91b7acfa4a6899517920b4ac0b8f7da4dd2d57c54d51a2732d96d5ab13f72e63f999e15eb40641c37cb6f2c83bc70229fe19a95e3bb994721661008c2b16076ce9f0730db87bbd878b937ee1c3b8d42e2301c11b6317546da69ada728dcd57fb97b68110f6252bbf340d7590263b0cf0d38e5a82119f226a016933e33bf194",
+      "qx_hex": "acaf33d0f58bac0596f9e72a04d5ac3cf7308138996ec7885870dfb25ccf4dab",
+      "qy_hex": "05cc5874acb571b1dc59aaeaa7ca7dc61f770f6e49efa9069cb8deb99d101aa3",
+      "r_hex": "26fc4b40e6fa9bf4bd91c0ab515bc4cca90ba2c7cc0bdb0ed23124b3a215542f",
+      "s_hex": "1197eb0798be9b9ac3238bdac130a8bcbfda16f57aa51948acbf6bc8baddbb37"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc211",
+      "curve": "P-256",
+      "hash": "SHA3-256",
+      "valid": false,
+      "message_hex": "e8a93b18547813e2ce209a8a88202e1546e7b9854568bd9bb2bb3ff1813b345e0ed73bcddff9c5105312fb882a80fa8228c8f74b91fd2124761a111a8966f4c9a8c40b83a256dd3d324a82668d34b6c4d5c8587605dd23195ade23bd36f85bd57988bce044cf4a803ffc28b5167c0299d74812e53c6e5165a55053edd61c3a5a",
+      "qx_hex": "ad1ba3900b44ab8c624aa6f620650a7c59295b6330b2807207c62b198c72c5dc",
+      "qy_hex": "dc6f812c05a95aa009b55a72832555d029343c3518374bfa13dc505132507378",
+      "r_hex": "54c6c831257d66bb0103d3806276d41b4d31c19d4dc5d045e8a1cf938063b17d",
+      "s_hex": "3baf8a340f8ea0cfc245d34d8b47acb5271dbd03f00a1b9a3b271d89aa72ace5"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc217",
+      "curve": "P-256",
+      "hash": "SHA3-256",
+      "valid": true,
+      "message_hex": "42e3f16e3b02ebf838781ff901a77d8ae35bc29fb52a26ee7f4951c860c8adce9893b5f9a3b8cdcccf8cf7bacdf96d995df6101d4076f7f8dc942608cfbb842f32edf26e41db81f3780316ad220283a6522083e5f7e0bb8b02f6d524ab46cfe5391abd509fbfbae1db08fdfc01faefb2b9d24e9ea0be49ef3e922efbbd5dfb76",
+      "qx_hex": "ffd70bcd1b3764264f6d7d73d9ea9ac526f52862a50f8e95505e5c8ce29d3bcb",
+      "qy_hex": "3b11630853cb88dffd697c406d8f4245ad4d1f9af58da72abe24782b8a859cec",
+      "r_hex": "8d67df54ce46c80c8f4a14f8dfb0ce6ee8b486f5076bd5fc048e07011fc8988b",
+      "s_hex": "fa3ec84a66f9b3160203576ac232d78f3bd0d72bbd780aae754b3b915832a1b5"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc218",
+      "curve": "P-256",
+      "hash": "SHA3-384",
+      "valid": false,
+      "message_hex": "f435064d073c5583a4ecdfaca5415a8a2e0f5bd7e3a2d84af3376974790bb42f8e7a07f6d409f54c43e72e2ec0352322ffd036ab2acdd5fc2bda57fc88986bd21ba0e2c9645a5a65ba86a5b89e03244a34f10de4decfcf70446b502f6fafd2e8a0cd32e48057140db4157afa3e19687b09c6ac5b810ba04d84622079670f7a35",
+      "qx_hex": "bd8c0514d982b56edb82fc1699eaf6ac6f14c8417030131221cedae624d4d658",
+      "qy_hex": "bea18335536583bc8b3d48944c4066d27acfa9bfe54ac4aa5eb8d5a10fda4958",
+      "r_hex": "373168931efa5a0ba774e6fff1594b4691978aeff09b7a1e673b2d2c77c9dd97",
+      "s_hex": "3bb2ac6cc9675531d1ca238ecae46e72cdae22469894c05df169a931dff06bdd"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc219",
+      "curve": "P-256",
+      "hash": "SHA3-384",
+      "valid": true,
+      "message_hex": "7d767c21ef0dad3292f3e83a0ecb81ffe9fab3e74353560a58181d44791632aebc2c282b744a93e27e96678d25f77ccdef6e320f88fd7aa6a2f16b82ef2cc8f9800d328a98706e1c093ce5bdf9f8fbc49b0c70420fb2bcefb7c19ce3669c1e6354618521bb17da5fb142c244ec31673ed4d21f0d901c5a062feea272d01f5ecb",
+      "qx_hex": "f32f38cd653217cae1b584da92289baff60177dbf63f7f5e266aff229ce04ce5",
+      "qy_hex": "6a3683477235ad052eca09c3899e9e7f0dd508c663c595033cd60838dc683b08",
+      "r_hex": "4be2ffadb1adc0dbd82188531c2608950bf3274dc12ae0c7c9f95c58ee0b7837",
+      "s_hex": "9e5f2430aac43355ab84d99b8c6a685b5ffd9325bdbb3a9e412f51c2ee9acb77"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc225",
+      "curve": "P-256",
+      "hash": "SHA3-512",
+      "valid": false,
+      "message_hex": "d016e1e364af3676448d7a0295d9d0382985b46b246fd6c4b89685baf4e8d83faf39a10de61c4fa1aa5892ffb9fc16327bca5b71ac88a57223c800b351e0ced78d33ffab0c4b0385f661f3cae2fa8cb94ad69bc3c06673aee5ae59e9a245029e2375f945b56009168e1cd71f368b217db1a2f9537ff24c8679b40c156291a1cd",
+      "qx_hex": "2898029b67f90300dbb82de5e7ea4167a15d99502a3801cf31f8bab87b01459e",
+      "qy_hex": "ea940a15f5867d60dd43c8b7c610f8d4958c96a03287114d84d0a23a9d448db1",
+      "r_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "s_hex": "d0e2db945fe7a27c1a8d22245bf2bf1d6f68027c1e4088b6aee66c59512aee53"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc227",
+      "curve": "P-256",
+      "hash": "SHA3-512",
+      "valid": true,
+      "message_hex": "6f924762e767f77a29fb720e5984597e4c0693ce2709286e86c15747fd5bab5a07f1f4d57eed6387a87bfba29ed6045b66800cdc01d3e66468c5504aeea0f5249e11e55ddfc0ff59e295a10d6e9133d60c46e7f37f496bec4fd4957d46451c49896933d1ac11a14d748c256dbf3539fe4296900be97f8ed2e2916f810e73e507",
+      "qx_hex": "c9508265455407de7b14cbc70d2d84ceddc47a518accdc5590f3db6c197e8e4d",
+      "qy_hex": "4b054b9daf5b833f139313b43f196ee4f556b607d524ede7ae40f1d4b2ba5b66",
+      "r_hex": "aa611e7f837eb4dc2d3ea5e279185e3083bdabe5a1b8e4de0d2eade4e7606b92",
+      "s_hex": "6d3b1f4288c4b8c2a9fe81dbb59838e8c747f723bd21d275cfb454c659a50101"
+    },
+    {
+      "id": "ECDSA-SigVer-1.0-tc316",
+      "curve": "P-521",
+      "hash": "SHA2-224",
+      "valid": true,
+      "message_hex": "22e8777d228720a51d1f9f39563d438534ca90d83ad18680f7b444aa08f8634d2a4315b80a10cf99f84f2a48797bbf88eb8d4f4bd20ecc37a0818df22018f4476718b415c62f12831662e70609270284a765c3fd40cb66df58dbe71c93e6fbdf55336f7bff66eeaf8a901739ed2412879e20d81cf84a7bd794b47cb4de9d132d",
+      "qx_hex": "0122d0058010a0b19965664dfd7ca373c633236886247874faa7791e0465f3c5501b3472c8179de7d96920db75194e3a5b3412698f5d620fc99d1cd34b5670abe258",
+      "qy_hex": "013841ee1025b84bf52b6a5f87bc0e8c19773e0530e694f4f344fdfa0d99813e49d840a66edf1a7e2100829090dbeb5c2413e505afc671160843bb56f1114f2e52e9",
+      "r_hex": "00d2a0ecf926b2da1f48465f4cc6f6ad839df779c300151186f9c2fab804a7d1ad354500462a127aa2476f999418e019af9a030862b898033cfc52fdc83a1027ac4f",
+      "s_hex": "01c0275dba620d9ce5e060c1ad63872693ec9f7a2ea2cfff843f3a642920fd212d8829863fe5cd5718f02be69fee7fbeb6e15f92960362803746cbeaaf9e674cd4d3"
+    }
+  ]
+}

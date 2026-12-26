@@ -50,7 +50,7 @@ def _collected(config: Any, body: Any) -> list[str]:
         pytest.param(
             "CAST5_MAC_GENERAL", _SIGN, True, False, False, id="cast5-mac-general-sign-only"
         ),
-        pytest.param("SHA256_HMAC", _VERIFY, False, False, False, id="verify-only"),
+        pytest.param("SHA256_HMAC", _VERIFY, True, False, False, id="verify-only"),
         pytest.param("SHA256_HMAC", 0, False, False, False, id="no-flags"),
         pytest.param("SHA256_RSA_PKCS_PSS", _SIGN, False, False, False, id="pss-sign-only"),
         pytest.param("SHA256_RSA_PKCS_PSS", _SIGN | _VERIFY, True, True, False, id="pss-both"),

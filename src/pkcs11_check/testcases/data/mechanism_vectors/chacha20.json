@@ -1,0 +1,83 @@
+{
+  "mechanism": "CKM_CHACHA20",
+  "family": "chacha20",
+  "key_type": "CKK_CHACHA20",
+  "source": "RFC 8439",
+  "vectors": [
+    {
+      "id": "CHACHA20_text",
+      "type": "positive",
+      "mechanism_name": "CKM_CHACHA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "params": {
+        "iv_hex": "000000000000004a00000000",
+        "counter_le_hex": "01000000"
+      },
+      "plaintext_hex": "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e",
+      "ciphertext_hex": "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d",
+      "source": "computed with `cryptography`, equal to RFC 8439 section 2.4.2"
+    },
+    {
+      "id": "CHACHA20_zero",
+      "type": "positive",
+      "mechanism_name": "CKM_CHACHA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "params": {
+        "iv_hex": "000000000000000000000000",
+        "counter_le_hex": "00000000"
+      },
+      "plaintext_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "ciphertext_hex": "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7da41597c5157488d7724e03fb8d84a376a43b8f41518a11cc387b669b2ee6586",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.1 #1"
+    },
+    {
+      "id": "CHACHA20_zero_next_block",
+      "type": "positive",
+      "mechanism_name": "CKM_CHACHA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "params": {
+        "iv_hex": "000000000000000000000000",
+        "counter_le_hex": "01000000"
+      },
+      "plaintext_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "ciphertext_hex": "9f07e7be5551387a98ba977c732d080dcb0f29a048e3656912c6533e32ee7aed29b721769ce64e43d57133b074d839d531ed1f28510afb45ace10a1f4b794d6f",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.1 #2"
+    },
+    {
+      "id": "CHACHA20_nonce",
+      "type": "positive",
+      "mechanism_name": "CKM_CHACHA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "params": {
+        "iv_hex": "000000000000000000000002",
+        "counter_le_hex": "00000000"
+      },
+      "plaintext_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "ciphertext_hex": "c2c64d378cd536374ae204b9ef933fcd1a8b2288b3dfa49672ab765b54ee27c78a970e0e955c14f3a88e741b97c286f75f8fc299e8148362fa198a39531bed6d",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.1 #5"
+    },
+    {
+      "id": "CHACHA20_block_42",
+      "type": "positive",
+      "mechanism_name": "CKM_CHACHA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0",
+      "params": {
+        "iv_hex": "000000000000000000000002",
+        "counter_le_hex": "2a000000"
+      },
+      "plaintext_hex": "2754776173206272696c6c69672c20616e642074686520736c6974687920746f7665730a446964206779726520616e642067696d626c6520696e2074686520776162653a0a416c6c206d696d737920776572652074686520626f726f676f7665732c0a416e6420746865206d6f6d65207261746873206f757467726162652e",
+      "ciphertext_hex": "62e6347f95ed87a45ffae7426f27a1df5fb69110044c0d73118effa95b01e5cf166d3df2d721caf9b21e5fb14c616871fd84c54f9d65b283196c7fe4f60553ebf39c6402c42234e32a356b3e764312a61a5532055716ead6962568f87d3f3f7704c6a8d1bcd1bf4d50d6154b6da731b187b58dfd728afa36757a797ac188d1",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.2 #3"
+    }
+  ]
+}

@@ -1,11 +1,12 @@
 """One-way MAC answers select for the KAT body; round trips keep both flags.
 
 An advertised ``CKF_SIGN`` without ``CKF_VERIFY`` is enough to attempt the
-bundled HMAC answer comparison, which never calls verify. The round trip
-still needs both. Selection is per scenario (and cached per scenario), so
-the KAT scenario admits sign-only symmetric MACs with a usable vector row
-while the round-trip scenario -- and sign-only asymmetric mechanisms --
-stay exactly as strict as before.
+bundled HMAC answer comparison, which never calls verify. The other way
+round, ``CKF_VERIFY`` alone is enough to give C_Verify the bundled MAC and
+a changed one. The round trip still needs both. Selection is per scenario
+(and cached per scenario), so the KAT scenario admits one-way symmetric
+MACs with a usable vector row while the round-trip scenario -- and
+sign-only asymmetric mechanisms -- stay exactly as strict as before.
 """
 
 from __future__ import annotations
@@ -15,8 +16,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
+import pytest
+
 from pkcs11_check._plugin_selection import is_sign_kat_body
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_mech_sign as sign
 from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog, MechEntry
 from pkcs11_check.testcases.mechanism_registry import MechConfig
@@ -54,7 +58,7 @@ def test_two_way_and_unusable_selectors_unchanged() -> None:
             "SHA512_HMAC": 0,
         }
     )
-    assert _names(catalog, MAC_KAT) == ["SHA256_HMAC"]
+    assert _names(catalog, MAC_KAT) == ["SHA256_HMAC", "SHA384_HMAC"]
     assert _names(catalog, SIGN_VERIFY_ROUNDTRIP) == ["SHA256_HMAC"]
 
 
@@ -104,9 +108,15 @@ def test_shared_row_predicate_truth_table() -> None:
     assert not match({"mechanism_name": "CKM_SHA256_HMAC"}, cast_id)
 
 
-def test_missing_sign_flag_keeps_the_flag_reason() -> None:
-    catalog = _catalog({"SHA256_HMAC": _VERIFY})
-    (entry,) = catalog.all_entries()
+def test_missing_sign_flag_without_an_answer_keeps_the_flag_reason() -> None:
+    entry = MechEntry(
+        mech_id=int(ck.CKM_SHA512_HMAC),
+        mech_name="SHA512_HMAC",
+        flags=_VERIFY,
+        min_key_size=0,
+        max_key_size=0,
+        config=MechConfig(vector_file="hmac_sha256.json"),
+    )
     decision = select_for_scenario(entry, MAC_KAT)
     assert not decision.selected
     assert [reason.code for reason in decision.reasons] == ["missing_flags"]
@@ -170,3 +180,64 @@ def test_hmac_kat_body_signs_once_and_never_verifies(monkeypatch: Any) -> None:
     sign.TestMechSignKAT().test_kat_vector(rs, entry, None)
     assert events == ["setup", "sign", "release"]
     assert not live
+
+
+def _verify_only_module(monkeypatch: Any, verdict: Any) -> list[tuple[bytes, Any]]:
+    """A module that has HMAC-SHA256 for C_Verify only: what it was asked, and what it gets."""
+    asked: list[tuple[bytes, Any]] = []
+
+    def verify(raw: Any, sh: int, key: bytes, mech: Any, data: bytes, mac: bytes, **_: Any) -> bool:
+        genuine = mac == hmac.digest(key, data, "sha256")
+        asked.append((mac, genuine))
+        return bool(verdict(genuine))
+
+    def never(*_a: Any, **_k: Any) -> bytes:
+        raise AssertionError("C_Sign is not offered")
+
+    def import_key(_rs: Any, _type: int, value: bytes, *, attrs: dict[int, Any]) -> bytes:
+        assert attrs == {ck.CKA_VERIFY: True, ck.CKA_TOKEN: False}
+        return value
+
+    monkeypatch.setattr(sign, "import_secret_key_negotiated", import_key)
+    monkeypatch.setattr(sign, "sign_single", never)
+    monkeypatch.setattr(sign, "verify_single", verify)
+    monkeypatch.setattr(sign, "destroy_quietly", lambda *a, **k: None)
+    return asked
+
+
+def _run_verify_only_kat() -> None:
+    (entry,) = _catalog({"SHA256_HMAC": _VERIFY}).filter_for_scenario(MAC_KAT)
+    rs: Any = SimpleNamespace(raw=object(), sh=1)
+    sign.TestMechSignKAT().test_kat_vector(rs, entry, None)
+
+
+def test_verify_only_mac_takes_the_answer_and_refuses_a_changed_one(monkeypatch: Any) -> None:
+    asked = _verify_only_module(monkeypatch, lambda genuine: genuine)
+    _run_verify_only_kat()
+    assert [genuine for _, genuine in asked] == [True, False] * (len(asked) // 2)
+    assert asked
+
+
+def test_verify_only_mac_that_takes_everything_fails(monkeypatch: Any) -> None:
+    _verify_only_module(monkeypatch, lambda genuine: True)
+    with pytest.raises(pytest.fail.Exception, match="changed MAC"):
+        _run_verify_only_kat()
+
+
+def test_verify_only_mac_that_refuses_the_answer_fails(monkeypatch: Any) -> None:
+    _verify_only_module(monkeypatch, lambda genuine: False)
+    with pytest.raises(pytest.fail.Exception, match="wrong verification verdict"):
+        _run_verify_only_kat()
+
+
+def test_verify_only_mac_that_does_not_start_is_an_expected_failure(monkeypatch: Any) -> None:
+    def refuse(_genuine: bool) -> bool:
+        raise CkrAssertionError(
+            "C_VerifyInit: CKR_FUNCTION_FAILED",
+            int(ck.CKR_FUNCTION_FAILED),
+            operation="C_VerifyInit",
+        )
+
+    _verify_only_module(monkeypatch, refuse)
+    with pytest.raises(pytest.xfail.Exception, match="operation refused"):
+        _run_verify_only_kat()

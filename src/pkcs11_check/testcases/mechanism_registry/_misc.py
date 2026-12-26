@@ -167,6 +167,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=_mac_general,
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="hmac_legacy.json",
         notes="MD5-HMAC-GENERAL: HMAC-MD5 with variable output length (CK_MAC_GENERAL_PARAMS)",
     )
 
@@ -190,6 +191,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         is_keypair=True,
         keygen_recipe=_rsa,
         expected_flags=_SIG_VER,
+        vector_file="rsa_deterministic.json",
         notes="MD2withRSA PKCS#1 v1.5 signature (obsolete)",
     )
 
@@ -200,6 +202,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         is_keypair=True,
         keygen_recipe=_rsa,
         expected_flags=_SIG_VER,
+        vector_file="rsa_deterministic.json",
         notes="MD5withRSA PKCS#1 v1.5 signature (deprecated for security use)",
     )
 

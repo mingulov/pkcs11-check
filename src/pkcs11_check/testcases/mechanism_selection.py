@@ -357,8 +357,8 @@ def mac_kat(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms whose known-answer operation is available.
 
     Two-way entries retain the traditional KAT admission. A sign-only entry
-    needs a usable symmetric MAC row. A verify-only entry needs a stored
-    RSA public verification answer. Neither broadens the round-trip selector.
+    needs a usable symmetric MAC row. A verify-only entry needs such a row or a
+    stored RSA public verification answer. Neither broadens the round-trip selector.
     """
 
     decision = _select_required_flags(entry, MAC_KAT, int(CKF_SIGN))
@@ -366,7 +366,7 @@ def mac_kat(entry: _EntryLike) -> SelectionDecision:
         if (
             not _info_unavailable(decision)
             and int(entry.flags) & int(CKF_VERIFY)
-            and _has_usable_rsa_public_verify_vector(entry)
+            and (_has_usable_mac_vector(entry) or _has_usable_rsa_public_verify_vector(entry))
         ):
             return _select_required_flags(entry, MAC_KAT, int(CKF_VERIFY))
         return decision

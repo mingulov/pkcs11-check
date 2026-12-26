@@ -177,6 +177,27 @@ def _retain_grouped_kat_setup_refusal(
     return finding
 
 
+def _judge_changed_mac(
+    rs: RawSession, entry: MechEntry, key: int, message: bytes, mac: bytes, params: Any
+) -> Classification | None:
+    """The finding about a published MAC with one bit changed, or None if it is refused."""
+    changed = bytes([mac[0] ^ 1]) + mac[1:]
+    try:
+        try:
+            accepted = verify_single(
+                rs.raw, rs.sh, key, CKM(entry.mech_id), message, changed, mech_param=params
+            )
+        except AssertionError as exc:
+            accepted = signature_rejected_or_xfail(exc, f"{entry.mech_name}:kat-verify")
+        require_rejected(accepted, what="a changed MAC", mechanism=f"CKM_{entry.mech_name}")
+    except (pytest.fail.Exception, pytest.xfail.Exception) as judged:
+        finding = getattr(judged, "_pkcs11_check_classification", None)
+        if not isinstance(finding, Classification):
+            raise
+        return finding
+    return None
+
+
 def _expected_mac_general_len(config: object) -> int | None:
     param_recipe = getattr(config, "param_recipe", None)
     if param_recipe is None or param_recipe.style not in _MAC_GENERAL_STYLES:
@@ -647,13 +668,16 @@ class TestMechSignKAT:
         selected = 0
         oracle_rows = 0
         smoke_rows = 0
+        # A token may offer a MAC for C_Verify only: then that function gets the answer.
+        signs = bool(int(entry.flags) & int(CKF_SIGN))
+        starts, checks = ("C_SignInit", "C_Sign") if signs else ("C_VerifyInit", "C_Verify")
         # Apply the same numeric identity and independent CKF_VERIFY
         # admission to both the execution and its incomplete-case ledger.
         rows = [
             vec
             for vec in vectors
             if vector_row_matches_mechanism(vec, int(entry.mech_id))
-            and (int(entry.flags) & int(CKF_SIGN) or is_rsa_public_verify_vector(vec))
+            and (signs or vec.get("mac_hex") or is_rsa_public_verify_vector(vec))
         ]
         public_rows = {
             i: (str(vec.get("id", "?")), "not run")
@@ -738,7 +762,7 @@ class TestMechSignKAT:
                     rs,
                     int(config.key_type),
                     key_bytes,
-                    attrs={CKA_SIGN: True, CKA_TOKEN: False},
+                    attrs={CKA_SIGN if signs else CKA_VERIFY: True, CKA_TOKEN: False},
                 )
             except pytest.skip.Exception as unavailable:
                 if str(unavailable) != _KAT_CREATE_UNAVAILABLE:
@@ -762,47 +786,59 @@ class TestMechSignKAT:
                 if params == "SKIP":
                     mac_rows[i] = vector_id, "unusable parameters or fixture"
                     continue
+                message, right = bytes.fromhex(vec["input_hex"]), bytes.fromhex(mac_hex)
+                mechanism, answer = CKM(entry.mech_id), (right if signs else True)
+                actual: bytes | bool
                 try:
-                    mac = sign_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        CKM(entry.mech_id),
-                        bytes.fromhex(vec["input_hex"]),
-                        mech_param=params,
-                    )
+                    if signs:
+                        actual = sign_single(
+                            rs.raw, rs.sh, key, mechanism, message, mech_param=params
+                        )
+                    else:
+                        actual = verify_single(
+                            rs.raw, rs.sh, key, mechanism, message, right, mech_param=params
+                        )
                 except CkrAssertionError as exc:
-                    label = f"{entry.mech_name}:kat-sign"
+                    if not signs:
+                        exc.may_be_wrong = False  # it is a published MAC
+                    label = f"{entry.mech_name}:kat-{'sign' if signs else 'verify'}"
                     if exc.rv == CKR_OPERATION_NOT_VALIDATED:
                         claim_refusal_passes(
                             exc, rs, probe_key=label, source=config.vector_file, vector_id=vector_id
                         )
                         mac_rows[i] = vector_id, _KAT_POLICY_REFUSAL
-                        if exc.operation == "C_SignInit":
+                        if exc.operation == starts:
                             continue
                     else:
                         findings.append(
                             _record_kat_call_refusal(exc, label, config.vector_file, vector_id)
                         )
                         mac_rows[i] = vector_id, "operation refused"
-                        if exc.operation == "C_SignInit" and exc.rv in _DEFERRED_KAT_INIT_RVS:
+                        if exc.operation == starts and exc.rv in _DEFERRED_KAT_INIT_RVS:
                             continue
                     break
-                expected = bytes.fromhex(mac_hex)
                 try:
                     assert_correct(
-                        actual=mac,
-                        expected=expected,
+                        actual=actual,
+                        expected=answer,
                         label=f"{entry.mech_name}:KAT MAC",
-                        operation="C_Sign",
+                        operation=checks,
                         mechanism=f"CKM_{entry.mech_name}",
                         source=config.vector_file,
                         vector_id=vector_id,
                     )
                 except pytest.fail.Exception as exc:
-                    _defer_kat_mismatch(exc, findings, operation="C_Sign", vector_id=vector_id)
-                    mac_rows[i] = vector_id, "wrong MAC"
+                    _defer_kat_mismatch(exc, findings, operation=checks, vector_id=vector_id)
+                    state = "wrong MAC" if signs else "wrong verification verdict"
+                    mac_rows[i] = vector_id, state
                 else:
+                    if not signs:
+                        finding = _judge_changed_mac(rs, entry, key, message, right, params)
+                        if finding is not None:
+                            finding.source, finding.vector_id = config.vector_file, vector_id
+                            findings.append(finding)
+                            mac_rows[i] = vector_id, "changed MAC not refused"
+                            continue
                     mac_rows[i] = vector_id, "checked"
                     oracle_rows += 1
             finally:
