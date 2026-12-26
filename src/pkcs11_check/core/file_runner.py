@@ -2018,9 +2018,9 @@ def _run_subprocess_tee(
         _kill_process_tree(proc)
         proc.wait()
         _join_readers_bounded(threads, grace=max(0.0, deadline + 0.5 - time.monotonic()))
-    except KeyboardInterrupt:
-        # The child is detached (own session), so our SIGINT did not reach it:
-        # contain the tree before propagating, or it orphans.
+    except BaseException:
+        # The child is detached (own session), so our SIGINT did not reach it, and no
+        # error of ours does: contain the tree before propagating, or it orphans.
         _kill_process_tree(proc)
         proc.wait()
         _join_readers_bounded(threads, grace=_POST_EXIT_DRAIN_GRACE_S)

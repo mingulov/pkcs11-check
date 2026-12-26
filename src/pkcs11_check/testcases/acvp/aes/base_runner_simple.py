@@ -23,6 +23,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
+    output_bytes,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import expect_rv, gives_no_reason, refusal_name
@@ -412,9 +413,8 @@ def _mct_update_part(
         _note_multipart_fault(update_fn, rv)
         return None
     expect_rv(rv, CKR_OK)
-    if out_len.value != len(chunk):
-        return None
-    return bytes(out_buf[: out_len.value])
+    output = output_bytes(update_fn, out_buf, out_len.value)
+    return output if len(output) == len(chunk) else None
 
 
 def _mct_finish(
@@ -433,7 +433,7 @@ def _mct_finish(
         _note_multipart_fault(final_fn, rv)
         return False
     expect_rv(rv, CKR_OK)
-    return out_len.value == 0
+    return not output_bytes(final_fn, out_buf, out_len.value)
 
 
 def _begin_chain(case: VectorCase | None) -> None:

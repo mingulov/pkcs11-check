@@ -110,9 +110,9 @@ def mint_throwaway_token(
         mint_proc.wait()
         shutil.rmtree(token_dir, ignore_errors=True)
         raise ThrowawayMintError(f"mint command timed out after {timeout}s") from None
-    except KeyboardInterrupt:
-        # run() parity: Ctrl-C kills the direct child instead of orphaning
-        # it; the token dir is ours, so remove it before propagating.
+    except BaseException:
+        # run() parity: Ctrl-C and any error kill the direct child instead of
+        # orphaning it; the token dir is ours, so remove it before propagating.
         mint_proc.kill()
         mint_proc.wait()
         shutil.rmtree(token_dir, ignore_errors=True)

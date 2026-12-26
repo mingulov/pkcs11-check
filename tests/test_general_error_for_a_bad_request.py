@@ -348,7 +348,7 @@ def test_a_change_that_is_made_and_then_refused(
 ) -> None:
     module.change, module.done_anyway = code, True
     assert outcome(lambda: test(with_keys)) == "fail"
-    assert "it was done all the same" in str(C.get_records()[-1].summary)
+    assert "it had an effect all the same" in str(C.get_records()[-1].summary)
 
 
 @pytest.mark.parametrize("test", _FORBIDDEN_CHANGES[2:4])
