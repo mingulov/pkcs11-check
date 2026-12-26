@@ -81,16 +81,23 @@ class MovedTests:
         new = self.files.get(old)
         if new is None:
             return None
+        if self.has_own_record(nodeid):
+            return None
+        return f"{head.removesuffix(old)}{new}{sep}{case}"
+
+    def has_own_record(self, nodeid: str) -> bool:
+        """Whether a split, rename, retirement or move of its own names this case."""
+        head, sep, case = clean_path(nodeid).partition("::")
+        file = testcases_tail(head)
+        file = self.files.get(file, file)
         # Every place this file has been at: a record of the case counts at each.
-        places = (new, *(left for left, now in self.files.items() if now == new))
+        places = (file, *(left for left, now in self.files.items() if now == file))
         names = [test_level(f"{path}{sep}{case}") for path in places]
-        if any(
+        return any(
             name == record or (record.endswith("::") and name.startswith(record))
             for record in self.own_records
             for name in names
-        ):
-            return None
-        return f"{head.removesuffix(old)}{new}{sep}{case}"
+        )
 
     def between(self, baseline: Iterable[str], current: Iterable[str]) -> dict[str, str]:
         """Moves that explain a difference between two sets of node ids.

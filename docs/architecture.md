@@ -32,6 +32,7 @@ Helpers used from more than one test file live in private modules next to their 
 - `src/pkcs11_check/testcases/data/sources.toml` - tracked manifest: pinned commits, SHA-256 checksums, include filters (ships in wheel)
 - `data/.gitignore` - tracked, ignores extracted directories
 - `data/wycheproof/`, `data/cctv/`, `data/acvp/`, `data/x509-limbo/` - gitignored, fetched by `pkcs11-check fetch-data`
+- `data/pkcs11-profiles/` - gitignored, the archive of the OASIS PKCS#11 Profiles for the `scenario` command. It is pinned in `scenario/source.py` and not in `sources.toml`, because that set is part of shard plans, data snapshots and `fetch-data all`
 - Own test data (mechanism_vectors, KAT JSONs) stays in `src/pkcs11_check/testcases/data/` (tracked)
 - Override data location with `PKCS11_CHECK_DATA_DIR` env var
 
@@ -54,6 +55,19 @@ Helpers used from more than one test file live in private modules next to their 
 - `fixtures.py` - p11_raw_session / p11_session (function-scoped, fresh session per test), p11_module_session (module-scoped, self-healing for fast verification tests), p11_module, p11_config, p11_interface_version
 - `testcases/conftest.py` - shared fixture and provider-operation helpers, including `get_pin_bytes()`
 - `testcases/ckr/` - return-code checks. The `ckr_strict` fixture hands `--ckr-strict` to the tests that pass it into `assert_ckr`; other checks keep their own policy. See [interpreting results](interpreting-results.md).
+
+## Call scenarios (`pkcs11_check.scenario`)
+
+Used only by `pkcs11-check scenario`, see [Call scenarios](scenarios.md). The file goes through these modules in order, and no module knows a file name, a case or a profile:
+
+- `reader.py` - XML to elements with line numbers; no document type, limits for size, depth and number of elements
+- `calls.py` - one table with the parameters of every function. A new function of the standard is one line here
+- `plan.py` and `values.py` - check every name, value and reference before the module is loaded, and make the steps
+- `interpreter.py` - makes the calls, keeps the values that they return, compares
+- `worker.py` and `runner.py` - one child process for each scenario; a line before each call tells which step was running if the process ends
+- `report.py` - the JSON report with its version, and the text made from it
+
+Tests use `tests/_scenario_module.py`, a module made of Python functions.
 
 ## Raw PKCS#11 access (`pkcs11_check.raw`)
 
@@ -219,6 +233,24 @@ helpers - **use these instead of hand-rolling per-CKR allowlists or bare `pytest
 *advertises* the mechanism is "advertised but not operational" → `xfail`, never `skip`. Use the
 `import_*_negotiated` helpers (`testcases/conftest.py`); skip is only for genuinely-absent
 capability.
+
+### State what a test does to the token
+
+`testcases/data/effects.toml` says for the tests of some families which objects they create, how many sessions they want and what they do to the whole token. `list-tests --preview-effects` shows it (`core/effects.py`). A new test in one of these families needs an entry, and `tests/test_effects.py` names it otherwise. Until then it is shown as unknown.
+
+Read the test, its fixtures and all its helpers for this, also the ways that are taken only after a refusal: `create_object_negotiated`, for example, can end with a token object. Give such an effect a `when`. Change the entry when a test or a helper changes; no check can find that. To review another family, add a `[[family]]` and entries for all its tests.
+
+### Show that a positive test decides in both directions
+
+A positive test can pass after its last comparison was removed, or blame a correct module. A control in `tests/_positive_controls.py` calls the body of the test with modeled answers and no provider: the right answer has to pass without a record, each wrong answer has to give `wrong_result` for the right function, and a permitted refusal must not become a failure of the module. Each time the test has to reach the call with the right key and clean up.
+
+This is a pilot for the test classes in `FAMILY`, which verify signatures and MACs. A new test in one of them needs a control:
+
+1. Add a `Control` to `CONTROLS` with the ID of the test, the set-up functions to replace (`doubles`), the key that `C_VerifyInit` must get, and the keys that must be destroyed.
+2. Name the test without `[...]` if all its parameters decide in the same way. Otherwise name each case.
+3. Run `uv run pytest tests/test_positive_verify_outcomes.py`. It takes a few seconds and names every test without a control, every entry without a test, and every control that skipped.
+
+A recorded move of the file needs no change. `UNREVIEWED` lists older tests of these classes that have no control; do not add new tests there. Nothing is known in this way about the tests outside `FAMILY`.
 
 ## What a test is about and what it only needs
 

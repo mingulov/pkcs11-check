@@ -14,20 +14,38 @@ from typing import Any, cast
 import pytest
 
 from pkcs11_check import classification as C
+from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
+    CKM_RSA_PKCS,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases._probes import cve_regression as probe_mod
 from pkcs11_check.testcases._probes._emit import PROVIDER_FINDING_MARKER
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
-from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refused_call_line
 from pkcs11_check.testcases.security import test_cve_regression
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
-from tests._skip_assert import assert_runs
+from tests._skip_assert import assert_runs, assert_skips
+
+
+def _crash_test(session: Any = None) -> None:
+    """The test in the parent; it may ask for ``session`` only if there is one."""
+
+    def fixture(name: str) -> Any:
+        assert (name, session is not None) == ("p11_raw_session", True), "a needless session"
+        return session
+
+    request = cast(Any, SimpleNamespace(getfixturevalue=fixture))
+    test_cve_regression.TestDecryptCrashRegression().test_rsa_encrypt_decrypt_no_crash(
+        request, _cfg()
+    )
 
 
 def _wrong_pt_ctx() -> ProbeContext:
@@ -93,7 +111,7 @@ def test_parent_records_wrong_result_on_finding(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(test_cve_regression, "run_probe", _capture)
     with pytest.raises(pytest.fail.Exception):
-        test_cve_regression.TestDecryptCrashRegression().test_rsa_encrypt_decrypt_no_crash(_cfg())
+        _crash_test()
     rec = C.get_records()[-1]
     assert rec.reason == "wrong_result"
     assert rec.operation == "C_Decrypt"
@@ -130,9 +148,7 @@ def _judge(monkeypatch: pytest.MonkeyPatch, stdout: str) -> None:
     monkeypatch.setattr(
         test_cve_regression, "run_probe", lambda *_a, **_k: ProbeResult(0, stdout, "")
     )
-    assert_runs(
-        test_cve_regression.TestDecryptCrashRegression().test_rsa_encrypt_decrypt_no_crash, _cfg()
-    )
+    assert_runs(_crash_test)
 
 
 def test_finished_roundtrip_passes(
@@ -162,6 +178,28 @@ def test_broken_answer_of_a_step_fails_with_its_function(
     with pytest.raises(CkrAssertionError, match=function) as caught:
         _judge(monkeypatch, stdout)
     assert (caught.value.operation, caught.value.rv) == (function, rv)
+
+
+@pytest.mark.parametrize(
+    ("function", "flag"), [("C_EncryptInit", CKF_ENCRYPT), ("C_DecryptInit", CKF_DECRYPT)]
+)
+@pytest.mark.parametrize("offered", [False, True])
+def test_a_use_that_the_flags_do_not_offer_is_a_skip(
+    function: str, flag: int, offered: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CKM_RSA_PKCS may be there for signatures only."""
+    refused = CkrAssertionError("refused", int(CKR_MECHANISM_INVALID), function)
+    refused.called, refused.mechanism, refused.wanted_ok = function, int(CKM_RSA_PKCS), True
+    result = ProbeResult(1, refused_call_line(refused, True) + "\n", "")
+    monkeypatch.setattr(test_cve_regression, "run_probe", lambda *_a, **_k: result)
+    flags = 0xFFFFFFFF if offered else 0xFFFFFFFF & ~int(flag)
+    session = SimpleNamespace(has_mechanism_flag=lambda _mechanism, asked: bool(flags & asked))
+    if not offered:
+        assert_skips(_crash_test, session, match=mechanism_flag_name(int(flag)))
+        return
+    with pytest.raises(CkrAssertionError) as caught:
+        _crash_test(session)
+    assert is_clean_refusal(caught.value)  # so the common rule makes it an expected failure
 
 
 def test_clean_refusal_goes_to_the_common_rule(

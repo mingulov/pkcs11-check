@@ -182,6 +182,8 @@ serializing commands does not isolate objects on a shared token.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
   source and expects a persistent copy. Neither example needs that marker.
+  `list-tests --preview-effects` shows this for the tests that were
+  [reviewed for it](#preview-what-the-selected-tests-may-do-to-a-token).
 * Some fixture labels in the access and token-object tests have the form
   `p11chk-<group>-<suffix>` (32 ASCII bytes). The CLI groups these by
   invocation, not by a whole distributed plan. The suffix is fresh for
@@ -328,8 +330,9 @@ all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CM
 
 Use `--marker` for a pytest marker expression (`-m`). Both `--match` and
 `--category` use pytest keyword matching (`-k`). A nonempty `--match` takes
-precedence over `--category`. For example, a keyword in a file name can
-match even when a test has no marker with that name. Preview the selection
+precedence over `--category`. For example, a keyword in the name of a file or
+of its folder (`security`, `x509`) can match even when a test has no marker
+with that name. Preview the selection
 with `list-tests` using the same module, slot and filters. A preview shows
 what can be collected. Check the report for what actually ran.
 
@@ -418,6 +421,15 @@ whole-tree counter reconciliation. Opt in explicitly:
 P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP=1 uv run pkcs11-check test --module <so> --marker interop
 ```
 
+## Running a call scenario
+
+```bash
+uv run pkcs11-check scenario case.xml --module /path/to/module.so --output-file report.json
+uv run pkcs11-check scenario --report report.json
+```
+
+Runs the calls of an XML file in the format of the OASIS PKCS#11 Profiles and compares the answers, see [Call scenarios](scenarios.md).
+
 ## Test vector data
 
 ```bash
@@ -425,6 +437,7 @@ uv run pkcs11-check fetch-data --status      # show what's present/missing
 uv run pkcs11-check fetch-data all           # fetch all sources (~800 MB)
 uv run pkcs11-check fetch-data wycheproof    # fetch individual source
 uv run pkcs11-check fetch-disabled           # fetch disabled-tests baseline
+uv run pkcs11-check fetch-data pkcs11-profiles  # examples for `scenario`; not part of `all`
 ```
 
 Fetching skips a source that is already current: the quick check compares
@@ -527,6 +540,37 @@ separately. A bare keyword such as `256` can catch a vector number from another 
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
 
+### Preview what the selected tests may do to a token
+
+```bash
+pkcs11-check list-tests --preview-effects test_digest.py digest \
+  test_access_control.py::TestCopyObject test_access_levels.py
+pkcs11-check list-tests --preview-effects --match "digest or copy" --output json > plan.json
+```
+
+`--preview-effects` shows, instead of node-ids, what a selection may do to the token. Use it before you book a test partition. It takes the same options as the listing and selects the same tests. It runs no test, needs no PIN and loads no module unless you give `--module`.
+
+```text
+Effects of 71 selected tests, from reviewed statements (no module was loaded)
+
+  may write to the token                               15 (9 only under a condition)
+  create session objects                               14
+  want more than one session at once                   9
+  change something for the whole token or application  7
+  reviewed, none of these effects found                29
+  unknown, not reviewed                                24
+
+Most sessions at once, unknown tests not counted: 3
+```
+
+The reasons and the tests behind each number follow. A test can be in several categories. A reason that begins with `if` applies only in that case, for example if the token refuses a session object. What the session fixture of a test does, such as the login, is named once for all tests with it. For tests that want more sessions the text says how many they need at least: with fewer they are not carried out.
+
+- **Unknown does not mean harmless.** A person has reviewed the tests of four families: digest, token copy, access visibility and asynchronous sessions. Every other test is `unknown`, also if it has no `destructive` marker. The text gives only the files and the number of these tests, JSON gives every ID.
+- **The preview is no permission and no promise.** It says what the tests ask for. A crash, a refused clean-up or a faulty module can leave more behind. The run itself also opens a session and tries the PIN before the first test. Keep using a [disposable token or partition](#shared-or-network-hsms).
+- **`--module` changes the selection only.** Then the module is loaded to collect the tests that depend on it, and the first line and `basis` in JSON name it. The statements about the effects stay the same: no limit of the token is looked up.
+
+JSON has a `version`, now 1. Each entry of `cases` has `id`, `family`, `fixture`, `sessions` (`most` and `needed`) and `effects` with `kind`, `why` and `when`. `when` is `null` if there is no condition. The kinds are `token-write`, `session-object`, `extra-sessions`, `token-wide`, `none-found` and `unknown`. `totals` counts the tests of each kind, and `conditional` those of them that are there only under a condition.
+
 ### Name one test file
 
 `test` and `list-tests` take paths and node-ids of tests. A name that does not
@@ -563,6 +607,42 @@ Only a move of a whole file is followed, also when the file moves again or back.
 A renamed, split or removed test needs an updated entry. A saved plan or `--resume` state from before the move is
 refused: make a new plan or start a new run. An `--expected-failures` file is not
 translated: an old ID there is reported as `not_observed` until you update it.
+
+#### Check saved policies before the next run
+
+```bash
+pkcs11-check list-tests --check-moves --expected-failures gaps.toml
+```
+
+`--check-moves` lists, instead of node-ids, the saved policies that need a look:
+the entries of the `--expected-failures` file, the isolation promotions of
+`--policy-file` (default: `.pkcs11-check-isolation-policy.json` in the current
+folder) and the entries of the configured disabled-tests file. It collects tests
+only and changes no file. It imports the shipped tests only: an entry for
+another file is `unresolved` and that file is not looked at, unless you name it
+as a target. For example:
+
+```text
+change: expected failures (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+  current: testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+  not observed any more: a run reports not_observed until the entry has the current ID
+```
+
+- `change`: the entry stops working. `current` is the one new ID or path; edit
+  the file yourself. Parameters stay as written.
+- `handled`: a disabled entry that still excludes its test.
+- `unresolved`: no current ID can be given. The reasons include a split, renamed
+  or removed case, a file that is still at the old path, both IDs in one file,
+  a file that only has the same name, and a promotion of another installation.
+- `not selected`: the ID is current, but the selection given to this command
+  (targets, `--match`, `--marker` and so on) does not have it.
+
+Entries that need nothing are not listed. The exit code is 0 whatever is listed,
+and 2 if a policy cannot be read or the tests cannot be collected. Give
+`--module` to include the cases that depend on a module. A promotion applies
+only to the module and settings that saved it, which the short code after
+`isolation promotion` identifies; the command does not check which module that
+is.
 
 A direct `pytest` command does not know about moves. A missing path is an error,
 but an old `--deselect` is ignored without a message, so the test runs. Change
