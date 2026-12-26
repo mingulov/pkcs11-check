@@ -189,15 +189,20 @@ def readable(text: str) -> str:
     return shown + ("..." if len(text) > _SHOWN_TEXT else "")
 
 
-def show(kind: str, value: int | bytes, name: str, owner: str = "") -> str:
-    """The value for a report. ``name`` decides whether bytes are shown or only counted."""
+def is_secret(kind: str, name: str) -> bool:
+    """Bytes with this name could be secret. ``name`` is that of an output or an attribute."""
+    return name in _HIDDEN_TEXT if kind in ("text", "date") else name not in _PUBLIC
+
+
+def show(kind: str, value: int | bytes, name: str, owner: str = "", *, hidden: bool = False) -> str:
+    """The value for a report. Bytes that could be secret, or are ``hidden``, are only counted."""
     if isinstance(value, bytes):
-        if kind in ("text", "date") and name not in _HIDDEN_TEXT:
+        if hidden or is_secret(kind, name):
+            return f"{len(value)} bytes, not shown"
+        if kind in ("text", "date"):
             return f"'{readable(value.decode('utf-8', 'backslashreplace').rstrip(' '))}'"
-        if name in _PUBLIC:
-            more = "..." if len(value) > _SHOWN_BYTES else ""
-            return f"{value[:_SHOWN_BYTES].hex()}{more} ({len(value)} bytes)"
-        return f"{len(value)} bytes, not shown"
+        more = "..." if len(value) > _SHOWN_BYTES else ""
+        return f"{value[:_SHOWN_BYTES].hex()}{more} ({len(value)} bytes)"
     if kind == "flags":
         return _show_flags(value, owner)
     if kind == "bool":

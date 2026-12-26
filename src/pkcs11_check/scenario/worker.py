@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.core.doctor_probe import _scrub_pin_text
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import get_slot_ids, resolve_slot_id
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -36,25 +35,15 @@ def _pin(name: str) -> bytes | None:
     return os.environ.pop(name, "").encode("utf-8", "surrogateescape") or None
 
 
-def _without_pins(rows: list[dict[str, Any]], pins: list[bytes]) -> list[dict[str, Any]]:
-    """A text of the token, such as a label, could be the PIN. Numbers stay as they are."""
-
-    def clean(value: Any) -> Any:
-        is_text = isinstance(value, str) and value.startswith("'")
-        return _scrub_pin_text(value, *pins) if is_text else value
-
-    return [{name: clean(value) for name, value in row.items()} for row in rows]
-
-
-def step_record(step: Step, outcome: Outcome, pins: list[bytes]) -> dict[str, Any]:
+def step_record(step: Step, outcome: Outcome) -> dict[str, Any]:
     return {
         "step": step.index,
         "status": outcome.status,
         "reason": outcome.reason,
         "rv": None if outcome.rv is None else ckr_name(outcome.rv),
         "checked": outcome.checked,
-        "differences": _without_pins(outcome.differences, pins),
-        "variations": _without_pins(outcome.variations, pins),
+        "differences": outcome.differences,
+        "variations": outcome.variations,
     }
 
 
@@ -93,19 +82,12 @@ def _run(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]], No
         destructive=request["destructive"],
         refused=frozenset(request["refused"]),
     )
-    given = [pin for pin in pins if pin]
-
-    def note(line: dict[str, Any]) -> None:
-        # A label of the file, which could be the PIN.
-        made = line.get("object_made")
-        write(line if made is None else {"object_made": _without_pins([made], given)[0]})
-
     plan = make_plan(Path(request["scenario"]).read_bytes())
     interpreter = Interpreter(
-        raw, plan, settings, lambda index, call: write({"running": index, "call": call}), note
+        raw, plan, settings, lambda index, call: write({"running": index, "call": call}), write
     )
     interpreter.run(
-        lambda step, outcome: write({"finished": step_record(step, outcome, given), "call": None})
+        lambda step, outcome: write({"finished": step_record(step, outcome), "call": None})
     )
     write(
         {

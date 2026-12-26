@@ -616,20 +616,21 @@ def returned_kind(step: Step, kind: str) -> str:
     return kind if kind in RETURNED else ""
 
 
-def _references(argument: object) -> list[Reference]:
-    if isinstance(argument, Reference):
+def values_of(argument: object) -> list[Value]:
+    """All values in an argument of a request, literal ones and references."""
+    if isinstance(argument, int | bytes | Reference):
         return [argument]
     if isinstance(argument, Buffer):
-        return _references(argument.length)
+        return values_of(argument.length)
     if isinstance(argument, Attribute):
         parts = (argument.value, argument.length, *argument.items, *(argument.nested or ()))
-        return [found for part in parts for found in _references(part)]
+        return [found for part in parts for found in values_of(part)]
     if isinstance(argument, Mechanism):
         parameter = argument.parameter
         fields = parameter.fields.values() if isinstance(parameter, Structure) else (parameter,)
-        return [found for part in (argument.type, *fields) for found in _references(part)]
+        return [found for part in (argument.type, *fields) for found in values_of(part)]
     if isinstance(argument, tuple):
-        return [found for part in argument for found in _references(part)]
+        return [found for part in argument for found in values_of(part)]
     return []
 
 
@@ -707,7 +708,9 @@ def make_plan(data: bytes) -> Plan:
     for index, raw in enumerate(read_steps(data), start=1):
         step = _step(index, raw)
         for argument in step.arguments.values():
-            for found in _references(argument):
+            for found in values_of(argument):
+                if not isinstance(found, Reference):
+                    continue
                 kinds = known.get(_INDEX.sub("", found.name))
                 if kinds is None:
                     raise ScenarioError(f"no earlier call returns ${{{found.name}}}", found.line)

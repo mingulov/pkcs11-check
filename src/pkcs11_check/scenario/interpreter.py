@@ -42,9 +42,10 @@ from pkcs11_check.scenario.plan import (
     returned_kind,
     structure_kinds,
     token_values,
+    values_of,
 )
 from pkcs11_check.scenario.reader import ScenarioError
-from pkcs11_check.scenario.values import RETURNED, UNAVAILABLE, Reference, Value, show
+from pkcs11_check.scenario.values import RETURNED, UNAVAILABLE, Reference, Value, is_secret, show
 
 #: That one scenario can make.
 MAX_TOKEN_OBJECTS = 100
@@ -143,6 +144,8 @@ class _Known:
     origin: tuple[str, str]
     #: If it is one of `RETURNED`.
     kind: str = ""
+    #: The report shows only its length, wherever it is written.
+    hidden: bool = False
 
 
 @dataclass
@@ -217,6 +220,10 @@ class Interpreter:
         self._made: dict[int, _Made] = {}
         #: The number of token objects that were made, also of those that are gone.
         self._stored = 0
+        #: A hidden value was written into an object, or was the input of an operation. What the
+        #: module returns after that can be the same bytes under a name that is shown.
+        self._secret_in_objects = False
+        self._secret_in_operations = False
 
     def run(self, finished: Callable[[Step, Outcome], None]) -> None:
         """Run the steps until one ends the scenario, then clean up."""
@@ -421,10 +428,34 @@ class Interpreter:
         if self._stored + new > MAX_TOKEN_OBJECTS:
             raise UnresolvedError(f"a scenario can make {MAX_TOKEN_OBJECTS} token objects at most")
 
+    def _follow_secrets(self, step: Step) -> None:
+        """See where hidden values go in a request."""
+        self._secret_in_operations |= step.function == "C_DigestKey"
+        for parameter in step.parameters:
+            for value in values_of(step.arguments.get(parameter.name)):
+                known = self._names.get(value.name) if isinstance(value, Reference) else None
+                if known is not None and known.hidden:
+                    if parameter.kind in ("template", "label"):
+                        self._secret_in_objects = True
+                    else:
+                        self._secret_in_operations = True
+
+    def _is_hidden(self, item: str, kind: str, name: str, value: int | bytes) -> bool:
+        if not isinstance(value, bytes):
+            return False
+        # An attribute and a field have a dot in their item, the output of an operation has none.
+        is_followed = self._secret_in_objects if "." in item else self._secret_in_operations
+        return is_followed or is_secret(kind, name)
+
+    def _has_pin(self, *values: int | bytes) -> bool:
+        pins = [pin for pin in (self._settings.pin, self._settings.so_pin) if pin]
+        return any(pin in each for each in values if isinstance(each, bytes) for pin in pins)
+
     def _prepare(self, step: Step) -> _Call:
         self._check_pin(step)
         self._check_object(step)
         self._check_storing(step)
+        self._follow_secrets(step)
         call = _Call()
         for parameter in step.parameters:
             argument = step.arguments.get(parameter.name)
@@ -652,7 +683,8 @@ class Interpreter:
                 self._lose(item, step)
             elif each.value is not None:
                 kind = returned_kind(step, each.kind)
-                self._names[item] = _Known(each.value, (step.function, item), kind)
+                hidden = self._is_hidden(item, each.kind, each.name, each.value)
+                self._names[item] = _Known(each.value, (step.function, item), kind, hidden)
             if each.length is not None:
                 self._names[f"{item}.length"] = _Known(each.length, (step.function, item))
 
@@ -685,6 +717,7 @@ class Interpreter:
                 return
             canonical = f"{item}.length" if about_length else item
             origin = (step.function, item)
+            hidden = self._is_hidden(item, kind, expected.name, actual)
             # A handle is always a new one. Any other value that an earlier call returned as
             # something else is compared with it.
             if (
@@ -694,10 +727,11 @@ class Interpreter:
                 or earlier.origin == origin
                 or _without_index(wanted.name) == _without_index(canonical)
             ):
-                self._names[wanted.name] = _Known(actual, origin, returned_kind(step, kind))
+                self._names[wanted.name] = _Known(actual, origin, returned_kind(step, kind), hidden)
                 return
             if not _equal(kind, earlier.value, actual):
-                self._differs(expected, kind, earlier.value, actual, outcome, may_vary=False)
+                hidden |= earlier.hidden
+                self._differs(expected, kind, earlier.value, actual, outcome, hidden=hidden)
             return
         if actual is None:
             self._missing(step, expected, outcome)
@@ -707,7 +741,15 @@ class Interpreter:
             self._lengths[key, wanted] = int(actual)
         if _equal(kind, wanted, actual):
             return
-        self._differs(expected, kind, wanted, actual, outcome, self._may_vary(step, expected))
+        self._differs(
+            expected,
+            kind,
+            wanted,
+            actual,
+            outcome,
+            hidden=self._is_hidden(item, kind, expected.name, actual),
+            may_vary=self._may_vary(step, expected),
+        )
 
     def _may_vary(self, step: Step, expected: Expected) -> bool:
         """Section 3.1 of the Profiles. ``exact`` keeps what no file can know: handles and lists."""
@@ -739,15 +781,20 @@ class Interpreter:
         wanted: int | bytes,
         actual: int | bytes,
         outcome: Outcome,
-        may_vary: bool,
+        *,
+        hidden: bool,
+        may_vary: bool = False,
     ) -> None:
         owner = expected.item.split(".")[0]
         row = {
             "item": _label(expected),
-            "expected": show(kind, wanted, expected.name, owner),
-            "observed": show(kind, actual, expected.name, owner),
+            "expected": show(kind, wanted, expected.name, owner, hidden=hidden),
+            "observed": show(kind, actual, expected.name, owner, hidden=hidden),
         }
-        if (
+        if self._has_pin(wanted, actual):
+            # Not only the PIN: the text around it could tell which one it is.
+            row["expected"] = row["observed"] = "not shown"
+        elif (
             isinstance(wanted, bytes)
             and isinstance(actual, bytes)
             and row["expected"] == row["observed"]
@@ -920,11 +967,12 @@ class Interpreter:
             assert isinstance(template, tuple)
             given = {each.type: each.value for each in template}
             label = given.get(int(types_std.CKA_LABEL))
+            text = show("text", label, "LABEL") if isinstance(label, bytes) else ""
             origin = {
                 "step": step.index,
                 "call": step.function,
                 "item": name,
-                "label": show("text", label, "LABEL") if isinstance(label, bytes) else "",
+                "label": "not shown" if isinstance(label, bytes) and self._has_pin(label) else text,
             }
             if handle:
                 private = given.get(int(types_std.CKA_PRIVATE)) != 0

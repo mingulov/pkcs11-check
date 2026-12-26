@@ -15,7 +15,7 @@ from pkcs11_check.scenario.interpreter import (
 )
 from pkcs11_check.scenario.plan import make_plan
 from pkcs11_check.scenario.runner import objects_left
-from tests._scenario_module import PIN, SLOTS, ScenarioModule
+from tests._scenario_module import PIN, SECRET, SLOTS, ScenarioModule
 from tests.test_scenario_reader import OPEN, SESSION, document, pair
 
 FIRST = '<Object value="${Object.Object[0]}"/>'
@@ -658,3 +658,108 @@ def test_a_token_that_is_a_name_in_such_a_template_can_be_true() -> None:
     nested = key_with(NESTED.format("DERIVE_TEMPLATE", TOKEN.format("${B}")))
     done = run(module, OPEN, search("x"), flag, nested, from_key("C_DeriveKey"))
     assert done[-1][1].status == "incomplete"
+
+
+# ---- what the report shows ---------------------------------------------------------------
+
+
+def read_value(name: str, handle: str = FIRST) -> str:
+    template = '<Template><Attribute type="VALUE" {}/></Template>'
+    return pair(
+        "C_GetAttributeValue",
+        SESSION + handle + template.format('length="64"'),
+        template.format(f'value="${{{name}}}"'),
+    )
+
+
+def data_object(attributes: str) -> str:
+    template = f'<Template><Attribute type="CLASS" value="DATA"/>{attributes}</Template>'
+    return pair("C_CreateObject", SESSION + template, '<Object value="${Object}"/>')
+
+
+def rows(done: list[tuple[str, Outcome]]) -> list[dict[str, str]]:
+    return [row for _, outcome in done for row in (*outcome.differences, *outcome.variations)]
+
+
+HIDDEN = "32 bytes, not shown"
+
+
+@pytest.mark.parametrize("name", ["K", "Template.Attribute[0]"])
+@pytest.mark.parametrize("kind", ["LABEL", "ID"])
+def test_a_key_value_stays_hidden_in_another_attribute(name: str, kind: str) -> None:
+    module = ScenarioModule()
+    module.labels = {1001: SECRET, 5001: SECRET}
+    write = data_object(f'<Attribute type="{kind}" value="${{{name}}}"/>')
+    template = f'<Template><Attribute type="{kind}" {{}}/></Template>'
+    read = pair(
+        "C_GetAttributeValue",
+        SESSION + '<Object value="${Object}"/>' + template.format('length="64"'),
+        template.format('value="78"'),
+    )
+    steps = (search("x"), read_value("K"), write, read)
+    row = rows(run(module, OPEN, *steps))[0]
+    assert row["observed"] == HIDDEN
+    assert row["expected"] in ("2 bytes, not shown", "1 bytes, not shown")
+    # Nothing hidden was written: it is shown.
+    module.searches, module.next_handle = [[1001]], 5000
+    plain = data_object('<Attribute type="LABEL" value="x"/>')
+    shown = rows(run(module, OPEN, search("x"), read_value("K"), plain, read))[0]
+    assert shown["observed"] != HIDDEN
+
+
+def test_a_hidden_value_is_hidden_where_it_is_only_compared() -> None:
+    template = '<Template><Attribute type="ID"{0}/><Attribute type="LABEL"{0}/></Template>'
+    both = pair(
+        "C_GetAttributeValue",
+        SESSION + FIRST + template.format(' length="64"'),
+        '<Template><Attribute type="LABEL" value="${K}"/></Template>',
+    )
+    row = rows(run(ScenarioModule(), OPEN, search("x"), read_value("K"), both))[0]
+    assert row["expected"] == HIDDEN
+    assert row["observed"] == "6 bytes, not shown"
+
+
+def test_what_is_made_of_a_hidden_value_is_hidden() -> None:
+    module = ScenarioModule()
+
+    def digest(_s: int, _d: Any, _n: int, out: Any, length: Any) -> int:
+        out[:4] = [1, 2, 3, 4]
+        length._obj.value = 4
+        return 0
+
+    module._Digest = digest  # type: ignore[attr-defined]
+
+    def made(value: str) -> str:
+        text = f'{SESSION}<Data value="{value}"/><Digest length="64"/>'
+        return pair("C_Digest", text, '<Digest value="00000000"/>')
+
+    hidden = run(module, OPEN, search("x"), read_value("K"), made("${K}"))
+    assert rows(hidden)[0]["observed"] == "4 bytes, not shown; first difference at byte 0"
+    assert rows(run(module, OPEN, made("00")))[0]["observed"] == "01020304 (4 bytes)"
+    key = pair("C_DigestKey", SESSION + '<Key value="${Object.Object[0]}"/>')
+    module.searches = [[1001]]
+    assert "not shown" in rows(run(module, OPEN, search("x"), key, made("00")))[0]["observed"]
+
+
+@pytest.mark.parametrize("label", [b"0correct-horse1", PIN])
+def test_a_row_with_the_pin_shows_no_text_at_all(label: bytes) -> None:
+    module = ScenarioModule()
+    module.labels[1001] = label
+    row = rows(run(module, OPEN, search("x"), read_label("0correct-h")))[0]
+    assert (row["expected"], row["observed"]) == ("not shown", "not shown")
+    # In the text of the file, which could try each PIN.
+    row = rows(run(ScenarioModule(), OPEN, search("x"), read_label("1 correct-horse 2")))[0]
+    assert (row["expected"], row["observed"]) == ("not shown", "not shown")
+
+
+def test_a_pin_at_the_end_of_a_long_text_is_not_cut() -> None:
+    module = ScenarioModule()
+    module.labels[1001] = b"x" * 74 + PIN
+    read = read_label("y").replace('length="64"', 'length="99"')
+    assert rows(run(module, OPEN, search("x"), read))[0]["observed"] == "not shown"
+
+
+def test_the_label_of_a_token_object_with_the_pin_is_not_shown() -> None:
+    made = create(token="true").replace("made here", f"a {PIN.decode()}")
+    close = pair("C_CloseSession", SESSION)
+    assert left(ScenarioModule(), OPEN, made, close)[0]["label"] == "not shown"
