@@ -81,6 +81,9 @@ class _FakeSettings:
 class _FakeItem:
     nodeid = "test_x.py::test_hangs"
 
+    def get_closest_marker(self, _name: str) -> None:
+        """It has no time limit of its own."""
+
 
 class TestOwnedTimeoutTimer:
     def test_plugin_implements_the_timer_hook(self) -> None:
@@ -142,8 +145,8 @@ class TestOwnedTimeoutTimer:
         """
         monkeypatch.setenv(plugin_mod.UNIT_CHILD_ENV, "1")
         item = _FakeItem()
-        armed = plugin_mod.pytest_timeout_set_timer(item, _FakeSettings(30))
-        try:
+        try:  # an error after the timer started must not leave it to end this process later
+            armed = plugin_mod.pytest_timeout_set_timer(item, _FakeSettings(30))
             assert armed is True, (
                 "child units must claim the hook (True); None delegates to "
                 "pytest-timeout, which exits 1 and misattributes native deadlocks"
