@@ -181,6 +181,7 @@ from pkcs11_check.core.second_token import (
     OTHER_SO_PIN_ENV,
     SECOND_TOKEN_ENV,
 )
+from pkcs11_check.provenance import known_run_ids, versions_used
 
 # The fingerprint detects when the run's effective configuration changed, so
 # stale resume/policy state is not reused. By default it covers the framework's
@@ -251,7 +252,7 @@ _POLICY_IGNORED_ENV_KEYS = {
 
 # Same exclusion for the resume-validation fingerprint: resuming across
 # framework versions was always allowed, and the version pin must not newly
-# forbid it (the merged report still stamps the current version honestly).
+# forbid it (the report names each version that ran tests, see `versions_used`).
 # The run id joins it for the same reason as above: resume across run ids is
 # the normal case (each CLI invocation seeds a fresh one), not a config change.
 _STATE_IGNORED_ENV_KEYS = frozenset(
@@ -428,6 +429,12 @@ def _load_data_used(raw: Any, *, has_results: bool) -> dict[str, list[str | None
     }
 
 
+def _load_versions_used(raw: Any, *, has_results: bool) -> list[dict[str, Any] | None] | None:
+    if not isinstance(raw, list):
+        return None if has_results else []
+    return versions_used({"used_versions": raw})
+
+
 def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | None:
     """Load a resumable runner state from disk.
 
@@ -522,6 +529,8 @@ def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | Non
         else None,
         run_segments=run_segments,
         data_used=_load_data_used(raw.get("data_used"), has_results=bool(results)),
+        run_ids=known_run_ids(raw.get("run_ids")),
+        versions_used=_load_versions_used(raw.get("versions_used"), has_results=bool(results)),
         choice=dict(raw_choice) if isinstance(raw_choice := raw.get("choice"), Mapping) else None,
         output_names=[str(name) for name in raw.get("output_names", [])],
     )
@@ -568,6 +577,10 @@ def save_run_state(path: Path, state: FileRunState) -> None:
         payload["dead_tests"] = state.dead_tests
     if state.data_used is not None:
         payload["data_used"] = state.data_used
+    if state.run_ids:
+        payload["run_ids"] = state.run_ids
+    if state.versions_used is not None:
+        payload["versions_used"] = state.versions_used
     if state.choice is not None:
         payload["choice"] = state.choice
     if state.output_names:

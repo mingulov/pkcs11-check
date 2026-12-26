@@ -192,7 +192,8 @@ Read both original exit statuses and both reports. Look for
 `verdict` equal to `no-regressions` **and** `incomplete` equal to `false`.
 An incomplete comparison can exit successfully. `compare-results` lists
 tests that disappeared (`missing_tests` in JSON) without failing for them,
-and needs the `report.jsonl` of both runs to name them. Check
+and needs the `report.jsonl` of both runs to name them. With `--require-complete`
+it ends with exit code 4 in these cases. Check
 the preview in `selected.txt` against the call records in `report.jsonl`
 for each build. A listed case may never reach the operation. For vector
 tests, compare the input IDs and the outputs actually checked.
