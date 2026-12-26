@@ -264,12 +264,13 @@ one page too many, and that is no fault. So there is no finding, only a count in
 output they are.
 
 It works on Linux, if `/proc` can be read. Elsewhere the run says once at its end that it did not
-look for reads and for later uses. Set `watch_memory` (`P11TEST_WATCH_MEMORY`) to `false` to do
-without it, for example to see whether a result comes from the other addresses. The text of such a
-finding names the setting. Writes beside an output are watched in any case. If the system refuses
-`mincore`, `/proc/self/pagemap` or more memory during the run, the process goes on without this, and
-the end of the run says that as well. `/proc/self/pagemap` is opened before the first call: a module
-may close its process to others (`PR_SET_DUMPABLE`), and could not be watched after that.
+look for reads and writes beside data and for later uses. Set `watch_memory`
+(`P11TEST_WATCH_MEMORY`) to `false` to do without it, for example to see whether a result comes from
+the other addresses. The text of such a finding names the setting. Writes beside an output are
+watched in any case. If the system refuses `mincore`, `/proc/self/pagemap` or more memory during the
+run, the process goes on without this, and the end of the run says that as well.
+`/proc/self/pagemap` is opened before the first call: a module may close its process to others
+(`PR_SET_DUMPABLE`), and could not be watched after that.
 
 What it cannot see:
 

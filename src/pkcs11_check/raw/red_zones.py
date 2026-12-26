@@ -1914,7 +1914,7 @@ def end_of_test() -> None:
 
 
 def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> None:
-    """From now on look for more: output that is missing, and reads next to a buffer.
+    """From now on look for more: output that is missing, and accesses next to data.
 
     The second only if this system can tell. ``tell`` gets the text if it stops to do so.
     """
@@ -1927,7 +1927,7 @@ def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> 
 
 
 #: For the end of a run, which says why.
-NOT_WATCHED = "Reads next to a buffer and later uses of one were not looked for"
+NOT_WATCHED = "Reads and writes next to data and later uses of it were not looked for"
 #: Set for a probe process if its parent does `watch_memory`.
 WATCH_ENV = "_P11CHECK_WATCH_MEMORY"
 

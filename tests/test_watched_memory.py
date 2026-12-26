@@ -848,7 +848,7 @@ def test_the_run_says_if_it_cannot_look(monkeypatch: pytest.MonkeyPatch) -> None
     assert not said
     test_cmd._say_if_reads_are_not_seen(True)
     assert len(said) == 1 and "not tried on plan9" in said[0]
-    assert "Reads next to a buffer and later uses of one were not looked for" in said[0]
+    assert "Reads and writes next to data and later uses of it were not looked for" in said[0]
 
 
 @watched
@@ -1549,7 +1549,7 @@ def test_a_system_that_no_longer_tells_is_no_error_of_the_test(
         monkeypatch.setattr(forbidden_pages, "_pagemap", None)
         _digest(lambda size: [(size, 1)])
     (text,) = said()
-    assert "Reads next to a buffer and later uses of one were not looked for" in text
+    assert "Reads and writes next to data and later uses of it were not looked for" in text
     assert refuses in text
     _use(raw)
     assert not red_zones.take_findings()

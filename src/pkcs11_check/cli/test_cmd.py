@@ -383,7 +383,7 @@ def _check_report_files(
 def _say_if_reads_are_not_seen(watch_memory: bool) -> None:
     """At the end of the run: this system cannot do what the setting asks for."""
     if watch_memory and (why := forbidden_pages.why_not()):
-        _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to a buffer were.")
+        _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to an output were.")
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
