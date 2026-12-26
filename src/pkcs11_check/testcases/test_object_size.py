@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.recipes import create_object, destroy_quietly, get_object_size
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
@@ -27,6 +28,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
+from pkcs11_check.testcases._well_formed import skip_missing_function
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -51,11 +53,14 @@ def _safe_get_size(raw: Any, sh: int, handle: int) -> int | None:
 
     Per PKCS#11 spec, C_GetObjectSize MAY return CK_UNAVAILABLE_INFORMATION
     (~0) or 0 to indicate the size is not available or not meaningful for
-    the object type. Both are treated as "not supported" here.
+    the object type. Both are treated as "not supported" here. A module without the function
+    is skipped, unless the function worked before.
     """
     try:
         size = get_object_size(raw, sh, handle)
-    except AssertionError as exc:
+    except CkrAssertionError as exc:
+        if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+            skip_missing_function("C_GetObjectSize")
         xfail_if_known_ckr(
             exc,
             _OBJECT_SIZE_RUNTIME_REJECT_RVS,
