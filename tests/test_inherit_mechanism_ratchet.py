@@ -45,7 +45,7 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Public certificates without a login: +1 (guarded).
 # CKA_DESTROYABLE of an object of each origin: +1 (guarded).
 # Validation indicators in Profile: +1, a field of a validation object (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 511
+EXPECTED_ATTR_OR_RECORD_SITES = 513
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:
