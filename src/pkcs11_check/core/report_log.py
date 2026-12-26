@@ -171,6 +171,29 @@ def iter_report_log_records(
             yield record
 
 
+#: How JSON can write the letters of a name in another way.
+_ESCAPED = b"\\u00"
+
+
+def records_of_types(
+    lines: Iterable[bytes], *types: str
+) -> Iterator[tuple[bytes, str, dict[str, Any] | None]]:
+    """Each line, and its type and record if it is one of ``types``.
+
+    The record itself says its type: another tool may have written the same records with other
+    spaces, and the data of a test can contain something that looks like a record. A line that
+    cannot be one of ``types`` is not parsed, because a log can be very large.
+    """
+    names = [each.encode() for each in types]
+    for line in lines:
+        if _ESCAPED in line or any(name in line for name in names):
+            record = parse_report_log_line(line)
+            if record is not None and (kind := record.get(REPORT_TYPE_KEY)) in types:
+                yield line, str(kind), record
+                continue
+        yield line, "", None
+
+
 def map_report_outcome(raw_outcome: str, wasxfail: object) -> str:
     """Map a raw pytest-reportlog outcome to the unified outcome value.
 

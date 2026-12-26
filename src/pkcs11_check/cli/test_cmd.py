@@ -2454,6 +2454,8 @@ def _persist_collection_failure(
             base_state,
             units=[target],
             data_used={},  # none of the other run's data is in these results
+            run_ids=[],
+            versions_used=[],
             results=[
                 FileRunResult(
                     target=target,
@@ -2498,6 +2500,11 @@ def _persist_collection_failure(
                 inline_records_by_unit=inline_records_by_unit,
                 output_path=jsonl_path,
                 collection_failure_path=collection_sidecar,
+                provenance_record=provenance_mod.provenance_report(
+                    framework, reporting_state.versions_used, reporting_state.run_ids
+                )
+                if (framework := provenance.get("framework"))
+                else None,
             )
         details = _build_per_unit_details_from_record_sources(
             state_file,

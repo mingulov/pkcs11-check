@@ -7,6 +7,7 @@ import os
 import stat
 import time
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 
 from pkcs11_check.core._durability_io import _is_transient_write_error
@@ -15,6 +16,39 @@ from pkcs11_check.core._durability_io import _is_transient_write_error
 #: such a character as a lone surrogate, and this writes it as ``\\udce9``: in JSON that is the
 #: same character again, so every reader gets the text that was written.
 UNENCODABLE = "backslashreplace"
+
+
+def output_problem(outputs: Iterable[Path], inputs: Iterable[Path]) -> str | None:
+    """Why writing ``outputs`` would destroy an input or another output, or None.
+
+    An output can be a link, or a second name of a file. An input that is a folder stands for
+    the files in it, and nothing is written into it through a link either.
+    """
+    files: list[Path] = []
+    folders: list[Path] = []
+    for each in inputs:
+        if each.is_dir():
+            folders.append(each.resolve())
+            files += (entry for entry in each.iterdir() if entry.is_file())
+        elif each.is_file():  # a terminal can be input and output at once
+            files.append(each)
+    known = {(found.st_dev, found.st_ino): each for each in files if (found := each.stat()).st_ino}
+    seen: dict[object, Path] = {}
+    for output in outputs:
+        real = Path(os.path.realpath(output))
+        there = output.stat() if output.is_file() else None
+        file = (there.st_dev, there.st_ino) if there is not None and there.st_ino else None
+        source = known.get(file) if file else None
+        if source is None and there is not None and file is None:  # no numbers on this disk
+            source = next((each for each in files if Path(os.path.realpath(each)) == real), None)
+        if source is None and output.is_symlink():
+            source = next((each for each in folders if real.is_relative_to(each)), None)
+        if source is not None:
+            return f"{str(output)!r} would overwrite the input {str(source)!r}"
+        other = seen.setdefault(file or real, output)
+        if other != output:
+            return f"{str(other)!r} and {str(output)!r} are the same file"
+    return None
 
 
 def replace_when_free(source: Path | str, target: Path | str) -> None:

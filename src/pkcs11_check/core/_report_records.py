@@ -1134,9 +1134,9 @@ def _write_report_jsonl_from_record_sources(
 ) -> bool:
     """Write merged report.jsonl from per-unit cache shards without loading all records.
 
-    ProvenanceReport records from shards keep first-wins (matching the
-    extractor); when none is present and ``provenance_record`` is given, it is
-    appended once, so a run carries exactly one framework version record.
+    ``provenance_record`` is appended once and replaces what a shard has: that can be the record
+    of an earlier publication, which a resume has read back from the old report. Without it the
+    first one from the shards stays (matching the extractor). So a run carries exactly one.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = output_path.with_suffix(".jsonl.tmp")
@@ -1326,7 +1326,7 @@ def _write_report_jsonl_from_record_sources(
                                 continue
                             framing_seen.add(scope)
                     if record.get("$report_type") == "ProvenanceReport":
-                        if provenance_seen:
+                        if provenance_seen or provenance_record is not None:
                             continue
                         provenance_seen = True
                     if (
@@ -1352,7 +1352,7 @@ def _write_report_jsonl_from_record_sources(
             # containing only the framework version would conjure a report.jsonl
             # for a run that recorded nothing. Absence is the designed signal
             # (a missing shard stream reads as partial at merge time).
-            if provenance_record is not None and not provenance_seen and wrote:
+            if provenance_record is not None and wrote:
                 out_fh.write(json.dumps(dict(provenance_record)) + "\n")
         if wrote:
             replace_when_free(tmp_path, output_path)
@@ -1666,6 +1666,9 @@ def write_quality_json_report(
         quality_report_evidence=quality_report_evidence,
         owner_aliases=owner_aliases,
     )
+    # So that a reader can tell whether this file belongs to the results and the log beside it.
+    identity = ("run_ids", "run_ids_not_in_report", "run_pairs_unproven")
+    payload |= {key: results[key] for key in identity if key in results}
     write_whole_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 

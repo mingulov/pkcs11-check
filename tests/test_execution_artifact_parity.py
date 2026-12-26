@@ -188,6 +188,8 @@ def _normalize(value: Any, path: str = "") -> Any:
 def _normalize_results(results: dict[str, Any]) -> dict[str, Any]:
     """Normalise a results document; by_round run-ids become sorted values."""
     normalised: dict[str, Any] = _normalize(copy.deepcopy(results))
+    if "run_ids" in normalised:
+        normalised["run_ids"] = ["<RUN>" for _ in normalised["run_ids"]]
     counters = normalised.get("call_counters")
     if isinstance(counters, dict) and isinstance(counters.get("by_round"), dict):
         counters["by_round"] = sorted(counters["by_round"].values(), key=repr)
@@ -374,6 +376,7 @@ def test_healthy_results_pin(tmp_path: Path, _ok_preflight: None, mode: str) -> 
     assert isinstance(run_block.get("started_at"), str), run_block
     assert isinstance(run_block.get("finished_at"), str), run_block
     assert isinstance(run_block.get("wall_seconds"), (int, float)), run_block
+    assert all(isinstance(each, str) and each for each in results["run_ids"]), results["run_ids"]
     _assert_matches_golden(f"results-{mode}.json", _normalize_results(results))
 
 
