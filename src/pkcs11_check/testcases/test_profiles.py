@@ -636,3 +636,48 @@ class TestBaselineAttributes:
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
         tell(shown)
+
+
+class TestPublicCertificates:
+    """Condition 8 of the Public Certificates Token profile (Profiles v3.2, section 5.5).
+
+    A process of its own makes the objects and logs out, see `_public_certificates`. Only these
+    objects are judged. Whether the token hides other certificates is said, and not judged.
+    """
+
+    def test_a_public_certificate_is_readable_without_login(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        """A certificate is found and read in a session in which nobody is logged in."""
+        from pkcs11_check.testcases._public_certificates import judge_certificate, public_view
+
+        self._require_the_profile(p11_raw_session)
+        judge_certificate(self._told(public_view(p11_raw_session, p11_config, pair=False)))
+
+    def test_a_key_is_found_by_the_id_of_its_certificate(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        """Certificate and private key have one CKA_ID, and it finds a key without a login.
+
+        The certificate is made for the public key that the module generated, so what belongs
+        together is known and not concluded from the CKA_ID or a label.
+        """
+        from pkcs11_check.testcases._public_certificates import judge_pair, public_view
+
+        self._require_the_profile(p11_raw_session)
+        judge_pair(self._told(public_view(p11_raw_session, p11_config, pair=True)))
+
+    @staticmethod
+    def _require_the_profile(rs: Any) -> None:
+        pids, any_omitted = _read_profile_ids_detailed(rs)
+        if not pids:
+            pytest.skip(_skip_reason_for_no_profile_ids(any_omitted))
+        if CKP_PUBLIC_CERTIFICATES_TOKEN not in pids:
+            pytest.skip("the module does not advertise the Public Certificates Token profile")
+
+    @staticmethod
+    def _told(facts: dict[str, Any]) -> dict[str, Any]:
+        if _property_recorder:
+            scope = "the objects of this test; other certificates may be hidden"
+            _property_recorder[-1]("pkcs11_public_certificates_v1", {"scope": scope, **facts})
+        return facts

@@ -42,7 +42,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Keys from an authenticated unwrap: +1, the attributes of the template (guarded).
 # Type and length of a derived key: +2, both guarded.
 # Attributes of the Baseline profile: +1 (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 508
+# Public certificates without a login: +1 (guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 509
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:
