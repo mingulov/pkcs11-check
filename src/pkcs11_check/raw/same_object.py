@@ -66,17 +66,20 @@ def returned(rv: int, *handles: int) -> tuple[int, ...]:
 
 def read_or_none(raw: Any, sh: int, handle: int, attribute: int) -> bytes | None:
     """The attribute value the session obtains, or None when it is refused."""
+    return read_with_code(raw, sh, handle, attribute)[1]
+
+
+def read_with_code(raw: Any, sh: int, handle: int, attribute: int) -> tuple[int, bytes | None]:
+    """The code of the last call, and the value if there is one."""
     template = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(attribute, None, 0))
     attr = template[0]
-    if raw.C_GetAttributeValue(sh, handle, template, 1) != CKR_OK:
-        return None
-    if attr.ulValueLen > _LONGEST:
-        return None
+    rv = int(raw.C_GetAttributeValue(sh, handle, template, 1))
+    if rv != CKR_OK or attr.ulValueLen > _LONGEST:
+        return rv, None
     buffer = (ctypes.c_ubyte * attr.ulValueLen)()
     attr.pValue = ctypes.cast(buffer, ctypes.c_void_p)
-    if raw.C_GetAttributeValue(sh, handle, template, 1) != CKR_OK:
-        return None
-    return bytes(buffer)[: attr.ulValueLen]
+    rv = int(raw.C_GetAttributeValue(sh, handle, template, 1))
+    return rv, bytes(buffer)[: attr.ulValueLen] if rv == CKR_OK else None
 
 
 def _description(raw: Any, sh: int, handle: int) -> dict[int, bytes]:

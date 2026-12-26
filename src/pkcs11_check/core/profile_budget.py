@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from time import monotonic
 
 _DEADLINE: ContextVar[float | None] = ContextVar("pkcs11_profile_deadline", default=None)
+_PROFILE: ContextVar[bool] = ContextVar("pkcs11_profile_run", default=False)
 
 
 class ProfileBudgetExpiredError(Exception):
@@ -24,11 +25,17 @@ def seconds_remaining(deadline: float | None = None) -> float | None:
     return None if deadline is None else deadline - monotonic()
 
 
+def is_profile_run() -> bool:
+    """Whether ``profile`` started this run, with or without an allowance."""
+    return _PROFILE.get()
+
+
 @contextmanager
 def profile_deadline(deadline: float | None) -> Iterator[None]:
     """Bind the allowance to in-process delegation, never to ambient env."""
-    token = _DEADLINE.set(deadline)
+    token, profile = _DEADLINE.set(deadline), _PROFILE.set(True)
     try:
         yield
     finally:
+        _PROFILE.reset(profile)
         _DEADLINE.reset(token)

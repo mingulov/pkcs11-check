@@ -102,6 +102,7 @@ from pkcs11_check.testcases._further_session import (
     READ_WRITE,
     check_session_count_refusal,
 )
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import NO_OBJECT, hides_the_label
 
 TESTED, SECOND = "the tested token", "the second token"
@@ -405,7 +406,7 @@ class TwoTokens:
 
 def new_label() -> bytes:
     """A label that nobody else uses: an object with it is the one that was made with it."""
-    return b"pkcs11-check-two-slots-" + secrets.token_hex(8).encode()
+    return new_object_label().encode()
 
 
 # -- operations in steps: each generator makes one call and then gives way -----------------

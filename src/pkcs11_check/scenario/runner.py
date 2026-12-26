@@ -23,7 +23,7 @@ from pkcs11_check.scenario.interpreter import SO, USER
 from pkcs11_check.scenario.plan import Plan, make_plan
 from pkcs11_check.scenario.reader import MAX_FILE, ScenarioError
 from pkcs11_check.scenario.report import KIND, VERSION
-from pkcs11_check.scenario.values import NOT_SHOWN
+from pkcs11_check.scenario.values import NOT_SHOWN, shorten
 from pkcs11_check.scenario.worker import PIN_ENV, SO_PIN_ENV
 
 _WORKER = (sys.executable, "-m", "pkcs11_check.scenario.worker")
@@ -288,7 +288,7 @@ def objects_left(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _hide_values(records: Sequence[dict[str, Any]], target: Target) -> bool:
-    """Show no value at all if one of them has a PIN in it.
+    """Show no value at all if one of them has a PIN in it, and cut long texts after this check.
 
     A file can try many texts. If only the one with the PIN were hidden, the report would tell its
     author which it is. The child process knows only the PINs that its file needs, so all of them
@@ -304,6 +304,10 @@ def _hide_values(records: Sequence[dict[str, Any]], target: Target) -> bool:
         text == NOT_SHOWN or (text.startswith("'") and any(pin in text for pin in pins))
         for text in texts
     ):
+        for row in rows:
+            row["expected"], row["observed"] = shorten(row["expected"]), shorten(row["observed"])
+        for each in made:
+            each["label"] = shorten(each["label"])
         return False
     for row in rows:
         if row["item"] != "return value":

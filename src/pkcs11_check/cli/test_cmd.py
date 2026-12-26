@@ -223,6 +223,7 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
 )
+from pkcs11_check.core.profile_budget import is_profile_run
 from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.core.report_log import (
     REPORT_TYPE_KEY,
@@ -239,6 +240,7 @@ from pkcs11_check.core.test_selection import (
     build_disabled_selection_plan,
     get_testcases_root,
     load_case_selection,
+    load_disabled_baseline,
     write_deselect_file,
 )
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
@@ -355,6 +357,14 @@ def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None)
 
 #: What the run did not do, for its last lines.
 _said_at_the_end: list[str] = []
+
+
+def _check_disabled_file(path: Path | None) -> None:
+    """Refuse a list of disabled tests that cannot be used before any module is loaded."""
+    try:
+        load_disabled_baseline(path)
+    except OSError as exc:
+        raise ConfigurationError(str(exc)) from None
 
 
 def _check_report_files(
@@ -5907,6 +5917,8 @@ def test_command(
         settings = load_config(module, **options)
         recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
         _check_report_files(ctx, output, output_file, junit_file)
+        if not ignore_disabled_tests:
+            _check_disabled_file(settings.disabled_tests_file)
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         # As for every other early end: a finding of the resumed run stays a finding.
@@ -5935,7 +5947,8 @@ def test_command(
         raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
     worker_set = open_worker_set(ctx, worker_config, workers, settings.other_slot)
-    resumable = worker_set is None or not worker_set.parallel
+    # `profile` has no --resume.
+    resumable = (worker_set is None or not worker_set.parallel) and not is_profile_run()
     if worker_set is not None:
         # The first target takes the place of --slot or --uri.
         slot, target_uri = worker_set.first.slot or 0, worker_set.first.uri
@@ -7603,8 +7616,8 @@ def test_command(
                     "[dim]No SO PIN (P11TEST_SO_PIN or --so-pin): tests that log in as the "
                     "security officer are skipped.[/dim]"
                 )
-        except FileNotFoundError as exc:
-            console.print(f"[red]Error:[/red] {exc}")
+        except OSError as exc:
+            console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
             setup_exit_code = _resume_exit_code(state_file, 2) if resume else 2
             raise typer.Exit(code=setup_exit_code) from exc
 

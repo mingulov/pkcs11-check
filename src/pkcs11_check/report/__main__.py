@@ -43,7 +43,7 @@ from urllib.parse import quote
 
 from pkcs11_check.core._file_replace import UNENCODABLE, output_problem
 from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
-from pkcs11_check.core.compare_results import missing_results
+from pkcs11_check.core.compare_results import counts_problem, missing_results
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
 )
@@ -260,12 +260,19 @@ def _read_results_payload(provider: str, path: Path) -> tuple[dict[str, Any] | N
         return None, f"provider {provider!r}: results-json {str(path)!r} unreadable ({exc})"
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None, f"provider {provider!r}: results-json {str(path)!r} is not valid JSON"
     if not isinstance(payload, dict):
         return None, (f"provider {provider!r}: results-json {str(path)!r} must be a JSON object")
     if (problem := unknown_contract(payload)) is not None:
         return None, f"provider {provider!r}: results-json {str(path)!r}: {problem}"
+    summary, units = payload.get("summary") or {}, payload.get("units") or []
+    if not isinstance(summary, dict) or not isinstance(units, list):
+        problem = "'summary' is not an object or 'units' is not a list"
+    else:
+        problem = counts_problem(summary, units)
+    if problem is not None:
+        return None, f"provider {provider!r}: results-json {str(path)!r} is damaged: {problem}"
     return payload, None
 
 

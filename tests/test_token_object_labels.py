@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check.core import leftovers
 from pkcs11_check.testcases import _object_labels as labels
+from pkcs11_check.testcases import _two_tokens
 from pkcs11_check.testcases._own_objects import new_label
 
 _TESTCASES = Path(labels.__file__).parent
@@ -92,6 +93,7 @@ def test_the_rule_sees_what_it_is_about(body: str, found: bool) -> None:
 
 def test_all_labels_have_the_prefix_that_cleanup_looks_for() -> None:
     made = [labels.new_object_label(), new_label().decode(), labels.new_tag()]
+    assert _two_tokens.new_label().decode().startswith(leftovers.LABEL_PREFIX)
     assert all(each.startswith(leftovers.LABEL_PREFIX) for each in made)
     assert made[0].split("-")[1] == made[1].split("-")[1]  # one group for one run
     assert labels.new_tag() != labels.new_tag()

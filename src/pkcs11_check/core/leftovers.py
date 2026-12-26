@@ -23,7 +23,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.pack import attr_bool, template
 from pkcs11_check.raw.recipes import find_objects_exhaustive
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.same_object import read_or_none
+from pkcs11_check.raw.same_object import read_or_none, read_with_code
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
@@ -36,12 +36,35 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_PIN_EXPIRED,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_LOCKED,
+    CKR_USER_PIN_NOT_INITIALIZED,
     CKU_USER,
 )
 
 #: What every label that the tests make for an object of their own begins with.
 LABEL_PREFIX = "p11chk-"
+
+# An object without a label, one that hides it, and one that is gone. Any other code is an error
+# of the module, which says nothing about the object.
+_NO_LABEL = (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_SENSITIVE, CKR_OBJECT_HANDLE_INVALID)
+
+# With any other code nothing is known about the PIN.
+_REFUSED_PIN = (
+    CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_EXPIRED,
+    CKR_PIN_LOCKED,
+    CKR_USER_PIN_NOT_INITIALIZED,
+)
 
 _CLASSES = {
     int(CKO_DATA): "data object",
@@ -82,6 +105,16 @@ class Leftovers:
     others: int = 0
     #: Objects that showed no label, so nobody can tell whose they are.
     without_label: int = 0
+    #: The code of each try to read a label at which the module failed.
+    not_read: list[str] = field(default_factory=list)
+
+    def label_of(self, raw: Any, session: int, handle: int) -> tuple[bytes | None, str]:
+        """The label that the object shows, and the code if the module failed to read it."""
+        rv, label = read_with_code(raw, session, handle, CKA_LABEL)
+        if rv == CKR_OK or rv in _NO_LABEL:
+            return label, ""
+        self.not_read.append(ckr_name(rv))
+        return None, ckr_name(rv)
 
 
 def is_ours(prefix: str) -> bool:
@@ -95,15 +128,23 @@ def _kind(raw: Any, session: int, handle: int) -> str:
     return "object" if number is None else _CLASSES.get(number, f"object of class 0x{number:x}")
 
 
-def _remove(raw: Any, session: int, handle: int, label: bytes, found: Leftover) -> Leftover:
-    if read_or_none(raw, session, handle, CKA_LABEL) != label:
-        return replace(found, state=State.CHANGED, detail="it no longer shows this label")
+def _remove(
+    raw: Any, session: int, handle: int, label: bytes, found: Leftover, result: Leftovers
+) -> Leftover:
+    now, failure = result.label_of(raw, session, handle)
+    if now != label:
+        why = (
+            f"C_GetAttributeValue returned {failure}"
+            if failure
+            else "it no longer shows this label"
+        )
+        return replace(found, state=State.CHANGED, detail=why)
     rv = int(raw.C_DestroyObject(session, handle))
     if rv != CKR_OK:
         return replace(
             found, state=State.REFUSED, detail=f"C_DestroyObject returned {ckr_name(rv)}"
         )
-    if read_or_none(raw, session, handle, CKA_LABEL) == label:
+    if result.label_of(raw, session, handle)[0] == label:
         return replace(found, state=State.STILL_THERE, detail="C_DestroyObject returned CKR_OK")
     return replace(found, state=State.REMOVED)
 
@@ -124,7 +165,9 @@ def look(
     for handle in dict.fromkeys(
         find_objects_exhaustive(raw, session, template(attr_bool(CKA_TOKEN, True)))
     ):
-        label = read_or_none(raw, session, handle, CKA_LABEL)
+        label, failure = result.label_of(raw, session, handle)
+        if failure:
+            continue
         if not label:
             result.without_label += 1
         elif label.startswith(wanted):
@@ -134,7 +177,7 @@ def look(
     for handle, label in ours.items():
         each = Leftover(label.decode("utf-8", "replace"), _kind(raw, session, handle))
         if remove:
-            each = _remove(raw, session, handle, label, each)
+            each = _remove(raw, session, handle, label, each, result)
         result.found.append(each)
         tell(each)
     return result
@@ -150,6 +193,8 @@ def look_on_token(raw: Any, slot_id: int, pin: bytes | None, **how: Any) -> Left
             try:
                 login_user(raw, session, int(CKU_USER), pin)
             except CkrAssertionError as exc:
+                if exc.rv not in _REFUSED_PIN:
+                    raise  # the module failed, and nothing is known about the PIN
                 raise LoginRefusedError(f"C_Login returned {ckr_name(exc.rv)}") from None
             logged_in = True
         return look(raw, session, **how)

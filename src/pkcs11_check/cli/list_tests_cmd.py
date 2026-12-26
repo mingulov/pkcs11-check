@@ -373,8 +373,8 @@ def list_tests_command(
     except ValueError as exc:
         _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
-    except FileNotFoundError as exc:
-        _err.print(f"[red]Error:[/red] {escape(str(exc))}")
+    except OSError as exc:
+        _err.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from exc
     warn_unknown_variables(_err)
     if not effects:

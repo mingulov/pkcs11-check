@@ -159,13 +159,20 @@ def _shape_problem(data: object) -> str | None:
         return "it has no list 'units'"
     if not isinstance(summary, dict):
         return "it has no object 'summary'"
-    for key, value in summary.items():
-        if not isinstance(value, int):
-            return f"'summary' has no whole number for {key!r}"
+    if not summary:
+        return "'summary' is empty"
     if not isinstance(data.get("unfinished_units") or 0, int):
         return "'unfinished_units' is not a whole number"
     if not isinstance(data.get("unfinished_tests") or [], list):
         return "'unfinished_tests' is not a list"
+    return counts_problem(summary, units)
+
+
+def counts_problem(summary: Mapping[str, Any], units: list[Any]) -> str | None:
+    """What is wrong with the counts and tests of a loaded file, or None."""
+    for key, value in summary.items():
+        if not isinstance(value, int):
+            return f"'summary' has no whole number for {key!r}"
     for unit in units:
         if not isinstance(unit, dict) or not isinstance(unit.get("target"), str):
             return "an entry of 'units' has no 'target'"
