@@ -2581,12 +2581,15 @@ def _reset_fresh_run_artifacts(
             # silently in place.
             continue
         if not _is_owned_counters_dir(state_file.name, candidate.name):
-            warnings.warn(
-                f"sibling {candidate} looks like a counters dir but matches "
-                "no allocated form; left in place",
-                UserWarning,
-                stacklevel=2,
-            )
+            # A counters home is a folder. A file of such a name is for example
+            # an output of the run or its guard lock: nothing to say about it.
+            if candidate.is_dir():
+                warnings.warn(
+                    f"sibling {candidate} looks like a counters dir but matches "
+                    "no allocated form; left in place",
+                    UserWarning,
+                    stacklevel=2,
+                )
             continue
         candidates.append(candidate)
     # Each canonical root acquires once (#88R44-[C]r6): aliases share
