@@ -249,16 +249,16 @@ def test_the_page_map_is_read_in_the_byte_order_of_the_kernel(
     libc: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """QEMU runs a big-endian program on a little-endian kernel, whose file stays as it is."""
-    pread = os.pread
+    usual, pread = forbidden_pages._kernel_order(), os.pread
     monkeypatch.setattr(os, "pread", lambda *place: pread(*place)[::-1])
     forbidden_pages._kernel_order.cache_clear()
     try:
-        assert forbidden_pages._kernel_order() != sys.byteorder
+        assert forbidden_pages._kernel_order() != usual
         test_a_zero_written_behind_a_buffer_is_no_read(libc)
     finally:
         forbidden_pages._kernel_order.cache_clear()
     monkeypatch.undo()
-    assert forbidden_pages._kernel_order() == sys.byteorder
+    assert forbidden_pages._kernel_order() == usual
 
 
 @linux
