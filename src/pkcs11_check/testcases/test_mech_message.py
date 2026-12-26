@@ -97,6 +97,7 @@ from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases._well_formed import (
     fail_if_last_start_contradicts,
     judge_valid_request,
@@ -1467,9 +1468,19 @@ def _check_generated_ivs(
 
 
 def _decrypt_one_message(
-    rs: RawSession, key: int, nonce: bytes, *, ciphertext: bytes, tag: bytes, aad: bytes
+    rs: RawSession,
+    key: int,
+    nonce: bytes,
+    *,
+    ciphertext: bytes,
+    tag: bytes,
+    aad: bytes,
+    plaintext: bytes = b"",
 ) -> int:
-    """One CKM_AES_GCM message decryption from Init to Final: the C_DecryptMessage answer."""
+    """One CKM_AES_GCM message decryption from Init to Final: the C_DecryptMessage answer.
+
+    ``plaintext`` is that of a changed message, which must not be in the buffer.
+    """
     mech = mech_gcm_message(CKM_AES_GCM, nonce, tag_bits=128)
     rv = start_message(rs.raw, rs.sh, "C_MessageDecryptInit", mech, key)
     _judge_message_start(rv, "C_MessageDecryptInit", "CKM_AES_GCM")
@@ -1493,6 +1504,10 @@ def _decrypt_one_message(
             out,
             byref(out_len),
         )
+        if rv != CKR_OK:
+            note_unverified_plaintext(
+                bytes(out), plaintext, mechanism="CKM_AES_GCM", function="C_DecryptMessage"
+            )
         return int(rv), int(out_len.value)
 
     size = len(ciphertext)
@@ -1858,13 +1873,14 @@ class TestMessageEncrypt:
         )
         try:
             # The key may be a generated one: seal with the value that it really has.
-            sealed = AESGCM(value).encrypt(nonce, b"Hello message-based AEAD!", aad)
+            plaintext = b"Hello message-based AEAD!"
+            sealed = AESGCM(value).encrypt(nonce, plaintext, aad)
             valid = {"ciphertext": sealed[:-16], "tag": sealed[-16:], "aad": aad}
             changed = dict(valid)
             # The last byte: a module that compares only the start of the tag must not pass.
             changed[change] = valid[change][:-1] + bytes([valid[change][-1] ^ 0x01])
 
-            rv = _decrypt_one_message(rs, key, nonce, **changed)
+            rv = _decrypt_one_message(rs, key, nonce, plaintext=plaintext, **changed)
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",

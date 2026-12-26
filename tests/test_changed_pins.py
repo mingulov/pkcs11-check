@@ -6,6 +6,7 @@ before another login. Scripted tokens stand in for the module.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -226,6 +227,55 @@ def test_a_pin_that_stays_changed_ends_the_run_and_is_named(
     assert reason and token.pins[USER].decode() not in reason  # only the command names it
     monkeypatch.delenv(changed_pins.FOLDER_ENV)
     assert token.pins[USER].decode() in str(changed_pins.why_stopped())  # pytest without it
+
+
+@pytest.mark.parametrize(
+    ("known", "so_pin", "wrong", "stops"),
+    [
+        ("configured", None, 0, False),
+        ("other", None, 0, False),
+        ("unknown", SO_PIN, 0, True),
+        ("unknown", None, 0, True),
+        ("raises", SO_PIN, 0, True),
+    ],
+)
+def test_other_processes_change_the_pin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    known: str,
+    so_pin: bytes | None,
+    wrong: int,
+    stops: bool,
+) -> None:
+    """No login of this process tries to find out which PIN the token has."""
+    token = Token()
+    monkeypatch.setattr(_changed_pin, "set_pin", token.set_pin)
+    monkeypatch.setattr(_changed_pin, "init_pin", token.init_pin)
+    monkeypatch.setattr(_so_login, "raw_open_session", lambda *_a: 2)
+    monkeypatch.setattr(_so_login, "close_session_quietly", lambda *_a: None)
+    monkeypatch.setattr(
+        "pkcs11_check.testcases._further_session.open_session", lambda *_a, **_k: 2, raising=False
+    )
+    rs = SimpleNamespace(raw=token, slot_id=7, sh=1)
+    config = SimpleNamespace(pin=PIN.decode(), so_pin=so_pin and so_pin.decode(), slot=0)
+
+    def change(new: bytes) -> str:
+        assert "may be" in changed_pins.left(tmp_path)[0]  # if this process ends right now
+        if known == "raises":
+            raise InterruptedError
+        if known != "configured":
+            token.pins[USER] = new
+        return known
+
+    ended = pytest.raises(InterruptedError) if known == "raises" else contextlib.nullcontext()
+    with ended, _changed_pin.ChangedPin(rs, config, PIN) as pin:
+        pin.set_elsewhere(change)
+    assert token.wrong == wrong and (changed_pins.why_stopped() is not None) == stops
+    assert bool(changed_pins.left(tmp_path)) == stops
+    assert stops or token.pins[USER] == PIN
+    if known == "unknown":
+        assert not token.sent and token.who is None
+        assert "--pin" not in changed_pins.left(tmp_path)[0]
 
 
 def test_a_module_that_only_claims_to_set_the_former_pin_fails(

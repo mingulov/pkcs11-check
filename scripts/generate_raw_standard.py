@@ -87,6 +87,11 @@ OPTIONAL_EXPORTED_FUNCTIONS = [
     ("C_DigestXofFinal", ["CK_SESSION_HANDLE", "CK_BYTE_PTR", "CK_ULONG"]),
     ("C_DigestXofKeyValue", ["CK_SESSION_HANDLE", "CK_OBJECT_HANDLE"]),
 ]
+# OASIS typedefs that the base header does not declare.
+EXTRA_ALIASES = {
+    "CK_LONG": ("long int", 0),
+    "CK_PARAM_TYPE": ("CK_OTP_PARAM_TYPE", 0),
+}
 EXTRA_STRUCTS = {
     "CK_KMAC_PARAMS": [
         ("hKey", "CK_OBJECT_HANDLE"),
@@ -801,6 +806,7 @@ def generate_raw_standard(*, header: Path, out_types: Path, out_metadata: Path) 
         symbols.update(_parse_symbols(overlay_text))
         aliases.update(_parse_aliases(overlay_text))
         structs.update(_parse_structs(overlay_text))
+    aliases.update(EXTRA_ALIASES)
     for name, fields in EXTRA_STRUCTS.items():
         structs.setdefault(name, fields)
     _generate_struct_ptr_aliases(opaque_structs, structs, aliases)

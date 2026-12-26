@@ -21,10 +21,11 @@ child-script source (Invariant I3).  Session teardown + rv-trace are handled by
 Output protocol (byte-identical to the legacy child, for ``_assert_operation_subprocess_ok``):
   ``OK:encrypt_without_init``       -- encrypt-without-init probe reached its expected CKR
   ``OK:double_digest_init_active``  -- double-DigestInit probe reached OPERATION_ACTIVE
-  ``VENDOR_RV:<function>:<number>`` -- refused, but with a vendor-defined code
+  ``OTHER_RV:<function>:<number>``  -- the answer, if it is another code
 
-A wrong CK_RV makes ``expect_rv`` raise (non-zero exit) -> the parent reports a child
-failure; a crash (returncode < 0) is a provider crash finding.
+The parent judges another code. A failed preparation makes ``expect_rv`` raise (non-zero
+exit) -> the parent reports a child failure; a crash (returncode < 0) is a provider crash
+finding.
 
 Required ``extra`` keys:
   ``"probe"`` -- ``"encrypt_without_init"`` or ``"double_digest_init"``
@@ -39,7 +40,7 @@ from typing import Any
 
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import get_mechanism_list, to_ubyte_buf
-from pkcs11_check.raw.rv import expect_rv, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKM_SHA256,
@@ -55,10 +56,9 @@ def _encrypt_without_init(ctx: ProbeContext) -> None:
     data = to_ubyte_buf(b"\x00" * 16)
     out_len = CK_ULONG(0)
     rv = ctx.raw.C_Encrypt(ctx.sh, data, len(data), None, byref(out_len))
-    if is_vendor_defined_ckr(rv):
-        print(f"VENDOR_RV:C_Encrypt:{int(rv)}")
+    if rv != CKR_OPERATION_NOT_INITIALIZED:
+        print(f"OTHER_RV:C_Encrypt:{int(rv)}")
         return
-    expect_rv(rv, CKR_OPERATION_NOT_INITIALIZED)
     print("OK:encrypt_without_init")
 
 
@@ -74,10 +74,9 @@ def _double_digest_init(ctx: ProbeContext) -> None:
     rv = ctx.raw.C_DigestInit(ctx.sh, mech.byref())
     expect_rv(rv, CKR_OK)
     rv = ctx.raw.C_DigestInit(ctx.sh, mech.byref())
-    if is_vendor_defined_ckr(rv):
-        print(f"VENDOR_RV:C_DigestInit:{int(rv)}")
+    if rv != CKR_OPERATION_ACTIVE:
+        print(f"OTHER_RV:C_DigestInit:{int(rv)}")
         return
-    expect_rv(rv, CKR_OPERATION_ACTIVE)
     print("OK:double_digest_init_active")
 
 

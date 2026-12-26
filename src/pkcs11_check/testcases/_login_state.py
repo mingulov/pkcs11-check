@@ -171,7 +171,7 @@ def judge_wrong_pin(
         has_user_pin = rv == CKR_OK and flags is not None and flags & CKF_USER_PIN_INITIALIZED
         if flags is not None and not flags & CKF_LOGIN_REQUIRED and not has_user_pin:
             pytest.skip(f"{NEEDS_NO_LOGIN}: C_Login returned {ckr_name(rv)}")
-    assert_no_module_fault(rv, label)
+    assert_no_module_fault(rv, label, of_bad_request=True)
     classify_negative_rv(rv, expected, label=label, operation="C_Login")
 
 

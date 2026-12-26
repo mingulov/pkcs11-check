@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._param_fidelity import (
     FidelityResult,
@@ -330,6 +331,7 @@ class TestOaepParamMismatch:
             except CkrAssertionError as exc:
                 if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
                     return
+                xfail_poor_code(exc, label=label, mechanism="CKM_RSA_PKCS_OAEP")
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
                         "not_operational",

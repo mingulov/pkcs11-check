@@ -24,7 +24,7 @@ _JOBS = {
 #: jobs with a list of known findings
 _LISTED = ["provider-tessera"]
 #: job: how many tests it does not run for now
-_LEFT_OUT = {"provider-tessera": 5, "provider-freehsm": 58}
+_LEFT_OUT = {"provider-tessera": 7, "provider-freehsm": 63}
 
 
 def _job(name: str) -> dict[str, Any]:

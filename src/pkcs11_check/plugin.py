@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import faulthandler
+import functools
 import os
 import signal
 import sys
@@ -11,7 +12,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -254,6 +255,9 @@ from pkcs11_check._plugin_state import (
     _has_dynamic_markers as _has_dynamic_markers,
 )
 from pkcs11_check._plugin_state import (
+    _is_file_of_the_suite as _is_file_of_the_suite,
+)
+from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
 )
 from pkcs11_check._vector_effect import p11_vector as p11_vector
@@ -357,6 +361,15 @@ _TIMEOUT_EXIT_CODE = 124
 # same lock -- a disarm that lands first always suppresses the exit.
 _timeout_disarm_lock = threading.Lock()
 
+# The timer above needs the interpreter lock. A call that keeps it for ever, for example after
+# the module broke the memory of Python, stops that timer too. This many seconds later a thread
+# of faulthandler, which needs no lock, dumps the stacks and ends the process with code 1. The
+# runner knows the time and takes that for the timeout (``child_progress.timeout_exit_was_due``).
+_SECOND_TIMER_DELAY = 10.0
+
+#: The error output of this process as it is before pytest captures it.
+_second_timer_output: IO[str] | None = None
+
 #: Where a node is in the results of its collector, and where the current test is in its file.
 _INDEX = pytest.StashKey[int]()
 _PLACE_OF_TEST = pytest.StashKey[list[int] | None]()
@@ -434,6 +447,23 @@ def _end_with_runner() -> None:
     threading.Thread(target=watch, name="pkcs11-check-runner-watch", daemon=True).start()
 
 
+def _open_second_timer_output() -> None:
+    global _second_timer_output
+    if sys.__stderr__ is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        copy = os.dup(sys.__stderr__.fileno())
+        _second_timer_output = os.fdopen(copy, "w", encoding="utf-8")
+
+
+def _start_second_timer(seconds: float) -> None:
+    if _second_timer_output is None:
+        return
+    seconds += _SECOND_TIMER_DELAY
+    child_progress.note_timeout_exit(seconds)
+    faulthandler.dump_traceback_later(seconds, exit=True, file=_second_timer_output)
+
+
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     """Arm our own timer for isolated child units; delegate for in-process runs.
 
@@ -451,6 +481,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     timer.daemon = True
     item._pkcs11_check_timeout_timer = timer
     timer.start()
+    _start_second_timer(settings.timeout)
     return True
 
 
@@ -460,6 +491,8 @@ def pytest_timeout_cancel_timer(item: Any) -> bool | None:
     if timer is None:
         return None
     timer.cancel()
+    if _second_timer_output is not None:
+        faulthandler.cancel_dump_traceback_later()
     with _timeout_disarm_lock:
         item._pkcs11_check_timeout_disarmed = True
         try:
@@ -707,6 +740,15 @@ def _watch_memory(config: pytest.Config) -> None:
     config.add_cleanup(lambda: red_zones.watch_memory(False))
 
 
+def _end_cli_vendor_mechanisms(mapping: dict[int, str]) -> None:
+    """Take back the names of the run that ends, and what sessions cached of them."""
+    from pkcs11_check.fixtures import invalidate_discovery_caches
+    from pkcs11_check.raw.extensions import unregister_mechanisms
+
+    unregister_mechanisms(namespace="cli", mechanisms=mapping)
+    invalidate_discovery_caches()
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Register pkcs11-check custom markers and per-session stash state."""
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
@@ -715,6 +757,7 @@ def pytest_configure(config: pytest.Config) -> None:
     device_gone.begin()
     if os.environ.get(UNIT_CHILD_ENV):
         _end_with_runner()
+        _open_second_timer_output()
 
     if profile_user_fixture_enabled(config) or config.getoption("p11_module", default=None):
         # Local variables and arguments can be the PIN. The short style shows no arguments;
@@ -765,9 +808,10 @@ def pytest_configure(config: pytest.Config) -> None:
     specs = config.getoption("p11_vendor_mechanism", default=None)
     if specs:
         try:
-            register_cli_vendor_mechanisms(specs)
+            mapping = register_cli_vendor_mechanisms(specs)
         except ValueError as exc:
             raise pytest.UsageError(str(exc)) from exc
+        config.add_cleanup(functools.partial(_end_cli_vendor_mechanisms, mapping))
     config.stash[_MANIFEST_KEY] = None
     config.stash[_MECHANISM_CATALOG_KEY] = None
     config.stash[_CUMULATIVE_FUNCTIONS] = set()
@@ -798,7 +842,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         if name in metafunc.fixturenames:
             requested = name
             break
-    if requested is None:
+    # Another project may use these names for its own fixtures.
+    if requested is None or not _is_file_of_the_suite(metafunc.definition.path):
         return
 
     catalog = _ensure_mechanism_catalog(metafunc.config)

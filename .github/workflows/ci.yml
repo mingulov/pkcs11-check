@@ -38,7 +38,7 @@ jobs:
         run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   meta-tests:
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -129,7 +129,7 @@ jobs:
     # quietly coercing C -> UTF-8 and hiding the very thing being tested; PYTHONUTF8=0 stops
     # PEP 540 UTF-8 mode doing the same. Verified to reproduce the original failure and to
     # pass once the encodings are explicit.
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -292,7 +292,7 @@ jobs:
     # the ABI). uv installs the package normally, so the pytest plugin entry point
     # registers and the isolated `test` runner works natively -- unlike the Wine
     # src-only mount. SoftHSM2-for-Windows (disig portable) is the provider.
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     runs-on: windows-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -312,7 +312,7 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       - name: Install SoftHSM2 for Windows + provision a token
         if: matrix.part == 1
         shell: pwsh
@@ -357,7 +357,7 @@ jobs:
     # macOS (arm64) portability proof: the framework meta-tests plus a real
     # Homebrew SoftHSM2 .dylib functional smoke. macOS is LP64, so the ctypes ABI
     # path matches Linux; this lane exercises the .dylib load + POSIX-on-Darwin code.
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     runs-on: macos-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -431,6 +431,7 @@ jobs:
     # most key imports, so it shows tests that blame a correct but strict token.
     # Runs every test except the Wycheproof and ACVP vector files. TesseraHSM is
     # MIT licensed; it is built from a pinned commit and not published.
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -507,7 +508,7 @@ jobs:
     # parts together run every test, the vector files included, each on four
     # tokens at once. FreeHSM is Apache-2.0 licensed; it is built from a pinned
     # commit and not published. ubuntu-26.04 has the OpenSSL 3.5 it needs.
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     permissions:
       contents: read
     runs-on: ubuntu-26.04
@@ -670,7 +671,7 @@ jobs:
     # the MSYS2 packages. NOT run here: the meta tests that do not depend on the
     # platform (the other jobs run the whole suite; tests/_platform_files.py says which
     # files run), and every functional test outside the encrypt/sign/digest subset.
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     runs-on: windows-11-arm
     timeout-minutes: 20
     env:
@@ -755,7 +756,7 @@ jobs:
     # struct and ffi meta tests (tests/_platform_files.py), then the SoftHSM2 smoke
     # run of smoke-softhsm2. NOT run here: the other meta tests and every functional
     # test outside the encrypt/sign/digest subset.
-    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-released]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

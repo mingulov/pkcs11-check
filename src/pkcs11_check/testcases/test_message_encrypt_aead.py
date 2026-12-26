@@ -32,7 +32,6 @@ from pkcs11_check.classification import (
     record_as,
     xfail_as,
 )
-from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
@@ -57,6 +56,7 @@ from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._message_operation import end_message, start_message
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.conftest import (
     AEAD_CHANGED_DATA_RVS,
     assert_correct,
@@ -464,14 +464,9 @@ def _judge_changed(
             actual=answer.rv,
             summary=f"{label} was accepted",
         )
-    if text.plaintext in answer.buffer:
-        note(
-            f"{case.name}: {answer.function} refused a changed message but left its plaintext in "
-            "the output buffer. The caller must not use it",
-            ComplianceLevel.NOT_RECOMMENDED,
-            reference="NIST SP 800-38D section 7.2, NIST SP 800-38C section 6.2",
-            test_id="test_changed_message_between_good_ones",
-        )
+    note_unverified_plaintext(
+        answer.buffer, text.plaintext, mechanism=case.name, function=answer.function
+    )
     return negative_rv_record(
         answer.rv,
         AEAD_CHANGED_DATA_RVS,

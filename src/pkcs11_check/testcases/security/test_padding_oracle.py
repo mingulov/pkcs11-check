@@ -66,6 +66,7 @@ from pkcs11_check.testcases._attribute_values import delivery_unproved
 from pkcs11_check.testcases._genuine_data import calls_data_invalid, fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._oaep import oaep_for
+from pkcs11_check.testcases._rsa_range import lower_below_every_modulus
 from pkcs11_check.testcases._rsa_rejection import (
     V15Assessment,
     V15Attempt,
@@ -887,6 +888,7 @@ class TestRSAPaddingOracle:
                 bad_ct, _ = input_random_bytes(
                     rs.raw, rs.sh, rsa_len(pub), context=rs
                 )  # 256 bytes = 2048 bits
+                bad_ct = lower_below_every_modulus(bad_ct)
                 _, error = _decrypt_result_or_error(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)
                 if error is not None:
                     error_types.add(error)
@@ -935,6 +937,7 @@ class TestRSAPaddingOracle:
             error_types: set[str] = set()
             for _ in range(10):
                 bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(pub), context=rs)
+                bad_ct = lower_below_every_modulus(bad_ct)
                 _, error = _decrypt_result_or_error(
                     rs.raw,
                     rs.sh,
@@ -1800,7 +1803,7 @@ class TestTimingBasic:
                 bad_ct, _ = input_random_bytes(rs.raw, rs.sh, rsa_len(pub), context=rs)
                 # Below any modulus of that length: a module may refuse a larger number at
                 # once, and that quick answer says nothing about the padding.
-                bad_cts.append(bytes([bad_ct[0] & 0x7F]) + bad_ct[1:])
+                bad_cts.append(lower_below_every_modulus(bad_ct))
 
             def decrypt_time(ciphertext: bytes) -> float:
                 return _timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, ciphertext)[0]

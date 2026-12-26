@@ -12,8 +12,11 @@ digest and derive probes are direct-handle operations instead: ``C_DigestInit``
 binds no key and ``C_DigestKey`` first receives the handle after destruction,
 while ``C_DeriveKey`` is atomic.  After a successful destroy, those probes
 must return ``CKR_KEY_HANDLE_INVALID``; successful use is a lifecycle
-self-contradiction and another clean rejection is a nonspec deviation.  The
-**one** hard requirement for every probe is no crash.
+self-contradiction and another clean rejection is a nonspec deviation.
+
+An operation that completes must give the right result: the output is compared with
+that of the live key (or of the known key value), an ECDSA signature is verified, and
+a wrong signature or tag must not be accepted.  A crash is a finding in every probe.
 
 Fifteen probes (single-threaded, no race required):
 
@@ -21,10 +24,7 @@ Fifteen probes (single-threaded, no race required):
   ``C_SignInit`` and ``C_Sign``.
 - Encrypt/Decrypt (AES)   — parametrized family over ECB / CBC / CTR / GCM
   (8 test cases): AES key destroyed between ``C_EncryptInit``/``C_DecryptInit``
-  and the completion call.  Encrypt cases additionally carry a wrong-output
-  oracle: the expected ciphertext is captured with the live key before the
-  destroy; if the post-destroy encrypt also completes the outputs are compared
-  for a crypto self-contradiction.
+  and the completion call.
 - Digest                  — ``C_DigestInit(CKM_SHA256)`` then ``C_DigestKey``
   on the already-destroyed key handle.
 - Verify                  — ``CKM_SHA256_HMAC`` key destroyed between
@@ -38,8 +38,7 @@ Fifteen probes (single-threaded, no race required):
   ``C_SignInit(CKM_ECDSA)`` and ``C_Sign``; asymmetric scalar operation on
   possibly-freed key material.
 - Decrypt (RSA)           — RSA private key destroyed between
-  ``C_DecryptInit(CKM_RSA_PKCS)`` and ``C_Decrypt``; invalid ciphertext (zero
-  bytes) so a clean decrypt error is also acceptable.
+  ``C_DecryptInit(CKM_RSA_PKCS)`` and ``C_Decrypt``.
 """
 
 from __future__ import annotations
@@ -52,9 +51,11 @@ import re
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812 - classification alias convention
-from pkcs11_check.classification import fail_as
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
@@ -66,8 +67,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SIGNATURE_INVALID,
 )
+from pkcs11_check.testcases._ec_export import MalformedSignature, parse_provider_ec_point
 from pkcs11_check.testcases._further_session import check_probe_refusal
+from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER, pin_from_config
 from pkcs11_check.testcases._subprocess_result import (
@@ -89,10 +93,9 @@ _COMPLETION_REJECT_RVS = (
     CKR_FUNCTION_FAILED,
 )
 
-# For the RSA decrypt probe the ciphertext is intentionally invalid (256 zero
-# bytes), so a snapshot-based module that copied the key at *Init time may
-# proceed to decrypt and then reject the bad ciphertext with one of these
-# spec-defined codes — both are conformant, not findings.
+# Without a readable public key the RSA decrypt probe has no genuine ciphertext and
+# sends 256 zero bytes.  A module that copied the key at *Init time may then reject
+# them with one of these spec-defined codes.  They call a genuine ciphertext invalid.
 _RSA_DECRYPT_REJECT_RVS = _COMPLETION_REJECT_RVS + (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -108,6 +111,9 @@ _AES_DECRYPT_REJECT_RVS = _COMPLETION_REJECT_RVS + (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
 
+
+#: A finished C_Verify may only say that the 32 zero bytes are no signature.
+_VERIFY_REJECT_RVS = _COMPLETION_REJECT_RVS + (CKR_SIGNATURE_INVALID,)
 
 # Only GCM of these modes authenticates.
 _AES_GCM_DECRYPT_REJECT_RVS = _AES_DECRYPT_REJECT_RVS + (CKR_AEAD_DECRYPT_FAILED,)
@@ -127,6 +133,60 @@ def _parse_line(output: str, prefix: str) -> str | None:
         if line.startswith(prefix):
             return line.removeprefix(prefix)
     return None
+
+
+def _fail_wrong_output(label: str, wrong: str, operation: str, mechanism: str) -> None:
+    fail_as(
+        "self_contradiction",
+        kind="crypto",
+        label=f"{label} finished after C_DestroyObject with {wrong}",
+        operation=operation,
+        mechanism=mechanism,
+        actual=CKR_OK,
+    )
+
+
+def _check_output(out: str, prefix: str, *, label: str, operation: str, mechanism: str) -> None:
+    """An operation that finishes after the destroy must give what the live key gives."""
+    expected, output = _parse_line(out, "EXPECTED:"), _parse_line(out, prefix)
+    if expected is not None and output is not None and expected != output:
+        live = _parse_line(out, "EXPECTED_FROM:") == "live key"
+        wrong = "an output that differs from that of the live key"
+        if not live:
+            wrong = "a wrong output; the module was not asked for it with the live key"
+        _fail_wrong_output(label, wrong, operation, mechanism)
+
+
+def _check_ecdsa_signature(out: str) -> None:
+    """Verify the signature that C_Sign gave after the destroy with the public key."""
+    signature, point = _parse_line(out, "SIGN_OUT:"), _parse_line(out, "EC_POINT:")
+    if signature is None or point is None:
+        return
+    label = "ECDSA C_Sign"
+    try:
+        public_key = parse_provider_ec_point(
+            bytes.fromhex(point), ec.SECP256R1(), label=label
+        ).public_key
+    except ValueError:
+        xfail_as(
+            "not_operational",
+            label=f"{label}: public key for the check of the signature",
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            summary=(
+                f"{label}: C_Sign finished after the destroy, but CKA_EC_POINT gives no public "
+                "key, so the signature is not checked"
+            ),
+        )
+    try:
+        valid = ecdsa_local_prehashed(
+            public_key, bytes(range(32)), bytes.fromhex(signature), hashes.SHA256(), 32
+        )
+    except MalformedSignature:
+        valid = False
+    if not valid:
+        wrong = "a wrong signature; the module was not asked for one with the live key"
+        _fail_wrong_output(label, wrong, "C_Sign", "CKM_ECDSA")
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +248,13 @@ class TestSignOperationStateUAF:
                 label="C_Sign(2nd pass) after destroy of active HMAC key",
                 allow_ok=True,
             )
+        _check_output(
+            out,
+            "SIGN_OUT:",
+            label="HMAC C_Sign",
+            operation="C_Sign",
+            mechanism="CKM_SHA256_HMAC",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -266,19 +333,9 @@ class TestAesEncryptDestroyUAF:
                 label=f"C_Encrypt({label}, 2nd pass) after destroy of active AES key",
                 allow_ok=True,
             )
-        # Oracle: if both the live-key reference encrypt and the post-destroy encrypt
-        # completed, compare ciphertexts — a mismatch is a crypto self-contradiction.
-        expected_hex = _parse_line(out, "EXPECTED:")
-        ct_hex = _parse_line(out, "ENCRYPT_CT:")
-        if expected_hex is not None and ct_hex is not None and expected_hex != ct_hex:
-            fail_as(
-                "self_contradiction",
-                kind="crypto",
-                label=(
-                    f"{label} C_Encrypt after C_DestroyObject produced output differing"
-                    " from the live-key encryption (use-after-free corrupted the key)"
-                ),
-            )
+        _check_output(
+            out, "ENCRYPT_CT:", label=f"{label} C_Encrypt", operation="C_Encrypt", mechanism=ckm
+        )
 
 
 @pytest.mark.parametrize("label,mech_name,ckm", _AES_UAF_CASES)
@@ -342,8 +399,15 @@ class TestAesDecryptDestroyUAF:
                 dec_rv2,
                 reject_rvs,
                 label=f"C_Decrypt({label}, 2nd pass) after destroy of active AES key",
-                allow_ok=True,
+                # The input of the GCM case is a wrong tag.
+                allow_ok=mech_name != "AES_GCM",
+                kind="crypto",
+                operation="C_Decrypt",
+                mechanism=ckm,
             )
+        _check_output(
+            out, "DECRYPT_OUT:", label=f"{label} C_Decrypt", operation="C_Decrypt", mechanism=ckm
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -441,9 +505,11 @@ class TestVerifyOperationStateUAF:
         if verify_rv is not None:
             classify_negative_rv(
                 verify_rv,
-                _COMPLETION_REJECT_RVS,
-                label="C_Verify after destroy of active HMAC verify key",
-                allow_ok=True,
+                _VERIFY_REJECT_RVS,
+                label="C_Verify of 32 zero bytes after destroy of active HMAC verify key",
+                kind="crypto",
+                operation="C_Verify",
+                mechanism="CKM_SHA256_HMAC",
             )
 
 
@@ -1200,6 +1266,13 @@ class TestCrossSessionOperationStateUAF:
                 label="C_Sign(session A, 2nd pass) after cross-session destroy of active token key",
                 allow_ok=True,
             )
+        _check_output(
+            out,
+            "SIGN_OUT:",
+            label="HMAC C_Sign (key destroyed by another session)",
+            operation="C_Sign",
+            mechanism="CKM_SHA256_HMAC",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1269,19 +1342,18 @@ class TestSignEcdsaOperationStateUAF:
                 label="C_Sign(ECDSA, 2nd pass) after destroy of active EC private key",
                 allow_ok=True,
             )
+        _check_ecdsa_signature(out)
 
 
 # ---------------------------------------------------------------------------
 # RSA decrypt probe — asymmetric destroy-mid-decrypt
 # ---------------------------------------------------------------------------
 #
-# C_DecryptInit(CKM_RSA_PKCS, priv) → C_DestroyObject(priv) → C_Decrypt on
-# a modulus-sized zero buffer.  RSA PKCS#1 v1.5 decryption performs private-key
-# scalar operations that dereference the CRT key material; if the module holds
-# raw pointers into the object store entry freed by C_DestroyObject, the
-# subsequent C_Decrypt walks freed memory (CWE-416).  The ciphertext is
-# intentionally invalid (256 zero bytes) so a clean decrypt error is acceptable;
-# the only hard requirement is no crash.
+# C_DecryptInit(CKM_RSA_PKCS, priv) → C_DestroyObject(priv) → C_Decrypt.
+# RSA PKCS#1 v1.5 decryption uses the CRT values of the private key; if the module
+# holds raw pointers into the object store entry freed by C_DestroyObject, the
+# subsequent C_Decrypt walks freed memory (CWE-416).  The ciphertext is made with
+# the public key, so a plaintext with CKR_OK can be checked.
 
 
 class TestDecryptRsaOperationStateUAF:
@@ -1297,8 +1369,8 @@ class TestDecryptRsaOperationStateUAF:
         After ``C_DestroyObject`` on the active RSA private key, the operation's stored
         key reference may point to freed memory (CWE-416).  A conformant module either
         refuses the destroy while the operation is active, invalidates the operation so
-        ``C_Decrypt`` returns a clean error, or (snapshot-based) proceeds to a clean
-        error on the invalid ciphertext.  A crash is the finding.
+        ``C_Decrypt`` returns a clean error, or (snapshot-based) decrypts correctly.
+        A crash and a wrong plaintext with ``CKR_OK`` are findings.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
@@ -1324,11 +1396,13 @@ class TestDecryptRsaOperationStateUAF:
             err,
             context="C_Decrypt(RSA_PKCS) after C_DestroyObject (operation-state UAF)",
         )
+        genuine = _parse_line(out, "EXPECTED:") is not None
+        reject_rvs = _COMPLETION_REJECT_RVS if genuine else _RSA_DECRYPT_REJECT_RVS
         dec_rv = _parse_rv(out, "DECRYPT_RV:")
         if dec_rv is not None:
             classify_negative_rv(
                 dec_rv,
-                _RSA_DECRYPT_REJECT_RVS,
+                reject_rvs,
                 label="C_Decrypt(RSA_PKCS) after destroy of active RSA private key",
                 allow_ok=True,
             )
@@ -1336,7 +1410,14 @@ class TestDecryptRsaOperationStateUAF:
         if dec_rv2 is not None:
             classify_negative_rv(
                 dec_rv2,
-                _RSA_DECRYPT_REJECT_RVS,
+                reject_rvs,
                 label="C_Decrypt(RSA_PKCS, 2nd pass) after destroy of active RSA private key",
                 allow_ok=True,
             )
+        _check_output(
+            out,
+            "DECRYPT_OUT:",
+            label="RSA_PKCS C_Decrypt",
+            operation="C_Decrypt",
+            mechanism="CKM_RSA_PKCS",
+        )

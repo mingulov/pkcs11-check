@@ -19,7 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SAVED_STATE_INVALID,
     CKR_STATE_UNSAVEABLE,
 )
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call, leaves_nothing
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = pytest.mark.access
@@ -40,10 +40,13 @@ class TestGetOperationStateErrors:
             CKR_STATE_UNSAVEABLE,
             CKR_FUNCTION_NOT_SUPPORTED,
         )
-        classify_rv_validity_or_none(
-            rv, label="no active operation", operation="C_GetOperationState", expected=acceptable
+        judge_refused_call(
+            rv,
+            acceptable,
+            label="C_GetOperationState without an operation",
+            function="C_GetOperationState",
+            happened=leaves_nothing,  # it only asked for a length
         )
-        assert rv in acceptable, f"Unexpected CKR 0x{rv:08x} from C_GetOperationState"
 
 
 class TestSetOperationStateErrors:

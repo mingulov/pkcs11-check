@@ -46,12 +46,17 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_NOT_PRESENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
@@ -78,17 +83,44 @@ pytestmark = pytest.mark.security
 _BAD_KEY_SIZE = frozenset({CKR_KEY_SIZE_RANGE, CKR_OPERATION_NOT_VALIDATED})
 
 
-def _is_template_error(e: BaseException) -> bool:
-    return is_known_error(e, TEMPLATE_ERRORS)
+#: These say that the module or the session is gone, so they are no refusal of a template.
+_NOT_ABOUT_THE_REQUEST = frozenset(
+    {
+        CKR_CRYPTOKI_NOT_INITIALIZED,
+        CKR_DEVICE_REMOVED,
+        CKR_SESSION_CLOSED,
+        CKR_SESSION_HANDLE_INVALID,
+        CKR_TOKEN_NOT_PRESENT,
+    }
+)
 
 
 def _is_key_size_error(e: BaseException) -> bool:
     return is_known_error(e, KEY_SIZE_ERRORS)
 
 
-def _require_import(rs: Any, refusal: BaseException, template: dict[Any, Any]) -> None:
-    """The refusal counts only if the module takes ``template``, which has no defect."""
-    assert isinstance(refusal, CkrAssertionError)
+def _judge_refusal(
+    rs: Any,
+    refusal: CkrAssertionError,
+    template: dict[Any, Any],
+    label: str,
+    *more: Any,
+) -> None:
+    """Judge the refusal of a template that the module should refuse, or may refuse.
+
+    A code about the template, or one of ``more``, is right. Another defined code is an
+    expected failure. The refusal counts only if the module takes ``template``, which has
+    no defect.
+    """
+    if refusal.rv in _NOT_ABOUT_THE_REQUEST:
+        raise refusal
+    reject_or_classify(
+        refusal,
+        {*TEMPLATE_ERRORS, *more},
+        label=f"C_CreateObject:{label}",
+        operation="C_CreateObject",
+        kind="metadata",
+    )
     what = "data object" if template is DATA_OBJECT else "AES key"
     require_import(rs, refusal.rv, template, what)
 
@@ -120,11 +152,8 @@ class TestMalformedAttributes:
                 operation="C_CreateObject",
                 summary="Module accepted invalid CKA_CLASS value 0xDEADBEEF",
             )
-        except AssertionError as e:
-            if _is_template_error(e):
-                _require_import(rs, e, DATA_OBJECT)  # Correct rejection
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(rs, e, DATA_OBJECT, "invalid CKA_CLASS")
 
     def test_empty_value_on_aes_key(self, p11_raw_session: Any) -> None:
         """CKA_VALUE with empty bytes on AES key - must reject or accept."""
@@ -143,11 +172,8 @@ class TestMalformedAttributes:
             # Some modules accept an empty key value - key won't be usable but no crash
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
-        except AssertionError as e:
-            if _is_template_error(e) or is_known_error(e, _BAD_KEY_SIZE):
-                _require_import(rs, e, AES_KEY)  # Correct to reject empty key value
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(rs, e, AES_KEY, "empty AES key value", *_BAD_KEY_SIZE)
 
     def test_wrong_size_aes_value(self, p11_raw_session: Any) -> None:
         """AES key with 7-byte VALUE (not 16/24/32) - must reject or accept."""
@@ -165,11 +191,10 @@ class TestMalformedAttributes:
             )
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
-        except AssertionError as e:
-            if _is_template_error(e) or is_known_error(e, _BAD_KEY_SIZE | {CKR_DATA_LEN_RANGE}):
-                _require_import(rs, e, AES_KEY)  # Correct to reject wrong key size
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(
+                rs, e, AES_KEY, "AES key value of 7 bytes", *_BAD_KEY_SIZE, CKR_DATA_LEN_RANGE
+            )
 
     def test_value_len_zero_on_rsa(self, p11_raw_session: Any) -> None:
         """CKA_VALUE_LEN=0 on RSA key generation must be rejected."""
@@ -189,8 +214,16 @@ class TestMalformedAttributes:
             if _is_key_size_error(e) or is_known_error(e, _BAD_KEY_SIZE):
                 assert isinstance(e, CkrAssertionError)
                 skip_if_not_offered(rs, e.rv, CKM_RSA_PKCS_KEY_PAIR_GEN)  # Correct rejection
-            else:
+            elif is_known_error(e, _NOT_ABOUT_THE_REQUEST):
                 raise
+            else:
+                reject_or_classify(
+                    e,
+                    _BAD_KEY_SIZE,
+                    label="C_GenerateKeyPair:RSA key size 0",
+                    operation="C_GenerateKeyPair",
+                    kind="crypto",
+                )
 
     @pytest.mark.allocation_amplifying
     @pytest.mark.slow
@@ -241,11 +274,8 @@ class TestMalformedAttributes:
                 operation="C_CreateObject",
                 summary="Module accepted object without CKA_CLASS",
             )
-        except AssertionError as e:
-            if _is_template_error(e):
-                _require_import(rs, e, DATA_OBJECT)  # Correct rejection
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(rs, e, DATA_OBJECT, "missing CKA_CLASS")
 
     def test_conflicting_class_and_keytype(self, p11_raw_session: Any) -> None:
         """DATA object with KEY_TYPE attribute must be rejected or ignored."""
@@ -264,11 +294,8 @@ class TestMalformedAttributes:
             # If it succeeds, module ignores KEY_TYPE on DATA - acceptable
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
-        except AssertionError as e:
-            if _is_template_error(e):
-                _require_import(rs, e, DATA_OBJECT)  # Correct to reject this template
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(rs, e, DATA_OBJECT, "data object with a key type")
 
 
 class TestLargeAttributes:
@@ -294,11 +321,8 @@ class TestLargeAttributes:
             )
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
-        except AssertionError as e:
-            if _is_template_error(e) or is_known_error(e, {CKR_DEVICE_MEMORY}):
-                _require_import(rs, e, DATA_OBJECT)  # Acceptable: reject large label
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(rs, e, DATA_OBJECT, "label of 10 KB", CKR_DEVICE_MEMORY)
 
     def test_large_value(self, p11_raw_session: Any) -> None:
         """Large CKA_VALUE (1MB) on data object - must not crash."""
@@ -316,11 +340,8 @@ class TestLargeAttributes:
             )
             assert h != 0
             destroy_quietly(rs.raw, rs.sh, h)
-        except AssertionError as e:
-            if _is_template_error(e) or is_known_error(e, {CKR_DEVICE_MEMORY}):
-                _require_import(rs, e, DATA_OBJECT)  # Acceptable: reject large value
-            else:
-                raise
+        except CkrAssertionError as e:
+            _judge_refusal(rs, e, DATA_OBJECT, "value of 1 MB", CKR_DEVICE_MEMORY)
 
 
 class TestDuplicateAttributes:

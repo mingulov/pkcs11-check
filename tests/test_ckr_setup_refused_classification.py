@@ -322,8 +322,12 @@ class _RefuseFindInit:
 
 
 class _RefuseAttrCreate:
-    def C_CreateObject(self, *args: Any) -> int:  # noqa: N802
+    """It takes no data object and makes no key that could be used instead."""
+
+    def _refuse(self, *args: Any) -> int:
         return 0x06
+
+    C_CreateObject = C_GenerateKey = C_GenerateKeyPair = _refuse
 
 
 class _RefuseAttrSizeQuery:
