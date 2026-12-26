@@ -243,6 +243,7 @@ from pkcs11_check.core.test_selection import (
 )
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
+from pkcs11_check.raw import forbidden_pages, red_zones
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 from pkcs11_check.raw.types_std import (
     CKF_LOGIN_REQUIRED,
@@ -377,6 +378,12 @@ def _check_report_files(
     if set_elsewhere and not _is_on_the_command_line(ctx, "output"):
         text += f" ({_where_set(ctx, 'output')} has no effect)"
     raise ConfigurationError(text)
+
+
+def _say_if_reads_are_not_seen(watch_memory: bool) -> None:
+    """At the end of the run: this system cannot do what the setting asks for."""
+    if watch_memory and (why := forbidden_pages.why_not()):
+        _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to an output were.")
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -5550,6 +5557,7 @@ def _tell_changed_pins() -> bool:
     texts = changed_pins.left(folder)
     for text in texts:
         console.print(f"[red]INCOMPLETE[/red] {escape(text)}", highlight=False, soft_wrap=True)
+    _said_at_the_end.extend(changed_pins.remarks(folder))
     if folder.exists():
         shutil.rmtree(folder, ignore_errors=True)
     return bool(texts)
@@ -6160,6 +6168,7 @@ def test_command(
             "only_slow": only_slow,
             "disabled_baseline_sha256": _disabled_digest,
             "max_sessions": int(settings.max_sessions),
+            "watch_memory": bool(settings.watch_memory),
             "stress_seconds": int(settings.stress_seconds),
             "idle_seconds": int(settings.idle_seconds),
             "skip_unsupported": bool(settings.skip_unsupported),
@@ -6358,6 +6367,7 @@ def test_command(
             targets = list(saved_files)
             run_selection["targets"] = targets
     _say_if_whole_suite(run_selection, case_selection, shard=_shard_requested)
+    _say_if_reads_are_not_seen(settings.watch_memory)
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")

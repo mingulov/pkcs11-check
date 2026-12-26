@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from pkcs11_check.core import changed_pins
 from pkcs11_check.core.call_counters import (
     current_receipts,
     flatten_current,
@@ -460,6 +461,7 @@ def probe_main(
     probe_lines.listen()
     write_protection.tell_parent()
     red_zones.tell_parent()
+    red_zones.watch_memory(red_zones.WATCH_ENV in os.environ, changed_pins.remark)
     without_login.probe_started(os.environ)
     params = ProbeParams.load(sys.argv[1])
     requested_interface = getattr(params, "interface", None)

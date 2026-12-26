@@ -22,6 +22,8 @@ def main() -> None:
     if marker is not None:
         print(f"ECHO_MARKER:{marker}", flush=True)
     print(f"ECHO_PIN_PRESENT:{os.environ.get('_P11CHECK_PIN') is not None}", flush=True)
+    if variable := params.extra.get("variable"):
+        print(f"ECHO_VARIABLE:{variable in os.environ}", flush=True)
     sleep = params.extra.get("sleep")
     if sleep:
         time.sleep(float(sleep))

@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw import known_state, red_zones
+from pkcs11_check.raw import forbidden_pages, known_state, red_zones
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11
 from pkcs11_check.raw.types_std import CK_ATTRIBUTE, CK_ULONG
@@ -27,10 +27,14 @@ SESSION = 7
 LARGE = red_zones.LARGEST + 100
 
 
-@pytest.fixture(autouse=True)
-def _fresh() -> Iterator[None]:
+@pytest.fixture(autouse=True, params=["zones", "pages"])
+def _fresh(request: pytest.FixtureRequest) -> Iterator[None]:
     for reset in (known_state.forget_everything, red_zones.forget_everything):
         reset()
+    if request.param == "pages":
+        if why := forbidden_pages.why_not():
+            pytest.skip(why)
+        red_zones.watch_memory()
     yield
     for reset in (known_state.forget_everything, red_zones.forget_everything):
         reset()

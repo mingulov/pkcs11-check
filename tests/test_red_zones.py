@@ -20,7 +20,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check import plugin
 from pkcs11_check._plugin_report_attach import _attach_classification_to_report
-from pkcs11_check.raw import known_state, metadata_std, red_zones
+from pkcs11_check.raw import forbidden_pages, known_state, metadata_std, red_zones
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11
 from pkcs11_check.raw.pack import attr_bytes, attr_template, attr_ulong, mech_bytes, template
@@ -43,11 +43,16 @@ SESSION = 7
 Buffer = ctypes.c_ubyte * 32
 
 
-@pytest.fixture(autouse=True)
-def _fresh() -> Any:
+@pytest.fixture(autouse=True, params=["zones", "pages"])
+def _fresh(request: pytest.FixtureRequest) -> Any:
+    """All of this holds as well with the checks of `watch_memory`."""
     resets = (C.clear, known_state.forget_everything, red_zones.forget_everything)
     for reset in resets:
         reset()
+    if request.param == "pages":
+        if why := forbidden_pages.why_not():
+            pytest.skip(why)
+        red_zones.watch_memory()
     yield
     for reset in resets:
         reset()
@@ -84,6 +89,11 @@ def _write(pointer: Any, offset: int, count: int = 1) -> None:
     memory = (ctypes.c_ubyte * count).from_address(_address(pointer) + offset)
     for i in range(count):
         memory[i] ^= 0xFF
+
+
+def _set(pointer: Any, count: int) -> None:
+    """Output of a module, whatever was there before."""
+    ctypes.memset(_address(pointer), 0xFF, count)
 
 
 def _digest_that(also: Callable[[Any, Any, Any], object], size: int = 32) -> Any:
@@ -219,7 +229,7 @@ def test_a_correct_call_has_no_finding() -> None:
     """Also if it writes the whole declared buffer, or garbage before an error."""
 
     def digest(_session: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
-        _write(out, 0, out_len[0])
+        _set(out, out_len[0])
         return int(ck.CKR_FUNCTION_FAILED)
 
     out, length = Buffer(), CK_ULONG(32)
@@ -325,7 +335,7 @@ def _attribute_reader(also: Callable[[Any], object]) -> Any:
     def get(_session: int, _object: int, rows: Any, count: int) -> int:
         for i in range(count):
             if rows[i].pValue:
-                _write(rows[i].pValue, 0, 6)
+                _set(rows[i].pValue, 6)
                 also(rows[i])
             rows[i].ulValueLen = 6
         return OK
@@ -366,7 +376,7 @@ def test_an_attribute_may_be_unavailable() -> None:
 
     def get(_session: int, _object: int, given: Any, _count: int) -> int:
         given[0].ulValueLen = unavailable
-        _write(given[1].pValue, 0, 6)
+        _set(given[1].pValue, 6)
         given[1].ulValueLen = 6
         return int(ck.CKR_ATTRIBUTE_SENSITIVE)
 
@@ -483,7 +493,10 @@ def test_a_changed_template_is_found(what: str) -> None:
     finding = _found()
     assert handle.value == 5 and not finding.outside
     argument = "argument 2 (CK_ATTRIBUTE_PTR)"
-    assert finding.where == (argument if what == "type" else f"data that {argument} points to")
+    if what == "type":
+        assert finding.where == argument
+    else:
+        assert finding.where.startswith(f"data that {argument} points to")
 
 
 @pytest.mark.parametrize("offset", [0, 16, 31, 32])
@@ -612,9 +625,10 @@ def test_the_parameter_of_a_message(encrypts: bool, generated: bool, changed: st
     mechanism = make(ck.CKM_AES_GCM) if generated else make(ck.CKM_AES_GCM, bytes(12))
     name = "C_EncryptMessage" if encrypts else "C_DecryptMessage"
 
-    def function(_session: int, parameter: Any, *_rest: Any) -> int:
+    def function(_session: int, parameter: Any, *rest: Any) -> int:
         params = ctypes.cast(parameter, ctypes.POINTER(ck.CK_GCM_MESSAGE_PARAMS))[0]
         _write(getattr(params, changed), 0)
+        _set(rest[-2], 32)
         return OK
 
     params, length = mechanism.params, CK_ULONG(32)
@@ -820,7 +834,10 @@ def test_an_asynchronous_session_gets_the_memory_of_the_caller() -> None:
 
     def digest(_session: int, _data: Any, _size: int, out: Any, _length: Any) -> int:
         seen.append(_address(out))
-        return int(ck.CKR_PENDING) if len(seen) == 1 else OK
+        if len(seen) == 1:
+            return int(ck.CKR_PENDING)
+        _set(out, 32)
+        return OK
 
     def complete(_session: int, _name: Any, result: Any) -> int:
         (ctypes.c_ubyte * 32).from_address(seen[0])[:] = bytes(range(1, 33))
@@ -1013,7 +1030,9 @@ def test_a_probe_tells_its_parent(capsys: pytest.CaptureFixture[str]) -> None:
 def test_the_runner_takes_the_lines_out(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, "_test_file", "test_a.py")
     monkeypatch.setattr(runner, "_test_timeout", None)
-    line = red_zones.LINE + json.dumps(["C_Digest", None, True, "argument 4", "C_Digest wrote", 0])
+    line = red_zones.LINE + json.dumps(
+        ["C_Digest", None, "wrote", "argument 4", "C_Digest wrote", 0]
+    )
     result = run_probe("_echo", {"module_path": "m.so", "marker": f"before\n{line}\nafter"})
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:2] == ["ECHO_MARKER:before", "after"]

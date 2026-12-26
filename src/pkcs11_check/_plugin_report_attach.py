@@ -754,8 +754,53 @@ def _record_accepted_writes(report: Any) -> None:
         write_protection.end_of_test()
 
 
+_OUTPUT_ONLY = "only the output of the call is written"
+_NOT_LATER = "the memory of a call is not used after it"
+#: Reason, kind, label, what was expected, and the section, for each kind of finding.
+#: A write outside a buffer damages the application. A read can end it, or get data that is not for
+#: the module. Of its own data the standard only says which locations receive something, and that
+#: the same call may follow with the same data. Memory that is still in use after a call is named
+#: only where the answer was CKR_PENDING.
+_MEMORY_VERDICTS = {
+    "wrote": ("self_contradiction", "policy", "{function}: {where}", _OUTPUT_ONLY, "5.2"),
+    "wrote later": (
+        "self_contradiction",
+        "policy",
+        "{function}: later use of {where}",
+        _NOT_LATER,
+        "5.6.2",
+    ),
+    "read": (
+        "self_contradiction",
+        "metadata",
+        "{function}: read next to {where}",
+        "only the declared bytes are read",
+        "5.2",
+    ),
+    "read later": (
+        "self_contradiction",
+        "lifecycle",
+        "{function}: later use of {where}",
+        _NOT_LATER,
+        "5.6.2",
+    ),
+    "changed": ("wrong_result", "metadata", "{function}: {where}", _OUTPUT_ONLY, "5.2"),
+    "not written": (
+        "self_contradiction",
+        "metadata",
+        "{function}:output-not-written",
+        "all of the reported output is written",
+        "5.2",
+    ),
+}
+
+
+#: These are only looked for with the setting. Without it, the run shows what the module does alone.
+_NEEDS_THE_SETTING = frozenset({"read", "read later", "wrote later", "not written"})
+
+
 def _record_red_zones(report: Any) -> None:
-    """A write next to a buffer, or to data of the caller, is a finding, however the test ended.
+    """A module used memory that was not for it. That is a finding, however the test ended.
 
     The result of the test itself stays. This comes after every step that may turn a failure
     into a skip or an expected failure.
@@ -765,22 +810,41 @@ def _record_red_zones(report: Any) -> None:
     from pkcs11_check.raw.rv import ckr_name
 
     for finding in red_zones.take_findings():
-        # Outside a buffer it damages the application. Of its own data the standard only says
-        # which locations receive something, and that the same call may follow with the same data.
+        if finding.how == "not written" and _has_said_it(finding):
+            continue
+        reason, kind, label, expected, section = _MEMORY_VERDICTS[finding.how]
+        text = finding.text
+        if finding.how in _NEEDS_THE_SETTING:
+            text += " (P11TEST_WATCH_MEMORY=false runs without this check)"
         classification.record_as(
-            "self_contradiction" if finding.outside else "wrong_result",
-            kind="policy" if finding.outside else "metadata",
-            label=f"{finding.function}: {finding.where}",
+            reason,
+            kind=kind,
+            label=label.format(function=finding.function, where=finding.where),
             operation=finding.function,
             mechanism=finding.mechanism,
             inherit_mechanism=False,
-            expected="only the output of the call is written",
-            actual=ckr_name(finding.rv),
-            spec_ref="PKCS#11 v3.2 Sec.5.2",
-            summary=finding.text,
+            expected=expected,
+            actual=None if "later" in finding.how else ckr_name(finding.rv),
+            spec_ref=f"PKCS#11 v3.2 Sec.{section}",
+            summary=text,
         )
     if getattr(report, "when", None) == "teardown":
         red_zones.end_of_test()
+
+
+def _has_said_it(finding: Any) -> bool:
+    """Whether the test itself failed because of this output. Then what is known goes there."""
+    from pkcs11_check import classification
+
+    for record in classification.get_records():
+        if (
+            record.outcome == "fail"
+            and record.operation == finding.function
+            and record.mechanism in (None, finding.mechanism)
+        ):
+            record.detail = {**(record.detail or {}), "output": finding.text}
+            return True
+    return False
 
 
 def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:

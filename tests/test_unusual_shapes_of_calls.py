@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
-from pkcs11_check.raw import known_state, metadata_std, red_zones
+from pkcs11_check.raw import forbidden_pages, known_state, metadata_std, red_zones
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11
 from pkcs11_check.raw.pack import mech_bytes
@@ -31,11 +31,15 @@ _POINTER = ctypes.sizeof(ctypes.c_void_p)
 _VENDOR = int(ck.CKM_VENDOR_DEFINED) | 0x77
 
 
-@pytest.fixture(autouse=True)
-def _fresh() -> Iterator[None]:
+@pytest.fixture(autouse=True, params=["zones", "pages"])
+def _fresh(request: pytest.FixtureRequest) -> Iterator[None]:
     resets = (C.clear, known_state.forget_everything, red_zones.forget_everything)
     for reset in resets:
         reset()
+    if request.param == "pages":
+        if why := forbidden_pages.why_not():
+            pytest.skip(why)
+        red_zones.watch_memory()
     yield
     for reset in resets:
         reset()

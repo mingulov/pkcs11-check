@@ -1216,7 +1216,7 @@ def _launch_probe(
         env.pop(name, None)
         if value:
             env[name] = value
-    env |= without_login.environment()
+    env |= without_login.environment() | red_zones.environment()
 
     # Probe children ride the receipt channel (coverage + probe sidecar),
     # never the registry: strip the counters identity so a grandchild can
