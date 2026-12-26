@@ -53,6 +53,9 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_PIN_INCORRECT,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_LOCKED,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_NOT_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
@@ -224,13 +227,16 @@ _ABOUT_THE_STATE = frozenset(
 )
 
 
+_A_WRONG_TRY = frozenset({CKR_PIN_INCORRECT, CKR_PIN_INVALID, CKR_PIN_LEN_RANGE, CKR_PIN_LOCKED})
+
+
 def _login_user_while_logged_in(
     rs: Any, p11_config: Any, sh: int, user_type: int, pin: bytes
 ) -> int:
     """C_LoginUser with an empty user name, which the state of the login alone has to refuse.
 
     A module that looks at the name first may count this as a wrong try, like one with nobody
-    logged in. So one refusal is enough here too, and a good login follows it.
+    logged in. So one refusal is enough here too, and a good login follows one about the PIN.
     """
     if _EMPTY_NAME_REFUSED is not None:
         pytest.skip(
@@ -241,6 +247,7 @@ def _login_user_while_logged_in(
     rv = _raw_login_user(rs.raw, sh, user_type, pin, b"")
     if rv not in _ABOUT_THE_STATE:
         _remember_empty_name_refusal(rv)
+    if rv in _A_WRONG_TRY:
         with logged_out(rs, pin, sh=sh):
             pass
     return rv

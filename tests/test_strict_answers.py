@@ -90,6 +90,7 @@ def _second_login_with_a_name(monkeypatch: pytest.MonkeyPatch, code: int) -> Non
         _raw_logout=gives(int(ck.CKR_OK)),
         open_in_place=gives(2),
         close_session_quietly=gives(None),
+        guard_user_lockout=gives(None),
     )
     raw = SimpleNamespace(available_function_names=lambda: frozenset({"C_LoginUser"}))
     v30_session.TestLoginLogoutCycle().test_double_login_rejected(
