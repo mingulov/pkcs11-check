@@ -360,6 +360,8 @@ ASSUMED_MISSING = "assumed_missing"
 MOST_DATA = "most_data"
 #: A verdict assumes that no earlier file did this operation with ``size`` or more data.
 ASSUMED_LIMIT = "assumed_limit"
+#: A skip for a missing flag assumes that no earlier file had this function take the mechanism.
+ASSUMED_UNUSED = "assumed_unused"
 
 _request_log: _RequestLog | None = None
 

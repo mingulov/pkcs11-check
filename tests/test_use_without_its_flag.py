@@ -13,6 +13,9 @@ import pytest
 
 from pkcs11_check import _plugin_report_attach as attach
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.core import request_history
+from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.raw import recipes, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.metadata_std import FUNCTION_SIGNATURES
@@ -22,6 +25,8 @@ from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
 from pkcs11_check.testcases._probes import session as probe_session
 from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe, refused_call_from
 from tests._scripted_objects import through_the_call_layer
+from tests.test_request_history import _load, _run_plain, _verdicts
+from tests.test_request_history import _run as _run_files
 
 INVALID, OK = int(ck.CKR_MECHANISM_INVALID), int(ck.CKR_OK)
 CBC, GCM = int(ck.CKM_AES_CBC), int(ck.CKM_AES_GCM)
@@ -344,3 +349,120 @@ def test_a_probe_asks_for_the_flag_itself(
         raise told
 
     assert _run(parent, None)[0] == outcome  # the parent has no session
+
+
+# --- Several test files ------------------------------------------------------------------
+
+_USES = """
+import json, pytest
+from pkcs11_check.classification import xfail_as
+from pkcs11_check.raw import rv
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases._unjudged_refusal import note_uses_in_probe
+
+INVALID, CBC, GCM = ck.CKR_MECHANISM_INVALID, int(ck.CKM_AES_CBC), int(ck.CKM_AES_GCM)
+
+class Token:
+    def has_mechanism_flag(self, mechanism, flag):
+        return False
+
+@pytest.fixture
+def p11_raw_session():
+    return Token()
+
+def in_a_probe(path, function, code):
+    row = ["module", function, int(code), 1, CBC]
+    path.write_text(json.dumps({"call_counters": [row]}), encoding="utf-8")
+    note_uses_in_probe(str(path))
+
+def refuse(function, mechanism):
+    rv.refused_mechanisms.add((function, mechanism))
+    xfail_as("not_operational", label="a use", operation=function, expected=ck.CKR_OK,
+             actual=INVALID, summary="a use is refused")
+"""
+_ACCEPTS_USES = """
+def test_accepted(tmp_path):
+    rv.note_accepted(rv.Asked("C_SignInit", CBC))
+    in_a_probe(tmp_path / "one", "C_DeriveKey", ck.CKR_OK)
+"""
+_REFUSES_USES = """
+def test_same(p11_raw_session): refuse("C_SignInit", CBC)
+def test_same_in_a_probe(p11_raw_session, tmp_path):
+    in_a_probe(tmp_path / "one", "C_DeriveKey", INVALID)
+    refuse("C_DeriveKey", CBC)
+def test_other_function(p11_raw_session): refuse("C_EncryptInit", CBC)
+def test_other_mechanism(p11_raw_session): refuse("C_SignInit", GCM)
+"""
+_FOUND = {
+    "test_same": "xfailed",
+    "test_same_in_a_probe": "xfailed",
+    "test_other_function": "skipped",
+    "test_other_mechanism": "skipped",
+}
+
+
+def _uses(folder: Path, *texts: str) -> list[str]:
+    folder.mkdir()
+    files = [folder / f"test_{name}.py" for name, _text in zip("ab", texts, strict=False)]
+    for file, text in zip(files, texts, strict=True):
+        file.write_text(_USES + text, encoding="utf-8")
+    # The plugin judges only tests of the framework itself, so these have to pass for some.
+    own = "from pkcs11_check import plugin\nplugin._is_testcase_item = lambda item: True\n"
+    (folder / "conftest.py").write_text(own, encoding="utf-8")
+    return [str(file) for file in files]
+
+
+def _found(out: Path) -> tuple[dict[str, str], str]:
+    results = _load(out / "results.json")
+    verdicts = _verdicts(results, out / "report.jsonl")
+    summary = results["summary"]
+    assert not summary["failed"]
+    told = list(verdicts.values())
+    assert [summary[each] for each in ("xfailed", "skipped")] == [
+        told.count(each) for each in ("xfailed", "skipped")
+    ]
+    found = {name.rpartition("::")[2]: outcome for name, outcome in verdicts.items()}
+    found.pop("test_accepted", None)
+    return found, json.dumps(results)
+
+
+def test_one_file_that_accepts_and_refuses(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    assert _run_files(out, _uses(tmp_path / "suite", _ACCEPTS_USES + _REFUSES_USES))[0] == 0
+    assert _found(out)[0] == _FOUND
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_an_earlier_file_that_had_the_use_makes_the_skip_an_expected_failure(
+    tmp_path: Path, workers: int
+) -> None:
+    """The result does not depend on whether one process ran both."""
+    out = tmp_path / "out"
+    files = _uses(tmp_path / "suite", _ACCEPTS_USES, _REFUSES_USES)
+    assert _run_files(out, files, workers)[0] == 0
+    found, told = _found(out)
+    assert found == _FOUND
+    assert "CKF_SIGN is not set; the module accepted this use earlier in this run, in " in told
+    assert "test_a.py::test_accepted" in told
+
+
+def test_a_later_file_changes_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _run_files(out, _uses(tmp_path / "suite", _REFUSES_USES, _ACCEPTS_USES))
+    assert set(_found(out)[0].values()) == {"skipped"}
+
+
+def test_so_it_is_in_one_process_and_with_shards(tmp_path: Path) -> None:
+    files = _uses(tmp_path / "suite", _ACCEPTS_USES, _REFUSES_USES)
+    outs = [tmp_path / "shard0", tmp_path / "shard1"]
+    for out, file in zip(outs, files, strict=True):
+        assert _run_files(out, [file])[0] == 0
+    merge_shard_dirs(outs, tmp_path / "merged")
+    assert _found(tmp_path / "merged")[0] == _FOUND
+    plain = tmp_path / "plain"
+    _run_plain(plain, *files)
+    log = plain / "report.jsonl"
+    before = log.read_bytes()
+    assert not request_history.settle_log(log) and log.read_bytes() == before
+    postprocess_jsonl_to_unified(log, plain / "results.json")
+    assert _found(plain)[0] == _FOUND

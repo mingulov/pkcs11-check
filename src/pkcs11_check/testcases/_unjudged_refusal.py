@@ -21,8 +21,10 @@ from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.probe_lines import take_only
 from pkcs11_check.raw.rv import (
     ABOUT_OBJECTS,
+    ASSUMED_UNUSED,
     Asked,
     CkrAssertionError,
+    Kind,
     ObjectCall,
     ckr_name,
     ever_accepted,
@@ -30,6 +32,7 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
     note_accepted,
     note_kind_accepted,
+    note_request,
     note_works,
     refusal_name,
     refused_mechanisms,
@@ -211,8 +214,10 @@ def lacks_flag_for(function: str | None, mechanism: int, has_flag: HasFlag) -> s
     flag = FLAG_OF_FUNCTION.get(function or "")
     if flag is None or has_flag(mechanism, flag) is not False:
         return None
-    if function not in _STARTS_USE and same_was_accepted((_USED_IN_PROBE, function, mechanism)):
+    uses: tuple[Kind, ...] = ((function, mechanism), (_USED_IN_PROBE, function, mechanism))
+    if not ever_accepted.isdisjoint(uses):
         return None
+    note_request(ASSUMED_UNUSED, *uses)
     return (
         f"{function}: the token does not offer {ckm_name(mechanism)} for this, "
         f"{mechanism_flag_name(flag)} is not set"
@@ -230,15 +235,12 @@ def refused_without_flag(record: Classification | None, has_flag: HasFlag) -> st
     uses: tuple[Asked, ...] = getattr(record, REFUSED_USES, ())
     reasons: list[str] = []
     for use in uses:
-        if use.mechanism is None or use[:2] in ever_accepted:
+        if use.mechanism is None:
             return None
         reason = lacks_flag_for(use.function, use.mechanism, has_flag)
         if reason is None:
             return None
         reasons.append(reason)
-    # This also notes the assumption, for the comparison with earlier files.
-    if any([was_accepted(use, int(CKR_MECHANISM_INVALID)) for use in uses]):
-        return None
     return "; ".join(reasons) or None
 
 
