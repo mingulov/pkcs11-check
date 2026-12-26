@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -51,6 +52,17 @@ from pkcs11_check.testcases._probes.finalize_live_threads import (
     _run_case,
     _worker,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_thread_outlives_its_test() -> Iterator[None]:
+    """A worker that ends late would print into the next test. Some tests block theirs."""
+    before = set(threading.enumerate())
+    yield
+    until = time.monotonic() + 1
+    for thread in set(threading.enumerate()) - before:
+        thread.join(timeout=max(0.0, until - time.monotonic()))
+
 
 _STILL_ALIVE_DRIVER = (
     "import threading\n"

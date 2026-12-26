@@ -32,6 +32,9 @@ from pkcs11_check._plugin_finalize import (
 from pkcs11_check._plugin_finalize import (
     _TeardownFinalizeTimeoutError as _TeardownFinalizeTimeoutError,
 )
+from pkcs11_check._plugin_finalize import (
+    unload_at_exit as unload_at_exit,
+)
 from pkcs11_check._plugin_keywords import restore_keyword, select_by_keyword
 from pkcs11_check._plugin_report_attach import (
     _RV_TRACE_RAW_SOURCES as _RV_TRACE_RAW_SOURCES,
@@ -260,6 +263,9 @@ from pkcs11_check._plugin_state import (
 )
 from pkcs11_check._plugin_state import (
     _TEARDOWN_FINALIZED as _TEARDOWN_FINALIZED,
+)
+from pkcs11_check._plugin_state import (
+    _UNLOAD_WANTED as _UNLOAD_WANTED,
 )
 from pkcs11_check._plugin_state import (
     _has_dynamic_markers as _has_dynamic_markers,
@@ -740,17 +746,22 @@ def register_cli_vendor_mechanisms(specs: list[str] | None) -> dict[int, str]:
     return mapping
 
 
-def _watch_memory(config: pytest.Config) -> None:
-    """The buffers of the calls of this run stand next to pages that nobody may touch."""
+def _use_settings(config: pytest.Config) -> None:
+    """The settings that hold for the whole process.
+
+    The buffers of the calls of this run stand next to pages that nobody may touch, and the
+    module leaves the memory at the end.
+    """
     from pkcs11_check.config import ConfigurationError
     from pkcs11_check.config_layers import load_selection_config
     from pkcs11_check.raw import red_zones
 
     try:
-        wanted = load_selection_config().watch_memory
+        settings = load_selection_config()
     except ConfigurationError:
         return  # the fixture with the settings says what is wrong
-    red_zones.watch_memory(wanted, changed_pins.remark)
+    config.stash[_UNLOAD_WANTED] = settings.unload_module
+    red_zones.watch_memory(settings.watch_memory, changed_pins.remark)
     config.add_cleanup(lambda: red_zones.watch_memory(False))
 
 
@@ -807,7 +818,7 @@ def pytest_configure(config: pytest.Config) -> None:
                 with contextlib.suppress(OSError, ValueError):
                     log._write_json_data(record)
 
-        _watch_memory(config)
+        _use_settings(config)
         share_requests(write, os.environ.get(WORKER_ENV, ""))
         share_objects(durability_dir(), os.environ.get(WORKER_ENV, ""))
 
@@ -1286,6 +1297,7 @@ def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
+    unload_at_exit(config)
     child_progress.end()
 
 

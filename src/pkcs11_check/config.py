@@ -131,6 +131,10 @@ class P11TestConfig(BaseSettings):
     # buffer" in docs/probe-soundness.md.
     watch_memory: bool = True
 
+    # Each test process takes the module out of memory after its last test and C_Finalize, as
+    # programs with plug-ins do. See "The module leaves the memory" in docs/file-isolation.md.
+    unload_module: bool = True
+
     # Tests with several threads or processes repeat their work for so long; 0: a few rounds.
     stress_seconds: int = Field(default=0, ge=0)
     # One test makes no call for so long and then looks whether anything is lost; 0: skipped.

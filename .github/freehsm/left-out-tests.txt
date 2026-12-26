@@ -62,3 +62,4 @@ src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test
 src/pkcs11_check/testcases/test_template_attribute_readback.py::TestTemplateAttributeReadback::test_read_back[CKA_WRAP_TEMPLATE]
 src/pkcs11_check/testcases/test_template_attribute_readback.py::TestTemplateAttributeReadback::test_read_back[CKA_UNWRAP_TEMPLATE]
 src/pkcs11_check/testcases/test_template_attribute_readback.py::TestTemplateAttributeReadback::test_read_back[CKA_DERIVE_TEMPLATE]
+src/pkcs11_check/testcases/test_finalize_live_threads.py::TestUnloadAfterFinalize::test_unload_with_an_idle_thread

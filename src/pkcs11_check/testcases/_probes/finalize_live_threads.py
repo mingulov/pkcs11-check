@@ -13,6 +13,11 @@ flight) -> ``FINALIZE_ENTER`` + ``C_Finalize`` + ``FINALIZE_RV`` (main leg)
 or release + join first (join-first control) -> join against one shared
 deadline (``THREAD_TIMEOUT`` on miss) -> terminal ``OK``.
 
+With ``unload`` the module leaves the memory right after ``C_Finalize``
+(``UNLOAD_ENTER``, ``UNLOADED:<0|1>``): before the idle threads end, or with
+the join-first control after that. The control then loads it once more and
+makes a few calls (``LOADED_AGAIN``).
+
 The child prints DATA only (I4): every terminal state is a marker line and
 exit 0, except child-reported stuck workers (exit 3, already attributed by
 markers -- via ``os._exit`` after the coverage proof is written, so stuck
@@ -46,6 +51,8 @@ from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
     CK_TOKEN_INFO,
+    CK_TRUE,
+    CK_ULONG,
     CKA_TOKEN,
     CKF_DIGEST,
     CKF_GENERATE,
@@ -456,6 +463,40 @@ def _join_workers(
     return [thread.name for thread in threads if thread.is_alive()]
 
 
+#: So long the process waits after the unload: a thread that the module itself left behind runs
+#: into the missing code then, and not into the code that is loaded again.
+_AFTER_THE_UNLOAD_SECONDS = 0.3
+
+
+def _unload(raw: RawPKCS11) -> None:
+    """Take the module out of memory, and say whether it left."""
+    _say("UNLOAD_ENTER")
+    _say(f"UNLOADED:{int(raw.unload_library())}")
+    time.sleep(_AFTER_THE_UNLOAD_SECONDS)
+
+
+def _load_again(raw: RawPKCS11, interface: str, args: CK_C_INITIALIZE_ARGS) -> None:
+    """Load the module once more. It has to work as after the first time."""
+    try:
+        raw.load_library_again(interface)
+    except (OSError, RuntimeError) as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            raise
+        _say(f"AGAIN_REFUSED:load:{' '.join(str(exc).split())}")
+        return
+    count = CK_ULONG()
+    for function, given in (
+        ("C_Initialize", (ctypes.byref(args),)),
+        ("C_GetSlotList", (CK_TRUE, None, ctypes.byref(count))),
+        ("C_Finalize", (None,)),
+    ):
+        rv = int(getattr(raw, function)(*given))
+        if rv != int(CKR_OK):
+            _say(f"AGAIN_REFUSED:{function}:0x{rv:08x}")
+            return
+    _say("LOADED_AGAIN")
+
+
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     raw = ctx.raw
     try:
@@ -464,6 +505,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         workers = 0
     join_first = bool(extra.get("join_first", False))
     throwaway = bool(extra.get("throwaway", False))
+    unload = bool(extra.get("unload", False))
     if workers <= 0:
         emit_harness_error(
             ValueError(f"bad workers param {extra.get('workers')!r}"),
@@ -637,12 +679,17 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         _say("FINALIZE_ENTER")
         finalize_rv = int(raw.C_Finalize(None))
         _say(f"FINALIZE_RV=0x{finalize_rv:08x}")
+        if unload and finalize_rv == int(CKR_OK):
+            _unload(raw)
+            _load_again(raw, ctx.interface, args)
         _say("OK")
         return
 
     _say("FINALIZE_ENTER")
     finalize_rv = int(raw.C_Finalize(None))
     _say(f"FINALIZE_RV=0x{finalize_rv:08x}")
+    if unload and finalize_rv == int(CKR_OK):
+        _unload(raw)
     release.set()
     stuck = _join_workers(threads)
     if stuck:

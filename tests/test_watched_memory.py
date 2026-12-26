@@ -826,7 +826,7 @@ def test_the_setting_decides(
     red_zones.watch_memory(not wanted)
     monkeypatch.setenv("P11TEST_WATCH_MEMORY", str(int(wanted)))
     ends: list[Callable[[], object]] = []
-    plugin._watch_memory(SimpleNamespace(add_cleanup=ends.append))  # type: ignore[arg-type]
+    plugin._use_settings(SimpleNamespace(add_cleanup=ends.append, stash={}))  # type: ignore[arg-type]
     # A probe fills its outputs on every system.
     assert bool(red_zones.environment()) == wanted
     red_zones._stop_watching(OSError(38, "mincore"))

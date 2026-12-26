@@ -6,13 +6,17 @@ Moved verbatim from plugin.py (god-module split, 2026-07-17); hooks stay in plug
 
 from __future__ import annotations
 
+import contextlib
+import os
 import signal
+import sys
 import threading
 from collections import Counter
 from typing import Any
 
 import pytest
 
+from pkcs11_check._plugin_state import _MAY_UNLOAD, _UNLOAD_WANTED
 from pkcs11_check._plugin_state import (
     _P11_MODULE as _P11_MODULE,
 )
@@ -27,6 +31,7 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, ctypes_access_violation_code
+from pkcs11_check.raw.api import unload_all
 from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
@@ -128,6 +133,8 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
                 signal.signal(signal.SIGALRM, previous_handler)
 
     record_cleanup_outcome(KIND_MODULE_FINALIZE, rv=rv, outcome=outcome, error=error)
+    child_progress.note_closing("exit")
+    config.stash[_MAY_UNLOAD] = outcome == "ok"
 
     record: dict[str, Any] = {
         "$report_type": "TeardownFinalize",
@@ -146,6 +153,25 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
     if report_log_plugin is not None and hasattr(report_log_plugin, "_write_json_data"):
         report_log_plugin._write_json_data(record)
     return outcome
+
+
+def unload_at_exit(config: pytest.Config) -> None:
+    """Take the module out of memory, as the last step of a test process of the command.
+
+    All results are written by then. A crash here, or in a thread that the module left behind,
+    changes none of them: the parent reports it as a finding of its own, with this step. pytest
+    in a process of somebody else does not do it, and neither does ``--isolation none``: that
+    process still has to write its reports.
+    """
+    if os.environ.get("PKCS11_CHECK_UNIT_CHILD") != "1" or not (
+        config.stash.get(_UNLOAD_WANTED, False) and config.stash.get(_MAY_UNLOAD, False)
+    ):
+        return
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()  # pytest's last lines are still in it
+    child_progress.note_closing("unload")
+    child_progress.note_closing("unloaded" if unload_all() else "exit")
 
 
 def _build_provisioning_report(counts: Counter[tuple[str, str]]) -> dict[str, Any]:

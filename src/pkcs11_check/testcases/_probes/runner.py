@@ -1084,6 +1084,7 @@ def run_probe(
     watch_memory: bool = False,
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> ProbeResult:
     """Launch a probe (see ``_launch_probe``) with the limit that applies to it.
 
@@ -1096,6 +1097,8 @@ def run_probe(
     has taken a lot, and after ``HUNG_PROBE_TIMEOUT_SECONDS`` less than that is enough. The
     same limit holds where memory cannot be measured, and after another such probe of the file
     got nowhere. Otherwise the call has the common limit: it may only be slow.
+
+    ``env`` holds environment variables for this child only.
     """
     launch = partial(
         _launch_probe,
@@ -1105,6 +1108,7 @@ def run_probe(
         pins_after=pins_after,
         coverage=coverage,
         interface=interface,
+        more_env=env or {},
     )
     if timeout is not None:
         return launch(timeout=timeout)
@@ -1153,6 +1157,7 @@ def _launch_probe(
     watch_memory_after: float | None = None,
     coverage: Literal["session", "raw"] = "session",
     interface: str | None = None,
+    more_env: Mapping[str, str] | None = None,
 ) -> ProbeResult:
     """Launch a _probes module in a subprocess and return its result.
 
@@ -1174,6 +1179,7 @@ def _launch_probe(
             (``ingest_raw_subprocess_coverage``) — Invariant I6.
         interface: Explicit PKCS#11 interface selector to serialize into the child params.
             An existing, different selector is rejected before the child is launched.
+        more_env: Environment variables for this child only, for example of the C library.
 
     Returns:
         :class:`ProbeResult` with ``returncode``, ``stdout``, ``stderr``.
@@ -1207,7 +1213,7 @@ def _launch_probe(
         serialized_params["interface"] = normalized_existing
     payload = ProbeParams.dump(serialized_params)  # raises PinInParamsError on PIN keys (I3)
 
-    env = dict(os.environ)
+    env = dict(os.environ) | dict(more_env or {})
     if pin is not None:
         env["_P11CHECK_PIN"] = pin
     else:

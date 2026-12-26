@@ -6,7 +6,11 @@
  *   healthy | returned-error | abrupt | abrupt-init | hang | exit0-close | exit0-finalize
  *   | segv-close (SIGSEGV in C_CloseSession) | error-finalize (C_Finalize
  *   returns CKR_FUNCTION_FAILED) | segv-exit (destructor SIGSEGV
- *   at process exit, after C_Finalize)
+ *   at process exit, after C_Finalize) | random (C_GenerateRandom works)
+ *   | random-thread-data (and leaves data with a destructor of this module in
+ *   the thread, POSIX) | random-only-once (C_Initialize fails when the module
+ *   is loaded again after C_Finalize, POSIX) | random-segv-exit (as segv-exit)
+ *   | random-own-thread (C_Initialize starts a thread that C_Finalize does not stop, POSIX)
  * Not shipped provider content and not a reference implementation.
  */
 #include <signal.h>
@@ -19,6 +23,7 @@
  * alignment here makes every CK_* layout mismatch on Windows. */
 #pragma pack(push, 1)
 #else
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -88,12 +93,35 @@ static CK_RV not_supported(void) { return CKR_FUNCTION_NOT_SUPPORTED; }
  * C_Finalize already returned OK. Mode is read at exit time so a test can
  * arm it after preflight (preflight children must stay healthy). */
 __attribute__((destructor)) static void segv_at_exit(void) {
-    if (mode_is("segv-exit")) crash_now();
+    if (mode_is("segv-exit") || mode_is("random-segv-exit")) crash_now();
 }
+
+#ifndef _WIN32
+/* No usleep() here alone: the code of this module has to run again and again. */
+static volatile unsigned long own_thread_rounds;
+static void *own_thread(void *unused) {
+    (void)unused;
+    for (;;) {
+        own_thread_rounds++;
+        usleep(1000);
+    }
+    return NULL;
+}
+static void start_own_thread(void) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, own_thread, NULL) == 0) pthread_detach(thread);
+}
+#endif
 
 CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
     (void)pInitArgs;
     if (mode_is("abrupt-init")) die_in_call();
+#ifndef _WIN32
+    if (mode_is("random-own-thread")) start_own_thread();
+#endif
+    if (mode_is("random-only-once") && getenv("PKCS11_CONTRACT_FIXTURE_FINALIZED")) {
+        return CKR_FUNCTION_FAILED;
+    }
     return CKR_OK;
 }
 
@@ -101,6 +129,34 @@ CK_RV C_Finalize(CK_VOID_PTR pLockedLibrary) {
     (void)pLockedLibrary;
     if (mode_is("exit0-finalize")) exit(0);
     if (mode_is("error-finalize")) return CKR_FUNCTION_FAILED;
+#ifndef _WIN32
+    setenv("PKCS11_CONTRACT_FIXTURE_FINALIZED", "1", 1);
+#endif
+    return CKR_OK;
+}
+
+#ifndef _WIN32
+static pthread_key_t thread_key;
+static pthread_once_t thread_key_once = PTHREAD_ONCE_INIT;
+static void end_of_thread(void *data) { free(data); }
+static void make_thread_key(void) { pthread_key_create(&thread_key, end_of_thread); }
+#endif
+
+CK_RV C_GenerateRandom(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pRandomData, CK_ULONG ulRandomLen) {
+    (void)hSession;
+    const char *mode = getenv("PKCS11_CONTRACT_FIXTURE_MODE");
+    if (mode == NULL || strncmp(mode, "random", 6) != 0) {
+        return CKR_FUNCTION_NOT_SUPPORTED;
+    }
+    for (CK_ULONG i = 0; i < ulRandomLen; i++) pRandomData[i] = (CK_BYTE)(i * 7 + 1);
+#ifndef _WIN32
+    /* The fault: the key is never deleted, so the thread calls end_of_thread() when it ends,
+     * also when this module is no longer in memory. */
+    if (mode_is("random-thread-data")) {
+        pthread_once(&thread_key_once, make_thread_key);
+        if (pthread_getspecific(thread_key) == NULL) pthread_setspecific(thread_key, malloc(16));
+    }
+#endif
     return CKR_OK;
 }
 
@@ -265,7 +321,7 @@ static CK_FUNCTION_LIST_3_0 function_list = {
         (CK_C_UnwrapKey)not_supported,
         (CK_C_DeriveKey)not_supported,
         (CK_C_SeedRandom)not_supported,
-        (CK_C_GenerateRandom)not_supported,
+        C_GenerateRandom,
         (CK_C_GetFunctionStatus)not_supported,
         (CK_C_CancelFunction)not_supported,
         (CK_C_WaitForSlotEvent)not_supported,

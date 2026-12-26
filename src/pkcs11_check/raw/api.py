@@ -19,6 +19,7 @@ from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 from . import known_state, metadata_std, operations, red_zones, types_std, without_login
+from ._platform import close_library, is_library_loaded
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .pack import has_data
 from .rv import (
@@ -642,6 +643,21 @@ class MissingExportError(RuntimeError):
         self.symbol = symbol
 
 
+#: Every object of this process that has its library open. Python itself never closes one.
+_with_a_library: list[RawPKCS11] = []
+
+
+def unload_all() -> bool | None:
+    """Close every library that this process opened here. Return whether all left the memory.
+
+    None: no library was open.
+    """
+    paths = {raw.library_path for raw in _with_a_library if raw.library_path is not None}
+    for raw in tuple(_with_a_library):
+        raw.unload_library()  # one library may be open several times: it leaves with the last
+    return not any(map(is_library_loaded, paths)) if paths else None
+
+
 class RawPKCS11:
     """Raw ctypes access to PKCS#11 C_* functions."""
 
@@ -872,6 +888,26 @@ class RawPKCS11:
         address = cast(table, c_void_p).value if bool(table) else None
         return rv, address
 
+    def unload_library(self) -> bool:
+        """Close the library once, as it was opened once. Return whether it left the memory.
+
+        It stays if something else has it open, or if it keeps itself loaded. After this only
+        `load_library_again` may be called.
+        """
+        if self._lib is None or self.library_path is None:
+            raise RuntimeError("the library is not loaded")
+        _with_a_library.remove(self)
+        handle, self._lib = self._lib._handle, None
+        self._funcs.clear()
+        close_library(handle)
+        return not is_library_loaded(self.library_path)
+
+    def load_library_again(self, interface: str = "auto") -> None:
+        """Load the library after `unload_library`. The counts of the calls go on."""
+        if self._lib is not None or self.library_path is None:
+            raise RuntimeError("the library is loaded")
+        self._load_from_lib(self.library_path, interface)
+
     def _load_from_lib(self, lib_path: str, interface: str = "auto") -> None:
         if interface not in _SUPPORTED_INTERFACES:
             msg = f"Unknown interface {interface!r}; must be one of {_SUPPORTED_INTERFACES}"
@@ -884,6 +920,7 @@ class RawPKCS11:
         if directory is not None and sys.platform == "win32":
             self._dll_dir_handles.append(os.add_dll_directory(directory))
         self._lib = ctypes.CDLL(lib_path)
+        _with_a_library.append(self)
 
         get_interface: Any | None = None
         try:

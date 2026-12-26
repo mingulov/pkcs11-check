@@ -15,7 +15,7 @@ import os
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 _WINDOWS = os.name == "nt"
 
@@ -24,6 +24,11 @@ PROGRESS_ENV = "PKCS11_CHECK_PROGRESS_FILE"
 #: Report record of a process that ended early. ``nodeid`` is the test that was running, if one
 #: was; ``module_loaded`` says that the process had begun to load the module.
 CUT_OFF_TYPE = "ProcessCutOff"
+
+
+#: What the process does after its last test. "unloaded" is the rest, without the module, and
+#: "exit" the rest with the module still in memory.
+ClosingStep = Literal["C_Finalize", "unload", "unloaded", "exit"]
 
 
 class _Progress:
@@ -99,7 +104,12 @@ def module_was_loaded() -> bool:
 
 def note_after_tests() -> None:
     """Say that no test is left: the parent now gives the process a limit of its own."""
-    _progress.save(after_tests=True)
+    _progress.save(after_tests=True, closing="C_Finalize")
+
+
+def note_closing(step: ClosingStep) -> None:
+    """Say which step of its end the process begins. A crash there is no test's."""
+    _progress.save(closing=step)
 
 
 def _read(path: Path) -> Any:
@@ -126,6 +136,12 @@ def read_progress(path: Path) -> dict[str, Any]:
 def after_tests(path: Path) -> bool:
     """Parent side, while the process runs: whether :func:`note_after_tests` was said."""
     return read_progress(path).get("after_tests") is True
+
+
+def closing_step(path: Path) -> ClosingStep | None:
+    """Parent side: the last step that :func:`note_closing` told, or None with tests left."""
+    step = read_progress(path).get("closing")
+    return step if step in get_args(ClosingStep) else None
 
 
 def end() -> None:
