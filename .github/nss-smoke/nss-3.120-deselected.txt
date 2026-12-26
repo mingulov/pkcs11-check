@@ -1,0 +1,9 @@
+# Added for the run with the NSS 3.120 of Ubuntu 26.04 only. NSS 3.135 passes these.
+# C_SignInit without a parameter for mechanisms that need one ends with SIGSEGV.
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[RC2_MAC]
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[AES_MAC_GENERAL]
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[CAMELLIA_MAC_GENERAL]
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[CDMF_MAC_GENERAL]
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES3_MAC_GENERAL]
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES_MAC_GENERAL]
+src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[SEED_MAC_GENERAL]

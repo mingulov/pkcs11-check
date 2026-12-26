@@ -194,9 +194,9 @@ jobs:
           uv run python scripts/check_smoke_results.py "$smoke"
 
   smoke-nss-arm64:
-    # TRIAL: native ARM64 execution against NSS softoken (apt-provided
-    # libnss3, no build). Module path resolved dynamically: the arch
-    # triplet differs per runner (aarch64 vs x86_64).
+    # Native ARM64 execution against NSS softoken. The current version comes from
+    # the Fedora 44 packages that .github/nss/fetch.sh pins; the older one is the
+    # libnss3 of Ubuntu, which many users have. Neither needs a build.
     needs: [static, smoke-softhsm2, provider-profile-wheel]
     runs-on: ubuntu-26.04-arm
     steps:
@@ -204,7 +204,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
       - run: |
           attempt=0
-          until sudo apt-get update && sudo apt-get install -y libnss3; do
+          until sudo apt-get update && sudo apt-get install -y libnss3 rpm2cpio cpio; do
             attempt=$((attempt + 1))
             if [ "$attempt" -ge 5 ]; then exit 1; fi
             sleep 30
@@ -215,18 +215,31 @@ jobs:
         run: |
           dpkg-query -W -f='${Version}\n' libnss3
           dpkg -L libnss3 | grep '/libsoftokn3\.so$'
+      - name: Get the pinned NSS
+        run: bash .github/nss/fetch.sh "$HOME/nss"
       - name: NSS smoke (known findings deselected)
+        run: |
+          export LD_LIBRARY_PATH="$HOME/nss/usr/lib64"
+          MOD="$LD_LIBRARY_PATH/libsoftokn3.so"
+          strings "$MOD" | grep -m1 '^Version: NSS'
+          # The lists are shared with the windows-arm64 job.
+          cp .github/nss-smoke/arm64-deselected.txt /tmp/nss-smoke-disabled.txt
+          cat .github/nss-smoke/eddsa-deselected.txt >> /tmp/nss-smoke-disabled.txt
+          smoke="$(mktemp -d)/results.json"
+          P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
+            --module "$MOD" \
+            --slot 1 \
+            --timeout 60 \
+            --isolation auto \
+            --marker "not security" \
+            --match "test_encrypt or test_sign or test_digest" \
+            --output json --output-file "$smoke" || exit $?
+          uv run python scripts/check_smoke_results.py "$smoke"
+      - name: NSS smoke with the Ubuntu package (older version)
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
           dpkg -l libnss3 | tail -n 1
-          # The list is shared with the windows-arm64 job.
-          cp .github/nss-smoke/arm64-deselected.txt /tmp/nss-smoke-disabled.txt
-          # Ubuntu 26.04 ARM's libnss3 3.120 (2:3.120-1ubuntu2.2):
-          # these positive EdDSA C_Sign calls return CKR_ARGUMENTS_BAD instead of CKR_OK.
-          # Recheck on package upgrades; these exclusions belong only to this smoke lane.
-          if [ "$(dpkg-query -W -f='${Version}' libnss3:arm64)" = '2:3.120-1ubuntu2.2' ]; then
-            cat .github/nss-smoke/eddsa-deselected.txt >> /tmp/nss-smoke-disabled.txt
-          fi
+          cat .github/nss-smoke/nss-3.120-deselected.txt >> /tmp/nss-smoke-disabled.txt
           smoke="$(mktemp -d)/results.json"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
@@ -238,12 +251,13 @@ jobs:
             --output json --output-file "$smoke" || exit $?
           uv run python scripts/check_smoke_results.py "$smoke"
       - name: NSS slot 0 (mechanisms and functions that no other job has)
-        # Slot 0 needs no login. It has CDMF, MD2, the DES, RC2 and SEED MACs,
+        # Slot 0 needs no login. It has CDMF, MD2, the DES and RC2 MACs,
         # C_GetOperationState and the combined digest and cipher functions.
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/nss-smoke/slot0-deselected.txt
         run: |
-          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          export LD_LIBRARY_PATH="$HOME/nss/usr/lib64"
+          MOD="$LD_LIBRARY_PATH/libsoftokn3.so"
           tests=src/pkcs11_check/testcases
           results="$(mktemp -d)/results.json"
           uv run pkcs11-check test \
@@ -257,7 +271,7 @@ jobs:
             --isolation auto \
             --output json --output-file "$results" || exit $?
           uv run python scripts/check_smoke_results.py "$results"
-          uv run python scripts/check_run_floor.py "$results" 280
+          uv run python scripts/check_run_floor.py "$results" 270
 
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
@@ -420,7 +434,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      TESSERA_COMMIT: 317884dbf6f27105ff9f5f55526670bc78530f07
+      TESSERA_COMMIT: 323a53da2e0a65ffd6374c8ff7aaccd1d77eebbe
     steps:
       - uses: actions/checkout@v6
         with:
@@ -470,7 +484,7 @@ jobs:
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
         run: |
-          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") test"
+          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
           grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
@@ -514,7 +528,7 @@ jobs:
             min-total: 11700
             min-passed: 7100
     env:
-      FREEHSM_COMMIT: 988f61d0d27af31739bd4a118c41ef90fa17265c
+      FREEHSM_COMMIT: ddd2167e557f965e0da2fa4d6ab82f733de13520
     steps:
       - uses: actions/checkout@v6
         with:

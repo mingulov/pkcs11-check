@@ -77,6 +77,26 @@ def test_the_new_smoke_runs_select_what_the_existing_ones_select() -> None:
     )
 
 
+def test_nss_on_linux_is_a_pinned_download_and_the_distribution_package() -> None:
+    fetch = (_ROOT / ".github/nss/fetch.sh").read_text(encoding="utf-8")
+    assert "sha256sum --check --strict" in fetch
+    # Four packages with a checksum for each CPU type that runs or can run the job.
+    assert len(re.findall(r"\b[0-9a-f]{64}\b", fetch)) == 8
+    assert 'bash .github/nss/fetch.sh "$HOME/nss"' in _run_text("smoke-nss-arm64", "fetch.sh")
+    for needle in ("arm64-deselected.txt", "--slot 0"):
+        assert 'LD_LIBRARY_PATH="$HOME/nss/usr/lib64"' in _run_text("smoke-nss-arm64", needle)
+    # The older version of the distribution runs the same tests in the same job.
+    old = _run_text("smoke-nss-arm64", "nss-3.120-deselected.txt")
+    assert "dpkg -L libnss3" in old and "LD_LIBRARY_PATH" not in old
+    assert "check_smoke_results.py" in old
+    assert _selection(old) == _selection(_run_text("smoke-nss-arm64", "arm64-deselected.txt"))
+    listing = (_ROOT / ".github/nss-smoke/nss-3.120-deselected.txt").read_text(encoding="utf-8")
+    for line in listing.splitlines():
+        if line and not line.startswith("#"):
+            file, _, node = line.partition("::")
+            assert node and (_ROOT / file).is_file(), line
+
+
 def test_nss_slot_0_runs_existing_files_and_counts_what_passed() -> None:
     command = _run_text("smoke-nss-arm64", "--slot 0")
     assert "check_smoke_results.py" in command and "check_run_floor.py" in command
