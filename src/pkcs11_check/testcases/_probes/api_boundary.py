@@ -79,7 +79,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKR_OK,
 )
-from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probe_key import probe_aes_key
 from pkcs11_check.testcases._probes._emit import refusals_go_to_the_parent
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
@@ -384,6 +384,7 @@ def _run_zero_length_rsa(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         raw,
         sh,
         2048,
+        KeyUse.SIGN,
         public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
         private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
     )
