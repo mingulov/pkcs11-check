@@ -1279,7 +1279,7 @@ def test_build_run_provenance_includes_module_and_platform(tmp_path: Path) -> No
     mod = tmp_path / "libx.so"
     mod.write_bytes(b"0123456789")
     manifest = SimpleNamespace(
-        interface_version="3.0", slot_count=1, mechanisms=["a"], module_path=str(mod)
+        interface_version=None, slot_count=1, mechanisms=["a"], module_path=str(mod)
     )
     seen, on_warning = _warnings()
     got = test_cmd._build_run_provenance(
