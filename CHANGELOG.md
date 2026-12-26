@@ -99,7 +99,7 @@ Not published on PyPI; it is part of the upgrade to the next published version.
   - an attribute with two different values in two reads in a row (only values that are
     read twice anyway are compared);
   - `CKR_OK` for a NULL output pointer in `C_GetInfo`, `C_GetSlotList`, `C_OpenSession`
-    and `C_GenerateRandom` (was a note).
+    and `C_GenerateRandom` (was a note);
   - a forbidden change, copy or creation that is refused but happens all the same, whatever
     the code, in more tests: protected attributes, trusted keys and certificates, objects
     made or destroyed in a read-only session, private objects made in a public session, keys
