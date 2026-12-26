@@ -108,7 +108,7 @@ def _expect_completion(call: Callable[[], None]) -> None:
 
 
 def _session(**extra: Any) -> SimpleNamespace:
-    defaults: dict[str, Any] = {"raw": object(), "sh": 1}
+    defaults: dict[str, Any] = {"raw": object(), "sh": 1, "has_mechanism": lambda _name: False}
     defaults.update(extra)
     return SimpleNamespace(**defaults)
 

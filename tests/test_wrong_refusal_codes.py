@@ -557,6 +557,7 @@ def test_a_key_that_is_not_as_asked(
         module = Other()
         module.lies = lies
         rs = _session(module, monkeypatch)
+        rs.has_mechanism = lambda _name: False  # no block cipher: only the attributes count
         monkeypatch.setattr(
             test_tookan,
             "gen_aes_key_or_xfail",
