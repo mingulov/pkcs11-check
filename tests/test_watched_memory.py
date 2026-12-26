@@ -593,7 +593,11 @@ def test_a_changed_copy_changes_the_original() -> None:
         return OK
 
     _module(C_DecryptInit=init).C_DecryptInit(SESSION, mechanism.byref(), 1)
-    assert len(red_zones.take_findings()) == 3
+    findings = red_zones.take_findings()
+    assert {finding.how for finding in findings} == {"changed"}
+    # Without the pages nobody looks at what a pointer in the parameter names.
+    assert len(findings) == (2 if why_not else 3)
+    assert any("pAAD" in finding.text for finding in findings) == (not why_not)
     parameter = mechanism.params
     assert parameter.ulTagBits == 96 and mechanism.ck.mechanism == 1
     assert ctypes.string_at(parameter.pAAD, 9) == b"mZre data"
@@ -823,7 +827,8 @@ def test_the_setting_decides(
     monkeypatch.setenv("P11TEST_WATCH_MEMORY", str(int(wanted)))
     ends: list[Callable[[], object]] = []
     plugin._watch_memory(SimpleNamespace(add_cleanup=ends.append))  # type: ignore[arg-type]
-    assert bool(red_zones.environment()) == (wanted and not why_not)
+    # A probe fills its outputs on every system.
+    assert bool(red_zones.environment()) == wanted
     red_zones._stop_watching(OSError(38, "mincore"))
     assert len(said()) == (wanted and not why_not)
     ends[0]()
@@ -835,7 +840,7 @@ def test_a_probe_does_the_same(wanted: bool) -> None:
     red_zones.watch_memory(wanted)
     result = run_probe("_echo", {"module_path": "m.so", "variable": red_zones.WATCH_ENV})
     assert result.returncode == 0, result.stderr
-    assert f"ECHO_VARIABLE:{wanted and not why_not}" in result.stdout
+    assert f"ECHO_VARIABLE:{wanted}" in result.stdout
 
 
 def test_the_run_says_if_it_cannot_look(monkeypatch: pytest.MonkeyPatch) -> None:
