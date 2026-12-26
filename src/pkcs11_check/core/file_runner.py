@@ -128,6 +128,9 @@ from pkcs11_check.core._jsonl_extract import (
     extract_provisioning_from_jsonl as extract_provisioning_from_jsonl,
 )
 from pkcs11_check.core._jsonl_extract import (
+    extract_run_ids_from_jsonl as extract_run_ids_from_jsonl,
+)
+from pkcs11_check.core._jsonl_extract import (
     postprocess_jsonl_to_unified as postprocess_jsonl_to_unified,
 )
 from pkcs11_check.core._report_records import (
@@ -356,6 +359,14 @@ from pkcs11_check.core._run_units import (
     IsolationGranularity as IsolationGranularity,
 )
 from pkcs11_check.core._run_units import (
+    RanBy,
+    _failed_test_lines,
+    _incomplete_lines,
+    _report_counter_lines,
+    _reports_line,
+    _unit_totals_line,
+)
+from pkcs11_check.core._run_units import (
     RunnerGranularity as RunnerGranularity,
 )
 from pkcs11_check.core._run_units import (
@@ -366,13 +377,6 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._run_units import (
     _extract_option_value as _extract_option_value,
-)
-from pkcs11_check.core._run_units import (
-    _failed_test_lines,
-    _incomplete_lines,
-    _report_counter_lines,
-    _reports_line,
-    _unit_totals_line,
 )
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
@@ -540,7 +544,14 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
-from pkcs11_check.provenance import mixed_data_sets, note_data_used
+from pkcs11_check.provenance import (
+    known_run_ids,
+    mixed_data_sets,
+    mixed_versions,
+    note_data_used,
+    note_version_used,
+    provenance_report,
+)
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _MAX_TIMEOUT_RETRIES = 3
@@ -2581,12 +2592,15 @@ def _reset_fresh_run_artifacts(
             # silently in place.
             continue
         if not _is_owned_counters_dir(state_file.name, candidate.name):
-            warnings.warn(
-                f"sibling {candidate} looks like a counters dir but matches "
-                "no allocated form; left in place",
-                UserWarning,
-                stacklevel=2,
-            )
+            # A counters home is a folder. A file of such a name is for example
+            # an output of the run or its guard lock: nothing to say about it.
+            if candidate.is_dir():
+                warnings.warn(
+                    f"sibling {candidate} looks like a counters dir but matches "
+                    "no allocated form; left in place",
+                    UserWarning,
+                    stacklevel=2,
+                )
             continue
         candidates.append(candidate)
     # Each canonical root acquires once (#88R44-[C]r6): aliases share
@@ -3009,6 +3023,16 @@ def _compare_files(state_file: Path, state: FileRunState, console: Console) -> b
     return True
 
 
+def _record_output_name(state_file: Path, state: FileRunState, output_path: Path) -> None:
+    """Save the name of a results file before it is written, so that a resume knows it.
+
+    Only a shard attempt asks for it: its resume admits a file that lies in its folder.
+    """
+    if _SHARD_BINDING_CTX.get() is not None and output_path.name not in state.output_names:
+        state.output_names.append(output_path.name)
+        save_run_state(state_file, state)
+
+
 def _exit_code_for_no_pending_units(
     *,
     state: FileRunState,
@@ -3124,7 +3148,9 @@ def _exit_code_for_no_pending_units(
                     attempt_history=state.attempt_history,
                     recovery_events=state.recovery_events,
                     collection_failure_path=collection_failure_sidecar_path(state_file),
-                    provenance_record=parent_provenance_record,
+                    provenance_record=provenance_report(
+                        parent_provenance_record["framework"], state.versions_used, state.run_ids
+                    ),
                 )
                 if wrote_report_jsonl or report_config.jsonl_path.exists():
                     coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
@@ -3155,6 +3181,7 @@ def _exit_code_for_no_pending_units(
                         )
                         announce_provisioning(provisioning_data["totals"])
             if report_config.output_format == "json":
+                _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
                     output_state,
@@ -3409,7 +3436,9 @@ def _write_final_reports(
                     attempt_history=state.attempt_history,
                     recovery_events=state.recovery_events,
                     collection_failure_path=collection_failure_sidecar_path(state_file),
-                    provenance_record=parent_provenance_record,
+                    provenance_record=provenance_report(
+                        parent_provenance_record["framework"], state.versions_used, state.run_ids
+                    ),
                 )
                 if wrote_report_jsonl or report_config.jsonl_path.exists():
                     merged_details = _build_per_unit_details_from_record_sources(
@@ -3460,6 +3489,7 @@ def _write_final_reports(
                 )
             restore_deaths(state, merged_details, executed_units)
             if report_config.output_format == "json":
+                _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
                     output_state,
@@ -3937,11 +3967,21 @@ def _run_isolated_pytest_units_impl(
     )
 
     if pending_units:
-        state.data_used = note_data_used(
-            state.data_used, provenance, earlier_results=bool(state.results)
+        earlier = bool(state.results)
+        state.ran_by = RanBy(
+            data_used=note_data_used(state.data_used, provenance, earlier_results=earlier),
+            versions_used=note_version_used(
+                state.versions_used, parent_provenance_record["framework"], earlier_results=earlier
+            ),
+            run_ids=known_run_ids([*state.run_ids, run_id_value]),
         )
-        save_run_state(state_file, state)
-    if resume and (mixed := mixed_data_sets(state.data_used)):
+    history = state.ran_by or state
+    if resume and (versions := mixed_versions(history.versions_used)):
+        console.print(
+            "[yellow]Warning:[/yellow] the results of this run are from different versions of "
+            f"pkcs11-check: {', '.join(versions)}. The report names each one."
+        )
+    if resume and (mixed := mixed_data_sets(history.data_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run use test data of "
             f"different commits: {', '.join(mixed)}. The report names each one."
@@ -5811,7 +5851,7 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
 
 def state_results_by_status(path: Path) -> dict[str, int]:
     """Return a small status histogram for a saved state file."""
-    state = load_run_state(path)
+    state = load_run_state(path, look_only=True)
     if state is None:
         return {}
 

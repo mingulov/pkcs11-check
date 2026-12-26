@@ -2454,6 +2454,8 @@ def _persist_collection_failure(
             base_state,
             units=[target],
             data_used={},  # none of the other run's data is in these results
+            run_ids=[],
+            versions_used=[],
             results=[
                 FileRunResult(
                     target=target,
@@ -2498,6 +2500,11 @@ def _persist_collection_failure(
                 inline_records_by_unit=inline_records_by_unit,
                 output_path=jsonl_path,
                 collection_failure_path=collection_sidecar,
+                provenance_record=provenance_mod.provenance_report(
+                    framework, reporting_state.versions_used, reporting_state.run_ids
+                )
+                if (framework := provenance.get("framework"))
+                else None,
             )
         details = _build_per_unit_details_from_record_sources(
             state_file,
@@ -3674,6 +3681,11 @@ def _run_planned_shard(
         own_result_guard = ExitStack()
         try:
             try:
+                # A resume may replace a result of its own, not another file.
+                if resume and results_path != receipt_results and results_path.exists():
+                    saved = load_run_state(state_file, look_only=True)
+                    if saved is None or results_path.name not in saved.output_names:
+                        artifact_names.discard(results_path.name)
                 admit_mode = admit_attempt_dir(
                     attempt_dir,
                     binding=binding,

@@ -88,6 +88,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
+from pkcs11_check.core.call_counters import RUN_ID_ENV
 from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
@@ -185,7 +186,94 @@ def framework_version(
 
 def build_provenance_record(*, env: Mapping[str, str], repo_root: Path | None) -> dict[str, Any]:
     """Build the ProvenanceReport payload stamped into report.jsonl."""
-    return {"framework": framework_version(env=env, repo_root=repo_root)}
+    record: dict[str, Any] = {"framework": framework_version(env=env, repo_root=repo_root)}
+    if run_id := env.get(RUN_ID_ENV):
+        record["run_ids"] = [run_id]
+    return record
+
+
+def versions_used(framework: object) -> list[dict[str, Any] | None]:
+    """The versions that ran the tests, from the ``framework`` block of a report.
+
+    None in the list means that the version of some results is not recorded.
+    """
+    if not isinstance(framework, Mapping):
+        return []
+    if "used_versions" not in framework:
+        return [dict(framework)] if framework.get("version") else []
+    found = framework["used_versions"]
+    return [
+        dict(each) if isinstance(each, Mapping) and each.get("version") else None
+        for each in (found if isinstance(found, list) else ())
+    ]
+
+
+def note_version_used(
+    used: Sequence[dict[str, Any] | None] | None,
+    framework: dict[str, Any],
+    *,
+    earlier_results: bool,
+) -> list[dict[str, Any] | None]:
+    """Add the version of an invocation that runs tests. None as a whole: nothing is known."""
+    noted = list(used or ())
+    if used is None and earlier_results:
+        noted.append(None)
+    return noted if framework in noted else [*noted, framework]
+
+
+def mixed_versions(used: Sequence[Mapping[str, Any] | None] | None) -> list[str]:
+    """The versions that ran the tests of one run, if there is more than one."""
+    names = list(dict.fromkeys(str(each["version"]) for each in used or () if each))
+    return names if len(names) > 1 else []
+
+
+def with_versions_used(
+    provenance: dict[str, Any] | None, used: Sequence[dict[str, Any] | None] | None
+) -> dict[str, Any] | None:
+    """Make ``framework`` name the version that ran the tests, not the one that writes this."""
+    if provenance is None or not isinstance(writer := provenance.get("framework"), Mapping):
+        return provenance
+    if used is None:
+        used = [None]
+    if not used or list(used) == [writer]:
+        return provenance  # nothing ran, or it was this version
+    only = used[0] if len(used) == 1 else None
+    framework = dict(only) if only else {"used_versions": list(used)}
+    return {**provenance, "framework": framework, "written_by": dict(writer)}
+
+
+def provenance_report(
+    framework: Mapping[str, Any],
+    used: Sequence[dict[str, Any] | None] | None,
+    run_ids: Sequence[str],
+) -> dict[str, Any]:
+    """The ``ProvenanceReport`` of a run that ``framework`` writes and the others ran."""
+    record = with_versions_used({"framework": dict(framework)}, used) or {}
+    if run_ids:
+        record["run_ids"] = list(run_ids)
+    return {"$report_type": "ProvenanceReport", **record}
+
+
+def known_run_ids(value: object) -> list[str]:
+    """The run IDs in ``value``, each once; nothing if it is no list of them."""
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(each for each in value if isinstance(each, str) and each))
+
+
+def same_runs(payload: Mapping[str, Any], log_run_ids: Sequence[str]) -> bool | None:
+    """Whether a ``results.json`` or ``quality.json`` belongs to a report log.
+
+    None if nothing proves it: one of the two does not say which runs it is from, or it is a
+    merge that had such a pair. A merge can have results of a shard without a report, and names
+    the run of such a shard.
+    """
+    ids = set(known_run_ids(payload.get("run_ids")))
+    if not ids or not log_run_ids:
+        return None
+    if ids - set(known_run_ids(payload.get("run_ids_not_in_report"))) != set(log_run_ids):
+        return False
+    return None if payload.get("run_pairs_unproven") else True
 
 
 def _emit_warning(on_warning: WarningCallback | None, message: str) -> None:
@@ -1024,11 +1112,26 @@ def corpus_receipt_v1(
     )
 
 
+def unknown_contract(payload: Mapping[str, Any]) -> str | None:
+    """Say which results contract ``payload`` follows if it is not known here, else None.
+
+    A file without ``contract_version`` is from before the stamp and is read as it always was.
+    Any other value or type than the known one cannot be interpreted.
+    """
+    version = payload.get("contract_version", RESULTS_CONTRACT_VERSION)
+    if version == RESULTS_CONTRACT_VERSION:
+        return None
+    return (
+        f"contract_version {version!r} is not known; this pkcs11-check reads "
+        f"{RESULTS_CONTRACT_VERSION!r} and files without one"
+    )
+
+
 def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None:
     """Agree on one contract across payloads: version, or None when all-legacy.
 
-    Missing (or empty) stamps count as legacy; a non-string stamp fails loud;
-    disagreement refuses the merge. Merger-made payloads (evidence-less
+    A missing stamp counts as legacy. A stamp that is not known here refuses the merge, also if
+    all payloads have it, and so does disagreement. Merger-made payloads (evidence-less
     synthetic shards and JSONL reconstructions, marked ``synthetic``) carry a
     merger-made stamp rather than a shard claim, so they do not vote: a lost
     shard warns instead of refusing its siblings' merge.
@@ -1037,13 +1140,9 @@ def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None
     for payload in payloads:
         if payload.get("synthetic") is True:
             continue
-        raw = payload.get("contract_version")
-        if raw is None or raw == "":
-            versions.add(LEGACY_CONTRACT_VERSION)
-        elif not isinstance(raw, str):
-            raise ValueError(f"shard contract_version is not a string: {raw!r}; refusing to merge")
-        else:
-            versions.add(raw)
+        if (problem := unknown_contract(payload)) is not None:
+            raise ValueError(f"a shard cannot be merged: {problem}")
+        versions.add(payload.get("contract_version", LEGACY_CONTRACT_VERSION))
     if len(versions) > 1:
         raise ValueError(
             "shard contract_version differs across merged payloads: "
@@ -1082,6 +1181,10 @@ def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
     unknown-rule (``check_test_data_include_agreement``) instead (EX4).
     """
     normalized = copy.deepcopy(dict(prov))
+    normalized.pop("written_by", None)  # says nothing about the results
+    framework = normalized.get("framework")
+    if isinstance(framework, dict) and isinstance(framework.get("used_versions"), list):
+        framework["used_versions"].sort(key=lambda each: json.dumps(each, sort_keys=True))
     test_data = normalized.get("test_data")
     if isinstance(test_data, list):
         for entry in test_data:
@@ -1248,6 +1351,12 @@ def merge_test_data_include(merged: dict[str, Any], known: list[dict[str, Any]])
             entry["fetched"].setdefault("include_sha256", have)
 
 
+def drop_non_unanimous_writer(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
+    """Drop the version that wrote the shards again if it was not the same for all (in place)."""
+    if any(prov.get("written_by") != merged.get("written_by") for prov in known):
+        merged.pop("written_by", None)
+
+
 def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
     """Drop merged ``fetched_at`` claims without unanimous support (in place).
 
@@ -1273,6 +1382,43 @@ def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, 
             stamps.add(repr(stamp))
         if len(stamps) != 1 or "None" in stamps:
             fetched.pop("fetched_at", None)
+
+
+def shard_difference(blocks: Mapping[str, Mapping[str, Any]]) -> str | None:
+    """What differs between the ``provenance`` blocks of the named shards, or None."""
+    keys = {name: provenance_compare_key(block) for name, block in blocks.items()}
+    fields = sorted({field for key in keys.values() for field in key})
+    values = list(keys.values())
+    differing = [
+        field for field in fields if any(each.get(field) != values[0].get(field) for each in values)
+    ]
+    if not differing and all(each == values[0] for each in values):
+        return None
+    text = f"shard provenance differs in {', '.join(differing)}"
+    if "framework" not in differing:
+        return text
+    used = {name: versions_used(block.get("framework")) for name, block in blocks.items()}
+    named = {
+        name: ", ".join(str(each["version"]) if each else "not recorded" for each in versions)
+        or "not recorded"
+        for name, versions in used.items()
+    }
+    if len(set(named.values())) == 1:  # the same version, found in another way
+        sources = {
+            name: ", ".join(str(each.get("source")) for each in versions if each)
+            for name, versions in used.items()
+        }
+        named = {name: f"{version} (from {sources[name]})" for name, version in named.items()}
+    text += ". pkcs11-check versions that ran the tests: "
+    text += "; ".join(f"{name}: {versions}" for name, versions in named.items())
+    if any(len(versions) > 1 or None in versions for versions in used.values()):
+        text += (
+            ". A shard that was resumed with another version keeps both. "
+            "Run it again without --resume, with the version of the other shards"
+        )
+    else:
+        text += ". Run all shards with one version"
+    return text
 
 
 def direct_shard_blocks(

@@ -36,7 +36,12 @@ from pkcs11_check.core._run_state import FileRunState
 from pkcs11_check.core._run_units import _flatten_longrepr_detail, _unit_file_key
 from pkcs11_check.core.missing_functions import missing_in, works_elsewhere
 from pkcs11_check.core.nodeids import testcases_tail
-from pkcs11_check.core.report_log import iter_report_log_records, parse_report_log_line
+from pkcs11_check.core.report_log import (
+    TEST_REPORT_TYPE,
+    iter_report_log_records,
+    parse_report_log_line,
+    records_of_types,
+)
 from pkcs11_check.raw.rv import (
     ACCEPTED,
     ASSUMED_LIMIT,
@@ -50,10 +55,8 @@ from pkcs11_check.raw.rv import (
     WORKS,
 )
 
-_REQUEST = f'"$report_type": "{REQUEST_REPORT}"'.encode()
-_START = b'"$report_type": "SessionStart"'
-_UNIT = b'"$report_type": "IsolatedUnitReport"'
-_TEST = b'"$report_type": "TestReport"'
+_START = "SessionStart"
+_UNIT = "IsolatedUnitReport"
 _XFAILED = "_pytest.outcomes.XFailed: "
 
 
@@ -197,13 +200,15 @@ def _processes(
     """The notes in ``log``. Only the lines that matter are parsed: a log can be very large."""
     process = _Process(log, 0, run, file, shard=shard)
     with log.open("rb") as lines:
-        for line in lines:
-            if _START in line:
+        for _line, kind, note in records_of_types(lines, _START, _UNIT, REQUEST_REPORT):
+            if note is None:
+                continue
+            if kind == _START:
                 yield process
                 process = _Process(log, process.number + 1, run, file, shard=shard)
-            elif _UNIT in line and not process.target:
-                process.target = str((parse_report_log_line(line) or {}).get("target") or "")
-            elif _REQUEST in line and (note := parse_report_log_line(line)) is not None:
+            elif kind == _UNIT:
+                process.target = process.target or str(note.get("target") or "")
+            else:
                 place = note.get("place")
                 known = isinstance(place, list) and all(isinstance(each, int) for each in place)
                 here = _Note(
@@ -377,16 +382,19 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
     temporary = Path(name)
     try:
         with open(made, "wb") as out, log.open("rb") as lines:
-            for line in lines:
-                if _START in line:
+            for line, kind, record in records_of_types(lines, _START, _UNIT, TEST_REPORT_TYPE):
+                if record is None:
+                    pass
+                elif kind == _START:
                     number += 1
-                elif _UNIT in line:
-                    unit = str((parse_report_log_line(line) or {}).get("target") or "")
-                elif _TEST in line and (record := parse_report_log_line(line)) is not None:
+                elif kind == _UNIT:
+                    unit = str(record.get("target") or "")
+                else:
                     change = changes.get((number, str(record.get("nodeid"))))
                     if change is not None and _change_record(record, change):
                         done.append((unit, replace(change, phase=str(record.get("when")))))
-                        line = json.dumps(record).encode() + b"\n"  # noqa: PLW2901
+                        if record != parse_report_log_line(line):  # it may have said so before
+                            line = json.dumps(record).encode() + b"\n"  # noqa: PLW2901
                 out.write(line)
         if done or log != target:
             if target.exists():

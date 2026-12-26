@@ -30,8 +30,11 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("differential", "Cross-backend differential test"),
     MarkerDef("encrypt", "Encryption and decryption mechanism test"),
     MarkerDef("fault", "Fault-injection or crash-survival test"),
-    MarkerDef("fips", "FIPS-relevant test subset"),
-    MarkerDef("fips186_4_legacy", "Legacy compatibility test using FIPS 186-4-era vectors"),
+    MarkerDef(
+        "fips",
+        "Validation objects and session validation flags; no statement about an approval or a mode",
+    ),
+    MarkerDef("fips186_4_legacy", "ACVP RSA vectors made for FIPS 186-2 or 186-4"),
     MarkerDef("full", "Full correctness profile"),
     MarkerDef("fuzz", "Fuzz or property-based test"),
     MarkerDef(
