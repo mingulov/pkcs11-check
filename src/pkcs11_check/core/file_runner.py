@@ -3009,6 +3009,16 @@ def _compare_files(state_file: Path, state: FileRunState, console: Console) -> b
     return True
 
 
+def _record_output_name(state_file: Path, state: FileRunState, output_path: Path) -> None:
+    """Save the name of a results file before it is written, so that a resume knows it.
+
+    Only a shard attempt asks for it: its resume admits a file that lies in its folder.
+    """
+    if _SHARD_BINDING_CTX.get() is not None and output_path.name not in state.output_names:
+        state.output_names.append(output_path.name)
+        save_run_state(state_file, state)
+
+
 def _exit_code_for_no_pending_units(
     *,
     state: FileRunState,
@@ -3155,6 +3165,7 @@ def _exit_code_for_no_pending_units(
                         )
                         announce_provisioning(provisioning_data["totals"])
             if report_config.output_format == "json":
+                _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
                     output_state,
@@ -3460,6 +3471,7 @@ def _write_final_reports(
                 )
             restore_deaths(state, merged_details, executed_units)
             if report_config.output_format == "json":
+                _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
                     report_config.output_path,
                     output_state,

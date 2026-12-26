@@ -3674,6 +3674,11 @@ def _run_planned_shard(
         own_result_guard = ExitStack()
         try:
             try:
+                # A resume may replace a result of its own, not another file.
+                if resume and results_path != receipt_results and results_path.exists():
+                    saved = load_run_state(state_file, look_only=True)
+                    if saved is None or results_path.name not in saved.output_names:
+                        artifact_names.discard(results_path.name)
                 admit_mode = admit_attempt_dir(
                     attempt_dir,
                     binding=binding,
