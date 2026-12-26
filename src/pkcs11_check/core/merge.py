@@ -708,6 +708,7 @@ def _merged_shard_provenance(
         return None, False
     if unknown == 0:
         merged = copy.deepcopy(known[0])
+        provenance_mod.drop_non_unanimous_writer(merged, known)
         provenance_mod.drop_non_unanimous_fetched_at(merged, known)
         provenance_mod.merge_optional_keys(merged, known)
         provenance_mod.merge_test_data_include(merged, known)
