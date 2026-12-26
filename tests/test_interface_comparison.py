@@ -28,6 +28,7 @@ from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from tests._plain_cli_runner import PlainCliRunner
 
 OK, FAILED = int(ck.CKR_OK), int(ck.CKR_FUNCTION_FAILED)
+LOGIN = int(ck.CKR_USER_NOT_LOGGED_IN)
 STANDARD = b"PKCS 11"
 SHA256 = "SHA256"
 PASSED, NOT_TRIED, AMBIGUOUS = Outcome.PASSED, Outcome.NOT_TRIED, Outcome.AMBIGUOUS
@@ -322,6 +323,12 @@ def test_a_wrong_answer_to_the_request(gives: Any, outcome: Outcome, words: str)
         ({"serial": b"\xff"}, "same token", "unknown", "label", PASSED),
         ({"C_OpenSession": FAILED}, "digest", "failed", "C_OpenSession", None),
         ({"C_DigestInit": FAILED}, "digest", "failed", "C_DigestInit", None),
+        ({"C_OpenSession": LOGIN}, "digest", "unknown", "no login", None),
+        ({"C_OpenSession": ck.CKR_SESSION_COUNT}, "digest", "unknown", "no free session", None),
+        ({"C_DigestInit": LOGIN}, "digest", "unknown", "C_DigestInit returned", None),
+        ({"C_Digest": LOGIN}, "digest", "unknown", "no login", None),
+        ({"C_DigestInit": ck.CKR_OPERATION_NOT_VALIDATED}, "digest", "unknown", "policy", None),
+        ({"C_Initialize": LOGIN}, "initialization", "failed", "NOT_LOGGED_IN", NOT_TRIED),
         ({"digest": b"\0" * 32}, "digest", "failed", "another value", None),
         ({"digest": b"\0" * 20}, "digest", "failed", "another value", None),
         ({"without": ("C_Digest",)}, "digest", "failed", "no function C_Digest", None),
