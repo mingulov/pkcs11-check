@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -16,7 +17,9 @@ from rich.console import Console
 
 from pkcs11_check.cli import test_cmd as command
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import file_runner
 from pkcs11_check.core import shard_execution as shard
+from pkcs11_check.core._run_guard import run_artifact_guard
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_execution import HEX_B, _binding, _cli_root, _started
 
@@ -263,3 +266,99 @@ def test_every_decision_sees_a_new_output(binding, tmp_path, monkeypatch) -> Non
         found.append(_path_is_refused(binding, path, patch, name))
     found.append(_name_is_refused(tmp_path, monkeypatch, name))
     assert tuple(found) == _OUTPUT
+
+
+def _names(folder: Path) -> set[str]:
+    return {entry.name for entry in folder.iterdir()} if folder.exists() else set()
+
+
+def _begins(binding: shard.ShardBinding, output: Path, *, resume: bool = False) -> bool:
+    """Whether the run gets past every refusal: this one then ends for want of a module."""
+    code, text = _start(binding, output, resume=resume)
+    assert code == 3 or "foreign entries" in text, text
+    return code == 3
+
+
+@pytest.mark.parametrize(
+    "name", [name for name, row in TABLE.items() if row[2]] + ["shard-receipt.json"]
+)
+def test_a_refused_output_name_leaves_nothing_behind(binding, tmp_path, name) -> None:
+    folder = tmp_path / "attempt"
+    code, text = _start(binding, folder / name)
+    assert code == 2 and "resolves to a shard attempt artifact" in text
+    assert not folder.exists()
+    assert _begins(binding, folder / "results.json")
+
+
+@pytest.mark.parametrize("resume", [True, False], ids=["resume", "no-resume"])
+def test_a_refused_attempt_folder_gets_no_lock_for_the_other_name(
+    binding, tmp_path, resume
+) -> None:
+    folder = tmp_path / "attempt"
+    shard.write_shard_receipt(folder / "shard-receipt.json", _started(binding))
+    (folder / "mine.json").write_text("{}", encoding="utf-8")
+    code, text = _start(binding, folder / "other.json", resume=resume)
+    assert code == 2 and "foreign entries: ['mine.json']" in text
+    assert "other.json.lock" not in _names(folder)
+    assert _begins(binding, folder / "mine.json", resume=True)
+
+
+def _foreign_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_runner, "_is_foreign_state", lambda *_args: True)
+
+
+def _foreign_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    saved = SimpleNamespace(counters_dir="/elsewhere")
+    monkeypatch.setattr(file_runner, "_is_foreign_state", lambda *_args: False)
+    monkeypatch.setattr(command, "load_run_state", lambda _path: saved)
+
+
+def _failed_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(command, "prepare_resume", lambda *_args, **_options: {})
+
+
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [
+        (_foreign_state, "belongs to a different module run"),
+        (_foreign_counters, "refusing to resume"),
+        (_failed_barrier, "counter resume barrier failed"),
+    ],
+)
+def test_a_refused_resume_leaves_no_lock_for_a_new_name(
+    binding, tmp_path, monkeypatch, spoil, reason
+) -> None:
+    folder = tmp_path / "attempt"
+    shard.write_shard_receipt(folder / "shard-receipt.json", _started(binding))
+    module = folder / "no-module.so"  # the module path of _start
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            Path, "is_file", lambda path, _is_file=Path.is_file: path == module or _is_file(path)
+        )
+        patch.setattr(shard, "shard_file_sha256", lambda _path: binding.plan.module_sha256)
+        spoil(patch)
+        code, text = _start(binding, folder / "mine.json", resume=True)
+    assert code == 2 and reason in text, text
+    assert "mine.json.lock" not in _names(folder)
+    assert _begins(binding, folder / "results.json", resume=True)
+
+
+def test_a_busy_attempt_gets_no_lock_for_another_name(binding, tmp_path) -> None:
+    folder = tmp_path / "attempt"
+    # This name comes before the state file in the order in which locks are taken.
+    with run_artifact_guard(folder / STATE):
+        code, text = _start(binding, folder / ".a.json")
+    assert code == 2 and "another run holds the artifact guard" in text
+    assert _names(folder) == {f"{STATE}.lock"}
+
+
+@pytest.mark.parametrize("started", [True, False], ids=["started", "new"])
+def test_a_result_that_another_run_writes_is_still_refused(binding, tmp_path, started) -> None:
+    folder = tmp_path / "attempt"
+    if started:
+        shard.write_shard_receipt(folder / "shard-receipt.json", _started(binding))
+    with run_artifact_guard(folder / "mine.json"):
+        code, text = _start(binding, folder / "mine.json", resume=started)
+    assert code == 2 and "another run holds the artifact guard" in text
+    assert ("shard-receipt.json" in _names(folder)) is started
+    assert _begins(binding, folder / "mine.json", resume=started)
