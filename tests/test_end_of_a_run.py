@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.raw import forbidden_pages, red_zones
 from tests._child_crash import CRASH
 from tests.test_report_failures import RUNS, command, folder  # noqa: F401  # a fixture
 
@@ -25,7 +26,7 @@ OUTPUTS = {
 
 
 def _end(place: Path, kind: str, *args: str) -> list[str]:
-    """Run the tests; return the lines from the first line of the end of the run."""
+    """Run the tests; return what the run said, without the note that only some systems need."""
     argv, env = command(place)
     del env["COLUMNS"]
     done = subprocess.run(
@@ -37,7 +38,12 @@ def _end(place: Path, kind: str, *args: str) -> list[str]:
         timeout=240,
     )
     assert done.returncode == 1, done.stderr
-    return done.stderr.splitlines()
+    lines = done.stderr.splitlines()
+    # It comes after the result, and only once. A run in one process that died cannot give it.
+    if forbidden_pages.why_not() and red_zones.NOT_WATCHED in lines[-1]:
+        lines.pop()
+    assert not any(red_zones.NOT_WATCHED in line for line in lines)
+    return lines
 
 
 @pytest.mark.parametrize("mode", ["auto", "workers"])
