@@ -147,7 +147,7 @@ A module that passes its calls on to a service can lose an application that is q
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
-| `watch_memory` | `P11TEST_WATCH_MEMORY` | `true` | env > TOML | On Linux the buffers of each call stand next to pages that nobody may touch, so a module that reads beside one is found. On every system an output buffer has a pattern in it before the call, so output that is reported and was not written is found. See [Reads beside a buffer](probe-soundness.md#reads-beside-a-buffer-pages-that-nobody-may-touch). |
+| `watch_memory` | `P11TEST_WATCH_MEMORY` | `true` | env > TOML | On Linux the data of each call stands next to pages that nobody may touch, so a module that reads beside one, or uses one after the call, is found. On macOS and Windows neither is looked for, and the end of the run says so. On every system an output buffer has a pattern in it before the call, so output that is reported and was not written is found. See [Reads beside a buffer](probe-soundness.md#reads-beside-a-buffer-pages-that-nobody-may-touch). |
 
 ## Output and diagnostics
 

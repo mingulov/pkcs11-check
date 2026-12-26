@@ -219,20 +219,44 @@ def test_a_zero_written_behind_a_buffer_is_no_read(libc: Any) -> None:
 
 
 @linux
-def test_without_proc_only_what_is_known_is_said(
+def test_without_proc_nothing_is_said_about_reads(
     libc: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A correct module can lock a page in memory, and only /proc tells that from a read."""
     monkeypatch.setattr(forbidden_pages, "_PAGEMAP", "/nowhere/pagemap")
     pool = Pool(slots=2)
     one, other = _place(pool, b"a", "one"), _place(pool, b"b", "other")
-    libc.memset(one.address + 1, 0, 1)
     libc.memset(other.address + 1, 5, 1)
-    assert _short(pool.take_hits()) == [
-        ("one", "behind", None, None, None),
-        ("other", "behind", "write", 1, 1),
-    ]
+    assert _short(pool.take_hits()) == [("other", "behind", "write", 1, 1)]
+    libc.memchr(one.address, 0, 2)
+    with pytest.raises(OSError, match="pagemap"):
+        pool.take_hits()
+    forbidden_pages.why_not.cache_clear()
+    try:
+        assert "pagemap" in forbidden_pages.why_not()
+    finally:
+        forbidden_pages.why_not.cache_clear()
 
 
+@linux
+def test_regions_of_a_call_that_was_ended_are_used_again(libc: Any) -> None:
+    idle = len(forbidden_pages._idle)
+    pools = forbidden_pages.take()
+    region = pools.place(b"secret", "ended", "end")
+    assert region is not None
+    libc.memset(region.address + 6, 1, 1)
+    small = pools._small
+    del pools
+    assert len(forbidden_pages._idle) == max(idle, 1)
+    assert forbidden_pages.take_late_hits() == []  # not of a call that nobody can judge
+    pools = forbidden_pages.take()
+    assert pools._small is small and pools.give_back([]) == []
+    assert ctypes.string_at(region.address, 6) == bytes(6)
+    assert len(pools.take_hits()) == 1
+    forbidden_pages.put_back(pools)
+
+
+@linux
 @linux
 def test_an_argument_that_is_used_after_its_call_is_found_and_named(libc: Any) -> None:
     pool = Pool(slots=4)

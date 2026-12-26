@@ -3,8 +3,7 @@
 The call layer gives a module copies of templates and mechanism parameters, and a copy has to
 point to copies. A wrong pointer or length would send wrong data to the module. So nothing is
 guessed here from the bytes of a structure: a field counts only if its type is a pointer and the
-length of what it points to has a place in the same structure. `LEFT_OUT` has all others. Of these
-`other_pointers` tells only where they are: two pointers of a call can lead to the same memory.
+length of what it points to has a place in the same structure. `LEFT_OUT` has all others.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ class PointerField(NamedTuple):
     #: Where the numbers are that say how much is there, and for how many bits each 1 stands. If
     #: there are two, the larger one counts.
     lengths: tuple[tuple[int, int], ...]
-    #: Or it is always so many bytes, -1 if nobody knows.
+    #: Or it is always so many bytes.
     size: int = 0
 
 
@@ -136,60 +135,31 @@ LEFT_OUT: dict[tuple[str, str], str] = {
     ("CK_X3DH_RESPOND_PARAMS", "pOnetime_id"): _NO_LENGTH,
     ("CK_X3DH_RESPOND_PARAMS", "pInitiator_ephemeral"): _NO_LENGTH,
 }
-#: How much there is of them, where the standard says it.
-_SIZES: dict[tuple[str, str], int] = {
-    ("CK_DERIVED_KEY", "phKey"): sizeof(ck.CK_OBJECT_HANDLE),
-    ("CK_PBE_PARAMS", "pInitVector"): 8,
-    ("CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS", "pTag"): 16,
-    ("CK_SSL3_KEY_MAT_PARAMS", "pReturnedKeyMaterial"): sizeof(ck.CK_SSL3_KEY_MAT_OUT),
-    ("CK_SSL3_MASTER_KEY_DERIVE_PARAMS", "pVersion"): sizeof(ck.CK_VERSION),
-    ("CK_TLS12_EXTENDED_MASTER_KEY_DERIVE_PARAMS", "pVersion"): sizeof(ck.CK_VERSION),
-    ("CK_TLS12_KEY_MAT_PARAMS", "pReturnedKeyMaterial"): sizeof(ck.CK_SSL3_KEY_MAT_OUT),
-    ("CK_TLS12_MASTER_KEY_DERIVE_PARAMS", "pVersion"): sizeof(ck.CK_VERSION),
-    ("CK_TLS_PRF_PARAMS", "pulOutputLen"): ULONG,
-    ("CK_WTLS_KEY_MAT_PARAMS", "pReturnedKeyMaterial"): sizeof(ck.CK_WTLS_KEY_MAT_OUT),
-    ("CK_WTLS_MASTER_KEY_DERIVE_PARAMS", "pVersion"): 1,  # "a CK_BYTE"
-    ("CK_WTLS_PRF_PARAMS", "pulOutputLen"): ULONG,
-}
 
 
 def _is_a(kind: Any, what: Any) -> bool:
     return isinstance(kind, type) and issubclass(kind, what)
 
 
+@cache
 def pointer_fields(kind: Any) -> tuple[PointerField, ...]:
     """The pointers in a structure of this type that a copy has to change."""
-    return _pointers(kind)[0]
-
-
-def other_pointers(kind: Any) -> tuple[PointerField, ...]:
-    """Those of `LEFT_OUT` in a structure of this type."""
-    return _pointers(kind)[1]
-
-
-@cache
-def _pointers(kind: Any) -> tuple[tuple[PointerField, ...], tuple[PointerField, ...]]:
     if not _is_a(kind, ctypes.Structure):
-        return (), ()
+        return ()
     types = {field[0]: field[1] for field in getattr(kind, "_fields_", ())}
     found: list[PointerField] = []
-    others: list[PointerField] = []
     for name, target in types.items():
         offset = getattr(kind, name).offset
         if _is_a(target, ctypes.Structure):
-            for pointers, inner in zip((found, others), _pointers(target), strict=True):
-                pointers += [
-                    each._replace(
-                        offset=offset + each.offset,
-                        lengths=tuple((offset + place, bits) for place, bits in each.lengths),
-                    )
-                    for each in inner
-                ]
+            found += [
+                each._replace(
+                    offset=offset + each.offset,
+                    lengths=tuple((offset + place, bits) for place, bits in each.lengths),
+                )
+                for each in pointer_fields(target)
+            ]
             continue
-        if not _is_a(target, _POINTERS):
-            continue
-        if (key := (kind.__name__, name)) in LEFT_OUT:
-            others.append(PointerField(name, offset, (), _SIZES.get(key, -1)))
+        if not _is_a(target, _POINTERS) or (kind.__name__, name) in LEFT_OUT:
             continue
         if (kind, name) in _FIXED:
             found.append(PointerField(name, offset, (), _FIXED[kind, name]))
@@ -198,7 +168,7 @@ def _pointers(kind: Any) -> tuple[tuple[PointerField, ...], tuple[PointerField, 
         if all(types.get(length) is ck.CK_ULONG for length in given):
             lengths = tuple((getattr(kind, each).offset, bits) for each, bits in given.items())
             found.append(PointerField(name, offset, lengths))
-    return tuple(found), tuple(others)
+    return tuple(found)
 
 
-__all__ = ["LEFT_OUT", "POINTER", "ULONG", "PointerField", "other_pointers", "pointer_fields"]
+__all__ = ["LEFT_OUT", "POINTER", "ULONG", "PointerField", "pointer_fields"]

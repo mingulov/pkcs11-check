@@ -19,7 +19,8 @@ What is not seen:
 - How far behind the buffer a read was, only that it was in the page there. Of a write, the
   bytes that are not zero show the place.
 - Whether zeros were written there or the page was locked in memory (``mlock``). The page is then
-  an own one of the process with nothing in it, and the kernel does not say why.
+  an own one of the process with nothing in it, and the kernel does not say why. A module may lock
+  a page more than it got, so this alone is no fault.
 - An access to the rest of the buffer's own page: in front of a buffer at the end, behind one at
   the start. Place it with a known pattern on that side to find writes there.
 - Which call did it, if threads make calls at the same time.
@@ -56,9 +57,8 @@ class Hit(NamedTuple):
 
     region: Region
     where: Literal["behind", "in front of", "after the call"]
-    #: "zeros": they were written there, or somebody has locked the page in memory. None if the
-    #: system does not tell. Then it was read, or one of these two.
-    access: Literal["read", "write", "zeros"] | None
+    #: "zeros": they were written there, or somebody has locked the page in memory.
+    access: Literal["read", "write", "zeros"]
     #: The nearest and the farthest changed byte. The first byte next to the buffer is 1, and
     #: after the call it is the first byte of the buffer. None if that is not known.
     first: int | None
@@ -129,7 +129,10 @@ class Pool:
         return bytes(self._memory[start : start + region.size])
 
     def take_hits(self) -> list[Hit]:
-        """What has been touched since the last look. One system call, for all regions."""
+        """What has been touched since the last look. One system call, for all regions.
+
+        OSError if the system does not tell it.
+        """
         if self._mincore(self._base, len(self._memory), self._touched):
             raise OSError(ctypes.get_errno(), "mincore")
         found = int.from_bytes(self._touched, "little") & self._watched
@@ -179,12 +182,13 @@ class Pool:
         elif end_page == 0 and end_slot in self._open:
             slot, where = end_slot, "in front of"
         region = self._regions[slot]
-        written = [_was_written(self._base // PAGE + page) for page in range(first, last + 1)]
         content = self._memory[first * PAGE : (last + 1) * PAGE]
-        self._forget(first, last)
         if not content.strip(b"\0"):
-            access: Literal["read", "zeros"] | None = "zeros" if any(written) else "read"
-            return Hit(region, where, None if None in written else access, None, None)
+            pages = range(self._base // PAGE + first, self._base // PAGE + last + 1)
+            is_own = any([_is_own(page) for page in pages])
+            self._forget(first, last)
+            return Hit(region, where, "zeros" if is_own else "read", None, None)
+        self._forget(first, last)
         # Both counted from the first byte of the buffer, which is 1.
         zero = first * PAGE - (region.address - self._base) + 1
         low = zero + len(content) - len(content.lstrip(b"\0"))
@@ -215,8 +219,20 @@ class Pools:
     """The regions for one call at a time: small ones, and a few large ones once they are needed."""
 
     def __init__(self) -> None:
-        self._small = Pool()
+        #: There may be something in it from a call that was ended by an exception.
+        self._is_unknown = False
         self._large: Pool | None = None
+        self._small = Pool()
+
+    def __del__(self) -> None:
+        """Nobody has given it back: an exception has ended the call, for example a time limit.
+
+        That can come between any two steps. The memory itself stays, so the next call takes it.
+        """
+        if (small := getattr(self, "_small", None)) is not None:
+            again = object.__new__(Pools)
+            again._is_unknown, again._large, again._small = True, self._large, small
+            _idle.append(again)
 
     def place(self, data: bytes, tag: object, side: Literal["end", "start"]) -> Region | None:
         if len(data) <= PAGE:
@@ -248,9 +264,12 @@ class Pools:
         return self._small.give_back(small) + self._large.give_back(large)
 
     def start_again(self) -> None:
-        self._small.start_again()
-        if self._large is not None:
-            self._large.start_again()
+        """Forget what a call has left that was ended."""
+        if self._is_unknown:
+            self._small.start_again()
+            if self._large is not None:
+                self._large.start_again()
+            self._is_unknown = False
 
 
 #: Not in use now. Their memory is never freed, so there are only as many as there were calls at
@@ -261,9 +280,11 @@ _idle: list[Pools] = []
 def take() -> Pools:
     """Regions that no other call uses until `put_back`."""
     try:
-        return _idle.pop()
+        pools = _idle.pop()
     except IndexError:
         return Pools()
+    pools.start_again()
+    return pools
 
 
 def put_back(pools: Pools) -> None:
@@ -281,6 +302,7 @@ def take_late_hits() -> list[Hit]:
             pools = _idle.pop(0)
         except IndexError:
             break
+        pools.start_again()
         hits += pools.take_hits()
         _idle.append(pools)
     return hits
@@ -314,17 +336,16 @@ def _mincore() -> Any:
     return function
 
 
-def _was_written(page: int) -> bool | None:
-    """Whether this page of the process is its own. One that was only read is the common zero page.
+def _is_own(page: int) -> bool:
+    """Whether this page belongs to the process alone. If it was only read, all share one of zeros.
 
-    None if there is no /proc.
+    OSError if there is no /proc.
     """
-    try:
-        with open(_PAGEMAP, "rb", buffering=0) as entries:
-            entry = os.pread(entries.fileno(), 8, page * 8)
-    except OSError:
-        return None
-    return bool(int.from_bytes(entry, sys.byteorder) >> 56 & 1) if len(entry) == 8 else None
+    with open(_PAGEMAP, "rb", buffering=0) as entries:
+        entry = os.pread(entries.fileno(), 8, page * 8)
+    if len(entry) < 8:
+        raise OSError(f"{_PAGEMAP} is empty")
+    return bool(int.from_bytes(entry, sys.byteorder) >> 56 & 1)
 
 
 @cache
@@ -346,6 +367,8 @@ def why_not() -> str:
         return f"not possible here: {error}"
     if [[hit.where for hit in hits] for hits in found] != [[], ["behind"], ["after the call"], []]:
         return "this kernel does not tell which pages are in use"
+    if any(hit.access != "read" for hits in found for hit in hits):
+        return "this kernel does not tell a read from a write"
     return ""
 
 

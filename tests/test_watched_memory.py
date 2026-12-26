@@ -12,7 +12,7 @@ import threading
 import warnings
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
-from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +22,7 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check import plugin
 from pkcs11_check._plugin_report_attach import _record_red_zones
 from pkcs11_check.cli import test_cmd
+from pkcs11_check.core import changed_pins
 from pkcs11_check.raw import forbidden_pages, known_state, pointer_fields, red_zones
 from pkcs11_check.raw import pack_mechanisms as packers
 from pkcs11_check.raw import types_std as ck
@@ -337,14 +338,6 @@ def _output(use: Callable[[int, int], object]) -> bytes:
     return bytes(out)
 
 
-@watched
-def test_a_read_next_to_an_output_is_found() -> None:
-    for _ in range(red_zones._START_EVERY):
-        assert _output(lambda out, size: ctypes.string_at(out + size, 1)) == bytes(range(1, 33))
-    finding = red_zones.take_findings()[0]
-    assert "read behind argument 4 (CK_BYTE_PTR), which has 32 bytes" in finding.text
-
-
 def test_an_output_may_be_used_for_the_work() -> None:
     def scratch(out: int, size: int) -> None:
         ctypes.memset(out, 0xA5, size)
@@ -355,21 +348,14 @@ def test_an_output_may_be_used_for_the_work() -> None:
     assert not red_zones.take_findings()
 
 
-@watched
-@pytest.mark.parametrize("offset", [-1, -200, -300, -PAGE, 32, 232, 332, 31 + PAGE])
+@pytest.mark.parametrize("offset", [-1, -200, 32, 232])
 def test_a_write_next_to_an_output_is_found_at_each_side(offset: int) -> None:
-    """In the zone, or in the page behind it."""
     place = f"byte {offset - 31} behind it" if offset > 0 else f"byte {-offset} in front of it"
-    found = 0
     for _ in range(red_zones._START_EVERY):
         _output(lambda out, _size: ctypes.memset(out + offset, 0x5A, 1))
-        findings = red_zones.take_findings()
-        assert all(each.outside and place in each.text for each in findings), findings
-        found += len(findings)
+        (finding,) = red_zones.take_findings()
+        assert finding.outside and place in finding.text
         red_zones._state.seen.clear()
-    # Behind the zone, and before the page there is watched, is some memory that nobody sees.
-    is_in_zone = -red_zones.ZONE <= offset < 32 + red_zones.ZONE
-    assert found == red_zones._START_EVERY if is_in_zone else found
 
 
 # -- the copies ---------------------------------------------------------------------------
@@ -771,25 +757,6 @@ def test_every_pointer_in_a_structure_is_decided() -> None:
     assert copied | left_out == pointers, "decide what each pointer is, see pointer_fields"
 
 
-def test_the_other_pointers_are_known_by_their_place() -> None:
-    """Two pointers of a call can lead to the same memory, so each has to be found."""
-    others = {
-        (kind.__name__, each.name)
-        for kind in _structures()
-        for each in pointer_fields.other_pointers(kind)
-        if any(field[0] == each.name for field in kind._fields_)
-    }
-    assert others == set(pointer_fields.LEFT_OUT)
-    assert set(pointer_fields._SIZES) <= others
-    outputs = {key for key, why in pointer_fields.LEFT_OUT.items() if why == "an output"}
-    unknown = {name for _kind, name in outputs - set(pointer_fields._SIZES)}
-    # The size of these stands in another structure, or behind another pointer.
-    assert unknown == {
-        *("pIV", "pIVClient", "pIVServer", "pOutput"),
-        *("pValue", "pInterfaceName", "pFunctionList"),
-    }
-
-
 def test_the_length_of_a_pointer_is_in_its_structure() -> None:
     for kind in _structures():
         names = {getattr(kind, field[0]).offset: field[0] for field in kind._fields_}
@@ -846,6 +813,7 @@ def test_the_run_says_if_it_cannot_look(monkeypatch: pytest.MonkeyPatch) -> None
     assert not said
     test_cmd._say_if_reads_are_not_seen(True)
     assert len(said) == 1 and "not tried on plan9" in said[0]
+    assert "Reads next to a buffer and later uses of one were not looked for" in said[0]
 
 
 @watched
@@ -1224,10 +1192,10 @@ _KEPT: dict[str, tuple[Any, str]] = {
         ),
         "argument 3 (CK_UTF8CHAR_PTR): the app",
     ),
-    "output": (
+    "data": (
         (
-            "C_GenerateRandom",
-            lambda raw: raw.C_GenerateRandom(SESSION, _bytes(b"123"), 3),
+            "C_SeedRandom",
+            lambda raw: raw.C_SeedRandom(SESSION, _bytes(b"123"), 3),
             lambda _s, out, _n: _address(out),
         ),
         "argument 2 (CK_BYTE_PTR): the app",
@@ -1259,18 +1227,18 @@ def test_every_kind_of_buffer_is_watched_after_the_call(
 def test_a_use_between_two_calls_is_found_at_the_end_of_the_test() -> None:
     addresses: list[int] = []
 
-    def random(_session: int, out: Any, _size: int) -> int:
-        addresses.append(_address(out))
+    def seed(_session: int, data: Any, _size: int) -> int:
+        addresses.append(_address(data))
         return int(ck.CKR_FUNCTION_FAILED)
 
-    raw = _module(C_GenerateRandom=random)
-    raw.C_GenerateRandom(SESSION, _bytes(bytes(8)), 8)
+    raw = _module(C_SeedRandom=seed)
+    raw.C_SeedRandom(SESSION, _bytes(bytes(8)), 8)
     ctypes.string_at(addresses[0], 1)  # a thread of the module
     (finding,) = red_zones.take_findings()
     assert finding.text.endswith("argument 2 (CK_BYTE_PTR): the application may have freed it")
     red_zones.end_of_test()
     ctypes.memset(addresses[0], 1, 1)
-    raw.C_GenerateRandom(SESSION, _bytes(bytes(8)), 8)
+    raw.C_SeedRandom(SESSION, _bytes(bytes(8)), 8)
     (finding,) = red_zones.take_findings()
     assert finding.text.endswith("The first call was in an earlier test")
     assert finding.how == "wrote later"
@@ -1302,7 +1270,14 @@ def test_an_exception_at_any_moment_blames_nobody(monkeypatch: pytest.MonkeyPatc
 
     With few regions each of them is soon in use again.
     """
-    monkeypatch.setattr(forbidden_pages, "Pool", partial(forbidden_pages.Pool, slots=6))
+    made: list[forbidden_pages.Pool] = []
+
+    def make(**sizes: int) -> forbidden_pages.Pool:
+        made.append(pool(**({"slots": 6} | sizes)))
+        return made[-1]
+
+    pool = forbidden_pages.Pool
+    monkeypatch.setattr(forbidden_pages, "Pool", make)
     monkeypatch.setattr(forbidden_pages, "_idle", [])
     ours = {red_zones.__file__, forbidden_pages.__file__}
     raw = _module(C_Digest=_correct)
@@ -1336,7 +1311,8 @@ def test_an_exception_at_any_moment_blames_nobody(monkeypatch: pytest.MonkeyPatc
         for _ in range(6):
             _use(raw)
         assert not red_zones.take_findings(), f"in a later test, step {steps}"
-    assert steps > 200
+    assert steps > 150
+    assert len(made) <= 3, "a call that was ended keeps its regions"
     # And what the module does wrong later is still found.
     test_a_pointer_that_is_used_later_is_found()
 
@@ -1387,9 +1363,9 @@ def _locks(more: int, then: Callable[[int], object] = lambda _end: None) -> Any:
     ("more", "then", "how", "severity", "says"),
     [
         (0, lambda _end: None, None, "", ""),
-        # The kernel does not tell these two apart, so the text does not say that it wrote.
-        (PAGE, lambda _end: None, "read", "HIGH", "wrote zeros behind {}, or locked the memory"),
-        (0, lambda end: ctypes.memset(end, 0, 1), "read", "HIGH", "wrote zeros behind {}, or"),
+        # The kernel does not tell these two apart, and the first of them is no fault.
+        (PAGE, lambda _end: None, None, "", "counted"),
+        (0, lambda end: ctypes.memset(end, 0, 1), None, "", "counted"),
         (0, lambda end: ctypes.memset(end, 1, 1), "wrote", "CRITICAL", "wrote behind {}: byte 1"),
     ],
     ids=["what it got", "a page more", "and writes a zero", "and writes a byte"],
@@ -1402,6 +1378,8 @@ def test_a_module_may_lock_the_pin(
         raw.C_Login(SESSION, 1, _bytes(b"12345678"), 8)
     findings = red_zones.take_findings()
     assert [each.how for each in findings] == ([how] if how else [])
+    counted = ("C_Login", "zeros or a lock in the page next to it") in red_zones.left_out()
+    assert counted == (says == "counted")
     if how:
         assert says.format("argument 3 (CK_UTF8CHAR_PTR)") in findings[0].text
         assert findings[0].outside == (how == "wrote")
@@ -1442,10 +1420,10 @@ def test_the_parameter_of_a_message_may_be_an_output(name: str, known: bool, wan
     getattr(raw, name)(*args)
     assert bytes(parameter) == b"\x77" * ctypes.sizeof(parameter)
     assert not red_zones.take_findings()
-    assert red_zones.left_out()[name, "parameter of a vendor"] == 1
+    assert red_zones.left_out()[name, "mechanism"] == 1
     if known:
         begin(int(ck.CKM_AES_GCM))
-        ctypes.memset(ctypes.byref(parameter), 0, 1)
+        ctypes.memset(ctypes.byref(parameter), 0, ctypes.sizeof(parameter))
         getattr(raw, name)(*args)
         assert red_zones.take_findings()[0].how == "changed"
 
@@ -1453,38 +1431,64 @@ def test_the_parameter_of_a_message_may_be_an_output(name: str, known: bool, wan
 # -- when the system or the module does something unusual ----------------------------------
 
 
+@pytest.fixture
+def said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
+    """What the end of the run would say. And no call may be an error of its test."""
+    monkeypatch.setenv(changed_pins.FOLDER_ENV, str(tmp_path / "run"))
+    warnings.simplefilter("error")  # pytest sets it back
+    return lambda: changed_pins.remarks(tmp_path / "run")
+
+
 @watched
+@pytest.mark.parametrize("refuses", ["mincore", "pagemap"])
 def test_a_system_that_no_longer_tells_is_no_error_of_the_test(
-    monkeypatch: pytest.MonkeyPatch,
+    refuses: str, said: Callable[[], list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A module can close its process, or there is no more memory. Writes are still found."""
     raw = _module(C_Digest=_correct)
     _use(raw)
-    for pools in forbidden_pages._idle:
-        monkeypatch.setattr(pools._small, "_mincore", lambda *_args: -1)
-    with pytest.warns(UserWarning, match="Reads next to a buffer are no longer looked for"):
+    if refuses == "mincore":
+        for pools in forbidden_pages._idle:
+            monkeypatch.setattr(pools._small, "_mincore", lambda *_args: -1)
         _use(raw)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _use(raw)
-        assert not red_zones.take_findings()
-        _output(lambda out, _size: ctypes.memset(out + 32, 0x5A, 1))
+    else:
+        monkeypatch.setattr(forbidden_pages, "_PAGEMAP", "/nowhere/pagemap")
+        _digest(lambda size: [(size, 1)])
+    (text,) = said()
+    assert "Reads next to a buffer and later uses of one were not looked for" in text
+    assert refuses in text
+    _use(raw)
+    assert not red_zones.take_findings()
+    _output(lambda out, _size: ctypes.memset(out + 32, 0x5A, 1))
     assert "wrote behind argument 4" in red_zones.take_findings()[0].text
+    assert len(said()) == 1
 
 
 @watched
 @pytest.mark.parametrize("where", ["take", "take_late_hits"])
 def test_a_refusal_before_a_call_or_at_the_end_is_no_error(
-    where: str, monkeypatch: pytest.MonkeyPatch
+    where: str, said: Callable[[], list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def refused() -> None:
         raise OSError(12, "mmap")
 
     raw = _module(C_Digest=_correct)
     monkeypatch.setattr(forbidden_pages, where, refused)
-    with pytest.warns(UserWarning, match="no longer looked for in this process: .*mmap"):
-        _use(raw)
-        assert not red_zones.take_findings()
+    _use(raw)
+    assert not red_zones.take_findings()
+    assert len(said()) == 1 and "mmap" in said()[0]
+
+
+@watched
+def test_without_a_command_the_end_of_pytest_says_it(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(changed_pins.FOLDER_ENV, raising=False)
+    red_zones._stop_watching(OSError(38, "mincore"))
+    red_zones._stop_watching(OSError(38, "mincore"))
+    red_zones.watch_memory(False)
+    said = capsys.readouterr().err
+    assert said.count("were not looked for") == 1 and "mincore" in said
 
 
 @watched

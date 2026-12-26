@@ -243,7 +243,7 @@ from pkcs11_check.core.test_selection import (
 )
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
-from pkcs11_check.raw import forbidden_pages
+from pkcs11_check.raw import forbidden_pages, red_zones
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 from pkcs11_check.raw.types_std import (
     CKF_LOGIN_REQUIRED,
@@ -382,9 +382,7 @@ def _check_report_files(
 def _say_if_reads_are_not_seen(watch_memory: bool) -> None:
     """At the end of the run: this system cannot do what the setting asks for."""
     if watch_memory and (why := forbidden_pages.why_not()):
-        _said_at_the_end.append(
-            f"Reads next to a buffer were not looked for: {why}. Writes next to a buffer were."
-        )
+        _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to a buffer were.")
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -5546,6 +5544,7 @@ def _tell_changed_pins() -> bool:
     texts = changed_pins.left(folder)
     for text in texts:
         console.print(f"[red]INCOMPLETE[/red] {escape(text)}", highlight=False, soft_wrap=True)
+    _said_at_the_end.extend(changed_pins.remarks(folder))
     if folder.exists():
         shutil.rmtree(folder, ignore_errors=True)
     return bool(texts)

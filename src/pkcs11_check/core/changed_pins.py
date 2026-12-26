@@ -12,6 +12,9 @@ The same holds if the token refuses the PIN of the common login after it had acc
 The command chooses the name of a private folder for its run. The first text makes the folder,
 so most runs have none. Only the user of the run can read it. The text may name the PIN that this
 program made. It never contains one that the user gave.
+
+A test process can also leave a ``remark`` there, which the end of the run says and which changes
+nothing else.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import os
 import tempfile
 import uuid
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from pkcs11_check.core.provider_workers import WORKER_ENV
@@ -29,6 +33,7 @@ FOLDER_ENV = "PKCS11_CHECK_PIN_FOLDER"
 ACCEPTED_ENV = "PKCS11_CHECK_PIN_ACCEPTED"
 
 _STOP = "stop"  # no worker name: those are the names of the texts, with a suffix
+_REMARKS = "remarks"
 _stopped: str | None = None
 _accepted = False
 
@@ -91,6 +96,18 @@ def why_stopped() -> str | None:
     return "the token does not take the configured PIN; the end of the run says more"
 
 
+def remark(text: str) -> bool:
+    """Something that the end of the run has to say. False if there is no command that does it."""
+    if (path := _file(os.environ)) is None:
+        return False
+    with suppress(OSError):
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with path.with_name(_REMARKS).open("a", encoding="utf-8") as file:
+            file.write(f"{' '.join(text.split())}\n")
+        return True
+    return False
+
+
 # --- in the process that starts the test processes ---
 
 
@@ -121,6 +138,15 @@ def left(folder: Path) -> list[str]:
     ]
 
 
+def remarks(folder: Path) -> list[str]:
+    """Each only once, whoever said it."""
+    try:
+        text = (folder / _REMARKS).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return list(dict.fromkeys(text.splitlines()))
+
+
 __all__ = [
     "ACCEPTED_ENV",
     "FOLDER_ENV",
@@ -132,6 +158,8 @@ __all__ = [
     "note",
     "process_ended",
     "refused",
+    "remark",
+    "remarks",
     "run_is_over",
     "why_stopped",
 ]

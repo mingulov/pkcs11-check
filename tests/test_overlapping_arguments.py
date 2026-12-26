@@ -1,9 +1,9 @@
 """Two pointers of a call may lead to the same memory, and then the module sees it that way too.
 
-The call layer gives the module copies. If it writes through one pointer, that must be there when it
-reads through the other, and no old byte may come back over it. So each call here runs twice on the
-same memory: once without the call layer, which is how it has to be, and once with it. A module that
-stays inside the memory it got must have no finding.
+If it writes through one pointer, that must be there when it reads through the other, and no old
+byte may come back over it. The call layer cannot give that with copies, so it leaves such a call
+alone. Each call here runs twice on the same memory: once without the call layer, which is how it
+has to be, and once with it. A module that stays inside the memory it got must have no finding.
 """
 
 from __future__ import annotations
@@ -589,18 +589,19 @@ def test_memory_that_somebody_else_changed_stays_changed() -> None:
     assert bytes(out) == bytes(20) + before[20:32] + b"\xff" * 32
 
 
-def test_a_fault_beside_an_output_with_the_tag_in_it_is_still_found() -> None:
-    memory = _memory(48)
-    encrypt = _seals("otl")
+@pytest.mark.parametrize("shared", [True, False], ids=["one piece of memory", "two"])
+def test_a_call_that_is_left_alone_is_counted(shared: bool) -> None:
+    """A write behind its output is not seen then, but it is if nothing else is in that memory."""
 
-    def too_much(*args: Any) -> int:
-        ctypes.memset(_address(args[7]) + 48, 0, 1)
-        ctypes.memset(_address(args[7]) + 49, 1, 1)
-        return encrypt(*args)
+    def encrypt(_s: int, _data: Any, size: int, out: Any, length: Any) -> int:
+        ctypes.memset(out, 0xFF, size + 1)
+        length[0] = size
+        return OK
 
-    args = _message(memory, data=(0, 32), out=(0, 48), tag=32)
-    raw = _module(C_EncryptMessage=too_much)
-    for _ in range(red_zones._START_EVERY):
-        raw.C_EncryptMessage(*args)
-    (finding,) = red_zones.take_findings()
-    assert finding.outside and "behind argument 8 (CK_BYTE_PTR)" in finding.text
+    out, length = _memory(64), CK_ULONG(32)
+    data = _at(out, 16) if shared else _memory(32)
+    raw = _module(C_Encrypt=encrypt)
+    assert raw.C_Encrypt(SESSION, data, 32, out, ctypes.byref(length)) == OK
+    assert bytes(out)[:34] == b"\xff" * 33 + bytes(_memory(64))[33:34]
+    assert len(red_zones.take_findings()) == (not shared)
+    assert red_zones.left_out() == ({("C_Encrypt", "overlap"): 1} if shared else {})
