@@ -118,7 +118,7 @@ def test_every_function_of_the_standard_is_known_with_all_its_parameters() -> No
                 SESSION + '<Mechanism><Type value="SHA256"/>'
                 '<Parameter><X value="1"/></Parameter></Mechanism>',
             ),
-            "Parameter can have a hexadecimal value",
+            "are not known to this version",
         ),
     ],
 )
@@ -193,3 +193,86 @@ def test_a_mechanism_parameter_can_be_given_by_its_fields() -> None:
 def test_every_parameter_structure_has_fields_to_give() -> None:
     for _, name in _STRUCTURES:
         assert field_kinds(name), name
+
+
+def init(mechanism: str, parameter: str) -> bytes:
+    text = f'<Mechanism><Type value="{mechanism}"/>{parameter}</Mechanism><Key value="1"/>'
+    return document(OPEN, pair("C_EncryptInit", SESSION + text))
+
+
+RAW = f'<Parameter value="{"41" * 16}"/>'
+
+
+@pytest.mark.parametrize(
+    "mechanism",
+    ["AES_GCM", "0x1087", "4231", "AES_CCM", "ECDH1_DERIVE", "RSA_PKCS_OAEP", "HKDF_DERIVE",
+     "CHACHA20_POLY1305", "ML_DSA", "TLS12_MASTER_KEY_DERIVE", "SP800_108_COUNTER_KDF",
+     "AES_CBC_ENCRYPT_DATA", "SHA256"],
+)  # fmt: skip
+def test_raw_bytes_that_could_be_an_address_are_refused(mechanism: str) -> None:
+    message = refused(init(mechanism, RAW))
+    assert message.startswith("line 1: ")
+    assert "41" * 4 not in message
+
+
+def test_the_message_for_raw_bytes_names_the_fields() -> None:
+    message = refused(init("AES_GCM", RAW))
+    assert "Iv" in message
+    assert "AAD" in message
+    assert "TagBits" in message
+
+
+@pytest.mark.parametrize("mechanism", ["0x80000001", "VENDOR_DEFINED", "${MechanismList.Type[0]}"])
+def test_raw_bytes_for_an_unknown_mechanism_are_refused(mechanism: str) -> None:
+    listed = pair("C_GetMechanismList", '<SlotID value="7"/><MechanismList length="9"/>')
+    text = f'<Mechanism><Type value="{mechanism}"/>{RAW}</Mechanism><Key value="1"/>'
+    message = refused(document(listed, OPEN, pair("C_EncryptInit", SESSION + text)))
+    assert "not known" in message
+
+
+@pytest.mark.parametrize(
+    "mechanism",
+    ["AES_CBC", "AES_CBC_PAD", "0x1082", "DES3_CBC", "AES_OFB", "AES_CFB128", "AES_CTS",
+     "AES_KEY_WRAP", "AES_CTR", "CAMELLIA_CBC"],
+)  # fmt: skip
+def test_raw_bytes_without_an_address_are_accepted(mechanism: str) -> None:
+    plan = make_plan(init(mechanism, RAW))
+    given = plan.steps[1].arguments["Mechanism"]
+    assert isinstance(given, Mechanism)
+    assert given.parameter == b"\x41" * 16
+
+
+def test_a_number_as_the_parameter_is_still_accepted() -> None:
+    given = make_plan(init("AES_MAC_GENERAL", '<Parameter value="8"/>')).steps[1]
+    mechanism = given.arguments["Mechanism"]
+    assert isinstance(mechanism, Mechanism)
+    assert mechanism.parameter == bytes(std.CK_ULONG(8))
+
+
+def test_the_fields_can_be_given_for_the_number_of_a_mechanism() -> None:
+    fields = '<Parameter><Iv value="000102"/><TagBits value="128"/></Parameter>'
+    given = make_plan(init("0x1087", fields)).steps[1].arguments["Mechanism"]
+    assert isinstance(given, Mechanism)
+    assert isinstance(given.parameter, Structure)
+
+
+def test_a_message_parameter_can_only_be_null() -> None:
+    text = "{}<Data value='00'/><Signature length='64'/>"
+    message = refused(document(OPEN, pair("C_SignMessage", SESSION + text.format(RAW))))
+    assert "Parameter" in message
+    make_plan(document(OPEN, pair("C_SignMessage", SESSION + text.format("<Parameter/>"))))
+
+
+def test_raw_bytes_as_an_unknown_array_of_attributes_are_refused() -> None:
+    template = '<Template><Attribute type="{}" value="4141"/></Template>'
+    for kind in ("0x40000299", "0xC0000001"):
+        text = SESSION + template.format(kind)
+        assert "elements inside" in refused(document(OPEN, pair("C_FindObjectsInit", text)))
+    make_plan(document(OPEN, pair("C_FindObjectsInit", SESSION + template.format("0x80000001"))))
+
+
+@pytest.mark.parametrize("user", ["${Session}", "7", "0x80000001"])
+def test_the_user_type_has_to_say_which_pin_is_used(user: str) -> None:
+    text = f'{SESSION}<UserType value="{user}"/><Pin value="${{Pin}}"/>'
+    for name, more in (("C_Login", ""), ("C_LoginUser", '<Username value="x"/>')):
+        assert "UserType" in refused(document(OPEN, pair(name, text + more)))

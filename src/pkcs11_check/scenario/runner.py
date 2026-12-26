@@ -18,6 +18,7 @@ from pkcs11_check.core.crash_codes import death_text, is_crash_returncode, is_ex
 from pkcs11_check.core.preflight import preflight_child_env
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.scenario import source
+from pkcs11_check.scenario.interpreter import SO, USER
 from pkcs11_check.scenario.plan import Plan, make_plan
 from pkcs11_check.scenario.reader import MAX_FILE, ScenarioError
 from pkcs11_check.scenario.report import KIND, VERSION
@@ -207,13 +208,15 @@ def _case_record(case: Case, verdict: str, reason: str) -> dict[str, Any]:
         "source": source.describe(case.data, case.path) if case.data else None,
         "verdict": verdict,
         "reason": reason,
-        "objects_left": 0,
+        "objects_left": [],
         "steps": steps,
     }
 
 
-def _run_case(target: Target, slot: Slot, case: Case, exact: bool) -> tuple[dict[str, Any], bool]:
-    """The record of a case, and whether the token refused the PIN."""
+def _run_case(
+    target: Target, slot: Slot, case: Case, refused: set[str], *, exact: bool, destructive: bool
+) -> dict[str, Any]:
+    """The record of a case. ``refused`` gets the users whose PIN the token refused."""
     assert case.plan is not None
     record = _case_record(case, "passed", "")
     request = {
@@ -221,6 +224,8 @@ def _run_case(target: Target, slot: Slot, case: Case, exact: bool) -> tuple[dict
         "slot_id": slot.slot_id,
         "token_slots": slot.token_slots,
         "exact": exact,
+        "destructive": destructive,
+        "refused": sorted(refused),
     }
     pins = (
         target.pin if case.plan.needs_pin else None,
@@ -230,9 +235,11 @@ def _run_case(target: Target, slot: Slot, case: Case, exact: bool) -> tuple[dict
     for line in child.lines:
         if (finished := line.get("finished")) is not None:
             record["steps"][finished["step"] - 1] |= finished
-    record["objects_left"] = child.last("objects_left") or 0
+    # Both were written when they happened, so a crash after that does not hide them.
+    refused |= {line["pin_refused"] for line in child.lines if "pin_refused" in line}
+    record["objects_left"] = child.last("token_objects") or []
     _judge(record, child, target.timeout)
-    return record, bool(child.last("pin_refused"))
+    return record
 
 
 def _judge(record: dict[str, Any], child: _Child, timeout: int) -> None:
@@ -294,19 +301,20 @@ def run(
     ready = [c for c in cases if c.plan and not missing_option(c.plan, target, destructive)]
     slot = find_slot(target) if ready else None
     records = []
-    refused = False
+    refused: set[str] = set()
     for case in cases:
         if case.plan is None:
             record = _case_record(case, "error", case.error)
         elif reason := missing_option(case.plan, target, destructive):
             record = _case_record(case, "incomplete", reason)
-        elif refused and (case.plan.needs_pin or case.plan.needs_so_pin):
+        elif (case.plan.needs_pin and USER in refused) or (
+            case.plan.needs_so_pin and SO in refused
+        ):
             # Each more try could lock the token.
             record = _case_record(case, "incomplete", "an earlier scenario found the PIN refused")
         else:
             assert slot is not None
-            record, now_refused = _run_case(target, slot, case, exact)
-            refused |= now_refused
+            record = _run_case(target, slot, case, refused, exact=exact, destructive=destructive)
         records.append(record)
         on_case(record)
     return {

@@ -73,11 +73,11 @@ The rules:
 - An output buffer with `length="64"` is passed with that size. Without a length the call asks only for the length, and `${EncryptedData.length}` holds it for the next call. If an earlier answer gave another length than the file says, the real one is used.
 - `${Name}` in a response takes the value that the module returned, and in a later request it stands for it. The same name can be used again: the last call that returned it counts. A search that finds nothing takes the value away, so no later call works with an object of an earlier search.
 - `${...}` in a response that holds a value from another call is a comparison, like `SlotID` in the example, or decrypted `Data` that has to be `${RandomData}`. A handle is always a new value.
-- The PIN is always `${Pin}`. It is the user PIN of the options, and for `UserType` `SO` and `C_InitToken` the SO PIN. A file with a PIN in it is refused.
+- The PIN is always `${Pin}`. It is the user PIN of the options, and the SO PIN for `UserType` `SO`, for `C_InitToken`, and for `C_SetPIN` while the security officer is logged in. `UserType` is `USER`, `SO` or `CONTEXT_SPECIFIC` and cannot be a `${...}`, because it decides which PIN is used. A file with a PIN in it is refused.
 - The first entry of the slot list is the slot that you select with `--slot` or `--uri`. Calls that work with another token are not made. The slot is looked up once, before the first scenario.
 - Only what a response names is compared. Text between the elements is a comment. The name of the file has no meaning.
 
-The parameter of a mechanism is a hexadecimal `<Parameter value="..."/>`, or for common mechanisms (PSS, OAEP, GCM, CCM, CTR, ECDH1, HKDF, ChaCha20, EdDSA, ML-DSA, SLH-DSA, PBKDF2 and derivation from data) its fields:
+The parameter of a mechanism is a hexadecimal `<Parameter value="..."/>` if it is an initialization vector, a counter or another structure without addresses, for example for `AES_CBC`, `AES_CTR` or `AES_KEY_WRAP`. A number such as a MAC length is written as a number. For common mechanisms (PSS, OAEP, GCM, CCM, CTR, ECDH1, HKDF, ChaCha20, EdDSA, ML-DSA, SLH-DSA, PBKDF2 and derivation from data) it can have the fields of its structure:
 
 ```xml
 <Mechanism>
@@ -87,6 +87,8 @@ The parameter of a mechanism is a hexadecimal `<Parameter value="..."/>`, or for
   </Parameter>
 </Mechanism>
 ```
+
+Bytes are refused wherever the module could read an address in them, because a file from somebody else could then name any place in the memory of the process. This is so for structures with pointers, such as the one of `AES_GCM`: write the fields. It is also so for every mechanism that this version does not know, vendor mechanisms included, because nobody can tell here what their parameter is; without a parameter they can be used. The `Parameter` of a message function can only be empty.
 
 Not supported: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`, the asynchronous functions, the fields of message parameters, and reading the contents of an attribute that is a template. A file that uses them is refused with the line, before any call.
 
@@ -111,7 +113,13 @@ The exit code is 0 if every scenario passed, 1 if one did not (also `incomplete`
 
 ## What it does to the token
 
-A scenario makes the calls that are in its file. Token objects that it creates and does not destroy are removed at the end if a session is still open; what is left is counted in the report. `C_InitToken`, `C_InitPIN` and `C_SetPIN` need `--destructive`. If the token refuses the PIN, no later scenario of the run tries it again.
+A scenario makes the calls that are in its file, with these limits:
+
+- `C_InitToken`, `C_InitPIN` and `C_SetPIN` need `--destructive`.
+- `C_DestroyObject` and `C_SetAttributeValue` need `--destructive` if the object is not one that this scenario created, copied, generated, unwrapped, derived, encapsulated or decapsulated itself. This is so for every object that a search found, and for session objects too. An own object counts only as long as its handle is valid: until it is destroyed, its session or the last session is closed, or, if it may be private, the user logs out. After that the module may give the number to another object. Without the option the step is `incomplete`, the call is not made, and the reason names the option.
+- If the token refuses a PIN, there is no further login of the same user in the run, in this file and in all later ones, also if the file expects the refusal. Another wrong try could lock the token.
+
+Token objects that a scenario creates and does not destroy are destroyed at the end, also if it stopped early, as long as a session is open and the handle is valid. The report names each one that may be left, by the step that made it and its label: after a crash or a hang, after the scenario closed its sessions, or if the module refused to destroy it.
 
 Each scenario runs in its own process. The first look for the slot is one more process.
 

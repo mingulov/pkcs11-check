@@ -18,7 +18,12 @@ from pkcs11_check.raw import pack, types_std
 from pkcs11_check.raw.mechanism_evidence import observe_mechanism_list
 from pkcs11_check.raw.pointer_fields import pointer_fields
 from pkcs11_check.raw.rv import ckr_name
-from pkcs11_check.scenario.calls import CREATING, Parameter
+from pkcs11_check.scenario.calls import (
+    CHANGING_OBJECTS,
+    CHECKING_PIN,
+    CREATING,
+    Parameter,
+)
 from pkcs11_check.scenario.plan import (
     MAX_CALL_MEMORY,
     Argument,
@@ -30,6 +35,7 @@ from pkcs11_check.scenario.plan import (
     Plan,
     Step,
     Structure,
+    is_officer_call,
     normalized,
     structure_kinds,
 )
@@ -42,6 +48,8 @@ _NO_FUNCTION = int(types_std.CKR_FUNCTION_NOT_SUPPORTED)
 _NO_MECHANISM = int(types_std.CKR_MECHANISM_INVALID)
 _NOT_LOGGED_IN = int(types_std.CKR_USER_NOT_LOGGED_IN)
 _LOGINS = ("C_Login", "C_LoginUser")
+#: Whose PIN a call is about.
+USER, SO = "USER", "SO"
 _PIN_REFUSED = frozenset(
     int(getattr(types_std, f"CKR_{name}"))
     for name in (
@@ -133,33 +141,58 @@ class Settings:
     pin: bytes | None = None
     so_pin: bytes | None = None
     exact: bool = False
+    #: Objects that the scenario did not make may be changed and destroyed.
+    destructive: bool = False
+    #: The users whose PIN the token refused in an earlier scenario.
+    refused: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class _Made:
+    """An object that a call of this scenario made."""
+
+    session: int
+    may_be_on_token: bool
+    may_be_private: bool
+    #: For the report.
+    origin: dict[str, Any]
 
 
 class Interpreter:
     """Runs one plan on one loaded module.
 
-    ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running.
+    ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running, and
+    ``note`` at once if the token refused a PIN, and which token objects there are now.
     """
 
     def __init__(
-        self, raw: Any, plan: Plan, settings: Settings, progress: Callable[[int, str], None]
+        self,
+        raw: Any,
+        plan: Plan,
+        settings: Settings,
+        progress: Callable[[int, str], None],
+        note: Callable[[dict[str, Any]], None] = lambda _: None,
     ) -> None:
         self._raw = raw
         self._plan = plan
         self._settings = settings
         self._progress = progress
+        self._note = note
         self._names: dict[str, _Known] = {}
         #: Why a name has no value although a call should have returned it.
         self._lost: dict[str, str] = {}
         #: The length that a call gave for the one that the file wrote for an item.
         self._lengths: dict[tuple[str, int], int] = {}
-        self._logged_in = False
+        self._user: str | None = None
         self._created = False
         self._initialized = False
-        self._sessions: dict[int, int] = {}  # handle: slot
-        self._token_objects: list[int] = []
-        self.pin_refused = False
-        self.objects_left = 0
+        self._sessions: set[int] = set()
+        self._refused = set(settings.refused)
+        #: By the handle, as long as the handle surely names this object.
+        self._made: dict[int, _Made] = {}
+        #: Token objects whose handle ended before they were destroyed.
+        self._left: list[_Made] = []
+        self._noted: list[dict[str, Any]] = []
 
     def run(self, finished: Callable[[Step, Outcome], None]) -> None:
         """Run the steps until one ends the scenario, then clean up."""
@@ -188,6 +221,11 @@ class Interpreter:
         self._progress(step.index, step.function)
         rv = int(function(*call.arguments))
         outcome.rv = rv
+        if step.function in CHECKING_PIN and rv in _PIN_REFUSED:
+            # Whatever the file expects: each more try could lock the token.
+            owner = self._pin_owner(step)
+            self._refused.add(owner)
+            self._note({"pin_refused": owner})
         self._follow(step, rv, call)
         if rv != step.rv:
             return self._other_return_value(step, rv, outcome)
@@ -212,14 +250,13 @@ class Interpreter:
     def _other_return_value(self, step: Step, rv: int, outcome: Outcome) -> Outcome:
         name = ckr_name(rv)
         if step.rv == OK:
-            if step.function in _LOGINS and rv in _PIN_REFUSED:
-                self.pin_refused = True
+            if step.function in CHECKING_PIN and rv in _PIN_REFUSED:
                 return outcome.end(
                     "incomplete", f"the token refused the PIN of the options: {name}"
                 )
             if rv in _TOKEN_IN_THE_WAY:
                 return outcome.end("incomplete", f"the state of the token: {name}")
-            if rv == _NOT_LOGGED_IN and not self._logged_in:
+            if rv == _NOT_LOGGED_IN and self._user is None:
                 return outcome.end("incomplete", f"the scenario has no login before this: {name}")
             if rv == _NO_FUNCTION:
                 return outcome.end(
@@ -278,7 +315,36 @@ class Interpreter:
             raise UnresolvedError(f"a length of {number} is more than this command allows")
         return number
 
+    def _pin_owner(self, step: Step) -> str:
+        """The user whose PIN a call has. The PIN of another one would be a wrong try."""
+        if is_officer_call(step):
+            return SO
+        if self._user == SO and step.function == "C_SetPIN":
+            return SO
+        if self._user == SO and _is_context_login(step):
+            raise UnresolvedError(
+                "the security officer is logged in, and this login is of the user"
+            )
+        return USER
+
+    def _check_pin(self, step: Step) -> None:
+        if step.function in CHECKING_PIN and (owner := self._pin_owner(step)) in self._refused:
+            raise UnresolvedError(
+                f"the token refused the PIN of {owner} before; another try could lock it"
+            )
+
+    def _check_object(self, step: Step) -> None:
+        if step.function not in CHANGING_OBJECTS or self._settings.destructive:
+            return
+        if self._integer(_known(step.arguments["Object"])) not in self._made:
+            raise UnresolvedError(
+                "the object is not one that this scenario made and still has: give --destructive "
+                "to allow the call"
+            )
+
     def _prepare(self, step: Step) -> _Call:
+        self._check_pin(step)
+        self._check_object(step)
         call = _Call()
         for parameter in step.parameters:
             argument = step.arguments.get(parameter.name)
@@ -295,8 +361,7 @@ class Interpreter:
         elif kind == "initargs":
             add(_init_args(argument))
         elif isinstance(argument, Pin) or kind == "pin":
-            pin = self._settings.so_pin if _is_officer(argument) else self._settings.pin
-            _add_bytes(call, pin if argument is not None else None)
+            _add_bytes(call, None if argument is None else self._pin(step))
         elif kind == "label":
             text = self._bytes(_known(argument)).ljust(32)
             if len(text) != 32:
@@ -332,6 +397,13 @@ class Interpreter:
             if kind == "slot":
                 self._check_slot(step, value)
             add(value)
+
+    def _pin(self, step: Step) -> bytes:
+        owner = self._pin_owner(step)
+        pin = self._settings.so_pin if owner == SO else self._settings.pin
+        if pin is None:
+            raise UnresolvedError(f"the options have no PIN of {owner}")
+        return pin
 
     def _check_slot(self, step: Step, slot: int) -> None:
         """Another token may be somebody's real one: only the selected one is worked with."""
@@ -697,6 +769,7 @@ class Interpreter:
     # ---- state of the module ------------------------------------------------------------------
 
     def _follow(self, step: Step, rv: int, call: _Call) -> None:
+        """Keep up with the sessions, the login and the objects of the scenario."""
         if rv != OK:
             return
         function = step.function
@@ -704,41 +777,68 @@ class Interpreter:
         if function == "C_Initialize":
             self._initialized = True
         elif function == "C_Finalize":
-            self._initialized = self._logged_in = False
-            self._sessions.clear()
-            self.objects_left += len(self._token_objects)
-            self._token_objects.clear()
+            self._initialized = False
+            self._end_sessions()
         elif function == "C_OpenSession":
-            self._sessions[_new_handles(step, call)[0]] = call.arguments[0]
+            self._sessions.add(_new_handles(step, call)[0])
         elif function == "C_CloseSession":
-            self._sessions.pop(first or 0, None)
-            self._logged_in = self._logged_in and bool(self._sessions)
+            self._sessions.discard(first or 0)
+            if self._sessions:
+                self._end_objects(lambda made: made.session == first and not made.may_be_on_token)
+            else:
+                self._end_sessions()
         elif function == "C_CloseAllSessions":
-            self._sessions.clear()
-            self._logged_in = False
+            self._end_sessions()
         elif function in _LOGINS:
-            self._logged_in = True
+            if not _is_context_login(step):
+                self._user = self._pin_owner(step)
         elif function == "C_Logout":
-            self._logged_in = False
-        elif function == "C_DestroyObject" and call.arguments[1] in self._token_objects:
-            self._token_objects.remove(call.arguments[1])
+            self._user = None
+            self._end_objects(lambda made: made.may_be_private)
+        elif function == "C_InitToken":
+            self._made.clear()
+            self._left.clear()
+        elif function == "C_DestroyObject":
+            self._made.pop(call.arguments[1], None)
         elif function in CREATING:
             self._created = True
-            self._token_objects += _made_on_token(step, call)
+            self._made |= _made_objects(step, call)
+        self._note_objects()
+
+    def _end_sessions(self) -> None:
+        self._sessions.clear()
+        self._user = None
+        self._end_objects(lambda _: True)
+
+    def _end_objects(self, ends: Callable[[_Made], bool]) -> None:
+        """Forget handles that end: the module may give their numbers to other objects."""
+        for handle, made in list(self._made.items()):
+            if ends(made):
+                del self._made[handle]
+                if made.may_be_on_token:
+                    self._left.append(made)
+
+    def _note_objects(self) -> None:
+        """Tell which token objects there are, if that changed: a crash can come at any time."""
+        there = [each for each in (*self._left, *self._made.values()) if each.may_be_on_token]
+        objects = [each.origin for each in there]
+        if objects != self._noted:
+            self._noted = objects
+            self._note({"token_objects": objects})
 
     def _clean_up(self) -> None:
         """Remove token objects that the scenario made and left, and end the module.
 
         Section 3.1.2 lets a scenario leave out its clean-up calls if somebody else makes them.
         """
-        for handle in reversed(self._token_objects):
-            session = next(iter(self._sessions), None)
-            if session is None:
-                self.objects_left += 1
+        session = next(iter(self._sessions), None)
+        for handle, made in reversed(list(self._made.items())):
+            if session is None or not made.may_be_on_token:
                 continue
             self._progress(0, "C_DestroyObject")
-            if int(self._raw.C_DestroyObject(session, handle)) != OK:
-                self.objects_left += 1
+            if int(self._raw.C_DestroyObject(session, handle)) == OK:
+                del self._made[handle]
+                self._note_objects()
         if self._initialized:
             self._progress(0, "C_Finalize")
             self._raw.C_Finalize(None)
@@ -754,10 +854,6 @@ def _line(value: object) -> int | None:
 def _known(argument: Argument) -> Value:
     assert isinstance(argument, int | bytes | Reference)  # As `plan` made it.
     return argument
-
-
-def _is_officer(argument: Argument) -> bool:
-    return isinstance(argument, Pin) and argument.security_officer
 
 
 def _without_index(name: str) -> str:
@@ -850,17 +946,33 @@ def _makes_bytes(step: Step) -> bool:
     return makes and step.function != "C_GetOperationState"
 
 
-def _made_on_token(step: Step, call: _Call) -> list[int]:
-    """The new handles that may be token objects by their templates."""
-    # A copy is where its original is, unless its template says something else.
-    default = step.function == "C_CopyObject"
-    asks = []
-    for parameter in step.parameters:
-        template = step.arguments.get(parameter.name)
-        if parameter.kind == "template" and isinstance(template, tuple):
-            token = [each.value for each in template if each.type == int(types_std.CKA_TOKEN)]
-            asks.append(token[-1] != 0 if token else default)
-    handles = _new_handles(step, call)
-    if len(asks) != len(handles):  # One template for one handle, or a pair for a key pair.
-        asks = [any(asks)] * len(handles)
-    return [handle for handle, asked in zip(handles, asks, strict=True) if asked and handle]
+def _is_context_login(step: Step) -> bool:
+    return step.arguments.get("UserType") == int(types_std.CKU_CONTEXT_SPECIFIC)
+
+
+def _made_objects(step: Step, call: _Call) -> dict[int, _Made]:
+    """What is known of the new objects by their templates, by their handles."""
+    outputs = [each.name for each in step.parameters if each.kind == "new"]
+    templates = [step.arguments[each.name] for each in step.parameters if each.kind == "template"]
+    found = {}
+    # A creating call has one template for each object, in the same order.
+    for name, handle, template in zip(outputs, _new_handles(step, call), templates, strict=True):
+        assert isinstance(template, tuple)
+        given = {each.type: each.value for each in template}
+        label = given.get(int(types_std.CKA_LABEL))
+        # A copy is where its original is, unless its template says something else.
+        is_copy = step.function == "C_CopyObject"
+        origin = {
+            "step": step.index,
+            "call": step.function,
+            "item": name,
+            "label": show("text", label, "LABEL") if isinstance(label, bytes) else "",
+        }
+        if handle:
+            found[handle] = _Made(
+                session=call.arguments[0],
+                may_be_on_token=given.get(int(types_std.CKA_TOKEN), int(is_copy)) != 0,
+                may_be_private=given.get(int(types_std.CKA_PRIVATE)) != 0,
+                origin=origin,
+            )
+    return found

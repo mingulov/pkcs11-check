@@ -161,6 +161,46 @@ def test_a_saved_report_shows_the_same_text_without_a_module(tmp_path: Path) -> 
     assert json.loads(again.stdout) == report
 
 
+def test_an_expected_refusal_stops_later_files_even_after_a_crash(tmp_path: Path) -> None:
+    refusal = LOGIN.replace('rv="OK"', 'rv="PIN_INCORRECT"')
+    first = document(START, OPEN, refusal, session_info_of_session(), END)
+    goal = target(tmp_path, "C_GetSessionInfo=abort", pin=b"wrong", so_pin=b"officer")
+    officer = LOGIN.replace('"USER"', '"SO"').replace('rv="OK"', 'rv="PIN_INCORRECT"')
+    one, two, three = run(goal, first, first, document(START, OPEN, officer, END))["cases"]
+    assert one["verdict"] == "crashed"
+    assert two["verdict"] == "incomplete"
+    assert {step["status"] for step in two["steps"]} == {"not_run"}
+    assert three["verdict"] == "passed"
+
+
+def session_info_of_session() -> str:
+    return pair("C_GetSessionInfo", SESSION)
+
+
+def test_the_report_names_token_objects_after_a_crash(tmp_path: Path) -> None:
+    template = '<Template><Attribute type="TOKEN" value="true"/></Template>'
+    made = pair("C_CreateObject", SESSION + template, '<Object value="${Object}"/>')
+    data = document(START, OPEN, made, session_info_of_session(), END)
+    report = run(target(tmp_path, "C_GetSessionInfo=abort"), data)
+    assert report["cases"][0]["objects_left"] == [
+        {"step": 3, "call": "C_CreateObject", "item": "Object", "label": ""}
+    ]
+    assert "  may be left on the token: Object of step 3 (C_CreateObject)" in text_lines(report)
+
+
+@pytest.mark.parametrize("destructive", [False, True])
+def test_a_found_object_is_destroyed_only_with_the_option(
+    tmp_path: Path, destructive: bool
+) -> None:
+    gone = pair("C_DestroyObject", SESSION + FIRST)
+    report = run(
+        target(tmp_path), document(START, OPEN, search("a"), gone, END), destructive=destructive
+    )
+    case = report["cases"][0]
+    assert case["verdict"] == ("passed" if destructive else "incomplete")
+    assert ("--destructive" in case["reason"]) is not destructive
+
+
 @pytest.mark.parametrize(
     "change", [{"version": VERSION + 1}, {"kind": "other"}, {"cases": [{}]}, {"target": None}]
 )

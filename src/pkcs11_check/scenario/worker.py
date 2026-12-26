@@ -36,12 +36,14 @@ def _pin(name: str) -> bytes | None:
     return os.environ.pop(name, "").encode("utf-8", "surrogateescape") or None
 
 
-def _without_pins(rows: list[dict[str, str]], pins: list[bytes]) -> list[dict[str, str]]:
+def _without_pins(rows: list[dict[str, Any]], pins: list[bytes]) -> list[dict[str, Any]]:
     """A text of the token, such as a label, could be the PIN. Numbers stay as they are."""
-    return [
-        {k: _scrub_pin_text(v, *pins) if v.startswith("'") else v for k, v in row.items()}
-        for row in rows
-    ]
+
+    def clean(value: Any) -> Any:
+        is_text = isinstance(value, str) and value.startswith("'")
+        return _scrub_pin_text(value, *pins) if is_text else value
+
+    return [{name: clean(value) for name, value in row.items()} for row in rows]
 
 
 def step_record(step: Step, outcome: Outcome, pins: list[bytes]) -> dict[str, Any]:
@@ -88,11 +90,19 @@ def _run(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]], No
         pin=pins[0],
         so_pin=pins[1],
         exact=request["exact"],
+        destructive=request["destructive"],
+        refused=frozenset(request["refused"]),
     )
     given = [pin for pin in pins if pin]
+
+    def note(line: dict[str, Any]) -> None:
+        # A label of the file, which could be the PIN.
+        objects = line.get("token_objects")
+        write(line if objects is None else {"token_objects": _without_pins(objects, given)})
+
     plan = make_plan(Path(request["scenario"]).read_bytes())
     interpreter = Interpreter(
-        raw, plan, settings, lambda index, call: write({"running": index, "call": call})
+        raw, plan, settings, lambda index, call: write({"running": index, "call": call}), note
     )
     interpreter.run(
         lambda step, outcome: write({"finished": step_record(step, outcome, given), "call": None})
@@ -101,8 +111,6 @@ def _run(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]], No
         {
             "done": True,
             "call": None,
-            "pin_refused": interpreter.pin_refused,
-            "objects_left": interpreter.objects_left,
         }
     )
 

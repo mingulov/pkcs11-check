@@ -261,3 +261,165 @@ def test_a_refused_pin_is_no_failure_of_the_module() -> None:
     module = ScenarioModule()
     assert run(module, OPEN, login)[-1][1].status == "passed"
     assert run(module, OPEN, login, pin=b"wrong")[-1][1].status == "incomplete"
+
+
+# ---- what a file from somebody else must not do ----------------------------------------
+
+INCORRECT = int(std.CKR_PIN_INCORRECT)
+
+
+def login(user: str = "USER", rv: str = "OK", pin: str = '<Pin value="${Pin}"/>') -> str:
+    return pair("C_Login", f'{SESSION}<UserType value="{user}"/>{pin}', rv=rv)
+
+
+@pytest.mark.parametrize("rv", ["PIN_INCORRECT", "PIN_LEN_RANGE", "PIN_LOCKED"])
+def test_an_expected_refusal_of_the_pin_is_not_repeated(rv: str) -> None:
+    module = ScenarioModule()
+    module.returns["C_Login"] = int(getattr(std, f"CKR_{rv}"))
+    done = run(module, OPEN, *[login(rv=rv)] * 3)
+    assert [outcome.status for _, outcome in done] == ["passed", "passed", "incomplete"]
+    assert len(module.calls("C_Login")) == 1
+
+
+@pytest.mark.parametrize("second", ["CONTEXT_SPECIFIC", "0x1"])
+def test_other_logins_with_the_refused_pin_are_not_made(second: str) -> None:
+    module = ScenarioModule()
+    module.returns["C_Login"] = INCORRECT
+    run(module, OPEN, login(rv="PIN_INCORRECT"), login(second, "PIN_INCORRECT", "<Pin/>"))
+    assert len(module.calls("C_Login")) == 1
+    change = pair(
+        "C_SetPIN",
+        SESSION + '<OldPin value="${Pin}"/><NewPin value="${Pin}"/>',
+        rv="PIN_INCORRECT",
+    )
+    module.log.clear()
+    run(module, OPEN, login(rv="PIN_INCORRECT"), change, destructive=True)
+    assert module.calls("C_SetPIN") == []
+
+
+def test_a_refused_user_pin_does_not_stop_the_security_officer() -> None:
+    module = ScenarioModule()
+    module.returns["C_Login"] = INCORRECT
+    steps = (login(rv="PIN_INCORRECT"), login("SO", "PIN_INCORRECT"))
+    assert statuses(run(module, OPEN, *steps, so_pin=b"officer")) == {"passed"}
+    sent = [bytes(arguments[2]) for arguments in module.calls("C_Login")]
+    assert sent == [PIN, b"officer"]
+
+
+def test_a_refusal_is_told_before_the_next_call() -> None:
+    notes: list[dict[str, Any]] = []
+    module = ScenarioModule()
+    module.returns["C_Login"] = INCORRECT
+    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN)
+    plan = make_plan(document(OPEN, login(rv="PIN_INCORRECT")))
+    runner = Interpreter(module, plan, settings, lambda *_: None, notes.append)
+    runner.run(lambda step, _: notes.append({"finished": step.function}))
+    assert notes == [
+        {"finished": "C_OpenSession"},
+        {"pin_refused": "USER"},
+        {"finished": "C_Login"},
+    ]
+
+
+def test_the_pin_change_of_the_security_officer_gets_his_pin() -> None:
+    module = ScenarioModule()
+    module.returns["C_Login"] = 0
+    change = pair("C_SetPIN", SESSION + '<OldPin value="${Pin}"/><NewPin value="${Pin}"/>')
+    run(module, OPEN, login("SO"), change, so_pin=b"officer", destructive=True)
+    assert bytes(module.calls("C_SetPIN")[0][1]) == b"officer"
+
+
+def test_no_context_login_while_the_security_officer_is_logged_in() -> None:
+    module = ScenarioModule()
+    module.returns["C_Login"] = 0
+    done = run(module, OPEN, login("SO"), login("CONTEXT_SPECIFIC"), so_pin=b"officer")
+    assert done[-1][1].status == "incomplete"
+    assert len(module.calls("C_Login")) == 1
+
+
+def create(name: str = "Key", token: str = "false", private: str = "false") -> str:
+    template = (
+        f'<Template><Attribute type="TOKEN" value="{token}"/>'
+        f'<Attribute type="PRIVATE" value="{private}"/>'
+        '<Attribute type="LABEL" value="made here"/></Template>'
+    )
+    return pair("C_CreateObject", SESSION + template, f'<Object value="${{{name}}}"/>')
+
+
+def destroy(name: str) -> str:
+    return pair("C_DestroyObject", f'{SESSION}<Object value="{name}"/>')
+
+
+def change_label(name: str) -> str:
+    template = '<Template><Attribute type="LABEL" value="new"/></Template>'
+    return pair("C_SetAttributeValue", f'{SESSION}<Object value="{name}"/>{template}')
+
+
+@pytest.mark.parametrize("change", [destroy, change_label])
+@pytest.mark.parametrize("handle", ["${Object.Object[0]}", "1001"])
+def test_an_object_that_was_found_is_changed_only_with_destructive(
+    change: Any, handle: str
+) -> None:
+    module = ScenarioModule()
+    last = run(module, OPEN, search("x"), change(handle))[-1]
+    assert last[1].status == "incomplete"
+    assert "--destructive" in last[1].reason
+    assert module.calls(last[0]) == []
+    allowed = run(ScenarioModule(), OPEN, search("x"), change(handle), destructive=True)
+    assert statuses(allowed) == {"passed"}
+
+
+@pytest.mark.parametrize("token", ["true", "false"])
+def test_an_object_of_the_scenario_can_be_changed_and_destroyed_once(token: str) -> None:
+    module = ScenarioModule()
+    done = run(module, OPEN, create(token=token), change_label("${Key}"), destroy("${Key}"))
+    assert statuses(done) == {"passed"}
+    # Its number can belong to another object now.
+    again = run(module, OPEN, create(), destroy("${Key}"), destroy("${Key}"))
+    assert again[-1][1].status == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        pair("C_CloseSession", SESSION) + OPEN,
+        pair("C_CloseAllSessions", '<SlotID value="7"/>') + OPEN,
+        pair("C_Finalize") + pair("C_Initialize") + OPEN,
+    ],
+)
+def test_a_handle_that_ended_is_no_object_of_the_scenario(between: str) -> None:
+    module = ScenarioModule()
+    done = run(module, OPEN, create(token="true"), between, destroy("${Key}"))
+    assert done[-1][1].status == "incomplete"
+    assert module.calls("C_DestroyObject") == []
+
+
+def test_a_private_object_ends_with_the_logout() -> None:
+    logout = pair("C_Logout", SESSION)
+    for private, status in (("true", "incomplete"), ("false", "passed")):
+        steps = (login(), create(private=private), logout, destroy("${Key}"))
+        assert run(ScenarioModule(), OPEN, *steps)[-1][1].status == status
+
+
+def left(module: ScenarioModule, *steps: str) -> list[dict[str, Any]]:
+    notes: list[dict[str, Any]] = []
+    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN)
+    plan = make_plan(document(*steps))
+    Interpreter(module, plan, settings, lambda *_: None, notes.append).run(lambda *_: None)
+    found: list[dict[str, Any]] = [each for each in notes if "token_objects" in each]
+    return found[-1]["token_objects"] if found else []
+
+
+def test_token_objects_that_stay_are_named() -> None:
+    named = [{"step": 2, "call": "C_CreateObject", "item": "Object", "label": "'made here'"}]
+    close = pair("C_CloseSession", SESSION)
+    assert left(ScenarioModule(), OPEN, create(token="true"), close) == named
+    module = ScenarioModule()
+    module.returns["C_DestroyObject"] = int(std.CKR_DEVICE_ERROR)
+    assert left(module, OPEN, create(token="true")) == named
+    # Stopped early, with the session still open: it is destroyed.
+    module = ScenarioModule()
+    module.returns["C_FindObjectsInit"] = int(std.CKR_DEVICE_ERROR)
+    assert left(module, OPEN, create(token="true"), search("x")) == []
+    assert len(module.calls("C_DestroyObject")) == 1
+    assert left(ScenarioModule(), OPEN, create(), close) == []

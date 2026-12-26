@@ -80,10 +80,10 @@ def _case_lines(case: dict[str, Any]) -> list[str]:
             lines.append(f"    may vary: {text}")
     if left := sum(step["status"] == "not_run" for step in steps):
         lines.append(f"  not run: {left} step(s)")
-    if case["objects_left"]:
-        lines.append(
-            f"  left on the token: {case['objects_left']} object(s) that the scenario made"
-        )
+    for each in case["objects_left"]:
+        label = f", label {each['label']}" if each["label"] else ""
+        origin = f"{each['item']} of step {each['step']} ({each['call']})"
+        lines.append(f"  may be left on the token: {origin}{label}")
     return lines
 
 

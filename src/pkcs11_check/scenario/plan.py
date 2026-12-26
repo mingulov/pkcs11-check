@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from pkcs11_check.raw import types_std
+from pkcs11_check.raw.api import constant_name
 from pkcs11_check.raw.pointer_fields import pointer_fields
 from pkcs11_check.scenario.calls import DESTRUCTIVE, NOT_SUPPORTED, Parameter, parameters
 from pkcs11_check.scenario.reader import Element, RawStep, ScenarioError, quoted, read_steps
@@ -32,6 +33,10 @@ MAX_CALL_MEMORY = 4 * 1024 * 1024
 
 _VALUE = frozenset({"value"})
 _LENGTH = frozenset({"length"})
+#: The users whose PIN the options have.
+_USERS = frozenset(
+    int(getattr(types_std, f"CKU_{name}")) for name in ("USER", "SO", "CONTEXT_SPECIFIC")
+)
 _INDEX = re.compile(r"\[\d+\]")
 
 
@@ -71,9 +76,10 @@ class Mechanism:
 
 @dataclass(frozen=True)
 class Pin:
-    """The PIN of the options; ``None`` instead of it is a NULL pointer."""
+    """A PIN of the options; ``None`` instead of it is a NULL pointer.
 
-    security_officer: bool
+    Whose PIN it is depends on the user type or the login, so it is chosen for the call.
+    """
 
 
 @dataclass(frozen=True)
@@ -164,6 +170,9 @@ def _attribute(element: Element, *, reading: bool) -> Attribute:
     value = found if kind in ("template", "array") else parse(kind, text, line)
     if kind == "template":
         raise ScenarioError(f"{result.name} cannot be a reference", line)
+    if kind == "bytes" and kind_of & int(types_std.CKF_ARRAY_ATTRIBUTE):
+        # The value would be an array of attributes with addresses in it.
+        raise ScenarioError("this array of attributes needs elements inside, not a value", line)
     return Attribute(kind_of, result.name, kind, line, value=value)
 
 
@@ -199,6 +208,12 @@ _STRUCTURES = (
     (r"(HASH_)?(ML|SLH)_DSA(_\w+)?", "CK_SIGN_ADDITIONAL_CONTEXT"),
 )
 _NUMBER_PARAMETER = re.compile(r"\w+_GENERAL|EXTRACT_KEY_FROM_KEY|CONCATENATE_BASE_AND_KEY")
+#: The parameter is an initialization vector: bytes, and never a structure with addresses. RC5 and
+#: the PBE mechanisms are left out because theirs is one.
+_VECTOR_PARAMETER = re.compile(
+    r"(AES|DES|DES3|CDMF|CAST|CAST3|CAST5|CAST128|IDEA|CAMELLIA|ARIA|SEED|BLOWFISH|TWOFISH|RC2)"
+    r"_(CBC|CBC_PAD|OFB\d*|CFB\d*|CTS|XTS)|AES_KEY_WRAP(_PAD|_KWP|_PKCS7)?"
+)
 _FIELD_KINDS = {
     "hashAlg": "CKM",
     "hash": "CKM",
@@ -244,6 +259,35 @@ def field_kinds(type_name: str) -> dict[str, tuple[str, str]]:
     return found
 
 
+def _has_pointer(ctype: type[ctypes._CData]) -> bool:
+    if issubclass(ctype, ctypes.Structure):
+        return any(_has_pointer(field[1]) for field in ctype._fields_)
+    return issubclass(ctype, ctypes._Pointer | ctypes.c_void_p | ctypes.c_char_p)
+
+
+def _check_raw(name: str, type_name: str | None, line: int) -> None:
+    """Refuse bytes that the module could read as a structure with an address in it.
+
+    The file may be from somebody else, and an address in it could be any place of the process.
+    So only parameters are accepted that are known to have none.
+    """
+    if _VECTOR_PARAMETER.fullmatch(name) or _NUMBER_PARAMETER.fullmatch(name):
+        return
+    if type_name is None:
+        raise ScenarioError(
+            "Parameter cannot be a hexadecimal value here: the parameter of this mechanism is "
+            "not known to this version and could have addresses in it",
+            line,
+        )
+    if _has_pointer(getattr(types_std, type_name)):
+        fields = ", ".join(normalized(each) for each, _ in field_kinds(type_name).values())
+        raise ScenarioError(
+            f"Parameter cannot be a hexadecimal value here, because {type_name} has addresses; "
+            f"write its fields as elements inside: {fields}",
+            line,
+        )
+
+
 def _mechanism(element: Element) -> Mechanism:
     _only(element, frozenset(), children=True)
     parts = {child.name: child for child in element.children}
@@ -253,14 +297,14 @@ def _mechanism(element: Element) -> Mechanism:
     given = parts.get("Parameter")
     if given is None or not (given.children or given.attributes):
         return Mechanism(kind, None)
-    name = parts["Type"].attributes["value"]
+    # By the number, so that a file that writes the number is treated in the same way.
+    name = constant_name(kind, "CKM_").removeprefix("CKM_") if isinstance(kind, int) else ""
+    type_name = next((s for p, s in _STRUCTURES if re.fullmatch(p, name)), None)
     if given.children:
         _only(given, frozenset(), children=True)
-        type_name = next((s for p, s in _STRUCTURES if re.fullmatch(p, name)), None)
         if type_name is None:
             raise ScenarioError(
-                "the parameter structure of this mechanism is not supported by this version; "
-                "Parameter can have a hexadecimal value instead",
+                "the fields of the parameter of this mechanism are not known to this version",
                 given.line,
             )
         known = field_kinds(type_name)
@@ -276,6 +320,7 @@ def _mechanism(element: Element) -> Mechanism:
             value = fields[field_name] = _value(child, field_kind)
             _check_array(type_name, field_name, value, child)
         return Mechanism(kind, Structure(type_name, fields))
+    _check_raw(name, type_name, given.line)
     value = _value(given, "number" if _NUMBER_PARAMETER.fullmatch(name) else "bytes")
     if isinstance(value, int):
         value = bytes(types_std.CK_ULONG(value))
@@ -297,7 +342,7 @@ def _check_array(type_name: str, name: str, value: Value, element: Element) -> N
 # ---- requests ---------------------------------------------------------------------------------
 
 
-def _pin(element: Element, function: str, given: Mapping[str, Argument]) -> Pin | None:
+def _pin(element: Element) -> Pin | None:
     _only(element, _VALUE)
     if "value" not in element.attributes:
         return None
@@ -306,13 +351,10 @@ def _pin(element: Element, function: str, given: Mapping[str, Argument]) -> Pin 
             f"{quoted(element.name)} holds a PIN; write ${{Pin}} and give the PIN with the options",
             element.line,
         )
-    officer = function == "C_InitToken" or given.get("UserType") == int(types_std.CKU_SO)
-    return Pin(officer)
+    return Pin()
 
 
-def _argument(
-    parameter: Parameter, element: Element | None, step: Element, given: Mapping[str, Argument]
-) -> Argument:
+def _argument(parameter: Parameter, element: Element | None, step: Element) -> Argument:
     kind = parameter.kind
     if element is None:
         if parameter.is_required:
@@ -324,7 +366,7 @@ def _argument(
             raise ScenarioError("InitArgs can only have Flags", element.line)
         return _value(element.children[0], "flags")
     if kind == "pin":
-        return _pin(element, step.name, given)
+        return _pin(element)
     if kind == "mechanism":
         return _mechanism(element)
     if kind in ("template", "read"):
@@ -348,12 +390,27 @@ def _argument(
     if kind in ("bytes", "text", "parameter") and not element.attributes:
         _only(element, _VALUE)
         return None
+    if kind == "parameter":
+        raise ScenarioError(
+            "the Parameter of a message can only be empty (NULL): its bytes could have addresses "
+            "in them, and its fields are not supported by this version",
+            element.line,
+        )
+    if kind == "CKU":
+        user = _value(element, kind)
+        if user not in _USERS:
+            raise ScenarioError(
+                "UserType has to be USER, SO or CONTEXT_SPECIFIC, because it decides which PIN "
+                "is used",
+                element.line,
+            )
+        return user
     if kind == "label":
         value = _value(element, "text")
         if isinstance(value, bytes) and len(value) > 32:
             raise ScenarioError("a token label has at most 32 bytes", element.line)
         return value
-    return _value(element, "bytes" if kind == "parameter" else kind)
+    return _value(element, kind)
 
 
 def _assigned(
@@ -532,7 +589,7 @@ def _step(index: int, raw: RawStep) -> Step:
     for parameter in known:
         if parameter.kind not in ("null", "callback"):
             element = elements.get(parameter.name)
-            arguments[parameter.name] = _argument(parameter, element, request, arguments)
+            arguments[parameter.name] = _argument(parameter, element, request)
     outputs = tuple(each for each in known if not each.is_input_only and each.name != "-")
     expected: list[Expected] = []
     entries: dict[str, int] = {}
@@ -551,6 +608,11 @@ def _step(index: int, raw: RawStep) -> Step:
     return step
 
 
+def is_officer_call(step: Step) -> bool:
+    """The call is made with the SO PIN, whoever is logged in."""
+    return step.function == "C_InitToken" or step.arguments.get("UserType") == int(types_std.CKU_SO)
+
+
 def make_plan(data: bytes) -> Plan:
     """Read and check a scenario. Raises `ScenarioError`."""
     plan = Plan()
@@ -562,8 +624,9 @@ def make_plan(data: bytes) -> Plan:
                 if _INDEX.sub("", found.name) not in known:
                     raise ScenarioError(f"no earlier call returns ${{{found.name}}}", found.line)
             if isinstance(argument, Pin):
-                plan.needs_so_pin |= argument.security_officer
-                plan.needs_pin |= not argument.security_officer
+                officer = is_officer_call(step)
+                plan.needs_so_pin |= officer
+                plan.needs_pin |= not officer
         known |= _returned(step)
         plan.steps.append(step)
     used = {step.function for step in plan.steps}
