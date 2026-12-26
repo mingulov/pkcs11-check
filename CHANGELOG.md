@@ -4,9 +4,68 @@
 
 Not published on PyPI; it is part of the upgrade to the next published version.
 
-### Changed
+### Behaviour changes
 
-- Internal: the project's own CI runs in about half the time.
+- `compare-results` exits 2 without a verdict for a `contract_version` that it
+  does not know, also with `--no-fail` (#499).
+- `list-tests --include-disabled` refuses invalid settings with exit code 2, as
+  `list-tests` and `test` do (#491).
+- A standard mechanism alias (`CKM_EC_KEY_PAIR_GEN` and 15 others) can no longer
+  be registered as a vendor name. It resolves to its standard ID in the catalog
+  and in packing (#486).
+- `--destructive` now changes the user PIN in three tests and sends up to 68
+  wrong user PINs (67 before).
+
+### Added
+
+- New tests with several processes: an object that one process destroyed,
+  relabelled or made stays so when another process writes, and running processes
+  see it. A destroyed key that still works in a running process is a failure.
+  With `--destructive`, the same is checked for the user PIN.
+- `info` lists each interface with a number and its flags ("unknown" if not
+  confirmed). It also shows the requested interface and the function that returned
+  the table in use (first part of #478).
+
+### Changed verdicts
+
+- These are failures now: the handle of a destroyed object that still answers with
+  an empty label; a live object that loses its label; a module that opens the whole
+  RSA PKCS#1 v1.5 ciphertext although only half of it was given; a library that
+  hangs while it loads in a further process (was "too slow").
+- A login to the second token that is refused once and works when it is repeated at
+  once no longer skips the rest of the two-token tests. The refusal is on record.
+- The HOTP tests also work with a token that does not let the caller set the counter
+  attributes, and the test of a short RSA signature with a token that makes only
+  larger keys.
+- A device error while a test prepares a genuine value is on record.
+- A CKA_VALIDATION_FLAG that the module reported but did not write no longer explains
+  a bit of the session validation flags. The result says when the mapping is
+  incomplete (#495).
+
+### Fixed
+
+- The tests with two tokens never destroy an object by an old handle without reading
+  its label.
+- Half-made objects that killed workers leave on the token are reported.
+- `info` no longer drops both entries and exits 3 when a module returns its
+  interface list in another order on the second read (#488).
+- `info` and the token label filter keep leading blanks and other whitespace of
+  token labels, manufacturer, model and interface names. Only the blank padding at
+  the end of a field is removed (#489).
+- `state` takes its totals, status counts and unit list from one checkpoint, and
+  shows units without verified completion outside the status table (first part of
+  #501).
+- The pytest plugin no longer overrides `mech_*` fixtures or parametrizations of
+  other projects, also in their own `testcases/` folders (#498).
+- A `--p11-vendor-mechanism` registration ends with its pytest run (#487).
+- `CK_LONG` and `CK_PARAM_TYPE` are declared in `raw.types_std`. The parity check
+  that should have caught this compared empty sets (#485).
+- Digest known-answer inputs whose name looks like a generated suffix are counted
+  separately (#494).
+
+### Internal
+
+- The project's own CI runs in about half the time.
 
 ## [0.4.0] - 2026-12-26
 
