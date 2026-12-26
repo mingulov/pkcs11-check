@@ -24,8 +24,9 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     input_random_bytes,
     read_attributes,
+    set_attributes,
 )
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_ALWAYS_SENSITIVE,
     CKA_DECRYPT,
@@ -50,6 +51,7 @@ from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
+    skip_refused,
     xfail_if_known_ckr,
 )
 
@@ -470,6 +472,43 @@ class TestAlwaysSensitive:
                 False,
                 label="CKA_ALWAYS_SENSITIVE:generated-non-sensitive",
             )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+
+class TestHistoryAfterChange:
+    """A later change of the key does not change what the key was before."""
+
+    @pytest.mark.parametrize(
+        ("attribute", "before", "history"),
+        [
+            pytest.param(CKA_EXTRACTABLE, True, CKA_NEVER_EXTRACTABLE, id="extractable"),
+            pytest.param(CKA_SENSITIVE, False, CKA_ALWAYS_SENSITIVE, id="sensitive"),
+        ],
+    )
+    def test_change_leaves_the_history(
+        self, p11_raw_session: Any, attribute: int, before: bool, history: int
+    ) -> None:
+        """PKCS#11 v3.2, table 27: the two are true only if it was so all the time."""
+        rs = p11_raw_session
+        name = ATTR_NAMES[int(attribute)]
+        key = _gen_aes_key_or_xfail(rs, 256, attrs={attribute: before, CKA_TOKEN: False})
+        try:
+            try:
+                set_attributes(rs.raw, rs.sh, key, {attribute: not before})
+            except CkrAssertionError as exc:
+                skip_refused(
+                    exc.rv,
+                    f"{name} of this key cannot be changed: {ckr_name(exc.rv)}",
+                    label=f"change of {name}",
+                    operation="C_SetAttributeValue",
+                )
+            read = read_attributes(rs.raw, rs.sh, key, [attribute, history])
+            for each, expected in ((attribute, not before), (history, False)):
+                label = f"{ATTR_NAMES[int(each)]} after a change of {name}"
+                _assert_required_flag(
+                    _required_flag(read, each, label=label), expected, label=label
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
