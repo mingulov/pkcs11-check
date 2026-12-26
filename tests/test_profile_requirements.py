@@ -324,6 +324,27 @@ def test_changed_parameters_and_context_are_named_not_accepted(capsys, needs, tm
     }
 
 
+def test_the_context_of_a_run_with_a_pin_can_be_required(capsys, needs, tmp_path):
+    """What the documentation says about runs with a PIN."""
+    document = json.loads(needs.read_bytes())
+    document["requirements"][0]["context"] |= {
+        "fixture": "user_ro_serial_session",
+        "user_authenticated": True,
+    }
+    needs.write_text(json.dumps(document), encoding="utf-8")
+    logged_in = _receipt(fixture="user_ro_serial_session", user_authenticated=True)
+    assert _single(capsys, needs, tmp_path, *_attempt(logged_in))["state"] == "satisfied"
+
+
+def test_a_case_that_ran_with_another_input_is_not_called_not_run(capsys, needs, tmp_path):
+    logged_in = _receipt(fixture="user_ro_serial_session", user_authenticated=True)
+    report = _report(tmp_path / "run" / "report.jsonl", *_attempt(logged_in))
+    assert main(["--report", str(report), "--requirements", str(needs)]) == 0
+    text = capsys.readouterr().out
+    assert f"case that measures this: --target {SINGLE}" in text
+    assert "not run" not in text
+
+
 def test_an_advertised_mechanism_alone_satisfies_nothing(capsys, needs, tmp_path):
     coverage = {
         "$report_type": "CoverageReport",

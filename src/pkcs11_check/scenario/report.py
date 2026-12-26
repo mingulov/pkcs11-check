@@ -100,6 +100,8 @@ def text_lines(report: dict[str, Any]) -> list[str]:
         if report["values_hidden"]:
             lines.append("no value is shown, because one of them contains a PIN")
         lines.append("")
+        if not report["cases"]:
+            raise ReportError("names no scenario, so it does not say that one passed")
         for case in report["cases"]:
             lines += [*_case_lines(case), ""]
         counts = Counter(case["verdict"] for case in report["cases"])

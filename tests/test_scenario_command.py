@@ -302,7 +302,14 @@ def test_a_found_object_is_destroyed_only_with_the_option(
 
 
 @pytest.mark.parametrize(
-    "change", [{"version": VERSION + 1}, {"kind": "other"}, {"cases": [{}]}, {"target": None}]
+    "change",
+    [
+        {"version": VERSION + 1},
+        {"kind": "other"},
+        {"cases": [{}]},
+        {"cases": []},
+        {"target": None},
+    ],
 )
 def test_another_version_or_a_damaged_report_is_refused(
     tmp_path: Path, change: dict[str, Any]

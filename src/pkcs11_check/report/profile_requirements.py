@@ -121,4 +121,4 @@ def requirements_lines(document: dict[str, Any]) -> Iterator[str]:
             if (more := len(cell["different_input"]) - _SHOWN_DIFFERENT_INPUTS) > 0:
                 yield f"    {more} more input(s) of this operation in --json"
             if cell["suggested_target"] is not None:
-                yield f"    case that measures this (not run): --target {cell['suggested_target']}"
+                yield f"    case that measures this: --target {cell['suggested_target']}"

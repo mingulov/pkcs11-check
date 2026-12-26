@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import re
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
@@ -537,15 +538,15 @@ def _expected(
     if kind == "read":
         _only(element, frozenset(), children=True)
         found = []
-        places = list(enumerate(asked)) if isinstance(asked, tuple) else []
+        # By type: an answer has the attributes of the request, in its order or not.
+        places: dict[int, deque[int]] = {}
+        for at, entry in enumerate(asked if isinstance(asked, tuple) else ()):
+            places.setdefault(entry.type, deque()).append(at)
         for child in element.children:
             each = _attribute(child, reading=True)
-            # By type: an answer has the attributes of the request, in its order or not.
-            match = next((entry for entry in places if entry[1].type == each.type), None)
-            if match is None:
+            if not places.get(each.type):
                 raise ScenarioError(f"the request does not ask for {each.name}", each.line)
-            places.remove(match)
-            place = match[0]
+            place = places[each.type].popleft()
             if each.items:
                 raise ScenarioError(f"{each.name} can only be compared by its length", each.line)
             item = f"{name}.Attribute[{place}]"
