@@ -6,9 +6,9 @@ reserved parameters have none either (sections 4.2 and 4.3.6).
 
 ``name:kind`` stands for one parameter, or for a pointer and its length. Kinds of input:
 ``handle`` ``slot`` ``bool`` ``flags`` ``CKU`` ``CKM`` ``CKS`` (one value), ``bytes`` ``text``
-``pin`` ``label`` (a buffer), ``template`` ``mechanism`` ``parameter`` ``initargs``. Kinds of
-output: ``out`` (a buffer that can be asked for its length), ``fill`` (a buffer of a fixed
-length), ``new`` (a handle), ``result`` (a number), ``list`` ``find`` (arrays), ``read`` (a
+``pin`` ``label`` ``state`` (a buffer), ``template`` ``mechanism`` ``parameter`` ``initargs``.
+Kinds of output: ``out`` (a buffer that can be asked for its length), ``fill`` (a buffer of a
+fixed length), ``new`` (a handle), ``result`` (a number), ``list`` ``find`` (arrays), ``read`` (a
 template to fill), and a ``CK_`` structure. ``null`` is a reserved pointer,
 ``callback`` a function that is not given.
 """
@@ -43,7 +43,7 @@ _CALLS = {
     "C_GetSessionInfo": "Session:handle SessionInfo:CK_SESSION_INFO",
     "C_GetOperationState": "Session:handle OperationState:out",
     "C_SetOperationState": (
-        "Session:handle OperationState:bytes EncryptionKey:handle AuthenticationKey:handle"
+        "Session:handle OperationState:state EncryptionKey:handle AuthenticationKey:handle"
     ),
     "C_Login": "Session:handle UserType:CKU Pin:pin",
     "C_LoginUser": "Session:handle UserType:CKU Pin:pin Username:text",
@@ -185,7 +185,7 @@ CREATING = frozenset(
 )
 
 _INPUTS = frozenset(
-    "handle slot bool flags CKU CKM CKS bytes text pin label template mechanism".split()
+    "handle slot bool flags CKU CKM CKS bytes text pin label state template mechanism".split()
 )
 #: Without an element for them, NULL and no length are passed, or the output is not asked for.
 _OPTIONAL = frozenset("initargs parameter new result null callback".split())

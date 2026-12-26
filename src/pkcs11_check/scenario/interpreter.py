@@ -367,7 +367,7 @@ class Interpreter:
             if len(text) != 32:
                 raise ScenarioError("a token label has at most 32 bytes", step.line)
             add((types_std.CK_UTF8CHAR * 32)(*text))
-        elif kind in ("bytes", "text", "parameter"):
+        elif kind in ("bytes", "text", "state", "parameter"):
             _add_bytes(call, None if argument is None else self._bytes(_known(argument)))
         elif isinstance(argument, Mechanism):
             packed = self._mechanism(argument)

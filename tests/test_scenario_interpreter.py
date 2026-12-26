@@ -356,10 +356,8 @@ def change_label(name: str) -> str:
 
 
 @pytest.mark.parametrize("change", [destroy, change_label])
-@pytest.mark.parametrize("handle", ["${Object.Object[0]}", "1001"])
-def test_an_object_that_was_found_is_changed_only_with_destructive(
-    change: Any, handle: str
-) -> None:
+def test_an_object_that_was_found_is_changed_only_with_destructive(change: Any) -> None:
+    handle = "${Object.Object[0]}"
     module = ScenarioModule()
     last = run(module, OPEN, search("x"), change(handle))[-1]
     assert last[1].status == "incomplete"
@@ -423,3 +421,21 @@ def test_token_objects_that_stay_are_named() -> None:
     assert left(module, OPEN, create(token="true"), search("x")) == []
     assert len(module.calls("C_DestroyObject")) == 1
     assert left(ScenarioModule(), OPEN, create(), close) == []
+
+
+def test_the_state_of_an_operation_goes_back_to_the_module() -> None:
+    module = ScenarioModule()
+
+    def state(_: int, out: Any, length: Any) -> int:
+        out[:3] = [1, 2, 3]
+        length._obj.value = 3
+        return 0
+
+    module._GetOperationState = state  # type: ignore[attr-defined]
+    back = (
+        SESSION + '<OperationState value="${OperationState}"/><EncryptionKey value="0"/>'
+        '<AuthenticationKey value="0"/>'
+    )
+    read = pair("C_GetOperationState", SESSION + '<OperationState length="64"/>')
+    assert statuses(run(module, OPEN, read, pair("C_SetOperationState", back))) == {"passed"}
+    assert bytes(module.calls("C_SetOperationState")[0][1]) == b"\x01\x02\x03"

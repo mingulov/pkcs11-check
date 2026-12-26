@@ -35,7 +35,13 @@ class Reference:
 
     name: str
     line: int
+    #: The value has to be of this kind, because only the module can make one: see `RETURNED`.
+    wants: str = ""
 
+
+#: Kinds that a file cannot write, and what they are. A module may use an address of its own as a
+#: handle, and may keep addresses in the state of an operation.
+RETURNED = {"handle": "a handle", "state": "the state of an operation"}
 
 type Number = int | Reference
 type Data = bytes | Reference

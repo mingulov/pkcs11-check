@@ -75,7 +75,7 @@ def test_size_depth_and_number_of_elements_have_limits(monkeypatch: pytest.Monke
 
 
 def test_every_function_of_the_standard_is_known_with_all_its_parameters() -> None:
-    wide = {"bytes", "text", "pin", "template", "read", "out", "fill", "list", "parameter"}
+    wide = {"bytes", "text", "pin", "template", "read", "out", "fill", "list", "parameter", "state"}
     for name in functions():
         count = sum(
             3 if p.kind == "find" else 2 if p.kind in wide else 1 for p in parameters(name) or ()
@@ -174,7 +174,7 @@ def test_the_spellings_of_flags(text: str) -> None:
 def test_a_mechanism_parameter_can_be_given_by_its_fields() -> None:
     text = (
         '<Mechanism><Type value="SHA256_RSA_PKCS_PSS"/><Parameter><HashAlg value="SHA256"/>'
-        '<Mgf value="MGF1_SHA256"/><SLen value="32"/></Parameter></Mechanism><Key value="1"/>'
+        '<Mgf value="MGF1_SHA256"/><SLen value="32"/></Parameter></Mechanism><Key value="0"/>'
     )
     mechanism = (
         make_plan(document(OPEN, pair("C_SignInit", SESSION + text)))
@@ -196,7 +196,7 @@ def test_every_parameter_structure_has_fields_to_give() -> None:
 
 
 def init(mechanism: str, parameter: str) -> bytes:
-    text = f'<Mechanism><Type value="{mechanism}"/>{parameter}</Mechanism><Key value="1"/>'
+    text = f'<Mechanism><Type value="{mechanism}"/>{parameter}</Mechanism><Key value="0"/>'
     return document(OPEN, pair("C_EncryptInit", SESSION + text))
 
 
@@ -225,7 +225,7 @@ def test_the_message_for_raw_bytes_names_the_fields() -> None:
 @pytest.mark.parametrize("mechanism", ["0x80000001", "VENDOR_DEFINED", "${MechanismList.Type[0]}"])
 def test_raw_bytes_for_an_unknown_mechanism_are_refused(mechanism: str) -> None:
     listed = pair("C_GetMechanismList", '<SlotID value="7"/><MechanismList length="9"/>')
-    text = f'<Mechanism><Type value="{mechanism}"/>{RAW}</Mechanism><Key value="1"/>'
+    text = f'<Mechanism><Type value="{mechanism}"/>{RAW}</Mechanism><Key value="0"/>'
     message = refused(document(listed, OPEN, pair("C_EncryptInit", SESSION + text)))
     assert "not known" in message
 
@@ -268,7 +268,104 @@ def test_raw_bytes_as_an_unknown_array_of_attributes_are_refused() -> None:
     for kind in ("0x40000299", "0xC0000001"):
         text = SESSION + template.format(kind)
         assert "elements inside" in refused(document(OPEN, pair("C_FindObjectsInit", text)))
-    make_plan(document(OPEN, pair("C_FindObjectsInit", SESSION + template.format("0x80000001"))))
+
+
+@pytest.mark.parametrize("value", ["4141", "${RandomData}"])
+def test_bytes_for_an_attribute_that_nobody_knows_here_are_refused(value: str) -> None:
+    random = pair("C_GenerateRandom", SESSION + '<RandomData length="8"/>')
+    for kind in ("0x80000001", "0x7001"):
+        template = f'<Template><Attribute type="{kind}" {{}}/></Template>'
+        sent = template.format(f'value="{value}"')
+        assert "not known" in refused(
+            document(OPEN, random, pair("C_FindObjectsInit", SESSION + sent))
+        )
+        # To read one and to compare it gives the module no bytes.
+        make_plan(
+            document(
+                OPEN,
+                pair(
+                    "C_GetAttributeValue",
+                    f'{SESSION}<Object value="0"/>{template.format("length='8'")}',
+                    template.format('value="4141"'),
+                ),
+            )
+        )
+
+
+# ---- values that only the module can make ------------------------------------------------
+
+STATE = pair("C_GetOperationState", SESSION + '<OperationState length="512"/>')
+RANDOM = pair(
+    "C_GenerateRandom", SESSION + '<RandomData length="16"/>', '<RandomData value="${X}"/>'
+)
+
+
+def set_state(value: str) -> str:
+    keys = '<EncryptionKey value="0"/><AuthenticationKey value="0"/>'
+    return pair("C_SetOperationState", f'{SESSION}<OperationState value="{value}"/>{keys}')
+
+
+def test_an_operation_state_comes_only_from_the_module() -> None:
+    asked = SESSION + '<OperationState length="512"/>'
+    named = pair("C_GetOperationState", asked, '<OperationState value="${X}"/>')
+    make_plan(document(OPEN, STATE, set_state("${OperationState}")))
+    make_plan(document(OPEN, named, set_state("${X}")))
+    # The last one: ${X} has the random bytes if the first call returned no state.
+    for steps in ((set_state("41" * 324),), (RANDOM, set_state("${X}")),
+                  (named, RANDOM, set_state("${X}"))):  # fmt: skip
+        message = refused(document(OPEN, *steps))
+        assert message.startswith("line 1: ")
+        assert "address" in message
+        assert "41" * 4 not in message
+
+
+CREATE = pair("C_CreateObject", SESSION + "<Template/>", '<Object value="${H}"/>')
+SIZE = pair("C_GetObjectSize", SESSION + '<Object value="${H}"/>', '<Size value="${N}"/>')
+
+
+@pytest.mark.parametrize("value", ["0x4141414141414141", "1", "${N}", "${Size}"])
+def test_a_handle_comes_only_from_the_module(value: str) -> None:
+    def uses(handle: str) -> tuple[str, ...]:
+        derive = (
+            '<Mechanism><Type value="{}"/><Parameter{}</Mechanism><BaseKey value="${{H}}"/>'
+            "<Template/>"
+        )
+        return (
+            pair("C_Logout", f'<Session value="{handle}"/>'),
+            pair("C_DigestKey", f'{SESSION}<Key value="{handle}"/>'),
+            pair(
+                "C_DeriveKey",
+                SESSION + derive.format("CONCATENATE_BASE_AND_KEY", f' value="{handle}"/>'),
+            ),
+            pair(
+                "C_DeriveKey",
+                SESSION + derive.format("HKDF_DERIVE", f'><SaltKey value="{handle}"/></Parameter>'),
+            ),
+        )
+
+    for step in uses(value):
+        assert "address" in refused(document(OPEN, CREATE, SIZE, step))
+    for good in ("${H}", "0"):
+        for step in uses(good):
+            make_plan(document(OPEN, CREATE, SIZE, step))
+
+
+# ---- calls that this command cannot make -------------------------------------------------
+
+
+@pytest.mark.parametrize("flags", ["0", "${SessionInfo.Flags}"])
+def test_a_wait_without_an_end_is_refused(flags: str) -> None:
+    info = pair("C_GetSessionInfo", SESSION)
+    wait = pair("C_WaitForSlotEvent", f'<Flags value="{flags}"/>')
+    assert "DONT_BLOCK" in refused(document(OPEN, info, wait))
+    make_plan(document(pair("C_WaitForSlotEvent", '<Flags value="DONT_BLOCK"/>')))
+
+
+@pytest.mark.parametrize("flags", ["SERIAL_SESSION ASYNC_SESSION", "0xE", "${SessionInfo.Flags}"])
+def test_an_asynchronous_session_is_refused(flags: str) -> None:
+    info = pair("C_GetSessionInfo", SESSION)
+    text = f'<SlotID value="7"/><Flags value="{flags}"/>'
+    assert "ASYNC_SESSION" in refused(document(OPEN, info, pair("C_OpenSession", text)))
 
 
 @pytest.mark.parametrize("user", ["${Session}", "7", "0x80000001"])
