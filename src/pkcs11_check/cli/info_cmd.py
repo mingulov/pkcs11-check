@@ -277,7 +277,12 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
             try:
                 if isinstance(slot, RawSlot):
                     evidence = slot.inspect_mechanisms()
-                    if evidence.status != "returned":
+                    if evidence.is_delivered:
+                        given = len(evidence.entries)
+                        if given != evidence.announced_count:
+                            detail = f"announced {evidence.announced_count} mechanisms"
+                            add_warning(("C_GetMechanismList", f"{detail} and returned {given}"))
+                    else:
                         detail = f"{evidence.status}: {ckr_name(evidence.ckrs[-1])}"
                         add_error(("C_GetMechanismList", detail))
                     mechanisms = [MechValue(n) for n in evidence.entries if n is not None]
