@@ -29,6 +29,10 @@ from pkcs11_check.core.characterization.profile_selection import (
     profile_pytest_root,
     profile_slot_scope,
 )
+from pkcs11_check.core.characterization.requirements import (
+    EXPORTABLE_NODES,
+    export_requirements,
+)
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
@@ -240,6 +244,23 @@ def _explain_unseen(report: Path, cases: list[_Case]) -> None:
         )
 
 
+def _write_requirements(path: Path, cases: list[_Case]) -> None:
+    """Write a new file only: an existing one can hold the user's own requirements."""
+    document = export_requirements(case.nodeid for case in cases)
+    entries = document["requirements"]
+    if not entries:
+        raise ValueError(
+            "No listed case can be exported as a requirement. Select one of: "
+            + ", ".join(EXPORTABLE_NODES)
+        )
+    try:
+        with path.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(json.dumps(document, indent=2) + "\n")
+    except FileExistsError:
+        raise ValueError("The requirements file exists already; choose a new name.") from None
+    typer.echo(f"Wrote {len(entries)} requirement(s) to {path}", err=True)
+
+
 def profile_command(
     ctx: typer.Context,
     module: Annotated[
@@ -249,6 +270,13 @@ def profile_command(
     list_only: Annotated[
         bool, typer.Option("--list", help="List selected cases without a module.")
     ] = False,
+    export: Annotated[
+        Path | None,
+        typer.Option(
+            "--export-requirements",
+            help="With --list: write an example requirements file for the listed digest cases.",
+        ),
+    ] = None,
     quick: Annotated[
         bool, typer.Option("--quick", help="Select a fixed, bounded breadth sample.")
     ] = False,
@@ -300,6 +328,8 @@ def profile_command(
     deadline = budget_deadline(budget) if budget is not None else None
     if quick and full:
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
+    if export is not None and not list_only:
+        raise typer.BadParameter("--export-requirements needs --list; it does not run a module.")
     if list_only and all_slots:
         raise typer.BadParameter("--all-slots applies to inventory in a run, not to --list.")
     if list_only and budget is not None:
@@ -344,6 +374,8 @@ def profile_command(
                     "Listing does not grant admission.",
                     err=True,
                 )
+            if export is not None:
+                _write_requirements(export, cases)
             return
         if object_count and target_uri is not None:
             raise typer.BadParameter(

@@ -38,10 +38,12 @@ from pkcs11_check.core.characterization.profile_selection import (
     compare_selections,
     read_bound_selection,
 )
+from pkcs11_check.core.characterization.requirements import read_requirements_source
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.provenance import unknown_contract
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
+from pkcs11_check.report.profile_requirements import requirements_document, requirements_lines
 
 _PROGRAM = "pkcs11-check-report profile"
 _EXECUTION_LIMIT_LABELS = {
@@ -505,6 +507,11 @@ def main(args: list[str]) -> int:
         action="store_true",
         help="Show per-field public metadata, samples and availability in the text view",
     )
+    parser.add_argument(
+        "--requirements",
+        metavar="PATH",
+        help="Show only whether each report has the evidence that this requirements file needs",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--json", action="store_true", help="Emit complete machine-readable output")
     mode.add_argument(
@@ -519,9 +526,20 @@ def main(args: list[str]) -> int:
         require(companions.keys() <= reports.keys(), "Every results label needs a report.")
         selections = _paths(parsed.selection, "--selection")
         require(selections.keys() <= reports.keys(), "Every selection label needs a report.")
+        require(
+            parsed.requirements is None or not (parsed.summary or parsed.metadata_details),
+            "--requirements has its own view; use it without --summary and --metadata-details.",
+        )
     except ProfileError as exc:
         print(f"{_PROGRAM}: {exc}", file=sys.stderr)
         return 2
+    requirements = None
+    if parsed.requirements is not None:
+        try:
+            requirements = read_requirements_source(Path(parsed.requirements))
+        except ProfileError as exc:
+            print(f"{_PROGRAM}: requirements file: {exc}", file=sys.stderr)
+            return 2
 
     profiles: dict[str, dict[str, Any] | None] = {}
     plans: dict[str, frozenset[str]] = {}
@@ -574,6 +592,13 @@ def main(args: list[str]) -> int:
                 input_errors.append({"label": label, "artifact": SELECTION_FILE, "error": str(exc)})
     for issue in input_errors:
         print(f"{issue['label']} {issue['artifact']}: {issue['error']}", file=sys.stderr)
+    if requirements is not None:
+        document = requirements_document(*requirements, profiles, plans, input_errors)
+        if parsed.json:
+            print(json.dumps(document, ensure_ascii=True, separators=(",", ":")))
+        else:
+            print(*requirements_lines(document), sep="\n")
+        return 2 if input_errors else 0
     matrix = compare_profiles(profiles)
     coverage = compare_selections(plans, profiles)
     mechanisms = mechanism_matrix(profiles)

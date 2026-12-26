@@ -127,6 +127,8 @@ have no matching native phase record; that is not evidence of non-support.
 Preserve raw evidence privately even on a nonzero native exit. The separate
 `pkcs11-check-report` command reads saved
 reports without a provider; see the [reporter guide](characterization-reporter.md).
+To ask a report only about the operations that your application needs, see
+[requirements](characterization-reporter.md#check-the-operations-that-your-application-needs).
 A measured mismatch or refusal is distinct from whether the test collected
 its evidence successfully. Missing or partial evidence is unknown.
 
