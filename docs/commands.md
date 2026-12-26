@@ -231,8 +231,8 @@ P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 12
 ### Wrong PINs that a run sends
 
 **A configured user PIN that is wrong** is tried once in a run: one login checks it before the
-first test. If it is wrong, locked, expired or was never set, the run ends there with one
-message and exit code 2. With several workers or shards, this is once for each token and each
+first test. If it is wrong, locked, expired or was never set, or if the token has no user to log
+in (`CKR_USER_TYPE_INVALID`), the run ends there with one message and exit code 2. With several workers or shards, this is once for each token and each
 shard. A resumed run whose earlier part has findings keeps exit code 1.
 
 **A configured SO PIN** is checked by a login of its own, after that of the user, if the run has
@@ -446,6 +446,9 @@ whole-tree counter reconciliation. Opt in explicitly:
 ```bash
 P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP=1 uv run pkcs11-check test --module <so> --marker interop
 ```
+
+The tools use the module of the run: p11-kit gets a temporary configuration with this module only,
+and `openssl` loads it through the pkcs11-provider. Without that provider these tests are skipped.
 
 ## Running a call scenario
 
