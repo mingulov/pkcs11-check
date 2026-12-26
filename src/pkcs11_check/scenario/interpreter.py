@@ -49,6 +49,10 @@ from pkcs11_check.scenario.values import RETURNED, UNAVAILABLE, Reference, Value
 
 #: That one scenario can make.
 MAX_TOKEN_OBJECTS = 100
+#: For the bytes that all names hold together.
+MAX_NAMES_MEMORY = 16 * 1024 * 1024
+#: For the input and the buffers of all calls together: a module may keep what it gets.
+MAX_SCENARIO_MEMORY = 256 * 1024 * 1024
 
 OK = int(types_std.CKR_OK)
 _TOO_SMALL = int(types_std.CKR_BUFFER_TOO_SMALL)
@@ -154,7 +158,7 @@ class _Call:
 
     arguments: list[Any] = field(default_factory=list)
     readers: list[Callable[[int], dict[str, Observed]]] = field(default_factory=list)
-    #: Bytes of all output buffers.
+    #: Bytes of the input and of all output buffers.
     memory: int = 0
 
 
@@ -207,6 +211,9 @@ class Interpreter:
         self._progress = progress
         self._note = note
         self._names: dict[str, _Known] = {}
+        #: The bytes in the values of the names, and those of all calls until now.
+        self._held = 0
+        self._used = 0
         #: Why a name has no value although a call should have returned it.
         self._lost: dict[str, str] = {}
         #: The length that a call gave for the one that the file wrote for an item.
@@ -428,17 +435,24 @@ class Interpreter:
         if self._stored + new > MAX_TOKEN_OBJECTS:
             raise UnresolvedError(f"a scenario can make {MAX_TOKEN_OBJECTS} token objects at most")
 
-    def _follow_secrets(self, step: Step) -> None:
-        """See where hidden values go in a request."""
+    def _look_at_values(self, step: Step, call: _Call) -> None:
+        """Count the bytes of a request before it is built, and see where hidden values go."""
+        if self._held > MAX_NAMES_MEMORY:
+            raise UnresolvedError("the ${...} names hold more bytes than this command allows")
         self._secret_in_operations |= step.function == "C_DigestKey"
         for parameter in step.parameters:
             for value in values_of(step.arguments.get(parameter.name)):
                 known = self._names.get(value.name) if isinstance(value, Reference) else None
+                data = known.value if known is not None else value
+                call.memory += len(data) if isinstance(data, bytes) else 0
                 if known is not None and known.hidden:
                     if parameter.kind in ("template", "label"):
                         self._secret_in_objects = True
                     else:
                         self._secret_in_operations = True
+
+        if call.memory > MAX_CALL_MEMORY:
+            raise UnresolvedError("the input of the call is larger than this command allows")
 
     def _is_hidden(self, item: str, kind: str, name: str, value: int | bytes) -> bool:
         if not isinstance(value, bytes):
@@ -455,11 +469,14 @@ class Interpreter:
         self._check_pin(step)
         self._check_object(step)
         self._check_storing(step)
-        self._follow_secrets(step)
         call = _Call()
+        self._look_at_values(step, call)
         for parameter in step.parameters:
             argument = step.arguments.get(parameter.name)
             self._add(step, parameter, argument, call)
+        self._used += call.memory
+        if self._used > MAX_SCENARIO_MEMORY:
+            raise UnresolvedError("all calls together have more bytes than this command allows")
         return call
 
     def _add(self, step: Step, parameter: Parameter, argument: Argument, call: _Call) -> None:
@@ -684,12 +701,19 @@ class Interpreter:
             elif each.value is not None:
                 kind = returned_kind(step, each.kind)
                 hidden = self._is_hidden(item, each.kind, each.name, each.value)
-                self._names[item] = _Known(each.value, (step.function, item), kind, hidden)
+                self._keep(item, _Known(each.value, (step.function, item), kind, hidden))
             if each.length is not None:
-                self._names[f"{item}.length"] = _Known(each.length, (step.function, item))
+                self._keep(f"{item}.length", _Known(each.length, (step.function, item)))
+
+    def _keep(self, name: str, known: _Known | None) -> None:
+        old = self._names.pop(name, None)
+        self._held -= _size(old)
+        if known is not None:
+            self._names[name] = known
+            self._held += _size(known)
 
     def _lose(self, name: str, step: Step) -> None:
-        self._names.pop(name, None)
+        self._keep(name, None)
         self._lost[name] = f"step {step.index} ({step.function}) did not return it"
 
     def _compare(
@@ -727,7 +751,7 @@ class Interpreter:
                 or earlier.origin == origin
                 or _without_index(wanted.name) == _without_index(canonical)
             ):
-                self._names[wanted.name] = _Known(actual, origin, returned_kind(step, kind), hidden)
+                self._keep(wanted.name, _Known(actual, origin, returned_kind(step, kind), hidden))
                 return
             if not _equal(kind, earlier.value, actual):
                 hidden |= earlier.hidden
@@ -1009,6 +1033,10 @@ def _line(value: object) -> int | None:
 def _known(argument: Argument) -> Value:
     assert isinstance(argument, int | bytes | Reference)  # As `plan` made it.
     return argument
+
+
+def _size(known: _Known | None) -> int:
+    return len(known.value) if known is not None and isinstance(known.value, bytes) else 0
 
 
 def _without_index(name: str) -> str:

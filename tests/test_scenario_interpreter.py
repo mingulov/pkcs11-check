@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw import types_std as std
+from pkcs11_check.scenario import interpreter
 from pkcs11_check.scenario.interpreter import (
     MAX_TOKEN_OBJECTS,
     Interpreter,
@@ -763,3 +764,49 @@ def test_the_label_of_a_token_object_with_the_pin_is_not_shown() -> None:
     made = create(token="true").replace("made here", f"a {PIN.decode()}")
     close = pair("C_CloseSession", SESSION)
     assert left(ScenarioModule(), OPEN, made, close)[0]["label"] == "not shown"
+
+
+# ---- the memory that a file can take -----------------------------------------------------
+
+
+def random(name: str, length: int = 1 << 19) -> str:
+    return pair(
+        "C_GenerateRandom",
+        f'{SESSION}<RandomData length="{length}"/>',
+        f'<RandomData value="${{{name}}}"/>',
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        data_object('<Attribute type="LABEL" value="${R}"/>' * 9),
+        data_object(
+            "<Attribute type='WRAP_TEMPLATE'>"
+            + '<Attribute type="LABEL" value="${R}"/>' * 9
+            + "</Attribute>"
+        ),
+    ],
+)
+def test_the_input_of_a_call_is_counted(step: str) -> None:
+    module = ScenarioModule()
+    last = run(module, OPEN, random("R"), step)[-1][1]
+    assert last.status == "incomplete"
+    assert "than this command allows" in last.reason
+    assert not module.calls("C_CreateObject")
+
+
+def test_the_bytes_of_all_names_have_a_limit() -> None:
+    module = ScenarioModule()
+    done = run(module, OPEN, *[random(f"R{n}") for n in range(80)])
+    assert done[-1][1].status == "incomplete"
+    assert "names hold more bytes" in done[-1][1].reason
+    assert len(module.calls("C_GenerateRandom")) < 40
+    # The same name again takes no more memory.
+    assert statuses(run(ScenarioModule(), OPEN, *[random("R")] * 80)) == {"passed"}
+
+
+def test_all_calls_together_have_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(interpreter, "MAX_SCENARIO_MEMORY", 3 << 19)
+    done = run(ScenarioModule(), OPEN, *[random("R")] * 5)
+    assert [outcome.status for _, outcome in done] == ["passed"] * 4 + ["incomplete"]
