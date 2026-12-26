@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import psutil
 import pytest
 
 from pkcs11_check.classification import xfail_as
+from pkcs11_check.core.memory_use import resident_bytes
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_object,
@@ -77,7 +77,10 @@ _RESOURCE_OPERATION_REJECT_RVS = (
 
 def _get_rss_mb() -> float:
     """Get current process RSS in megabytes."""
-    return psutil.Process().memory_info().rss / (1024 * 1024)  # type: ignore[no-any-return]
+    used = resident_bytes()
+    if used is None:
+        pytest.skip("this system does not tell how much memory a process uses")
+    return used / (1024 * 1024)
 
 
 def _aes_resource_key(rs: Any, *, attrs: dict[Any, Any] | None = None) -> int:

@@ -767,7 +767,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      # cryptography and psutil have no i686 wheel: keep the ones built here.
+      # cryptography has no i686 wheel: keep the one built here.
       - uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/uv-cache

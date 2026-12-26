@@ -53,7 +53,6 @@ _HEAVY_PACKAGES = (
     "asn1crypto",
     "cryptography",
     "hypothesis",
-    "psutil",
     "pydantic_settings",
     "pytest",
     "pkcs11_check.compliance",
