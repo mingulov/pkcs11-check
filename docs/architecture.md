@@ -220,6 +220,18 @@ helpers - **use these instead of hand-rolling per-CKR allowlists or bare `pytest
 `import_*_negotiated` helpers (`testcases/conftest.py`); skip is only for genuinely-absent
 capability.
 
+### Show that a positive test decides in both directions
+
+A positive test can pass after its last comparison was removed, or blame a correct module. A control in `tests/_positive_controls.py` calls the body of the test with modeled answers and no provider: the right answer has to pass without a record, each wrong answer has to give `wrong_result` for the right function, and a permitted refusal must not become a failure of the module. Each time the test has to reach the call with the right key and clean up.
+
+This is a pilot for the test classes in `FAMILY`, which verify signatures and MACs. A new test in one of them needs a control:
+
+1. Add a `Control` to `CONTROLS` with the ID of the test, the set-up functions to replace (`doubles`), the key that `C_VerifyInit` must get, and the keys that must be destroyed.
+2. Name the test without `[...]` if all its parameters decide in the same way. Otherwise name each case.
+3. Run `uv run pytest tests/test_positive_verify_outcomes.py`. It takes a few seconds and names every test without a control, every entry without a test, and every control that skipped.
+
+A recorded move of the file needs no change. `UNREVIEWED` lists older tests of these classes that have no control; do not add new tests there. Nothing is known in this way about the tests outside `FAMILY`.
+
 ## What a test is about and what it only needs
 
 Modules differ. A correct module may have no AES-ECB, no random generator, or no
