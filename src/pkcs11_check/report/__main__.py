@@ -53,7 +53,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
 )
-from pkcs11_check.provenance import known_run_ids, same_runs
+from pkcs11_check.provenance import known_run_ids, same_runs, versions_used
 from pkcs11_check.report import health
 from pkcs11_check.report.correlate import correlate, enrich
 from pkcs11_check.report.extract import (
@@ -494,6 +494,27 @@ def _pair_problems(
     return other, unproven
 
 
+def _attribution(payload: Mapping[str, Any], report_log: Path) -> dict[str, Any] | None:
+    """Who made these results, from ``results.json`` or, for an older run, from its log.
+
+    A merged log has the stamps of only those parts that had one. So the results of a merge
+    speak for themselves: what they do not say is not recorded.
+    """
+    found = payload.get("provenance")
+    provenance = dict(found) if isinstance(found, dict) else {}
+    if provenance.get("status") == "mixed" or "framework" in provenance:
+        return provenance
+    if payload.get("shards"):
+        return {**provenance, "framework": {"used_versions": [None]}}
+    used: list[dict[str, Any] | None] = []
+    for record in _iter_report_records(report_log):
+        if record.get("$report_type") == "ProvenanceReport":
+            used += [v for v in versions_used(record.get("framework")) if v not in used]
+    if used:
+        provenance["framework"] = {"used_versions": used}
+    return provenance or None
+
+
 def _provider_file_names(provider: str) -> tuple[str, str, str, str]:
     """Every file that :func:`_write_provider` writes for one provider."""
     return (
@@ -800,13 +821,7 @@ def main(argv: list[str] | None = None) -> int:
             groups = extract_groups(report_path, crashes=crashes[provider])
             enrich(groups, module_issues_text=module_issues, provider=provider)
             provider_groups[provider] = groups
-            provenance = payload.get("provenance") or None
-            if provenance is None or "framework" not in provenance:
-                from pkcs11_check.core.file_runner import extract_provenance_from_jsonl
-
-                harness = extract_provenance_from_jsonl(report_path)
-                if harness is not None:
-                    provenance = {**(provenance or {}), "framework": harness}
+            provenance = _attribution(payload, report_path)
             _write_provider(
                 provider,
                 groups,

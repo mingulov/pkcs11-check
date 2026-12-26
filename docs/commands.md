@@ -764,7 +764,9 @@ lead to the same file (`demo` and `demo.fail`, or `_index` beside another one), 
 would overwrite an input, are an error: exit 2, and no file changes. The same holds if
 `results.json`, or the `quality.json` next to it, is from another run than the report log: give
 the files of one run directory. Files of an earlier release do not name their run. They are
-still combined, with a warning and a line `NOT PROVEN` in the report. See
+still combined, with a warning and a line `NOT PROVEN` in the report. The report names one
+version of pkcs11-check only if it ran all the tests. Otherwise it says `mixed`, with the
+versions if the results name them, or `not recorded`. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
 ### What the tests checked (`pkcs11-check-report checks`)
