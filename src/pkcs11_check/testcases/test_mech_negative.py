@@ -737,12 +737,14 @@ class TestWrongKeyType:
     def test_registry_derive_wrong_key_type(
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
     ) -> None:
-        """Registry-driven wrong-secret-key-type check for advertised derive mechanisms."""
+        """Registry-driven wrong-key-type check for advertised derive mechanisms.
+
+        A mechanism that derives from any secret key gets an EC private key instead.
+        """
         rs = p11_raw_session
         entry = mech_derive_entry
         _skip_if_not_secret_key_registry_case(entry)
-        if entry.mech_id in DERIVES_FROM_ANY_SECRET_KEY:
-            pytest.skip(f"{entry.mech_name}: a secret key of any type is a valid base key")
+        any_secret_key = entry.mech_id in DERIVES_FROM_ANY_SECRET_KEY
 
         base_key = 0
         derived_key = 0
@@ -750,11 +752,17 @@ class TestWrongKeyType:
         label = f"{entry.mech_name} derive with wrong key type"
         try:
             mech_param, param_handles = _derive_negative_param_or_skip(rs, entry)
-            base_key = _import_wrong_secret_key_or_xfail(
-                rs,
-                entry,
-                attrs={CKA_TOKEN: False, CKA_DERIVE: True},
-            )
+            if any_secret_key:
+                public_key, base_key = gen_nist_keypair_or_xfail(
+                    rs, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
+                )
+                param_handles.append(public_key)
+            else:
+                base_key = _import_wrong_secret_key_or_xfail(
+                    rs,
+                    entry,
+                    attrs={CKA_TOKEN: False, CKA_DERIVE: True},
+                )
 
             derive_exc: AssertionError | None = None
             try:
