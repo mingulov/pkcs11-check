@@ -66,6 +66,10 @@ def _address(pointer: Any) -> int:
     return ctypes.cast(pointer, ctypes.c_void_p).value or 0
 
 
+def _void(thing: Any) -> Any:
+    return ctypes.cast(ctypes.pointer(thing), ctypes.c_void_p)
+
+
 def _both(call: Callable[[], int], *memory: Any) -> list[bytes]:
     """The memory of the caller after the call, which is the same with and without the layer."""
     before = [bytes(each) for each in memory]
@@ -626,3 +630,139 @@ def test_what_a_refused_decryption_gives_away_is_all_there(name: str) -> None:
         ctypes.memset(out, 0, 48)
         getattr(raw, name)(*args)
         assert bytes(out) == leaked + bytes(16)
+
+
+# -- a mechanism that the module may change -----------------------------------------------
+
+_BUFFER = ctypes.c_ubyte * 128
+
+
+def _unwrapping(name: str, mechanism: Any, wrapped: Any, key: Any) -> list[Any]:
+    """The arguments of a call that gets a key out of ``wrapped``."""
+    data = [wrapped, ctypes.sizeof(wrapped)]
+    return (
+        [SESSION, ctypes.byref(mechanism), 5]
+        + {
+            "C_UnwrapKey": [*data, None, 0],
+            "C_UnwrapKeyAuthenticated": [*data, None, 0, None, 0],
+            "C_DecapsulateKey": [None, 0, *data],
+        }[name]
+        + [ctypes.byref(key)]
+    )
+
+
+_UNWRAPPING = ["C_UnwrapKey", "C_UnwrapKeyAuthenticated", "C_DecapsulateKey"]
+
+
+@pytest.mark.parametrize("name", _UNWRAPPING)
+def test_unwrapping_may_change_its_parameter(name: str) -> None:
+    """ "Some mechanisms may modify, or attempt to modify, the contents of the pMechanism
+    structure at the same time that the key is unwrapped" (or "decapsulated").
+    """
+    iv, wrapped, key = _BUFFER(), _BUFFER(*b"wrapped"), CK_ULONG()
+    mechanism = ck.CK_MECHANISM(ck.CKM_AES_CBC_PAD, _void(iv), 16)
+
+    def unwrap(_session: int, given: Any, _key: int, *rest: Any) -> int:
+        ctypes.memmove(given[0].pParameter, b"\x07" * 16, 16)
+        rest[-1][0] = 9
+        return OK
+
+    raw = _module(**{name: unwrap})
+    args = _unwrapping(name, mechanism, wrapped, key)
+    for _ in range(9):
+        now = _both(lambda: getattr(raw, name)(*args), iv, mechanism, wrapped, key)
+        assert now[0] == b"\x07" * 16 + bytes(112) and key.value == 9
+
+
+@pytest.mark.parametrize("room", [128, 0], ids=["a buffer", "a question for the length"])
+def test_the_extra_data_of_a_key_comes_back_in_the_parameter(room: int) -> None:
+    """ "When this mechanism is used to unwrap a key, the concatenation of the hash of plaintext
+    data (if present) and the extra data (if present) is returned following the convention
+    described" for outputs, and "the bBC and pX fields of the parameter supplied to the mechanism
+    MAY be modified".
+    """
+    kind = ck.CK_KEY_WRAP_SET_OAEP_PARAMS
+    extra, wrapped, key = _BUFFER(), _BUFFER(*b"wrapped"), CK_ULONG()
+    params = kind(bBC=0, pX=_void(extra) if room else None, ulXLen=room)
+    mechanism = ck.CK_MECHANISM(ck.CKM_KEY_WRAP_SET_OAEP, _void(params), ctypes.sizeof(params))
+
+    def unwrap(_session: int, given: Any, _key: int, *rest: Any) -> int:
+        there = kind.from_address(given[0].pParameter)
+        there.bBC, there.ulXLen = 3, 20
+        if there.pX:
+            ctypes.memmove(there.pX, b"\x11" * 20, 20)
+            rest[-1][0] = 9
+        return OK
+
+    raw = _module(C_UnwrapKey=unwrap)
+    args = _unwrapping("C_UnwrapKey", mechanism, wrapped, key)
+    for _ in range(9):
+        now = _both(lambda: raw.C_UnwrapKey(*args), extra, params, mechanism, wrapped, key)
+        assert now[0] == (b"\x11" * 20 if room else bytes(20)) + bytes(108)
+        assert (params.bBC, params.ulXLen, bool(params.pX)) == (3, 20, bool(room))
+
+
+def test_unwrapping_may_change_what_a_parameter_points_to() -> None:
+    label, other, wrapped, key = _BUFFER(*b"label"), _BUFFER(), _BUFFER(*b"wrapped"), CK_ULONG()
+    params = ck.CK_RSA_PKCS_OAEP_PARAMS(
+        ck.CKM_SHA256, ck.CKG_MGF1_SHA256, ck.CKZ_DATA_SPECIFIED, _void(label), 5
+    )
+    mechanism = ck.CK_MECHANISM(ck.CKM_RSA_PKCS_OAEP, _void(params), ctypes.sizeof(params))
+    where = 0
+
+    def unwrap(_session: int, given: Any, _key: int, *_rest: Any) -> int:
+        there = ck.CK_RSA_PKCS_OAEP_PARAMS.from_address(given[0].pParameter)
+        there.pSourceData = where or there.pSourceData + 2
+        there.ulSourceDataLen = 3
+        given[0].ulParameterLen = 0
+        return OK
+
+    raw = _module(C_UnwrapKey=unwrap)
+    args = _unwrapping("C_UnwrapKey", mechanism, wrapped, key)
+    for where in (0, ctypes.addressof(other)):
+        _both(lambda: raw.C_UnwrapKey(*args), label, params, mechanism, wrapped, key)
+        assert params.pSourceData == (where or ctypes.addressof(label) + 2)
+        params.pSourceData, mechanism.ulParameterLen = _void(label), ctypes.sizeof(params)
+
+
+@pytest.mark.parametrize("which", ["wrapped key", "template"])
+def test_what_a_module_puts_into_the_parameter_can_be_other_data(which: str) -> None:
+    """Two pointers to the same memory, and the module changes it through one of them."""
+    shared, key, seen = _BUFFER(*b"wrapped"), CK_ULONG(), []
+    mechanism = ck.CK_MECHANISM(ck.CKM_AES_CBC_PAD, _void(shared), 16)
+    rows = (CK_ATTRIBUTE * 1)()
+    rows[0].type, rows[0].pValue, rows[0].ulValueLen = ck.CKA_ID, _void(shared), 16
+
+    def unwrap(_session: int, given: Any, _key: int, wrapped: Any, *rest: Any) -> int:
+        ctypes.memmove(given[0].pParameter, b"\x07" * 16, 16)
+        other = rest[1][0].pValue if which == "template" else wrapped
+        seen.append(ctypes.string_at(other, 16))
+        return OK
+
+    raw = _module(C_UnwrapKey=unwrap)
+    given = shared if which == "wrapped key" else _BUFFER()
+    args = [SESSION, ctypes.byref(mechanism), 5, given, 128, rows, 1, ctypes.byref(key)]
+    if which == "wrapped key":
+        args[5:7] = None, 0
+    for _ in range(9):
+        _both(lambda: raw.C_UnwrapKey(*args), shared, mechanism, key)
+    assert set(seen) == {b"\x07" * 16}
+
+
+@pytest.mark.parametrize("name", _UNWRAPPING)
+def test_unwrapping_may_change_nothing_else(name: str) -> None:
+    iv, wrapped, key = _BUFFER(), _BUFFER(*b"wrapped"), CK_ULONG()
+    mechanism = ck.CK_MECHANISM(ck.CKM_AES_CBC_PAD, _void(iv), 16)
+    place = 5 if name == "C_DecapsulateKey" else 3
+
+    def unwrap(*args: Any) -> int:
+        args[place][2] = 1
+        args[-1][1] = 1
+        return OK
+
+    raw = _module(**{name: unwrap})
+    assert getattr(raw, name)(*_unwrapping(name, mechanism, wrapped, key)) == OK
+    found = {(each.outside, each.where.split(" (")[0]) for each in red_zones.take_findings()}
+    last = len(metadata_std.FUNCTION_SIGNATURES[name])
+    assert found == {(False, f"argument {place + 1}"), (True, f"argument {last}")}
+    assert wrapped[2] == 1

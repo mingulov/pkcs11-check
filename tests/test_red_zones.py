@@ -591,8 +591,10 @@ def test_nobody_knows_the_parameter_of_a_vendor() -> None:
         ("C_EncryptInit", lambda: mech_gcm(ck.CKM_AES_GCM, bytes(12), aad=b"abc"), "pIv", False),
         ("C_EncryptInit", lambda: mech_gcm(ck.CKM_AES_GCM, bytes(12), aad=b"abc"), "pAAD", True),
         ("C_DecryptInit", lambda: mech_gcm(ck.CKM_AES_GCM, bytes(12)), "pIv", True),
+        ("C_SignInit", lambda: mech_gcm(ck.CKM_AES_GMAC, bytes(12)), "pIv", False),
+        ("C_VerifyInit", lambda: mech_gcm(ck.CKM_AES_GMAC, bytes(12)), "pIv", True),
     ],
-    ids=["generated IV", "IV", "additional data", "IV to decrypt"],
+    ids=["generated IV", "IV", "additional data", "IV to decrypt", "IV to sign", "IV to verify"],
 )
 def test_the_iv_is_an_output_of_an_encryption(
     name: str, make: Callable[[], Any], changed: str, is_found: bool
@@ -649,6 +651,23 @@ def test_key_material_versions_and_ivs_are_outputs() -> None:
     assert raw.C_GenerateKey(SESSION, pbe.byref(), None, 0, ctypes.byref(key)) == OK
     assert material.key_mat_out.hClientKey == 8
     assert not red_zones.take_findings()
+
+
+@pytest.mark.parametrize("field", ["pRequestedAttributes", "pRequiredAttributes"])
+def test_only_the_attributes_that_are_requested_may_change(field: str) -> None:
+    """ "Token may freely ignore this list or modify any supplied values", and of the other list:
+    "Token must not modify any supplied values".
+    """
+    params, attributes = ck.CK_CMS_SIG_PARAMS(), Buffer()
+    pointer = dict(params._fields_)[field]
+    setattr(params, field, ctypes.cast(ctypes.pointer(attributes), pointer))
+    setattr(params, field.replace("p", "ul", 1) + "Len", ctypes.sizeof(attributes))
+    mechanism = ck.CK_MECHANISM(ck.CKM_CMS_SIG)
+    mechanism.pParameter = ctypes.cast(ctypes.pointer(params), ctypes.c_void_p)
+    mechanism.ulParameterLen = ctypes.sizeof(params)
+    raw = _module(C_SignInit=_changes_pointers_of(ck.CK_CMS_SIG_PARAMS, field))
+    assert raw.C_SignInit(SESSION, ctypes.byref(mechanism), 1) == OK
+    assert len(red_zones.take_findings()) == (field == "pRequiredAttributes")
 
 
 def test_the_other_parts_of_such_a_parameter_are_compared() -> None:
