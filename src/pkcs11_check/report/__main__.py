@@ -42,6 +42,7 @@ from typing import Any
 from urllib.parse import quote
 
 from pkcs11_check.core._file_replace import UNENCODABLE
+from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
@@ -52,6 +53,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
 )
+from pkcs11_check.provenance import known_run_ids, same_runs
 from pkcs11_check.report import health
 from pkcs11_check.report.correlate import correlate, enrich
 from pkcs11_check.report.extract import (
@@ -467,6 +469,31 @@ def _resolve_module_issues_text(explicit: Path | None) -> str:
         raise ValueError(f"{source} file {str(path)!r} unreadable ({exc})") from exc
 
 
+def _pair_problems(
+    log_runs: list[str], results: Mapping[str, Any] | None, quality: Mapping[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Which files are from another run than the report log, and which do not say it."""
+    not_in_log = {"run_ids_not_in_report": (results or {}).get("run_ids_not_in_report")}
+    if not log_runs and results is not None:
+        # The two files can still contradict each other.
+        named = known_run_ids(results.get("run_ids"))
+        absent = known_run_ids(not_in_log["run_ids_not_in_report"])
+        log_runs = [each for each in named if each not in absent]
+        unproven = ["results.json"]
+    else:
+        unproven = []
+    other = []
+    for name, payload in (("results.json", results), ("quality.json", quality or None)):
+        if payload is None or name in unproven:
+            continue
+        same = same_runs({**payload, **not_in_log}, log_runs)
+        if same is None:
+            unproven.append(name)
+        elif not same:
+            other.append(name)
+    return other, unproven
+
+
 def _provider_file_names(provider: str) -> tuple[str, str, str, str]:
     """Every file that :func:`_write_provider` writes for one provider."""
     return (
@@ -528,6 +555,7 @@ def _write_provider(
     units: list[dict[str, Any]] | None = None,
     quality: dict[str, Any] | None = None,
     provenance: dict[str, Any] | None = None,
+    pair_warning: str | None = None,
 ) -> None:
     md = render_provider(
         provider,
@@ -537,6 +565,7 @@ def _write_provider(
         units=units,
         quality=quality,
         provenance=provenance,
+        pair_warning=pair_warning,
     )
     (out_dir / f"{provider}.md").write_text(
         _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
@@ -694,6 +723,8 @@ def main(argv: list[str] | None = None) -> int:
     payloads: dict[str, dict[str, Any]] = {}
     crashes: dict[str, list[dict[str, Any]]] = {}
     skipped_lines: dict[str, int] = {}
+    qualities: dict[str, dict[str, Any]] = {}
+    unproven_pairs: dict[str, str] = {}
     for provider, report_path in report_logs.items():
         results_json = results_jsons.get(provider)
         payload, results_error = (
@@ -707,6 +738,27 @@ def main(argv: list[str] | None = None) -> int:
         if error is not None:
             print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
             return 2
+        qualities[provider] = _quality_for(results_json)
+        other, unproven = _pair_problems(
+            extract_run_ids_from_jsonl(report_path), payload, qualities[provider]
+        )
+        if other:
+            print(
+                f"pkcs11-check-report: error: provider {provider!r}: {' and '.join(other)} of"
+                f" {str(results_json)!r} and report-log {str(report_path)!r} are from different"
+                " runs",
+                file=sys.stderr,
+            )
+            return 2
+        if unproven:
+            unproven_pairs[provider] = (
+                f"nothing proves that {' and '.join(unproven)} and the report log are from the"
+                " same run"
+            )
+            print(
+                f"pkcs11-check-report: warning: provider {provider!r}: {unproven_pairs[provider]}",
+                file=sys.stderr,
+            )
         skipped_lines[provider] = invalid
         if payload is not None:
             payloads[provider] = payload
@@ -744,7 +796,6 @@ def main(argv: list[str] | None = None) -> int:
 
         provider_groups: dict[str, list[dict[str, Any]]] = {}
         for provider, report_path in report_logs.items():
-            results_json = results_jsons.get(provider)
             payload = payloads.get(provider, {})
             groups = extract_groups(report_path, crashes=crashes[provider])
             enrich(groups, module_issues_text=module_issues, provider=provider)
@@ -763,7 +814,8 @@ def main(argv: list[str] | None = None) -> int:
                 summary=payload.get("summary") or {},
                 coverage=payload.get("coverage"),
                 units=payload.get("units") or [],
-                quality=_quality_for(results_json),
+                quality=qualities[provider],
+                pair_warning=unproven_pairs.get(provider),
                 provenance=provenance,
             )
 

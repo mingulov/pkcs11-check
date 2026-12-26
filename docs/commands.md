@@ -761,7 +761,10 @@ shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given. Two providers whose names
 lead to the same file (`demo` and `demo.fail`, or `_index` beside another one), or a name that
-would overwrite an input, are an error: exit 2, and no file changes. See
+would overwrite an input, are an error: exit 2, and no file changes. The same holds if
+`results.json`, or the `quality.json` next to it, is from another run than the report log: give
+the files of one run directory. Files of an earlier release do not name their run. They are
+still combined, with a warning and a line `NOT PROVEN` in the report. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
 ### What the tests checked (`pkcs11-check-report checks`)

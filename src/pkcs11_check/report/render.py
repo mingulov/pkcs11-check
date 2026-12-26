@@ -751,6 +751,7 @@ def render_provider(
     units: list[dict[str, Any]] | None = None,
     quality: dict[str, Any] | None = None,
     provenance: dict[str, Any] | None = None,
+    pair_warning: str | None = None,
 ) -> str:
     """Render the noise-reduced markdown report for one provider.
 
@@ -758,7 +759,8 @@ def render_provider(
     unit list (for the incomplete banner); ``quality`` the quality.json payload (for
     the not-supported skip counts and, when present, the ``classification_observability``
     section); ``provenance`` the results.json provenance block (for the compact header
-    attribution line). All are optional so callers can render from groups alone.
+    attribution line); ``pair_warning`` says that these files may be from different runs.
+    All are optional so callers can render from groups alone.
     """
     summary = summary or {}
     out: list[str] = [f"# {provider} - conformance report", ""]
@@ -770,6 +772,7 @@ def render_provider(
     notices = [
         *health.lost_target_banners(summary),
         *([banner] if banner else ()),
+        *([f"NOT PROVEN: {pair_warning}"] if pair_warning else ()),
         *(f"NOT EVERYTHING WAS TESTED: {limit}" for limit in limits if limit),
     ]
     for text in notices:
