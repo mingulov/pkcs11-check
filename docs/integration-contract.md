@@ -318,6 +318,14 @@ top-level `summary` and `findings` as stable; nested detail may grow.
 Mechanism findings include a primary `status` plus additive
 `telemetry_states`/boolean fields when the richer mechanism buckets are present.
 `schema_version` stays `"1"`.
+`claim_results` (additive) says what the call counters show about each passed test that claims a
+successful operation (`pkcs11_claimed_op`). `result`, `result_or_length` and `unknown` are numbers:
+a call that gives the result succeeded; one succeeded that can also be a question for the length of
+the output; or nothing is known, for example without counters, after lost ones, or if the result can
+have come from another function. `without_result` lists the `nodeid` and `operation` of tests for
+which every possible place is counted and shows no success. Only these give a line `CLAIM WITHOUT A
+RESULT` in `data_quality_warnings`. It is a question about the test, not a verdict about the module,
+and `result` does not say that the result was right. Each attempt of a test counts.
 `refused_cleanups` (additive) lists each entry of `pkcs11_cleanup` in the report log with its
 `nodeid` and `when`. A refusal for an object that the test program knows, an undefined code and an
 error of the device also give a `REFUSED CLEAN-UP` line in `data_quality_warnings`, and the last

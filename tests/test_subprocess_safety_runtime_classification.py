@@ -2347,7 +2347,9 @@ def test_p11c0198_017_isolation_parent_relays_spawned_child_transcript(
     monkeypatch.setattr(subprocess_safety_probe, "get_slot_ids", lambda _raw: [7])
     monkeypatch.setattr(subprocess_safety_probe, "open_session", lambda *_a: 11)
 
-    child_stdout = "CHILD_PHASE:Init\nCHILD_PHASE:Slot\nCHILD_FOUND:0\n"
+    # The last one is about the memory of a call, and its parent is the test as well.
+    told = 'RED_ZONE:["C_Login", null, "wrote", "argument 3", "text", 0]'
+    child_stdout = f"CHILD_PHASE:Init\nCHILD_PHASE:Slot\nCHILD_FOUND:0\n{told}\n"
 
     class _Proc:
         returncode = 0
@@ -2410,6 +2412,7 @@ def test_p11c0198_017_isolation_parent_relays_spawned_child_transcript(
         "CHILD_PHASE:Init",
         "CHILD_PHASE:Slot",
         "CHILD_FOUND:0",
+        told,
         "CHILD_EXIT:0",
     ]
     assert cleaned == ["destroy", "close", "finalize"]

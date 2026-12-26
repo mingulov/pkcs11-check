@@ -18,7 +18,7 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, operations, types_std, without_login
+from . import known_state, metadata_std, operations, red_zones, types_std, without_login
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .pack import has_data
 from .rv import (
@@ -437,33 +437,38 @@ _MECHANISM_ARG_FUNCS = frozenset(
     }
 )
 
-# Output-producing C_* functions whose last positional arg is byref(CK_ULONG).
-# Gating by name is essential — C_DeriveKey/C_UnwrapKey/C_GenerateKeyPair also
-# have a byref last arg, but it is a key HANDLE, not a length.  Kept honest by
-# the drift-guard meta-test (every _two_call_output caller must be listed).
-_OUTPUT_LEN_FUNCS = frozenset(
-    {
-        "C_Encrypt",
-        "C_Decrypt",
-        "C_EncryptMessage",
-        "C_DecryptMessage",
-        "C_Sign",
-        "C_Digest",
-        "C_SignRecover",
-        "C_SignFinal",
-        "C_DigestFinal",
-        "C_EncryptFinal",  # via recipes._multipart_output(final_fn=...)
-        "C_DecryptFinal",  # via recipes._multipart_output(final_fn=...)
-        "C_WrapKey",
-        "C_WrapKeyAuthenticated",
-        "C_GetOperationState",
-    }
-)
-# These length pointers precede the trailing CK_FLAGS argument.
+# Function -> position of its CK_ULONG_PTR output byte length. Listed by name: the same
+# type also carries list counts, object sizes and identifiers, and several functions put
+# a handle or flags after the length. A meta-test holds the table to the signatures.
 _OUTPUT_LEN_POINTER_ARG = {
+    "C_GetOperationState": 2,
+    "C_Encrypt": 4,
+    "C_EncryptUpdate": 4,
+    "C_EncryptFinal": 2,
+    "C_Decrypt": 4,
+    "C_DecryptUpdate": 4,
+    "C_DecryptFinal": 2,
+    "C_Digest": 4,
+    "C_DigestFinal": 2,
+    "C_Sign": 4,
+    "C_SignFinal": 2,
+    "C_SignRecover": 4,
+    "C_VerifyRecover": 4,
+    "C_DigestEncryptUpdate": 4,
+    "C_DecryptDigestUpdate": 4,
+    "C_SignEncryptUpdate": 4,
+    "C_DecryptVerifyUpdate": 4,
+    "C_WrapKey": 5,
+    "C_EncryptMessage": 8,
     "C_EncryptMessageNext": 6,
+    "C_DecryptMessage": 8,
     "C_DecryptMessageNext": 6,
+    "C_SignMessage": 6,
+    "C_SignMessageNext": 6,
+    "C_EncapsulateKey": 6,
+    "C_WrapKeyAuthenticated": 7,
 }
+# These take the output length by value.
 _OUTPUT_LEN_VALUE_ARG = {
     "C_DigestXof": 4,
     "C_DigestXofExtract": 2,
@@ -506,8 +511,6 @@ def _read_out_len(name: str, args: tuple[Any, ...], rv: int) -> int | None:
     if value_idx is not None and value_idx < len(args):
         return _coerce_len(args[value_idx])
     pointer_idx = _OUTPUT_LEN_POINTER_ARG.get(name)
-    if pointer_idx is None and name in _OUTPUT_LEN_FUNCS:
-        pointer_idx = -1
     if pointer_idx is None:
         return None
     try:
@@ -1144,7 +1147,7 @@ class RawPKCS11:
         observed = self._is_evidence
         asked = _asked(name, args, counter_mech_id) if observed else None
         work = operations.work_of(name, args) if observed and name in operations.DOES else None
-        result = int(func(*args))
+        result = red_zones.call(name, func, args, mech_id)
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1

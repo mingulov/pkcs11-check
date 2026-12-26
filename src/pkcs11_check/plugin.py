@@ -97,6 +97,9 @@ from pkcs11_check._plugin_report_attach import (
     _record_accepted_writes as _record_accepted_writes,
 )
 from pkcs11_check._plugin_report_attach import (
+    _record_red_zones as _record_red_zones,
+)
+from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -483,6 +486,8 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     item._pkcs11_check_timeout_timer = timer
     timer.start()
     _start_second_timer(settings.timeout)
+    if item.get_closest_marker("timeout") is not None:
+        child_progress.note_own_limit(settings.timeout)
     return True
 
 
@@ -727,6 +732,20 @@ def register_cli_vendor_mechanisms(specs: list[str] | None) -> dict[int, str]:
     return mapping
 
 
+def _watch_memory(config: pytest.Config) -> None:
+    """The buffers of the calls of this run stand next to pages that nobody may touch."""
+    from pkcs11_check.config import ConfigurationError
+    from pkcs11_check.config_layers import load_selection_config
+    from pkcs11_check.raw import red_zones
+
+    try:
+        wanted = load_selection_config().watch_memory
+    except ConfigurationError:
+        return  # the fixture with the settings says what is wrong
+    red_zones.watch_memory(wanted, changed_pins.remark)
+    config.add_cleanup(lambda: red_zones.watch_memory(False))
+
+
 def _end_cli_vendor_mechanisms(mapping: dict[int, str]) -> None:
     """Take back the names of the run that ends, and what sessions cached of them."""
     from pkcs11_check.fixtures import invalidate_discovery_caches
@@ -780,6 +799,7 @@ def pytest_configure(config: pytest.Config) -> None:
                 with contextlib.suppress(OSError, ValueError):
                     log._write_json_data(record)
 
+        _watch_memory(config)
         share_requests(write, os.environ.get(WORKER_ENV, ""))
         share_objects(durability_dir(), os.environ.get(WORKER_ENV, ""))
 
@@ -1286,6 +1306,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         _name_missing_function(report, call)
         _expect_function_that_works(report, call)
         _record_accepted_writes(report)
+        _record_red_zones(report)
         report.sections = [(name, shorten(name, text)) for name, text in report.sections]
     if report.when == "setup" and report.failed:
         # Also with a session for a whole file: pytest tries that only for the first test.
