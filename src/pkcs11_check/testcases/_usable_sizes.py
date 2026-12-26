@@ -170,6 +170,10 @@ class SizedKey(int):
         key.kind, key.size = kind, size
         return key
 
+    def __getnewargs__(self) -> Any:
+        """What a copy is made from. The record of a finding is copied when it is written."""
+        return int(self), self.kind, self.size
+
 
 def sized[Made](kind: str, size: Any, made: Made) -> Made:
     """``made``, a handle or a pair of them, as keys of ``size``.

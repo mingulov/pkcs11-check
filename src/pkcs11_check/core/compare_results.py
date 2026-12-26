@@ -159,8 +159,8 @@ def _shape_problem(data: object) -> str | None:
         return "it has no list 'units'"
     if not isinstance(summary, dict):
         return "it has no object 'summary'"
-    if not summary:
-        return "'summary' is empty"
+    if not summary and not units:
+        return "it has no results: 'summary' and 'units' are empty"
     if not isinstance(data.get("unfinished_units") or 0, int):
         return "'unfinished_units' is not a whole number"
     if not isinstance(data.get("unfinished_tests") or [], list):
