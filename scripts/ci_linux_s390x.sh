@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# CI job linux-s390x: runs inside a linux/s390x container that QEMU emulates on the x86-64
+# host. The repository is mounted at /src. Python is about 20 times slower than natively, and
+# each start of the program needs about 30 s, so the functional tests run in one process.
+set -euo pipefail
+
+dnf_install() {
+    local attempt=0
+    until dnf install -y -q --setopt=install_weak_deps=False "$@" > /dev/null; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 5 ]; then return 1; fi
+        sleep 30
+    done
+}
+# PyPI has no s390x wheel for cryptography and psutil, and compiling them here takes too long:
+# they come from the distribution, which must have a cryptography that is new enough.
+dnf_install python3 python3-pip python3-cryptography python3-psutil softhsm git-core gcc uv
+
+cd /src
+git config --global --add safe.directory /src
+export UV_PYTHON=/usr/bin/python3 UV_LINK_MODE=copy
+python3 -m venv --system-site-packages /tmp/venv
+export VIRTUAL_ENV=/tmp/venv
+python=/tmp/venv/bin/python
+uv export --frozen --quiet --no-emit-project --no-header --extra dev \
+    --prune cryptography --prune psutil --prune mypy --prune ruff --prune pytest-cov \
+    > /tmp/requirements.txt
+uv pip install --quiet --require-hashes --no-build --no-deps -r /tmp/requirements.txt
+uv pip install --quiet --no-deps -e .
+uv pip check
+
+module=/usr/lib64/pkcs11/libsofthsm2.so
+"$python" scripts/check_native_arch.py s390x "$module"
+"$python" -c 'import sys; assert sys.byteorder == "big"'
+
+# The meta tests of layouts, byte order and memory.
+meta="$(mktemp -d)/meta.xml"
+"$python" -m pytest \
+    tests/test_{raw_pack,raw_pack_mechanisms,attribute_encoding_contract,ckr_ctypes_abi}.py \
+    tests/test_{red_zones,forbidden_pages,watched_memory,output_fields_written_contract}.py \
+    tests/test_{search_lifecycle_contract,check_native_arch,ck_ulong_endianness}.py \
+    tests/test_{leftovers,target_binding,same_object,mechanism_list_evidence}.py \
+    -q -rs --tb=short --timeout=600 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 \
+    --junitxml="$meta"
+"$python" scripts/check_run_floor.py "$meta" 1000
+
+# Functional tests with SoftHSM2, without test vectors.
+work="$(mktemp -d)"
+printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$work" > "$work.conf"
+export SOFTHSM2_CONF="$work.conf"
+softhsm2-util --init-token --slot 0 --label pkcs11-check --so-pin 87654321 --pin 1234
+smoke="$(mktemp -d)/results.json"
+tests=src/pkcs11_check/testcases
+"$python" -m pkcs11_check test \
+    $tests/test_{attribute_defaults,attribute_enforcement,buffers,digest,encrypt,sign}.py \
+    $tests/test_{object,output_fields_written,session_info,slot}.py \
+    $tests/test_mech_{digest,encrypt,sign,derive,keygen,wrap}.py \
+    --module "$module" --pin 1234 --so-pin 87654321 --timeout 120 --isolation none \
+    --output json --output-file "$smoke"
+"$python" scripts/check_smoke_results.py "$smoke"
+"$python" scripts/check_run_floor.py "$smoke" 300

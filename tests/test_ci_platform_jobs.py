@@ -1,4 +1,4 @@
-"""The 32-bit and Windows ARM64 jobs run what they claim, and cannot pass when short of it."""
+"""The jobs for other processors run what they claim, and cannot pass when short of it."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ def _job(name: str) -> dict[str, Any]:
     return job
 
 
-@pytest.mark.parametrize("name", ["linux-32bit", "windows-arm64"])
+@pytest.mark.parametrize("name", ["linux-32bit", "windows-arm64", "linux-s390x"])
 def test_one_job_that_may_not_fail_silently(name: str) -> None:
     job = _job(name)
     assert "strategy" not in job and "if" not in job and not job.get("continue-on-error")
@@ -128,3 +128,36 @@ def test_linux_32bit_checks_the_word_size_the_findings_and_the_counts() -> None:
         'check_run_floor.py "$smoke"',
     ):
         assert required in script
+
+
+def test_linux_s390x_checks_the_byte_order_the_findings_and_the_counts() -> None:
+    command = _run_text("linux-s390x", "ci_linux_s390x.sh")
+    assert "--platform linux/s390x" in command and '"$IMAGE"' in command
+    assert 'docker run --privileged --rm "$BINFMT" --install s390x' in _run_text(
+        "linux-s390x", "BINFMT"
+    )
+    # Both images are pinned: one of them runs with all rights on the machine of the job.
+    for image in _job("linux-s390x")["env"].values():
+        assert re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", image)
+    script = (_ROOT / "scripts/ci_linux_s390x.sh").read_text(encoding="utf-8")
+    assert script.startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in script
+    for required in (
+        "check_native_arch.py s390x",
+        'sys.byteorder == "big"',
+        "--require-hashes --no-build",
+        'check_run_floor.py "$meta"',
+        'check_smoke_results.py "$smoke"',
+        'check_run_floor.py "$smoke"',
+    ):
+        assert required in script
+
+
+def test_linux_s390x_names_files_that_exist() -> None:
+    script = (_ROOT / "scripts/ci_linux_s390x.sh").read_text(encoding="utf-8")
+    groups = re.findall(r"^\s*(\S*)/test_\{([\w,]+)\}\.py", script, flags=re.MULTILINE)
+    files = [
+        _ROOT / folder.replace("$tests", "src/pkcs11_check/testcases") / f"test_{name}.py"
+        for folder, names in groups
+        for name in names.split(",")
+    ]
+    assert len(files) > 25 and [file for file in files if not file.is_file()] == []
