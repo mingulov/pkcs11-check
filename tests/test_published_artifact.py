@@ -46,7 +46,9 @@ _HMAC_MODULE = (
     / "test_wycheproof_hmac.py"
 )
 
-_CANONICAL_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(rc[1-9][0-9]*)?$")
+_CANONICAL_VERSION = re.compile(
+    r"^[0-9]+\.[0-9]+\.[0-9]+(?:rc[1-9][0-9]*|\.dev(?:0|[1-9][0-9]*))?$"
+)
 
 
 def _distribution_version() -> str:
@@ -777,7 +779,7 @@ def test_ci_sharding_docs_and_examples_present(tmp_path, monkeypatch) -> None:
             "P11_MODULE": "/nonexistent/provider.so",
             "P11_RUNTIME_EQUIVALENCE_SHA256": "0" * 64,
             "P11_SHARDS": "4",
-            "P11CHECK_VERSION": "0.4.0",
+            "P11CHECK_VERSION": "0.5.0",
         }
         # The commands themselves must set a fresh, explicit corpus dir.
         stub_env.pop("PKCS11_CHECK_DATA_DIR", None)

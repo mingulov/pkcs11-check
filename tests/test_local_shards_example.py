@@ -47,7 +47,7 @@ assert not any(k.startswith("EXAMPLE_PIN_") for k in os.environ)
 if a[0] != "test":
     assert "P11TEST_PIN" not in os.environ
 if a == ["--version"]:
-    print("pkcs11-check 0.4.0")
+    print("pkcs11-check 0.5.0rc1")
 elif a[0] == "fetch-data":
     assert "--verify-snapshot" in a
     print(json.dumps({"schema": 1, "status": "verified", "trust": "expected-receipt",
@@ -60,7 +60,7 @@ elif a[0] == "plan-shards":
         counts=dict(selected=n, excluded=0, admitted=n, eligible=n, declared_vectors=n),
         jobs=[dict(shard_id=i, nodes=1, vector_nodes=1, node_digest=hex(i+7)[2:]*64)
               for i in range(n)],
-        pool=dict(package_version="0.4.0", requested_interface="auto", slot_selector_value=0,
+        pool=dict(package_version="0.5.0rc1", requested_interface="auto", slot_selector_value=0,
                   isolation="file", destructive=False, ckr_strict=False,
                   module_sha256=hashlib.sha256(Path(arg("--module")).read_bytes()).hexdigest(),
                   runtime_equivalence_sha256=arg("--runtime-equivalence-sha256"),
@@ -178,6 +178,8 @@ def fixture(tmp_path: Path, mode: str) -> tuple[list[str], dict[str, str], Path]
         str(SCRIPT),
         "--checker",
         str(checker),
+        "--checker-version",
+        "0.5.0rc1",
         "--module",
         str(module),
         "--data-dir",
@@ -376,3 +378,10 @@ def test_original_stock_receipt_controls_reuse_and_is_still_salvaged(
     assert index["shards"][0]["receipt_sha256"] is not None
     reduced = json.loads((out / "merged/results.json").read_bytes())
     assert reduced["shards"]["plan"]["missing_shard_ids"] == ([1] if dispatch == 1 else [])
+
+
+def test_local_launch_checks_the_requested_version_before_planning(tmp_path: Path) -> None:
+    argv, env, _ = fixture(tmp_path, "clean")
+    argv[argv.index("--checker-version") + 1] = "0.5.0"
+    assert launch(argv, env).returncode == 2
+    assert (tmp_path / "trace").read_text(encoding="utf-8").splitlines() == ["--version"]

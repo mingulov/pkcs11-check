@@ -325,11 +325,10 @@ Do not hand-edit:
 - `types_std.py`
 - `metadata_std.py`
 
-They are generated from the vendored PKCS#11 v3.2 public-domain headers in:
-
-- `third_party/pkcs11-headers/3.2/pkcs11.h`
-- `third_party/pkcs11-headers/3.2/pkcs11f.h`
-- `third_party/pkcs11-headers/3.2/pkcs11t.h`
+The generator reads one [public-domain header](../../../third_party/pkcs11-headers/3.2/README.md)
+from latchset and then the [project overlays](../../../third_party/pkcs11-overlay/README.md).
+The external μ declarations track the [TC working text for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/doc/spec/ml_dsa.md#L364-L406).
+Their presence in generated files does not make them part of PKCS #11 v3.2.
 
 Regenerate with:
 
