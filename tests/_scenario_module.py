@@ -30,6 +30,8 @@ class ScenarioModule:
         self.returns: dict[str, int] = {}
         self.absent: set[str] = set()
         self.behaviour: dict[str, str] = {}
+        #: The sizes of the buffers in all reads of attributes.
+        self.asked: list[int] = []
         #: What an object answers for an attribute other than its label.
         self.attributes: dict[int, bytes] = {}
         self.labels = {1001: b"public", 2002: b"private"}
@@ -95,6 +97,7 @@ class ScenarioModule:
 
     def _GetAttributeValue(self, _: int, handle: int, attributes: Any, count: int) -> int:  # noqa: N802
         for each in attributes[:count]:
+            self.asked.append(int(each.ulValueLen))
             value = self.attributes.get(each.type, SECRET)
             if each.type == std.CKA_LABEL:
                 value = self.labels.get(handle, b"")
@@ -117,6 +120,10 @@ class ScenarioModule:
     _CreateObject = _CopyObject = _GenerateKey = _new_object
     _UnwrapKey = _DeriveKey = _EncapsulateKey = _DecapsulateKey = _new_object
     _UnwrapKeyAuthenticated = _new_object
+
+    def _GenerateKeyPair(self, *arguments: Any) -> int:  # noqa: N802
+        self._new_object(*arguments[:-1])
+        return self._new_object(*arguments)
 
 
 def _fill(array: Any, count: Any, values: Any) -> int:

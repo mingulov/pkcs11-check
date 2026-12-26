@@ -131,15 +131,72 @@ def test_a_name_of_the_file_loses_its_value_with_an_empty_search() -> None:
     assert module.calls("C_GetAttributeValue") == []
 
 
+def last_search(done: list[tuple[str, Outcome]]) -> str:
+    return [outcome.status for name, outcome in done if name == "C_FindObjects"][-1]
+
+
 def test_a_search_that_misses_an_object_of_the_scenario_failed() -> None:
     module = ScenarioModule()
     module.searches = [[]]
-    create = pair(
-        "C_CreateObject",
-        SESSION + '<Template><Attribute type="CLASS" value="DATA"/></Template>',
-        '<Object value="${Object}"/>',
+    assert statuses(run(module, OPEN, create(), search("made here"))) == {"passed", "failed"}
+
+
+def test_a_search_for_something_else_than_the_objects_of_the_scenario_is_incomplete() -> None:
+    change, relabel = destroy("${Key}"), change_label("${Key}")
+    copied = copy('<Template><Attribute type="LABEL" value="copy"/></Template>', "${Key}")
+    close = pair("C_CloseSession", SESSION) + OPEN
+    for steps, label, status in (
+        ((create(),), "other", "incomplete"),
+        ((create(), change), "made here", "incomplete"),
+        ((create(), relabel), "made here", "incomplete"),
+        ((create(), relabel), "new", "failed"),
+        ((create(), copied), "copy", "failed"),
+        ((create(), close), "made here", "incomplete"),
+    ):
+        module = ScenarioModule()
+        module.searches = [[]]
+        done = run(module, OPEN, *steps, search(label))
+        assert (label, last_search(done)) == (label, status)
+
+
+def test_a_stored_object_has_to_be_found_after_its_session() -> None:
+    close = pair("C_CloseSession", SESSION) + OPEN
+    for steps, status in (
+        ((create(token="true"), close), "failed"),
+        # Without a login a private object is not found, and that is right.
+        ((login(), create(token="true", private="true"), close), "incomplete"),
+        ((login(), create(token="true", private="true"), close, login()), "failed"),
+        # Nobody knows which object this was.
+        ((create(token="true"), close, search("x"), destroy("${Object.Object[0]}")), "incomplete"),
+    ):
+        module = ScenarioModule()
+        module.searches = [[1001], []] if "C_FindObjects" in str(steps) else [[]]
+        done = run(module, OPEN, *steps, search("made here"), destructive=True)
+        assert last_search(done) == status
+
+
+def test_the_rest_of_a_search_does_not_miss_what_was_found_before() -> None:
+    module = ScenarioModule()
+    module.searches = [[5001], []]
+    parts = search("made here").split("<C_FindObjectsFinal>")[0]
+    again = "<C_FindObjects>" + parts.split("<C_FindObjects>")[1]
+    assert run(module, OPEN, create(), parts + again)[-1][1].status == "incomplete"
+
+
+def test_a_key_of_a_pair_is_known_by_its_class() -> None:
+    keys = (
+        '<PublicKeyTemplate/><PrivateKeyTemplate><Attribute type="ID" value="01"/>'
+        "</PrivateKeyTemplate>"
     )
-    assert statuses(run(module, OPEN, create, search("x"))) == {"passed", "failed"}
+    made = pair("C_GenerateKeyPair", SESSION + GENERATE + keys)
+    find = search("x").replace(
+        '<Attribute type="LABEL" value="x"/>',
+        '<Attribute type="CLASS" value="KIND_KEY"/><Attribute type="ID" value="01"/>',
+    )
+    for kind, status in (("PRIVATE", "failed"), ("PUBLIC", "incomplete")):
+        module = ScenarioModule()
+        module.searches = [[]]
+        assert last_search(run(module, OPEN, made, find.replace("KIND", kind))) == status
 
 
 def test_the_slot_of_a_session_is_compared_with_the_one_it_was_opened_on() -> None:
@@ -810,3 +867,53 @@ def test_all_calls_together_have_a_limit(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(interpreter, "MAX_SCENARIO_MEMORY", 3 << 19)
     done = run(ScenarioModule(), OPEN, *[random("R")] * 5)
     assert [outcome.status for _, outcome in done] == ["passed"] * 4 + ["incomplete"]
+
+
+# ---- the lengths that the module gave ----------------------------------------------------
+
+
+def ask(handle: str) -> str:
+    template = '<Template><Attribute type="VALUE"{}/></Template>'
+    return pair(
+        "C_GetAttributeValue",
+        f'{SESSION}<Object value="${{{handle}}}"/>' + template.format(""),
+        template.format(' length="64"'),
+    )
+
+
+def test_a_measured_length_is_for_the_next_call_with_the_same_object() -> None:
+    def sizes(*steps: str) -> list[int]:
+        module = ScenarioModule()
+        module.searches = [[1001, 1002]]
+        two = '<Object value="${A}"/><Object value="${B}"/>'
+        run(module, OPEN, search("x", two, 2), *steps)
+        return module.asked
+
+    first, second = (read_value("V", f'<Object value="${{{name}}}"/>') for name in "AB")
+    # The value has 32 bytes, the file says 64.
+    assert sizes(ask("A"), first) == [0, 32]
+    assert sizes(ask("A"), second) == [0, 64]
+    assert sizes(ask("A"), first, first) == [0, 32, 64]
+    assert sizes(ask("A"), second, first) == [0, 64, 64]
+
+
+def test_a_list_gets_room_for_all_its_entries() -> None:
+    def listed(rv: str) -> str:
+        return pair(
+            "C_GetMechanismList",
+            '<SlotID value="7"/><MechanismList length="1"/>',
+            '<MechanismList><Type value="SHA256"/></MechanismList>' if rv == "OK" else "",
+            rv,
+        )
+
+    assert statuses(run(ScenarioModule(), listed("OK"))) == {"passed"}
+    # A file that wants this answer gets the buffer that it describes.
+    assert statuses(run(ScenarioModule(), listed("BUFFER_TOO_SMALL"))) == {"passed"}
+
+
+def test_an_object_that_a_change_puts_on_the_token_is_named() -> None:
+    change = pair(
+        "C_SetAttributeValue", f'{SESSION}<Object value="${{Key}}"/>{STORED.format("true")}'
+    )
+    close = pair("C_CloseSession", SESSION)
+    assert [each["step"] for each in left(ScenarioModule(), OPEN, create(), change, close)] == [2]

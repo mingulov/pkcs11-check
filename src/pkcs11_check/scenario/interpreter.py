@@ -7,6 +7,7 @@ not do its part ends the scenario: a later call would test something else than t
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import re
 import sys
 from collections.abc import Callable, Mapping
@@ -86,6 +87,13 @@ _PIN_USABLE = frozenset(
         "USER_TYPE_INVALID",
     )
 )
+#: The room for a list whose length the file wrote: section 3.1.2 lets the number of entries vary.
+_LIST_ROOM = 4096
+_CLASS, _TOKEN = int(types_std.CKA_CLASS), int(types_std.CKA_TOKEN)
+_CLASS_OF_KEY = {
+    "PublicKey": int(types_std.CKO_PUBLIC_KEY),
+    "PrivateKey": int(types_std.CKO_PRIVATE_KEY),
+}
 _TOKEN_IN_THE_WAY = frozenset(
     int(getattr(types_std, f"CKR_{name}"))
     for name in ("TOKEN_WRITE_PROTECTED", "TOKEN_NOT_PRESENT", "TOKEN_NOT_RECOGNIZED")
@@ -160,6 +168,7 @@ class _Call:
     readers: list[Callable[[int], dict[str, Observed]]] = field(default_factory=list)
     #: Bytes of the input and of all output buffers.
     memory: int = 0
+    handles: tuple[int, ...] = ()
 
 
 @dataclass
@@ -187,6 +196,15 @@ class _Made:
     may_store: bool
     #: For the report.
     origin: dict[str, Any]
+    #: What the scenario surely knows of it, see `Interpreter._attributes_of`.
+    attributes: dict[int, int | bytes | None]
+
+
+@dataclass
+class _Search:
+    #: The objects of the scenario that it has to find.
+    fits: list[_Made]
+    found: int = 0
 
 
 class Interpreter:
@@ -216,7 +234,10 @@ class Interpreter:
         self._used = 0
         #: Why a name has no value although a call should have returned it.
         self._lost: dict[str, str] = {}
-        #: The length that a call gave for the one that the file wrote for an item.
+        #: By the function: the handles of its last call, and the length that this call gave for
+        #: the one that the file wrote for an item.
+        self._measured: dict[str, tuple[tuple[int, ...], dict[tuple[str, int], int]]] = {}
+        #: Those that the call in work can use.
         self._lengths: dict[tuple[str, int], int] = {}
         self._user: str | None = None
         self._created = False
@@ -225,6 +246,11 @@ class Interpreter:
         self._refused = set(settings.refused)
         #: By the handle, as long as the handle surely names this object.
         self._made: dict[int, _Made] = {}
+        #: Objects that are surely on the token, but whose handle ended.
+        self._left: list[_Made] = []
+        #: The searches by their session, and how many objects the last answer missed.
+        self._searches: dict[int, _Search] = {}
+        self._missed = 0
         #: The number of token objects that were made, also of those that are gone.
         self._stored = 0
         #: A hidden value was written into an object, or was the input of an operation. What the
@@ -275,6 +301,7 @@ class Interpreter:
         for read in call.readers:
             observed |= read(rv)
         before = dict(self._names)
+        self._measured[step.function] = (call.handles, {})
         if rv == OK:
             self._assign(step, observed)
         for expected in step.expected:
@@ -471,6 +498,13 @@ class Interpreter:
         self._check_storing(step)
         call = _Call()
         self._look_at_values(step, call)
+        call.handles = tuple(
+            self._integer(_known(step.arguments[p.name]))
+            for p in step.parameters
+            if p.kind == "handle"
+        )
+        handles, lengths = self._measured.pop(step.function, ((), {}))
+        self._lengths = lengths if handles == call.handles else {}
         for parameter in step.parameters:
             argument = step.arguments.get(parameter.name)
             self._add(step, parameter, argument, call)
@@ -504,7 +538,7 @@ class Interpreter:
         elif isinstance(argument, tuple):
             self._add_template(name, kind, argument, call)
         elif isinstance(argument, Buffer):
-            self._add_buffer(parameter, argument, call)
+            self._add_buffer(step, parameter, argument, call)
         elif parameter.is_structure:
             structure = getattr(types_std, kind)()
             add(byref(structure))
@@ -634,13 +668,15 @@ class Interpreter:
             packed.add_buffer(str(index), buffer, len(buffer))
         return packed
 
-    def _add_buffer(self, parameter: Parameter, buffer: Buffer, call: _Call) -> None:
+    def _add_buffer(self, step: Step, parameter: Parameter, buffer: Buffer, call: _Call) -> None:
         name, kind = parameter.name, parameter.kind
         is_array = kind in ("list", "find")
         size = sizeof(types_std.CK_ULONG) if is_array else 1
         capacity = None
         if buffer.length is not None:
             capacity = self._length_of(name, buffer.length, call, size)
+            if kind == "list" and isinstance(buffer.length, int) and step.rv == OK:
+                capacity = max(capacity, _LIST_ROOM)
         ctype = types_std.CK_ULONG if is_array else types_std.CK_BYTE
         array = None if capacity is None else (ctype * capacity)()
         if kind == "fill":
@@ -762,7 +798,7 @@ class Interpreter:
             return
         if about_length and isinstance(wanted, int):
             key = f"Attribute.{expected.name}" if "Attribute[" in item else item
-            self._lengths[key, wanted] = int(actual)
+            self._measured[step.function][1][key, wanted] = int(actual)
         if _equal(kind, wanted, actual):
             return
         self._differs(
@@ -881,8 +917,7 @@ class Interpreter:
             "expected": str(wanted),
             "observed": str(count),
         }
-        if self._created:
-            # The scenario made objects itself, so the token is as the scenario wants it.
+        if self._missed > 0:
             outcome.differences.append(row)
         elif count:
             outcome.variations.append(row)
@@ -923,7 +958,7 @@ class Interpreter:
     def _follow(self, step: Step, rv: int, call: _Call) -> None:
         """Keep up with the sessions, the login and the objects of the scenario."""
         if step.function == "C_SetAttributeValue":
-            self._change_object(step, call.arguments[1])
+            self._change_object(step, call.arguments[1], rv)
         if rv != OK:
             return
         function = step.function
@@ -951,9 +986,22 @@ class Interpreter:
             self._end_objects(lambda made: made.may_be_private)
         elif function == "C_InitToken":
             self._made.clear()
+            self._left.clear()
             self._note({"token_cleared": True})
         elif function == "C_DestroyObject":
             self._forget(call.arguments[1])
+        elif function == "C_FindObjectsInit":
+            template = step.arguments["Template"]
+            assert isinstance(template, tuple)
+            wanted = self._attributes_of(template)
+            fits = [each for each in self._objects() if _fits(wanted, each)]
+            self._searches[call.arguments[0]] = _Search(fits)
+        elif function == "C_FindObjects":
+            search = self._searches.setdefault(call.arguments[0], _Search([]))
+            for read in call.readers:
+                search.found += read(rv)["Object"].length or 0
+            there = self._objects()
+            self._missed = sum(each in there for each in search.fits) - search.found
         elif function in CREATING:
             self._created = True
             self._add_objects(step, call)
@@ -965,20 +1013,53 @@ class Interpreter:
 
     def _end_objects(self, ends: Callable[[_Made], bool]) -> None:
         """Forget handles that end: the module may give their numbers to other objects."""
+        self._left += [
+            made for made in self._made.values() if ends(made) and made.attributes.get(_TOKEN) == 1
+        ]
         self._made = {handle: made for handle, made in self._made.items() if not ends(made)}
 
     def _forget(self, handle: int) -> None:
         """The object is destroyed."""
         made = self._made.pop(handle, None)
+        if made is None:
+            self._left.clear()  # It can have been one of these.
         if made is not None and made.may_be_on_token:
             self._note({"object_removed": made.origin})
 
-    def _change_object(self, step: Step, handle: int) -> None:
-        """Whatever the call returned: a part of the template can be in the key now."""
+    def _objects(self) -> list[_Made]:
+        """The objects of the scenario that a search can see now."""
+        sees_private = self._user == USER
+        left = [each for each in self._left if sees_private or not each.may_be_private]
+        return [*self._made.values(), *left]
+
+    def _attributes_of(self, template: tuple[Attribute, ...]) -> dict[int, int | bytes | None]:
+        """What a template says, with a digest for bytes. None: it is not a single value."""
+        found: dict[int, int | bytes | None] = {}
+        for each in template:
+            value = None if each.value is None else self._resolve(each.value)
+            if isinstance(value, bytes):
+                value = hashlib.sha256(value).digest()
+            found[each.type] = value
+        return found
+
+    def _change_object(self, step: Step, handle: int, rv: int) -> None:
+        """Whatever the call returned: a part of the template can be in the object now."""
         made, template = self._made.get(handle), step.arguments["Template"]
         assert isinstance(template, tuple)
-        if made is not None and any(_stores_later(each) for each in template):
-            self._made[handle] = replace(made, may_store=True)
+        if made is None:
+            self._left.clear()  # It can have been one of these.
+            return
+        sent = self._attributes_of(template)
+        on_token = made.may_be_on_token or (rv == OK and any(self._on_token(step)))
+        self._made[handle] = replace(
+            made,
+            may_store=made.may_store or any(_stores_later(each) for each in template),
+            may_be_on_token=on_token,
+            attributes=made.attributes | (sent if rv == OK else dict.fromkeys(sent)),
+        )
+        if on_token and not made.may_be_on_token:
+            self._stored += 1
+            self._note({"object_made": made.origin})
 
     def _add_objects(self, step: Step, call: _Call) -> None:
         """Keep what the templates say of the new objects. A crash can come at any time."""
@@ -1000,8 +1081,19 @@ class Interpreter:
             }
             if handle:
                 private = given.get(int(types_std.CKA_PRIVATE)) != 0
-                may_store = self._may_store(step, template)
-                self._made[handle] = _Made(call.arguments[0], on_token, private, may_store, origin)
+                attributes: dict[int, int | bytes | None] = {} if on_token else {_TOKEN: 0}
+                if step.function == "C_CopyObject" and (original := self._made_by(step, "Object")):
+                    attributes = dict(original.attributes)
+                elif step.function == "C_GenerateKeyPair":
+                    attributes[_CLASS] = _CLASS_OF_KEY[name]
+                self._made[handle] = _Made(
+                    session=call.arguments[0],
+                    may_be_on_token=on_token,
+                    may_be_private=private,
+                    may_store=self._may_store(step, template),
+                    origin=origin,
+                    attributes=attributes | self._attributes_of(template),
+                )
             if handle and on_token:
                 self._stored += 1
                 self._note({"object_made": origin})
@@ -1127,6 +1219,13 @@ def _makes_bytes(step: Step) -> bool:
     """The step gives the result of a key: a signature, not a digest or a random number."""
     makes = any(each.kind == "out" and each.name != "Digest" for each in step.parameters)
     return makes and step.function != "C_GetOperationState"
+
+
+def _fits(wanted: Mapping[int, int | bytes | None], made: _Made) -> bool:
+    """A search for this surely finds the object. What nobody said of it does not count."""
+    return all(
+        value is not None and made.attributes.get(kind) == value for kind, value in wanted.items()
+    )
 
 
 def _stores_later(attribute: Attribute) -> bool:
