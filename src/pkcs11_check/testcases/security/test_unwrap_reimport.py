@@ -57,7 +57,6 @@ from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_template,
-    attr_ulong,
     mech_simple,
     template,
     template_ptr_count,
@@ -65,7 +64,6 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects_exhaustive,
-    gen_aes_key,
     pack_attrs,
     read_attributes,
     to_ubyte_buf,
@@ -97,10 +95,8 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKA_UNWRAP_TEMPLATE,
     CKA_VALUE,
-    CKA_VALUE_LEN,
     CKA_WRAP,
     CKK_AES,
-    CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
@@ -119,6 +115,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -529,7 +526,6 @@ class TestUnwrapTemplateBinding:
         # is a CK_ATTRIBUTE[] array).  Build the keygen template by hand using
         # the pack primitives imported at module level.
         wrap_key_attrs_packed = [
-            attr_ulong(CKA_VALUE_LEN, 32),  # 256-bit AES
             attr_bool(CKA_WRAP, True),
             attr_bool(CKA_UNWRAP, True),
             attr_bool(CKA_ENCRYPT, True),
@@ -538,16 +534,7 @@ class TestUnwrapTemplateBinding:
             attr_bool(CKA_EXTRACTABLE, True),
             unwrap_tmpl_attr,
         ]
-        keygen_tmpl = template(*wrap_key_attrs_packed)
-        mech = mech_simple(CKM_AES_KEY_GEN)
-        wrap_h_handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(
-            rs.sh,
-            mech.byref(),
-            keygen_tmpl.ptr,
-            keygen_tmpl.count,
-            byref(wrap_h_handle),
-        )
+        rv, wrap_h = ask_for_aes_key(rs.raw, rs.sh, 256, *wrap_key_attrs_packed)
 
         if rv in _UNWRAP_TEMPLATE_KEYGEN_UNSUPPORTED_RVS:
             pytest.skip(
@@ -562,8 +549,6 @@ class TestUnwrapTemplateBinding:
                 label="C_GenerateKey with CKA_UNWRAP_TEMPLATE",
                 kind="policy",
             )
-
-        wrap_h = wrap_h_handle.value
 
         # CKR_OK is the claim. Preserve missing/malformed readback as a deferred
         # metadata defect, but still exercise the binding effect below.

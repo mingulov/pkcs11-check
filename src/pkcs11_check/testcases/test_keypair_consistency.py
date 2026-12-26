@@ -16,7 +16,6 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -49,8 +48,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     require_keygen_key_size,
     skip_unless_create_object_supported,
@@ -393,7 +393,7 @@ class TestRSAKeypairConsistency:
             _destroy_pair(rs, pub, priv)
 
     def test_modulus_correct_size(self, p11_raw_session: Any) -> None:
-        """RSA-2048 modulus is 256 bytes (2048 bits)."""
+        """The modulus has the requested size: 256 bytes for 2048 bits."""
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
@@ -412,7 +412,7 @@ class TestRSAKeypairConsistency:
             if read_result is not None:
                 records.append(read_result)
             if modulus is not MISSING_ATTRIBUTE and (
-                type(modulus) is not bytes or len(modulus) != 256
+                type(modulus) is not bytes or len(modulus) != rsa_len()
             ):
                 records.append(
                     _record_wrong_attribute(
@@ -438,8 +438,7 @@ class TestECKeypairConsistency:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             public, private, records = _read_pair(
                 rs,
@@ -474,8 +473,7 @@ class TestECKeypairConsistency:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             point, read_result = _read_leg(
                 rs,
@@ -507,8 +505,7 @@ class TestECKeypairConsistency:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair_or_xfail(rs, curve_oid)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             public, public_read = _read_leg(
                 rs,
@@ -754,7 +751,7 @@ class TestRSAModulusBits:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
         require_keygen_key_size(rs, "RSA_PKCS_KEY_PAIR_GEN", bits, label=f"RSA-{bits} modulus bits")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, bits, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, bits, KeyUse.SIGN, exact=True)
         try:
             records = _check_modulus_bits(
                 rs,

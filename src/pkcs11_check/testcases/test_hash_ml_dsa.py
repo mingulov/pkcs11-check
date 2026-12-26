@@ -17,16 +17,13 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_hash_sign_context
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_keypair,
     sign_single,
     verify_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
@@ -54,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     hash_ml_dsa_mu,
@@ -62,6 +60,7 @@ from pkcs11_check.testcases._local_verify import (
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._usable_sizes import ML_DSA, expected_size
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 pytestmark = [pytest.mark.pqc]
@@ -102,25 +101,21 @@ def _skip_if_no(rs: Any, mech_name: str) -> None:
         pytest.skip(f"CKM_{mech_name} not supported by module")
 
 
-def _generate_ml_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[int, int]:
-    """Generate an ML-DSA key pair for HashML-DSA sign/verify."""
-    effective_param = param_set if param_set is not None else CKP_ML_DSA_65
-    return gen_keypair(
+def _generate_ml_dsa_keypair(rs: Any) -> tuple[int, int]:
+    """Generate an ML-DSA key pair for HashML-DSA sign/verify: of `_parameter_set`."""
+    return gen_pqc_keypair(
         rs.raw,
         rs.sh,
         CKM_ML_DSA_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
-        priv_base=[],
-        public_attrs={
-            CKA_VERIFY: True,
-            CKA_TOKEN: False,
-        },
-        private_attrs={
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-        },
-        pub_skip={CKA_PARAMETER_SET},
+        CKP_ML_DSA_65,
+        {CKA_VERIFY: True, CKA_TOKEN: False},
+        {CKA_SIGN: True, CKA_TOKEN: False},
     )
+
+
+def _parameter_set() -> int:
+    """ML-DSA-65, or the set that the token has instead."""
+    return expected_size(ML_DSA, CKP_ML_DSA_65)
 
 
 def _hash_message(hash_name: str) -> bytes:
@@ -154,10 +149,10 @@ def _check_signature(
     """
     label = f"CKM_{name} with {hash_name}"
     value = read_value_if_given(rs, public_key, label=f"{label}: public key")
-    known = value is not None and len(value) == ml_dsa_public_key_length(CKP_ML_DSA_65)
+    known = value is not None and len(value) == ml_dsa_public_key_length(_parameter_set())
     mu = hash_ml_dsa_mu(value, hash_name, message) if known and value is not None else b""
     host_verified = require_ml_dsa_signature(
-        CKP_ML_DSA_65,
+        _parameter_set(),
         value,
         mu,
         sig,

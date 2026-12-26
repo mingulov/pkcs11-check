@@ -287,7 +287,9 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     monkeypatch.setattr(_signature_schemes, "_make_key", make)
     monkeypatch.setattr(
-        _signature_schemes, "_pair_that_must_not_sign", lambda _rs, _family: (_FORBIDDEN,) * 2
+        _signature_schemes,
+        "_pair_that_must_not_sign",
+        lambda _rs, _family: SigningKey(_FORBIDDEN, _FORBIDDEN, 64, lambda *_args: None),
     )
     forget()
     yield

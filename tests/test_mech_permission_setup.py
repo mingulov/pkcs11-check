@@ -226,7 +226,7 @@ def test_permission_setup_xfails_when_generator_refuses(
             _permission_rs(raw), _entry(CKM_AES_CBC, "AES_CBC")
         )
 
-    assert len(raw.keygen_calls) == 1
+    assert len(raw.keygen_calls) == 3  # one for each AES size
     assert raw.init_calls == []
     (rec,) = C.get_records()
     assert rec.reason == "not_operational"

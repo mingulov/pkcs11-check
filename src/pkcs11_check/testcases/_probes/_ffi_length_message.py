@@ -9,12 +9,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    gen_rsa_keypair,
-    sign_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_GCM_MESSAGE_PARAMS,
@@ -30,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
     _setup_reject_or_raise,
@@ -41,6 +37,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     demand_zero_buffer,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -403,7 +400,10 @@ def _run_verify_message(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             if verify_data_len != normal_data_len
             else (ctypes.c_ubyte * normal_data_len)(*range(normal_data_len))
         )
-        sig_buf = buf if signature_len != 256 else (ctypes.c_ubyte * len(signature))(*signature)
+        sig_buf = buf
+        if signature_len == 256:  # the right length, for a pair with 2048 bits
+            signature_len = len(signature)
+            sig_buf = (ctypes.c_ubyte * len(signature))(*signature)
         note_large_request("C_VerifyMessage")
         rv = raw.C_VerifyMessage(
             sh,
@@ -549,9 +549,10 @@ def _run_verify_message_multipart(ctx: ProbeContext, extra: dict[str, Any]) -> N
                 if next_data_len != normal_data_len
                 else (ctypes.c_ubyte * normal_data_len)(*range(normal_data_len))
             )
-            sig_buf = (
-                buf if next_signature_len != 256 else (ctypes.c_ubyte * len(signature))(*signature)
-            )
+            sig_buf = buf
+            if next_signature_len == 256:  # the right length, for a pair with 2048 bits
+                next_signature_len = len(signature)
+                sig_buf = (ctypes.c_ubyte * len(signature))(*signature)
             note_large_request("C_VerifyMessageNext")
             rv = raw.C_VerifyMessageNext(
                 sh,

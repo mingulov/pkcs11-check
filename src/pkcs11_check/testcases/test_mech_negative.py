@@ -106,7 +106,7 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     classify_refusal,
     gen_aes_key_or_xfail,
-    gen_ec_keypair_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     import_secret_key_negotiated,
     is_known_error,
@@ -485,7 +485,7 @@ class TestWrongKeyType:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC keygen not supported")
 
-        pub, priv = gen_ec_keypair_or_xfail(rs, _P256_OID)
+        pub, priv = gen_nist_keypair_or_xfail(rs)
         try:
             mech = mech_simple(CKM_AES_ECB)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), priv)

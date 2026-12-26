@@ -29,13 +29,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from pkcs11_check.raw.recipes import (
-    decrypt_single,
-    destroy_quietly,
-    encrypt_single,
-    gen_rsa_keypair,
-)
+from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single
 from pkcs11_check.raw.types_std import CKA_DECRYPT, CKA_ENCRYPT, CKM_RSA_PKCS
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_provider_finding, refusals_go_to_the_parent
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
