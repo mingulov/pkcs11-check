@@ -34,7 +34,7 @@ from pkcs11_check.raw.pack import (
     mech_ulong,
     template,
 )
-from pkcs11_check.raw.pack_mechanisms import mech_string_data
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
 from pkcs11_check.raw.recipes import (
     create_object,
     cut_short,
@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKD_NULL,
     CKF_DECRYPT,
     CKF_DERIVE,
     CKF_ENCRYPT,
@@ -84,6 +85,9 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+    CKM_ECDH1_DERIVE,
     CKM_ECDSA,
     CKM_EDDSA,
     CKM_GENERIC_SECRET_KEY_GEN,
@@ -139,6 +143,8 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     is_known_error,
     reject_or_classify,
+    skip_refused,
+    skip_unless_mechanism,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -511,6 +517,66 @@ _KEY_USES = {
 }
 
 
+_CURVE_GENERATORS = {
+    "x25519": ("EC_MONTGOMERY_KEY_PAIR_GEN", CKM_EC_MONTGOMERY_KEY_PAIR_GEN),
+    "ed25519": ("EC_EDWARDS_KEY_PAIR_GEN", CKM_EC_EDWARDS_KEY_PAIR_GEN),
+    "secp256r1": ("EC_KEY_PAIR_GEN", CKM_EC_KEY_PAIR_GEN),
+}
+#: Public keys of the other side: the base points, which are on their curves.
+_X25519_POINT = bytes([9]) + bytes(31)
+_P256_POINT = bytes.fromhex(
+    "04"
+    "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+    "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+)
+
+
+def _curve_pair(rs: RawSession, curve: str, use: int) -> tuple[int, int]:
+    """A key pair whose private key has the permission ``use``, or a skip.
+
+    Without it the module would only refuse the use, and not look at the curve.
+    """
+    listed, mechanism = _CURVE_GENERATORS[curve]
+    skip_unless_mechanism(rs, listed)
+    try:
+        return gen_keypair(
+            rs.raw,
+            rs.sh,
+            mechanism,
+            [attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters(curve))],
+            [],
+            {CKA_TOKEN: False},
+            {CKA_TOKEN: False, use: True},
+        )
+    except CkrAssertionError as exc:
+        skip_refused(
+            exc.rv,
+            f"the token makes no key on {curve} with the permission that this test needs",
+            label=f"key pair on {curve}",
+            operation="C_GenerateKeyPair",
+            mechanism=f"CKM_{listed}",
+        )
+
+
+def _sign_with(rs: RawSession, key: int, mechanism: int) -> int:
+    """The first error of C_SignInit and C_Sign: a module may look at the key only there."""
+    rv = int(rs.raw.C_SignInit(rs.sh, mech_simple(mechanism).byref(), key))
+    if rv != CKR_OK:
+        return rv
+    out, size = (ctypes.c_ubyte * 256)(), CK_ULONG(256)
+    data = (ctypes.c_ubyte * 32)(*range(32))
+    return int(rs.raw.C_Sign(rs.sh, data, 32, out, byref(size)))
+
+
+def _derive_with(rs: RawSession, key: int, point: bytes) -> int:
+    mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
+    attrs = _DERIVED_GENERIC_SECRET_ATTRS
+    return _made_by(
+        rs,
+        lambda: derive_key(rs.raw, rs.sh, key, CKM_ECDH1_DERIVE, attrs, mech_param=mech),
+    )
+
+
 class TestWrongKeyType:
     """EncryptInit/SignInit with wrong key type must be rejected.
 
@@ -632,6 +698,47 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+    @pytest.mark.parametrize(
+        ("name", "curve"),
+        [
+            ("EDDSA", "x25519"),
+            ("EDDSA", "secp256r1"),
+            ("ECDSA", "ed25519"),
+            ("ECDSA", "x25519"),
+            ("ECDH1_DERIVE", "ed25519"),
+            ("ECDH1_DERIVE", "x25519"),
+        ],
+    )
+    def test_key_of_another_kind_of_curve(
+        self, p11_raw_session: RawSession, name: str, curve: str
+    ) -> None:
+        """PKCS#11 v3.2, section 6.3: each mechanism is for certain kinds of curves.
+
+        The X25519 key of the last case is right for the mechanism, but the point of the other
+        side is on P-256.
+        """
+        rs = p11_raw_session
+        derives = name == "ECDH1_DERIVE"
+        skip_unless_mechanism_flag(rs, name, int(CKF_DERIVE if derives else CKF_SIGN))
+        pair = _curve_pair(rs, curve, CKA_DERIVE if derives else CKA_SIGN)
+        try:
+            if derives:
+                rv = _derive_with(rs, pair[1], _P256_POINT if curve == "x25519" else _X25519_POINT)
+            else:
+                rv = _sign_with(rs, pair[1], CKM_EDDSA if name == "EDDSA" else CKM_ECDSA)
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label=f"CKM_{name} with a key on {curve}"
+                + (" and a point on P-256" if derives and curve == "x25519" else ""),
+                kind="crypto",
+                operation="C_DeriveKey" if derives else "C_SignInit",
+                mechanism=f"CKM_{name}",
+            )
+        finally:
+            for handle in pair:
+                destroy_quietly(rs.raw, rs.sh, handle)
 
     @pytest.mark.parametrize("function", list(_KEY_USES))
     def test_data_object_is_no_key(self, p11_raw_session: RawSession, function: str) -> None:
