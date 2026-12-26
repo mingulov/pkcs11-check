@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the 0.4.0 HMAC selection on 2–3 prepared, equivalent SoftHSM2 stores (Linux).
+"""Run the HMAC selection on 2–3 prepared, equivalent SoftHSM2 stores (Linux).
 
 Use only independent disposable resources, with no external users. This example
 does not provision or reset anything. Directory locks protect only cooperating
@@ -28,7 +28,6 @@ from typing import NamedTuple
 if sys.platform == "linux":
     import fcntl
 
-VERSION = "0.4.0"
 MATCH = "test_acvp_hmac"
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 LIMIT = 16 * 1024 * 1024
@@ -203,7 +202,7 @@ def verified_plan(ns, raw, module_sha):
     need(p["schema"] == 1 and p["status"] == "ok" and p["review_required"] == []
          and all(SHA.fullmatch(p[k]) for k in ("plan_id", "transport_id")),
          "inspect-plan did not verify an expected plan")
-    expected = dict(module_sha256=module_sha, package_version=VERSION, requested_interface="auto",
+    expected = dict(module_sha256=module_sha, package_version=ns.checker_version, requested_interface="auto",
                     slot_selector_value=0, isolation="file", destructive=False, ckr_strict=False,
                     corpus_receipt_sha256=ns.expect_receipt,
                     runtime_equivalence_sha256=ns.runtime_equivalence_sha256)
@@ -313,8 +312,8 @@ def execute(ns, resources, cancelled):
         status, path = actor(ns, stage, args, cancelled, config=cfg)
         need(reduce_status(status) == 0, f"{stage} refused or interrupted; no worker started")
         if stage == "version":
-            need(bounded(path, 1024).strip() == f"pkcs11-check {VERSION}".encode(),
-                 "exact pkcs11-check 0.4.0 required")
+            need(bounded(path, 1024).strip() == f"pkcs11-check {ns.checker_version}".encode(),
+                 "checker does not match --checker-version")
         elif stage == "snapshot":
             snapshot = json.loads(bounded(path))
             need(snapshot["status"] == "verified" and snapshot["trust"] == "expected-receipt"
@@ -379,6 +378,7 @@ def execute(ns, resources, cancelled):
 
 def arguments():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--checker-version", required=True, help="exact installed pkcs11-check version")
     for name in ("checker", "module", "data-dir", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
     for name in ("expect-receipt", "runtime-equivalence-sha256"):

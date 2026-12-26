@@ -339,11 +339,7 @@ def test_pqc_xfails_explain_module_or_spec_context() -> None:
 
 
 def test_version_is_consistent_across_release_files() -> None:
-    """The version in __init__.py, pyproject.toml and CHANGELOG.md must agree on every push.
-
-    This is the same check the release workflow runs, so drift fails in normal CI rather than
-    being discovered at release time.
-    """
+    """Check public history and package metadata, allowing development ahead of PyPI."""
     from scripts.release_check import verify
 
     problems = verify(REPO_ROOT, None)
