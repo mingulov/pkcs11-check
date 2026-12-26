@@ -182,6 +182,8 @@ serializing commands does not isolate objects on a shared token.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
   source and expects a persistent copy. Neither example needs that marker.
+  `list-tests --preview-effects` shows this for the tests that were
+  [reviewed for it](#preview-what-the-selected-tests-may-do-to-a-token).
 * Some fixture labels in the access and token-object tests have the form
   `p11chk-<group>-<suffix>` (32 ASCII bytes). The CLI groups these by
   invocation, not by a whole distributed plan. The suffix is fresh for
@@ -520,6 +522,37 @@ selectors. A nonempty `--match` wins over `--category`, while `--marker` filters
 separately. A bare keyword such as `256` can catch a vector number from another curve,
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
+
+### Preview what the selected tests may do to a token
+
+```bash
+pkcs11-check list-tests --preview-effects test_digest.py digest \
+  test_access_control.py::TestCopyObject test_access_levels.py
+pkcs11-check list-tests --preview-effects --match "digest or copy" --output json > plan.json
+```
+
+`--preview-effects` shows, instead of node-ids, what a selection may do to the token. Use it before you book a test partition. It takes the same options as the listing and selects the same tests. It runs no test, needs no PIN and loads no module unless you give `--module`.
+
+```text
+Effects of 71 selected tests, from reviewed statements (no module was loaded)
+
+  may write to the token                               15 (9 only under a condition)
+  create session objects                               14
+  want more than one session at once                   9
+  change something for the whole token or application  7
+  reviewed, none of these effects found                29
+  unknown, not reviewed                                24
+
+Most sessions at once, unknown tests not counted: 3
+```
+
+The reasons and the tests behind each number follow. A test can be in several categories. A reason that begins with `if` applies only in that case, for example if the token refuses a session object. What the session fixture of a test does, such as the login, is named once for all tests with it. For tests that want more sessions the text says how many they need at least: with fewer they are not carried out.
+
+- **Unknown does not mean harmless.** A person has reviewed the tests of four families: digest, token copy, access visibility and asynchronous sessions. Every other test is `unknown`, also if it has no `destructive` marker. The text gives only the files and the number of these tests, JSON gives every ID.
+- **The preview is no permission and no promise.** It says what the tests ask for. A crash, a refused clean-up or a faulty module can leave more behind. The run itself also opens a session and tries the PIN before the first test. Keep using a [disposable token or partition](#shared-or-network-hsms).
+- **`--module` changes the selection only.** Then the module is loaded to collect the tests that depend on it, and the first line and `basis` in JSON name it. The statements about the effects stay the same: no limit of the token is looked up.
+
+JSON has a `version`, now 1. Each entry of `cases` has `id`, `family`, `fixture`, `sessions` (`most` and `needed`) and `effects` with `kind`, `why` and `when`. `when` is `null` if there is no condition. The kinds are `token-write`, `session-object`, `extra-sessions`, `token-wide`, `none-found` and `unknown`. `totals` counts the tests of each kind, and `conditional` those of them that are there only under a condition.
 
 ### Name one test file
 

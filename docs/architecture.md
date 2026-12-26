@@ -220,6 +220,12 @@ helpers - **use these instead of hand-rolling per-CKR allowlists or bare `pytest
 `import_*_negotiated` helpers (`testcases/conftest.py`); skip is only for genuinely-absent
 capability.
 
+### State what a test does to the token
+
+`testcases/data/effects.toml` says for the tests of some families which objects they create, how many sessions they want and what they do to the whole token. `list-tests --preview-effects` shows it (`core/effects.py`). A new test in one of these families needs an entry, and `tests/test_effects.py` names it otherwise. Until then it is shown as unknown.
+
+Read the test, its fixtures and all its helpers for this, also the ways that are taken only after a refusal: `create_object_negotiated`, for example, can end with a token object. Give such an effect a `when`. Change the entry when a test or a helper changes; no check can find that. To review another family, add a `[[family]]` and entries for all its tests.
+
 ### Show that a positive test decides in both directions
 
 A positive test can pass after its last comparison was removed, or blame a correct module. A control in `tests/_positive_controls.py` calls the body of the test with modeled answers and no provider: the right answer has to pass without a record, each wrong answer has to give `wrong_result` for the right function, and a permitted refusal must not become a failure of the module. Each time the test has to reach the call with the right key and clean up.
