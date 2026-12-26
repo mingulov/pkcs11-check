@@ -60,6 +60,8 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_ASYNC_SESSION,
+    CKF_DIGEST,
+    CKF_ENCRYPT,
     CKF_SIGN,
     CKF_VERIFY,
     CKK_AES,
@@ -77,8 +79,12 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_CANCELED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_PENDING,
     CKR_SAVED_STATE_INVALID,
@@ -98,6 +104,7 @@ from pkcs11_check.testcases._async_operation import (
     open_asynchronous,
     require_ok,
     token_offers_it,
+    wait_in_turn,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
@@ -196,6 +203,8 @@ class Operation:
     size: int
     check: Callable[[bytes], None]
     key: int | None = None
+    #: The right result, if this host can calculate it.
+    right: bytes | None = None
 
     def begin(self, rs: Any, session: Session) -> None:
         packed = self.packed()
@@ -383,6 +392,7 @@ class Kit(KeptKeys):
             data,
             len(right),
             _same_bytes(mechanism, "C_Digest", what, right),
+            right=right,
         )
 
     def _cipher(self, number: int) -> tuple[BlockCipher, int, bytes, bytes]:
@@ -765,6 +775,107 @@ class TestResults:
             work.deliver(kit.rs, session, call)
 
 
+#: How a check can end early. A skip for one session must not cover a fault of another one.
+_WORST_FIRST: tuple[type[BaseException], ...] = (
+    pytest.fail.Exception,
+    CkrAssertionError,
+    pytest.xfail.Exception,
+    pytest.skip.Exception,
+)
+
+
+def _cancel(session: Session, flags: int) -> int:
+    return session.finish(session.start("C_SessionCancel", flags), without_result=True).rv
+
+
+class TestTwoSessions:
+    """Two asynchronous sessions that do the same function at the same time."""
+
+    def test_each_session_gets_its_own_result(self, kit: Kit) -> None:
+        """Two digests, started one after the other and asked for in turn, the later one first.
+
+        Then once more with the earlier one first: a module that takes the oldest or the newest
+        call of this name, whatever the session is, gives right results in one of the orders.
+        At last one of two digests is canceled, and the other one has to go on.
+        """
+        rs = kit.rs
+        with (
+            asynchronous_session(rs, tell=False) as first,
+            asynchronous_session(rs, tell=False) as second,
+        ):
+            pending = self._two_digests(kit, (first, second), (0, 1), later_first=True)
+            if pending == 2:
+                self._two_digests(kit, (first, second), (2, 3), later_first=False)
+                if "C_SessionCancel" in rs.raw.available_function_names():
+                    self._cancel_one_of_two(kit, first, second)
+                return
+        note(
+            f"{'only one' if pending else 'none'} of the two digests in two asynchronous sessions "
+            "was pending, so this test did not see two operations at the same time",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 v3.2 C_AsyncComplete",
+        )
+
+    @staticmethod
+    def _start_two(
+        kit: Kit, sessions: tuple[Session, Session], numbers: tuple[int, int]
+    ) -> tuple[list[Operation], list[Call]]:
+        works = [kit.digest(number) for number in numbers]
+        for session, work in zip(sessions, works, strict=True):
+            work.begin(kit.rs, session)
+        return works, [work.start(each) for each, work in zip(sessions, works, strict=True)]
+
+    def _cancel_one_of_two(self, kit: Kit, kept: Session, canceled: Session) -> None:
+        """`TestCancel` judges what C_SessionCancel does in its own session."""
+        works, calls = self._start_two(kit, (kept, canceled), (4, 5))
+        rv = _cancel(canceled, int(CKF_DIGEST))
+        (judge,) = wait_in_turn([(kept, calls[0])])
+        if rv == CKR_OK and calls[0].rv in (CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_CANCELED):
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label="C_SessionCancel and the operation of another session",
+                operation="C_SessionCancel",
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=calls[0].rv,
+                summary="C_SessionCancel in one session also ended the pending C_Digest of another "
+                f"session: C_AsyncComplete answered {ckr_name(calls[0].rv)} there",
+            )
+        judge()
+        works[0].deliver(kit.rs, kept, calls[0])
+
+    def _two_digests(
+        self,
+        kit: Kit,
+        sessions: tuple[Session, Session],
+        numbers: tuple[int, int],
+        *,
+        later_first: bool,
+    ) -> int:
+        """Start both, collect both and judge both. Returns how many were pending."""
+        works, calls = self._start_two(kit, sessions, numbers)
+        pending = sum(call.pending for call in calls)
+        order = (1, 0) if later_first else (0, 1)
+        judges = wait_in_turn([(sessions[each], calls[each]) for each in order])
+        problems: list[BaseException] = []
+        for each, judge in zip(order, judges, strict=True):
+            work, call, other = works[each], calls[each], works[1 - each].right
+            try:
+                judge()
+                if call.rv == CKR_OK and call.value() == other:
+                    why = "it belongs to the data of another session"
+                    _wrong(work.mechanism, work.function, work.what, why)
+                work.deliver(kit.rs, sessions[each], call)
+            except _WORST_FIRST as exc:
+                problems.append(exc)  # the other result is judged as well
+        for kind in _WORST_FIRST:
+            for problem in problems:
+                if isinstance(problem, kind):
+                    raise problem
+        return pending
+
+
 class TestErrors:
     """An error comes at once or later, but it is never lost."""
 
@@ -838,6 +949,8 @@ def _identifier(rs: Any, session: Session, work: Work, call: Call) -> int | None
     if rv == CKR_OK:
         return int(number.value)
     work.deliver(rs, session, call)  # it is still an operation of this session
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip("C_AsyncGetID returns CKR_FUNCTION_NOT_SUPPORTED")
     classify_negative_rv(
         rv,
         (CKR_STATE_UNSAVEABLE,),
@@ -879,6 +992,158 @@ def _join_is_refused(function: str, rv: int, where: str) -> None:
         summary=f"C_AsyncGetID gave an identifier for {function}, but C_AsyncJoin refuses it "
         f"{where} with {ckr_name(rv)}",
     )
+
+
+#: The flag that cancels the operation of a function, see `Kit.pending` with an output.
+_CANCELS = {
+    "C_Digest": int(CKF_DIGEST),
+    "C_Encrypt": int(CKF_ENCRYPT),
+    "C_Sign": int(CKF_SIGN),
+}
+
+
+@pytest.mark.needs_function("C_SessionCancel")
+class TestCancel:
+    """C_SessionCancel for a pending operation, "including those whose ID has been retrieved"."""
+
+    @pytest.mark.parametrize(
+        "identified",
+        [
+            pytest.param(False, id="without_identifier"),
+            pytest.param(
+                True, id="with_identifier", marks=pytest.mark.needs_function("C_AsyncGetID")
+            ),
+        ],
+    )
+    def test_a_canceled_operation_gives_no_result(self, kit: Kit, identified: bool) -> None:
+        """If the module says CKR_OK, the client frees its buffers and starts something else."""
+        rs = kit.rs
+        with asynchronous_session(rs) as session:
+            kind, work, call = kit.pending(session, with_output=True)
+            assert isinstance(work, Operation) and call.output is not None
+            number = _identifier(rs, session, work, call) if identified else None
+            if identified and number is None:
+                pytest.skip("C_AsyncGetID gave no identifier, so there was none to cancel")
+            rv = _cancel(session, _CANCELS[work.function])
+            if rv != CKR_OK:
+                if number is None:
+                    work.deliver(rs, session, call)  # it is still an operation of this session
+                self._not_canceled(work.function, rv)
+                return
+            contents = call.output.contents()
+            self._must_be_gone(rs, session, work, call.output, "C_AsyncComplete")
+            self._do_the_next(rs, session, kind(1))
+            if number is not None:
+                self._join_canceled(rs, session, work, number)
+            _require_untouched(call, contents, "C_SessionCancel")
+
+    def test_no_flag_cancels_nothing(self, kit: Kit) -> None:
+        """Without a flag "the session state will not be modified", and the result still comes."""
+        rs = kit.rs
+        with asynchronous_session(rs) as session:
+            _kind, work, call = kit.pending(session, with_output=True)
+            rv = _cancel(session, 0)
+            work.deliver(rs, session, call)
+            if rv != CKR_OK:
+                self._not_canceled(work.function, rv, without_flags=True)
+
+    @staticmethod
+    def _not_canceled(function: str, rv: int, *, without_flags: bool = False) -> None:
+        if rv == CKR_FUNCTION_NOT_SUPPORTED:
+            pytest.skip("C_SessionCancel returns CKR_FUNCTION_NOT_SUPPORTED")
+        classify_negative_rv(
+            rv,
+            () if without_flags else (CKR_OPERATION_CANCEL_FAILED,),
+            label=f"C_SessionCancel {'without flags ' * without_flags}for a pending {function}",
+            kind="lifecycle",
+            operation="C_SessionCancel",
+        )
+        note(
+            f"C_SessionCancel answered CKR_OPERATION_CANCEL_FAILED for a pending {function}, so "
+            "this test did not see a canceled operation",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 v3.2 C_SessionCancel",
+        )
+
+    def _must_be_gone(
+        self, rs: Any, session: Session, work: Operation, output: Output, asked: str
+    ) -> None:
+        """Ask for the result of the canceled operation. ``asked`` tells how."""
+        function = work.function
+        call, waited = session.ask_about_ended(function, output)
+        if call.rv not in (CKR_OK, CKR_PENDING):
+            self._judge_refused(function, call.rv, asked)
+            return
+        label = f"{function} after C_SessionCancel"
+        if waited:
+            then = "never ended" if call.pending else "gave the result"
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation="C_SessionCancel",
+                inherit_mechanism=False,
+                actual=CKR_PENDING,
+                summary=f"C_SessionCancel returned CKR_OK for a pending {function}, but {asked} "
+                f"still answered CKR_PENDING for it and then {then}",
+            )
+        work.deliver(rs, session, call)
+        # The standard ignores a flag for an operation that is not there, also with CKR_OK. The
+        # test goes on: nothing else is excused by that.
+        record_as(
+            "honest_deviation",
+            kind="lifecycle",
+            label=label,
+            operation="C_SessionCancel",
+            inherit_mechanism=False,
+            expected=CKR_OPERATION_NOT_INITIALIZED,
+            actual=CKR_OK,
+            summary=f"C_SessionCancel returned CKR_OK, but {asked} then gave the right result of "
+            f"{function} at once. The work may have ended before the cancel, which cancels only a "
+            "pending operation. But a client may already have freed the buffer after CKR_OK",
+        )
+
+    @staticmethod
+    def _judge_refused(function: str, rv: int, asked: str) -> None:
+        classify_refusal(
+            rv,
+            (CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_CANCELED, CKR_SAVED_STATE_INVALID),
+            label=f"{function} after C_SessionCancel",
+            kind="lifecycle",
+            operation=asked,
+        )
+
+    @staticmethod
+    def _do_the_next(rs: Any, session: Session, work: Work) -> None:
+        try:
+            work.begin(rs, session)
+        except CkrAssertionError as exc:
+            if exc.rv != CKR_OPERATION_ACTIVE:
+                raise
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=f"the next {work.function} after C_SessionCancel",
+                operation="C_SessionCancel",
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=exc.rv,
+                summary=f"C_SessionCancel returned CKR_OK for a pending {work.function}, but "
+                f"{work.function}Init then answered CKR_OPERATION_ACTIVE",
+            )
+        work.deliver(rs, session, work.start(session))
+
+    def _join_canceled(self, rs: Any, session: Session, work: Operation, number: int) -> None:
+        output = Output(work.size)
+        joined = session.join(work.function, number, output)
+        if joined.rv == CKR_OPERATION_NOT_INITIALIZED:
+            # Not about the identifier, if the module wants an active operation for every join.
+            work.begin(rs, session)
+            joined = session.join(work.function, number, output)
+        if joined.pending:
+            self._must_be_gone(rs, session, work, output, "C_AsyncComplete after C_AsyncJoin")
+        else:
+            self._judge_refused(work.function, joined.rv, "C_AsyncJoin")
 
 
 class TestHandover:

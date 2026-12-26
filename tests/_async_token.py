@@ -23,8 +23,13 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKF_ASYNC_SESSION,
     CKF_ASYNC_SESSION_SUPPORTED,
+    CKF_DECRYPT,
+    CKF_DIGEST,
+    CKF_ENCRYPT,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKF_SIGN,
+    CKF_VERIFY,
     CKM_SHA256,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
@@ -32,12 +37,15 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_CANCELED,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_PENDING,
     CKR_SAVED_STATE_INVALID,
@@ -51,6 +59,13 @@ from tests._fake_token import decode_template
 KEY = 1
 KEY_VALUE = bytes(range(32))
 SIGNATURE_SIZE = 40
+_CANCEL_FLAGS = {
+    "Encrypt": int(CKF_ENCRYPT),
+    "Decrypt": int(CKF_DECRYPT),
+    "Digest": int(CKF_DIGEST),
+    "Sign": int(CKF_SIGN),
+    "Verify": int(CKF_VERIFY),
+}
 
 
 def signature(mechanism: int, data: bytes) -> bytes:
@@ -97,6 +112,8 @@ class AsyncToken:
         self.calls: list[str] = []
         self.objects: dict[int, dict[int, Any]] = {KEY: {}}
         self.saved: dict[int, _Work] = {}
+        #: The session and the function that each identifier came from.
+        self.origins: dict[int, tuple[int, str]] = {}
         self.sessions = {1: _Session(False)}
         self._numbers = iter(range(100, 10_000))
         #: Buffers of calls that are over, which the faulty module still writes into.
@@ -174,10 +191,18 @@ class AsyncToken:
             if "result_while_pending" in self.faults and result is not None:
                 result._obj.ulValue = len(work.value)
             return int(CKR_PENDING)
+        self._mix_up_sessions(function, work)
         session.fetched[function] = session.works.pop(function)
         if function == "C_CloseSession":
             del self.sessions[sh]
         return self._give(work, None if result is None else result._obj)
+
+    def _mix_up_sessions(self, function: str, work: _Work) -> None:
+        """The faulty module looks for ``function`` in all sessions, and not for ``work``."""
+        same = [each.works[function] for each in self.sessions.values() if function in each.works]
+        for fault, taken in (("oldest_of_all", same[0]), ("newest_of_all", same[-1])):
+            if fault in self.faults:
+                work.value, taken.value = taken.value, work.value
 
     def _give(self, work: _Work, result: Any) -> int:
         value = work.value
@@ -217,6 +242,8 @@ class AsyncToken:
             if "id_for_nothing" in self.faults:
                 return int(CKR_OK)
             return int(CKR_OPERATION_NOT_INITIALIZED)
+        if "id_unsupported" in self.faults:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
         if "unsaveable" in self.faults:
             return int(CKR_STATE_UNSAVEABLE)
         if "id_other_code" in self.faults:
@@ -226,6 +253,7 @@ class AsyncToken:
             self._stale.append(work.out)
         number._obj.value = 5 if "same_id" in self.faults else next(self._numbers)
         self.saved[number._obj.value] = work
+        self.origins[number._obj.value] = sh, function
         return int(CKR_OK)
 
     def C_AsyncJoin(self, sh: int, name: Any, number: int, out: Any, room: int) -> int:  # noqa: N802
@@ -243,9 +271,55 @@ class AsyncToken:
             return int(CKR_SAVED_STATE_INVALID)
         work = self.saved.pop(number)
         work.out, work.room, work.questions = out, room, self.questions
+        if "done_before_cancel" in self.faults:
+            self._end_now(work)
         session.works[function] = work
         session.active.clear()
         return int(CKR_PENDING if "join_is_pending" in self.faults else CKR_OK)
+
+    def C_SessionCancel(self, sh: int, flags: int) -> int:  # noqa: N802
+        self.calls.append("C_SessionCancel")
+        session = self.sessions[sh]
+        if "cancel_unsupported" in self.faults:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
+        if "cancel_fails" in self.faults and flags:
+            return int(CKR_OPERATION_CANCEL_FAILED)
+        if "cancel_other_code" in self.faults:
+            return int(CKR_GENERAL_ERROR)
+        every = not flags and "no_flags_cancel_all" in self.faults
+        for kind, flag in _CANCEL_FLAGS.items():
+            if not (every or flags & flag) or "cancels_nothing" in self.faults:
+                continue
+            session.active.pop(kind, None)
+            function = f"C_{kind}"
+            if "cancels_everywhere" in self.faults:
+                for each in self.sessions.values():
+                    each.works.pop(function, None)
+            mine = [each for each, origin in self.origins.items() if origin == (sh, function)]
+            works = [session.works.get(function), *(self.saved.get(each) for each in mine)]
+            if "cancel_tells_later" in self.faults:
+                for work in works:
+                    if work is not None:
+                        work.rv = int(CKR_FUNCTION_CANCELED)
+                continue
+            if "writes_after_cancel" in self.faults:
+                self._stale += [each.out for each in works if each is not None]
+            if "cancel_leaves_it_active" in self.faults:
+                session.active[kind] = None
+            if "done_before_cancel" in self.faults:
+                self._end_now(session.works.get(function))
+                continue
+            session.works.pop(function, None)
+            if "cancel_forgets_the_id" not in self.faults:
+                for each in mine:
+                    self.saved.pop(each, None)
+        return self._finish(sh, "C_SessionCancel")
+
+    def _end_now(self, work: _Work | None) -> None:
+        """The work was over before the client asked for anything."""
+        if work is not None:
+            work.questions = 0
+            self._write(work.out, work.value, work.room)
 
     # -- sessions
 
@@ -312,6 +386,8 @@ class AsyncToken:
 
     def _begin(self, sh: int, function: str, mechanism: Any, key: int = 0) -> int:
         self.calls.append(function)
+        for stale in self._stale:
+            ctypes.memset(stale, 0, 1)
         session = self.sessions[sh]
         kind = function.removeprefix("C_").removesuffix("Init")
         if session.active:
