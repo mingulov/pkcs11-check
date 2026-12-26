@@ -88,6 +88,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
+from pkcs11_check.core.call_counters import RUN_ID_ENV
 from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
@@ -185,7 +186,79 @@ def framework_version(
 
 def build_provenance_record(*, env: Mapping[str, str], repo_root: Path | None) -> dict[str, Any]:
     """Build the ProvenanceReport payload stamped into report.jsonl."""
-    return {"framework": framework_version(env=env, repo_root=repo_root)}
+    record: dict[str, Any] = {"framework": framework_version(env=env, repo_root=repo_root)}
+    if run_id := env.get(RUN_ID_ENV):
+        record["run_ids"] = [run_id]
+    return record
+
+
+def versions_used(framework: object) -> list[dict[str, Any] | None]:
+    """The versions that ran the tests, from the ``framework`` block of a report.
+
+    None in the list means that the version of some results is not recorded.
+    """
+    if not isinstance(framework, Mapping):
+        return []
+    if "used_versions" not in framework:
+        return [dict(framework)] if framework.get("version") else []
+    found = framework["used_versions"]
+    return [
+        dict(each) if isinstance(each, Mapping) and each.get("version") else None
+        for each in (found if isinstance(found, list) else ())
+    ]
+
+
+def note_version_used(
+    used: Sequence[dict[str, Any] | None] | None,
+    framework: dict[str, Any],
+    *,
+    earlier_results: bool,
+) -> list[dict[str, Any] | None]:
+    """Add the version of an invocation that runs tests. None as a whole: nothing is known."""
+    noted = list(used or ())
+    if used is None and earlier_results:
+        noted.append(None)
+    return noted if framework in noted else [*noted, framework]
+
+
+def mixed_versions(used: Sequence[Mapping[str, Any] | None] | None) -> list[str]:
+    """The versions that ran the tests of one run, if there is more than one."""
+    names = list(dict.fromkeys(str(each["version"]) for each in used or () if each))
+    return names if len(names) > 1 else []
+
+
+def with_versions_used(
+    provenance: dict[str, Any] | None, used: Sequence[dict[str, Any] | None] | None
+) -> dict[str, Any] | None:
+    """Make ``framework`` name the version that ran the tests, not the one that writes this."""
+    if provenance is None or not isinstance(writer := provenance.get("framework"), Mapping):
+        return provenance
+    if used is None:
+        used = [None]
+    if not used or list(used) == [writer]:
+        return provenance  # nothing ran, or it was this version
+    only = used[0] if len(used) == 1 else None
+    framework = dict(only) if only else {"used_versions": list(used)}
+    return {**provenance, "framework": framework, "written_by": dict(writer)}
+
+
+def known_run_ids(value: object) -> list[str]:
+    """The run IDs in ``value``, each once; nothing if it is no list of them."""
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(each for each in value if isinstance(each, str) and each))
+
+
+def same_runs(payload: Mapping[str, Any], log_run_ids: Sequence[str]) -> bool | None:
+    """Whether a ``results.json`` or ``quality.json`` belongs to a report log.
+
+    None if one of the two does not say which runs it is from. A merge can have results of a
+    shard without a report, and names the run of such a shard.
+    """
+    ids = set(known_run_ids(payload.get("run_ids")))
+    if not ids or not log_run_ids:
+        return None
+    return ids - set(known_run_ids(payload.get("run_ids_not_in_report"))) == set(log_run_ids)
 
 
 def _emit_warning(on_warning: WarningCallback | None, message: str) -> None:
@@ -1082,6 +1155,10 @@ def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
     unknown-rule (``check_test_data_include_agreement``) instead (EX4).
     """
     normalized = copy.deepcopy(dict(prov))
+    normalized.pop("written_by", None)  # says nothing about the results
+    framework = normalized.get("framework")
+    if isinstance(framework, dict) and isinstance(framework.get("used_versions"), list):
+        framework["used_versions"].sort(key=lambda each: json.dumps(each, sort_keys=True))
     test_data = normalized.get("test_data")
     if isinstance(test_data, list):
         for entry in test_data:
@@ -1246,6 +1323,12 @@ def merge_test_data_include(merged: dict[str, Any], known: list[dict[str, Any]])
             entry.setdefault("include_sha256", want)
         if have is not _MISSING and isinstance(entry.get("fetched"), dict):
             entry["fetched"].setdefault("include_sha256", have)
+
+
+def drop_non_unanimous_writer(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
+    """Drop the version that wrote the shards again if it was not the same for all (in place)."""
+    if any(prov.get("written_by") != merged.get("written_by") for prov in known):
+        merged.pop("written_by", None)
 
 
 def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:

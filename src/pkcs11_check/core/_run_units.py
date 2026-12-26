@@ -109,6 +109,10 @@ class FileRunState:
     # Data set name -> the commits of the invocations that ran tests (None: not
     # recorded). None as a whole: a state with results from an earlier release.
     data_used: dict[str, list[str | None]] | None = field(default_factory=dict)
+    # The IDs of the invocations that ran tests, as far as they are known.
+    run_ids: list[str] = field(default_factory=list)
+    # The versions of pkcs11-check of these invocations (None: not recorded), as `data_used`.
+    versions_used: list[dict[str, Any] | None] | None = field(default_factory=list)
     # The files and options that chose the tests of the run, see cli/_resume.py. None if
     # the state is from an earlier release.
     choice: dict[str, Any] | None = None

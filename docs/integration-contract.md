@@ -621,7 +621,8 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   A release sign-off should require `incomplete: false`, a clean verdict and
   accepted original execution and merge outcomes.
 - `tool_version`: `{baseline, current}` from `provenance.framework.version` per
-  side, null when unrecorded (legacy payloads, and mixed-provenance merges
+  side, null when unrecorded (legacy payloads, runs that were resumed with another
+  version of pkcs11-check, and mixed-provenance merges
   which carry no single version by design).
 - `unknown_statuses`: `[{target, status}]`; fail-closed: any unknown forces a
   `regressions` verdict, is listed (never silent), and never crashes.
@@ -673,6 +674,21 @@ any shape follow the never-crash-never-silent rule above.
 
 Compatibility: additive-only per the Stability commitment below -- new keys may
 be added but existing keys keep their meaning.
+
+### Which run a file is from
+`results.json`, `quality.json` and the `ProvenanceReport` record of `report.jsonl` have
+`run_ids`: the IDs of the calls of `pkcs11-check test` that ran the tests. An ordinary run has
+one. A `--resume` adds its own if it ran at least one test unit, and none if it only wrote the
+reports again. A merge has those of all shards. Files with different lists are from different
+runs and must not be read together, even if the framework and the module were the same.
+
+The key is absent if no ID is known, for example in files of an earlier release. A state file
+of an earlier release does not name its run, so after a `--resume` from it the list has only
+the later runs. A log without the record, from a run that ended before its first test or
+from an earlier release, still has the `run_id` of its `CallCountersReport` records.
+
+If a shard has no `report.jsonl`, or one without an ID, the merged results name its runs also in
+`run_ids_not_in_report`. The merged log then has all the other IDs of `run_ids`.
 
 ### Provenance
 For ordinary (non-planned) runs the CLI records what was tested
@@ -747,8 +763,17 @@ spelling only (see the version-stamp gate below).
   `--allow-unverified-provenance` also gets past the refusal, but it skips every
   provenance check, so it can hide a real difference in test data. `test` warns once when a fetched
   commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
-  one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
-  `git-describe`, or `package`; `environment` carries preflight facts only
+  one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin, which is not checked),
+  `git-describe`, or `package`. It names the version that ran the tests: the run
+  state records that of each invocation that ran tests (`versions_used`). If a
+  `--resume` with another version only wrote the reports again, `written_by` names
+  that one in the same form. If several versions ran tests, or the version of
+  some results is not recorded (`null`, as after a resume from a state file of an
+  earlier release), `framework` has no `version` and only `used_versions`, a list
+  of all of them. `test --resume` warns when there are two, `compare-results`
+  gives `null` as the `tool_version`, and `differential` refuses the results. The
+  `ProvenanceReport` record of `report.jsonl` says the same. A merge ignores
+  `written_by`, and keeps it only if it is the same in all shards; `environment` carries preflight facts only
   (`interface` from capability discovery, `slots` and `mechanisms` as
   counts) -- the assembler only places or omits the block.
 - The build file (`$PKCS11_CHECK_BUILD_PROVENANCE` first, else

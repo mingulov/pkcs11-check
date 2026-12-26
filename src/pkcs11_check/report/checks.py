@@ -28,8 +28,18 @@ from pkcs11_check.core.report_log import (
     user_property_values,
 )
 
-#: From the strongest check to the weakest.
+#: The order in which checks are shown. It does not say that one replaces the next.
 _STRENGTH = ("reference_bytes", "length", "same_output", "presence")
+#: What else each check shows about the same input. Two outputs of the right length can differ,
+#: and two equal outputs can have the wrong length, so neither of these replaces the other. A
+#: comparison with a reference is taken for both: only one output is right then. It does not
+#: observe a second call, so a fault that comes and goes can need the repeated call as well.
+_ALSO_SHOWS = {
+    "reference_bytes": ("length", "same_output", "presence"),
+    "length": ("presence",),
+    "same_output": ("presence",),
+    "presence": (),
+}
 _STATUSES = ("match", "mismatch", "not_checked", "refused")
 _SHOWN = 20
 
@@ -70,6 +80,13 @@ class CaseChecks:
                 found[entry["status"]].add(_key(entry))
         wrong = {key[:2] for key in found["mismatch"]}
         return {key for key in found["match"] if key[:2] not in wrong}
+
+    def failed(self, check: str, key: _Key) -> bool:
+        """Whether this kind of check of this input was made and did not match."""
+        return any(
+            c["check"] == check and c["status"] == "mismatch" and _key(c)[:2] == key[:2]
+            for c in self.checks or ()
+        )
 
     def all_done(self) -> set[tuple[str, _Key]]:
         return {(check, key) for check in _STRENGTH for key in self.done(check)}
@@ -203,14 +220,15 @@ def compare_checks(
             continue
         compared += 1
         was, now_done = old.all_done(), new.all_done()
-        # A lost check is made up for only by a stronger one of the same input. A check of
-        # another input, or with another reference, does not replace it.
+        # A lost check is made up for only by one of the same input that shows the same, and
+        # never if it was made and failed. A check of another input, or with another
+        # reference, does not replace it.
         missing = {
             (check, key)
             for check, key in was - now_done
-            if not any(
-                key[:2] == other[:2] and _STRENGTH.index(kind) < _STRENGTH.index(check)
-                for kind, other in now_done
+            if new.failed(check, key)
+            or not any(
+                key[:2] == other[:2] and check in _ALSO_SHOWS[kind] for kind, other in now_done
             )
         }
         text = f"{nodeid}: {_counts(old)} -> {_counts(new)}"

@@ -814,7 +814,14 @@ of the failures and crashes with a test of each test function (the report shorte
 `<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
 shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
-`_index.md` + `_universal.md` when more than one provider is given. See
+`_index.md` + `_universal.md` when more than one provider is given. Two providers whose names
+lead to the same file (`demo` and `demo.fail`, or `_index` beside another one), or a name that
+would overwrite an input, are an error: exit 2, and no file changes. The same holds if
+`results.json`, or the `quality.json` next to it, is from another run than the report log: give
+the files of one run directory. Files of an earlier release do not name their run. They are
+still combined, with a warning and a line `NOT PROVEN` in the report. The report names one
+version of pkcs11-check only if it ran all the tests. Otherwise it says `mixed`, with the
+versions if the results name them, or `not recorded`. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
 ### What the tests checked (`pkcs11-check-report checks`)
@@ -832,7 +839,8 @@ With `--before`, every test that passed before is looked up in the new report. I
 and the exit code is 1, when it checks less than before, no longer passes or is not there. So
 use reports of the same selection and the same module. The folders in which the package was
 installed may differ, and a test file that moved in a newer version is found again. A comparison with another input or
-another reference does not replace a lost one. `--json` prints every name and every check.
+another reference does not replace a lost one. A comparison with a reference replaces a check
+of the length or of two equal outputs, but these two do not replace each other. `--json` prints every name and every check.
 
 A test that ran more than once has the outcome that the other reports show: a later pass does
 not erase a failure or a crash. When a process dies during a test, the checks of that attempt

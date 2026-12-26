@@ -34,11 +34,15 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Mapping
+import tempfile
+import unicodedata
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from pkcs11_check.core._file_replace import UNENCODABLE
+from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
@@ -49,6 +53,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
 )
+from pkcs11_check.provenance import known_run_ids, same_runs, versions_used
 from pkcs11_check.report import health
 from pkcs11_check.report.correlate import correlate, enrich
 from pkcs11_check.report.extract import (
@@ -64,6 +69,9 @@ from pkcs11_check.report.render import (
     render_xfails,
     xfail_file_name,
 )
+
+#: Written beside the files of the providers when there is more than one.
+_OVERVIEW_FILES = ("_index.md", "_universal.md")
 
 _DISCLAIMER = (
     "> These are pkcs11-check's observations under a software-token threat model"
@@ -461,6 +469,103 @@ def _resolve_module_issues_text(explicit: Path | None) -> str:
         raise ValueError(f"{source} file {str(path)!r} unreadable ({exc})") from exc
 
 
+def _pair_problems(
+    log_runs: list[str], results: Mapping[str, Any] | None, quality: Mapping[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Which files are from another run than the report log, and which do not say it."""
+    not_in_log = {"run_ids_not_in_report": (results or {}).get("run_ids_not_in_report")}
+    if not log_runs and results is not None:
+        # The two files can still contradict each other.
+        named = known_run_ids(results.get("run_ids"))
+        absent = known_run_ids(not_in_log["run_ids_not_in_report"])
+        log_runs = [each for each in named if each not in absent]
+        unproven = ["results.json"]
+    else:
+        unproven = []
+    other = []
+    for name, payload in (("results.json", results), ("quality.json", quality or None)):
+        if payload is None or name in unproven:
+            continue
+        same = same_runs({**payload, **not_in_log}, log_runs)
+        if same is None:
+            unproven.append(name)
+        elif not same:
+            other.append(name)
+    return other, unproven
+
+
+def _attribution(payload: Mapping[str, Any], report_log: Path) -> dict[str, Any] | None:
+    """Who made these results, from ``results.json`` or, for an older run, from its log.
+
+    A merged log has the stamps of only those parts that had one. So the results of a merge
+    speak for themselves: what they do not say is not recorded.
+    """
+    found = payload.get("provenance")
+    provenance = dict(found) if isinstance(found, dict) else {}
+    if provenance.get("status") == "mixed" or "framework" in provenance:
+        return provenance
+    if payload.get("shards"):
+        return {**provenance, "framework": {"used_versions": [None]}}
+    used: list[dict[str, Any] | None] = []
+    for record in _iter_report_records(report_log):
+        if record.get("$report_type") == "ProvenanceReport":
+            used += [v for v in versions_used(record.get("framework")) if v not in used]
+    if used:
+        provenance["framework"] = {"used_versions": used}
+    return provenance or None
+
+
+def _provider_file_names(provider: str) -> tuple[str, str, str, str]:
+    """Every file that :func:`_write_provider` writes for one provider."""
+    return (
+        f"{provider}.md",
+        fail_file_name(provider),
+        xfail_file_name(provider),
+        f"{provider}.jsonl",
+    )
+
+
+def _one_file_for_both(out_dir: Path, first: str, second: str) -> bool:
+    """Whether the file system of the output folder takes two spellings for one file.
+
+    Upper and lower case, and the two forms of an accented letter, are the same name on some
+    file systems and not on others, so this asks the file system and does not guess.
+    """
+    folder = out_dir.absolute()
+    while not folder.is_dir() and folder != folder.parent:
+        folder = folder.parent
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".pkcs11-check-names-") as trial:
+        (Path(trial) / first).touch()
+        return (Path(trial) / second).exists()
+
+
+def _output_name_problem(
+    providers: Iterable[str], out_dir: Path, inputs: Iterable[Path]
+) -> str | None:
+    """Return why the planned output files would overwrite each other or an input, or None."""
+    planned = [
+        (name, f"provider {provider!r}")
+        for provider in providers
+        for name in _provider_file_names(provider)
+    ]
+    if len(planned) > len(_provider_file_names("")):
+        planned += [(name, "the overview of all providers") for name in _OVERVIEW_FILES]
+    seen: dict[str, list[tuple[str, str]]] = {}
+    sources = [path for path in inputs if path.exists()]
+    for name, owner in planned:
+        folded = unicodedata.normalize("NFD", name).upper().casefold()
+        alike = seen.setdefault(unicodedata.normalize("NFD", folded), [])
+        for other, other_owner in alike:
+            if name == other or _one_file_for_both(out_dir, other, name):
+                return f"{other_owner} and {owner} would both write {str(out_dir / name)!r}"
+        alike.append((name, owner))
+        target = out_dir / name
+        for source in sources:
+            if target.exists() and target.samefile(source):
+                return f"{owner} would overwrite the input {str(source)!r}"
+    return None
+
+
 def _write_provider(
     provider: str,
     groups: list[dict[str, Any]],
@@ -471,6 +576,7 @@ def _write_provider(
     units: list[dict[str, Any]] | None = None,
     quality: dict[str, Any] | None = None,
     provenance: dict[str, Any] | None = None,
+    pair_warning: str | None = None,
 ) -> None:
     md = render_provider(
         provider,
@@ -480,6 +586,7 @@ def _write_provider(
         units=units,
         quality=quality,
         provenance=provenance,
+        pair_warning=pair_warning,
     )
     (out_dir / f"{provider}.md").write_text(
         _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
@@ -521,7 +628,7 @@ def _write_index(
             for key, records in (("failed", "fail"), ("xfailed", "xfail"), ("crashed", "crash"))
         ]
         lines.append(
-            f"| [{provider}]({provider}.md) | {' | '.join(cells)} | "
+            f"| [{provider}]({quote(os.fsencode(f'{provider}.md'))}) | {' | '.join(cells)} | "
             f"{health.records(c['unclassified'])} |"
         )
     lines.append("")
@@ -622,9 +729,23 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+    out_dir = Path(args.out)
+    explicit_mi = Path(args.module_issues) if args.module_issues else None
+    inputs = [*report_logs.values(), *results_jsons.values()]
+    if issues_file := explicit_mi or os.environ.get("PKCS11_CHECK_MODULE_ISSUES"):
+        inputs.append(Path(issues_file))
+    try:
+        problem = _output_name_problem(report_logs, out_dir, inputs)
+    except OSError as exc:
+        problem = f"cannot write to {str(out_dir)!r}: {exc}"
+    if problem is not None:
+        print(f"pkcs11-check-report: error: {problem}", file=sys.stderr)
+        return 2
     payloads: dict[str, dict[str, Any]] = {}
     crashes: dict[str, list[dict[str, Any]]] = {}
     skipped_lines: dict[str, int] = {}
+    qualities: dict[str, dict[str, Any]] = {}
+    unproven_pairs: dict[str, str] = {}
     for provider, report_path in report_logs.items():
         results_json = results_jsons.get(provider)
         payload, results_error = (
@@ -638,6 +759,27 @@ def main(argv: list[str] | None = None) -> int:
         if error is not None:
             print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
             return 2
+        qualities[provider] = _quality_for(results_json)
+        other, unproven = _pair_problems(
+            extract_run_ids_from_jsonl(report_path), payload, qualities[provider]
+        )
+        if other:
+            print(
+                f"pkcs11-check-report: error: provider {provider!r}: {' and '.join(other)} of"
+                f" {str(results_json)!r} and report-log {str(report_path)!r} are from different"
+                " runs",
+                file=sys.stderr,
+            )
+            return 2
+        if unproven:
+            unproven_pairs[provider] = (
+                f"nothing proves that {' and '.join(unproven)} and the report log are from the"
+                " same run"
+            )
+            print(
+                f"pkcs11-check-report: warning: provider {provider!r}: {unproven_pairs[provider]}",
+                file=sys.stderr,
+            )
         skipped_lines[provider] = invalid
         if payload is not None:
             payloads[provider] = payload
@@ -664,31 +806,22 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
 
-    explicit_mi = Path(args.module_issues) if args.module_issues else None
     try:
         module_issues = _resolve_module_issues_text(explicit=explicit_mi)
     except ValueError as exc:
         print(f"pkcs11-check-report: error: {exc}", file=sys.stderr)
         return 2
 
-    out_dir = Path(args.out)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         provider_groups: dict[str, list[dict[str, Any]]] = {}
         for provider, report_path in report_logs.items():
-            results_json = results_jsons.get(provider)
             payload = payloads.get(provider, {})
             groups = extract_groups(report_path, crashes=crashes[provider])
             enrich(groups, module_issues_text=module_issues, provider=provider)
             provider_groups[provider] = groups
-            provenance = payload.get("provenance") or None
-            if provenance is None or "framework" not in provenance:
-                from pkcs11_check.core.file_runner import extract_provenance_from_jsonl
-
-                harness = extract_provenance_from_jsonl(report_path)
-                if harness is not None:
-                    provenance = {**(provenance or {}), "framework": harness}
+            provenance = _attribution(payload, report_path)
             _write_provider(
                 provider,
                 groups,
@@ -696,7 +829,8 @@ def main(argv: list[str] | None = None) -> int:
                 summary=payload.get("summary") or {},
                 coverage=payload.get("coverage"),
                 units=payload.get("units") or [],
-                quality=_quality_for(results_json),
+                quality=qualities[provider],
+                pair_warning=unproven_pairs.get(provider),
                 provenance=provenance,
             )
 
