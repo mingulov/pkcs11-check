@@ -24,9 +24,11 @@ from pkcs11_check.raw.types_std import (
     CKF_USER_PIN_INITIALIZED,
     CKR_ARGUMENTS_BAD,
     CKR_OK,
+    CKR_OPERATION_NOT_INITIALIZED,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
     CKR_USER_ALREADY_LOGGED_IN,
+    CKU_CONTEXT_SPECIFIC,
     CKU_SO,
     CKU_USER,
 )
@@ -58,6 +60,7 @@ class Counting(Token):
         shows_flags: bool = True,
         resets: bool = True,
         empty_name_counted: bool = False,
+        counts_while_logged_in: bool = False,
         accepts_wrong: bool = False,
         locked_answer: bool = False,
         name_required: bool = False,
@@ -73,6 +76,8 @@ class Counting(Token):
         self.shows_flags = shows_flags
         self.resets = resets
         self.empty_name_counted = empty_name_counted
+        #: It looks at the empty name before it looks whether somebody is logged in.
+        self.counts_while_logged_in = counts_while_logged_in
         self.accepts_wrong = accepts_wrong
         self.locked_answer = locked_answer
         self.name_required = name_required
@@ -118,6 +123,10 @@ class Counting(Token):
     ) -> int:
         if self.login_user_answers is not None:
             return self.login_user_answers
+        if self.counts_while_logged_in and not name_length:
+            return self._wrong(int(CKU_USER))
+        if user == CKU_CONTEXT_SPECIFIC:
+            return int(CKR_OPERATION_NOT_INITIALIZED)
         if self.who is None:
             if name_length:
                 return self._wrong(int(user))
@@ -149,7 +158,9 @@ _TESTS: tuple[tuple[type, str], ...] = (
     (test_v30_session.TestCLoginUser, "test_c_login_user_utf8_multibyte_username"),
     (test_v30_session.TestCLoginUser, "test_c_login_user_long_username"),
     (test_v30_session.TestCLoginUser, "test_c_login_user_username_with_embedded_nul"),
+    (test_v30_session.TestContextSpecificLogin, "test_context_specific_via_c_login_user"),
     (test_v30_session.TestLoginLogoutCycle, "test_c_login_user_then_logout"),
+    (test_v30_session.TestLoginLogoutCycle, "test_double_login_rejected"),
     (test_v30_session.TestLoginUserWithNameRecipe, "test_login_user_with_name_empty_username"),
     (test_v30_session.TestLoginUserWithNameRecipe, "test_login_user_with_name_nonempty_username"),
     (machine.TestLoginConflicts, "test_so_login_while_user_logged_in"),
@@ -211,6 +222,9 @@ DEFAULT = tuple(t for t in _TESTS if not _destructive(*t))
         ({"empty_name_counted": True}, 2),
         ({"empty_name_counted": True, "shows_flags": False, "resets": False}, 2),
         ({"empty_name_counted": True, "resets": False}, 1),
+        ({"counts_while_logged_in": True}, 2),
+        ({"counts_while_logged_in": True, "shows_flags": False, "resets": False}, 2),
+        ({"counts_while_logged_in": True, "resets": False}, 1),
     ],
 )
 def test_default_run(
@@ -222,6 +236,38 @@ def test_default_run(
     assert token.good_after_wrong == {int(CKU_USER): True, int(CKU_SO): True}
     if config.so_pin is None:
         assert not [login for login in token.logins if login[0] == CKU_SO]
+
+
+#: The default tests that send an empty user name, whoever is logged in.
+EMPTY_NAMES = [
+    t
+    for t in DEFAULT
+    if t[1]
+    in (
+        "test_c_login_user_empty_username_user_type",
+        "test_context_specific_via_c_login_user",
+        "test_double_login_rejected",
+    )
+]
+
+
+@pytest.mark.parametrize("first", range(3))
+def test_any_refused_empty_name_is_the_last_one(
+    monkeypatch: pytest.MonkeyPatch, first: int
+) -> None:
+    """Whichever of the tests comes first in a process, also if the first one is left out."""
+    token = Counting(counts_while_logged_in=True, shows_flags=False, resets=False)
+    _session(monkeypatch, token, EMPTY_NAMES[first:] + EMPTY_NAMES[:first], CONFIG)
+    assert token.tries[int(CKU_USER)] == 1
+
+
+def test_a_process_for_each_test_sends_each_empty_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = Counting(counts_while_logged_in=True)
+    for one in DEFAULT:
+        monkeypatch.setattr(test_v30_session, "_EMPTY_NAME_REFUSED", None)
+        _session(monkeypatch, token, [one], CONFIG)
+    assert token.tries[int(CKU_USER)] == 4
+    assert token.good_after_wrong[int(CKU_USER)]
 
 
 #: The wrong tries of each destructive test (user, SO), on a token that shows no flags.
@@ -485,6 +531,7 @@ test_two_slots.py::_works_without
 test_two_slots.py::test_a_new_pin_of_the_second_token_is_none_of_the_tested_one
 test_two_slots.py::test_a_new_second_token_leaves_the_tested_one_as_it_was
 test_two_slots.py::test_a_wrong_pin_on_the_second_token_leaves_the_login_on_the_tested_one
+test_v30_session.py::_login_user_while_logged_in
 test_v30_session.py::_login_with_empty_name
 test_v30_session.py::_raw_login
 test_v30_session.py::_raw_login_user
@@ -495,7 +542,6 @@ test_v30_session.py::test_c_login_user_utf8_multibyte_username
 test_v30_session.py::test_c_login_user_wrong_pin
 test_v30_session.py::test_context_specific_login_uses_c_login
 test_v30_session.py::test_context_specific_login_without_active_op
-test_v30_session.py::test_context_specific_via_c_login_user
 test_v30_session.py::test_double_login_rejected
 test_v30_session.py::test_login_user_with_name_empty_username
 test_v30_session.py::test_login_user_with_name_nonempty_username
@@ -547,8 +593,9 @@ def test_the_documents_state_the_numbers(document: str) -> None:
     if document.endswith("commands.md"):
         for stated in (
             "Up to 68 wrong user tries",
-            "so up to 70",
+            "so up to 72",
             "up to 3 wrong SO tries",
             "two in the worst",
+            "four with `--isolation test`",
         ):
             assert stated in text

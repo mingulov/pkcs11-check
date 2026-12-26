@@ -262,14 +262,17 @@ is wrong, a module that looks at the PIN first can count these as wrong tries.
 
 A correct module counts nothing else. A module that also counts the following as wrong tries
 can see one more, so two in the worst case: `C_LoginUser` with the right PIN and an empty user
-name. It is sent once, and not while a `CKF_USER_PIN_*` counter flag is set.
+name. After one refusal no other test in the same process sends it, and none does while a
+`CKF_USER_PIN_*` counter flag is set. Two of the three tests that send it do so while the user is
+logged in. If a module counts it there too, the worst case is four with `--isolation test`, which
+runs each test in a process of its own.
 
 **Destructive run** (`--destructive`). Up to 68 wrong user tries: the wrong-PIN test above (1),
 the same through `C_LoginUser` (1), the old PIN after a change by another process (1),
 the PIN timing test (50), seven PIN content tests (7), five unknown user names (5), and the
 empty user name, the NULL PIN login and a `C_SetPIN` with a NULL old PIN (3, only on a module
-that counts them). With `--isolation test` the empty user name goes out three times instead of
-once, so up to 70. A good login follows each try, so a token that resets its
+that counts them). With `--isolation test` the empty user name goes out five times instead of
+once, so up to 72. A good login follows each try, so a token that resets its
 counter does not lock. A token that does not reset it can be locked: use a disposable token.
 
 With a configured SO PIN, up to 3 wrong SO tries: the wrong SO PIN test (1, followed by a

@@ -212,6 +212,40 @@ def _remember_empty_name_refusal(rv: int) -> None:
         _EMPTY_NAME_REFUSED = rv
 
 
+#: What a module says that looks at the state of the login before the user name.
+_ABOUT_THE_STATE = frozenset(
+    {
+        CKR_OK,
+        CKR_FUNCTION_NOT_SUPPORTED,
+        CKR_OPERATION_NOT_INITIALIZED,
+        CKR_USER_ALREADY_LOGGED_IN,
+        CKR_USER_NOT_LOGGED_IN,
+    }
+)
+
+
+def _login_user_while_logged_in(
+    rs: Any, p11_config: Any, sh: int, user_type: int, pin: bytes
+) -> int:
+    """C_LoginUser with an empty user name, which the state of the login alone has to refuse.
+
+    A module that looks at the name first may count this as a wrong try, like one with nobody
+    logged in. So one refusal is enough here too, and a good login follows it.
+    """
+    if _EMPTY_NAME_REFUSED is not None:
+        pytest.skip(
+            "C_LoginUser refused the right PIN with an empty user name before "
+            f"({ckr_name(_EMPTY_NAME_REFUSED)}), and may count another one as a wrong try"
+        )
+    guard_user_lockout(rs, p11_config, require_pristine=True)
+    rv = _raw_login_user(rs.raw, sh, user_type, pin, b"")
+    if rv not in _ABOUT_THE_STATE:
+        _remember_empty_name_refusal(rv)
+        with logged_out(rs, pin, sh=sh):
+            pass
+    return rv
+
+
 class TestCLoginUser:
     """C_LoginUser (v3.0+) exercises the username parameter path.
 
@@ -588,13 +622,7 @@ class TestContextSpecificLogin:
                 ),
             )
 
-        rv = _raw_login_user(
-            rs.raw,
-            rs.sh,
-            CKU_CONTEXT_SPECIFIC,
-            pin,
-            b"",
-        )
+        rv = _login_user_while_logged_in(rs, p11_config, rs.sh, CKU_CONTEXT_SPECIFIC, pin)
         if rv == CKR_OK:
             fail_as(
                 "self_contradiction",
@@ -733,7 +761,7 @@ class TestLoginLogoutCycle:
             ), f"First C_Login failed: {ckr_name(rv)}"
 
             # Second login via C_LoginUser must be rejected.
-            rv2 = _raw_login_user(rs.raw, sh2, CKU_USER, pin, b"")
+            rv2 = _login_user_while_logged_in(rs, p11_config, sh2, CKU_USER, pin)
             if rv2 == CKR_USER_ALREADY_LOGGED_IN:
                 pass  # Correct per spec.
             elif rv2 == CKR_OK:
