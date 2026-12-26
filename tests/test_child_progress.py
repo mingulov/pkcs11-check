@@ -412,6 +412,57 @@ def test_a_limit_of_a_test_does_not_exceed_the_budget_of_the_run(
     assert now[0] == pytest.approx(wanted, abs=2)
 
 
+@pytest.mark.parametrize(("left", "wanted"), [(None, 30), (25, 25)])
+def test_the_time_of_a_test_with_its_own_limit_is_not_taken_from_the_others(
+    progress: Path, monkeypatch: pytest.MonkeyPatch, left: float | None, wanted: float
+) -> None:
+    """A test uses 20 s of a file that has 10 s for all others: the file ends after 30 s."""
+    now = [0.0]
+
+    class Child:
+        def wait(self, timeout: float) -> int:
+            now[0] += timeout
+            if now[0] >= 20 and child_progress.read_progress(path)["nodeid"] == "a.py::slow":
+                child_progress.note_test(None)
+                child_progress.note_test("a.py::next")
+            raise subprocess.TimeoutExpired("x", timeout)
+
+    monkeypatch.setattr(file_runner.time, "monotonic", lambda: now[0])
+    budget = lambda: None if left is None else left - now[0]  # noqa: E731
+    monkeypatch.setattr(file_runner, "seconds_remaining", budget)
+    path = child_progress.progress_file_for(progress)
+    child_progress.note_test("a.py::slow")
+    child_progress.note_own_limit(39)
+    env = {child_progress.PROGRESS_ENV: str(path)}
+    with pytest.raises(subprocess.TimeoutExpired):
+        file_runner._wait_for_child(Child(), 10.0, ["x", *_LIMIT], env)  # type: ignore[arg-type]
+    assert now[0] == pytest.approx(wanted, abs=2)
+
+
+def test_the_last_output_of_a_killed_process_is_read_after_a_longer_limit(
+    tmp_path: Path, short_limits: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graces: list[float] = []
+    join = file_runner._join_readers_bounded
+
+    def joins(threads: Any, *, grace: float) -> None:
+        graces.append(grace)
+        join(threads, grace=grace)
+
+    monkeypatch.setattr(file_runner, "_join_readers_bounded", joins)
+    monkeypatch.setattr(file_runner, "_wait_for_child", _never_ends)
+    code = [sys.executable, "-c", "import time; print('last words', flush=True); time.sleep(60)"]
+    returncode, out, *_ = file_runner._run_subprocess_tee(code, env=dict(os.environ), timeout=0)
+    assert returncode != 0
+    assert graces == [0.5] and "last words" in out
+
+
+def _never_ends(proc: Any, *_args: Any) -> None:
+    """The limit was extended: the process is stopped long after the first one."""
+    time.sleep(1.5)
+    raise subprocess.TimeoutExpired("x", 0)
+
+
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
 def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
     (entry,) = culprit_entries(

@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import record_as
+from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
 from pkcs11_check.raw.recipes import (
@@ -97,6 +98,12 @@ def _helper(rs: Any, *handles: int) -> Iterator[None]:
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
+def _note(text: str) -> None:
+    """Say once that the test destroyed another object than it usually does."""
+    if all(each.description != text for each in get_notes()):
+        note(text, ComplianceLevel.STANDARD)
+
+
 #: The slots whose token refused a data object and then took a key.
 _no_data_objects: set[int] = set()
 
@@ -119,6 +126,7 @@ def _created(rs: Any) -> list[int]:
             raise refusal from None
         raise
     _no_data_objects.add(rs.slot_id)
+    _note("The token made no data object, so a secret key was used instead.")
     return [key]
 
 
@@ -141,7 +149,9 @@ def _pair(rs: Any) -> list[int]:
             if not (rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN") and is_clean_refusal(exc)):
                 raise
     _require(rs, "RSA_PKCS_KEY_PAIR_GEN")
-    return list(gen_rsa_keypair(rs.raw, rs.sh, 2048, public_attrs=public, private_attrs=private))
+    pair = gen_rsa_keypair(rs.raw, rs.sh, 2048, public_attrs=public, private_attrs=private)
+    _note("The token made no EC key pair, so an RSA key pair was destroyed instead.")
+    return list(pair)
 
 
 def _derived(rs: Any) -> list[int]:
