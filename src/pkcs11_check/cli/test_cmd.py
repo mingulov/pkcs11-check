@@ -2454,6 +2454,7 @@ def _persist_collection_failure(
             base_state,
             units=[target],
             data_used={},  # none of the other run's data is in these results
+            run_ids=[],
             results=[
                 FileRunResult(
                     target=target,
