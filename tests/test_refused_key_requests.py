@@ -122,7 +122,8 @@ def test_an_attribute_is_blamed_only_if_the_pair_works_without_it(dislikes: int)
             test_always_authenticate._try_gen_always_auth_keypair(_session(raw))
         blamed = "rejected CKA_ALWAYS_AUTHENTICATE=True" in str(end.value)
         assert blamed is (dislikes == CKA_ALWAYS_AUTHENTICATE)
-    assert raw.requests == 3  # the control is sent once
+    # The first time with each of the three sizes, then with one, and the control is sent once.
+    assert raw.requests == 3 + 1 + 1
 
 
 def test_an_accepted_attribute_costs_no_control(monkeypatch: pytest.MonkeyPatch) -> None:

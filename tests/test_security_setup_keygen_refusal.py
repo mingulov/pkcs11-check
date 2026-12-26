@@ -51,7 +51,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, run: Callable[[Any], None], rv: int) -
     def refuse(*_a: Any, **_k: Any) -> tuple[int, int]:
         raise refusal
 
-    for name in ("gen_rsa_keypair", "gen_ec_keypair", "gen_keypair"):
+    for name in ("gen_rsa_keypair", "gen_nist_keypair", "gen_keypair"):
         monkeypatch.setattr(subject, name, refuse)
     monkeypatch.setattr(subject, "destroy_quietly", lambda *_a, **_k: None)
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)

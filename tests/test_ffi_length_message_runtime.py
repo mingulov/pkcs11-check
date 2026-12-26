@@ -89,7 +89,7 @@ def _ctx(raw: _ExactMultipartRaw) -> SimpleNamespace:
 def _patch_probe_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe, "demand_zero_buffer", lambda: (ctypes.c_ubyte * 16)())
     monkeypatch.setattr(probe, "gen_rsa_keypair", lambda *_args, **_kwargs: (10, 11))
-    monkeypatch.setattr(probe, "sign_single", lambda *_args, **_kwargs: b"sig")
+    monkeypatch.setattr(probe, "sign_single", lambda *_args, **_kwargs: bytes(256))
     monkeypatch.setattr(probe, "destroy_quietly", lambda *_args: None)
 
 

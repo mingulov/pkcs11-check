@@ -276,6 +276,8 @@ def _with_keys(module: Module, monkeypatch: pytest.MonkeyPatch) -> Any:
     def make_key(*_args: Any, attrs: dict[Any, Any], **_options: Any) -> int:
         given = {int(kind): bytes([value]) for kind, value in attrs.items() if value in (0, 1)}
         kind = {int(ck.CKA_CLASS): ulong(int(ck.CKO_SECRET_KEY))}
+        if label := attrs.get(ck.CKA_LABEL):  # the look at a copy or a new label reads it
+            given[int(ck.CKA_LABEL)] = label.encode()
         module.objects[5] = {**kind, int(ck.CKA_VALUE): bytes(32), **given}
         return 5
 

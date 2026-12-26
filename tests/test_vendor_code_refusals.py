@@ -20,9 +20,9 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _eddsa_public_key as eddsa
 from pkcs11_check.testcases import _key_pairs as key_pairs
+from pkcs11_check.testcases import _oaep, mechanism_helpers
 from pkcs11_check.testcases import _signature_policy as signatures
 from pkcs11_check.testcases import conftest as shared
-from pkcs11_check.testcases import mechanism_helpers
 from pkcs11_check.testcases import test_always_authenticate as always_auth
 from pkcs11_check.testcases import test_dsa_complete as dsa_complete
 from pkcs11_check.testcases import test_eddsa as eddsa_tests
@@ -113,7 +113,12 @@ def test_a_wrong_eddsa_signature() -> None:
 
 
 def _forbidden_change(exc: CkrAssertionError) -> None:
-    api_security._return_if_policy_reject(exc, (ck.CKR_ATTRIBUTE_READ_ONLY,))
+    api_security._return_if_policy_reject(
+        exc,
+        (ck.CKR_ATTRIBUTE_READ_ONLY,),
+        function="C_SetAttributeValue",
+        happened=lambda: "",
+    )
 
 
 @pytest.mark.parametrize(
@@ -162,7 +167,7 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
             raise _error(rv, "C_GetAttributeValue")
 
         monkeypatch.setattr(handle_reuse, "read_attributes", refuse)
-        rs = SimpleNamespace(raw=None, sh=1)
+        rs = SimpleNamespace(raw=SimpleNamespace(C_GetAttributeValue=lambda *_args: rv), sh=1)
         return _outcome(lambda: handle_reuse._assert_read_destroyed_handle_fails(rs, 7))
 
     assert read(VENDOR) == "xfail"
@@ -170,7 +175,7 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_probe_leaves_the_vendor_code_to_its_parent() -> None:
-    result = SimpleNamespace(returncode=0, stdout=f"VENDOR_RV:C_Encrypt:{VENDOR}\n", stderr="")
+    result = SimpleNamespace(returncode=0, stdout=f"OTHER_RV:C_Encrypt:{VENDOR}\n", stderr="")
     assert (
         _outcome(lambda: ckr_dual._assert_operation_subprocess_ok(result, context="C_Encrypt"))
         == "xfail"
@@ -645,7 +650,7 @@ def test_a_refused_start_is_judged(
 ) -> None:
     for module in (mech_state, ckr_decrypt, ckr_sign, rsa_oaep, dsa_complete):
         monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(rsa_oaep, "encrypt_single", lambda *_a, **_k: bytes(256))
+    monkeypatch.setattr(_oaep, "encrypt_single", lambda *_a, **_k: bytes(256))
     monkeypatch.setattr(rsa_oaep, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: (1, 2))
     monkeypatch.setattr(dsa_complete, "sign_single", lambda *_a, **_k: bytes(40))
     monkeypatch.setattr(dsa_complete, "_generate_dsa_keypair", lambda _rs: (1, 2, 3))

@@ -28,14 +28,16 @@ from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._wrong_refusal import judge_refused_call, leaves_nothing
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -45,13 +47,20 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.access
 
 
-def _assert_operation_subprocess_ok(result: ProbeResult, *, context: str) -> None:
+def _assert_operation_subprocess_ok(
+    result: ProbeResult, *, context: str, expected: int = CKR_OPERATION_NOT_INITIALIZED
+) -> None:
     assert_subprocess_completed(result.returncode, result.stdout, result.stderr, context=context)
     for line in result.stdout.splitlines():
-        if line.startswith("VENDOR_RV:"):
+        if line.startswith("OTHER_RV:"):
             _marker, function, code = line.split(":")
-            classify_rv_validity_or_none(
-                int(code), label=context, operation=function, kind="lifecycle"
+            judge_refused_call(
+                int(code),
+                (expected,),
+                label=context,
+                function=function,
+                kind="lifecycle",
+                happened=leaves_nothing,  # a call for a length, and a start
             )
     assert "OK:" in result.stdout, (
         f"{context}: child subprocess did not emit an OK marker; "
@@ -195,4 +204,6 @@ class TestOperationStateSubprocess:
             and "SKIP_NO_SHA256" in result.stdout.splitlines()
         ):
             pytest.skip("CKM_SHA256 not supported")
-        _assert_operation_subprocess_ok(result, context="double C_DigestInit")
+        _assert_operation_subprocess_ok(
+            result, context="double C_DigestInit", expected=CKR_OPERATION_ACTIVE
+        )

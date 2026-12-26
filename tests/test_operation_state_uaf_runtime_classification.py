@@ -911,7 +911,7 @@ def test_derive_child_missing_peer_point_cleans_all_objects_and_skips_derive(
             raise AssertionError("derive must not run after a missing peer point")
 
     pairs = iter(((11, 12), (13, 14)))
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_args, **_kwargs: next(pairs))
     monkeypatch.setattr(facts, "read_attributes", lambda *_args: {})
     cleanups: list[str] = []
     ctx = SimpleNamespace(
@@ -955,7 +955,7 @@ def test_derive_child_unusable_peer_point_cleans_all_objects_and_skips_derive(
             raise AssertionError("derive must not run after an unusable peer point")
 
     pairs = iter(((11, 12), (13, 14)))
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_args, **_kwargs: next(pairs))
     monkeypatch.setattr(facts, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
     cleanups: list[str] = []
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: cleanups.append("cleanup"))
@@ -990,7 +990,7 @@ def test_derive_child_attribute_ckr_is_a_bounded_read_error_and_cleans_all_objec
             raise AssertionError("derive must not run after an attribute read error")
 
     pairs = iter(((11, 12), (13, 14)))
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_args, **_kwargs: next(pairs))
 
     def read_error(*_args: object) -> dict[int, object]:
         raise CkrAssertionError("reader rejected", 0x10)
@@ -1057,7 +1057,7 @@ def test_derive_child_passes_only_normalized_sec1_to_ecdh(
         packed.append(public_data)
         return Packed()
 
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_args, **_kwargs: next(pairs))
     monkeypatch.setattr(facts, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
     monkeypatch.setattr(probe, "mech_ecdh", pack)
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: None)
@@ -1149,7 +1149,7 @@ def test_derive_child_invalid_peer_point_cleans_all_objects_and_skips_stale_hand
             raise AssertionError("derive must not run after invalid peer point setup")
 
     pairs = iter(((11, 12), (13, 14)))
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_args, **_kwargs: next(pairs))
     monkeypatch.setattr(facts, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: None)
 
@@ -1170,7 +1170,7 @@ def test_derive_child_native_cleanup_fault_does_not_hide_flushed_fact(
             raise OSError("provider cleanup fault")
 
     pairs = iter(((11, 12), (13, 14)))
-    monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
+    monkeypatch.setattr(probe, "gen_nist_keypair", lambda *_args, **_kwargs: next(pairs))
     monkeypatch.setattr(facts, "read_attributes", lambda *_args: {})
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: None)
 

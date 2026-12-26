@@ -46,6 +46,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._many_objects import many_objects
+from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
 from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
@@ -211,7 +212,8 @@ class TestUseAfterDestroy:
     def test_double_destroy(self, p11_raw_session: Any) -> None:
         """Destroying an already-destroyed object must fail cleanly."""
         rs = p11_raw_session
-        key = _aes_resource_key(rs)
+        label = new_label()
+        key = _aes_resource_key(rs, attrs={CKA_LABEL: label})
         first = rs.raw.C_DestroyObject(rs.sh, key)
         if first != CKR_OK:
             assert_no_module_fault(first, "C_DestroyObject")
@@ -224,7 +226,8 @@ class TestUseAfterDestroy:
                 actual=first,
                 summary=f"the module does not destroy its own key: {ckr_name(first)}",
             )
-        _judge_destroyed_key(rs.raw.C_DestroyObject(rs.sh, key), "C_DestroyObject")
+        if is_free_or_ours(rs.raw, rs.sh, key, (label,), "a destroyed key"):
+            _judge_destroyed_key(rs.raw.C_DestroyObject(rs.sh, key), "C_DestroyObject")
 
     def test_read_attribute_after_destroy(self, p11_raw_session: Any) -> None:
         """Reading attributes of destroyed object must fail cleanly."""

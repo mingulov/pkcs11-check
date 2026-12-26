@@ -552,11 +552,6 @@ def _derive_wtls_key_material_template_conflict(
 class TestWTLSPreMasterKeyGen:
     """CKM_WTLS_PRE_MASTER_KEY_GEN - generate a WTLS pre-master secret."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_WTLS_PRE_MASTER_KEY_GEN is advertised."""
-        if not p11_raw_session.has_mechanism("WTLS_PRE_MASTER_KEY_GEN"):
-            pytest.skip("CKM_WTLS_PRE_MASTER_KEY_GEN not supported")
-
     def test_generate_pre_master_key(self, p11_raw_session: Any) -> None:
         """Generate a WTLS pre-master secret key."""
         rs = p11_raw_session
@@ -853,11 +848,6 @@ class TestWTLSPreMasterKeyGen:
 class TestWTLSMasterKeyDerive:
     """CKM_WTLS_MASTER_KEY_DERIVE - derive WTLS master secret from pre-master secret."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_WTLS_MASTER_KEY_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("WTLS_MASTER_KEY_DERIVE"):
-            pytest.skip("CKM_WTLS_MASTER_KEY_DERIVE not supported")
-
     def test_derive_master_key(self, p11_raw_session: Any) -> None:
         """Attempt to derive a WTLS master key with proper struct params."""
         rs = p11_raw_session
@@ -934,11 +924,6 @@ class TestWTLSMasterKeyDerive:
 
 class TestWTLSMasterKeyDeriveDHECC:
     """CKM_WTLS_MASTER_KEY_DERIVE_DH_ECC - derive WTLS master secret via DH/ECC."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_WTLS_MASTER_KEY_DERIVE_DH_ECC is advertised."""
-        if not p11_raw_session.has_mechanism("WTLS_MASTER_KEY_DERIVE_DH_ECC"):
-            pytest.skip("CKM_WTLS_MASTER_KEY_DERIVE_DH_ECC not supported")
 
     def test_derive_master_key_dh_ecc(self, p11_raw_session: Any) -> None:
         """Attempt to derive a WTLS master key using the DH/ECC variant."""
@@ -1018,16 +1003,6 @@ class TestWTLSMasterKeyDeriveDHECC:
 
 class TestWTLSKeyAndMacDerive:
     """CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE and CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE."""
-
-    def test_server_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("WTLS_SERVER_KEY_AND_MAC_DERIVE"):
-            pytest.skip("CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE not supported")
-
-    def test_client_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("WTLS_CLIENT_KEY_AND_MAC_DERIVE"):
-            pytest.skip("CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE not supported")
 
     def test_server_key_and_mac_derive(self, p11_raw_session: Any) -> None:
         """Attempt CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE with proper struct params."""
@@ -1427,11 +1402,6 @@ class TestWTLSPRF:
         )
         assert len(value) == 16, f"Expected 16 bytes, got {len(value)}"
         return value
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_WTLS_PRF is advertised."""
-        if not p11_raw_session.has_mechanism("WTLS_PRF"):
-            pytest.skip("CKM_WTLS_PRF not supported")
 
     def test_prf_derive(self, p11_raw_session: Any) -> None:
         """Attempt to use CKM_WTLS_PRF for key derivation with proper struct params."""

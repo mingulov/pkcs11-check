@@ -33,9 +33,6 @@ from pkcs11_check.raw.recipes import (
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.recipes import (
-    gen_aes_key as _raw_gen_aes_key,
-)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
@@ -90,6 +87,8 @@ from pkcs11_check.testcases._genuine_data import (
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
+from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -296,7 +295,7 @@ class TestROTokenObjectCreation:
             from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 
             tmpl = template(
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
                 attr_bool(CKA_TOKEN, True),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)
@@ -789,7 +788,7 @@ class TestROExactCKR:
             from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 
             tmpl = template(
-                attr_ulong(CKA_VALUE_LEN, 32),
+                attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8),
                 attr_bool(CKA_TOKEN, True),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)

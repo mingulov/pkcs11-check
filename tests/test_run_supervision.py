@@ -96,6 +96,49 @@ def test_the_notice_of_a_missing_function_is_in_every_output(tmp_path: Path, out
         assert len(texts) == 1 and said in texts[0]
 
 
+# The module of a run whose tests are over refuses the last C_Finalize.
+LAST_FINALIZE = """
+from collections import Counter
+from pkcs11_check import plugin
+
+class Raw:
+    call_log, used_mechanisms = {}, set()
+    mechanism_counts, mechanism_rv_counts = Counter(), {}
+    def available_function_names(self): return set()
+    def C_Finalize(self, reserved): return 5
+
+def pytest_collection_finish(session): session.config.stash[plugin._RAW_INSTANCE] = Raw()
+"""
+
+
+@pytest.mark.parametrize("output", ["rich", "junit", "json"])
+def test_a_refused_last_c_finalize_is_said_in_every_output(tmp_path: Path, output: str) -> None:
+    (tmp_path / "conftest.py").write_text(LAST_FINALIZE, encoding="utf-8")
+    file = tmp_path / f"out.{output}"
+    more = [] if output == "rich" else ["--output-file", str(file)]
+    done = _run(tmp_path, CLEAN, "-o", output, *more)
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    first = lines.index("Failed and crashed tests (1):")
+    said = "C_Finalize returned CKR_GENERAL_ERROR (0x00000005)"
+    assert lines[first + 1] == f"  ERROR C_Finalize::teardown: {said}"
+    if output == "junit":
+        suite = next(ET.parse(file).getroot().iter("testsuite"))
+        assert (suite.get("tests"), suite.get("errors")) == ("3", "1")
+        ((case, error),) = [(c, e) for c in suite.iter("testcase") for e in c.findall("error")]
+        assert (case.get("name"), error.get("message")) == ("C_Finalize::teardown", said)
+
+
+def test_the_lines_of_the_command_come_after_those_of_pytest_in_a_file(tmp_path: Path) -> None:
+    command, env = _command(tmp_path, CLEAN, "-o", "json", "--output-file", "results.json")
+    with (tmp_path / "said.txt").open("wb") as said:
+        subprocess.run(command, cwd=tmp_path, env=env, stdout=said, stderr=said, timeout=240)
+    lines = (tmp_path / "said.txt").read_text(encoding="utf-8").splitlines()
+    (summary,) = [index for index, line in enumerate(lines) if "2 passed" in line]
+    (reports,) = [index for index, line in enumerate(lines) if line.startswith("Reports: ")]
+    assert summary < reports
+
+
 def _leftovers(folder: Path) -> list[str]:
     names = [path.name for path in (folder / "out").iterdir()]
     return [name for name in names if name.startswith(("pkcs11-check-jsonl", "pkcs11-check-prev"))]
@@ -326,6 +369,54 @@ def test_a_report_that_cannot_be_written_does_not_look_complete(
     assert (code, summary["passed"], summary["incomplete"]) == (1, 0, True)
 
 
+def _full_disk_at(folder: Path, writer: str) -> None:
+    """Let the function ``writer`` of the command find the disk full."""
+    (folder / "conftest.py").write_text(
+        "from pkcs11_check.cli import test_cmd\n"
+        "def full(*args, **kwargs): raise OSError(28, 'No space left on device')\n"
+        f"test_cmd.{writer} = full\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("output", "writer"),
+    [
+        ("json", "postprocess_jsonl_to_unified"),
+        ("json", "replace_when_free"),
+        ("json", "_ensure_nonisolated_completion_record"),
+        ("junit", "append_junit_run_limits"),
+    ],
+)
+def test_the_records_stay_if_no_report_can_be_written_after_the_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, writer: str
+) -> None:
+    from pkcs11_check.report.__main__ import main
+
+    _full_disk_at(tmp_path, writer)
+    done = _run(tmp_path, CLEAN, "-o", output, "--output-file", f"out/results.{output}")
+    assert done.returncode == 1
+    said = done.stderr
+    assert "No space left on device" in said and "could not be written" in said
+    log = said.partition("records of the tests are in ")[2].partition(". When")[0]
+    command = said.partition("`pkcs11-check-report ")[2].partition("`")[0]
+    assert command == f"--provider module --report-log {log} --out report"
+    # All tests have ended, and the message comes once.
+    assert "remaining tests" not in done.stdout + said
+    assert (done.stdout + said).count("records of the tests") == 1
+    monkeypatch.chdir(tmp_path)
+    assert main(command.split(" ")) == 0
+    assert "test_second" in Path(log).read_text(encoding="utf-8")
+
+
+def test_the_main_reports_are_named_if_a_later_one_cannot_be_written(tmp_path: Path) -> None:
+    _full_disk_at(tmp_path, "write_quality_json_report")
+    done = _run(tmp_path, CLEAN, "-o", "json", "--output-file", "out/results.json")
+    assert done.returncode == 1
+    assert "out/results.json and report.jsonl have all results of this run" in done.stderr
+    assert _leftovers(tmp_path) == []
+
+
 # After this the process cannot write to any file, as on a full disk.
 FULL = "import resource; resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))"
 
@@ -495,7 +586,7 @@ def test_the_second_ctrl_c_ends_a_call_that_hangs(tmp_path: Path) -> None:
     finally:
         process.kill()
     assert process.returncode == 2
-    assert said.count("Press Ctrl+C again") == 1 and "test_a.py::test_second; the" in said
+    assert said.count("Press Ctrl+C again") == 1 and "test_a.py::test_second; " in said
     payload = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
     summary = payload["summary"]
     assert (summary["passed"], summary["failed"], summary["crashed"]) == (1, 0, 0)
@@ -543,3 +634,41 @@ def test_the_log_of_a_run_is_in_a_private_folder_that_goes_away(tmp_path: Path, 
     assert (code == 0) is (end == "clean")
     left = [path.name for path in common.iterdir()]
     assert not [name for name in left if name.startswith("pkcs11-check-")], left
+
+
+@pytest.mark.parametrize("output", ["json", "junit"])
+def test_the_tests_after_a_crash_have_no_result_and_are_named(tmp_path: Path, output: str) -> None:
+    body = "def test_b(): os.abort()\ndef test_c(): pass\ndef test_d(): pass\n"
+    more = ["--junit-file", "j.xml"] if output == "json" else []
+    file = "out/results" if output == "json" else "j.xml"
+    done = _run(tmp_path, body, "-o", output, "--output-file", file, *more)
+    assert "::test_b; 2 test(s) have no final result" in done.stderr
+    if output == "json":
+        payload = json.loads((tmp_path / "out" / "results").read_text(encoding="utf-8"))
+        names = [name.partition("::")[2] for name in payload["unfinished_tests"]]
+        assert names == ["test_c", "test_d"] and payload["unfinished_units"] == 2
+    texts = [
+        str(error.get("message"))
+        for error in ET.parse(tmp_path / "j.xml").getroot().iter("error")
+        if error.get("type") == "incomplete"
+    ]
+    assert any("test_a.py::test_c, " in text and "::test_d" in text for text in texts), texts
+
+
+def test_windows_looks_for_ctrl_c_while_it_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There, a wait without a limit runs no signal handler before the process has ended."""
+
+    class Process:
+        returncode: int | None = None
+        waits: list[int | None] = []
+
+        def wait(self, timeout: int | None = None) -> None:
+            self.waits.append(timeout)
+            if len(self.waits) < 3:
+                raise subprocess.TimeoutExpired("run", timeout or 0)
+            self.returncode = 0
+
+    process: Any = Process()
+    monkeypatch.setattr(_supervise.sys, "platform", "win32")
+    assert _supervise._wait(process) == (None, False, False)
+    assert process.waits == [1, 1, 1]

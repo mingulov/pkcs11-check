@@ -33,9 +33,12 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._closed_value import bytes_written
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
+from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, refuses_the_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -55,6 +58,14 @@ def _destroy_object(raw: Any, sh: int, handle: int) -> None:
     expect_rv(raw.C_DestroyObject(sh, handle), CKR_OK)
 
 
+def _destroyed_key_to_change(rs: Any) -> int | None:
+    """The handle of a destroyed key, or None if somebody else's object has the number now."""
+    label = new_label()
+    key = _aes_handle_reuse_key(rs, attrs={CKA_LABEL: label})
+    _destroy_object(rs.raw, rs.sh, key)
+    return key if is_free_or_ours(rs.raw, rs.sh, key, (label,), "a destroyed key") else None
+
+
 def _assert_destroyed_handle_error(
     rv: int, operation: str, expected: tuple[int, ...] = HANDLE_ERRORS
 ) -> None:
@@ -71,6 +82,11 @@ def _assert_destroyed_handle_error(
     )
 
 
+def _label_bytes(rs: Any, key: int) -> str:
+    written = bytes_written(rs, key, CKA_LABEL)
+    return f"it wrote {written} bytes of CKA_LABEL" if written else ""
+
+
 def _assert_read_destroyed_handle_fails(rs: Any, key: int) -> None:
     try:
         read_attributes(rs.raw, rs.sh, key, [CKA_LABEL])
@@ -78,12 +94,28 @@ def _assert_read_destroyed_handle_fails(rs: Any, key: int) -> None:
         if is_known_error(exc, HANDLE_ERRORS):
             return
         if isinstance(exc, CkrAssertionError):
+            if refuses_the_request(exc.rv):
+                fail_if_it_happened(
+                    exc.rv,
+                    function="C_GetAttributeValue",
+                    label="C_GetAttributeValue on a destroyed object handle",
+                    kind="lifecycle",
+                    happened=lambda: _label_bytes(rs, key),
+                )
             classify_rv_validity_or_none(
                 exc.rv,
                 label="C_GetAttributeValue on a destroyed object handle",
                 operation="C_GetAttributeValue",
                 kind="lifecycle",
             )
+            if refuses_the_request(exc.rv):
+                classify_negative_rv(
+                    exc.rv,
+                    HANDLE_ERRORS,
+                    label="C_GetAttributeValue on a destroyed object handle",
+                    operation="C_GetAttributeValue",
+                    kind="lifecycle",
+                )
         raise
     classify(
         "self_contradiction",
@@ -156,8 +188,8 @@ class TestHandleReuseAfterDestroy:
     def test_double_destroy(self, p11_raw_session: Any) -> None:
         """Destroying an already-destroyed key must fail cleanly."""
         rs = p11_raw_session
-        key = _aes_handle_reuse_key(rs)
-        _destroy_object(rs.raw, rs.sh, key)
+        if (key := _destroyed_key_to_change(rs)) is None:
+            return
 
         # Second destroy should return an error, not crash
         rv = rs.raw.C_DestroyObject(rs.sh, key)
@@ -166,8 +198,8 @@ class TestHandleReuseAfterDestroy:
     def test_set_attribute_after_destroy(self, p11_raw_session: Any) -> None:
         """Setting attribute on destroyed object must fail cleanly."""
         rs = p11_raw_session
-        key = _aes_handle_reuse_key(rs, attrs={CKA_LABEL: "modify-after-destroy"})
-        _destroy_object(rs.raw, rs.sh, key)
+        if (key := _destroyed_key_to_change(rs)) is None:
+            return
 
         # Attempt C_SetAttributeValue on destroyed handle
         from pkcs11_check.raw.pack import attr_string, template
@@ -179,8 +211,8 @@ class TestHandleReuseAfterDestroy:
     def test_copy_after_destroy(self, p11_raw_session: Any) -> None:
         """Copying a destroyed object must fail cleanly."""
         rs = p11_raw_session
-        key = _aes_handle_reuse_key(rs, attrs={CKA_LABEL: "copy-after-destroy"})
-        _destroy_object(rs.raw, rs.sh, key)
+        if (key := _destroyed_key_to_change(rs)) is None:
+            return
 
         from pkcs11_check.raw.pack import attr_string, template
         from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE

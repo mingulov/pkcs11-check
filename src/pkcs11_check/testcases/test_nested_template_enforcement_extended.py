@@ -24,7 +24,6 @@ from ctypes import byref, c_ubyte, c_ulong, sizeof
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, fail_as
@@ -37,7 +36,6 @@ from pkcs11_check.raw.pack import (
     attr_ulong,
     mech_ecdh,
     mech_hkdf,
-    mech_oaep,
     mech_simple,
     template,
 )
@@ -48,7 +46,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name, is_undefined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ObjectCall, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -75,20 +73,16 @@ from pkcs11_check.raw.types_std import (
     CKF_EC_UNCOMPRESS,
     CKF_UNWRAP,
     CKF_WRAP,
-    CKG_MGF1_SHA1,
     CKK_AES,
     CKK_EC,
     CKK_GENERIC_SECRET,
     CKK_RSA,
-    CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_HKDF_DERIVE,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
-    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
-    CKM_SHA_1,
     CKO_DATA,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
@@ -119,13 +113,16 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._ec_export import (
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unjudged_refusal import probe_session
+from pkcs11_check.testcases._usable_sizes import EC, RSA, aes_len, ask_for_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import AES_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -313,7 +310,6 @@ class TestOaepUnwrapTemplateEnforcement:
         )
 
         keygen_mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
-        wrap_mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
 
         pub_rsa = CK_OBJECT_HANDLE(0)
         priv_rsa = CK_OBJECT_HANDLE(0)
@@ -324,7 +320,7 @@ class TestOaepUnwrapTemplateEnforcement:
             pub_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_RSA),
-                attr_ulong(CKA_MODULUS_BITS, 2048),
+                attr_ulong(CKA_MODULUS_BITS, normal_size(rs, RSA)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_WRAP, True),
                 attr_bool(CKA_TOKEN, False),
@@ -377,14 +373,24 @@ class TestOaepUnwrapTemplateEnforcement:
             )
 
             wrapped_len = c_ulong(0)
-            rv = rs.raw.C_WrapKey(
-                rs.sh,
-                wrap_mech.byref(),
-                pub_rsa.value,
-                source_key,
-                None,
-                byref(wrapped_len),
-            )
+
+            def query(oaep: Oaep) -> Oaep:
+                rv = rs.raw.C_WrapKey(
+                    rs.sh,
+                    oaep.packed.byref(),
+                    pub_rsa.value,
+                    source_key,
+                    None,
+                    byref(wrapped_len),
+                )
+                expect_rv(rv, CKR_OK, operation="C_WrapKey")
+                return oaep
+
+            rv = CKR_OK
+            try:
+                wrap_mech = with_usable_oaep(query, asked="wrapping")[1].packed
+            except CkrAssertionError as exc:
+                rv = exc.rv
             if rv != CKR_OK:
                 classify(
                     "not_operational",
@@ -422,7 +428,7 @@ class TestOaepUnwrapTemplateEnforcement:
             matching_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -463,7 +469,7 @@ class TestOaepUnwrapTemplateEnforcement:
             violating_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
+                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -523,7 +529,8 @@ class TestEcdhDeriveTemplateEnforcement:
 
         allowed_label = b"pkcs11-check-ecdh-derive-template-allowed"
         denied_label = b"pkcs11-check-ecdh-derive-template-denied"
-        curve_oid = encode_named_curve_parameters("secp256r1")
+        curve = normal_size(rs, EC)
+        curve_oid = encode_named_curve_parameters(curve)
         nested_template = template(
             attr_bytes(CKA_LABEL, allowed_label),
             attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
@@ -623,7 +630,7 @@ class TestEcdhDeriveTemplateEnforcement:
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_peer.value,
-                ec.SECP256R1(),
+                nist_curve(curve).host,
                 label="CKM_ECDH1_DERIVE: nested-template peer public key",
             )
             peer_point = select_ecdh_point_form(
@@ -867,7 +874,7 @@ class TestUnwrapTemplateRepeatedAttributes:
             attrs={CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
             purpose="unwrap-template target key",
         )
-        kek = CK_OBJECT_HANDLE(0)
+        kek = 0
 
         def unwrap(*attributes: PackedAttribute) -> tuple[int, bool]:
             """Return the CKR and whether the created key lacks the required protection."""
@@ -881,7 +888,7 @@ class TestUnwrapTemplateRepeatedAttributes:
             rv = rs.raw.C_UnwrapKey(
                 rs.sh,
                 mech_simple(CKM_AES_KEY_WRAP).byref(),
-                kek.value,
+                kek,
                 to_ubyte_buf(wrapped),
                 len(wrapped),
                 tmpl.ptr,
@@ -934,19 +941,14 @@ class TestUnwrapTemplateRepeatedAttributes:
             )
 
         try:
-            kek_tmpl = template(
-                attr_ulong(CKA_VALUE_LEN, 16),
+            rv, kek = ask_for_aes_key(
+                rs.raw,
+                rs.sh,
+                128,
                 attr_bool(CKA_TOKEN, False),
                 attr_bool(CKA_WRAP, True),
                 attr_bool(CKA_UNWRAP, True),
                 attr_template(CKA_UNWRAP_TEMPLATE, template(*sealed)),
-            )
-            rv = rs.raw.C_GenerateKey(
-                rs.sh,
-                mech_simple(CKM_AES_KEY_GEN).byref(),
-                kek_tmpl.ptr,
-                kek_tmpl.count,
-                byref(kek),
             )
             _skip_if_template_is_refused(rv, "CKA_UNWRAP_TEMPLATE", "C_GenerateKey")
             if rv != CKR_OK:
@@ -957,7 +959,7 @@ class TestUnwrapTemplateRepeatedAttributes:
                     actual=rv,
                 )
             try:
-                wrapped = wrap_key(rs.raw, rs.sh, kek.value, target, CKM_AES_KEY_WRAP)
+                wrapped = wrap_key(rs.raw, rs.sh, kek, target, CKM_AES_KEY_WRAP)
             except CkrAssertionError as exc:
                 C.xfail_as(
                     "not_operational",
@@ -1028,7 +1030,7 @@ class TestUnwrapTemplateRepeatedAttributes:
                         mechanism=mechanism,
                     )
         finally:
-            for handle in (kek.value, target):
+            for handle in (kek, target):
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
         C.raise_strongest(C.get_records())

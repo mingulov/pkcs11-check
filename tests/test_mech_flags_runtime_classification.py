@@ -223,7 +223,7 @@ def _run_lone_wrap_flag(
 
     monkeypatch.setattr(tmf, "gen_symmetric_key", lambda *_a, **_k: 11)
     monkeypatch.setattr(tmf, "_build_target_aes_key", lambda *_a: 12)
-    monkeypatch.setattr(tmf, "_make_wrap_mech_param", lambda _entry: None)
+    monkeypatch.setattr(tmf, "_make_wrap_mech_param", lambda *_a: None)
     monkeypatch.setattr(tmf, "destroy_quietly", lambda *_a: None)
     entry = _entry(SimpleNamespace(key_type=key_type, input_constraint=None))
     entry.flags = int(flags)

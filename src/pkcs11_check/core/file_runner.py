@@ -17,7 +17,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
@@ -28,7 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.core import changed_pins
+from pkcs11_check.core import changed_pins, never_called
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -231,6 +231,9 @@ from pkcs11_check.core._report_writers import (
 )
 from pkcs11_check.core._report_writers import (
     _junit_case_identity as _junit_case_identity,
+)
+from pkcs11_check.core._report_writers import (
+    append_junit_error_case as append_junit_error_case,
 )
 from pkcs11_check.core._report_writers import (
     append_junit_incomplete_case as append_junit_incomplete_case,
@@ -473,6 +476,7 @@ from pkcs11_check.core._unit_tests import (
     death_words,
     how_it_died,
     kill_note,
+    name_dead_test,
     name_in_file,
     remember_dead_tests,
     restore_deaths,
@@ -493,6 +497,7 @@ from pkcs11_check.core.child_progress import (
     progress_file_for,
     running_test,
     settle,
+    timeout_exit_was_due,
 )
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
@@ -1814,6 +1819,29 @@ class _QuietDisplayFilter:
         return b""
 
 
+def _say_never_called(
+    coverage: Mapping[str, Any] | None, state_file: Path, state: FileRunState
+) -> None:
+    """Name the listed mechanisms that no test called, after a run of the whole suite.
+
+    ``coverage`` is what coverage.json got. A run without that file has the same records.
+    """
+    if not never_called.whole_suite():
+        return
+    saved = bool(coverage)
+    if not coverage:
+        with tempfile.TemporaryDirectory(prefix="pkcs11-check-coverage-") as folder:
+            log = Path(folder, "report.jsonl")
+            _write_report_jsonl_from_record_sources(
+                state_file,
+                units=state.units,
+                inline_records_by_unit=dict(state.report_records_by_unit),
+                output_path=log,
+            )
+            coverage = extract_coverage_from_jsonl(log) if log.exists() else None
+    never_called.announce_never_called(coverage, saved=saved)
+
+
 def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> list[str]:
     """Build a crash/timeout retry child command (single constructor).
 
@@ -2262,9 +2290,14 @@ def _run_outer_tee(
         tee_kwargs["lane"] = lane
     if changed_pins.run_is_over(env):
         raise WorkerStoppedError  # the token has another PIN: the command says which
+    second_timer = False
     try:
         with lane.child_running() if lane is not None else nullcontext():
             tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
+        # The test held the interpreter lock, so the process could not report its time limit.
+        second_timer = (
+            tee_result[0] == 1 and report_path is not None and timeout_exit_was_due(report_path)
+        )
     except subprocess.TimeoutExpired:
         _append_process_observation(
             state,
@@ -2277,11 +2310,22 @@ def _run_outer_tee(
     finally:
         changed_pins.process_ended(env)
         if report_path is not None:
-            settle(report_path)
+            settle(report_path, timed_out=second_timer)
 
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
     captured_stderr = tee_result[2]
+    if second_timer and report_path is not None:
+        # The process could only write its stack, which does not say which test it was.
+        test = running_test(iter_report_log_records(report_path)) or target
+        notice = f"\n=== pkcs11-check: per-test timeout expired in {test} ===\n"
+        captured_stderr += notice
+        with suppress(OSError, ValueError):  # our own output is closed or full
+            if lane is not None:
+                lane.write(notice.encode())
+            else:
+                sys.stderr.write(notice)
+                sys.stderr.flush()
     if len(tee_result) > 3 and isinstance(tee_result[3], dict):
         # A provided verdict (mock oracle or real tee observation) is trusted.
         observation = tee_result[3]
@@ -2291,7 +2335,9 @@ def _run_outer_tee(
         observation = build_process_observation(target, role, 0, returncode)
     if _observation_claims_timeout(observation):
         pass
-    elif returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence():
+    elif second_timer or (
+        returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence()
+    ):
         # F-012 upgrade: the child exited 124 on its own with no timeout
         # verdict yet. Only positive watchdog evidence (the TimeoutExpired
         # record in its stream) promotes this to a timeout; a provider that
@@ -2977,7 +3023,7 @@ def _exit_code_for_no_pending_units(
     parent_provenance_record: dict[str, Any],
     on_summary_saved: Callable[[], None] | None = None,
     without_result: WithoutResult = WithoutResult(),  # noqa: B008  # frozen
-    isolation_hint: bool = False,
+    hint: str = "",
 ) -> int:
     """Report and exit when no units are pending (fresh empty run or full resume).
 
@@ -3189,7 +3235,9 @@ def _exit_code_for_no_pending_units(
             state, per_unit_details=merged_details, owner_aliases=owner_aliases
         )
     announce_run_limits(merged_details.values(), coverage_data)
-    gaps = _tests_without_result(without_result, isolation_hint=isolation_hint)
+    if not without_result.total:
+        _say_never_called(coverage_data, state_file, state)
+    gaps = _tests_without_result(without_result, hint=hint)
     _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
     if results_payload["summary"]["incomplete"] or without_result.total > 0:
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
@@ -3504,6 +3552,8 @@ def _write_final_reports(
             state, per_unit_details=merged_details, owner_aliases=owner_aliases
         )
     announce_run_limits(merged_details.values(), coverage_data)
+    if not without_result.total:
+        _say_never_called(coverage_data, state_file, state)
     _print_end_of_run(console, results_payload, output_state, merged_details, report_config, gaps)
     incomplete = bool(results_payload["summary"]["incomplete"])
     return merged_details, incomplete or without_result.total > 0
@@ -3519,7 +3569,7 @@ def _units_without_result(units: int, tests: Sequence[int | None], *, stopped: b
     return [f"{units} test unit(s){count}: no final result, {why}"]
 
 
-def _tests_without_result(without_result: WithoutResult, *, isolation_hint: bool) -> list[str]:
+def _tests_without_result(without_result: WithoutResult, *, hint: str = "") -> list[str]:
     """Say in one line that the end of a test process left tests without a final result."""
     if without_result.uncollected:
         left = f"tests in {without_result.uncollected} target(s) that could not be collected" + (
@@ -3529,7 +3579,6 @@ def _tests_without_result(without_result: WithoutResult, *, isolation_hint: bool
         left = f"{len(without_result.tests)} test(s)"
     else:
         return []
-    hint = "; use --isolation auto" if isolation_hint else ""
     return [f"{left}: no final result, test process ended early{hint}"]
 
 
@@ -3943,6 +3992,13 @@ def _run_isolated_pytest_units_impl(
         path = unit.partition("::")[0]
         return [f"{path}::{test}" for test in tests_of(unit) or () if test not in done]
 
+    if shard_binding is not None:  # its plan says ``file``, and nothing else is accepted
+        how_to_run_them = "; run them without the plan, with --isolation auto"
+    elif granularity == "file" and not stop_on_failure:
+        how_to_run_them = "; use --isolation auto"
+    else:
+        how_to_run_them = "; --resume does not run them, a new run does"
+
     def without_result() -> WithoutResult:
         open_units = units_without_final_result(units, state)
         targets = {result.target for result in state.results}
@@ -3990,7 +4046,7 @@ def _run_isolated_pytest_units_impl(
             parent_provenance_record=parent_provenance_record,
             on_summary_saved=on_summary_saved,
             without_result=without_result(),
-            isolation_hint=granularity == "file",
+            hint=how_to_run_them,
         )
 
     exit_code = max(
@@ -4412,6 +4468,9 @@ def _run_isolated_pytest_units_impl(
                         # Saved before the retry, so it also survives a killed runner.
                         cut_off=retrying is not None,
                     )
+                    if retrying is None:
+                        output = captured_stderr.strip() or captured_stdout.strip()
+                        name_dead_test(state, unit, unit_jsonl_path, status, returncode, output)
                     _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
                     save_run_state(state_file, state)
@@ -4875,7 +4934,8 @@ def _run_isolated_pytest_units_impl(
                                             f"[red]RETRY {final_died.upper()}[/red] "
                                             f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
-                                            f"{len(to_deselect)} deselected)"
+                                            f"{len(to_deselect)} deselected; "
+                                            "result of the whole file)"
                                         )
                                     else:
                                         console.print(
@@ -5048,6 +5108,9 @@ def _run_isolated_pytest_units_impl(
                     # Saved before the retry, so it also survives a killed runner.
                     cut_off=retrying is not None,
                 )
+                if status in {"crashed", "timeout"} and retrying is None:
+                    output = captured_stderr.strip() or captured_stdout.strip()
+                    name_dead_test(state, unit, crash_jsonl_path, status, returncode, output)
                 _record_result(state, result)
                 save_run_state(state_file, state)
                 if detail is not None:
@@ -5525,7 +5588,8 @@ def _run_isolated_pytest_units_impl(
                                             f"[red]RETRY {final_died.upper()}[/red] "
                                             f"{escape(unit)} "
                                             f"({total_retry_dur:.1f}s, "
-                                            f"{len(deselect_set)} deselected)"
+                                            f"{len(deselect_set)} deselected; "
+                                            "result of the whole file)"
                                         )
                                     if final_status in {"failed", "crashed", "timeout"}:
                                         exit_code = 1
@@ -5676,9 +5740,7 @@ def _run_isolated_pytest_units_impl(
             left.units,
             [None if (tests := tests_of(unit)) is None else len(tests) for unit in waiting],
             stopped=stopped is not None,
-        ) + _tests_without_result(
-            left, isolation_hint=granularity == "file" and not stop_on_failure
-        )
+        ) + _tests_without_result(left, hint=how_to_run_them)
         if (folder := _LOG_FOLDER_CTX.get()) is not None:
             names = [worker.id for worker in workers] or [""]
             print_losses(

@@ -42,8 +42,6 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     find_objects,
     find_objects_if_offered,
-    gen_aes_key,
-    gen_rsa_keypair,
     generate_random,
     read_attributes,
     set_attributes,
@@ -129,6 +127,7 @@ from pkcs11_check.testcases._further_session import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._so_login import (
@@ -138,6 +137,7 @@ from pkcs11_check.testcases._so_login import (
     skip_if_so_pin_rejected,
     so_session,
 )
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -2166,8 +2166,8 @@ class TestAlwaysAuthenticate:
 
             data = b"context auth test data"
             msg_buf = (c_ubyte * len(data))(*data)
-            sig_buf = (c_ubyte * 256)()
-            sig_len = CK_ULONG(256)
+            sig_buf = (c_ubyte * rsa_len(priv_h))()
+            sig_len = CK_ULONG(rsa_len(priv_h))
             rv_sign = int(rs.raw.C_Sign(rs.sh, msg_buf, len(data), sig_buf, byref(sig_len)))
             if rv_sign == CKR_USER_NOT_LOGGED_IN:
                 classification.classify(
@@ -2216,7 +2216,7 @@ class TestAlwaysAuthenticate:
                         "but produced an empty signature"
                     ),
                 )
-            if sig_len.value != 256:
+            if sig_len.value != rsa_len(priv_h):
                 fail_as(
                     "wrong_result",
                     kind="crypto",
@@ -2224,14 +2224,14 @@ class TestAlwaysAuthenticate:
                     operation="C_Sign",
                     mechanism="CKM_SHA256_RSA_PKCS",
                     detail={
-                        "expected_length": 256,
+                        "expected_length": rsa_len(priv_h),
                         "actual_length": sig_len.value,
                         "producer_operation": "C_GenerateKeyPair",
                         "producer_mechanism": "CKM_RSA_PKCS_KEY_PAIR_GEN",
                     },
                     summary=(
                         "C_Sign returned CKR_OK after context-specific login "
-                        "but produced an impossible RSA-2048 signature length"
+                        "but produced an impossible RSA signature length"
                     ),
                 )
         finally:

@@ -10,12 +10,13 @@ from collections.abc import Generator
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
     CK_ECDH1_DERIVE_PARAMS,
+    CK_RSA_PKCS_OAEP_PARAMS,
     CKA_DECAPSULATE,
     CKA_EC_PARAMS,
     CKA_EC_POINT,
@@ -28,12 +29,14 @@ from pkcs11_check.raw.types_std import (
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_RSA_PKCS,
+    CKM_SHA_1,
     CKR_BUFFER_TOO_SMALL,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_VENDOR_DEFINED,
     CKR_WRAPPED_KEY_INVALID,
@@ -285,3 +288,23 @@ def test_another_clean_code_for_a_short_buffer_is_an_expected_failure() -> None:
     with pytest.raises(pytest.xfail.Exception):
         test_kem.test_encapsulate_into_a_buffer_that_is_too_small(_KemToken("other_code"))
     assert [record.reason for record in C.get_records()] == ["nonspec_reject"]
+
+
+class _NoSha1Token(_KemToken):
+    """OAEP with SHA-256 only, as a policy without SHA-1 has it."""
+
+    def _valid(self, mech: Any, key: int, usage: int) -> int:
+        kind = ctypes.POINTER(CK_RSA_PKCS_OAEP_PARAMS)
+        if ctypes.cast(mech._obj.pParameter, kind).contents.hashAlg == CKM_SHA_1:
+            return int(CKR_OPERATION_NOT_VALIDATED)
+        return super()._valid(mech, key, usage)
+
+    @staticmethod
+    def _scheme(mech: Any) -> Any:
+        return padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None)
+
+
+def test_oaep_has_another_hash_for_a_kem_of_a_token_without_sha_1() -> None:
+    token = _NoSha1Token(offered="RSA_PKCS_OAEP")
+    _both(token)
+    assert not C.get_records()

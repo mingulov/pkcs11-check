@@ -413,11 +413,6 @@ def _derive_ssl3_key_material_template_conflict(
 class TestSSL3PreMasterKeyGen:
     """CKM_SSL3_PRE_MASTER_KEY_GEN - generate an SSL3 pre-master secret."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SSL3_PRE_MASTER_KEY_GEN is advertised."""
-        if not p11_raw_session.has_mechanism("SSL3_PRE_MASTER_KEY_GEN"):
-            pytest.skip("CKM_SSL3_PRE_MASTER_KEY_GEN not supported")
-
     def test_generate_pre_master_key(self, p11_raw_session: Any) -> None:
         """Generate a 48-byte SSL3 pre-master secret with version (3, 0)."""
         rs = p11_raw_session
@@ -636,11 +631,6 @@ class TestSSL3PreMasterKeyGen:
 class TestSSL3MasterKeyDerive:
     """CKM_SSL3_MASTER_KEY_DERIVE - derive master secret from pre-master secret."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SSL3_MASTER_KEY_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("SSL3_MASTER_KEY_DERIVE"):
-            pytest.skip("CKM_SSL3_MASTER_KEY_DERIVE not supported")
-
     def test_derive_master_secret(self, p11_raw_session: Any) -> None:
         """Attempt master secret derivation with proper CK_SSL3_MASTER_KEY_DERIVE_PARAMS."""
         rs = p11_raw_session
@@ -804,11 +794,6 @@ class TestSSL3MasterKeyDerive:
 
 class TestSSL3MasterKeyDeriveDH:
     """CKM_SSL3_MASTER_KEY_DERIVE_DH - DH variant of SSL3 master key derivation."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SSL3_MASTER_KEY_DERIVE_DH is advertised."""
-        if not p11_raw_session.has_mechanism("SSL3_MASTER_KEY_DERIVE_DH"):
-            pytest.skip("CKM_SSL3_MASTER_KEY_DERIVE_DH not supported")
 
     def test_derive_master_secret_dh(self, p11_raw_session: Any) -> None:
         """Attempt DH-variant master secret derivation with proper struct params."""
@@ -975,11 +960,6 @@ class TestSSL3MasterKeyDeriveDH:
 
 class TestSSL3KeyAndMacDerive:
     """CKM_SSL3_KEY_AND_MAC_DERIVE - derive key material from the SSL3 master secret."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SSL3_KEY_AND_MAC_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("SSL3_KEY_AND_MAC_DERIVE"):
-            pytest.skip("CKM_SSL3_KEY_AND_MAC_DERIVE not supported")
 
     def test_derive_key_material(self, p11_raw_session: Any) -> None:
         """Attempt key material derivation with proper CK_SSL3_KEY_MAT_PARAMS."""
@@ -1334,16 +1314,6 @@ class TestSSL3Mac:
     For both mechanisms request eight bytes as a native CK_ULONG. These
     legacy mechanism tests do not negotiate or enable the SSL 3.0 protocol.
     """
-
-    def test_mechanism_availability_md5_mac(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SSL3_MD5_MAC is advertised."""
-        if not p11_raw_session.has_mechanism("SSL3_MD5_MAC"):
-            pytest.skip("CKM_SSL3_MD5_MAC not supported")
-
-    def test_mechanism_availability_sha1_mac(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_SSL3_SHA1_MAC is advertised."""
-        if not p11_raw_session.has_mechanism("SSL3_SHA1_MAC"):
-            pytest.skip("CKM_SSL3_SHA1_MAC not supported")
 
     def test_md5_mac_sign(self, p11_raw_session: Any) -> None:
         """Compute an SSL3 MD5 MAC over test data."""

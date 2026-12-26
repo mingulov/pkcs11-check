@@ -20,7 +20,6 @@ from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
-    gen_aes_key,
     generate_random,
     import_secret_key,
     read_attributes,
@@ -53,6 +52,7 @@ from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_sk
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._named_length import judge_named_length, note_longer_than_exact
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases._well_formed import require_generator, skip_if_no_generator
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -246,7 +246,7 @@ class TestSignBufferSizes:
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"")
-            assert len(sig) == 256
+            assert len(sig) == rsa_len(priv)
             assert_correct(
                 actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"", sig),
                 expected=True,
@@ -642,13 +642,14 @@ class TestOutputBufferEdgeCases:
     def test_sign_final_buffer_too_small_then_correct(self, p11_raw_session: Any) -> None:
         """C_SignFinal with too-small buffer → BUFFER_TOO_SMALL, retry → OK.
 
-        Asymmetric signature sizes (RSA-2048 → 256 bytes) make the
+        Asymmetric signature sizes (the length of the modulus) make the
         too-small case easy to set up.
         """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, CKF_SIGN)
         skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
+        size = rsa_len(priv)
         try:
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
@@ -673,21 +674,21 @@ class TestOutputBufferEdgeCases:
             small_len = CK_ULONG(16)
             rv = int(rs.raw.C_SignFinal(rs.sh, small_buf, byref(small_len)))
             assert rv == CKR_BUFFER_TOO_SMALL, (
-                f"C_SignFinal with 16-byte buffer for RSA-2048 returned 0x{rv:08x}, "
+                f"C_SignFinal with 16-byte buffer for RSA-{8 * size} returned 0x{rv:08x}, "
                 f"expected CKR_BUFFER_TOO_SMALL"
             )
 
             # Retry with correct size
-            sig_buf = (ctypes.c_ubyte * 256)()
-            sig_len = CK_ULONG(256)
+            sig_buf = (ctypes.c_ubyte * size)()
+            sig_len = CK_ULONG(size)
             rv = int(rs.raw.C_SignFinal(rs.sh, sig_buf, byref(sig_len)))
             assert rv == CKR_OK, (
-                f"Retry C_SignFinal with 256-byte buffer returned 0x{rv:08x} — "
+                f"Retry C_SignFinal with {size}-byte buffer returned 0x{rv:08x} — "
                 f"signature state was not preserved across BUFFER_TOO_SMALL"
             )
-            assert sig_len.value == 256
+            assert sig_len.value == size
             _judge_length_after_a_small_buffer(
-                rs, small_len.value, 256, "C_SignFinal", "CKM_SHA256_RSA_PKCS"
+                rs, small_len.value, size, "C_SignFinal", "CKM_SHA256_RSA_PKCS"
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

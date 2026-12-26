@@ -28,7 +28,7 @@ def _rs() -> SimpleNamespace:
 def _wire(
     monkeypatch: pytest.MonkeyPatch, *, sign: Any, verify: Any = lambda *a, **k: True
 ) -> None:
-    monkeypatch.setattr(ext, "gen_ec_keypair", lambda *a, **k: (1, 2))
+    monkeypatch.setattr(ext, "gen_nist_keypair_or_xfail", lambda *a, **k: (1, 2))
     monkeypatch.setattr(ext, "destroy_quietly", lambda *a, **k: None)
     monkeypatch.setattr(ext, "sign_single", sign)
     monkeypatch.setattr(ext, "verify_single", verify)

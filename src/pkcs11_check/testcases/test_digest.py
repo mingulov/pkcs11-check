@@ -20,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     digest_single_with_key,
-    gen_aes_key,
     import_secret_key,
     read_attributes,
 )
@@ -50,6 +49,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -379,7 +379,7 @@ class TestDigestKey:
             key_bytes = _digest_key_reference_or_record(
                 rs,
                 key,
-                expected_len=16,
+                expected_len=aes_len(key),
                 label="CKM_SHA256:C_DigestKey KAT (AES-128)",
             )
             if key_bytes is MISSING_ATTRIBUTE:
@@ -427,7 +427,7 @@ class TestDigestKey:
             key_bytes = _digest_key_reference_or_record(
                 rs,
                 key,
-                expected_len=16,
+                expected_len=aes_len(key),
                 label="CKM_SHA256:C_DigestKey KAT (data + key)",
             )
             if key_bytes is MISSING_ATTRIBUTE:
@@ -454,7 +454,7 @@ class TestDigestKey:
             key_bytes = _digest_key_reference_or_record(
                 rs,
                 key,
-                expected_len=32,
+                expected_len=aes_len(key),
                 label="CKM_SHA256:C_DigestKey KAT (AES-256)",
             )
             if key_bytes is MISSING_ATTRIBUTE:

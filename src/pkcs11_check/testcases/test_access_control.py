@@ -9,7 +9,7 @@ These catch real access control bugs in PKCS#11 modules.
 from __future__ import annotations
 
 from collections.abc import Callable
-from ctypes import byref, sizeof
+from ctypes import sizeof
 from typing import Any
 
 import pytest
@@ -22,6 +22,7 @@ from pkcs11_check.classification import (
     record_as,
     xfail_as,
 )
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
 )
@@ -34,9 +35,7 @@ from pkcs11_check.raw.pack import (
     attr_array,
     attr_bool,
     attr_template,
-    attr_ulong,
     mech_bytes,
-    mech_simple,
     template,
     template_from_dict,
 )
@@ -47,7 +46,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     find_objects,
-    gen_aes_key,
     read_attributes,
     set_attributes,
     unwrap_key,
@@ -56,7 +54,6 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
-    CK_OBJECT_HANDLE,
     CKA_ALLOWED_MECHANISMS,
     CKA_CLASS,
     CKA_COPYABLE,
@@ -86,7 +83,6 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKM_AES_CBC,
     CKM_AES_ECB,
-    CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKO_DATA,
     CKO_SECRET_KEY,
@@ -115,6 +111,7 @@ from pkcs11_check.testcases._further_session import (
 )
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, xfail_poor_code
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -1083,11 +1080,7 @@ def _comparable(value: Any) -> Any:
 def _gen_restricted_aes_key(rs: Any, *attributes: PackedAttribute) -> int:
     """Generate a session AES key; only a restricting list or template may be unknown (skip)."""
     _require_aes_keygen(rs)
-    tmpl = template(attr_ulong(CKA_VALUE_LEN, 16), attr_bool(CKA_TOKEN, False), *attributes)
-    handle = CK_OBJECT_HANDLE(0)
-    rv = rs.raw.C_GenerateKey(
-        rs.sh, mech_simple(CKM_AES_KEY_GEN).byref(), tmpl.ptr, tmpl.count, byref(handle)
-    )
+    rv, key = ask_for_aes_key(rs.raw, rs.sh, 128, attr_bool(CKA_TOKEN, False), *attributes)
     optional = (CKA_ALLOWED_MECHANISMS, CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE)
     if rv == CKR_ATTRIBUTE_TYPE_INVALID and any(
         item.attribute.type in optional for item in attributes
@@ -1102,7 +1095,7 @@ def _gen_restricted_aes_key(rs: Any, *attributes: PackedAttribute) -> int:
             expected=CKR_OK,
             actual=rv,
         )
-    return handle.value
+    return key
 
 
 def _destroy_all(rs: Any, *handles: int) -> None:
@@ -1149,6 +1142,7 @@ def _check_copies_keep_restriction(
     operation: str,
     mechanism: str,
     report_source_code: bool = True,
+    only_mechanism: int | None = None,
 ) -> None:
     """Compare the attributes and the effect of a restriction on a key and on its copies.
 
@@ -1158,6 +1152,9 @@ def _check_copies_keep_restriction(
     source that refuses with another code than the standard asks is a deviation of that key,
     recorded once; a copy that refuses with the same code keeps the restriction. A vendor code
     is always recorded: nobody can say whether it means the restriction.
+
+    ``only_mechanism`` is the one entry of the CKA_ALLOWED_MECHANISMS of the source. A source
+    that gives this list back and allows the forbidden use all the same contradicts itself.
     """
     context: dict[str, Any] = {"operation": operation, "mechanism": mechanism, "kind": "policy"}
     label = f"key with {', '.join(ATTR_NAMES[int(attribute)] for attribute in attributes)}"
@@ -1174,7 +1171,28 @@ def _check_copies_keep_restriction(
             label=f"{label}: use of a key without the restriction",
             holds_valid_key=True,
         )
-    if refused is None:
+    before = _read_or_record(rs, source, attributes, "source")
+    claimed: Any = MISSING_ATTRIBUTE
+    if refused is None and only_mechanism is not None and before is not None:
+        claimed = attr_or_record(
+            before,
+            CKA_ALLOWED_MECHANISMS,
+            inherit_mechanism=False,
+            label="CKA_ALLOWED_MECHANISMS on the source",
+        )
+    keeps_list = claimed is not MISSING_ATTRIBUTE and claimed == [only_mechanism]
+    if only_mechanism is not None and keeps_list:
+        record_as(
+            "self_contradiction",
+            label=f"{label}: forbidden use",
+            summary=(
+                f"{label}: the key says that only {ckm_name(only_mechanism)} is allowed, but "
+                f"{mechanism} completed (policy bypass)"
+            ),
+            actual=CKR_OK,
+            **context,
+        )
+    elif refused is None:
         record_as(
             "honest_deviation",
             label=f"{label}: not restricted",
@@ -1192,7 +1210,6 @@ def _check_copies_keep_restriction(
     elif report_source_code or is_vendor_defined_ckr(refused.rv):
         negative_rv_record(refused.rv, refusals, label=f"{label}: forbidden use", **context)
 
-    before = _read_or_record(rs, source, attributes, "source")
     for change, template_attrs in _COPY_CHANGES.items():
         label = f"C_CopyObject ({change}) of a restricted key"
         try:
@@ -1335,6 +1352,7 @@ class TestCopyKeepsRestrictions:
                 refusals=(CKR_MECHANISM_INVALID, CKR_KEY_FUNCTION_NOT_PERMITTED),
                 operation="C_EncryptInit",
                 mechanism="CKM_AES_CBC",
+                only_mechanism=int(CKM_AES_ECB),
             )
         finally:
             _destroy_all(rs, source, unrestricted)

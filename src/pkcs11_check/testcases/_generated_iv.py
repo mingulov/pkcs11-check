@@ -38,7 +38,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm_message_generated_nonce,
     mech_gcm_message_generated_iv,
 )
-from pkcs11_check.raw.recipes import to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -74,6 +74,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_with_known_value,
 )
 from pkcs11_check.testcases._message_operation import end_message, start_message
+from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, import_secret_key_negotiated
 
 IV_LEN = 12
@@ -272,7 +273,7 @@ def _no_import(function: str, code: str) -> None:
 
 
 def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
-    """An AES-256 key, and its value where it is known.
+    """An AES key of 256 bits or what the token has, and its value where it is known.
 
     A token that has only sensitive keys still gets the check: the outputs show a repeat
     without the value.
@@ -291,28 +292,57 @@ def make_key(rs: Any, case: AeadCase) -> tuple[int, bytes | None]:
 def key_with_value(
     rs: Any, key_type: int, attrs: dict[Any, Any], purpose: str, hidden_key: Callable[[], int]
 ) -> tuple[int, bytes | None]:
-    """A 32-byte key and its value: imported, else generated and read, else ``hidden_key``."""
-    ask_readable = False
-    try:
-        return secret_key_with_known_value(
-            rs,
-            lambda: import_secret_key_negotiated(
-                rs, key_type, KEY_VALUE, attrs=attrs, purpose=purpose, on_unsupported=_no_import
-            ),
-            key_type=key_type,
-            value=KEY_VALUE,
-            attrs=attrs,
-        )
-    except _NoImportError:
-        ask_readable = True
-    except CkrAssertionError as exc:
-        if not import_refused(exc):
-            raise  # otherwise a readable generated key was refused too
-    if ask_readable:
-        made = readable_key(rs, key_type=key_type, size=32, attrs=attrs)
-        if made is not None:
-            return made
-    return hidden_key(), None
+    """A key and its value: imported, else generated and read, else ``hidden_key``.
+
+    It has 32 bytes. An AES key has another size if the token does not make this one.
+    """
+
+    def known(size: int) -> tuple[int, bytes] | None:
+        value = KEY_VALUE[:size]
+        try:
+            return secret_key_with_known_value(
+                rs,
+                lambda: import_secret_key_negotiated(
+                    rs, key_type, value, attrs=attrs, purpose=purpose, on_unsupported=_no_import
+                ),
+                key_type=key_type,
+                value=value,
+                attrs=attrs,
+            )
+        except _NoImportError:
+            pass
+        except CkrAssertionError as exc:
+            if not import_refused(exc):
+                raise  # otherwise a readable generated key was refused too
+            return None
+        return readable_key(rs, key_type=key_type, size=size, attrs=attrs)
+
+    if int(key_type) != CKK_AES:
+        made = known(len(KEY_VALUE))
+        return (hidden_key(), None) if made is None else made
+    return aes_key_with_value(rs, 8 * len(KEY_VALUE), known, hidden_key)
+
+
+def aes_key_with_value(
+    rs: Any,
+    bits: int,
+    known: Callable[[int], tuple[int, bytes] | None],
+    hidden_key: Callable[[], int],
+) -> tuple[int, bytes | None]:
+    """An AES key of ``bits`` bits, or of a size that the token has, and its value if possible.
+
+    ``known`` gives a key of a number of bytes with its value, or None. Only the generation of
+    ``hidden_key`` tells whether the size was the reason, so ``known`` may get a second chance.
+    """
+    made = known(bits // 8)
+    if made is not None:
+        return made
+    key = hidden_key()
+    length = aes_len(key)
+    if length == bits // 8 or (made := known(length)) is None:
+        return key, None
+    destroy_quietly(rs.raw, rs.sh, key)
+    return made
 
 
 def _encrypt(

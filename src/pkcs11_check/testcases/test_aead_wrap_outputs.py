@@ -16,13 +16,7 @@ from pkcs11_check.raw.pack import (
     mech_gcm_wrap,
     mech_gcm_wrap_generated_iv,
 )
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_aes_key,
-    get_mechanism_info,
-    read_attributes,
-    wrap_key,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info, read_attributes, wrap_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -57,6 +51,7 @@ from pkcs11_check.testcases._generated_iv import (
     fill_pattern,
     wrong_wrap_iv,
 )
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     is_known_error,
     skip_if_mech_param_unsupported,
@@ -195,11 +190,11 @@ def _validate_value(
     return None
 
 
-def _is_trustworthy_value(value: Any) -> bool:
+def _is_trustworthy_value(value: Any, length: int) -> bool:
     """Return whether a recovered key value is safe to use as an equality oracle."""
     if value is MISSING_ATTRIBUTE:
         return False
-    return isinstance(value, bytes) and len(value) == 16
+    return isinstance(value, bytes) and len(value) == length
 
 
 def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
@@ -234,7 +229,7 @@ def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
         _validate_value(
             original,
             expected=None,
-            expected_len=16,
+            expected_len=aes_len(target),
             label=f"{mechanism}:target CKA_VALUE readback",
             mechanism=mechanism,
         )
@@ -255,12 +250,15 @@ class _WrapCase:
     mechanism: CKM
     buffer: str
     parameter: str
-    #: Parameters for C_WrapKey with a generator, and for C_UnwrapKey with a given IV.
-    generate: Callable[[CKG], PackedMechanism]
-    given: Callable[[bytes], PackedMechanism]
+    #: Parameters for C_WrapKey with a generator, and for C_UnwrapKey with a given IV. The
+    #: second argument is the length of the key to wrap.
+    generate: Callable[[CKG, int], PackedMechanism]
+    given: Callable[[bytes, int], PackedMechanism]
 
 
-def _target_records(case: _WrapCase, original: Any, start: int) -> list[C.Classification]:
+def _target_records(
+    case: _WrapCase, original: Any, start: int, length: int
+) -> list[C.Classification]:
     """What is wrong with the value of the target key; records since ``start`` count too."""
     label = f"{case.name}:target CKA_VALUE readback"
     mine = [record for record in C.get_records()[start:] if record.label == label]
@@ -274,7 +272,7 @@ def _target_records(case: _WrapCase, original: Any, start: int) -> list[C.Classi
     wrong = [record for record in mine if record.reason == "wrong_result"]
     if not wrong:
         mismatch = _validate_value(
-            original, expected=None, expected_len=16, label=label, mechanism=case.name
+            original, expected=None, expected_len=length, label=label, mechanism=case.name
         )
         wrong = [] if mismatch is None else [mismatch]
     return wrong
@@ -287,6 +285,7 @@ def _check_wrap(
     generator: CKG,
     wrap_h: int,
     original: Any,
+    length: int,
     first: Wrapped,
     again: Callable[[], Wrapped],
 ) -> list[C.Classification]:
@@ -330,7 +329,7 @@ def _check_wrap(
                     CKA_EXTRACTABLE: True,
                     CKA_SENSITIVE: False,
                 },
-                mech_param=case.given(made.iv),
+                mech_param=case.given(made.iv, length),
                 purpose=f"{case.name} generated-IV wrap roundtrip",
                 holds_valid_key=False,  # below: maybe the reported IV is the wrong one
             )
@@ -354,8 +353,8 @@ def _check_wrap(
                 destroy_quietly(rs.raw, rs.sh, unwrapped)
         mismatch = _validate_value(
             value,
-            expected=original if _is_trustworthy_value(original) else None,
-            expected_len=16,
+            expected=original if _is_trustworthy_value(original, length) else None,
+            expected_len=length,
             label=label,
             mechanism=case.name,
         )
@@ -373,11 +372,12 @@ def _check_generators(rs: Any, p11_config: Any, case: _WrapCase) -> None:
     try:
         start = len(C.get_records())
         wrap_h, target, original = _make_keys(rs, case.name)
-        results.extend(_target_records(case, original, start))
+        length = aes_len(target)
+        results.extend(_target_records(case, original, start, length))
         for generator in (CKG_GENERATE, CKG_GENERATE_RANDOM):
 
             def wrap(generator: CKG = generator) -> Wrapped:
-                params = case.generate(generator)
+                params = case.generate(generator, length)
                 fill_pattern(params, case.buffer)
                 output = wrap_key(rs.raw, rs.sh, wrap_h, target, case.mechanism, mech_param=params)
                 return Wrapped(params.buffer_bytes(case.buffer), output, params)
@@ -391,7 +391,7 @@ def _check_generators(rs: Any, p11_config: Any, case: _WrapCase) -> None:
                 refused[generator] = exc
                 continue
             results.extend(
-                _check_wrap(rs, p11_config, case, generator, wrap_h, original, first, wrap)
+                _check_wrap(rs, p11_config, case, generator, wrap_h, original, length, first, wrap)
             )
     finally:
         if wrap_h:
@@ -437,10 +437,10 @@ def test_gcm_wrap_generated_iv_roundtrip(
             CKM_AES_GCM,
             "iv",
             "pIv",
-            lambda generator: mech_gcm_wrap_generated_iv(
+            lambda generator, _length: mech_gcm_wrap_generated_iv(
                 CKM_AES_GCM, iv_len=IV_LEN, iv_generator=generator, aad=aad, tag_bits=128
             ),
-            lambda iv: mech_gcm_wrap(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
+            lambda iv, _length: mech_gcm_wrap(CKM_AES_GCM, iv, aad=aad, tag_bits=128),
         ),
     )
 
@@ -463,14 +463,16 @@ def test_ccm_wrap_generated_nonce_roundtrip(
             CKM_AES_CCM,
             "nonce",
             "pNonce",
-            lambda generator: mech_ccm_wrap_generated_nonce(
+            lambda generator, length: mech_ccm_wrap_generated_nonce(
                 CKM_AES_CCM,
-                data_len=16,
+                data_len=length,
                 nonce_len=IV_LEN,
                 nonce_generator=generator,
                 aad=aad,
                 mac_len=16,
             ),
-            lambda nonce: mech_ccm_wrap(CKM_AES_CCM, nonce, data_len=16, aad=aad, mac_len=16),
+            lambda nonce, length: mech_ccm_wrap(
+                CKM_AES_CCM, nonce, data_len=length, aad=aad, mac_len=16
+            ),
         ),
     )

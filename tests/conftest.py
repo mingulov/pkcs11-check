@@ -21,6 +21,7 @@ from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_terminal_summary_ci_part,
     pytest_testnodedown_ci_part,
 )
+from tests._fake_keys import give_fake_keys_a_size
 from tests._lost_worker_guard import (  # noqa: F401 -- pytest finds these hooks by name
     pytest_configure_node_lost_worker,
     pytest_sessionfinish_lost_worker,
@@ -143,6 +144,7 @@ def _every_fake_module_is_new() -> None:
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
+    from pkcs11_check.testcases._usable_sizes import reset_usable_sizes
     from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 
     known_state.forget_everything()
@@ -161,6 +163,7 @@ def _every_fake_module_is_new() -> None:
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()
+    reset_usable_sizes()
     reset_well_formed_cache()
     v30 = sys.modules.get("pkcs11_check.testcases.test_v30_session")
     if v30 is not None:
@@ -168,6 +171,28 @@ def _every_fake_module_is_new() -> None:
     chains = sys.modules.get("pkcs11_check.testcases.acvp.aes.base_runner_simple")
     if chains is not None:
         chains.reset_multipart_faults()
+
+
+@pytest.fixture
+def monkeypatch(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The one of pytest, but the keys of a fake generator have a size: see `_fake_keys`."""
+    give_fake_keys_a_size(monkeypatch)
+    return monkeypatch
+
+
+@pytest.fixture
+def usual_sizes(_every_fake_module_is_new: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The token has keys of the usual sizes, and a refusal is never about the size."""
+    from pkcs11_check.testcases import _usable_sizes as sizes
+
+    for kind, size in (
+        (sizes.AES, 128),
+        (sizes.AES, 256),
+        (sizes.RSA, 2048),
+        (sizes.EC, "secp256r1"),
+    ):
+        sizes.remember_size(kind, size, 0, "an earlier test")
+    monkeypatch.setattr(sizes, "_order", lambda _request, usual: [usual])
 
 
 @pytest.fixture(autouse=True)

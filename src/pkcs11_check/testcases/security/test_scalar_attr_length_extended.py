@@ -24,9 +24,7 @@ from ctypes import byref, sizeof
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
 
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     LengthArg,
@@ -38,7 +36,7 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.pack_mechanisms import mech_hkdf
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, wrap_key
+from pkcs11_check.raw.recipes import destroy_quietly, wrap_key
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -88,11 +86,13 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._ec_export import (
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
+from pkcs11_check.testcases._usable_sizes import AES, RSA, aes_len, gen_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     DATA_OBJECT,
@@ -255,16 +255,17 @@ class TestRsaModulusBitsInKeygen:
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not advertised")
+        bits = normal_size(rs, RSA)
         mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
         pub_tmpl = template(
-            attr_ulong(CKA_MODULUS_BITS, 2048),
+            attr_ulong(CKA_MODULUS_BITS, bits),
             attr_bool(CKA_TOKEN, False),
         )
         priv_tmpl = template(
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_PRIVATE, True),
         )
-        _storage = make_ulong_attr_with_length(pub_tmpl, 0, 2048, attr_len)
+        _storage = make_ulong_attr_with_length(pub_tmpl, 0, bits, attr_len)
         pub = CK_OBJECT_HANDLE(0)
         priv = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKeyPair(
@@ -514,7 +515,7 @@ class TestBoolOverlongInUnwrapCopy:
         key_tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_ulong(CKA_VALUE_LEN, 16),
+            attr_ulong(CKA_VALUE_LEN, aes_len(target)),
             attr_bool(CKA_ENCRYPT, False),
         )
         _storage = make_bool_attr_overlong(key_tmpl, 3)
@@ -573,7 +574,7 @@ class TestBoolOverlongInGenerateDerive:
             pytest.skip("CKM_AES_KEY_GEN not advertised")
         mech = mech_simple(CKM_AES_KEY_GEN)
         keygen_tmpl = template(
-            attr_ulong(CKA_VALUE_LEN, 32),
+            attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8),
             attr_bool(CKA_TOKEN, False),
             attr_bool(attr_type, False),
         )
@@ -616,7 +617,7 @@ class TestBoolOverlongInGenerateDerive:
             pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not advertised")
         mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
         pub_tmpl = template(
-            attr_ulong(CKA_MODULUS_BITS, 2048),
+            attr_ulong(CKA_MODULUS_BITS, normal_size(rs, RSA)),
             attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_VERIFY, True),
@@ -675,21 +676,18 @@ class TestBoolOverlongInGenerateDerive:
             pytest.skip("CKM_ECDH1_DERIVE not advertised")
         if not (rs.has_mechanism("EC_KEY_PAIR_GEN") or rs.has_mechanism("ECDSA_KEY_PAIR_GEN")):
             pytest.skip("EC_KEY_PAIR_GEN not advertised — cannot set up ECDH base key")
-        curve_oid = encode_named_curve_parameters("secp256r1")
         pub_a = priv_a = pub_b = priv_b = 0
         try:
-            pub_a, priv_a = gen_ec_keypair(
+            pub_a, priv_a = gen_nist_keypair(
                 rs.raw,
                 rs.sh,
-                curve_oid,
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
                 public_attrs={CKA_TOKEN: False},
                 needs=KeyUse.DERIVE,
             )
-            pub_b, priv_b = gen_ec_keypair(
+            pub_b, priv_b = gen_nist_keypair(
                 rs.raw,
                 rs.sh,
-                curve_oid,
                 private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
                 public_attrs={CKA_TOKEN: False},
                 needs=KeyUse.DERIVE,
@@ -697,7 +695,7 @@ class TestBoolOverlongInGenerateDerive:
             peer = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_b,
-                ec.SECP256R1(),
+                nist_curve(pub_b).host,
                 label="C_DeriveKey(ECDH1): malformed-template peer public key",
             )
             peer_point = select_ecdh_point_form(

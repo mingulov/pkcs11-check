@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bytes, mech_bytes, mech_simple
+from pkcs11_check.raw.pack import attr_bytes, mech_bytes
 from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm,
     mech_ecdh,
@@ -35,10 +35,7 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
-    gen_ec_keypair,
     gen_keypair,
-    gen_rsa_keypair,
     import_secret_key,
     read_attributes,
     sign_single,
@@ -75,7 +72,6 @@ from pkcs11_check.raw.types_std import (
     CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_MD5,
-    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_RSA_PKCS_OAEP,
     CKM_RSA_PKCS_PSS,
     CKM_SHA256,
@@ -101,13 +97,17 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
+    nist_curve,
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
+from pkcs11_check.testcases._usable_sizes import RSA, SIZES, gen_aes_key, normal_size, rsa_len
 from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -116,11 +116,7 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
     xfail_if_known_ckr,
 )
-from pkcs11_check.testcases.security._normal_keys import (
-    RSA_SIZES,
-    normal_size,
-    require_rsa_generation,
-)
+from pkcs11_check.testcases.security._normal_keys import require_rsa_generation
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess_per_test]
@@ -378,6 +374,7 @@ class TestGcmFullTagEnforcedOnVerify:
                     retry_on_buffer_too_small=True,
                 )
             except AssertionError as exc:
+                note_unverified_plaintext(exc, pt, mechanism="CKM_AES_GCM", function="C_Decrypt")
                 rv_on_reject = getattr(exc, "rv", None)
                 if rv_on_reject is None:
                     raise
@@ -794,7 +791,7 @@ class TestPssSaltLength:
 
         For 2048-bit RSA with SHA-256 (32-byte hash):
         max sLen = 256 - 32 - 2 = 222 bytes.
-        We use sLen = 255 which exceeds the limit.
+        We use one byte less than the modulus has, which exceeds the limit.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
@@ -809,12 +806,12 @@ class TestPssSaltLength:
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
         )
         try:
-            # max sLen = 256 - 32 - 2 = 222 for 2048-bit RSA / SHA-256
+            most, salt_len = rsa_len(pub) - 32 - 2, rsa_len(pub) - 1
             pss = mech_pss(
                 CKM_SHA256_RSA_PKCS_PSS,
                 hash_mech=CKM_SHA256,
                 mgf=CKG_MGF1_SHA256,
-                salt_len=255,
+                salt_len=salt_len,
             )
             data = b"PSS excessive salt test"
             try:
@@ -830,19 +827,19 @@ class TestPssSaltLength:
                 reject_or_classify(
                     exc,
                     (CKR_MECHANISM_PARAM_INVALID,),
-                    label="RSA-PSS sLen=255 exceeds the 2048/SHA-256 maximum of 222",
+                    label=f"RSA-PSS sLen={salt_len} exceeds the SHA-256 maximum of {most}",
                     kind="crypto",
                 )
                 return
             classify(
                 "accepted_invalid",
                 kind="crypto",
-                label="RSA-PSS sLen=255 exceeds the 2048/SHA-256 maximum of 222",
+                label=f"RSA-PSS sLen={salt_len} exceeds the SHA-256 maximum of {most}",
                 operation="C_Sign",
                 mechanism="CKM_SHA256_RSA_PKCS_PSS",
                 actual="CKR_OK",
                 expected=CKR_MECHANISM_PARAM_INVALID,
-                summary="RSA-PSS accepted invalid sLen=255, exceeding the maximum of 222",
+                summary=f"RSA-PSS accepted invalid sLen={salt_len} above the maximum of {most}",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -894,7 +891,7 @@ class TestXtsKeyValidation:
             return
         # Key was imported; try to use it
         try:
-            mech = mech_simple(CKM_AES_XTS)
+            mech = mech_bytes(CKM_AES_XTS, bytes(16))  # the data unit sequence number
             pt = b"C" * 32  # At least two blocks
             reject_exc: AssertionError | None = None
             try:
@@ -951,15 +948,17 @@ class TestRsaExponent:
         reject_exc: AssertionError | None = None
         pub = priv = 0
         try:
-            pub, priv = gen_rsa_keypair(rs.raw, rs.sh, RSA_SIZES[0], public_attrs=attrs)
+            pub, priv = gen_rsa_keypair(
+                rs.raw, rs.sh, SIZES[RSA][0], public_attrs=attrs, exact=True
+            )
         except AssertionError as exc:
             reject_exc = exc
         # Only these codes can mean the size. Any other one is judged as the answer it is.
         where = ""
         if isinstance(reject_exc, CkrAssertionError) and reject_exc.rv in _WEAK_PARAM_REJECT_RVS:
-            size = normal_size(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, RSA_SIZES)
-            if size != RSA_SIZES[0]:
-                refused = f"{RSA_SIZES[0]} bits: {ckr_name(reject_exc.rv)}"
+            size = normal_size(rs, RSA)
+            if size != SIZES[RSA][0]:
+                refused = f"{SIZES[RSA][0]} bits: {ckr_name(reject_exc.rv)}"
                 where = f" and {size} bits ({refused})"
                 note(
                     f"RSA keygen with public exponent e={exponent} was sent with {size} bits, "
@@ -967,7 +966,7 @@ class TestRsaExponent:
                     ComplianceLevel.STANDARD,
                 )
                 try:
-                    pub, priv = gen_rsa_keypair(rs.raw, rs.sh, size, public_attrs=attrs)
+                    pub, priv = gen_rsa_keypair(rs.raw, rs.sh, size, public_attrs=attrs, exact=True)
                     reject_exc = None
                 except AssertionError as exc:
                     reject_exc = exc
@@ -1060,11 +1059,9 @@ class TestEcPointValidation:
         if not rs.has_mechanism("ECDH1_DERIVE"):
             pytest.skip("ECDH1_DERIVE not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        pub, priv = gen_ec_keypair(
+        pub, priv = gen_nist_keypair(
             rs.raw,
             rs.sh,
-            curve_oid,
             private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
         )
         try:
@@ -1075,7 +1072,7 @@ class TestEcPointValidation:
             valid_point = read_conventional_ec_point_or_xfail(
                 rs,
                 pub,
-                ec.SECP256R1(),
+                nist_curve(pub).host,
                 label="CKM_ECDH1_DERIVE: invalid-point baseline",
             )
             selected_point = select_ecdh_point_form(
@@ -1085,7 +1082,9 @@ class TestEcPointValidation:
                     CKM_ECDH1_DERIVE, int(CKF_EC_UNCOMPRESS)
                 ),
             )
-            invalid_point = self._craft_invalid_point(selected_point, point_type)
+            invalid_point = self._craft_invalid_point(
+                selected_point, point_type, nist_curve(pub).host
+            )
 
             # crypto-correctness: deriving a shared secret from an
             # off-curve / infinity / truncated public point enables an
@@ -1274,12 +1273,13 @@ class TestEcPointValidation:
                 destroy_quietly(rs.raw, rs.sh, pub)
 
     @staticmethod
-    def _craft_invalid_point(valid_point: bytes, point_type: str) -> bytes:
+    def _craft_invalid_point(valid_point: bytes, point_type: str, curve: ec.EllipticCurve) -> bytes:
         """Craft an invalid EC point while preserving the selected SEC1 form.
 
         Args:
-            valid_point: Valid raw SEC1 point for P-256 (compressed or uncompressed).
+            valid_point: Valid raw SEC1 point (compressed or uncompressed).
             point_type: Type of invalidity to introduce.
+            curve: The curve of the point.
 
         Returns:
             Invalid point bytes.
@@ -1298,7 +1298,7 @@ class TestEcPointValidation:
                     modified[index] = original ^ delta
                     candidate = bytes(modified)
                     try:
-                        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), candidate)
+                        ec.EllipticCurvePublicKey.from_encoded_point(curve, candidate)
                     except ValueError:
                         return candidate
             raise ValueError("Unable to find a locally invalid mutation of the EC point")

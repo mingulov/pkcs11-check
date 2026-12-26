@@ -18,7 +18,6 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.bootstrap import (
     login_user,
 )
-from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, template
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -28,7 +27,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     find_objects,
-    gen_aes_key,
     gen_ec_keypair,
     gen_secret_key,
     read_attributes,
@@ -97,9 +95,10 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair, with_usable_curve
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
     EC_PUBLIC_KEY,
@@ -317,18 +316,21 @@ class TestCKADeriveOnEC:
     """
 
     def test_ec_keygen_with_derive(self, p11_raw_session: Any) -> None:
-        """EC P-256 keygen with CKA_DERIVE=True."""
+        """EC keygen with CKA_DERIVE=True."""
         rs = p11_raw_session
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key gen not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
         try:
             derive = {CKA_DERIVE: True}
-            with remembered_request(
-                rs.sh, int(CKM_EC_KEY_PAIR_GEN), curve_oid.hex(), None, templates=(None, derive)
-            ):
-                pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid, private_attrs=derive)
+
+            def generate(curve_oid: bytes) -> tuple[int, int]:
+                with remembered_request(
+                    rs.sh, int(CKM_EC_KEY_PAIR_GEN), curve_oid.hex(), None, templates=(None, derive)
+                ):
+                    return gen_ec_keypair(rs.raw, rs.sh, curve_oid, private_attrs=derive)
+
+            pub, priv = with_usable_curve(rs.raw, rs.sh, generate, "derive")
             assert priv != 0
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -985,17 +987,19 @@ class TestECDSATimingBasic:
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("ECDSA not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
-        try:
+        def generate(curve_oid: bytes) -> tuple[int, int]:
             with remembered_request(
                 rs.sh, int(CKM_EC_KEY_PAIR_GEN), curve_oid.hex(), None, templates=(None, None)
             ):
-                pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+                return gen_ec_keypair(rs.raw, rs.sh, curve_oid)
+
+        try:
+            pub, priv = with_usable_curve(rs.raw, rs.sh, generate, "sign")
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc,
                 KEYPAIR_RUNTIME_REJECT_RVS,
-                "ECDSA P-256 key generation is not operational",
+                "ECDSA key generation is not operational",
             )
             raise
 
@@ -1125,44 +1129,44 @@ class TestBoundaryLengthCrypto:
                     "RSA-PKCS encrypt of empty data rejected",
                 )
 
-            # Max data for RSA-2048 PKCS#1 v1.5: 245 bytes (256 - 11)
+            # Max data for PKCS#1 v1.5: 11 bytes less than the modulus, 245 for RSA-2048
+            most = rsa_len(pub) - 11
             try:
-                ct = encrypt_single(rs.raw, rs.sh, pub, CKM_RSA_PKCS, b"\x42" * 245)
+                ct = encrypt_single(rs.raw, rs.sh, pub, CKM_RSA_PKCS, b"\x42" * most)
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(
                     exc,
                     CIPHER_OP_RUNTIME_REJECT_RVS,
-                    "RSA-2048 PKCS#1 encrypt of max-length (245B) data rejected",
+                    f"RSA PKCS#1 encrypt of max-length ({most}B) data rejected",
                 )
             else:
-                if len(ct) != 256:
+                if len(ct) != rsa_len(pub):
                     fail_as(
                         "wrong_result",
                         kind="crypto",
-                        label="RSA-2048 PKCS#1 encrypt output length",
+                        label="RSA PKCS#1 encrypt output length",
                         actual=f"{len(ct)} bytes",
-                        expected="256 bytes",
-                        summary="RSA-2048 ciphertext is not 256 bytes",
+                        expected=f"{rsa_len(pub)} bytes",
+                        summary=f"RSA ciphertext is not {rsa_len(pub)} bytes",
                     )
 
-            # Over max - must reject. RSA-2048 PKCS#1 v1.5 max plaintext is 245
-            # bytes (256 - 11); 246 bytes is over-max and acceptance is a
+            # Over max - must reject. One byte more is over-max and acceptance is a
             # crypto-correctness break (accepted_invalid), not a silent pass.
             try:
-                encrypt_single(rs.raw, rs.sh, pub, CKM_RSA_PKCS, b"\x42" * 246)
+                encrypt_single(rs.raw, rs.sh, pub, CKM_RSA_PKCS, b"\x42" * (most + 1))
             except CkrAssertionError as exc:
                 reject_or_classify(
                     exc,
                     (CKR_DATA_LEN_RANGE, CKR_ARGUMENTS_BAD, CKR_ENCRYPTED_DATA_LEN_RANGE),
-                    label="RSA-PKCS over-max encrypt (246 bytes)",
+                    label=f"RSA-PKCS over-max encrypt ({most + 1} bytes)",
                     kind="crypto",
                 )
             else:
                 fail_as(
                     "accepted_invalid",
                     kind="crypto",
-                    label="RSA-PKCS over-max encrypt (246 bytes)",
-                    summary="RSA-PKCS accepted 246-byte plaintext (max 245 for RSA-2048)",
+                    label=f"RSA-PKCS over-max encrypt ({most + 1} bytes)",
+                    summary=f"RSA-PKCS accepted {most + 1}-byte plaintext (max {most})",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1321,7 +1325,7 @@ class TestMutexDeadlockRegression:
             for i in range(100):
                 data = f"rapid-sign-{i}".encode()
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-                assert len(sig) == 256
+                assert len(sig) == rsa_len(pub)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

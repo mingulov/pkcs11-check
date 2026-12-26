@@ -11,7 +11,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -354,6 +354,15 @@ _TIMEOUT_EXIT_CODE = 124
 # same lock -- a disarm that lands first always suppresses the exit.
 _timeout_disarm_lock = threading.Lock()
 
+# The timer above needs the interpreter lock. A call that keeps it for ever, for example after
+# the module broke the memory of Python, stops that timer too. This many seconds later a thread
+# of faulthandler, which needs no lock, dumps the stacks and ends the process with code 1. The
+# runner knows the time and takes that for the timeout (``child_progress.timeout_exit_was_due``).
+_SECOND_TIMER_DELAY = 10.0
+
+#: The error output of this process as it is before pytest captures it.
+_second_timer_output: IO[str] | None = None
+
 #: Where a node is in the results of its collector, and where the current test is in its file.
 _INDEX = pytest.StashKey[int]()
 _PLACE_OF_TEST = pytest.StashKey[list[int] | None]()
@@ -431,6 +440,23 @@ def _end_with_runner() -> None:
     threading.Thread(target=watch, name="pkcs11-check-runner-watch", daemon=True).start()
 
 
+def _open_second_timer_output() -> None:
+    global _second_timer_output
+    if sys.__stderr__ is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        copy = os.dup(sys.__stderr__.fileno())
+        _second_timer_output = os.fdopen(copy, "w", encoding="utf-8")
+
+
+def _start_second_timer(seconds: float) -> None:
+    if _second_timer_output is None:
+        return
+    seconds += _SECOND_TIMER_DELAY
+    child_progress.note_timeout_exit(seconds)
+    faulthandler.dump_traceback_later(seconds, exit=True, file=_second_timer_output)
+
+
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     """Arm our own timer for isolated child units; delegate for in-process runs.
 
@@ -438,6 +464,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     matters for `--isolation none`, where pytest.main() runs inside the CLI process: a
     self-exit there would skip results.json assembly and produce no output at all.
     """
+    device_gone.note_time_limit(settings.timeout)
     if not os.environ.get(UNIT_CHILD_ENV):
         if settings.method == "thread" and settings.timeout > 0:
             child_progress.note_timeout_exit(settings.timeout)
@@ -447,14 +474,18 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
     timer.daemon = True
     item._pkcs11_check_timeout_timer = timer
     timer.start()
+    _start_second_timer(settings.timeout)
     return True
 
 
 def pytest_timeout_cancel_timer(item: Any) -> bool | None:
+    device_gone.note_time_limit(None)
     timer = getattr(item, "_pkcs11_check_timeout_timer", None)
     if timer is None:
         return None
     timer.cancel()
+    if _second_timer_output is not None:
+        faulthandler.cancel_dump_traceback_later()
     with _timeout_disarm_lock:
         item._pkcs11_check_timeout_disarmed = True
         try:
@@ -696,6 +727,7 @@ def pytest_configure(config: pytest.Config) -> None:
     device_gone.begin()
     if os.environ.get(UNIT_CHILD_ENV):
         _end_with_runner()
+        _open_second_timer_output()
 
     if profile_user_fixture_enabled(config) or config.getoption("p11_module", default=None):
         # Local variables and arguments can be the PIN. The short style shows no arguments;

@@ -169,13 +169,36 @@ _VERIFY_FAIL_RVS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
 _MAX_MECHANISM_COUNT = 100_000
 
 
+class CutShort(bytes):
+    """The first bytes of a genuine value; ``whole`` is what the caller's buffer holds."""
+
+    whole: bytes
+
+
+def cut_short(genuine: bytes, length: int) -> CutShort:
+    """Declare only *length* bytes of *genuine*, and still put all of it in the buffer.
+
+    A module that reads past the declared length then finds the genuine rest and accepts it
+    every time, not by chance. ``to_ubyte_buf`` gives the buffer and ``len`` the length;
+    a copy or a slice of the value loses the rest.
+    """
+    assert 0 <= length < len(genuine), (length, len(genuine))
+    short = CutShort(genuine[:length])
+    short.whole = bytes(genuine)
+    return short
+
+
 def to_ubyte_buf(data: bytes) -> ctypes.Array[ctypes.c_ubyte]:
     """Convert bytes to a ctypes c_ubyte array.
 
     Uses ``from_buffer_copy`` so large payloads (AEAD plaintext, wrapped keys,
     signed data) copy at memcpy speed instead of per-byte Python conversion
     that ``(c_ubyte * N)(*data)`` would impose.
+
+    A value made by ``cut_short`` gets the buffer of the whole value.
     """
+    if isinstance(data, CutShort):
+        data = data.whole
     n = len(data)
     if n == 0:
         return (ctypes.c_ubyte * 0)()
@@ -529,6 +552,18 @@ _MAY_BE_ABOUT_THE_BUFFER = (
 )
 
 
+def _keep_output(refused: CkrAssertionError, function: str, buffer: Any) -> None:
+    """Keep what a refused decryption or wrap wrote: before the call the buffer was zero."""
+    if function in ("C_Decrypt", "C_WrapKey"):
+        refused.__dict__["output_left"] = bytes(buffer)
+
+
+def output_left_by(refused: BaseException | None) -> bytes:
+    """The output buffer of a refused C_Decrypt or C_WrapKey, empty after anything else."""
+    left = getattr(refused, "output_left", b"")
+    return left if isinstance(left, bytes) else b""
+
+
 def _two_call_output(
     raw: RawPKCS11,
     call_fn: str,
@@ -591,7 +626,11 @@ def _two_call_output(
             out_len = CK_ULONG(size)
             rv = fn(*args, out_buf, byref(out_len))
         _note_output_result(session, call_fn, rv)
-        expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+        try:
+            expect_rv(rv, CKR_OK, context=call_fn, operation=call_fn)
+        except CkrAssertionError as exc:
+            _keep_output(exc, call_fn, out_buf)
+            raise
         if out_len.value > len(out_buf):
             # N-003: CKR_OK claiming more bytes than capacity -- malformed
             # provider output. Surface it typed (with both lengths) instead
@@ -623,6 +662,7 @@ def _two_call_output(
         expect_rv(rv, CKR_OK, context=context, operation=call_fn)
     except CkrAssertionError as exc:
         exc.own_size = size
+        _keep_output(exc, call_fn, out_buf)
         raise
     if out_len.value > len(out_buf):
         # N-003: CKR_OK claiming more bytes than capacity -- malformed
@@ -2058,7 +2098,10 @@ class AttrReadResult(dict[int, Any]):
     CKR was -- CKR_OK with no value delivered. ``unproved_delivery`` holds
     attribute types whose read claimed success over an untouched fill
     pattern (R11-2): delivery unproved; bools omit fail-closed, while
-    non-bool values may decode with the mark; never silent.
+    non-bool values may decode with the mark; never silent. ``two_values``
+    holds those of them that were written twice in a row, with another
+    byte at the same place (see `_wrote_another_value`). Only a value that needs a second
+    read to prove its delivery is compared: no call is made for the comparison alone.
     An attribute type absent from the mapping and all channels is a plain
     absence with nothing observed for it at all -- callers must never
     invent a CKR for that case.
@@ -2069,6 +2112,7 @@ class AttrReadResult(dict[int, Any]):
         self.refusals: dict[int, AttrRefusal] = {}
         self.unavailable_without_ckr: set[int] = set()
         self.unproved_delivery: set[int] = set()
+        self.two_values: set[int] = set()
 
 
 # CK_RVs that mean "this attribute's value was not returned", per spec --
@@ -2114,6 +2158,8 @@ _PATTERN_PERIOD = 256
 _PATTERN_CHUNK = _PATTERN_PERIOD * 256
 _PATTERN_BLOCK = bytes((0xA5 + i) & 0xFF for i in range(_PATTERN_CHUNK))
 _PATTERN_BLOCK_ALT = bytes(b ^ 0xFF for b in _PATTERN_BLOCK)
+#: Larger than every key and certificate of the tests.
+_MOST_COMPARED = 16 * 1024
 
 
 def _fill_pattern(buf: Any, size: int, *, alternate: bool = False) -> None:
@@ -2145,6 +2191,19 @@ def _changed_byte_count(buf: Any, size: int, *, alternate: bool = False) -> int:
         if chunk != want:
             changed += sum(1 for a, b in zip(chunk, want) if a != b)
     return changed
+
+
+def _wrote_another_value(first: bytes, second: bytes) -> bool:
+    """Whether two reads in a row wrote different bytes at the same place of the value.
+
+    A byte that is not that of the fill was written: ``first`` was read over the usual pattern
+    and ``second`` over the other one. So what the module did not write proves nothing here.
+    """
+    fills = zip(_PATTERN_BLOCK, _PATTERN_BLOCK_ALT, strict=True)
+    return any(
+        one != other and one != fill and other != other_fill
+        for one, other, (fill, other_fill) in zip(first, second, fills, strict=False)
+    )
 
 
 def _digest_range(buf: Any, size: int) -> bytes:
@@ -2321,6 +2380,7 @@ def _merge_single_reread(
         result.unavailable_without_ckr.add(at)
     if at in single.unproved_delivery:
         result.unproved_delivery.add(at)
+    result.two_values |= single.two_values
     if single_proved:
         # B2: only all-zero template-like successes reach here --
         # nonzero decoded above, proven flat decoded earlier. Nothing
@@ -2421,6 +2481,7 @@ def _merge_success_reread(
         if at in single and ATTR_VALUE_TYPES.get(at, "bytes") != "bool":
             result[at] = single[at]
         result.unproved_delivery.add(at)
+        result.two_values |= single.two_values
         return
     if at not in single:
         # Unreached on current single-read machinery (a clean result
@@ -2452,7 +2513,7 @@ def read_attributes(
     raw_bool: bool = False,
     verify_delivery: bool = False,
     _alternate_fill: bool = False,
-    _baseline: tuple[bytes, int] | None = None,
+    _baseline: tuple[bytes, int, bytes] | None = None,
 ) -> AttrReadResult:
     """Read attribute values from an object.
 
@@ -2830,7 +2891,9 @@ def read_attributes(
                 # allocates its own -- the template holds only addresses,
                 # so dropping these names frees the provider buffer and the
                 # retry never holds two at once.
-                _retry_baseline = (_digest_range(buf, size), size)
+                # A value of the usual size is kept for one comparison.
+                _first = bytes(buf[:size]) if size <= _MOST_COMPARED else b""
+                _retry_baseline = (_digest_range(buf, size), size, _first)
                 del buf, buffers, tmpl, result
                 return read_attributes(
                     raw,
@@ -2860,6 +2923,9 @@ def read_attributes(
                 # Byte-stable retries skip the mark: identical bytes under
                 # both fills are proven genuine.
                 result.unproved_delivery.add(at)
+                if _baseline is not None and size == len(_baseline[2]):
+                    if _wrote_another_value(_baseline[2], bytes(buf[:size])):
+                        result.two_values.add(at)
                 vtype = ATTR_VALUE_TYPES.get(at, "bytes")
                 if vtype == "bool" and size == ctypes.sizeof(CK_BBOOL):
                     continue
@@ -4651,6 +4717,7 @@ __all__ = [
     "sign_multipart",
     "sign_recover_single",
     "sign_single",
+    "cut_short",
     "to_ubyte_buf",
     "unwrap_key",
     "unwrap_key_authenticated",

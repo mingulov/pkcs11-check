@@ -121,13 +121,11 @@ def _parse_attribute(line: str, *, case_id: str) -> dict[str, Any]:
         raise ValueError("attribute state is not a string")
     if state == "missing":
         keys = _EXPECTED_ATTR_KEYS
-    elif state == "present":
-        keys = _EXPECTED_ATTR_KEYS | {"value_len", "modulus_bits"}
     elif state == "malformed":
         keys = _EXPECTED_ATTR_KEYS | {"value_type", "value_repr"}
         if "value_len" in payload or "modulus_bits" in payload:
             keys |= {"value_len", "modulus_bits"}
-    elif state == "inconsistent":
+    elif state in {"present", "inconsistent"}:
         keys = _EXPECTED_ATTR_KEYS | {"value_len", "modulus_bits", "expected_bits"}
     else:
         raise ValueError("invalid attribute state")
@@ -142,7 +140,7 @@ def _parse_attribute(line: str, *, case_id: str) -> dict[str, Any]:
             raise ValueError("malformed attribute value_len is invalid")
         if type(payload.get("modulus_bits")) is not int or payload["modulus_bits"] < 0:
             raise ValueError("malformed attribute modulus_bits is invalid")
-    if state == "inconsistent" and (
+    if state in {"present", "inconsistent"} and (
         type(payload.get("expected_bits")) is not int or payload["expected_bits"] <= 0
     ):
         raise ValueError("attribute expected_bits is not positive")
@@ -979,7 +977,10 @@ def _check_protocol(
                 detail={"protocol": "rsa_attribute", **attr},
             )
         )
-    elif attr is not None and (attr.get("value_len") != 256 or attr.get("modulus_bits") != 2048):
+    elif attr is not None and (
+        attr["modulus_bits"] != attr["expected_bits"]
+        or 8 * attr["value_len"] != attr["expected_bits"]
+    ):
         semantic.append(
             C.record_as(
                 "wrong_result",
@@ -987,7 +988,7 @@ def _check_protocol(
                 label=label,
                 operation="C_GetAttributeValue",
                 mechanism=mechanism,
-                summary=f"{label}: RSA modulus is inconsistent with requested RSA-2048 key",
+                summary=f"{label}: RSA modulus is inconsistent with the requested size",
                 detail={"protocol": "rsa_attribute", **attr},
             )
         )

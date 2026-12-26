@@ -1,0 +1,439 @@
+"""Several processes use one token at the same time, as several applications do.
+
+This process loads the module, but does not call it. It starts the others (``_process_worker``),
+gives each command to all of them at the same moment, and collects the answers. No ``fork``: each
+one is a new interpreter with a module of its own, on each system.
+
+First one process does the work alone, then a second one joins: a module that serves one process
+only refuses here. Then all others start together. The child prints one line, ``RESULT:{...}``.
+
+A module may need seconds for each call, and serve one process after the other. What the first
+process needs tells how many processes and rounds fit in the time, and when a call hangs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from pkcs11_check.raw.types_std import (
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
+    CKR_OK,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_LOCKED,
+    CKR_SESSION_COUNT,
+    CKR_TOKEN_RESOURCE_EXCEEDED,
+    CKS_RO_PUBLIC_SESSION,
+    CKS_RO_USER_FUNCTIONS,
+    CKS_RW_PUBLIC_SESSION,
+    CKS_RW_USER_FUNCTIONS,
+)
+from pkcs11_check.testcases._probes._process_worker import ANSWER
+from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+
+#: A module may serve only so many applications.
+LIMITS = frozenset(
+    map(int, (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_SESSION_COUNT, CKR_TOKEN_RESOURCE_EXCEEDED))
+)
+_PUBLIC = (int(CKS_RO_PUBLIC_SESSION), int(CKS_RW_PUBLIC_SESSION))
+_USER = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
+#: A single call that takes longer than this hangs, unless one process alone waits so long too.
+_HANGS_AFTER_SECONDS = 20.0
+#: The work of a round may take so much longer than what the first process needed.
+_SPARE = 1.5
+#: About so many calls are made one after the other by two processes that do the most work.
+_ALL_CALLS = 90
+_PIN_REFUSED = tuple(map(int, (CKR_PIN_INCORRECT, CKR_PIN_LOCKED)))
+
+type Answer = dict[str, Any]
+
+
+class Process(Protocol):
+    def tell(self, *command: Any) -> None: ...
+
+    def hear(self, until: float) -> Answer: ...
+
+    def kill(self) -> None: ...
+
+
+class RealProcess:
+    """A worker, and a thread that waits for its answers."""
+
+    def __init__(self, command: list[str]) -> None:
+        self._process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+            errors="backslashreplace",
+        )
+        self._answers: queue.SimpleQueue[Answer] = queue.SimpleQueue()
+        self._listener = threading.Thread(target=self._listen, daemon=True)
+        self._listener.start()
+        self._asked = 0  # how often the answer to "how_long" is still to come
+
+    def _listen(self) -> None:
+        assert self._process.stdout is not None
+        with self._process.stdout as lines:
+            for line in lines:
+                if line.startswith(ANSWER):
+                    self._answers.put(json.loads(line.removeprefix(ANSWER)))
+        self._answers.put({"ended": self._process.wait()})
+
+    def tell(self, *command: Any) -> None:
+        assert self._process.stdin is not None
+        with contextlib.suppress(OSError):  # it has ended, and hear() tells how
+            # Not through the buffer: what nobody reads would stay there and fail again later.
+            os.write(self._process.stdin.fileno(), json.dumps(command).encode() + b"\n")
+
+    def hear(self, until: float) -> Answer:
+        """The answer to the last command, or ``late`` with the call that runs after ``until``."""
+        if (answer := self._next(until)) is None:
+            self.tell("how_long")
+            self._asked += 1
+            answer = self._next(time.monotonic() + 5.0, late=True)
+        return answer or {"late": "", "seconds": 0.0}
+
+    def _next(self, until: float, *, late: bool = False) -> Answer | None:
+        while True:
+            try:
+                answer = self._answers.get(timeout=max(0.0, until - time.monotonic()))
+            except queue.Empty:
+                return None
+            if "call" not in answer:
+                return answer
+            self._asked -= 1
+            if late and self._asked == 0:  # else it is about a command before this one
+                return {"late": answer["call"], "seconds": answer["seconds"]}
+
+    def kill(self) -> None:
+        self._process.kill()
+        self._process.wait()
+        assert self._process.stdin is not None
+        self._process.stdin.close()
+        self._listener.join(timeout=5.0)
+
+
+class StopError(Exception):
+    """Something was found, and to go on makes no sense."""
+
+
+class Group:
+    """The processes and what they saw."""
+
+    def __init__(self, start: Callable[[], Process], number: int, until: float) -> None:
+        self._start, self._number, self._until = start, number, until
+        self._limit = until - time.monotonic()
+        #: Nothing is known about the first process, so it gets half of the time for a call.
+        self._hangs_after = max(_HANGS_AFTER_SECONDS, self._limit / 2)
+        self._longest_call = 0.0
+        self.members: list[Process] = []
+        self.found: dict[str, Any] = {
+            "processes": 0,
+            "wrong": [],
+            "refused": [],
+            "ended": [],
+            "late": [],
+        }
+
+    def spawn(self, number: int) -> list[Process]:
+        new = [self._start() for _ in range(number)]
+        self.members += new
+        self.hear(new, "loaded")
+        return new
+
+    def hear(self, asked: list[Process], what: str) -> list[Answer]:
+        answers = [self._answer(process) for process in asked]
+        for answer in answers:
+            self._longest_call = max(self._longest_call, answer.get("longest", 0.0))
+            if "ended" in answer:
+                self.found["ended"].append([what, answer["ended"]])
+            elif "late" in answer:
+                hangs = answer["seconds"] >= self._hangs_after
+                self.found["late"].append([what, answer["late"], hangs])
+            elif "wrong" in answer:
+                self.found["wrong"].append(answer["wrong"])
+        if self.found["ended"] or self.found["late"] or self.found["wrong"]:
+            raise StopError
+        return answers
+
+    def _answer(self, process: Process) -> Answer:
+        """Wait as long as the calls of the process return and there is time."""
+        while True:
+            answer = process.hear(min(self._until, time.monotonic() + self._hangs_after))
+            if "late" not in answer or answer["seconds"] >= self._hangs_after:
+                return answer
+            if time.monotonic() >= self._until:
+                return answer
+
+    def raw_answers(self, asked: list[Process], *command: Any) -> list[Answer]:
+        """Give the command to all of them at once, and wait for all answers."""
+        for process in asked:
+            process.tell(*command)
+        return self.hear(asked, str(command[0]))
+
+    def all(self, asked: list[Process], *command: Any) -> list[Any]:
+        """The same, if each one has to succeed. Returns their values."""
+        answers = self.raw_answers(asked, *command)
+        if command[0] == "login":
+            self.count_logins(answers)
+        return self.values(answers)
+
+    def count_logins(self, answers: list[Answer]) -> None:
+        """After a refused C_Login: for how many processes does it work, one after the other?
+
+        A module may serve fewer processes, or not several at the same moment. A refused PIN
+        is not sent again.
+        """
+        refused = [answer["rv"] for answer in answers if answer.get("function") == "C_Login"]
+        if not refused:
+            return
+        self.found["served"] = [len(answers) - len(refused), len(answers)]
+        if any(rv in _PIN_REFUSED for rv in refused):
+            return
+        seen = {name: list(self.found[name]) for name in ("ended", "late", "wrong")}
+        served = 0
+        try:
+            self.raw_answers(self.members, "logout")
+            for process in self.members:
+                (answer,) = self.raw_answers([process], "login")
+                if "rv" in answer:
+                    self.found["one_by_one"] = [served, answer["function"], answer["rv"]]
+                    return
+                served += 1
+            self.found["one_by_one"] = [served]
+        except StopError:
+            self.found |= seen  # the refusal is the finding
+
+    def values(self, answers: list[Answer]) -> list[Any]:
+        refused = {(a["function"], a["rv"]) for a in answers if "rv" in a}
+        if refused:
+            self.found["refused"] += sorted(refused)
+            raise StopError
+        return [answer["value"] for answer in answers]
+
+    def expect_state(self, asked: list[Process], states: tuple[int, ...], text: str) -> None:
+        for state in self.all(asked, "state"):
+            if state not in states:
+                self.found["wrong"].append(f"{text}: C_GetSessionInfo tells the state {state}")
+                raise StopError
+
+    def _fit(self, start: float, alone: float, work: float, rounds: int, seconds: float) -> int:
+        """Choose the number of processes, and return that of rounds: 0 if there is no time.
+
+        ``start`` and ``alone`` are the seconds of the first process, and ``work`` is what each
+        one does in a round, compared with that. At worst one call runs at a time.
+        """
+
+        def cost(number: int, count: int) -> float:
+            once = work * number * alone
+            needed: float = _SPARE * ((2 * number - 1) * start + min(count * once, seconds + once))
+            return needed
+
+        left = self._until - time.monotonic()
+        counts: list[int] = [rounds, *range(min(rounds - 1, 9), 0, -1)]
+        choices = [(self._number, count) for count in counts]
+        choices += [(number, 1) for number in range(self._number - 1, 1, -1)]
+        for number, count in choices:
+            if cost(number, count) <= left:
+                if number < self._number:
+                    self.found["time_for"] = number
+                self._number = number
+                self._hangs_after = max(_HANGS_AFTER_SECONDS, 3 * number * self._longest_call)
+                return count
+        self.found["too_slow"] = start + alone + cost(2, 1)
+        return 0
+
+    def _is_slow_alone(self) -> bool:
+        """Whether the time was too short for the first process, although its calls return."""
+        found = self.found
+        if found["ended"] or found["wrong"] or any(hangs for _, _, hangs in found["late"]):
+            return False
+        if not found["late"]:
+            return False
+        found["late"] = []
+        found["too_slow"] = max(_ALL_CALLS * self._longest_call, 2 * self._limit)
+        return True
+
+    def begin(
+        self, alone: Callable[[Group, Process], None], work: float, rounds: int, seconds: float
+    ) -> int:
+        """Start all processes, and return the number of rounds for them.
+
+        0 if there are not two that can work at the same time, or if there is no time for it.
+        """
+        for name in ("first", "second"):
+            begun = time.monotonic()
+            try:
+                (process,) = self.spawn(1)
+                (answer,) = self.raw_answers([process], "start")
+            except StopError:
+                if name == "first":
+                    self._is_slow_alone()
+                raise
+            if "rv" in answer or "no_token" in answer:
+                self.found["one_process"] = [name, answer.get("function"), answer.get("rv")]
+                self.members.remove(process)
+                process.kill()
+                return 0
+            if name == "first":
+                started = time.monotonic()
+                try:
+                    alone(self, process)
+                except StopError:
+                    self.found["alone"] = not self._is_slow_alone()
+                    raise
+                took = time.monotonic() - started
+                rounds = self._fit(started - begun, took, work, rounds, seconds)
+                if not rounds:
+                    return 0
+        rest = self.spawn(self._number - 2)
+        for process, answer in zip(rest, self.raw_answers(rest, "start"), strict=True):
+            if answer.get("rv") in LIMITS:
+                self.found["limit"] = [answer["function"], answer["rv"]]
+                self.members.remove(process)
+                process.kill()
+            elif "rv" in answer or "no_token" in answer:
+                self.found["refused"].append(
+                    [answer.get("function", "C_GetSlotList"), answer.get("rv", int(CKR_OK))]
+                )
+        self.found["processes"] = len(self.members)
+        if self.found["refused"]:
+            raise StopError
+        return rounds
+
+
+# Each case has the work of one process alone, and then that of all of them.
+
+
+def _login_alone(group: Group, one: Process) -> None:
+    group.all([one], "log_in_and_out", 1, 0)
+    group.all([one], "look", 1, 0)
+
+
+def _login_together(group: Group, rounds: int, seconds: float) -> None:
+    end = time.monotonic() + seconds
+    for index in range(rounds):
+        if index and time.monotonic() > end:
+            break
+        group.all(group.members, "login")
+        group.expect_state(group.members, _USER, "after C_Login returned CKR_OK")
+        group.all(group.members, "logout")
+
+
+def _others_log_in(group: Group, rounds: int, seconds: float) -> None:
+    half = len(group.members) // 2
+    for process in group.members[:half]:
+        process.tell("log_in_and_out", rounds, seconds)
+    for process in group.members[half:]:
+        process.tell("look", rounds * 4, seconds)
+    answers = group.hear(group.members, "log_in_and_out, look")
+    group.count_logins(answers[:half])
+    group.values(answers)
+
+
+def _state_of_others(group: Group, _rounds: int, _seconds: float) -> None:
+    one, two, *others = group.members
+    group.expect_state(group.members, _PUBLIC, "before any login")
+    group.all([one], "login")
+    text = "another process logged in, and this one did not"
+    group.expect_state([two, *others], _PUBLIC, text)
+    group.all([two], "login")
+    group.expect_state(others, _PUBLIC, text)
+    group.all([one], "logout")
+    group.expect_state([two], _USER, "another process logged out, and this one did not")
+    group.expect_state([one, *others], _PUBLIC, "another process is logged in, and this one is not")
+    group.all([two], "logout")
+
+
+def _objects_alone(group: Group, one: Process) -> None:
+    group.all([one], "login")
+    group.all([one], "own_objects", 1, 0)
+
+
+def _own_objects(group: Group, rounds: int, seconds: float) -> None:
+    group.all(group.members[1:], "login")
+    names = group.all(group.members, "own_objects", rounds, seconds)
+    group.all(group.members[-1:], "expect_none", [name for some in names for name in some])
+
+
+def _one_is_killed(group: Group, rounds: int, seconds: float) -> None:
+    victim, witness, *_ = group.members
+    group.all([victim, witness], "login")
+    victim.tell("look", 10**6, 3600)
+    time.sleep(0.2)
+    victim.kill()
+    group.members.remove(victim)
+    group.all(group.members, "look", rounds, seconds)
+    group.expect_state([witness], _USER, "another process was killed, and this one had logged in")
+    group.all([witness], "logout")
+    (new,) = group.spawn(1)
+    group.all([new], "start")
+    group.all([new], "login")
+    group.expect_state([new], _USER, "after C_Login returned CKR_OK")
+
+
+type Alone = Callable[[Group, Process], None]
+type Together = Callable[[Group, int, float], None]
+#: case -> the two parts, and the calls of each process in a round compared with the first part.
+CASES: dict[str, tuple[Alone, Together, float]] = {
+    "login-together": (_login_alone, _login_together, 1.0),
+    "others-log-in": (_login_alone, _others_log_in, 2.0),
+    "state-of-others": (_login_alone, _state_of_others, 1.0),
+    "own-objects": (_objects_alone, _own_objects, 1.5),
+    "one-is-killed": (_login_alone, _one_is_killed, 1.5),
+}
+
+
+def run_case(
+    name: str,
+    start: Callable[[], Process],
+    *,
+    number: int,
+    rounds: int,
+    seconds: float,
+    limit: float,
+) -> dict[str, Any]:
+    alone, together, work = CASES[name]
+    group = Group(start, number, time.monotonic() + limit)
+    try:
+        if rounds := group.begin(alone, work, rounds, seconds):
+            together(group, rounds, seconds)
+            group.all(group.members, "end")
+    except StopError:
+        pass
+    finally:
+        for process in group.members:
+            process.kill()
+    return group.found
+
+
+def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    command = [sys.executable, "-u", "-m", f"{__package__}._process_worker", sys.argv[1]]
+    assert "_P11CHECK_PIN" in os.environ
+    found = run_case(
+        str(extra["case"]),
+        lambda: RealProcess(command),
+        number=int(extra["processes"]),
+        rounds=int(extra["rounds"]),
+        seconds=float(extra["seconds"]),
+        limit=float(extra["limit"]),
+    )
+    print("RESULT:" + json.dumps(found), flush=True)
+
+
+def main() -> None:
+    probe_main(_run, level=Level.LOAD)
+
+
+if __name__ == "__main__":
+    main()

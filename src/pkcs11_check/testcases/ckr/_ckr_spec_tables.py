@@ -2831,7 +2831,6 @@ CKR_KEYGEN: dict[str, CkrExpectation] = {
         # negative keygen probe; accept it as a clean reject (xfail, not fail). PC-6.
         compat_tuple=(*KEY_SIZE_ERRORS, CKR_FUNCTION_NOT_SUPPORTED),
         spec_ref="PKCS#11 v3.2",
-        allow_success=True,  # some modules accept AES key size 0 and non-standard sizes
     ),
     "genkey_template_incomplete": CkrExpectation(
         function="C_GenerateKey",

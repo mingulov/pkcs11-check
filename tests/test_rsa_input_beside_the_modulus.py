@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.testcases import _rsa_range
+from pkcs11_check.testcases import _oaep, _rsa_range
 from pkcs11_check.testcases import test_rsa_oaep as oaep
 from pkcs11_check.testcases import test_verify_signature as verify_signature
 from pkcs11_check.testcases.ckr import test_ckr_decrypt as ckr_decrypt
@@ -64,7 +64,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, test: Any, module: Module) -> str:
         """What a key with a large modulus makes: often above the modulus of another key."""
         return bytes([next(made)]) + bytes(255)
 
-    for place in (oaep, verify_signature, ckr_decrypt):
+    for place in (_oaep, oaep, verify_signature, ckr_decrypt):
         replace(
             monkeypatch,
             place,

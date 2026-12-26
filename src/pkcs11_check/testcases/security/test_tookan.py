@@ -27,7 +27,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
     import_secret_key,
     read_attributes,
     unwrap_key,
@@ -81,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases._asked_attributes import must_be_as_asked
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import (
     aes_cbc_encrypt,
@@ -91,6 +91,8 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
+from pkcs11_check.testcases._wrong_refusal import fail_if_key_came_out
 from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     classify_refusal,
@@ -315,7 +317,7 @@ class TestSensitivePreservation:
             # the CKA_SENSITIVE=True template (gen_aes_key_or_xfail above) is the
             # claim that the post-copy check is measured against.
             if sensitive_value is not MISSING_ATTRIBUTE:
-                assert sensitive_value is True
+                must_be_as_asked(sensitive_value, CKA_SENSITIVE, True)
 
             try:
                 copied = copy_object(
@@ -501,6 +503,7 @@ class TestWrapExtraction:
             try:
                 wrapped = wrap_key(rs.raw, rs.sh, wrap_key_h, target_h, CKM_AES_KEY_WRAP)
             except AssertionError as exc:
+                fail_if_key_came_out(exc, "C_WrapKey of a key that is not extractable")
                 if is_known_error(exc, _WRAP_EXTRACTION_PROTECTED_RVS):
                     return  # Module refused to wrap the protected key -- attack blocked.
                 xfail_if_known_ckr(
@@ -537,6 +540,7 @@ class TestWrapExtraction:
             try:
                 recovered = decrypt_single(rs.raw, rs.sh, wrap_key_h, CKM_AES_ECB, wrapped)
             except CkrAssertionError as exc:
+                fail_if_key_came_out(exc, "C_Decrypt of a wrapped, protected key")
                 reject_or_classify(
                     exc,
                     _WRAP_DECRYPT_BLOCKED_RVS,
@@ -718,6 +722,7 @@ class TestWrapExtraction:
                         mech_param=cbc_mech,
                     )
                 except AssertionError as exc:
+                    fail_if_key_came_out(exc, "C_WrapKey of a key that is not extractable")
                     if is_known_error(exc, _WRAP_EXTRACTION_PROTECTED_RVS):
                         return  # Module refused to wrap the non-extractable key — attack blocked.
                     xfail_if_known_ckr(
@@ -739,6 +744,7 @@ class TestWrapExtraction:
                         output_size_hint=len(wrapped),
                     )
                 except AssertionError as exc:
+                    fail_if_key_came_out(exc, "C_Decrypt of a wrapped, protected key")
                     rv = getattr(exc, "rv", None)
                     if rv is None:
                         raise
@@ -1458,6 +1464,7 @@ class TestExtractableDefaultThroughCopy:
                         try:
                             blob = wrap_key(rs.raw, rs.sh, wrapper, copy, CKM_AES_KEY_WRAP)
                         except CkrAssertionError as exc:
+                            fail_if_key_came_out(exc, label)
                             classify_rv_validity_or_none(
                                 exc.rv,
                                 label=label,

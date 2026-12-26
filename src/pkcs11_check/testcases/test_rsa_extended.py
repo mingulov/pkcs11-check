@@ -27,7 +27,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
     read_attributes,
     sign_single,
     verify_single,
@@ -70,6 +69,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -95,6 +95,10 @@ _RSA_KEYGEN_REJECT_RVS = KEYPAIR_RUNTIME_REJECT_RVS
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+#: The size of a pair from CKM_RSA_X9_31_KEY_PAIR_GEN: no other one is tried.
+_X931_BITS = 2048
 
 
 def _rsa_keypair(
@@ -257,7 +261,7 @@ class TestRSAX931:
                 xfail_if_known_ckr(exc, _RSA_OP_REJECT_RVS, "CKM_RSA_X9_31 sign not operational")
                 raise
 
-            assert len(sig) == 256  # 2048-bit RSA = 256 bytes
+            assert len(sig) == rsa_len(pub)
             n, e = _read_rsa_pubkey_numbers_or_xfail(rs, pub)
             assert_correct(
                 actual=verify_x931_signature(sig, e, n, message, "sha256"),
@@ -396,6 +400,7 @@ class TestRSAX931KeyPairGen:
                 sign=True,
                 encrypt=True,
                 mechanism=CKM_RSA_X9_31_KEY_PAIR_GEN,
+                bits=_X931_BITS,
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -418,7 +423,7 @@ class TestRSAX931KeyPairGen:
             )
             if modulus is not MISSING_ATTRIBUTE:
                 assert isinstance(modulus, bytes)
-                assert len(modulus) == 256  # 2048 bits = 256 bytes
+                assert len(modulus) == _X931_BITS // 8
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -436,6 +441,7 @@ class TestRSAX931KeyPairGen:
                 rs,
                 sign=True,
                 mechanism=CKM_RSA_X9_31_KEY_PAIR_GEN,
+                bits=_X931_BITS,
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -446,7 +452,7 @@ class TestRSAX931KeyPairGen:
         try:
             data = b"sign with X9.31-generated key"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert len(sig) == 256
+            assert len(sig) == _X931_BITS // 8
             result = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
             require_verified(result, mechanism=CKM_SHA256_RSA_PKCS)
         finally:
@@ -466,6 +472,7 @@ class TestRSAX931KeyPairGen:
                 rs,
                 encrypt=True,
                 mechanism=CKM_RSA_X9_31_KEY_PAIR_GEN,
+                bits=_X931_BITS,
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -934,7 +941,7 @@ class TestRSAOAEPTPM:
                 )
                 raise
 
-            assert len(ct) == 256  # 2048-bit RSA
+            assert len(ct) == rsa_len(pub)
             if ct == plaintext:
                 classify(
                     "wrong_result",
@@ -1005,7 +1012,7 @@ class TestRSAOAEPTPM:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_max_plaintext_size(self, p11_raw_session: Any) -> None:
-        """Encrypt the maximum-size plaintext for 2048-bit RSA OAEP.
+        """Encrypt the maximum-size plaintext for RSA OAEP.
 
         For OAEP with SHA-1 (TPM 1.1 default): max = k - 2*hLen - 2 = 256 - 42 = 214 bytes.
         """
@@ -1015,8 +1022,8 @@ class TestRSAOAEPTPM:
 
         pub, priv = _rsa_keypair(rs, encrypt=True)
         try:
-            # TPM 1.1 OAEP uses SHA-1 (hLen=20), so max plaintext = 256 - 2*20 - 2 = 214
-            max_plaintext = os.urandom(214)
+            # TPM 1.1 OAEP uses SHA-1 (hLen=20)
+            max_plaintext = os.urandom(rsa_len(pub) - 2 * 20 - 2)
 
             try:
                 ct = encrypt_single(

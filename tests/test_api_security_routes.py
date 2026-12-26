@@ -105,7 +105,7 @@ def _oracle(
         if rv is None and target == 2:
             rv = target_wrap_rv
         if rv is not None:
-            raise CkrAssertionError("C_WrapKey", rv)
+            raise CkrAssertionError("C_WrapKey", rv, "C_WrapKey")  # as expect_rv does
         return b"w" * 16
 
     def decrypt(_raw: Any, _sh: int, _key: int, mech: int, _data: bytes, **_kw: Any) -> bytes:
