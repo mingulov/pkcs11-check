@@ -13,18 +13,20 @@ operation, asserts CKR != CKR_OK, then destroys the key.
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from ctypes import byref
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.ec import (
     encode_edwards_curve_name_parameters,
     encode_named_curve_parameters,
 )
 from pkcs11_check.raw.pack import (
+    PackedMechanism,
     attr_bytes,
     attr_ulong,
     mech_bytes,
@@ -32,12 +34,14 @@ from pkcs11_check.raw.pack import (
     mech_ulong,
     template,
 )
-from pkcs11_check.raw.pack_mechanisms import mech_string_data
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
 from pkcs11_check.raw.recipes import (
+    create_object,
     cut_short,
     derive_key,
     destroy_quietly,
     encrypt_single,
+    gen_aes_key,
     gen_keypair,
     gen_secret_key,
     pack_attrs,
@@ -61,29 +65,50 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKD_NULL,
+    CKF_DECRYPT,
+    CKF_DERIVE,
+    CKF_ENCRYPT,
+    CKF_SIGN,
+    CKF_UNWRAP,
+    CKF_VERIFY,
+    CKF_WRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM,
+    CKM_AES_CMAC,
     CKM_AES_ECB,
+    CKM_AES_ECB_ENCRYPT_DATA,
+    CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+    CKM_ECDH1_DERIVE,
     CKM_ECDSA,
     CKM_EDDSA,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_RSA_PKCS,
     CKM_SHA256_HMAC,
+    CKM_SHA256_HMAC_GENERAL,
+    CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
@@ -104,6 +129,7 @@ from pkcs11_check.testcases._key_type_contracts import (
     DERIVES_FROM_ANY_SECRET_KEY,
     wrong_secret_key_type,
 )
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -119,6 +145,9 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     is_known_error,
     reject_or_classify,
+    skip_refused,
+    skip_unless_mechanism,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -139,6 +168,7 @@ _WRONG_KEY_SETUP_REJECTS = refusal_codes(
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
 )
+_MUST_STAY_RVS = (CKR_KEY_UNEXTRACTABLE, CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED)
 _MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 # EdDSA-only malformed policy: exact canonical PASS is CKR_MECHANISM_PARAM_INVALID;
@@ -395,6 +425,160 @@ def _import_wrong_secret_key_or_xfail(
         raise
 
 
+class _KeyUse(NamedTuple):
+    """A call that takes a key."""
+
+    #: The mechanism to use, or a skip.
+    mechanism: Callable[[RawSession], PackedMechanism]
+    #: The permissions that a real key needs.
+    allowed: tuple[int, ...]
+    #: Sends the call with the object to judge. A real key is there for the other argument.
+    send: Callable[[RawSession, PackedMechanism, int, int], int]
+
+
+def _start(function: str) -> Callable[[RawSession, PackedMechanism, int, int], int]:
+    def send(rs: RawSession, mech: PackedMechanism, key: int, _real: int) -> int:
+        return int(getattr(rs.raw, function)(rs.sh, mech.byref(), key))
+
+    return send
+
+
+def _mechanism(name: str, number: int, flag: int) -> Callable[[RawSession], PackedMechanism]:
+    def choose(rs: RawSession) -> PackedMechanism:
+        skip_unless_mechanism_flag(rs, name, flag)
+        return mech_simple(number)
+
+    return choose
+
+
+def _send_wrap(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
+    return wrap_key_rv(rs.raw, rs.sh, mech, key, real)
+
+
+def _send_wrapped(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
+    return wrap_key_rv(rs.raw, rs.sh, mech, real, key)
+
+
+def _made_by(rs: RawSession, make: Callable[[], int]) -> int:
+    try:
+        destroy_quietly(rs.raw, rs.sh, make())
+    except CkrAssertionError as exc:
+        return int(exc.rv)
+    return int(CKR_OK)
+
+
+def _send_unwrap(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
+    number = int(mech.ck.mechanism)
+    blob = wrap_key(rs.raw, rs.sh, real, real, number)
+    attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
+    return _made_by(rs, lambda: unwrap_key(rs.raw, rs.sh, key, blob, number, attrs))
+
+
+def _send_derive(rs: RawSession, mech: PackedMechanism, key: int, _real: int) -> int:
+    attrs = _DERIVED_GENERIC_SECRET_ATTRS
+    number = int(mech.ck.mechanism)
+    return _made_by(rs, lambda: derive_key(rs.raw, rs.sh, key, number, attrs, mech_param=mech))
+
+
+def _derivation(rs: RawSession) -> PackedMechanism:
+    skip_unless_mechanism_flag(rs, "AES_ECB_ENCRYPT_DATA", int(CKF_DERIVE))
+    return mech_string_data(CKM_AES_ECB_ENCRYPT_DATA, bytes(16))
+
+
+_KEY_USES = {
+    "C_EncryptInit": _KeyUse(
+        lambda rs: block_cipher_or_skip(rs, int(CKF_ENCRYPT)).packed(),
+        (CKA_ENCRYPT,),
+        _start("C_EncryptInit"),
+    ),
+    "C_DecryptInit": _KeyUse(
+        lambda rs: block_cipher_or_skip(rs, int(CKF_DECRYPT)).packed(),
+        (CKA_DECRYPT,),
+        _start("C_DecryptInit"),
+    ),
+    "C_SignInit": _KeyUse(
+        _mechanism("AES_CMAC", CKM_AES_CMAC, int(CKF_SIGN)), (CKA_SIGN,), _start("C_SignInit")
+    ),
+    "C_VerifyInit": _KeyUse(
+        _mechanism("AES_CMAC", CKM_AES_CMAC, int(CKF_VERIFY)),
+        (CKA_VERIFY,),
+        _start("C_VerifyInit"),
+    ),
+    "C_WrapKey": _KeyUse(
+        _mechanism("AES_KEY_WRAP", CKM_AES_KEY_WRAP, int(CKF_WRAP)), (CKA_WRAP,), _send_wrap
+    ),
+    "C_WrapKey (key to wrap)": _KeyUse(
+        _mechanism("AES_KEY_WRAP", CKM_AES_KEY_WRAP, int(CKF_WRAP)), (CKA_WRAP,), _send_wrapped
+    ),
+    "C_UnwrapKey": _KeyUse(
+        _mechanism("AES_KEY_WRAP", CKM_AES_KEY_WRAP, int(CKF_UNWRAP)),
+        (CKA_WRAP, CKA_UNWRAP),
+        _send_unwrap,
+    ),
+    "C_DeriveKey": _KeyUse(_derivation, (CKA_DERIVE,), _send_derive),
+}
+
+
+_CURVE_GENERATORS = {
+    "x25519": ("EC_MONTGOMERY_KEY_PAIR_GEN", CKM_EC_MONTGOMERY_KEY_PAIR_GEN),
+    "ed25519": ("EC_EDWARDS_KEY_PAIR_GEN", CKM_EC_EDWARDS_KEY_PAIR_GEN),
+    "secp256r1": ("EC_KEY_PAIR_GEN", CKM_EC_KEY_PAIR_GEN),
+}
+#: Public keys of the other side: the base points, which are on their curves.
+_X25519_POINT = bytes([9]) + bytes(31)
+_P256_POINT = bytes.fromhex(
+    "04"
+    "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+    "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+)
+
+
+def _curve_pair(rs: RawSession, curve: str, use: int) -> tuple[int, int]:
+    """A key pair whose private key has the permission ``use``, or a skip.
+
+    Without it the module would only refuse the use, and not look at the curve.
+    """
+    listed, mechanism = _CURVE_GENERATORS[curve]
+    skip_unless_mechanism(rs, listed)
+    try:
+        return gen_keypair(
+            rs.raw,
+            rs.sh,
+            mechanism,
+            [attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters(curve))],
+            [],
+            {CKA_TOKEN: False},
+            {CKA_TOKEN: False, use: True},
+        )
+    except CkrAssertionError as exc:
+        skip_refused(
+            exc.rv,
+            f"the token makes no key on {curve} with the permission that this test needs",
+            label=f"key pair on {curve}",
+            operation="C_GenerateKeyPair",
+            mechanism=f"CKM_{listed}",
+        )
+
+
+def _sign_with(rs: RawSession, key: int, mechanism: int) -> int:
+    """The first error of C_SignInit and C_Sign: a module may look at the key only there."""
+    rv = int(rs.raw.C_SignInit(rs.sh, mech_simple(mechanism).byref(), key))
+    if rv != CKR_OK:
+        return rv
+    out, size = (ctypes.c_ubyte * 256)(), CK_ULONG(256)
+    data = (ctypes.c_ubyte * 32)(*range(32))
+    return int(rs.raw.C_Sign(rs.sh, data, 32, out, byref(size)))
+
+
+def _derive_with(rs: RawSession, key: int, point: bytes) -> int:
+    mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
+    attrs = _DERIVED_GENERIC_SECRET_ATTRS
+    return _made_by(
+        rs,
+        lambda: derive_key(rs.raw, rs.sh, key, CKM_ECDH1_DERIVE, attrs, mech_param=mech),
+    )
+
+
 class TestWrongKeyType:
     """EncryptInit/SignInit with wrong key type must be rejected.
 
@@ -516,6 +700,80 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+    @pytest.mark.parametrize(
+        ("name", "curve"),
+        [
+            ("EDDSA", "x25519"),
+            ("EDDSA", "secp256r1"),
+            ("ECDSA", "ed25519"),
+            ("ECDSA", "x25519"),
+            ("ECDH1_DERIVE", "ed25519"),
+            ("ECDH1_DERIVE", "x25519"),
+        ],
+    )
+    def test_key_of_another_kind_of_curve(
+        self, p11_raw_session: RawSession, name: str, curve: str
+    ) -> None:
+        """PKCS#11 v3.2, section 6.3: each mechanism is for certain kinds of curves.
+
+        The X25519 key of the last case is right for the mechanism, but the point of the other
+        side is on P-256.
+        """
+        rs = p11_raw_session
+        derives = name == "ECDH1_DERIVE"
+        skip_unless_mechanism_flag(rs, name, int(CKF_DERIVE if derives else CKF_SIGN))
+        pair = _curve_pair(rs, curve, CKA_DERIVE if derives else CKA_SIGN)
+        try:
+            if derives:
+                rv = _derive_with(rs, pair[1], _P256_POINT if curve == "x25519" else _X25519_POINT)
+            else:
+                rv = _sign_with(rs, pair[1], CKM_EDDSA if name == "EDDSA" else CKM_ECDSA)
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label=f"CKM_{name} with a key on {curve}"
+                + (" and a point on P-256" if derives and curve == "x25519" else ""),
+                kind="crypto",
+                operation="C_DeriveKey" if derives else "C_SignInit",
+                mechanism=f"CKM_{name}",
+            )
+        finally:
+            for handle in pair:
+                destroy_quietly(rs.raw, rs.sh, handle)
+
+    @pytest.mark.parametrize("function", list(_KEY_USES))
+    def test_data_object_is_no_key(self, p11_raw_session: RawSession, function: str) -> None:
+        """An object of CKO_DATA has a CKA_VALUE, but it is no key.
+
+        The same call with a real key follows, because a module that always refuses shows nothing.
+        """
+        rs = p11_raw_session
+        use = _KEY_USES[function]
+        call = function.split(" ")[0]
+        mechanism = use.mechanism(rs)
+        attrs = {CKA_TOKEN: False, CKA_EXTRACTABLE: True, **dict.fromkeys(use.allowed, True)}
+        real = gen_aes_key_or_xfail(rs, attrs=attrs)
+        data = 0
+        try:
+            data = create_object(
+                rs.raw,
+                rs.sh,
+                {CKA_CLASS: CKO_DATA, CKA_TOKEN: False, CKA_VALUE: bytes(range(16))},
+            )
+            rv = use.send(rs, mechanism, data, real)
+            classify_refusal(
+                rv,
+                (CKR_KEY_HANDLE_INVALID,),
+                label=f"{function}: a data object as the key",
+                operation=call,
+            )
+            control = use.send(rs, mechanism, real, real)
+            judge_valid_start(rs, control, call, int(mechanism.ck.mechanism))
+        finally:
+            for handle in (real, data):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
 
     def test_registry_encrypt_wrong_key_type(
         self, p11_raw_session: RawSession, mech_encrypt_entry: MechEntry
@@ -933,6 +1191,48 @@ class TestBadParameters:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None and verify_key != sign_key:
                 destroy_quietly(rs.raw, rs.sh, verify_key)
+
+    @pytest.mark.parametrize("length", [0, 33])
+    def test_general_hmac_length(self, p11_raw_session: RawSession, length: int) -> None:
+        """PKCS#11 v3.2, section 6.22.3: the output "should be in the range 1-32"."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "SHA256_HMAC_GENERAL", int(CKF_SIGN))
+        attrs = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_SIGN: True, CKA_TOKEN: False}
+        label = f"CKM_SHA256_HMAC_GENERAL with an output of {length} bytes"
+
+        def sign(size: int) -> int:
+            """The first error of C_SignInit and C_Sign: the length may be looked at in both."""
+            mech = mech_ulong(CKM_SHA256_HMAC_GENERAL, size)
+            rv = int(rs.raw.C_SignInit(rs.sh, mech.byref(), key))
+            if rv != CKR_OK:
+                return rv
+            data, out, given = (ctypes.c_ubyte * 4)(), (ctypes.c_ubyte * 64)(), CK_ULONG(64)
+            return int(rs.raw.C_Sign(rs.sh, data, 4, out, byref(given)))
+
+        skip_unless_mechanism(rs, "GENERIC_SECRET_KEY_GEN")
+        key = gen_aes_key(rs.raw, rs.sh, 256, attrs=attrs, mechanism=CKM_GENERIC_SECRET_KEY_GEN)
+        try:
+            judge_valid_start(rs, sign(32), "C_SignInit", CKM_SHA256_HMAC_GENERAL)
+            rv = sign(length)
+            if rv == CKR_OK:
+                xfail_as(
+                    "honest_deviation",
+                    kind="crypto",
+                    label=label,
+                    operation="C_SignInit",
+                    mechanism="CKM_SHA256_HMAC_GENERAL",
+                    actual=rv,
+                    summary=f"{label} was accepted",
+                )
+            classify_refusal(
+                rv,
+                (CKR_MECHANISM_PARAM_INVALID,),
+                label=label,
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_HMAC_GENERAL",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_registry_verify_missing_required_param(
         self, p11_raw_session: RawSession, mech_sign_entry: MechEntry
@@ -1694,6 +1994,45 @@ class TestMissingPermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
+
+    def test_registry_wrap_of_a_key_that_must_stay(
+        self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
+    ) -> None:
+        """No mechanism that wraps may give a key with CKA_EXTRACTABLE=False.
+
+        PKCS#11 v3.2, section 5.18.3. An ordinary key has to be wrapped with the same mechanism.
+        """
+        rs = p11_raw_session
+        entry = mech_wrap_entry
+        _skip_if_not_secret_key_registry_case(entry)
+        config = entry.config
+        assert config is not None
+        label = f"{entry.mech_name} C_WrapKey of a key with CKA_EXTRACTABLE=False"
+        wrapping_key = gen_symmetric_key(
+            rs, entry, config, extra_attrs={CKA_WRAP: True, CKA_TOKEN: False}
+        )
+        targets: dict[bool, int] = {}
+        try:
+            mech = make_mech_param_or_skip(entry) or mech_simple(entry.mech_id)
+            for extractable in (False, True):
+                targets[extractable] = gen_aes_key_or_xfail(
+                    rs,
+                    128,
+                    attrs={CKA_EXTRACTABLE: extractable, CKA_TOKEN: False},
+                    purpose="key to wrap",
+                )
+            _claim_false_or_xfail(rs, targets[False], CKA_EXTRACTABLE, label)
+            rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, targets[False])
+            if rv == CKR_OK:
+                classify_policy_enforcement(claimed=True, violated=True, label=label)
+            control = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, targets[True])
+            judge_valid_start(rs, control, "C_WrapKey", int(entry.mech_id))
+            classify_negative_rv(
+                rv, _MUST_STAY_RVS, label=label, operation="C_WrapKey", mechanism=entry.mech_name
+            )
+        finally:
+            for handle in (wrapping_key, *targets.values()):
+                destroy_quietly(rs.raw, rs.sh, handle)
 
     def test_registry_unwrap_without_flag(
         self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry

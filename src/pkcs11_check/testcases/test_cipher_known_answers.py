@@ -280,86 +280,34 @@ AES_CTR = (
 
 
 def _chacha20_case(
-    name: str,
-    source: str,
-    nonce: bytes,
-    counter: int,
-    counter_bits: Literal[32, 64],
-    keystream: str,
+    name: str, nonce: bytes, counter: int, counter_bits: Literal[32, 64]
 ) -> CipherCase:
-    expected = _hex(keystream)
-    return CipherCase(
-        name,
-        source,
-        CKM_CHACHA20,
-        CKK_CHACHA20,
-        bytes(32),
-        lambda: mech_chacha20(CKM_CHACHA20, nonce, counter, counter_bits),
-        bytes(len(expected)),
-        expected,
-    )
-
-
-_WYCHEPROOF = "Wycheproof chacha20_counter_test.json"
-CHACHA20 = (
-    _chacha20_case(
-        "ChaCha20-32-bits-to-the-end",
-        f"{_WYCHEPROOF} tcId 35",
-        bytes(12),
-        2**32 - 2,
-        32,
-        "032cc123482c31711f94c941af5ab1f4155784332ed5348fe79aec5ead4c06c3"
-        "f13c280d8cc49925e4a6a5922ec80e13a4cdfa840c70a1427a3cb699166991a5"
-        "ace4cd09e294d1912d4ad205d06f95d9c2f2bfcf453e8753f128765b62215f4d"
-        "92c74f2f626c6a640c0b1284d839ec81f1696281dafc3e684593937023b58b1d",
-    ),
-    _chacha20_case(
-        "XChaCha20-carry-32",
-        f"{_WYCHEPROOF} tcId 7",
-        bytes(24),
-        2**32 - 2,
-        64,
-        "347f6b183c05b876222d3f3ddcaea04418d45d11a1d532ffa9954a649885c26e"
-        "7f4e8c63476193b9be331495aa17b678fd792c616d167d09335674bafe4e9172"
-        "b95212612451119424ff54b88064f035a0ef69b53a28c634b679ebf6b319c548"
-        "3769a7f22742571d18b0e2faebb1df1ca70225752d4f68f24ad58a4d2dc5c32b",
-    ),
-    _chacha20_case(
-        "XChaCha20-64-bits-to-the-end",
-        f"{_WYCHEPROOF} tcId 21",
-        bytes(24),
-        2**64 - 2,
-        64,
-        "d5bb6f1da1ca5acc1b841af1809f0241ac1bb523c70def8480b06f5a19d17589"
-        "b960f3f15269afdc0f051991930aa59502adc50da2e91a1c1c8adbb10ef6c454"
-        "0edc309d13c5a1acd1698335fb5e24f615d749ebcd7e9d5262835c906442eb5f"
-        "1eef3d24cd0d63cb02f1df74bd1de2551f8588044545f0212d267431a80990f9",
-    ),
-)
-
-
-def _original_chacha20(counter: int) -> CipherCase:
-    """The variant with a nonce of 8 bytes, block by block with `cryptography`."""
-    nonce, text = bytes(range(8)), _SP800_38A_TEXT * 2
+    """Two blocks, each made alone with `cryptography`, so no counter has to carry there."""
+    text = _SP800_38A_TEXT * 2
 
     def block(number: int) -> bytes:
-        start = (counter + number).to_bytes(8, "little") + nonce
+        start = (counter + number).to_bytes(counter_bits // 8, "little") + nonce
         cipher = Cipher(algorithms.ChaCha20(bytes(32), start), None).encryptor()
         return cipher.update(text[64 * number : 64 * (number + 1)])
 
     return CipherCase(
-        "ChaCha20-original-carry-32",
+        name,
         "ChaCha20 of `cryptography`",
         CKM_CHACHA20,
         CKK_CHACHA20,
         bytes(32),
-        lambda: mech_chacha20(CKM_CHACHA20, nonce, counter, 64),
+        lambda: mech_chacha20(CKM_CHACHA20, nonce, counter, counter_bits),
         text,
         block(0) + block(1),
     )
 
 
-COUNTERS = (*AES_CTR, *CHACHA20, _original_chacha20(2**32 - 1))
+#: More of them, also for XChaCha20: ``wycheproof/test_wycheproof_chacha_counter.py``.
+CHACHA20 = (
+    _chacha20_case("ChaCha20-32-bits-to-the-end", bytes(12), 2**32 - 2, 32),
+    _chacha20_case("ChaCha20-original-carry-32", bytes(range(8)), 2**32 - 1, 64),
+)
+COUNTERS = (*AES_CTR, *CHACHA20)
 
 _GCM_AAD = _hex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
 _CHACHA_AAD = _hex("50515253c0c1c2c3c4c5c6c7")

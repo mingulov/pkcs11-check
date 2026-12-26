@@ -30,10 +30,11 @@ from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_oaep_source_contradiction
 from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
+    CKF_DECRYPT,
     CKG,
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
@@ -41,12 +42,15 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
 )
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
@@ -58,9 +62,13 @@ from pkcs11_check.testcases._param_fidelity import (
 )
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    classify_refusal,
     import_rsa_public_key_negotiated,
     is_known_error,
     skip_if_start_not_offered,
+    skip_refused,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -265,6 +273,81 @@ class TestOaepParameterFidelity:
         finally:
             destroy_quietly(rs.raw, rs.sh, priv_h)
             destroy_quietly(rs.raw, rs.sh, pub_h)
+
+    def test_oaep_label_on_decryption(self, p11_raw_session: Any, p11_config: Any) -> None:
+        """The host encrypts with a label: only the same label and all of the data may open it."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", CKF_DECRYPT)
+        handles: list[int] = []
+        try:
+            try:
+                k, *handles = _import_known_keypair(rs, p11_config)
+            except CkrAssertionError as exc:
+                xfail_if_known_ckr(
+                    exc,
+                    _OAEP_REFUSED,
+                    "RSA_PKCS_OAEP advertised but RSA keypair import is not operational",
+                )
+                raise
+            sha256 = hashes.SHA256()
+            sealed = k.public_key().encrypt(
+                _PLAINTEXT, padding.OAEP(mgf=padding.MGF1(sha256), algorithm=sha256, label=_LABEL)
+            )
+
+            def decrypt(source: bytes | None, data: bytes = sealed) -> tuple[int, bytes]:
+                param = mech_oaep(
+                    CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA256, source_data=source
+                )
+                try:
+                    return int(CKR_OK), decrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        handles[0],
+                        CKM_RSA_PKCS_OAEP,
+                        data,
+                        mech_param=param,
+                        output_size_hint=len(sealed),
+                    )
+                except CkrAssertionError as exc:
+                    return int(exc.rv), b""
+
+            rv, opened = decrypt(_LABEL)
+            if rv != CKR_OK:
+                skip_refused(
+                    rv,
+                    f"RSA-OAEP with a label is refused: {ckr_name(rv)}",
+                    label="OAEP decryption with a label",
+                    operation="C_Decrypt",
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
+            assert_correct(
+                actual=opened,
+                expected=_PLAINTEXT,
+                label="OAEP decryption with the right label",
+                operation="C_Decrypt",
+                mechanism="CKM_RSA_PKCS_OAEP",
+            )
+            for name, source in (("another label", b"other"), ("no label", None)):
+                classify_refusal(
+                    decrypt(source)[0],
+                    (CKR_ENCRYPTED_DATA_INVALID,),
+                    label=f"OAEP decryption with {name}",
+                    kind="crypto",
+                    operation="C_Decrypt",
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
+            for name, data in (("one byte less", sealed[:-1]), ("one byte more", sealed + b"\0")):
+                classify_refusal(
+                    decrypt(_LABEL, data)[0],
+                    (CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID),
+                    label=f"OAEP decryption of {name} than the modulus",
+                    kind="crypto",
+                    operation="C_Decrypt",
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
 
 
 class TestOaepParamMismatch:

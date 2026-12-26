@@ -88,8 +88,10 @@ from pkcs11_check.testcases._generated_key import readable_key
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import aes_len
+from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
@@ -476,17 +478,23 @@ class TestWithAnotherImplementation:
     def test_wrong_tag_is_refused(
         self, p11_module_session: Any, wrap_keys: _KeyStore, case: AeadCase
     ) -> None:
-        """The same bytes with the right tag open first."""
+        """The same bytes with the right tag open first. The refused call leaves no key."""
         rs = p11_module_session
         _require_listed(rs, case)
         keys = wrap_keys.keys(rs)
         sealed = _to_open(rs, keys, case)
         destroy_quietly(rs.raw, rs.sh, _open(rs, keys, case, sealed, {}))
         forged = sealed._replace(tag=sealed.tag[:-1] + bytes([sealed.tag[-1] ^ 1]))
+        label, name = f"{_UNWRAP} with a wrong {case.name} tag", new_label()
+        rv = _unwrap_rv(rs, case, keys.wrapping, forged, {CKA_LABEL: name})
+        if rv != CKR_OK and (left := made_with_label(rs, name)):
+            fail_if_it_happened(
+                rv, function=_UNWRAP, label=label, happened=lambda: left, kind="lifecycle"
+            )
         classify_refusal(
-            _unwrap_rv(rs, case, keys.wrapping, forged),
+            rv,
             UNWRAP_INTEGRITY_RVS,
-            label=f"{_UNWRAP} with a wrong {case.name} tag",
+            label=label,
             kind="crypto",
             operation=_UNWRAP,
             mechanism=case.name,
@@ -516,9 +524,11 @@ def _open(rs: Any, keys: _Keys, case: AeadCase, sealed: _Sealed, attrs: Mapping[
         raise
 
 
-def _unwrap_rv(rs: Any, case: AeadCase, wrapping: int, sealed: _Sealed) -> int:
+def _unwrap_rv(
+    rs: Any, case: AeadCase, wrapping: int, sealed: _Sealed, attrs: Mapping[int, Any] | None = None
+) -> int:
     try:
-        key = _unwrap(rs, case, wrapping, sealed, b"", {})
+        key = _unwrap(rs, case, wrapping, sealed, b"", attrs or {})
     except CkrAssertionError as exc:
         return int(exc.rv)
     destroy_quietly(rs.raw, rs.sh, key)

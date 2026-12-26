@@ -60,6 +60,11 @@ SPEC_MANDATED_LITTLE_ENDIAN_LINES = [
         "_xts_encrypt.number",
         'return int.from_bytes(block, "little")',
     ),
+    (
+        "wycheproof/test_wycheproof_chacha_counter.py",
+        "test_chacha20_counter",
+        'counter = int.from_bytes(start, "little")',
+    ),
 ]
 
 _MARKER = "# spec-mandated-le:"
