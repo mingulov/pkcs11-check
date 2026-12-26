@@ -42,6 +42,28 @@ Not published on PyPI; it is part of the upgrade to the next published version.
   flags; before, it selected nothing. `--marker fips186_4_legacy` selects the ACVP RSA
   vectors made for FIPS 186-2 and 186-4. A marker selects tests and says nothing about an
   approval. `--match` does not see these two markers (#496).
+- Every call is checked for four more faults of the module: it writes beside a buffer (beside
+  its data on Linux only), it reads beside its data (Linux only), it reports output that it
+  did not write, or it uses the data of a call after that call has returned (Linux only).
+  Data that only goes to the module must be the same after the call, except where the
+  standard lets a module change it. The test that made the call fails. Before, such a module
+  passed, or a later test crashed, so a module can have new failures without a change of its
+  own (#408).
+  - A call with an unusual shape, for example with data and output in the same memory, goes
+    to the module as the test made it and is not checked.
+  - `watch_memory = false` (`P11TEST_WATCH_MEMORY`) turns these checks off, except for writes
+    beside an output and changed data.
+  - Most calls take 10 to 50 microseconds longer, a template or a message up to 100.
+- `pkcs11-check-report checks` reads the call counters of each attempt. It names passed tests
+  that claim a successful operation although no call that could give the result succeeded,
+  refused destroys, functions that were pending, and refused destroys before a
+  `CKR_DEVICE_MEMORY` in the same process. `--json` has it in `counters`. The exit code does
+  not change (#474).
+- `quality.json` has `claim_results` and names such tests in a warning. Without counters, or if
+  the only success can also be a question for the length of the output, the answer is
+  "unknown" and there is no warning (#474).
+- The call trace has the output length for every function that returns one, including the
+  update, dual-function, recovery, message-signing and encapsulation calls (#497).
 - Asynchronous sessions: two that work at the same time must each get the result of their
   own data, and a cancel in one must not end the work of the other. After `C_SessionCancel`
   returned `CKR_OK` for a pending operation, no result may come any more, also not after
@@ -126,6 +148,29 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 - The HOTP tests also work with a token that does not let the caller set the counter
   attributes, and the test of a short RSA signature with a token that makes only
   larger keys.
+- A module that shows labels with blanks behind them, or not at all, no longer gets "it could
+  not be checked" after a forbidden copy, change or deletion that it refused with a code that
+  does not fit and did not do. The same goes for a module that stores the blanks.
+- A forbidden deletion or change that really happened is a failure too if the old handle still
+  shows the old label: a search that found the object before does not find it any more.
+- A forbidden copy or new object is found also if the module does not show its label.
+- The test that every object can be destroyed also tries other curves and RSA for the key
+  pair, and an AES key where the token has no data objects. A note names the other object.
+- A handle number that does not count in a mechanism parameter (HKDF, IKE) and is refused is
+  an expected failure again, not "accepted the same request before". A request is now told
+  apart by the numbers in its parameter at the time of the call. A module error
+  (`CKR_DEVICE_ERROR`, `CKR_GENERAL_ERROR`, `CKR_FUNCTION_FAILED`) is a failure there, now
+  also for the output handle fields.
+- `test_xts_identical_keys` imports the key as `CKK_AES_XTS`, not `CKK_AES`. A refusal passes,
+  but `CKR_DEVICE_ERROR` and `CKR_GENERAL_ERROR` are failures if a key with two different
+  halves works. An accepted key passes with a note if the ciphertext is right, because
+  PKCS#11 has no rule about the halves (before: a failure). A wrong ciphertext is a failure.
+  Modules that take only keys of 64 bytes are tested with those.
+- Tests that encrypt or decrypt with `CKM_RSA_PKCS` or `CKM_RSA_PKCS_OAEP`, or sign with a
+  `CKA_ALWAYS_AUTHENTICATE` key, skip and name the missing flag if the token refuses that use
+  and its flags do not offer it (before: an expected failure or a failure). The call is always
+  made: what a module does without the flag is judged as before. The decryption tests with a
+  `CKA_ALWAYS_AUTHENTICATE` key no longer need `CKM_SHA256_RSA_PKCS`.
 - A device error while a test prepares a genuine value is on record.
 - A CKA_VALIDATION_FLAG that the module reported but did not write no longer explains
   a bit of the session validation flags. The result says when the mapping is
@@ -165,7 +210,10 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 - A new run no longer warns about plain files that are only named like its counters folder.
 - The tests of `CKM_DH_PKCS_PARAMETER_GEN` have a time limit of their own. The search for a
   safe prime takes a random time, and a run could end with a timeout of a correct module.
-  With `--isolation test` the limit for each process still comes first.
+- A test with a time limit of its own gets that time in every isolation mode, also when it
+  runs again alone after a crash. Before, `--isolation test` ended it 60 seconds after
+  `--timeout`. Its time is not taken from the other tests of its file.
+- Findings about the memory of a call are no longer lost in tests with several processes.
 - A probe or another process that a test started is ended after any error. Before, a test
   could wait for it without a limit.
 - The note about asynchronous sessions names the functions that were pending and those that

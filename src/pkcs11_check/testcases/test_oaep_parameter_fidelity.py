@@ -60,6 +60,7 @@ from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
     import_rsa_public_key_negotiated,
     is_known_error,
+    skip_if_start_not_offered,
     xfail_if_known_ckr,
 )
 
@@ -159,6 +160,7 @@ class TestOaepParameterFidelity:
                     )
                     asked_mgf, ct = "sha384", encrypt(CKG_MGF1_SHA384)
             except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
                         "not_operational",
@@ -240,6 +242,7 @@ class TestOaepParameterFidelity:
                     output_size_hint=len(ct),
                 )
             except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
                         "not_operational",
@@ -331,6 +334,7 @@ class TestOaepParamMismatch:
             except CkrAssertionError as exc:
                 if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
                     return
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                 xfail_poor_code(exc, label=label, mechanism="CKM_RSA_PKCS_OAEP")
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
