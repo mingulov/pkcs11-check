@@ -7,7 +7,8 @@ gives no session to every thread, a read-only one serves, and one thread may use
 of the main thread, which is idle then.
 
 The same work is done by one thread first. What fails there says nothing about threads. The
-child prints one line, ``RESULT:{...}``, with what happened; the test judges it.
+child prints one line, ``RESULT:{...}``, with what happened; the test judges it. The workloads
+that change sessions and objects while others work are in ``_changing_threads``.
 
 The calls are made without the usual helpers: these end a stale operation and try again, and
 that would hide a module that mixes up the operations of two sessions.
@@ -66,6 +67,8 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
+from pkcs11_check.testcases._probes import _changing_threads
+from pkcs11_check.testcases._probes._changing_threads import RefusedError, call
 from pkcs11_check.testcases._probes._emit import emit_harness_error
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
@@ -75,37 +78,23 @@ _BUDGET_SECONDS = 30.0
 _WITNESS = b"pkcs11-check-concurrency-witness"
 
 
-class RefusedError(Exception):
-    """A call returned something else than CKR_OK."""
-
-    def __init__(self, function: str, rv: int) -> None:
-        super().__init__(function, rv)
-        self.function, self.rv = function, rv
-
-
-def _call(raw: RawPKCS11, function: str, *args: Any) -> None:
-    rv = int(getattr(raw, function)(*args))
-    if rv != CKR_OK:
-        raise RefusedError(function, rv)
-
-
 def _two_parts(
     raw: RawPKCS11, session: int, name: str, mech: PackedMechanism, data: bytes, *key: int
 ) -> bytes:
     """``name`` is Digest or Encrypt. Two Update calls give other threads time to interfere."""
-    _call(raw, f"C_{name}Init", session, mech.byref(), *key)
+    call(raw, f"C_{name}Init", session, mech.byref(), *key)
     out = (ctypes.c_ubyte * (len(data) + 64))()
     result = b""
     middle = 16 * (len(data) // 32)
     for part in (data[:middle], data[middle:]):
         if name == "Digest":
-            _call(raw, "C_DigestUpdate", session, to_ubyte_buf(part), len(part))
+            call(raw, "C_DigestUpdate", session, to_ubyte_buf(part), len(part))
             continue
         size = CK_ULONG(len(out))
-        _call(raw, "C_EncryptUpdate", session, to_ubyte_buf(part), len(part), out, byref(size))
+        call(raw, "C_EncryptUpdate", session, to_ubyte_buf(part), len(part), out, byref(size))
         result += bytes(out[: size.value])
     size = CK_ULONG(len(out))
-    _call(raw, f"C_{name}Final", session, out, byref(size))
+    call(raw, f"C_{name}Final", session, out, byref(size))
     return result + bytes(out[: size.value])
 
 
@@ -148,7 +137,7 @@ class Workload:
             return self._encrypt(session, self.data[index]) == self.expected[index]
         if self.name == "random":
             buffer = (ctypes.c_ubyte * 32)()
-            _call(self.raw, "C_GenerateRandom", session, buffer, 32)
+            call(self.raw, "C_GenerateRandom", session, buffer, 32)
             with self._lock:
                 self.unique.append(bytes(buffer).hex())
             return True
@@ -159,15 +148,15 @@ class Workload:
             with self._lock:
                 self.unique.append(hex(key))
         else:
-            _call(self.raw, "C_DestroyObject", session, key)
+            call(self.raw, "C_DestroyObject", session, key)
         return self.name == "keygen" or self._find(session) == [self.key]
 
     def _find(self, session: int) -> list[int]:
         wanted = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY), attr_bytes(CKA_LABEL, _WITNESS))
-        _call(self.raw, "C_FindObjectsInit", session, wanted.ptr, wanted.count)
+        call(self.raw, "C_FindObjectsInit", session, wanted.ptr, wanted.count)
         found, count = (CK_OBJECT_HANDLE * 4)(), CK_ULONG(0)
-        _call(self.raw, "C_FindObjects", session, found, 4, byref(count))
-        _call(self.raw, "C_FindObjectsFinal", session)
+        call(self.raw, "C_FindObjects", session, found, 4, byref(count))
+        call(self.raw, "C_FindObjectsFinal", session)
         # A module may return the object under a new handle.
         return with_known_handles(self.raw, session, found[: count.value], (self.key,))
 
@@ -180,6 +169,7 @@ def run_threads(
     work: Workload,
     threads: int,
     rounds: int,
+    seconds: float,
 ) -> dict[str, Any]:
     """Start the threads together and collect what they saw."""
     sessions: list[int] = [main_session]
@@ -249,9 +239,9 @@ def run_threads(
 
         def finish() -> None:
             for key in kept:
-                _call(raw, "C_DestroyObject", own[0], key)
+                call(raw, "C_DestroyObject", own[0], key)
             if index not in borrowed:
-                _call(raw, "C_CloseSession", own[0])
+                call(raw, "C_CloseSession", own[0])
 
         attempt(begin)
         start.wait()
@@ -268,7 +258,7 @@ def run_threads(
         if own:
             attempt(finish)
 
-    deadline = time.monotonic() + _BUDGET_SECONDS
+    deadline = time.monotonic() + seconds
     running = [threading.Thread(target=thread, args=(index,)) for index in range(threads)]
     for item in running:
         item.start()
@@ -307,12 +297,13 @@ def _try_further_session(raw: RawPKCS11, slot: int, flags: int) -> None:
         if error.rv == CKR_SESSION_COUNT:
             return  # a limit, which the threads work with
         raise RefusedError("C_OpenSession", error.rv) from None
-    _call(raw, "C_CloseSession", session)
+    call(raw, "C_CloseSession", session)
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     raw = ctx.raw
     name, threads, rounds = str(extra["workload"]), int(extra["threads"]), int(extra["rounds"])
+    seconds = float(extra.get("seconds", _BUDGET_SECONDS))
     args = CK_C_INITIALIZE_ARGS()
     args.flags = int(CKF_OS_LOCKING_OK)
     rv = int(raw.C_Initialize(byref(args)))
@@ -335,6 +326,22 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                     emit_harness_error(error, phase="C_Login with configured PIN")
                     raise SystemExit(1) from None
                 raise
+        if name == "long-call":
+            _finish(raw, _changing_threads.measure_long_call(raw, slot, flags, session))
+            return
+        if name in _changing_threads.CASES:
+            found = _changing_threads.run_case(
+                name,
+                raw,
+                slot,
+                flags,
+                session,
+                threads=threads,
+                rounds=rounds,
+                seconds=seconds,
+            )
+            _finish(raw, found)
+            return
         work = Workload(raw, session, name, threads)
         for index in range(threads):
             kept: list[int] = []
@@ -352,8 +359,12 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         function = error.function if isinstance(error, RefusedError) else error.called or ""
         _print({"alone": "refused", "rv": int(error.rv), "function": function})
         return
+    _finish(raw, run_threads(raw, slot, flags, session, work, threads, rounds, seconds))
+
+
+def _finish(raw: RawPKCS11, result: dict[str, Any]) -> None:
     # Printed first: a crash in C_Finalize must not lose it.
-    _print(run_threads(raw, slot, flags, session, work, threads, rounds))
+    _print(result)
     print(f"FINALIZE:{int(raw.C_Finalize(None))}", flush=True)
 
 

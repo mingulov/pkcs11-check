@@ -274,4 +274,4 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 
 if __name__ == "__main__":
-    probe_main(_main, level=Level.LOGIN)
+    probe_main(_main, level=Level.LOGIN, bad_arguments=False)
