@@ -408,6 +408,15 @@ whole-tree counter reconciliation. Opt in explicitly:
 P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP=1 uv run pkcs11-check test --module <so> --marker interop
 ```
 
+## Running a call scenario
+
+```bash
+uv run pkcs11-check scenario case.xml --module /path/to/module.so --output-file report.json
+uv run pkcs11-check scenario --report report.json
+```
+
+Runs the calls of an XML file in the format of the OASIS PKCS#11 Profiles and compares the answers, see [Call scenarios](scenarios.md).
+
 ## Test vector data
 
 ```bash
@@ -415,6 +424,7 @@ uv run pkcs11-check fetch-data --status      # show what's present/missing
 uv run pkcs11-check fetch-data all           # fetch all sources (~800 MB)
 uv run pkcs11-check fetch-data wycheproof    # fetch individual source
 uv run pkcs11-check fetch-disabled           # fetch disabled-tests baseline
+uv run pkcs11-check fetch-data pkcs11-profiles  # examples for `scenario`; not part of `all`
 ```
 
 Fetching skips a source that is already current: the quick check compares
