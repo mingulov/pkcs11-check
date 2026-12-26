@@ -7,6 +7,7 @@ Subprocess wrapper for crash-safe test execution.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import pytest
 
@@ -43,10 +44,11 @@ from pkcs11_check.testcases._probes._emit import (
     parse_provider_finding,
 )
 from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
+from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._well_formed import skip_missing_function
 from pkcs11_check.testcases.ckr._subprocess import parse_setup_refused_payload
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv, skip_if_start_refused
 
 # Clean rejection of boundary/invalid inputs (not crash, not OK)
 BOUNDARY_REJECT_CKRS = {
@@ -126,6 +128,23 @@ def assert_subprocess_no_crash(
                 summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
             )
         judge_refused_setup(line, context=context)
+
+
+def skip_if_probe_start_refused(
+    rs: Any, result: ProbeResult, rv: int, function: str, mechanism: int, *, context: str
+) -> None:
+    """`skip_if_start_refused` for a call in a probe, which also has to end in order."""
+    try:
+        skip_if_start_refused(rs, rv, function, mechanism)
+    except pytest.skip.Exception:
+        assert_subprocess_completed(
+            result.returncode,
+            result.stdout,
+            result.stderr,
+            context=context,
+            observation=result.observation,
+        )
+        raise
 
 
 def judge_refused_setup(stdout: str, *, context: str) -> None:

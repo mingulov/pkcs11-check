@@ -59,6 +59,7 @@ from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKM_RSA_PKCS,
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -80,7 +81,11 @@ from pkcs11_check.testcases._subprocess_result import (
     assert_subprocess_completed,
 )
 from pkcs11_check.testcases.conftest import classify_negative_rv
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash, judge_refused_setup
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_refused_setup,
+    skip_if_probe_start_refused,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -1416,12 +1421,13 @@ class TestDecryptRsaOperationStateUAF:
             interface=getattr(p11_config, "interface", "auto"),
         )
         rc, out, err = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            out,
-            err,
-            context="C_Decrypt(RSA_PKCS) after C_DestroyObject (operation-state UAF)",
-        )
+        context = "C_Decrypt(RSA_PKCS) after C_DestroyObject (operation-state UAF)"
+        init_rv = _parse_rv(out, "DECRYPT_INIT_RV:")
+        if init_rv is not None:
+            skip_if_probe_start_refused(
+                rs, result, init_rv, "C_DecryptInit", int(CKM_RSA_PKCS), context=context
+            )
+        assert_subprocess_no_crash(rc, out, err, context=context)
         genuine = _parse_line(out, "EXPECTED:") is not None
         reject_rvs = _COMPLETION_REJECT_RVS if genuine else _RSA_DECRYPT_REJECT_RVS
         dec_rv = _parse_rv(out, "DECRYPT_RV:")

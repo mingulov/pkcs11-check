@@ -13,11 +13,12 @@ import pkcs11_check.testcases
 from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_bytes
+from pkcs11_check.raw.pack_mechanisms import mech_hkdf
 from pkcs11_check.raw.recipes import gen_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_des
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from tests._scripted_objects import Attributes, ObjectStore, session
+from tests._scripted_objects import Attributes, ObjectStore, session, through_the_call_layer
 
 _READABLE = {
     ck.CKA_ENCRYPT: True,
@@ -78,6 +79,24 @@ def test_the_same_request_refused_later_is_a_contradiction() -> None:
     with pytest.raises(CkrAssertionError, match="keygen: ") as refused:
         gen_secret_key(rs.raw, rs.sh, mechanism, attrs, context="keygen")
     assert refused.value.accepted_before
+
+
+def test_a_number_changed_before_the_call_makes_another_request() -> None:
+    """The request has the numbers that the module got, not those from when it was packed."""
+    module = ObjectStore()
+    rs = session(through_the_call_layer(module))
+    attrs = {ck.CKA_ENCRYPT: True, ck.CKA_TOKEN: False}
+    mechanism = mech_hkdf(ck.CKM_HKDF_DERIVE, hash_mech=ck.CKM_SHA256, salt=b"salt")
+    assert gen_secret_key(rs.raw, rs.sh, mechanism, attrs)
+    module.add = lambda *_args: int(ck.CKR_DEVICE_ERROR)  # type: ignore[method-assign]
+    mechanism.params.hSaltKey = 77
+    with pytest.raises(CkrAssertionError) as refused:
+        gen_secret_key(rs.raw, rs.sh, mechanism, attrs)
+    assert not refused.value.contradicts
+    mechanism.params.hSaltKey = 0
+    with pytest.raises(CkrAssertionError) as refused:
+        gen_secret_key(rs.raw, rs.sh, mechanism, attrs)
+    assert refused.value.contradicts
 
 
 def _judged_without_request(source: str) -> list[int]:
