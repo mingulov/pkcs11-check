@@ -97,6 +97,9 @@ def _vec_id(v: dict[str, Any]) -> str:
 _vectors = _load_cctv_ed25519()
 
 _INVALID_PUBLIC_KEY_FLAGS = {"low_order_A", "non_canonical_A"}
+#: A full validation of the public key multiplies the point by the order of the group. That
+#: also finds a point with a component of low order, so such a key may be refused as well.
+_REFUSABLE_PUBLIC_KEY_FLAGS = _INVALID_PUBLIC_KEY_FLAGS | {"low_order_component_A"}
 
 _ED25519_PUBLIC_IMPORT_CLEAN_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -271,6 +274,7 @@ def _invalid_public_key_rejected_cleanly(exc: AssertionError, flags: list[str]) 
         exc,
         _ED25519_PUBLIC_IMPORT_NON_CLEAN_REJECT_RVS,
         "CCTV Ed25519 invalid public key rejected with non-clean CKR",
+        genuine=False,
     )
     raise exc
 
@@ -324,7 +328,9 @@ def test_ed25519_cctv(vec: dict[str, Any], p11_module_session: Any, p11_config: 
             label = f"CCTV Ed25519 vector {vec['number']}"
             if not flags:
                 judge_refused_genuine(exc, label)
-            accepted = signature_rejected_or_xfail(exc, label)
+            accepted = signature_rejected_or_xfail(
+                exc, label, key_is_good=_REFUSABLE_PUBLIC_KEY_FLAGS.isdisjoint(flags)
+            )
         _judge_answer(vec, accepted)
     finally:
         if pub:

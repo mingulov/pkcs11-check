@@ -13,6 +13,9 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_LABEL,
     CKA_TOKEN,
+    CKA_VALUE,
+    CKO_CERTIFICATE,
+    CKO_DATA,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_FUNCTION_FAILED,
@@ -73,6 +76,29 @@ def test_only_objects_with_the_tag_are_removed(ignores: bool) -> None:
     assert set(token.objects) == {2, 3}
 
 
+def test_data_objects_are_removed_too() -> None:
+    token = _token()
+    for handle, label in ((5, _TAG + b"c3"), (6, b"of the user")):
+        token.objects[handle] = {
+            int(CKA_CLASS): ulong(int(CKO_DATA)),
+            int(CKA_TOKEN): b"\1",
+            _LABEL: label,
+        }
+    assert _remove(token) == 0
+    assert set(token.objects) == {2, 3, 6}
+
+
+def test_a_data_object_with_a_damaged_label_shows_the_tag_in_its_value() -> None:
+    token = _token()
+    kind = {int(CKA_CLASS): ulong(int(CKO_DATA)), int(CKA_TOKEN): b"\1", _LABEL: b"?"}
+    token.objects |= {
+        5: kind | {int(CKA_VALUE): _TAG + b"c3"},
+        6: kind | {int(CKA_VALUE): b"of the user"},
+    }
+    assert _remove(token) == 0
+    assert set(token.objects) == {2, 3, 6}
+
+
 def test_the_id_shows_the_tag_too() -> None:
     token = _token(hidden=(_LABEL,))
     _remove(token)
@@ -83,6 +109,47 @@ def test_what_cannot_be_removed_or_told_apart_counts_as_left() -> None:
     assert _remove(_token(keeps=True)) == 2
     token = _token(hidden=(_LABEL, _ID))
     assert _remove(token) == 4 and len(token.objects) == 4
+
+
+@pytest.mark.parametrize("kind", [CKO_SECRET_KEY, CKO_CERTIFICATE])
+def test_an_object_that_hides_only_whether_it_is_of_the_token_is_not_counted(kind: int) -> None:
+    token = _token()
+    token.objects[5] = {int(CKA_CLASS): ulong(int(kind)), _LABEL: b"", _ID: b""}
+    assert _remove(token) == 0
+    assert 5 in token.objects
+
+
+def test_other_objects_cost_one_call_each_and_a_slow_module_ends_the_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _token()
+    certificate = {int(CKA_CLASS): ulong(int(CKO_CERTIFICATE)), int(CKA_TOKEN): b"\1"}
+    token.objects |= {number: certificate | {_LABEL: b"x"} for number in range(10, 310)}
+    calls: list[int] = []
+    read = token.C_GetAttributeValue
+
+    def counted(session: int, handle: int, *args: Any) -> int:
+        calls.append(handle)
+        return read(session, handle, *args)
+
+    monkeypatch.setattr(token, "C_GetAttributeValue", counted)
+    assert _remove(token) == 0
+    assert sum(handle >= 10 for handle in calls) == 300
+    calls.clear()
+    monkeypatch.setattr(remove_tagged_objects, "_MOST_SECONDS", -1.0)
+    assert _remove(token) == 0
+    assert not any(handle >= 10 for handle in calls)
+
+
+@pytest.mark.parametrize("shown", [CKO_SECRET_KEY, CKO_DATA, None])
+def test_half_an_object_counts_as_left_and_is_not_touched(shown: int | None) -> None:
+    """A damaged object may say that it is none of the token, or say nothing at all."""
+    token = _token()
+    token.objects[5] = {}
+    if shown is not None:
+        token.objects[5] = {int(CKA_CLASS): ulong(int(shown)), int(CKA_TOKEN): b"\0", _LABEL: b""}
+    assert _remove(token) == 1
+    assert set(token.objects) == {2, 3, 5}
 
 
 @pytest.mark.parametrize(

@@ -414,11 +414,47 @@ def _sign_and_verify(rs: Any, key_type: int, keygen: int, mechanism: int) -> Non
         destroy_quietly(rs.raw, rs.sh, key)
 
 
+def _create_with_length(rs: Any, template: dict[Any, Any]) -> tuple[int, int]:
+    """The key, and the number of digits: a token may have one length only."""
+    for digits in (6, 8):
+        try:
+            return create_object(rs.raw, rs.sh, {**template, CKA_OTP_LENGTH: digits}), digits
+        except CkrAssertionError as exc:
+            if exc.rv != CKR_ATTRIBUTE_VALUE_INVALID:
+                raise
+    return create_object(rs.raw, rs.sh, {**template, CKA_OTP_LENGTH: 7}), 7
+
+
+def _import_without_counter(
+    rs: Any, template: dict[Any, Any], refused: CkrAssertionError
+) -> tuple[int, int]:
+    """The key and its digits. A token may set the counter itself, and then nothing is wrong."""
+    key, digits = _create_with_length(rs, template)
+    try:
+        if _ignores_the_counter(rs, key):
+            pytest.skip("the imported HOTP key ignores the counter of the caller")
+    except BaseException:
+        destroy_quietly(rs.raw, rs.sh, key)
+        raise
+    record_as(
+        "not_operational",
+        kind="metadata",
+        label="CKM_HOTP: attributes of an OTP key",
+        operation="C_CreateObject",
+        inherit_mechanism=False,
+        actual=refused.rv,
+        summary="C_CreateObject takes a HOTP key only without CKA_OTP_COUNTER and "
+        "CKA_OTP_COUNTER_REQUIREMENT",
+    )
+    return key, digits
+
+
 def _import_hotp_key(rs: Any, usage: int) -> tuple[int, int]:
     """The key of RFC 4226, appendix D, and the number of digits of its values.
 
     The template is the one that the standard shows for HOTP, without what it leaves to the
-    token. A module that knows none of the OTP attributes gets a record and a plain request.
+    token. A module that knows none of the OTP attributes gets a record and a plain request, and
+    one whose tokens count for themselves (CKR_ATTRIBUTE_READ_ONLY) a request without a counter.
     """
     plain: dict[Any, Any] = {
         CKA_CLASS: CKO_OTP_KEY,
@@ -427,20 +463,13 @@ def _import_hotp_key(rs: Any, usage: int) -> tuple[int, int]:
         usage: True,
         CKA_VALUE: _RFC4226_KEY,
     }
-    otp: dict[Any, Any] = {
-        CKA_OTP_FORMAT: CK_OTP_FORMAT_DECIMAL,
-        CKA_OTP_COUNTER: bytes(8),
-        **_COUNTER_IS_GIVEN,
-    }
+    decimal: dict[Any, Any] = {**plain, CKA_OTP_FORMAT: CK_OTP_FORMAT_DECIMAL}
+    counter: dict[Any, Any] = {CKA_OTP_COUNTER: bytes(8), **_COUNTER_IS_GIVEN}
     try:
-        for digits in (6, 8, 7):  # a token may have one length only
-            try:
-                length: dict[Any, Any] = {CKA_OTP_LENGTH: digits}
-                return create_object(rs.raw, rs.sh, {**plain, **otp, **length}), digits
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_VALUE_INVALID or digits == 7:
-                    raise
+        return _create_with_length(rs, {**decimal, **counter})
     except CkrAssertionError as exc:
+        if exc.rv == CKR_ATTRIBUTE_READ_ONLY:
+            return _import_without_counter(rs, decimal, exc)
         if exc.rv not in (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_VALUE_INVALID):
             raise
         key = create_object(rs.raw, rs.sh, plain)

@@ -111,16 +111,14 @@ def raw_has_mechanism(raw: RawPKCS11, slot_id: int, name: str) -> bool:
         rv = raw.C_GetMechanismList(slot_id, mechs, byref(count))
         if rv != CKR_OK:
             return False
-        from pkcs11_check.raw import metadata_std
+        from pkcs11_check.raw.extensions import STANDARD_MECHANISM_IDS
 
+        listed = {int(mechs[i]) for i in range(count.value)}
         mech_names: set[str] = set()
-        for i in range(count.value):
-            mech_val = mechs[i]
-            sym = metadata_std.MECHANISM_NAMES.get(mech_val)
-            if sym:
+        for sym, mech_val in STANDARD_MECHANISM_IDS.items():
+            if mech_val in listed:
                 # Strip CKM_ prefix for compatibility with has_mechanism("AES_CBC")
-                short = sym[4:] if sym.startswith("CKM_") else sym
-                mech_names.add(short)
+                mech_names.add(sym.removeprefix("CKM_"))
                 mech_names.add(sym)
         cached = frozenset(mech_names)
         _raw_mechanism_cache[key] = cached

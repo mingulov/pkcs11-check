@@ -68,6 +68,9 @@ def test_a_refused_trusted_flag_is_left_out(monkeypatch: pytest.MonkeyPatch, rv:
     monkeypatch.setattr(tli, "import_cert_raw", _import)
     monkeypatch.setattr(tli, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(tli, "skip_unless_cert_storage", lambda _rs: None)
+    looked = []
+    monkeypatch.setattr(tli, "left_with_label", lambda *args: looked.append(args[2]) or "")
     tc = {"id": "tc-valid", "trusted_certs": ["pem"]}
     tli.TestLimboCertImport().test_import_trusted_certs(tc, _RawSession(), object())
     assert trusted == [True, False]
+    assert looked == [5] * (rv == 0x80000010), "only an unknown code needs a look"

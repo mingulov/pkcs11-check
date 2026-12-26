@@ -304,7 +304,11 @@ def test_each_fault_is_reported(
         _run(monkeypatch, family, probe, behaviour)
     record = classification.get_records()[-1]
     assert record.reason == reason
-    assert record.operation == "C_CreateObject"
+    # A key that was accepted and then cannot be used is no answer of C_CreateObject.
+    function = "C_CreateObject"
+    if behaviour == "control cannot be used":
+        function = "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify"
+    assert record.operation == function
     assert record.mechanism == f"CKM_{family.replace('-', '_')}"
 
 

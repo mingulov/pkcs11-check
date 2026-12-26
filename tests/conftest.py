@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 from pathlib import Path
@@ -303,6 +304,14 @@ _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
 #: below and the terminal-summary reader (which re-recognizes it).
 _VECTOR_REASON_PREFIX = "vector data not fetched: "
 _VECTOR_REASON_SUFFIX = " (run fetch-data)"
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+@functools.cache
+def _name_in_tests(path: str) -> str:
+    """The path of a test file below ``tests/``: the key of the tables above."""
+    resolved = Path(path).resolve()
+    return resolved.relative_to(_TESTS_DIR).as_posix() if _TESTS_DIR in resolved.parents else path
 
 
 @pytest.hookimpl(specname="pytest_configure")
@@ -359,7 +368,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: Iterable[pytest.
     if _SIM_LLP64:
         _patch_collected_modules(list(items))
     for item in items:
-        module_name = Path(str(item.fspath)).name
+        module_name = _name_in_tests(str(item.fspath))
         required = _VECTOR_DEPENDENT_MODULES.get(module_name)
         if required is None:
             continue
@@ -409,7 +418,7 @@ def pytest_terminal_summary(
         if not message.removeprefix("Skipped: ").startswith(_VECTOR_REASON_PREFIX):
             continue
         path = report.nodeid.partition("::")[0]
-        if Path(path).name not in _VECTOR_DEPENDENT_MODULES:
+        if _name_in_tests(str(config.rootpath / path)) not in _VECTOR_DEPENDENT_MODULES:
             continue
         skips += 1
         modules.add(path)

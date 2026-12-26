@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_hash_ml_dsa as ml
 from pkcs11_check.testcases import test_hash_slh_dsa as slh
+from pkcs11_check.testcases._genuine_data import may_be_refused
 from pkcs11_check.testcases.mechanism_helpers import run_legacy_null_parameter_sequence
 
 pytestmark = [pytest.mark.pqc]
@@ -349,6 +350,8 @@ def _record_expected_reject(
     detail["actual_rv"] = ckr_name(rv)
     if phase == operation and rv in expected:
         return None
+    if phase == operation:  # the calls before it are valid
+        may_be_refused(exc)
     return _record_clean_refusal(
         exc,
         label=label,

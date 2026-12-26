@@ -66,10 +66,10 @@ from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
 )
-from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._wrong_refusal import judge_wrong_refusal, told_as
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -912,11 +912,12 @@ class TestTokenAttributePromotion:
                         kind="policy",
                     )
                     return
-                classify_rv_validity_or_none(
-                    e.rv,
+                judge_wrong_refusal(
+                    e,
+                    (CKR_ATTRIBUTE_READ_ONLY,),
+                    function="C_SetAttributeValue",
                     label="CKA_TOKEN promotion",
-                    operation="C_SetAttributeValue",
-                    kind="policy",
+                    happened=lambda: told_as(rs, key, CKA_TOKEN, True),
                 )
                 raise
 

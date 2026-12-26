@@ -113,7 +113,12 @@ def test_a_wrong_eddsa_signature() -> None:
 
 
 def _forbidden_change(exc: CkrAssertionError) -> None:
-    api_security._return_if_policy_reject(exc, (ck.CKR_ATTRIBUTE_READ_ONLY,))
+    api_security._return_if_policy_reject(
+        exc,
+        (ck.CKR_ATTRIBUTE_READ_ONLY,),
+        function="C_SetAttributeValue",
+        happened=lambda: "",
+    )
 
 
 @pytest.mark.parametrize(
@@ -162,7 +167,7 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
             raise _error(rv, "C_GetAttributeValue")
 
         monkeypatch.setattr(handle_reuse, "read_attributes", refuse)
-        rs = SimpleNamespace(raw=None, sh=1)
+        rs = SimpleNamespace(raw=SimpleNamespace(C_GetAttributeValue=lambda *_args: rv), sh=1)
         return _outcome(lambda: handle_reuse._assert_read_destroyed_handle_fails(rs, 7))
 
     assert read(VENDOR) == "xfail"
@@ -170,7 +175,7 @@ def test_reading_a_destroyed_object(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_probe_leaves_the_vendor_code_to_its_parent() -> None:
-    result = SimpleNamespace(returncode=0, stdout=f"VENDOR_RV:C_Encrypt:{VENDOR}\n", stderr="")
+    result = SimpleNamespace(returncode=0, stdout=f"OTHER_RV:C_Encrypt:{VENDOR}\n", stderr="")
     assert (
         _outcome(lambda: ckr_dual._assert_operation_subprocess_ok(result, context="C_Encrypt"))
         == "xfail"

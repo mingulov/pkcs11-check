@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install pkcs11-check from PyPI into a venv (Ubuntu's system Python is PEP-668
-# "externally managed"). Pin a version (pkcs11-check==0.4.0) for a reproducible image.
+# "externally managed"). Pin a version (pkcs11-check==X.Y.Z) for a reproducible image.
 RUN python3 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --no-cache-dir pkcs11-check

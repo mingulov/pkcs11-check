@@ -52,6 +52,12 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
+from pkcs11_check.testcases._wrong_refusal import (
+    fail_if_it_happened,
+    refuses_the_request,
+    shows_change,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -560,10 +566,23 @@ class TestCrossSessionModification:
                             operation="C_SetAttributeValue",
                             summary=("Module treats CKA_VALUE as read-only after object creation"),
                         )
+                    what = "CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)"
                     if isinstance(e, CkrAssertionError):
+                        # The change is allowed, but not to be made and then refused.
+                        if refuses_the_request(e.rv):
+                            fail_if_it_happened(
+                                e.rv,
+                                function="C_SetAttributeValue",
+                                label=what,
+                                kind="metadata",
+                                happened=lambda: shows_change(
+                                    rs, h, CKA_VALUE, "before", "after", session=sh_a
+                                ),
+                            )
+                        xfail_poor_code(e, label=what, kind="metadata", inherit_mechanism=False)
                         classify_rv_validity_or_none(
                             e.rv,
-                            label="CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)",
+                            label=what,
                             operation="C_SetAttributeValue",
                             kind="metadata",
                         )

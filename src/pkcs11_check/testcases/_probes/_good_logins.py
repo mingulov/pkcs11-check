@@ -14,12 +14,19 @@ from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_PIN_EXPIRED,
     CKR_PIN_INCORRECT,
     CKR_PIN_INVALID,
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
+    CKR_PIN_TOO_WEAK,
+    CKR_SESSION_READ_ONLY,
+    CKR_TOKEN_NOT_INITIALIZED,
+    CKR_TOKEN_WRITE_PROTECTED,
+    CKR_USER_NOT_LOGGED_IN,
     CKR_USER_PIN_NOT_INITIALIZED,
     CKR_USER_TYPE_INVALID,
     CKU_SO,
@@ -38,6 +45,25 @@ PIN_REFUSED = (
     CKR_PIN_LEN_RANGE,
     CKR_PIN_LOCKED,
     CKR_USER_PIN_NOT_INITIALIZED,
+)
+
+#: A token may refuse a PIN that it had before, or one that its rules do not allow.
+PIN_POLICY = (
+    CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_PIN_INVALID,
+    CKR_PIN_LEN_RANGE,
+    CKR_PIN_TOO_WEAK,
+)
+#: With one of these answers to C_SetPIN or C_InitPIN the PIN is the one before.
+PIN_NOT_CHANGED = (
+    *PIN_POLICY,
+    CKR_PIN_INCORRECT,
+    CKR_PIN_LOCKED,
+    CKR_SESSION_READ_ONLY,
+    CKR_TOKEN_NOT_INITIALIZED,
+    CKR_TOKEN_WRITE_PROTECTED,
+    CKR_USER_NOT_LOGGED_IN,
 )
 
 
@@ -118,6 +144,8 @@ def good_logins(ctx: ProbeContext, *, user: bool = True, officer: bool = True) -
 __all__ = [
     "OWN_PIN_ENV",
     "OWN_SO_PIN_ENV",
+    "PIN_NOT_CHANGED",
+    "PIN_POLICY",
     "PIN_REFUSED",
     "configured_pin",
     "give_user_pin_back",

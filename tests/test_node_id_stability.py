@@ -93,6 +93,7 @@ adopters pinning full parametrized ids against data churn.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import json
@@ -102,7 +103,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import uuid
 from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
@@ -1516,22 +1516,43 @@ def _genesis_inputs() -> dict[str, Any]:
     return json.loads(src.read_text(encoding="utf-8"))["inputs"]
 
 
-def _rev_parse(rev: str) -> str:
+def _git(root: Path, *args: str, stdin: str | None = None) -> str:
+    """Run git in ``root`` alone: an inherited GIT_DIR or index must not redirect it."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+    }
     proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "rev-parse", rev],
+        ["git", "-C", str(root), *args],
+        input=stdin,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=30,
+        timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout.strip()
 
 
-def _rev_parse_ref_exists(ref: str) -> bool:
+def _clone_checkout(tmp_path: Path) -> Path:
+    """A throwaway clone for probe refs: the developer's repository is never written.
+
+    It borrows the objects, checks nothing out and carries this tree's regen
+    script, so the script's own repository is the clone.
+    """
+    clone = tmp_path / "checkout"
+    _git(tmp_path, "clone", "--quiet", "--shared", "--no-checkout", str(REPO_ROOT), str(clone))
+    (clone / "scripts").mkdir()
+    shutil.copy(REPO_ROOT / "scripts" / "regen_node_id_roster.py", clone / "scripts")
+    return clone
+
+
+def _rev_parse_ref_exists(ref: str, root: Path) -> bool:
     """Whether the literal ref ``ref`` exists (exact match, no rev parsing)."""
     proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "show-ref", "--verify", "--quiet", ref],
+        ["git", "-C", str(root), "show-ref", "--verify", "--quiet", ref],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1556,100 +1577,33 @@ def _require_tag_or_skip(tag: str) -> str:
     return commit
 
 
-def _unique_probe_name(prefix: str) -> str:
-    """A per-run unique probe ref name (fixed names collide across runs)."""
-    return f"{prefix}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+_REF_WRITING = {"branch", "commit-tree", "config", "hash-object", "tag", "update-ref", "worktree"}
 
 
-def _child_of_head() -> str:
-    """A commit with HEAD's content that no ref and no `git describe` of HEAD reaches."""
-    author = {
-        f"GIT_{role}_{field}": value
-        for role in ("AUTHOR", "COMMITTER")
-        for field, value in (("NAME", "probe"), ("EMAIL", "probe@example.invalid"))
-    }
-    proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "probe"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-        env={**os.environ, **author},
-    )
-    assert proc.returncode == 0, proc.stderr
-    return proc.stdout.strip()
+def _git_writes_to_the_checkout(source: str) -> list[int]:
+    """Lines that run a repository-writing git command in ``REPO_ROOT``."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.List):
+            words = [ast.unparse(element) for element in node.elts]
+        elif isinstance(node, ast.Call):
+            words = [ast.unparse(argument) for argument in node.args]
+        else:
+            continue
+        for place, word in enumerate(words[:-1]):
+            if word in ("str(REPO_ROOT)", "REPO_ROOT"):
+                # A quoted word is a git verb; a bare one is a variable.
+                if words[place + 1] in {repr(verb) for verb in _REF_WRITING}:
+                    found.append(node.lineno)
+    return found
 
 
-@requires_git_tracked_files
-def test_temporary_tag_is_invisible_to_the_version_of_the_checkout() -> None:
-    describe = ["git", "-C", str(REPO_ROOT), "describe", "--tags", "--always"]
-    with _temporary_tag("v9.9.9-probe-describe") as tag:
-        seen = subprocess.run(describe, capture_output=True, encoding="utf-8", timeout=30)
-        diff = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "diff", "--quiet", "HEAD", tag], timeout=30
-        )
-    assert seen.returncode == 0 and tag not in seen.stdout
-    assert diff.returncode == 0
-
-
-@contextlib.contextmanager
-def _temporary_tag(prefix: str, target: str = "HEAD") -> Iterator[str]:
-    """Ephemeral `v9.9.9-probe-*` tag for tag-bound regen tests (deleted after).
-
-    Unreleasable prefix (no release is ever cut from v9.9.9); the yielded
-    name is unique per run, created at test start and deleted in
-    `finally`. No delete-first sweep: unique names cannot poison a
-    retry, and sweeping a pattern would endanger concurrent runs.
-
-    HEAD is tagged through a throwaway child commit with the same tree. A tag on
-    HEAD itself would be the version `git describe` reports to every other test
-    process that uses this checkout meanwhile.
-    """
-    name = _unique_probe_name(prefix)
-    if target == "HEAD":
-        target = _child_of_head()
-    proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "tag", name, target],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr
-    try:
-        yield name
-    finally:
-        subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "tag", "-d", name],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-        )
-
-
-@contextlib.contextmanager
-def _temporary_branch(prefix: str, target: str = "HEAD") -> Iterator[str]:
-    """Ephemeral probe branch (deleted after; unique name, same rationale)."""
-    name = _unique_probe_name(prefix)
-    proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "branch", name, target],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr
-    try:
-        yield name
-    finally:
-        subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "branch", "-D", name],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-        )
+def test_this_module_never_writes_into_the_checkout_repository() -> None:
+    """A killed run must not leave probe tags: local builds would report them."""
+    assert _git_writes_to_the_checkout('run(["git", "-C", str(REPO_ROOT), "tag", "x"])')
+    assert _git_writes_to_the_checkout('_git(REPO_ROOT, "branch", "x")')
+    assert not _git_writes_to_the_checkout('_git(REPO_ROOT, "rev-parse", "HEAD")')
+    assert _git_writes_to_the_checkout(Path(__file__).read_text(encoding="utf-8")) == []
 
 
 @contextlib.contextmanager
@@ -1710,6 +1664,7 @@ def _temporary_fixture_repo(
 
 def _run_regen(
     *args: str,
+    root: Path,
     cwd: Path,
     env_extra: dict[str, str] | None = None,
     executable: str | None = None,
@@ -1720,7 +1675,7 @@ def _run_regen(
     return subprocess.run(
         [
             executable or sys.executable,
-            str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"),
+            str(root / "scripts" / "regen_node_id_roster.py"),
             *args,
         ],
         cwd=cwd,
@@ -1818,7 +1773,7 @@ def test_regen_refuses_existing_out(tmp_path: Path) -> None:
     """P6: claiming a tag never overwrites — an existing --out is refused."""
     out = tmp_path / "claimed.json"
     out.write_bytes(b'{"sentinel": true}\n')
-    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=tmp_path)
+    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), root=REPO_ROOT, cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
     assert "refus" in proc.stderr.lower(), proc.stderr
     assert out.read_bytes() == b'{"sentinel": true}\n'
@@ -1874,7 +1829,9 @@ def test_regen_retry_after_interrupted_publish(tmp_path: Path) -> None:
     ) as repo_env:
         out = tmp_path / "regen-retry.json"
         (tmp_path / "regen-retry.json.tmp-1").write_bytes(b'{"stale": true}\n')
-        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path, env_extra=repo_env)
+        proc = _run_regen(
+            "--tag", tag, "--out", str(out), root=REPO_ROOT, cwd=tmp_path, env_extra=repo_env
+        )
         assert proc.returncode == 0, proc.stderr
         data = json.loads(out.read_bytes().decode("utf-8"))
         assert data["tag"] == tag
@@ -1906,6 +1863,7 @@ def test_regen_unicode_out_under_ascii_stdout(tmp_path: Path) -> None:
             tag,
             "--out",
             str(out),
+            root=REPO_ROOT,
             cwd=tmp_path,
             env_extra={"PYTHONIOENCODING": "ascii", **repo_env},
         )
@@ -2085,7 +2043,7 @@ def test_collect_and_write_refuses_unmappable_stem(
 
 def test_regen_has_no_force_flag() -> None:
     """The overwrite refusal has no escape hatch: no --force flag exists."""
-    proc = _run_regen("--help", cwd=REPO_ROOT)
+    proc = _run_regen("--help", root=REPO_ROOT, cwd=REPO_ROOT)
     assert proc.returncode == 0, proc.stderr
     assert "--force" not in proc.stdout
     assert "--tag" in proc.stdout and "--out" in proc.stdout
@@ -2150,33 +2108,36 @@ def test_regen_publishes_guard_tag_in_bare_env(tmp_path: Path) -> None:
         timeout=60,
     )
     assert no_yaml.returncode != 0, "bare venv must not provide yaml (dev extra leaked?)"
-    with _temporary_tag("v9.9.9-probe-bare") as tag:
-        out = tmp_path / "regen-bare.json"
-        proc = _run_regen(
-            "--tag", tag, "--out", str(out), cwd=tmp_path, executable=str(bare_python)
-        )
-        assert proc.returncode == 0, proc.stderr
-        assert "guard test passed" in proc.stdout, proc.stdout
-        data = json.loads(out.read_bytes().decode("utf-8"))
-        assert data["tag"] == tag
-        assert data["nodeids"]
-        hostile = tmp_path / "hostile"
-        (hostile / "tests").mkdir(parents=True)
-        (hostile / "tests" / "__init__.py").write_text("", encoding="utf-8")
-        out2 = tmp_path / "regen-bare-hostile.json"
-        proc2 = _run_regen(
-            "--tag",
-            tag,
-            "--out",
-            str(out2),
-            cwd=tmp_path,
-            executable=str(bare_python),
-            env_extra={"PYTHONPATH": str(hostile)},
-        )
-        assert proc2.returncode == 0, proc2.stderr
-        data2 = json.loads(out2.read_bytes().decode("utf-8"))
-        assert data2["tag"] == tag
-        assert data2["nodeids"] == data["nodeids"]
+    clone = _clone_checkout(tmp_path)
+    tag = "v9.9.9-probe-bare"
+    _git(clone, "tag", tag)
+    out = tmp_path / "regen-bare.json"
+    proc = _run_regen(
+        "--tag", tag, "--out", str(out), root=clone, cwd=tmp_path, executable=str(bare_python)
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "guard test passed" in proc.stdout, proc.stdout
+    data = json.loads(out.read_bytes().decode("utf-8"))
+    assert data["tag"] == tag
+    assert data["nodeids"]
+    hostile = tmp_path / "hostile"
+    (hostile / "tests").mkdir(parents=True)
+    (hostile / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    out2 = tmp_path / "regen-bare-hostile.json"
+    proc2 = _run_regen(
+        "--tag",
+        tag,
+        "--out",
+        str(out2),
+        root=clone,
+        cwd=tmp_path,
+        executable=str(bare_python),
+        env_extra={"PYTHONPATH": str(hostile)},
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    data2 = json.loads(out2.read_bytes().decode("utf-8"))
+    assert data2["tag"] == tag
+    assert data2["nodeids"] == data["nodeids"]
     # Correct ids: the bare publish equals the guard's live collection
     # (a dirty testcases/ tree fails this loudly by design, as in the
     # roundtrip test — regen pins the committed tag state).
@@ -2209,36 +2170,30 @@ def test_require_tag_or_skip_skips_rev_expr() -> None:
 
 
 @requires_git_tracked_files
-def test_require_tag_or_skip_ignores_branch_namesakes() -> None:
+def test_require_tag_or_skip_ignores_branch_namesakes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A version-named branch (no tag) is unresolvable: fidelity skips.
 
     The helper shares regen's tag definition (literal refs/tags/): a
     branch that merely looks like a version must not satisfy it.
     """
-    with _temporary_branch("v8.8.8-probe-branchname") as branch:
-        assert not _rev_parse_ref_exists(f"refs/tags/{branch}")
-        with pytest.raises(pytest.skip.Exception, match="unresolvable"):
-            _require_tag_or_skip(branch)
-
-
-@requires_git_tracked_files
-def test_temporary_tags_are_unique_per_run() -> None:
-    """Nested probe tags coexist: the inner cleanup must not eat the outer."""
-    with _temporary_tag("v9.9.9-probe-nest") as outer:
-        with _temporary_tag("v9.9.9-probe-nest") as inner:
-            assert outer != inner
-            assert _rev_parse_ref_exists(f"refs/tags/{outer}")
-            assert _rev_parse_ref_exists(f"refs/tags/{inner}")
-        assert _rev_parse_ref_exists(f"refs/tags/{outer}")
-        assert not _rev_parse_ref_exists(f"refs/tags/{inner}")
-    assert not _rev_parse_ref_exists(f"refs/tags/{outer}")
+    clone = _clone_checkout(tmp_path)
+    branch = "v8.8.8-probe-branchname"
+    _git(clone, "branch", branch)
+    assert not _rev_parse_ref_exists(f"refs/tags/{branch}", clone)
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", clone)
+    with pytest.raises(pytest.skip.Exception, match="unresolvable"):
+        _require_tag_or_skip(branch)
 
 
 @requires_git_tracked_files
 def test_regen_refuses_unknown_tag(tmp_path: Path) -> None:
     """A --tag that is not a tag refuses (never stamps blindly)."""
     out = tmp_path / "nope.json"
-    proc = _run_regen("--tag", "v0.0.0-does-not-exist", "--out", str(out), cwd=tmp_path)
+    proc = _run_regen(
+        "--tag", "v0.0.0-does-not-exist", "--out", str(out), root=REPO_ROOT, cwd=tmp_path
+    )
     assert proc.returncode != 0, proc.stdout
     assert "not a tag" in proc.stderr, proc.stderr
     assert not out.exists()
@@ -2248,9 +2203,11 @@ def test_regen_refuses_unknown_tag(tmp_path: Path) -> None:
 def test_regen_refuses_branch_not_tag(tmp_path: Path) -> None:
     """--tag is anchored to literal refs/tags/: a v-prefixed branch refuses."""
     out = tmp_path / "branch.json"
-    with _temporary_branch("v9.9.8-probe-branch") as branch:
-        assert not _rev_parse_ref_exists(f"refs/tags/{branch}")
-        proc = _run_regen("--tag", branch, "--out", str(out), cwd=tmp_path)
+    clone = _clone_checkout(tmp_path)
+    branch = "v9.9.8-probe-branch"
+    _git(clone, "branch", branch)
+    assert not _rev_parse_ref_exists(f"refs/tags/{branch}", clone)
+    proc = _run_regen("--tag", branch, "--out", str(out), root=clone, cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
     assert "refs/tags" in proc.stderr, proc.stderr
     assert not out.exists()
@@ -2260,7 +2217,7 @@ def test_regen_refuses_branch_not_tag(tmp_path: Path) -> None:
 def test_regen_refuses_rev_expr_not_tag(tmp_path: Path) -> None:
     """--tag is a literal tag name: a revision expression refuses."""
     out = tmp_path / "revexpr.json"
-    proc = _run_regen("--tag", "v0.3.2~0", "--out", str(out), cwd=tmp_path)
+    proc = _run_regen("--tag", "v0.3.2~0", "--out", str(out), root=REPO_ROOT, cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
     assert "refs/tags" in proc.stderr, proc.stderr
     assert not out.exists()
@@ -2273,21 +2230,14 @@ def test_regen_blob_tag_reports_unpeelable(tmp_path: Path) -> None:
     The ref exists but peels to no commit: the refusal names that
     (base wording), distinguishing it from a missing ref.
     """
-    blob = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "hash-object", "-w", "--stdin"],
-        input="probe blob\n",
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-    )
-    assert blob.returncode == 0, blob.stderr
-    sha = blob.stdout.strip()
+    clone = _clone_checkout(tmp_path)
+    sha = _git(clone, "hash-object", "-w", "--stdin", stdin="probe blob\n")
     assert re.fullmatch(r"[0-9a-f]{40}", sha) is not None
-    with _temporary_tag("v9.9.9-probe-blob", target=sha) as name:
-        assert _rev_parse_ref_exists(f"refs/tags/{name}")
-        out = tmp_path / "blob.json"
-        proc = _run_regen("--tag", name, "--out", str(out), cwd=tmp_path)
+    name = "v9.9.9-probe-blob"
+    _git(clone, "tag", name, sha)
+    assert _rev_parse_ref_exists(f"refs/tags/{name}", clone)
+    out = tmp_path / "blob.json"
+    proc = _run_regen("--tag", name, "--out", str(out), root=clone, cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
     assert "resolves to no commit" in proc.stderr, proc.stderr
     assert not out.exists()
@@ -2324,7 +2274,9 @@ def test_regen_accepts_underscore_tag(tmp_path: Path) -> None:
     ) as repo_env:
         assert "_" in tag
         out = tmp_path / "under.json"
-        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path, env_extra=repo_env)
+        proc = _run_regen(
+            "--tag", tag, "--out", str(out), root=REPO_ROOT, cwd=tmp_path, env_extra=repo_env
+        )
         assert proc.returncode == 0, proc.stderr
         data = json.loads(out.read_bytes().decode("utf-8"))
         assert data["tag"] == tag
@@ -2339,12 +2291,14 @@ def test_regen_refuses_unmappable_tag(tmp_path: Path) -> None:
     tag with a "/" maps to no single filename, so it refuses with a
     clear message and no output.
     """
-    with _temporary_tag("v9.9.14/review-probe") as slash:
-        out = tmp_path / "slash.json"
-        proc = _run_regen("--tag", slash, "--out", str(out), cwd=tmp_path)
-        assert proc.returncode != 0, proc.stdout
-        assert "not one path segment" in proc.stderr, proc.stderr
-        assert not out.exists()
+    clone = _clone_checkout(tmp_path)
+    slash = "v9.9.14/review-probe"
+    _git(clone, "tag", slash)
+    out = tmp_path / "slash.json"
+    proc = _run_regen("--tag", slash, "--out", str(out), root=clone, cwd=tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "not one path segment" in proc.stderr, proc.stderr
+    assert not out.exists()
 
 
 def test_regen_verifies_canonical_loader_before_publish(
@@ -2395,11 +2349,13 @@ def test_regen_ignores_hostile_tests_on_pythonpath(tmp_path: Path) -> None:
     (hostile / "tests").mkdir(parents=True)
     (hostile / "tests" / "__init__.py").write_text("", encoding="utf-8")
     out = tmp_path / "regen-hostile.json"
+    clone = _clone_checkout(tmp_path)
     proc = _run_regen(
         "--tag",
         "v0.3.2",
         "--out",
         str(out),
+        root=clone,
         cwd=tmp_path,
         env_extra={"PYTHONPATH": str(hostile)},
     )
@@ -2421,7 +2377,8 @@ def test_regen_ignores_cwd_package_shadow(tmp_path: Path) -> None:
     """
     _require_tag_or_skip("v0.3.2")
     out = tmp_path / "regen-v032-src-cwd.json"
-    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=REPO_ROOT / "src")
+    clone = _clone_checkout(tmp_path)
+    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), root=clone, cwd=REPO_ROOT / "src")
     assert proc.returncode == 0, proc.stderr
     data = json.loads(out.read_text(encoding="utf-8"))
     genesis = _load_rosters()[_GENESIS_TAG]
@@ -2437,16 +2394,20 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
     Also pins byte-determinism (two runs, different cwds → identical bytes)
     and relative --out resolution against the caller's cwd.
     """
-    with _temporary_tag("v9.9.9-probe-roundtrip") as tag:
-        tagged = _rev_parse(f"{tag}^{{commit}}")
-        first = _run_regen("--tag", tag, "--out", "regen-r1.json", cwd=tmp_path)
-        assert first.returncode == 0, first.stderr
-        assert "guard test passed" in first.stdout, first.stdout
-        elsewhere = tmp_path / "elsewhere"
-        elsewhere.mkdir()
-        second = _run_regen("--tag", tag, "--out", str(tmp_path / "regen-r2.json"), cwd=elsewhere)
-        assert second.returncode == 0, second.stderr
-        assert "guard test passed" in second.stdout, second.stdout
+    clone = _clone_checkout(tmp_path)
+    tag = "v9.9.9-probe-roundtrip"
+    _git(clone, "tag", tag)
+    tagged = _git(clone, "rev-parse", f"{tag}^{{commit}}")
+    first = _run_regen("--tag", tag, "--out", "regen-r1.json", root=clone, cwd=tmp_path)
+    assert first.returncode == 0, first.stderr
+    assert "guard test passed" in first.stdout, first.stdout
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    second = _run_regen(
+        "--tag", tag, "--out", str(tmp_path / "regen-r2.json"), root=clone, cwd=elsewhere
+    )
+    assert second.returncode == 0, second.stderr
+    assert "guard test passed" in second.stdout, second.stdout
     raw1 = (tmp_path / "regen-r1.json").read_bytes()
     raw2 = (tmp_path / "regen-r2.json").read_bytes()
     assert raw1 == raw2, "regen must be byte-deterministic across cwds"
@@ -2587,13 +2548,14 @@ def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     """
     _require_tag_or_skip("v0.3.2")
     out = tmp_path / "regen-v032.json"
-    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=tmp_path)
+    clone = _clone_checkout(tmp_path)
+    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), root=clone, cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert "skipping verification" in proc.stdout, proc.stdout
     data = json.loads(out.read_text(encoding="utf-8"))
-    commit = _rev_parse("v0.3.2^{commit}")
+    commit = _git(REPO_ROOT, "rev-parse", "v0.3.2^{commit}")
     assert data["inputs"]["source_commit"] == commit
-    assert commit != _rev_parse("HEAD")
+    assert commit != _git(REPO_ROOT, "rev-parse", "HEAD")
     assert re.fullmatch(r"[0-9a-f]{40}", commit) is not None
     subdir = tmp_path / "v032"
     subdir.mkdir()

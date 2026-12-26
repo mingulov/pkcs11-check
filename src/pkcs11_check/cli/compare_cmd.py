@@ -75,6 +75,7 @@ def compare_results_command(
 ) -> None:
     """Compare two pkcs11-check results.json files and report regressions."""
     from pkcs11_check.core.compare_results import (
+        check_contract,
         compare_results,
         files_with_only_skips,
         follow_moved_files,
@@ -106,6 +107,7 @@ def compare_results_command(
     try:
         # One read for each file: an input can be a pipe.
         base_data, curr_data = read_results(baseline), read_results(current)
+        check_contract(((baseline, base_data), (current, curr_data)))
     except ValueError as exc:
         refuse(exc)
     try:

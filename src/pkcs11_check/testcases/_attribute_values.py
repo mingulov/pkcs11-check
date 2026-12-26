@@ -184,6 +184,11 @@ def attr_or_record(
     exactly as the default path records it. Other refusal codes remain
     visible, and a refusal-with-data remains a finding.
 
+    Two reads in a row that wrote two different values are always recorded as a
+    self-contradiction: nothing changed the object between them. There is a second read only if
+    a byte of the first one equals the fill of the buffer, so most values are read once and
+    are not compared: a module that gives another value each time is not always noticed.
+
     A refusal-with-data (the module answered a refusal CKR but still wrote real
     attribute bytes into the template) is always a self-contradiction and is
     always recorded as one, regardless of ``sensitive_is_conformant`` -- and the
@@ -318,6 +323,19 @@ def attr_or_record(
             inherit_mechanism=inherit_mechanism,
             actual=refusal.ckr,
             summary=summary,
+            detail=detail,
+        )
+        return MISSING_ATTRIBUTE
+
+    if attr_id is not None and attr_id in getattr(attrs, "two_values", ()):
+        record_as(
+            "self_contradiction",
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            mechanism=mechanism,
+            inherit_mechanism=inherit_mechanism,
+            summary=f"{label}: two reads in a row gave two different values of {attr_name}",
             detail=detail,
         )
         return MISSING_ATTRIBUTE

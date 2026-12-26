@@ -6,20 +6,19 @@ from pathlib import Path
 
 import pytest
 
-#: The four broad lanes: (job name) -> (runner, verbosity flag).
+#: The four broad lanes: (job name) -> (runner, verbosity flag, processes).
+#: Windows starts processes slowly and is the longest lane, so it uses all four cores.
 _BROAD_JOBS = {
-    "meta-tests": ("ubuntu-latest", "-v"),
-    "meta-tests-ascii-locale": ("ubuntu-latest", "-q"),
-    "meta-macos": ("macos-latest", "-v"),
-    "smoke-windows": ("windows-latest", "-v"),
+    "meta-tests": ("ubuntu-latest", "-v", 2),
+    "meta-tests-ascii-locale": ("ubuntu-latest", "-q", 2),
+    "meta-macos": ("macos-latest", "-v", 2),
+    "smoke-windows": ("windows-latest", "-v", 4),
 }
 #: Each file stays whole and in order on one process; a lost process is never replaced.
 #: A test that hangs prints its stack shortly before its own time limit (tests/_stack_dump.py).
 #: No ``faulthandler_timeout``: its watchdog reads frames without the GIL and can crash a
 #: busy test, which a test with a longer limit of its own is after 50 s.
-_PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0"
-#: Lanes that run the suite in two parts side by side. macOS runners are scarce: one job.
-_IN_PARTS = ("meta-tests", "meta-tests-ascii-locale", "smoke-windows")
+_PARALLEL = "--dist=loadfile --max-worker-restart=0"
 _PART = "--ci-part=${{ matrix.part }}/2"
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
 
@@ -38,7 +37,7 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
 
     workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
     job = workflow["jobs"][lane]
-    runner, verbosity = _BROAD_JOBS[lane]
+    runner, verbosity, processes = _BROAD_JOBS[lane]
     assert job["runs-on"] == runner
     broad = [
         step
@@ -57,18 +56,14 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
         assert env["LANG"] == env["LC_ALL"] == "C"
         assert env["PYTHONUTF8"] == env["PYTHONCOERCECLOCALE"] == "0"
 
-    command = f"uv run pytest tests/ {verbosity} --tb=short --timeout=60 -o addopts= {_PARALLEL}"
+    command = f"uv run pytest tests/ {verbosity} --tb=short --timeout=60 -o addopts="
+    command = f"{command} -n {processes} {_PARALLEL}"
     later = job["steps"][job["steps"].index(step) + 1 :]
-    if lane in _IN_PARTS:
-        # Every part runs, whatever the other does; what follows the suite runs once.
-        # On Linux one after the other: together they take no longer than one part on Windows.
-        limit = {} if lane == "smoke-windows" else {"max-parallel": 1}
-        assert job["strategy"] == {"fail-fast": False, **limit, "matrix": {"part": [1, 2]}}
-        assert all(other.get("if") == "matrix.part == 1" for other in later)
-        command = f"{command} {_PART}"
-    else:
-        assert "strategy" not in job
-        assert all("if" not in other for other in later)
+    # Two parts side by side, and each runs whatever the other does; what follows the suite
+    # runs once.
+    assert job["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2]}}
+    assert all(other.get("if") == "matrix.part == 1" for other in later)
+    command = f"{command} {_PART}"
     assert all("if" not in other for other in job["steps"][: job["steps"].index(step)])
     assert step["run"].strip() in (
         command,

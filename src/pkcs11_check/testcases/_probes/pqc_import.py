@@ -277,7 +277,7 @@ def _run_seed_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             challenges = _challenges(ctx, extra, owned)
             _fact(control_use=_behaves_as(ctx, extra, control, challenges))
         except CkrAssertionError as exc:
-            _fact(control_use_rv=_refused_use(extra, exc))
+            _fact(control_use_rv=_refused_use(extra, exc), control_use_function=exc.called)
             return
 
         try:

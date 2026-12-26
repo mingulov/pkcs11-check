@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check._misplaced_codes import note_misplaced
 from pkcs11_check._plugin_state import _is_testcase_item
 from pkcs11_check.core._counters_durability import (
     ATTESTATIONS_FILE_PREFIX,
@@ -160,6 +161,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
             entry.update(diff_snapshots(baseline, take_snapshot()))
             item.stash[_ENTRY_KEY] = entry
             _publish_window_best_effort(item.nodeid, entry)
+            note_misplaced(entry)
 
 
 @pytest.hookimpl(wrapper=True)

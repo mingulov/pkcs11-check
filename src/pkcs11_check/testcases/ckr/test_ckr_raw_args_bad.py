@@ -32,7 +32,7 @@ def _assert_ok(rc: int, out: str, err: str, name: str) -> None:
         out = out.replace(other[0], "OK")  # the probe completed; its code is judged below
     assert_ckr_subprocess_ok(rc, out, err, context=name)
     if other is not None:
-        assert_no_module_fault(int(other[1]), name)
+        assert_no_module_fault(int(other[1]), name, of_bad_request=True)
         classify_negative_rv(int(other[1]), (), label=name, operation=name.partition("(")[0])
 
 

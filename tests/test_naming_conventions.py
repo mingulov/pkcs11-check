@@ -323,7 +323,7 @@ def test_no_dead_naming_codes() -> None:
     for path in _tracked_test_files():
         rel = path.relative_to(ROOT).as_posix()
         base = path.name
-        if base not in FILENAME_ALLOWLIST:
+        if rel.removeprefix("tests/") not in FILENAME_ALLOWLIST:
             for pat, _why in FILENAME_PATTERNS:
                 if pat.search(base):
                     violations.append(f"{rel}: filename matches {pat.pattern!r}")

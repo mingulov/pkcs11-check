@@ -9,6 +9,7 @@ Source: PKCS#11 v3.2 (C_DecryptInit, C_Decrypt).
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from ctypes import byref
 from typing import Any
 
@@ -44,8 +45,10 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
+from pkcs11_check.testcases._rsa_range import above_every_modulus
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import fail_if_start_contradicts, judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
@@ -203,7 +206,8 @@ class TestDecryptDataErrors:
             exp = CKR_DECRYPT["rsa_ciphertext_wrong_length"]
             try:
                 genuine = encrypt_single(rs.raw, rs.sh, _pub, CKM_RSA_PKCS, b"genuine")
-            except CkrAssertionError:  # audit-ok: setup only; C_Encrypt has its own tests
+            except CkrAssertionError as refused:  # C_Encrypt has its own tests
+                record_replaced(refused, "a genuine ciphertext to cut short", "zeros")
                 genuine = b""
             if len(genuine) != rsa_len(priv):
                 genuine = bytes(rsa_len(priv))
@@ -244,8 +248,20 @@ class TestDecryptDataErrors:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_rsa_oaep_garbage(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """RSA-OAEP decrypt garbage -> CKR_ENCRYPTED_DATA_INVALID."""
-        rs = p11_raw_session
+        """A number below the modulus that has no OAEP padding -> CKR_ENCRYPTED_DATA_INVALID."""
+        self._judge_oaep_garbage(
+            p11_raw_session, lambda size: b"\x00" + b"\xee" * (size - 1), "garbage", ckr_strict
+        )
+
+    def test_rsa_oaep_ciphertext_above_modulus(
+        self, p11_raw_session: Any, ckr_strict: bool
+    ) -> None:
+        """A number that is no ciphertext of the key (RFC 8017, 5.1.2) must be refused."""
+        self._judge_oaep_garbage(p11_raw_session, above_every_modulus, "above-modulus", ckr_strict)
+
+    def _judge_oaep_garbage(
+        self, rs: Any, garbage: Callable[[int], bytes], name: str, ckr_strict: bool
+    ) -> None:
         if not rs.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("RSA_PKCS_OAEP not supported")
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
@@ -281,19 +297,20 @@ class TestDecryptDataErrors:
                     actual=rv,
                     summary=f"RSA_PKCS_OAEP advertised but {detail}: {ckr_name(rv)}",
                 )
-            data = (ctypes.c_ubyte * rsa_len(priv))(*([0xEE] * rsa_len(priv)))
-            out_len = CK_ULONG(len(data))
-            out_buf = (ctypes.c_ubyte * len(data))()
-            rv = rs.raw.C_Decrypt(rs.sh, data, len(data), out_buf, byref(out_len))
+            size = rsa_len(priv)
+            data = (ctypes.c_ubyte * size)(*garbage(size))
+            out_len = CK_ULONG(size)
+            out_buf = (ctypes.c_ubyte * size)()
+            rv = rs.raw.C_Decrypt(rs.sh, data, size, out_buf, byref(out_len))
             if rv == CKR_OK:
                 classify(
                     "accepted_invalid",
                     kind="crypto",
-                    label="C_Decrypt:RSA-OAEP-garbage",
+                    label=f"C_Decrypt:RSA-OAEP-{name}",
                     operation="C_Decrypt",
                     mechanism="CKM_RSA_PKCS_OAEP",
                     actual=rv,
-                    summary="Should have rejected garbage OAEP ciphertext",
+                    summary=f"C_Decrypt accepted an RSA-OAEP ciphertext that is {name}",
                 )
             assert_ckr(CKR_DECRYPT["rsa_oaep_garbage"], rv, ckr_strict)
         finally:
