@@ -264,13 +264,16 @@ def known_run_ids(value: object) -> list[str]:
 def same_runs(payload: Mapping[str, Any], log_run_ids: Sequence[str]) -> bool | None:
     """Whether a ``results.json`` or ``quality.json`` belongs to a report log.
 
-    None if one of the two does not say which runs it is from. A merge can have results of a
-    shard without a report, and names the run of such a shard.
+    None if nothing proves it: one of the two does not say which runs it is from, or it is a
+    merge that had such a pair. A merge can have results of a shard without a report, and names
+    the run of such a shard.
     """
     ids = set(known_run_ids(payload.get("run_ids")))
     if not ids or not log_run_ids:
         return None
-    return ids - set(known_run_ids(payload.get("run_ids_not_in_report"))) == set(log_run_ids)
+    if ids - set(known_run_ids(payload.get("run_ids_not_in_report"))) != set(log_run_ids):
+        return False
+    return None if payload.get("run_pairs_unproven") else True
 
 
 def _emit_warning(on_warning: WarningCallback | None, message: str) -> None:

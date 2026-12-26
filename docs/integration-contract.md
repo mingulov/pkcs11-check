@@ -687,6 +687,14 @@ from an earlier release, still has the `run_id` of its `CallCountersReport` reco
 If a shard has no `report.jsonl`, or one without an ID, the merged results name its runs also in
 `run_ids_not_in_report`. The merged log then has all the other IDs of `run_ids`.
 
+`merge-shards` refuses a shard whose `results.json` and `report.jsonl` name different runs
+(exit 2, nothing is written), and `differential` refuses such a pair too, also with
+`--allow-unverified-provenance`. If one of the two files does not name its run, both commands
+go on and say so. The merged files then have `"run_pairs_unproven": true`: although they
+belong together, nothing proves it for the files of at least one shard. The key is absent
+otherwise, and a merge of merged files keeps it. No output may be a link to an input, or another
+name of it: `merge-shards`, `evidence-export` and the artifact audit then exit 2 and write nothing.
+
 ### Provenance
 For ordinary (non-planned) runs the CLI records what was tested
 (provider module file identity, crypto

@@ -793,7 +793,8 @@ def _build_isolated_json_payload(
         payload["provenance"] = provenance
     # A run that ended before its first test has only the counters of its preflight.
     counted = [each for each in (call_counters or {}).get("by_round", ()) if each]
-    if run_ids := state.run_ids or counted:
+    # Of several runs, the log may not name one whose process died. Then nothing is certain.
+    if run_ids := state.run_ids or (counted if len(counted) == 1 else []):
         payload["run_ids"] = list(run_ids)
     if run:
         payload["run"] = run

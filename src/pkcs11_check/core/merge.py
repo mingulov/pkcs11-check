@@ -1589,6 +1589,7 @@ def _merge_shard_bundle(
     payloads: list[dict[str, Any]] = []
     coverage_dirs: list[Path] = []
     payload_sources: list[dict[str, int]] = []
+    unproven_pairs: list[str] = []
     files_per_shard: list[int] = []
     warnings: list[str] = []
     if expected_count is not None and len(shard_dirs) < expected_count:
@@ -1607,6 +1608,16 @@ def _merge_shard_bundle(
         if payload is None:
             files_per_shard.append(0)
             continue
+        report = (d if planned is None else planned[2]) / "report.jsonl"
+        if payload.get("synthetic") is not True and report.is_file():
+            same = provenance_mod.same_runs(payload, extract_run_ids_from_jsonl(report))
+            if same is False:
+                raise ValueError(
+                    f"results.json and report.jsonl in {d} are from different runs; "
+                    "copy both files of one run again"
+                )
+            if same is None:
+                unproven_pairs.append(d.name)
         payloads.append(payload)
         coverage_dirs.append(d if planned is None else planned[2])
         # This is the position in shards.dirs, not a basename (which
@@ -1728,6 +1739,12 @@ def _merge_shard_bundle(
         # artifacts untouched, and unrelated files are never disturbed.
         coverage_path.unlink(missing_ok=True)
 
+    if unproven_pairs:
+        print(
+            "[merge] note: nothing proves that results.json and report.jsonl are from the same "
+            f"run in: {', '.join(unproven_pairs)}",
+            file=sys.stderr,
+        )
     for warning in warnings:
         print(f"[merge] WARNING: {warning}", file=sys.stderr)
 
@@ -1755,6 +1772,8 @@ def _merge_shard_bundle(
         testcases_root=testcases_root,
         shard_dirs=coverage_dirs,
     )
+    if unproven_pairs:
+        merged["run_pairs_unproven"] = True
     # A shard names its runs in its results, or an older one only in its report.
     runs = provenance_mod.known_run_ids(
         [
