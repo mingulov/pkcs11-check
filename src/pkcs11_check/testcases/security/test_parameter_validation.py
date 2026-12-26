@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bytes, mech_bytes
+from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_bytes, template
 from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm,
     mech_ecdh,
@@ -45,6 +45,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_refusal
 from pkcs11_check.raw.types_std import (
+    CK_OBJECT_HANDLE,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -52,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
     CKA_SIGN,
@@ -66,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CKF_ENCRYPT,
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
+    CKK_AES,
     CKK_AES_XTS,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
@@ -107,6 +110,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -114,7 +118,13 @@ from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases._usable_sizes import RSA, SIZES, gen_aes_key, normal_size, rsa_len
-from pkcs11_check.testcases._well_formed import is_device_or_general_error, judge_valid_request
+from pkcs11_check.testcases._well_formed import (
+    AES_KEY,
+    is_device_or_general_error,
+    judge_valid_request,
+    require_import,
+)
+from pkcs11_check.testcases.ckr._malformed_attrs import make_attr_null_pointer
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_lifecycle_effect,
@@ -124,6 +134,7 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     reject_or_classify,
     skip_if_start_not_offered,
+    skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -1700,3 +1711,63 @@ class TestEcbPatternLeakage:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+# ---------------------------------------------------------------------------
+# Attributes with a length and no value
+# ---------------------------------------------------------------------------
+
+
+class TestAttributeWithoutValue:
+    """An attribute whose pValue is NULL_PTR, but whose ulValueLen is not zero."""
+
+    @pytest.mark.parametrize("attribute", ["CKA_VALUE", "CKA_TOKEN"])
+    def test_create_object(self, p11_raw_session: Any, attribute: str) -> None:
+        """No object can come from it. ckr/test_ckr_object.py has CKA_ALLOWED_MECHANISMS."""
+        rs = p11_raw_session
+        skip_unless_create_object_supported(rs)
+        made = template(
+            attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
+            attr_ulong(CKA_KEY_TYPE, CKK_AES),
+            attr_bytes(CKA_VALUE, bytes(range(16))),
+            attr_bool(CKA_TOKEN, False),
+            attr_bool(CKA_SENSITIVE, False),
+            attr_bool(CKA_ENCRYPT, True),
+        )
+        index = 2 if attribute == "CKA_VALUE" else 3
+        make_attr_null_pointer(made, index, made.array[index].ulValueLen)
+        handle = CK_OBJECT_HANDLE(0)
+        rv = rs.raw.C_CreateObject(rs.sh, made.ptr, made.count, ctypes.byref(handle))
+        if rv == CKR_OK:
+            destroy_quietly(rs.raw, rs.sh, handle.value)
+        classify_negative_rv(
+            rv,
+            TEMPLATE_ERRORS,
+            label=f"C_CreateObject with {attribute} of NULL_PTR and a length",
+            operation="C_CreateObject",
+        )
+        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
+
+    def test_search(self, p11_raw_session: Any) -> None:
+        """A search for a label that is not there may not run."""
+        rs = p11_raw_session
+        made = template(attr_bytes(CKA_LABEL, b"no label"))
+        make_attr_null_pointer(made, 0, 8)
+        rv = rs.raw.C_FindObjectsInit(rs.sh, made.ptr, made.count)
+        if rv == CKR_OK:
+            rs.raw.C_FindObjectsFinal(rs.sh)
+            xfail_as(
+                "honest_deviation",
+                kind="metadata",
+                label="C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length",
+                operation="C_FindObjectsInit",
+                inherit_mechanism=False,
+                actual=rv,
+                summary="C_FindObjectsInit accepted CKA_LABEL of NULL_PTR and a length",
+            )
+        classify_negative_rv(
+            rv,
+            TEMPLATE_ERRORS,
+            label="C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length",
+            operation="C_FindObjectsInit",
+        )
