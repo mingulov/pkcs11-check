@@ -18,6 +18,7 @@ from pkcs11_check.core.collection_identity import (
     isolation_policy_sha256,
     logical_tree_sha256,
 )
+from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
     capability_identity_v1,
@@ -400,6 +401,40 @@ def test_plan_shards_disabled_exclusion(
     assert target not in plan.admitted
     assert plan.exclusions == ((target, "disabled baseline"),)
     assert plan.selection.disabled_baseline_sha256 is not None
+
+
+def test_plan_shards_reads_the_disabled_list_before_the_collection(
+    _planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The collection can take minutes. A list that cannot be read is known before."""
+
+    def too_early(*_args: object, **_kw: object) -> None:
+        raise AssertionError("asked the module before the list was read")
+
+    monkeypatch.setattr(shard_cmd, "run_preflight_subprocess", too_early)
+    monkeypatch.setattr(shard_cmd, "corpus_receipt_v1", too_early)
+    monkeypatch.setattr(shard_cmd, "resolve_disabled_nodeids", resolve_disabled_nodeids)
+    missing = _planner_env["root"] / "no-such-list.txt"
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(missing))
+    result = runner.invoke(app, _plan_args(_planner_env, _planner_env["root"] / "plan"))
+    assert result.exit_code == 2, result.output
+    assert missing.name in result.output
+
+
+@pytest.mark.parametrize("matches", [False, True])
+def test_plan_shards_warns_about_a_disabled_list_that_matches_nothing(
+    _planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, matches: bool
+) -> None:
+    monkeypatch.setattr(shard_cmd, "resolve_disabled_nodeids", resolve_disabled_nodeids)
+    listed = _planner_env["root"] / "my-disabled.txt"
+    name = "test_beta_two" if matches else "test_no_longer_there"
+    listed.write_text(f"{_planner_env['tree']}/test_beta.py::{name}\n", encoding="utf-8")
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(listed))
+    result = runner.invoke(app, _plan_args(_planner_env, _planner_env["root"] / "plan"))
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert ("matched 0 collected items (1 entries)" in said) is not matches
+    assert (listed.name in said) is not matches
 
 
 def test_logical_tree_digest_stable_and_sensitive(tmp_path: Path) -> None:

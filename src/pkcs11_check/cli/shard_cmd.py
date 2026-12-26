@@ -54,6 +54,7 @@ from pkcs11_check.core.disabled_baseline import (
     disabled_content_digest as _disabled_content_digest,
 )
 from pkcs11_check.core.disabled_baseline import (
+    format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
 from pkcs11_check.core.merge import (
@@ -995,7 +996,19 @@ def _plan_shards_inner(
     _check_plan_folder(out)
     config = load_selection_config()
     warn_unknown_variables(_err)
-    disabled_tests_file = None if ignore_disabled_tests else config.disabled_tests_file
+    disabled_lists = [] if config.disabled_tests_file is None else [config.disabled_tests_file]
+
+    def announce(path: Path) -> None:
+        disabled_lists.append(path)
+        _err.print(
+            f"[dim]Excluding the auto-discovered disabled baseline: {escape(str(path))}[/dim]"
+        )
+
+    disabled, _fingerprint = resolve_disabled_nodeids(
+        disabled_tests_file=config.disabled_tests_file,
+        ignore=ignore_disabled_tests,
+        on_auto_discover=announce,
+    )
     if whole_files:
         files_found = len(targets) if profile_targets else len(list(root.rglob("test_*.py")))
         if shards > files_found:
@@ -1144,17 +1157,9 @@ def _plan_shards_inner(
             )
 
         # Admitted: disabled-baseline exclusions with typed reasons.
-        disabled: set[str] = set()
         baseline_digest: str | None = None
-        if not ignore_disabled_tests:
-            disabled, _fingerprint = resolve_disabled_nodeids(
-                disabled_tests_file=disabled_tests_file,
-                on_auto_discover=lambda path: _err.print(
-                    f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
-                ),
-            )
-            if disabled:
-                baseline_digest = _disabled_content_digest(disabled)
+        if disabled:
+            baseline_digest = _disabled_content_digest(disabled)
         unresolved_moves: list[tuple[str, str]] = []
         exclusions = admission_exclusions(
             selected_forms,
@@ -1164,6 +1169,11 @@ def _plan_shards_inner(
             unresolved_moves=unresolved_moves,
         )
         print_unresolved_moves(unresolved_moves, console=_err)
+        if disabled and "disabled baseline" not in exclusions.values():
+            said = format_disabled_baseline_zero_match_warning(
+                source=disabled_lists[0] if disabled_lists else None, nodeid_count=len(disabled)
+            )
+            _err.print(f"[yellow]Warning:[/yellow] {escape(said)}", soft_wrap=True)
 
         admitted = tuple(n for n in selected if n not in exclusions)
 
