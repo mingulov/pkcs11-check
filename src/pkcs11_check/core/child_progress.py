@@ -73,12 +73,18 @@ def begin() -> None:
 def note_test(nodeid: str | None) -> None:
     """Say which test is running now."""
     # pytest-timeout starts its clock before the test starts.
-    _progress.save(nodeid=nodeid, **({"exit_at": None} if nodeid is None else {}))
+    ended = {"exit_at": None, "own_limit": None} if nodeid is None else {}
+    _progress.save(nodeid=nodeid, **ended)
 
 
 def note_timeout_exit(seconds: float) -> None:
     """Say that pytest-timeout ends the process if the running test takes this long."""
     _progress.save(exit_at=time.time() + seconds)
+
+
+def note_own_limit(seconds: float) -> None:
+    """Say that the running test has a time limit of its own, whatever the command says."""
+    _progress.save(own_limit=seconds)
 
 
 def note_module_load() -> None:
@@ -108,12 +114,18 @@ def _read(path: Path) -> Any:
         return json.loads(file.readline())
 
 
+def read_progress(path: Path) -> dict[str, Any]:
+    """Parent side, while the process runs: what the file says now, or nothing."""
+    try:
+        state = _read(path)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
 def after_tests(path: Path) -> bool:
     """Parent side, while the process runs: whether :func:`note_after_tests` was said."""
-    try:
-        return _read(path).get("after_tests") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    return read_progress(path).get("after_tests") is True
 
 
 def end() -> None:

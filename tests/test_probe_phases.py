@@ -97,8 +97,12 @@ class _Launches:
     """Replaces the wait for a child: a launch is over when the child has reached its point."""
 
     def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.reached = folder / "reached"
+        self.folder = folder
+        #: Made by the child. Each launch has its own: Windows can refuse to remove a folder
+        #: that another process has just made.
+        self.reached = folder / "reached-1"
         self.may_go_on = folder / "may-go-on"
+        self.monkeypatch = monkeypatch
         self.limits: list[float] = []
         self.watched: list[float | None] = []
         #: From this launch on the child may go on, and it is waited for.
@@ -125,14 +129,15 @@ class _Launches:
     ) -> tuple[Any, Any]:
         self.limits.append(timeout)
         self.watched.append(watch_memory_after)
+        reached, self.reached = self.reached, self.folder / f"reached-{len(self.limits) + 1}"
+        self.monkeypatch.setenv("STAND_IN_REACHED", str(self.reached))  # for the next launch
         if self.finish_from is not None and len(self.limits) >= self.finish_from:
             self.may_go_on.touch()
             return proc.communicate()
-        while not self.reached.exists():
+        while not reached.exists():
             if proc.poll() is not None:
                 return proc.communicate()
             time.sleep(0.01)
-        self.reached.rmdir()
         samples.extend(self.samples)
         if not self.last_call_is_young:
             self.later += timeout
