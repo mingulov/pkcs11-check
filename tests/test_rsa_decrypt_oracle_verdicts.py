@@ -107,6 +107,7 @@ def run(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
             subject, "_read_rsa_public_numbers_or_xfail", lambda *_a, **_k: (_N, 1, _K)
         )
         monkeypatch.setattr(subject, "decrypt_single", module.oaep)
+        monkeypatch.setattr(subject, "oaep_for", lambda *_a: SimpleNamespace(packed=None))
         monkeypatch.setattr(subject, "_v15_decrypt_attempt", module.v15)
         classification.clear()
         compliance.clear_notes()

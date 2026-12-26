@@ -27,17 +27,20 @@ from pkcs11_check.raw.rv import (
 from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE_LEN,
+    CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
     CKM_ECDSA_SHA512,
     CKM_ML_KEM_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKM_SHA_1,
     CKP_ML_KEM_768,
     CKP_ML_KEM_1024,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
@@ -51,8 +54,9 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers
+from pkcs11_check.testcases import _ec_export, _key_pairs, _oaep, mechanism_helpers, test_buffers
 from pkcs11_check.testcases import _usable_sizes as sizes
+from pkcs11_check.testcases._probes import ckr_raw_buffer, output_length
 from pkcs11_check.testcases._usable_sizes import AES, EC, ML_KEM, RSA, with_usable_size
 from pkcs11_check.testcases.conftest import require_operational_aes_keygen
 
@@ -499,3 +503,104 @@ def test_the_line_of_a_probe_is_one_write(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.undo()
     (line,) = written
     assert line.startswith(sizes.PROBE_PREFIX) and line.endswith("\n")
+
+
+class _WrappingAesOnly(_AesOnly):
+    """It wraps with CKM_AES_KEY_WRAP too, keys of the one size that it has."""
+
+    def C_WrapKey(  # noqa: N802
+        self, _sh: int, _mech: Any, _wrapping: int, _key: int, out: Any, length: Any
+    ) -> int:
+        needed = self.bits // 8 + 8
+        short = out is not None and length._obj.value < needed
+        length._obj.value = needed
+        return int(CKR_BUFFER_TOO_SMALL) if short else int(CKR_OK)
+
+
+def test_a_probe_wraps_a_key_of_a_size_of_the_token(capsys: pytest.CaptureFixture[str]) -> None:
+    token = _WrappingAesOnly(256)
+    ckr_raw_buffer._wrap_key_buffer_too_small(SimpleNamespace(raw=token, sh=1))  # type: ignore[arg-type]
+    lines = capsys.readouterr().out.splitlines()
+    assert "NEEDED:40" in lines and "RETRY_OUTPUT_CORRECT:1" in lines
+    assert token.asked == [256, 128, 256]
+
+
+def test_the_key_of_the_oversize_probe_has_the_length_of_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _AesOnly(128)
+    imported: list[int] = []
+    monkeypatch.setattr(output_length, "told_attribute", lambda *_a: None)
+    monkeypatch.setattr(
+        output_length,
+        "import_secret_key",
+        lambda _raw, _sh, _type, value, **_kw: imported.append(len(value)) or 7,
+    )
+    key, value = output_length._setup_key(token, 1, int(CKK_AES))
+    assert (key, value and len(value), imported) == (7, 16, [16])
+
+
+class _Signer3072:
+    """A token with RSA of 3072 bits only: its signatures are 384 bytes long."""
+
+    def C_SignInit(self, *_args: Any) -> int:  # noqa: N802
+        return int(CKR_OK)
+
+    def C_SignUpdate(self, *_args: Any) -> int:  # noqa: N802
+        return int(CKR_OK)
+
+    def C_SignFinal(self, _sh: int, out: Any, length: Any) -> int:  # noqa: N802
+        short = out is not None and length._obj.value < 384
+        length._obj.value = 384
+        return int(CKR_BUFFER_TOO_SMALL) if short else int(CKR_OK)
+
+
+def test_buffer_tests_of_signatures_take_the_length_of_the_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def keypair(_rs: Any) -> tuple[int, int]:
+        with_usable_size(RSA, 2048, _Token(3072).make)
+        return 8, 9
+
+    monkeypatch.setattr(test_buffers, "_gen_rsa_sign_buffer_keypair", keypair)
+    monkeypatch.setattr(test_buffers, "sign_single", lambda *_a, **_k: bytes(384))
+    monkeypatch.setattr(test_buffers, "verify_single", lambda *_a, **_k: True)
+    monkeypatch.setattr(test_buffers, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(test_buffers, "skip_unless_mechanism_flag", lambda *_a: None)
+    monkeypatch.setattr(test_buffers.key_login, "log_in", lambda *_a: None)
+    rs = SimpleNamespace(raw=_Signer3072(), sh=1)
+    test_buffers.TestSignBufferSizes().test_sign_empty(rs)
+    test_buffers.TestOutputBufferEdgeCases().test_sign_final_buffer_too_small_then_correct(rs)
+
+
+def _refusing_sha1(*_args: Any, mech_param: Any) -> bytes:
+    if mech_param.params.hashAlg == CKM_SHA_1:
+        raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID), "C_EncryptInit")
+    return b"sealed"
+
+
+def test_ciphertexts_that_must_not_open_get_the_hash_that_the_token_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else each of them would be refused for the hash, and the test would compare nothing."""
+    monkeypatch.setattr(_oaep, "encrypt_single", _refusing_sha1)
+    assert _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), 1).packed.params.hashAlg == CKM_SHA256
+
+
+def test_a_token_that_encrypts_nothing_keeps_the_usual_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def encrypt(*_args: Any, **_kwargs: Any) -> bytes:
+        raise CkrAssertionError("no", int(CKR_GENERAL_ERROR), "C_EncryptInit")
+
+    monkeypatch.setattr(_oaep, "encrypt_single", encrypt)
+    assert _oaep.oaep_for(SimpleNamespace(raw=None, sh=1), 1).packed.params.hashAlg == CKM_SHA_1
+
+
+def test_only_the_oaep_parameter_of_a_mechanism_is_replaced() -> None:
+    seen: list[Any] = []
+    assert _oaep.with_usable_param(int(CKM_AES_KEY_GEN), None, seen.append)[0] is None
+    param, _ = _oaep.with_usable_param(
+        int(CKM_RSA_PKCS_OAEP), None, lambda each: _refusing_sha1(mech_param=each)
+    )
+    assert seen == [None] and param is not None and param.params.hashAlg == CKM_SHA256

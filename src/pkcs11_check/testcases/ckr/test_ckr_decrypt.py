@@ -15,27 +15,24 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, xfail_as
-from pkcs11_check.raw.pack import mech_bytes, mech_oaep, mech_simple
+from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     cut_short,
     destroy_quietly,
     encrypt_single,
     to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKF_DECRYPT,
-    CKG_MGF1_SHA1,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
     CKM_RSA_PKCS,
-    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
-    CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -48,6 +45,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import fail_if_start_contradicts, judge_valid_start
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
@@ -252,11 +250,20 @@ class TestDecryptDataErrors:
             pytest.skip("RSA_PKCS_OAEP not supported")
         _pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.DECRYPT)
         try:
-            mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA_1, mgf=CKG_MGF1_SHA1)
-            rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)
+
+            def start(oaep: Oaep) -> None:
+                rv = rs.raw.C_DecryptInit(rs.sh, oaep.packed.byref(), priv)
+                if rv != CKR_OK:
+                    label = "C_DecryptInit(CKM_RSA_PKCS_OAEP)"
+                    fail_if_start_contradicts(rv, "C_DecryptInit", "CKM_RSA_PKCS_OAEP", label=label)
+                expect_rv(rv, CKR_OK, operation="C_DecryptInit")
+
+            rv = int(CKR_OK)
+            try:
+                with_usable_oaep(start, asked="decryption", confirm=False)
+            except CkrAssertionError as exc:
+                rv = exc.rv
             if rv != CKR_OK:
-                label = "C_DecryptInit(CKM_RSA_PKCS_OAEP) with SHA-1"
-                fail_if_start_contradicts(rv, "C_DecryptInit", "CKM_RSA_PKCS_OAEP", label=label)
                 # RSA_PKCS_OAEP is advertised but C_DecryptInit cleanly errored:
                 # advertised positive op not operational -> xfail (whether or not
                 # the code is in the known runtime-reject set).

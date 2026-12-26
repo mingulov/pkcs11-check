@@ -128,14 +128,12 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_UNWRAP,
     CKA_VALUE,
-    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
     CKD_SHA256_KDF,
     CKK_EC,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC_PAD,
-    CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH_AES_KEY_WRAP,
@@ -171,6 +169,7 @@ from pkcs11_check.testcases._probes.session import (
     mechanism_advertised,
     probe_main,
 )
+from pkcs11_check.testcases._usable_sizes import aes_len, ask_for_aes_key
 
 
 def _template_ptr(attrs: TemplateArg) -> Any:
@@ -370,15 +369,14 @@ def _encrypt_buffer_too_small(ctx: ProbeContext) -> None:
     """C_Encrypt AES-ECB with 1-byte output -> CKR_BUFFER_TOO_SMALL."""
     raw = ctx.raw
     sh = ctx.sh
-    attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 32),
+    attrs = (
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_TOKEN, False),
     )
 
-    mech_kg = mech_simple(CKM_AES_KEY_GEN)
     key = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKey(sh, mech_kg.byref(), _template_ptr(attrs), attrs.count, byref(key))
+    rv, made = ask_for_aes_key(raw, sh or 0, 256, *attrs)
+    key.value = made
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
     else:
@@ -886,22 +884,15 @@ def _aes_cbc_pad_decrypt_buffer_too_small(ctx: ProbeContext) -> None:
     """C_Decrypt(CKM_AES_CBC_PAD) must be retryable after an undersized output."""
     raw = ctx.raw
     sh = ctx.sh
-    key_attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 16),
+    key_attrs = (
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
     )
     key = CK_OBJECT_HANDLE(0)
     try:
-        mech_kg = mech_simple(CKM_AES_KEY_GEN)
-        rv = raw.C_GenerateKey(
-            sh,
-            mech_kg.byref(),
-            _template_ptr(key_attrs),
-            key_attrs.count,
-            byref(key),
-        )
+        rv, made = ask_for_aes_key(raw, sh or 0, 128, *key_attrs)
+        key.value = made
         if rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         else:
@@ -990,22 +981,15 @@ def _aes_cbc_pad_decrypt_update_buffer_too_small(ctx: ProbeContext) -> None:
     """C_DecryptUpdate(CKM_AES_CBC_PAD) must preserve state after undersized output."""
     raw = ctx.raw
     sh = ctx.sh
-    key_attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 16),
+    key_attrs = (
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
     )
     key = CK_OBJECT_HANDLE(0)
     try:
-        mech_kg = mech_simple(CKM_AES_KEY_GEN)
-        rv = raw.C_GenerateKey(
-            sh,
-            mech_kg.byref(),
-            _template_ptr(key_attrs),
-            key_attrs.count,
-            byref(key),
-        )
+        rv, made = ask_for_aes_key(raw, sh or 0, 128, *key_attrs)
+        key.value = made
         if rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         else:
@@ -1123,22 +1107,15 @@ def _aes_cbc_pad_encrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
     """C_EncryptFinal(CKM_AES_CBC_PAD) must preserve state after undersized output."""
     raw = ctx.raw
     sh = ctx.sh
-    key_attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 16),
+    key_attrs = (
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
     )
     key = CK_OBJECT_HANDLE(0)
     try:
-        mech_kg = mech_simple(CKM_AES_KEY_GEN)
-        rv = raw.C_GenerateKey(
-            sh,
-            mech_kg.byref(),
-            _template_ptr(key_attrs),
-            key_attrs.count,
-            byref(key),
-        )
+        rv, made = ask_for_aes_key(raw, sh or 0, 128, *key_attrs)
+        key.value = made
         if rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         else:
@@ -1246,22 +1223,15 @@ def _aes_cbc_pad_decrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
     """C_DecryptFinal(CKM_AES_CBC_PAD) must preserve state after undersized output."""
     raw = ctx.raw
     sh = ctx.sh
-    key_attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 16),
+    key_attrs = (
         attr_bool(CKA_ENCRYPT, True),
         attr_bool(CKA_DECRYPT, True),
         attr_bool(CKA_TOKEN, False),
     )
     key = CK_OBJECT_HANDLE(0)
     try:
-        mech_kg = mech_simple(CKM_AES_KEY_GEN)
-        rv = raw.C_GenerateKey(
-            sh,
-            mech_kg.byref(),
-            _template_ptr(key_attrs),
-            key_attrs.count,
-            byref(key),
-        )
+        rv, made = ask_for_aes_key(raw, sh or 0, 128, *key_attrs)
+        key.value = made
         if rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         else:
@@ -1365,38 +1335,25 @@ def _wrap_key_buffer_too_small(ctx: ProbeContext) -> None:
     """C_WrapKey with one declared byte must preserve adjacent guard bytes."""
     raw = ctx.raw
     sh = ctx.sh
-    wrap_attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 32),
+    wrap_attrs = (
         attr_bool(CKA_WRAP, True),
         attr_bool(CKA_TOKEN, False),
     )
-    target_attrs = template(
-        attr_ulong(CKA_VALUE_LEN, 16),
+    target_attrs = (
         attr_bool(CKA_EXTRACTABLE, True),
         attr_bool(CKA_TOKEN, False),
     )
 
-    mech_kg = mech_simple(CKM_AES_KEY_GEN)
     wrap_key = CK_OBJECT_HANDLE(0)
     target_key = CK_OBJECT_HANDLE(0)
     try:
-        rv = raw.C_GenerateKey(
-            sh,
-            mech_kg.byref(),
-            _template_ptr(wrap_attrs),
-            wrap_attrs.count,
-            byref(wrap_key),
-        )
+        rv, made = ask_for_aes_key(raw, sh or 0, 256, *wrap_attrs)
+        wrap_key.value = made
         if rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
         else:
-            rv = raw.C_GenerateKey(
-                sh,
-                mech_kg.byref(),
-                _template_ptr(target_attrs),
-                target_attrs.count,
-                byref(target_key),
-            )
+            rv, made = ask_for_aes_key(raw, sh or 0, 128, *target_attrs)
+            target_key.value = made
             if rv != CKR_OK:
                 print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}")
             else:
@@ -1459,8 +1416,9 @@ def _wrap_key_buffer_too_small(ctx: ProbeContext) -> None:
                         print(f"RETRY_CKR:0x{retry_rv:08x}")
                         print(f"RETRY_LEN:{retry_len.value}")
                         print(f"RETRY_LENGTH:{retry_len.value}")
-                        # RFC 3394: 8 bytes more than the 16-byte key.
-                        retry_correct = retry_rv == CKR_OK and retry_len.value == 24
+                        # RFC 3394: 8 bytes more than the key that is wrapped.
+                        wrapped_len = aes_len(128) + 8
+                        retry_correct = retry_rv == CKR_OK and retry_len.value == wrapped_len
                         print(f"RETRY_OUTPUT_CORRECT:{int(retry_correct)}")
                     print("OK")
     finally:
@@ -1613,19 +1571,12 @@ def _ecdh_aes_wrap_compressed_public_key_buffer_too_small(ctx: ProbeContext) -> 
             if rv != CKR_OK:
                 print(f"SETUP_REFUSED:C_CreateObject:0x{rv:08x}", flush=True)
             else:
-                target_attrs = template(
-                    attr_ulong(CKA_VALUE_LEN, 16),
+                target_attrs = (
                     attr_bool(CKA_EXTRACTABLE, True),
                     attr_bool(CKA_TOKEN, False),
                 )
-                aes_mech = mech_simple(CKM_AES_KEY_GEN)
-                rv = raw.C_GenerateKey(
-                    sh,
-                    aes_mech.byref(),
-                    _template_ptr(target_attrs),
-                    target_attrs.count,
-                    byref(target_key),
-                )
+                rv, made = ask_for_aes_key(raw, sh or 0, 128, *target_attrs)
+                target_key.value = made
                 if rv != CKR_OK:
                     print(f"SETUP_REFUSED:C_GenerateKey:0x{rv:08x}", flush=True)
                 else:

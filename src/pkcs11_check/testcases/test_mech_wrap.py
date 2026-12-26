@@ -85,6 +85,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     reject_or_classify,
@@ -668,14 +669,19 @@ class TestMechWrapRoundtrip:
 
             # Wrap the target key
             try:
-                wrapped_blob = wrap_key(
-                    rs.raw,
-                    rs.sh,
-                    wrap_handle,
-                    target_key,
-                    CKM(mech_id),
-                    mech_param=mech_param,
-                    output_size_hint=_wrap_output_size_hint(entry),
+                mech_param, wrapped_blob = with_usable_param(
+                    mech_id,
+                    mech_param,
+                    lambda param: wrap_key(
+                        rs.raw,
+                        rs.sh,
+                        wrap_handle,
+                        target_key,
+                        CKM(mech_id),
+                        mech_param=param,
+                        output_size_hint=_wrap_output_size_hint(entry),
+                    ),
+                    asked="wrapping",
                 )
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:wrap"):
