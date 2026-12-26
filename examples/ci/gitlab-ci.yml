@@ -9,7 +9,7 @@ image: python:3.12-slim
 before_script:
   # One exact build in every job (product-tree drift gate);
   # set P11CHECK_VERSION to the released sharding-capable version.
-  - pip install "pkcs11-check==$P11CHECK_VERSION"
+  - pip install "pkcs11-check==${P11CHECK_VERSION:?Set P11CHECK_VERSION to an exact release}"
 
 variables:
   P11_SHARDS: "4"
@@ -18,8 +18,7 @@ variables:
   # (module + dependency/token/daemon configuration). NOT the module
   # hash alone: the planner hashes the module file separately.
   P11_RUNTIME_EQUIVALENCE_SHA256: ""
-  # One exact build in every job (product-tree drift gate).
-  P11CHECK_VERSION: "0.4.0"
+  # Set P11CHECK_VERSION in project CI/CD variables.
   # Set masked CI variables P11TEST_PIN / P11TEST_SO_PIN in project
   # settings; they reach worker jobs via the job environment.
   # Receipts carry hashes only, but other artifacts may retain

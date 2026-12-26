@@ -30,6 +30,12 @@ See [docs/interpreting-results.md](docs/interpreting-results.md) for guidance on
 
 > Prose in this file uses long, unwrapped lines (one logical line per bullet/paragraph) so more fits in a line-limited read; do not hand-wrap at ~80-100 cols. The `Line length: 100` convention below is for Python code only.
 
+### Release notes and versions
+- Write for a user upgrading from the previous PyPI release. Follow [docs/releasing.md](docs/releasing.md). Keep `CHANGELOG.md` for public releases only. Its top entry becomes the GitHub Release during publication.
+- Keep working versions out of the changelog. Use `X.Y.Z.devN` for new development cycles. Accumulate significant changes by topic in `docs/releases/X.Y.Z.md` under `# pkcs11-check X.Y.Z (draft)`. Small fixes can wait for the public summary.
+- During release preparation, finalize the page and link it from a short English summary. Put migration steps, changed verdicts, CI behavior and risks to tokens first. Aim for under 200 words. Omit internal build history, review counts and changes superseded before publication.
+- Run `python3 scripts/release_check.py` during development. For release preparation also run it with `--version X.Y.Z` to verify the stable base. Keep candidate numbers in the TestPyPI workflow input.
+
 ### Documentation updates - DO NOT update statistics after every change
 - `docs/` holds durable user/design documentation only; release-train working material (inventories, maps, scaffolding) lives in the umbrella repo, never here, and any framework-side scaffolding is deleted on consumption, never merged to `main`.
 - Do NOT update docs with exact test counts, pass/fail numbers, or Docker results after each code change
