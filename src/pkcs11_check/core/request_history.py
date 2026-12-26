@@ -37,10 +37,10 @@ from pkcs11_check.core._run_units import _flatten_longrepr_detail, _unit_file_ke
 from pkcs11_check.core.missing_functions import missing_in, works_elsewhere
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
-    REPORT_TYPE_KEY,
     TEST_REPORT_TYPE,
     iter_report_log_records,
     parse_report_log_line,
+    records_of_types,
 )
 from pkcs11_check.raw.rv import (
     ACCEPTED,
@@ -57,8 +57,6 @@ from pkcs11_check.raw.rv import (
 
 _START = "SessionStart"
 _UNIT = "IsolatedUnitReport"
-#: How JSON can write the letters of a name in another way.
-_ESCAPED = b"\\u00"
 _XFAILED = "_pytest.outcomes.XFailed: "
 
 
@@ -196,32 +194,13 @@ def corrected_outcome(outcome: str | None, phases: Collection[str]) -> str | Non
     return "failed" if set(phases) == {"call"} else "error"
 
 
-def _records(
-    lines: Iterable[bytes], *types: str
-) -> Iterator[tuple[bytes, str, dict[str, Any] | None]]:
-    """Each line, and its type and record if it is one of ``types``.
-
-    The record itself says its type: another tool may have written the same records with other
-    spaces, and the data of a test can contain something that looks like a record. A line that
-    cannot be one of ``types`` is not parsed, because a log can be very large.
-    """
-    names = [each.encode() for each in types]
-    for line in lines:
-        if _ESCAPED in line or any(name in line for name in names):
-            record = parse_report_log_line(line)
-            if record is not None and (kind := record.get(REPORT_TYPE_KEY)) in types:
-                yield line, str(kind), record
-                continue
-        yield line, "", None
-
-
 def _processes(
     log: Path, run: int = 0, file: int | None = None, shard: str = ""
 ) -> Iterator[_Process]:
     """The notes in ``log``. Only the lines that matter are parsed: a log can be very large."""
     process = _Process(log, 0, run, file, shard=shard)
     with log.open("rb") as lines:
-        for _line, kind, note in _records(lines, _START, _UNIT, REQUEST_REPORT):
+        for _line, kind, note in records_of_types(lines, _START, _UNIT, REQUEST_REPORT):
             if note is None:
                 continue
             if kind == _START:
@@ -403,7 +382,7 @@ def _rewrite(log: Path, target: Path, changes: _Changes) -> list[tuple[str, Chan
     temporary = Path(name)
     try:
         with open(made, "wb") as out, log.open("rb") as lines:
-            for line, kind, record in _records(lines, _START, _UNIT, TEST_REPORT_TYPE):
+            for line, kind, record in records_of_types(lines, _START, _UNIT, TEST_REPORT_TYPE):
                 if record is None:
                     pass
                 elif kind == _START:

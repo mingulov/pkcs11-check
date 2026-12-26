@@ -662,6 +662,21 @@ the never-crash-never-silent rule above.
 Compatibility: additive-only per the Stability commitment below -- new keys may
 be added but existing keys keep their meaning.
 
+### Which run a file is from
+`results.json`, `quality.json` and the `ProvenanceReport` record of `report.jsonl` have
+`run_ids`: the IDs of the calls of `pkcs11-check test` that ran the tests. An ordinary run has
+one. A `--resume` adds its own if it ran at least one test unit, and none if it only wrote the
+reports again. A merge has those of all shards. Files with different lists are from different
+runs and must not be read together, even if the framework and the module were the same.
+
+The key is absent if no ID is known, for example in files of an earlier release. A state file
+of an earlier release does not name its run, so after a `--resume` from it the list has only
+the later runs. A log without the record, from a run that ended before its first test or
+from an earlier release, still has the `run_id` of its `CallCountersReport` records.
+
+If a shard has no `report.jsonl`, or one without an ID, the merged results name its runs also in
+`run_ids_not_in_report`. The merged log then has all the other IDs of `run_ids`.
+
 ### Provenance
 For ordinary (non-planned) runs the CLI records what was tested
 (provider module file identity, crypto

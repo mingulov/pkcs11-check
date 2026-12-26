@@ -58,6 +58,7 @@ from pkcs11_check.core.file_runner import (
     extract_coverage_from_jsonl,
     extract_quality_report_evidence_from_jsonl,
     extract_quality_report_records_from_jsonl,
+    extract_run_ids_from_jsonl,
     postprocess_jsonl_to_unified,
     write_quality_json_report,
 )
@@ -1743,6 +1744,20 @@ def _merge_shard_bundle(
         testcases_root=testcases_root,
         shard_dirs=coverage_dirs,
     )
+    # A shard names its runs in its results, or an older one only in its report.
+    runs = provenance_mod.known_run_ids(
+        [
+            each
+            for path, payload in by_report.items()
+            for each in provenance_mod.known_run_ids(payload.get("run_ids"))
+            or extract_run_ids_from_jsonl(path)
+        ]
+    )
+    if runs:
+        merged["run_ids"] = runs
+        reported = extract_run_ids_from_jsonl(merged_report)
+        if unreported := [each for each in runs if each not in reported]:
+            merged["run_ids_not_in_report"] = unreported
     write_whole_text(
         output_dir / "results.json", json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
     )

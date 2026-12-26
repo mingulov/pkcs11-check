@@ -88,6 +88,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
+from pkcs11_check.core.call_counters import RUN_ID_ENV
 from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
@@ -185,7 +186,29 @@ def framework_version(
 
 def build_provenance_record(*, env: Mapping[str, str], repo_root: Path | None) -> dict[str, Any]:
     """Build the ProvenanceReport payload stamped into report.jsonl."""
-    return {"framework": framework_version(env=env, repo_root=repo_root)}
+    record: dict[str, Any] = {"framework": framework_version(env=env, repo_root=repo_root)}
+    if run_id := env.get(RUN_ID_ENV):
+        record["run_ids"] = [run_id]
+    return record
+
+
+def known_run_ids(value: object) -> list[str]:
+    """The run IDs in ``value``, each once; nothing if it is no list of them."""
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(each for each in value if isinstance(each, str) and each))
+
+
+def same_runs(payload: Mapping[str, Any], log_run_ids: Sequence[str]) -> bool | None:
+    """Whether a ``results.json`` or ``quality.json`` belongs to a report log.
+
+    None if one of the two does not say which runs it is from. A merge can have results of a
+    shard without a report, and names the run of such a shard.
+    """
+    ids = set(known_run_ids(payload.get("run_ids")))
+    if not ids or not log_run_ids:
+        return None
+    return ids - set(known_run_ids(payload.get("run_ids_not_in_report"))) == set(log_run_ids)
 
 
 def _emit_warning(on_warning: WarningCallback | None, message: str) -> None:

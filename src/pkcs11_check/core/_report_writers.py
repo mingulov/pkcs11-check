@@ -790,6 +790,10 @@ def _build_isolated_json_payload(
         payload["call_counters"] = call_counters
     if provenance:
         payload["provenance"] = provenance
+    # A run that ended before its first test has only the counters of its preflight.
+    counted = [each for each in (call_counters or {}).get("by_round", ()) if each]
+    if run_ids := state.run_ids or counted:
+        payload["run_ids"] = list(run_ids)
     if run:
         payload["run"] = run
     if state.attempt_history:
