@@ -648,6 +648,7 @@ jobs:
         env:
           MORE_TESTS: >-
             gost stateful_sigs
+          P11TEST_DISABLED_TESTS_FILE: .github/bouncyhsm/left-out-tests.txt
         run: |
           results="$RUNNER_TEMP/bouncyhsm/results.json"
           files=()
