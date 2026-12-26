@@ -801,6 +801,9 @@ def load_isolation_policy(path: Path) -> dict[str, BackendIsolationPolicy]:
     for fingerprint, item in raw_backends.items():
         if not isinstance(fingerprint, str) or not isinstance(item, dict):
             continue
+        for field in ("promoted_files", "crashed_tests"):
+            if not isinstance(item.get(field, []), list):
+                raise ValueError(f"invalid isolation policy file: {path}: {field} is not a list")
         promoted_files = [
             str(value) for value in item.get("promoted_files", []) if isinstance(value, str)
         ]
