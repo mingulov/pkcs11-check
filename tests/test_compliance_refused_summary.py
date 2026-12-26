@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from pkcs11_check.cli import compliance_cmd, test_cmd
+from pkcs11_check.cli import _resume, compliance_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import _unit_details, file_runner
 from pkcs11_check.core.preflight import CapabilityManifest
@@ -140,6 +140,8 @@ def _start(
     monkeypatch.setattr(test_cmd, "_collect_module_reported_info", lambda *a, **k: None)
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", lambda *a, **k: [_UNIT])
+    # The invented test file is in no installation. These tests are about the module.
+    monkeypatch.setattr(_resume, "_of_another_installation", lambda *a: None)
     monkeypatch.setattr(file_runner, "_load_available_mechanisms", lambda *a, **k: None)
     monkeypatch.setattr(_unit_details, "collect_pytest_nodeids", lambda *a, **k: [_NODE])
     monkeypatch.setattr(
