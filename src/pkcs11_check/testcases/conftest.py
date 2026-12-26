@@ -103,7 +103,11 @@ from pkcs11_check.testcases._error_tuples import (
     NO_ROOM_RVS,
     lists_refusal,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
+from pkcs11_check.testcases._genuine_data import (
+    fail_if_called_invalid,
+    may_be_refused,
+    valid_key_inside,
+)
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -1571,7 +1575,9 @@ def xfail_if_known_ckr(
         known_ckrs: Iterable of CKR integer values to match against.
         msg: Message for pytest.xfail if a known CKR is matched.
         genuine: Whether the data of the request is right, as it is in a valid request. A
-            code that calls it invalid is then a wrong result, in ``known_ckrs`` or not.
+            code that calls it invalid is then a wrong result, in ``known_ckrs`` or not. False
+            is for a request that the module may refuse, or has to: what worked before with
+            other data says nothing about it, see `_genuine_data.may_be_refused`.
         holds_valid_key: See `_genuine_data.calls_data_invalid`.
     """
     if genuine:
@@ -1580,6 +1586,8 @@ def xfail_if_known_ckr(
     if matched is not None:
         from pkcs11_check import classification as C
 
+        if not genuine:
+            may_be_refused(exc)
         rv = getattr(exc, "rv", None)
         C.classify(
             "not_operational",
@@ -1927,11 +1935,15 @@ def skip_refused(
     pytest.skip(reason)
 
 
-def assert_no_module_fault(rv: int, label: str) -> None:
-    """An error that is not about the request is no answer to an invalid one: fail.
+def assert_no_module_fault(rv: int, label: str, *, of_bad_request: bool = False) -> None:
+    """An error that is not about the request is no answer to it: fail.
 
-    CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these.
+    CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these. The
+    same is true of CKR_GENERAL_ERROR ``of_bad_request``, a request that the module has to
+    refuse: the refusal is right and only the code is poor. The caller judges it afterwards.
     """
+    if of_bad_request and rv == CKR_GENERAL_ERROR:
+        return
     assert rv not in _MODULE_FAULT_RVS, (
         f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
     )

@@ -31,9 +31,12 @@ from pkcs11_check.raw.rv import (
     refusal_name,
 )
 from pkcs11_check.raw.types_std import (
+    CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
     CKK_GENERIC_SECRET,
     CKM,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
     CKO_SECRET_KEY,
@@ -1655,8 +1658,29 @@ class TestAttributeBufferTooSmallGuards:
     def test_get_attribute_value_buffer_too_small_preserves_guard_and_retries(
         self, p11_config: Any
     ) -> None:
+        """A text: the label of a data object, or of a key if the module has no data objects."""
+        self._check(p11_config, "get_attribute_value_guard")
+
+    def test_get_modulus_buffer_too_small_preserves_guard_and_retries(
+        self, p11_config: Any, p11_raw_session: Any
+    ) -> None:
+        """A big number: the modulus of a generated key."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, int(CKF_GENERATE_KEY_PAIR))
+        self._check(p11_config, "get_modulus_guard")
+
+    def test_get_ec_point_buffer_too_small_preserves_guard_and_retries(
+        self, p11_config: Any, p11_raw_session: Any
+    ) -> None:
+        """A value that a module may put together when it is asked: the point of a key."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_EC_KEY_PAIR_GEN, int(CKF_GENERATE_KEY_PAIR))
+        self._check(p11_config, "get_ec_point_guard")
+
+    @staticmethod
+    def _check(p11_config: Any, probe: str) -> None:
         """C_GetAttributeValue must not write past an undersized attribute buffer."""
-        rc, out, err = _run_probe(p11_config, "get_attribute_value_guard")
+        rc, out, err = _run_probe(p11_config, probe)
         _check_buffer_probe(
             rc,
             out,

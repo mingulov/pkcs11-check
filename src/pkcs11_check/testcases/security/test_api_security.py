@@ -135,6 +135,7 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._own_objects import new_label
@@ -498,6 +499,7 @@ class TestWrapDecryptOracle:
                     )
                 except AssertionError as exc:
                     fail_if_key_came_out(exc, "C_Decrypt of a wrapped, protected key")
+                    xfail_poor_code(exc, label="decryption of a wrapped, protected key")
                     _return_if_policy_reject_or_xfail_runtime(
                         exc,
                         policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,

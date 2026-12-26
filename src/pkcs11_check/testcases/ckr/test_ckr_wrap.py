@@ -63,6 +63,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._generated_key import generated_instead
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases._well_formed import require_import
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
@@ -759,7 +760,7 @@ class TestWrapKeyErrors:
                 CKR_KEY_FUNCTION_NOT_PERMITTED,
             )
             label = "C_WrapKey:wrapping-key-type-inconsistent"
-            assert_no_module_fault(rv, label)
+            assert_no_module_fault(rv, label, of_bad_request=True)
             classify_negative_rv(
                 rv, accepted, label=label, operation="C_WrapKey", mechanism="CKM_AES_KEY_WRAP"
             )
@@ -795,6 +796,7 @@ class TestWrapKeyErrors:
                 attrs={CKA_WRAP: True, CKA_EXTRACTABLE: True},
             )
         except CkrAssertionError as exc:
+            xfail_poor_code(exc, label="C_CreateObject: AES key of 64 bits")
             if exc.rv not in (
                 CKR_ATTRIBUTE_TYPE_INVALID,
                 CKR_ATTRIBUTE_VALUE_INVALID,

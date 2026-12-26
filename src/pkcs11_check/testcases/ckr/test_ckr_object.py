@@ -139,7 +139,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected template without CKA_CLASS",
             )
-        assert_no_module_fault(rv, "C_CreateObject:missing-class")
+        assert_no_module_fault(rv, "C_CreateObject:missing-class", of_bad_request=True)
         classify_negative_rv(
             rv, TEMPLATE_ERRORS, label="C_CreateObject:missing-class", operation="C_CreateObject"
         )
@@ -179,7 +179,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected invalid CKA_CLASS value",
             )
-        assert_no_module_fault(rv, "C_CreateObject:invalid-class-value")
+        assert_no_module_fault(rv, "C_CreateObject:invalid-class-value", of_bad_request=True)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -203,7 +203,9 @@ class TestCreateObjectErrors:
             # Some modules ignore KEY_TYPE on DATA - acceptable
             destroy_quietly(rs.raw, rs.sh, handle.value)
         else:
-            assert_no_module_fault(rv, "C_CreateObject:conflicting-class-key-type")
+            assert_no_module_fault(
+                rv, "C_CreateObject:conflicting-class-key-type", of_bad_request=True
+            )
             classify_negative_rv(
                 rv,
                 TEMPLATE_ERRORS,

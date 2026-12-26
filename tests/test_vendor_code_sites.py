@@ -275,6 +275,7 @@ def _change_of_a_fixed_key(monkeypatch: pytest.MonkeyPatch, refuse: Any) -> Any:
         gen_aes_key=gives(3),
         read_attributes=gives({ck.CKA_MODIFIABLE: False}),
         set_attributes=refuse,
+        shows_change=gives(""),
         destroy_quietly=gives(None),
     )
     return access_control.TestModifiableAttribute().test_modifiable_false_blocks_set_attribute
@@ -287,6 +288,7 @@ def _promotion_of_a_key(monkeypatch: pytest.MonkeyPatch, refuse: Any) -> Any:
         gen_aes_key_or_xfail=gives(3),
         _read_attributes_or_xfail=gives({ck.CKA_TOKEN: False}),
         set_attributes=refuse,
+        told_as=gives(""),
         destroy_quietly=gives(None),
     )
     return enforcement.TestTokenAttributePromotion().test_setattr_token_promotion_consistency
@@ -303,6 +305,7 @@ def _change_of_the_data(monkeypatch: pytest.MonkeyPatch, refuse: Any) -> Any:
         _remove_data=gives(None),
         close_session_quietly=gives(None),
         set_attributes=refuse,
+        shows_change=gives(""),
     )
     test = visibility.TestCrossSessionModification().test_modify_value_cross_session
     return lambda rs: test(rs, None)
@@ -318,6 +321,8 @@ def _change_in_a_read_only_session(monkeypatch: pytest.MonkeyPatch, refuse: Any)
         _find_ours=gives([3]),
         close_session_quietly=gives(None),
         set_attributes=refuse,
+        shows_change=gives(""),
+        left_with_label=gives(""),
         destroy_quietly=gives(None),
     )
     return ro_session.TestROTokenObjectMutation().test_set_attribute_token_object_in_ro_fails
@@ -347,7 +352,8 @@ def test_a_refused_change_of_an_attribute(
     [
         (VENDOR, "xfail"),
         (int(ck.CKR_KEY_SIZE_RANGE), "xfail"),
-        *((code, "fail") for code in (*NO_REASON_RVS, UNDEFINED)),
+        (int(ck.CKR_GENERAL_ERROR), "xfail"),  # the refusal is right, the code is poor
+        *((code, "fail") for code in (*NO_REASON_RVS, UNDEFINED) if code != ck.CKR_GENERAL_ERROR),
         (int(ck.CKR_SESSION_READ_ONLY), "pass"),
     ],
 )
