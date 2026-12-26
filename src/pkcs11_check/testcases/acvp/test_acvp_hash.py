@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512,
     CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
+    CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
@@ -90,6 +91,7 @@ _SHAKE_ALG_MAP: dict[str, tuple[Any, str]] = {
 
 _SHAKE_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
+    CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_DEVICE_REMOVED,
