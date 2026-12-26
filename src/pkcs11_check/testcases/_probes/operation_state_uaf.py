@@ -474,6 +474,8 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     tmpl[4].ulValueLen = 1
 
     key = CK_OBJECT_HANDLE(0)
+    data = (ctypes.c_ubyte * 16)(*range(16))
+    signature = hmac.new(bytes(key_bytes), bytes(data), hashlib.sha256).digest()
     rv = raw.C_CreateObject(
         sh,
         ctypes.cast(tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
@@ -494,6 +496,7 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             cleanup()
             raise SystemExit(0)
         key = CK_OBJECT_HANDLE(generated)
+        signature = bytes(32)  # nobody knows the value of this key
 
     # --- C_VerifyInit ---
     mech = CK_MECHANISM()
@@ -511,10 +514,9 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     destroy_rv = raw.C_DestroyObject(sh, key.value)
     print(f"DESTROY_RV:0x{destroy_rv:08x}")
 
-    # --- C_Verify on possibly-freed state (dummy 32-byte signature) ---
-    data = (ctypes.c_ubyte * 16)(*range(16))
-    dummy_sig = (ctypes.c_ubyte * 32)(0)
-    verify_rv = raw.C_Verify(sh, data, 16, dummy_sig, 32)
+    # --- C_Verify on possibly-freed state: only the right key accepts the right HMAC ---
+    print(f"VERIFY_INPUT:{'right' if any(signature) else 'zeros'}")
+    verify_rv = raw.C_Verify(sh, data, 16, (ctypes.c_ubyte * 32)(*signature), 32)
     print(f"VERIFY_RV:0x{verify_rv:08x}")
 
     cleanup()

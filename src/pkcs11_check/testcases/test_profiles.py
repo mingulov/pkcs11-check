@@ -558,8 +558,8 @@ class TestProfileBehavioralConformance:
 class TestBaselineAttributes:
     """The attributes of the Baseline Provider profile (Profiles v3.2, section 5.1, condition 3).
 
-    `compliance_profiles.BASELINE_ATTRIBUTES` says which objects have which attribute. All other
-    profiles of the table build on Baseline.
+    `compliance_profiles.BASELINE_ATTRIBUTES` says which objects have which attribute. The
+    other profiles of the table build on Baseline, and the Complete Provider has all attributes.
     """
 
     def test_attributes_of_a_data_object(self, p11_raw_session: Any) -> None:
@@ -568,15 +568,15 @@ class TestBaselineAttributes:
         CKA_ID needs a key or a certificate and CKA_PROFILE_ID a profile object, so they are not
         asked for here. The property of the test says so: this never proves the whole profile.
         """
-        from pkcs11_check.compliance_profiles import BASELINE_ATTRIBUTES, PROFILE_TABLE
+        from pkcs11_check.compliance_profiles import BASELINE_ATTRIBUTES, STANDARD_PROFILE_IDS
         from pkcs11_check.testcases import _profile_evidence as evidence
 
         rs = p11_raw_session
         pids, any_omitted = _read_profile_ids_detailed(rs)
         if not pids:
             pytest.skip(_skip_reason_for_no_profile_ids(any_omitted))
-        if not pids & set(PROFILE_TABLE):
-            pytest.skip("the module advertises no profile that builds on Baseline")
+        if not pids & STANDARD_PROFILE_IDS:
+            pytest.skip("the module advertises only profiles that the standard does not define")
 
         def tell(shown: list[evidence.Shown]) -> None:
             if _property_recorder:

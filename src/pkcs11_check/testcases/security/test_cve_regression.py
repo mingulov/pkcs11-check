@@ -96,6 +96,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair, with_usable_curve
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
@@ -105,6 +106,7 @@ from pkcs11_check.testcases._well_formed import (
     remembered_request,
     require_import,
 )
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -281,7 +283,7 @@ class TestCKATrusted:
                 rs.sh,
                 {
                     CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: b"trusted-test",
+                    CKA_LABEL: (own := new_label()),
                     CKA_VALUE: b"trusted-data",
                     CKA_TOKEN: False,
                     CKA_TRUSTED: True,
@@ -290,6 +292,13 @@ class TestCKATrusted:
             assert obj != 0
             destroy_quietly(rs.raw, rs.sh, obj)
         except CkrAssertionError as exc:
+            fail_if_done(
+                exc,
+                _TRUSTED_TEMPLATE_REJECT_RVS,
+                function="C_CreateObject",
+                label="C_CreateObject CKA_TRUSTED=True data object on a user session",
+                happened=lambda: made_with_label(rs, own, CKA_TRUSTED),
+            )
             reject_or_classify(
                 exc,
                 _TRUSTED_TEMPLATE_REJECT_RVS,

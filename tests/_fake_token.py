@@ -112,6 +112,7 @@ class FakeToken:
         self.sh = 1
         self.slot_id = 0
         self.objects: dict[int, Attrs] = {}
+        self._found: list[int] = []
         self._next_handle = 100
         self._operation: dict[str, Any] | None = None
         self._sessions = [self.sh]
@@ -233,6 +234,20 @@ class FakeToken:
 
     def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
         return int(CKR_OK if self.objects.pop(handle, None) else CKR_OBJECT_HANDLE_INVALID)
+
+    def C_FindObjectsInit(self, _sh: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        wanted = dict(decode_template(tmpl, count))
+        self._found = [h for h, a in self.objects.items() if wanted.items() <= a.items()]
+        return int(CKR_OK)
+
+    def C_FindObjects(self, _sh: int, out: Any, capacity: int, count: Any) -> int:  # noqa: N802
+        page, self._found = self._found[:capacity], self._found[capacity:]
+        out[: len(page)] = page
+        count._obj.value = len(page)
+        return int(CKR_OK)
+
+    def C_FindObjectsFinal(self, _sh: int) -> int:  # noqa: N802
+        return int(CKR_OK)
 
     def C_GetAttributeValue(  # noqa: N802
         self, _sh: int, handle: int, tmpl: Any, count: int

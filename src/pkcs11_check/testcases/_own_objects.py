@@ -93,9 +93,13 @@ _MOST_OBJECTS = 4096
 _MOST_SECONDS = 5.0
 
 
+#: What each label of `new_label` begins with.
+LABEL_PREFIX = b"p11check-"
+
+
 def new_label() -> bytes:
     """A label that nobody else uses: an object with it is the one that was made with it."""
-    return b"p11check-" + secrets.token_hex(8).encode()
+    return LABEL_PREFIX + secrets.token_hex(8).encode()
 
 
 @dataclass(frozen=True)

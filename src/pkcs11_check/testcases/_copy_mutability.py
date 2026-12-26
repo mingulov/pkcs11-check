@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._wrong_refusal import Look, fail_if_done, leaves_nothing
 from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, reject_or_classify
 from pkcs11_check.testcases.security._leak_statistics import PROVEN, codes_told_apart
 
@@ -503,9 +504,11 @@ def classify_forbidden_change_refusal(
     *,
     label: str,
     operation: str,
+    happened: Look,
 ) -> None:
     """Verdict for a refused forbidden copy/set change.
 
+    A change that ``happened`` all the same fails, whatever the code says.
     Unsupported-operation refusal skips (capability gap); a plausible
     policy refusal passes with a visible ``sanctioned_refusal`` record;
     any other clean RV xfails and an undefined RV fails via the shared
@@ -513,6 +516,7 @@ def classify_forbidden_change_refusal(
     """
     import pytest
 
+    fail_if_done(exc, expected_rvs, function=operation, label=label, happened=happened)
     if exc.rv == int(CKR_FUNCTION_NOT_SUPPORTED):
         pytest.skip(f"{label}: {operation} not supported ({ckr_name(exc.rv)})")
     reject_or_classify(exc, expected_rvs, label=label, kind="policy")
@@ -971,10 +975,10 @@ def judge_guess_confirm(
                     },
                 },
             )
-        classify_forbidden_change_refusal(
-            correct_exc, expected_rvs, label=label, operation=operation
-        )
-        classify_forbidden_change_refusal(wrong_exc, expected_rvs, label=label, operation=operation)
+        for refused in (correct_exc, wrong_exc):  # the inventories show that nothing was made
+            classify_forbidden_change_refusal(
+                refused, expected_rvs, label=label, operation=operation, happened=leaves_nothing
+            )
         _note_third_qualification(
             third_outcome, pair_rv=correct_exc.rv, label=label, spec_ref=spec_ref
         )

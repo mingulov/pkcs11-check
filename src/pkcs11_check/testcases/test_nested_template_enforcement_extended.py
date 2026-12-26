@@ -119,11 +119,13 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unjudged_refusal import probe_session
 from pkcs11_check.testcases._usable_sizes import EC, RSA, aes_len, ask_for_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import AES_KEY, require_import
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -303,7 +305,7 @@ class TestOaepUnwrapTemplateEnforcement:
             pytest.skip("CKM_AES_KEY_GEN not supported")
 
         allowed_label = b"pkcs11-check-oaep-unwrap-template-allowed"
-        denied_label = b"pkcs11-check-oaep-unwrap-template-denied"
+        denied_label = new_label()
         nested_template = template(
             attr_bytes(CKA_LABEL, allowed_label),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
@@ -492,6 +494,13 @@ class TestOaepUnwrapTemplateEnforcement:
                     label="CKA_UNWRAP_TEMPLATE OAEP created-object enforcement",
                 )
             else:
+                fail_if_done(
+                    rv,
+                    _UNWRAP_TEMPLATE_ENFORCEMENT_RVS,
+                    function="C_UnwrapKey",
+                    label="C_UnwrapKey (OAEP) template violating CKA_UNWRAP_TEMPLATE",
+                    happened=lambda: made_with_label(rs, denied_label),
+                )
                 classify_negative_rv(
                     rv,
                     _UNWRAP_TEMPLATE_ENFORCEMENT_RVS,
@@ -528,7 +537,7 @@ class TestEcdhDeriveTemplateEnforcement:
             pytest.skip("CKM_ECDH1_DERIVE not supported")
 
         allowed_label = b"pkcs11-check-ecdh-derive-template-allowed"
-        denied_label = b"pkcs11-check-ecdh-derive-template-denied"
+        denied_label = new_label()
         curve = normal_size(rs, EC)
         curve_oid = encode_named_curve_parameters(curve)
         nested_template = template(
@@ -696,6 +705,13 @@ class TestEcdhDeriveTemplateEnforcement:
                     label="CKA_DERIVE_TEMPLATE ECDH created-object enforcement",
                 )
             else:
+                fail_if_done(
+                    rv,
+                    _DERIVE_TEMPLATE_ENFORCEMENT_RVS,
+                    function="C_DeriveKey",
+                    label="C_DeriveKey (ECDH) template violating CKA_DERIVE_TEMPLATE",
+                    happened=lambda: made_with_label(rs, denied_label),
+                )
                 classify_negative_rv(
                     rv,
                     _DERIVE_TEMPLATE_ENFORCEMENT_RVS,
@@ -731,7 +747,7 @@ class TestHkdfDeriveTemplateEnforcement:
             pytest.skip("CKM_HKDF_DERIVE not supported")
 
         allowed_label = b"pkcs11-check-hkdf-derive-template-allowed"
-        denied_label = b"pkcs11-check-hkdf-derive-template-denied"
+        denied_label = new_label()
         base_value = b"A" * 32
         nested_template = template(
             attr_bytes(CKA_LABEL, allowed_label),
@@ -835,6 +851,13 @@ class TestHkdfDeriveTemplateEnforcement:
                     label="CKA_DERIVE_TEMPLATE HKDF created-object enforcement",
                 )
             else:
+                fail_if_done(
+                    rv,
+                    _DERIVE_TEMPLATE_ENFORCEMENT_RVS,
+                    function="C_DeriveKey",
+                    label="C_DeriveKey (HKDF) template violating CKA_DERIVE_TEMPLATE",
+                    happened=lambda: made_with_label(rs, denied_label),
+                )
                 classify_negative_rv(
                     rv,
                     _DERIVE_TEMPLATE_ENFORCEMENT_RVS,
@@ -869,6 +892,7 @@ class TestUnwrapTemplateRepeatedAttributes:
         mechanism = "CKM_AES_KEY_WRAP"
         sealed = (attr_bool(CKA_SENSITIVE, True), attr_bool(CKA_EXTRACTABLE, False))
         opened = (attr_bool(CKA_SENSITIVE, False), attr_bool(CKA_EXTRACTABLE, True))
+        own = new_label()
         target = gen_aes_key_or_xfail(
             rs,
             attrs={CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True},
@@ -882,6 +906,7 @@ class TestUnwrapTemplateRepeatedAttributes:
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
                 attr_bool(CKA_TOKEN, False),
+                attr_bytes(CKA_LABEL, own),
                 *attributes,
             )
             key = CK_OBJECT_HANDLE(0)
@@ -1021,6 +1046,13 @@ class TestUnwrapTemplateRepeatedAttributes:
                         actual=rv,
                     )
                 else:
+                    fail_if_done(
+                        rv,
+                        (CKR_TEMPLATE_INCONSISTENT,),
+                        function="C_UnwrapKey",
+                        label=f"CKA_UNWRAP_TEMPLATE, {case}",
+                        happened=lambda: made_with_label(rs, own, CKA_EXTRACTABLE),
+                    )
                     negative_rv_record(
                         rv,
                         (CKR_TEMPLATE_INCONSISTENT,),

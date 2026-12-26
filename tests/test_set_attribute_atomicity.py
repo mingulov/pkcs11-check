@@ -20,7 +20,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_set_attribute as set_attr
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, rv: int) -> list[str]:
+def _run(monkeypatch: pytest.MonkeyPatch, rv: int, class_after: int = CKO_PUBLIC_KEY) -> list[str]:
     notes: list[str] = []
     raw = SimpleNamespace(C_SetAttributeValue=lambda *_args: int(rv))
     rs = SimpleNamespace(raw=raw, sh=1)
@@ -29,7 +29,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, rv: int) -> list[str]:
     readbacks = iter(
         (
             {CKA_LABEL: "atomic-before", CKA_CLASS: CKO_SECRET_KEY},
-            {CKA_LABEL: "atomic-after", CKA_CLASS: CKO_PUBLIC_KEY},
+            {CKA_LABEL: "atomic-after", CKA_CLASS: class_after},
         )
     )
     monkeypatch.setattr(set_attr, "read_attributes", lambda *_args, **_kwargs: next(readbacks))
@@ -47,8 +47,13 @@ def _run(monkeypatch: pytest.MonkeyPatch, rv: int) -> list[str]:
 def test_general_error_partial_state_is_reported_but_not_false_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    notes = _run(monkeypatch, CKR_GENERAL_ERROR)
+    notes = _run(monkeypatch, CKR_GENERAL_ERROR, class_after=CKO_SECRET_KEY)
     assert notes and "explicitly unspecified" in notes[0]
+
+
+def test_general_error_does_not_excuse_another_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(pytest.fail.Exception, match="changed CKA_CLASS"):
+        _run(monkeypatch, CKR_GENERAL_ERROR)
 
 
 def test_ordinary_reject_partial_state_remains_hard(monkeypatch: pytest.MonkeyPatch) -> None:

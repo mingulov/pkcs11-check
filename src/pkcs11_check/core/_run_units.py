@@ -128,6 +128,9 @@ class FileRunState:
     # The files and options that chose the tests of the run, see cli/_resume.py. None if
     # the state is from an earlier release.
     choice: dict[str, Any] | None = None
+    # File names of the JSON results that this run wrote or was about to write. A resume may
+    # replace such a file; see the admission of a shard attempt folder.
+    output_names: list[str] = field(default_factory=list)
 
 
 @dataclass
