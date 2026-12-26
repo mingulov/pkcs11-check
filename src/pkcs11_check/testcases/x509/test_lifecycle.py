@@ -54,7 +54,7 @@ from pkcs11_check.testcases._exact_search import (
 )
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases._wrong_refusal import fail_if_done, label_of, shows_change
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, label_before, shows_change
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     reject_or_classify,
@@ -228,7 +228,7 @@ class TestCertificateLifecycle:
             return
 
         try:
-            seen = label_of(rs, h)
+            seen = label_before(rs, h, label_orig)
             refusal: CkrAssertionError | None = None
             try:
                 set_attributes(
