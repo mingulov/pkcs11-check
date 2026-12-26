@@ -568,7 +568,12 @@ class TestBaselineAttributes:
         CKA_ID needs a key or a certificate and CKA_PROFILE_ID a profile object, so they are not
         asked for here. The property of the test says so: this never proves the whole profile.
         """
-        from pkcs11_check.compliance_profiles import BASELINE_ATTRIBUTES, STANDARD_PROFILE_IDS
+        from pkcs11_check.compliance_profiles import (
+            BASELINE_ATTRIBUTES,
+            BASELINE_PROVIDER,
+            STANDARD_PROFILE_IDS,
+            lookup_profile,
+        )
         from pkcs11_check.testcases import _profile_evidence as evidence
 
         rs = p11_raw_session
@@ -578,6 +583,9 @@ class TestBaselineAttributes:
         if not pids & STANDARD_PROFILE_IDS:
             pytest.skip("the module advertises only profiles that the standard does not define")
 
+        profiles = [lookup_profile(pid) or BASELINE_PROVIDER for pid in pids & STANDARD_PROFILE_IDS]
+        required = frozenset[int]().union(*(each.required_attributes for each in profiles))
+
         def tell(shown: list[evidence.Shown]) -> None:
             if _property_recorder:
                 _property_recorder[-1](
@@ -585,6 +593,9 @@ class TestBaselineAttributes:
                     {
                         "scope": "one session data object, not the whole profile",
                         "attributes": [each.as_property() for each in shown],
+                        "other_requirements": evidence.other_requirements(
+                            required, shown, BASELINE_ATTRIBUTES
+                        ),
                     },
                 )
 

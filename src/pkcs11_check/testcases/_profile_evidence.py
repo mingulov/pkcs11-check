@@ -6,16 +6,22 @@ be read never stands for the others, and one that the object cannot have is not 
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from pkcs11_check.classification import record_as
 from pkcs11_check.compliance_profiles import AttributeContext
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import read_attributes
-from pkcs11_check.raw.types_std import CK_ULONG, CKR_ATTRIBUTE_TYPE_INVALID, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKA_PROFILE_ID,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_OK,
+)
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -23,6 +29,8 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_for,
     sentinel_without_ckr,
 )
+
+_CLASS_NAMES = {int(value): name for name, value in vars(ck).items() if name.startswith("CKO_")}
 
 
 class Support(StrEnum):
@@ -84,9 +92,60 @@ def without_object(contexts: Iterable[AttributeContext]) -> list[Shown]:
     return [Shown(each.attribute, Support.NO_OBJECT) for each in contexts]
 
 
+def other_requirements(
+    required: Collection[int], shown: Iterable[Shown], contexts: Iterable[AttributeContext]
+) -> list[dict[str, object]]:
+    """The ``required`` attributes about which the examined object says nothing, and why.
+
+    A test gets here only after a profile object has shown its CKA_PROFILE_ID. The others need
+    an object that the test does not have. This is no result about the module.
+    """
+    answered = {
+        each.attribute
+        for each in shown
+        if each.support not in (Support.NOT_APPLICABLE, Support.NO_OBJECT)
+    }
+    by_attribute = {each.attribute: each for each in contexts}
+    rows: list[dict[str, object]] = []
+    for attribute in sorted(set(required) - answered):
+        context = by_attribute[attribute]
+        read = attribute == CKA_PROFILE_ID
+        rows.append(
+            {
+                "attribute": ATTR_NAMES[attribute],
+                "status": "read from a profile object" if read else "no usable context",
+                "objects": [_CLASS_NAMES[each] for each in sorted(context.object_classes)],
+                "precondition": context.precondition,
+            }
+        )
+    return rows
+
+
 def applicable(contexts: Iterable[AttributeContext], object_class: int) -> list[int]:
     """The attributes to ask an object of this class for."""
     return [each.attribute for each in contexts if object_class in each.object_classes]
+
+
+def _asked_alone(
+    raw: Any, sh: int, handle: int, asked: Iterable[int], attrs: Mapping[Any, Any]
+) -> dict[int, Mapping[Any, Any]]:
+    """The answers for each of several missing attributes, asked for one by one.
+
+    One call has one return code for all its attributes. With two missing ones nobody can tell
+    which of them it is about. A module that shows everything is not asked again.
+    """
+    missing = [each for each in asked if each not in attrs]
+    if len(missing) < 2:
+        return {}
+    answers: dict[int, Mapping[Any, Any]] = {}
+    for attribute in missing:
+        refusal = refusal_for(attrs, attribute)
+        if refusal is None or refusal.leaked_len is not None or refusal.malformed:
+            continue  # This says something about the attribute itself.
+        answer = read_attributes(raw, sh, handle, [attribute], verify_delivery=True)
+        if attribute not in answer:  # A value that comes only now was missing all the same.
+            answers[attribute] = answer
+    return answers
 
 
 def examine(
@@ -108,20 +167,22 @@ def examine(
     contexts = list(contexts)
     asked = applicable(contexts, object_class)
     attrs = read_attributes(raw, sh, handle, asked, verify_delivery=True)
+    alone = _asked_alone(raw, sh, handle, asked, attrs)
     results = []
     for attribute in (each.attribute for each in contexts):
         if attribute not in asked:
             results.append(Shown(attribute, Support.NOT_APPLICABLE))
             continue
         label = f"Baseline Provider profile: {ATTR_NAMES[attribute]} of {what}"
+        answer = alone.get(attribute, attrs)
         value = attr_or_record(
-            attrs, attribute, label=label, inherit_mechanism=False, strict_delivery=True
+            answer, attribute, label=label, inherit_mechanism=False, strict_delivery=True
         )
         if value is MISSING_ATTRIBUTE:
-            refusal = refusal_for(attrs, attribute)
+            refusal = refusal_for(answer, attribute)
             if refusal is None:
-                doubt = delivery_unproved(attrs, attribute)
-                answered = doubt or sentinel_without_ckr(attrs, attribute)
+                doubt = delivery_unproved(answer, attribute)
+                answered = doubt or sentinel_without_ckr(answer, attribute)
                 rv = int(CKR_OK) if answered else None
                 results.append(Shown(attribute, Support.NOT_DELIVERED, rv))
                 continue
