@@ -26,6 +26,7 @@ COMMANDS = (
     "scenario",
     "doctor",
     "info",
+    "cleanup",
     "list",
     "list-tests",
     "state",

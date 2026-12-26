@@ -184,18 +184,41 @@ serializing commands does not isolate objects on a shared token.
   source and expects a persistent copy. Neither example needs that marker.
   `list-tests --preview-effects` shows this for the tests that were
   [reviewed for it](#preview-what-the-selected-tests-may-do-to-a-token).
-* Some fixture labels in the access and token-object tests have the form
-  `p11chk-<group>-<suffix>` (32 ASCII bytes). The CLI groups these by
-  invocation, not by a whole distributed plan. The suffix is fresh for
-  each object. Direct pytest without a run ID uses a local group. These
-  are incidental labels only: other tests may require exact values,
-  another naming convention, or no label.
-* Teardown is best effort. A refused operation, interrupted process, or
-  failed re-open can leave objects behind. The suite cannot guarantee
-  zero leftovers or a fixed storage budget. A prefix is **not** evidence
-  that a particular run owns an object. Do not delete by prefix. Use
-  the operator's normal inventory and reset policy for the isolated
-  test partition.
+* The labels of the objects that tests store on the token begin with
+  `p11chk-`, followed by a group for the run and a part of its own for
+  each object: `p11chk-<group>-<suffix>`. So a test does not find the
+  objects of another run by their label. A few tests with several processes
+  use a group of their own. Direct pytest without a run ID uses a local
+  group. A few tests need an exact label or none, and tests that count all
+  objects still see those of other runs.
+* Tests remove their objects, nearly always also after a failure. That is
+  best effort: a refused operation, a crash, a time limit or a failed re-open
+  can leave objects behind. See [What a run left on a token](#what-a-run-left-on-a-token).
+* Most tests keep only a few small objects on the token at a time, but
+  there is no fixed limit.
+
+### What a run left on a token
+
+`cleanup` lists the token objects whose label begins with `p11chk-`. With `--remove` it destroys them:
+
+```bash
+P11TEST_PIN=... uv run pkcs11-check cleanup --module /path/to/module.so --slot 0
+P11TEST_PIN=... uv run pkcs11-check cleanup --module /path/to/module.so --slot 0 --remove
+```
+
+```text
+  removed: secret key p11chk-heeiy2vksy-7wgv3lyb25fxwl
+  removed: data object p11chk-heeiy2vksy-lvomrdbxuyvlcy
+Objects with a label that begins with p11chk-: 2
+Removed: 2
+Left alone: 2 with another label
+Left alone: 1 that show no label
+```
+
+* **Do not use `--remove` while a run uses the token**: its objects have such labels too. To take only those of one run, give its group: `--label-prefix p11chk-heeiy2vksy-`. A prefix that does not begin with `p11chk-` is refused.
+* The label is read from each object itself, and once more directly before the object is destroyed. An object that shows no label or another one is never touched. An object of your own whose label begins with `p11chk-` counts as one of ours.
+* The PIN is sent once. If the token refuses it, the command ends. Without a PIN it sees only public objects.
+* Exit codes: 0 if it listed the objects or removed all of them, 1 if some could not be removed, 2 for a mistake in the options or a refused PIN, 3 if the module failed.
 
 ### SO PIN (CKU_SO tests)
 
