@@ -106,7 +106,8 @@ def scenario_command(
     destructive: bool = typer.Option(
         False,
         "--destructive",
-        help="Allow C_InitToken, C_InitPIN, C_SetPIN, and changes of objects the file did not make",
+        help="Allow what can change or replace things on the token: C_InitToken, C_InitPIN, "
+        "C_SetPIN, new token objects, and changes of objects the file did not make",
     ),
     timeout: int = typer.Option(300, "--timeout", "-t", min=1, help="Seconds for each scenario"),
     output: StatusOutputChoice = typer.Option("rich", "--output", "-o", help="rich or json"),
