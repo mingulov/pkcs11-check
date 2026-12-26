@@ -3669,6 +3669,7 @@ def _run_isolated_pytest_units_impl(
     shard_binding: Any | None = None,
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
+    on_state_accepted: Callable[[], None] | None = None,
     target_binding: str | None = None,
     workers: Sequence[RunWorker] = (),
     choice: Mapping[str, Any] | None = None,
@@ -3688,6 +3689,9 @@ def _run_isolated_pytest_units_impl(
     durable at each publication point (no-pending + final-reports arms,
     before the secondaries): the CLI's explicit commit signal, replacing
     the (mtime, ino) inference on the runner path.
+
+    ``on_state_accepted`` is called when the saved state fits this run and before any
+    report is written; an exception from it ends the run like a state that does not fit.
 
     ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines
     (e.g. the reportlog plugin's tmp-path notice) from live display;
@@ -3870,6 +3874,14 @@ def _run_isolated_pytest_units_impl(
         ):
             state.module_snapshot = run_module_snapshot
         pending_units = units_remaining_for_resume(units, previous_state)
+
+    if on_state_accepted is not None:
+        try:
+            on_state_accepted()
+        except BaseException:
+            if counters_barrier_plan is not None:  # as above: a later resume needs them
+                _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
+            raise
 
     if units and resume and previous_state is not None and not state.process_observations_complete:
         state.process_observations = _hydrate_process_observations(

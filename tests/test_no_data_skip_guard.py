@@ -35,14 +35,14 @@ _VECTOR_REF = re.compile(
 )
 
 
-def _vector_referencing_files() -> list[str]:
-    """All tests/test_*.py files that consume downloaded vendor vectors (excluding self)."""
+def _vector_referencing_files(tests: Path = _TESTS_DIR) -> list[str]:
+    """All test files that consume downloaded vendor vectors, relative to ``tests`` (not self)."""
     files = []
-    for p in sorted(_TESTS_DIR.glob("test_*.py")):
-        if p.name == Path(__file__).name:
+    for p in sorted(tests.rglob("test_*.py")):
+        if p == Path(__file__):
             continue  # never recurse into this guard
         if _VECTOR_REF.search(p.read_text(encoding="utf-8")):
-            files.append(p.name)
+            files.append(p.relative_to(tests).as_posix())
     return files
 
 

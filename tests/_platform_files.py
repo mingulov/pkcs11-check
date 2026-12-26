@@ -35,12 +35,12 @@ SOURCE_SCANS = frozenset(
 )
 
 
-def platform_files(selection: str) -> list[str]:
+def platform_files(selection: str, tests: Path = _TESTS) -> list[str]:
     words = _WORDS[selection]
-    contracts = (_TESTS / "_windows_contract_files.txt").read_text(encoding="utf-8").split()
+    contracts = (tests / "_windows_contract_files.txt").read_text(encoding="utf-8").split()
     named = {
-        f"tests/{path.name}"
-        for path in _TESTS.glob("test_*.py")
+        f"tests/{path.relative_to(tests).as_posix()}"
+        for path in tests.rglob("test_*.py")
         if words.intersection(path.stem.split("_"))
     }
     left_out = SOURCE_SCANS if selection == "layout" else frozenset()
