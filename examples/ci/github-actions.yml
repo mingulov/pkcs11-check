@@ -11,8 +11,8 @@ env:
   # (module + dependency/token/daemon configuration). NOT the module
   # hash alone: the planner hashes the module file separately.
   P11_RUNTIME_EQUIVALENCE_SHA256: ""
-  # One exact build in every job (product-tree drift gate).
-  P11CHECK_VERSION: "0.4.0"
+  # Set a repository variable to the same published version for every job.
+  P11CHECK_VERSION: ${{ vars.P11CHECK_VERSION }}
 
 jobs:
   plan:
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "pkcs11-check==$P11CHECK_VERSION"
+      - run: pip install "pkcs11-check==${P11CHECK_VERSION:?Set P11CHECK_VERSION to an exact release}"
       - id: plan
         run: |
           # New directory for public inputs only. Never upload a home cache.
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "pkcs11-check==$P11CHECK_VERSION"
+      - run: pip install "pkcs11-check==${P11CHECK_VERSION:?Set P11CHECK_VERSION to an exact release}"
       - run: test ! -e ci-public-corpus && test ! -L ci-public-corpus
       - uses: actions/download-artifact@v4
         with:
@@ -108,7 +108,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install "pkcs11-check==$P11CHECK_VERSION"
+      - run: pip install "pkcs11-check==${P11CHECK_VERSION:?Set P11CHECK_VERSION to an exact release}"
       - uses: actions/download-artifact@v4
         with:
           name: shard-plan

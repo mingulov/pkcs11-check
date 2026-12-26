@@ -167,3 +167,82 @@ def test_cli_rejects_notes_without_a_version(tmp_path: Path) -> None:
     notes = tmp_path / "notes.md"
     assert main(["--repo-root", str(repo), "--notes-out", str(notes)]) == 1
     assert not notes.exists()
+
+
+@pytest.mark.parametrize("version", ["0.4.1", "0.4.2", "0.5.0.dev0", "0.5.0.dev21"])
+def test_working_versions_need_no_public_entry(tmp_path: Path, version: str) -> None:
+    repo = _make_repo(tmp_path, version=version)
+    assert verify(repo) == []
+    assert verify(repo, version)
+    assert verify(repo, "0.1.9")
+    notes = tmp_path / "out.md"
+    assert main(["--repo-root", str(repo), "--version", version, "--notes-out", str(notes)]) == 1
+    assert not notes.exists()
+
+
+@pytest.mark.parametrize("version", ["0.1.8", "0.1.9.dev1", "0.2.0.dev", "0.2.0.dev01", "0.2.0rc1"])
+def test_reject_stale_or_invalid_working_versions(tmp_path: Path, version: str) -> None:
+    assert verify(_make_repo(tmp_path, version=version))
+
+
+@pytest.mark.parametrize("version", ["0.2.0.dev1", "0.2.0rc1"])
+def test_prerelease_cannot_be_a_public_entry(tmp_path: Path, version: str) -> None:
+    repo = _make_repo(tmp_path, version=version, changelog=f"## [{version}] - 2026-01-01\n\nHi.")
+    assert verify(repo)
+    assert verify(repo, version)
+
+
+def test_release_requires_a_nonempty_summary(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path, changelog="## [0.1.9] - 2026-01-01\n")
+    assert verify(repo, "0.1.9")
+
+
+def test_detail_page_must_match_the_release_and_be_final(tmp_path: Path) -> None:
+    link = "[Full notes](docs/releases/0.1.9.md)"
+    repo = _make_repo(tmp_path, changelog=CLEAN_CHANGELOG.replace("New things.", f"New.\n\n{link}"))
+    assert verify(repo, "0.1.9")
+    page = repo / "docs/releases/0.1.9.md"
+    page.parent.mkdir(parents=True)
+    for title in ("0.1.9 (draft)", "0.1.8"):
+        page.write_text(f"# pkcs11-check {title}\n\nDetails.", encoding="utf-8")
+        assert verify(repo, "0.1.9")
+    page.write_text("# pkcs11-check 0.1.9\n\nDetails.", encoding="utf-8")
+    assert verify(repo, "0.1.9") == []
+    assert "blob/v0.1.9/docs/releases/0.1.9.md" in extract_notes(repo, "0.1.9")
+    (repo / "CHANGELOG.md").write_text(CLEAN_CHANGELOG, encoding="utf-8")
+    assert verify(repo, "0.1.9")
+
+
+def test_wrong_details_link_and_invalid_history_cannot_ship(tmp_path: Path) -> None:
+    for old, new in [
+        ("Old things.", "[Details](docs/releases/0.1.9.md)"),
+        ("0.1.8", "0.1.9"),
+        ("2026-07-30", "2026-02-30"),
+        ("New things.", "## Extra heading"),
+    ]:
+        root = tmp_path / old
+        assert verify(_make_repo(root, changelog=CLEAN_CHANGELOG.replace(old, new)), "0.1.9")
+
+
+def test_long_release_notes_warn_without_failing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _make_repo(tmp_path, changelog=CLEAN_CHANGELOG.replace("New things.", "word " * 251))
+    assert main(["--repo-root", str(repo), "--version", "0.1.9"]) == 0
+    assert "::warning::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("heading", [" ## [Unreleased]", "##\t[Unreleased]", "   ## Draft"])
+def test_other_level_two_headings_never_leak_into_a_release(tmp_path: Path, heading: str) -> None:
+    changelog = CLEAN_CHANGELOG.replace("New things.", f"New.\n\n{heading}\n\nNot ready.")
+    assert verify(_make_repo(tmp_path, changelog=changelog), "0.1.9")
+
+
+@pytest.mark.parametrize("summary", ["<!-- TODO -->", "- [Details](docs/releases/0.1.9.md)"])
+def test_a_comment_or_a_link_is_not_a_summary(tmp_path: Path, summary: str) -> None:
+    changelog = f"## [0.1.9] - 2026-08-01\n\n{summary}\n"
+    repo = _make_repo(tmp_path, changelog=changelog)
+    page = repo / "docs/releases/0.1.9.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("# pkcs11-check 0.1.9\n\nDetails.", encoding="utf-8")
+    assert any("empty summary" in problem.message for problem in verify(repo, "0.1.9"))

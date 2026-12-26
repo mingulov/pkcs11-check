@@ -164,7 +164,13 @@ def test_testpypi_stages_the_candidate_before_its_only_build(tmp_path: Path) -> 
         ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", "build", "data", "dist"),
     )
     output = tmp_path / "github-output"
-    base = _package_version()
+    version = _package_version()
+    base = version.partition(".dev")[0]
+    if base != version:
+        # Model the release-preparation edit in the disposable checkout only.
+        init = repository / "src/pkcs11_check/__init__.py"
+        text = init.read_text(encoding="utf-8")
+        init.write_text(text.replace(f'"{version}"', f'"{base}"'), encoding="utf-8")
     candidate_version = f"{base}rc1"
     environment = {**os.environ, "CANDIDATE": base, "GITHUB_OUTPUT": str(output)}
     invalid = subprocess.run(
