@@ -251,6 +251,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
+from pkcs11_check.refused_cleanups import end_of_run_lines, saved_in
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
@@ -8286,6 +8287,11 @@ def test_command(
         if incomplete_cause or none_incomplete:
             cause = incomplete_cause or "reported units are incomplete"
             end.append(f"INCOMPLETE non-isolated pytest run: {cause}")
+        if assembled_payload is not None:
+            saved = Path(output_file or "pkcs11-check-results.json")
+            end += end_of_run_lines([saved_in(saved.with_name("quality.json"))])
+        elif detail:
+            end += end_of_run_lines([detail])
         reports = _none_reports(output, output_file, junit_file)
         if reports or output == "rich":
             end.append(_reports_line(*reports))

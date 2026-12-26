@@ -286,6 +286,7 @@ from pkcs11_check.core.test_selection import extract_required_mechanisms
 from pkcs11_check.core.test_selection import (
     write_deselect_file as write_deselect_file,
 )
+from pkcs11_check.refused_cleanups import IN_DETAIL
 
 
 def _group_results_by_file(
@@ -324,6 +325,7 @@ def _group_results_by_file(
         merged_counts: dict[str, int] = _empty_counts()
         merged_tests: list[dict[str, Any]] = []
         merged_compliance_notes: list[dict[str, Any]] = []
+        merged_refused: list[dict[str, Any]] = []
         merged_skip_reasons: dict[str, int] = {}
         merged_executions: list[dict[str, Any]] = []
         merged_logical_outcomes: dict[str, str] = {}
@@ -387,6 +389,7 @@ def _group_results_by_file(
                     additive_counts[key] += max(value - represented_counts[key], 0)
             merged_tests.extend(detail.get("tests", []))
             merged_compliance_notes.extend(detail.get("compliance_notes", []))
+            merged_refused.extend(detail.get(IN_DETAIL, []))
             raw_executions = detail.get("executions")
             if isinstance(raw_executions, list):
                 # Details joined here are disjoint attempts by construction, so
@@ -426,6 +429,8 @@ def _group_results_by_file(
             merged_detail[_LOGICAL_SKIP_REASONS] = merged_logical_skip_reasons
         if merged_compliance_notes:
             merged_detail["compliance_notes"] = merged_compliance_notes
+        if merged_refused:
+            merged_detail[IN_DETAIL] = merged_refused
         if merged_skip_reasons:
             merged_detail["skip_reasons"] = merged_skip_reasons
         if file_skip:
@@ -506,6 +511,8 @@ def _copy_detail(detail: Mapping[str, Any] | None) -> dict[str, Any]:
     copied: dict[str, Any] = {"counts": counts, "tests": tests}
     if compliance_notes:
         copied["compliance_notes"] = compliance_notes
+    if isinstance(detail, Mapping) and detail.get(IN_DETAIL):
+        copied[IN_DETAIL] = [dict(entry) for entry in detail[IN_DETAIL]]
     if skip_reasons:
         copied["skip_reasons"] = skip_reasons
     if executions:
@@ -618,6 +625,8 @@ def _merge_attempt_details(
     merged["tests"].extend(source["tests"])
     if source.get("compliance_notes"):
         merged.setdefault("compliance_notes", []).extend(source["compliance_notes"])
+    if source.get(IN_DETAIL):
+        merged.setdefault(IN_DETAIL, []).extend(source[IN_DETAIL])
     source_executions = source.get("executions")
     if isinstance(source_executions, list):
         prior_executions = merged.get("executions")

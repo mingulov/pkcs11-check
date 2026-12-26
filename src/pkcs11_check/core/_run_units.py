@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.refused_cleanups import end_of_run_lines
 
 IsolationGranularity = Literal["file", "test"]
 
@@ -245,7 +246,7 @@ def _report_counter_lines(
         pre.append(f"{unproved} unproved count{'s' if unproved != 1 else ''}")
     if pre:
         lines.append("Pre-execution: " + ", ".join(pre))
-    return lines
+    return lines + end_of_run_lines(details.values())
 
 
 #: How many names the end of a run shows. A broken module fails thousands of tests.

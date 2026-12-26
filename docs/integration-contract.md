@@ -318,6 +318,10 @@ top-level `summary` and `findings` as stable; nested detail may grow.
 Mechanism findings include a primary `status` plus additive
 `telemetry_states`/boolean fields when the richer mechanism buckets are present.
 `schema_version` stays `"1"`.
+`refused_cleanups` (additive) lists each entry of `pkcs11_cleanup` in the report log with its
+`nodeid` and `when`. A refusal for an object that the test program knows, an undefined code and an
+error of the device also give a `REFUSED CLEAN-UP` line in `data_quality_warnings`, and the last
+lines of `test` give their number.
 
 #### `classification_observability` (additive)
 A separately-versioned top-level block reporting raw evidence about serialized
@@ -385,6 +389,14 @@ The raw pytest-reportlog stream (one JSON record per line: TestReport,
 CoverageReport, SelectionReport, …). Large; stream it line-by-line. Per-test
 CK_RV traces ride in `user_properties` when `--rv-trace` is on. A fresh non-resume run clears the
 known path before execution; resumed runs preserve saved per-unit shards and merge them.
+`pkcs11_cleanup` in `user_properties` lists the clean-ups of that phase that the module refused:
+`{"v": 1, "refused": [{"operation": "C_DestroyObject", "rv": 27, "name": "CKR_ACTION_PROHIBITED",
+"known": true, "count": 1}]}`. It is optional and never changes an outcome. It is present only if a
+clean-up was refused. Absent means that none was recorded; after the death of a process that is
+unknown, and a probe process does not pass its records on. `rv` and `name` are null if the call
+gave no return code. `known` says that the test program made the object and nothing had ended it
+since. `asked_for: true` is there if the test itself had asked for an object that cannot be
+destroyed. The totals of `C_DestroyObject` are in `pkcs11_call_counters`.
 Collection/configuration failures add a failed `CollectReport` with `stderr:` and `stdout:`
 diagnostics. An unverified pytest attempt adds a separate `HarnessError` record carrying its raw
 return code and `completion_verified: false`; it is not encoded as a `CollectReport`. The

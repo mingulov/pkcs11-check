@@ -27,6 +27,7 @@ from pkcs11_check.raw.rv import (
     note_object_call,
     same_was_accepted,
 )
+from pkcs11_check.refused_cleanups import note_refused_destroy
 
 from . import key_login, types_std
 from .api import RawPKCS11
@@ -41,6 +42,8 @@ from .known_state import (
     key_for,
     key_rules,
     made_by,
+    not_destroyable,
+    note_destroyable,
     object_facts,
     session_state,
     unusual,
@@ -1024,6 +1027,7 @@ def _note_key(
     ordinary = not isinstance(value, bytes) or is_ordinary(value)
     rules = templates if policy is None else (policy,)
     given_as = {int(attr): value for each in rules for attr, value in (each or {}).items()}
+    note_destroyable(int(handle), given_as)
     kind = tuple(attrs.get(attr) for attr in _KEY_KIND)
     key_facts[int(handle)] = (*kind, size, exponent, ordinary)
     made = {CKA_CLASS: object_class, CKA_KEY_TYPE: _type_made_by(made_with)}
@@ -1618,15 +1622,27 @@ def destroy_quietly(raw: RawPKCS11, session: int, handle: int) -> int | None:
     that never produced a provider RV) returns None, distinct from
     every CK_RV: inventing CKR_FUNCTION_FAILED for it would report a
     returned refusal the provider never made.
+
+    No object has the handle 0, so there is no call for it: the test made nothing. Anything else
+    than CKR_OK is recorded for the report, see `refused_cleanups`, and changes no verdict.
     """
+    number = getattr(handle, "value", handle)
+    if number == 0:
+        return None
+    # The call layer forgets an object that is gone, so this is asked first.
+    known = isinstance(number, int) and facts_of(session, number) is not None
+    asked_for = number in not_destroyable
+    rv = None
     try:
-        return int(raw.C_DestroyObject(session, handle))
+        rv = int(raw.C_DestroyObject(session, handle))
     except OSError as exc:
         if ctypes_access_violation_code(exc) is not None:
             raise
-        return None
-    except (AttributeError, ctypes.ArgumentError):
-        return None
+    except (AttributeError, ctypes.ArgumentError):  # audit-ok: recorded below
+        pass
+    if rv != CKR_OK:
+        note_refused_destroy(rv, known=known, asked_for=asked_for)
+    return rv
 
 
 def function_is_missing(rv: int, call: ObjectCall) -> bool:
@@ -3824,10 +3840,11 @@ def copy_object(
         byref(new_handle),
     )
     source = facts_of(session, int(handle))
+    changes = attrs or {}
     if source is None:
         _expect_offered(rv, ObjectCall("C_CopyObject"))
+        note_destroyable(new_handle.value, changes, like=int(handle))
         return new_handle.value
-    changes = attrs or {}
     copy = source._replace(
         token=_plain(changes.get(CKA_TOKEN, source.token)),
         private=_plain(changes.get(CKA_PRIVATE, source.private)),
@@ -3842,6 +3859,7 @@ def copy_object(
     )
     _expect_offered(rv, call)
     object_facts[new_handle.value] = copy
+    note_destroyable(new_handle.value, changes, like=int(handle))
     return new_handle.value
 
 
@@ -3861,6 +3879,7 @@ def set_attributes(
     except CkrAssertionError as exc:
         _compare_with_the_same(exc, call)
         raise
+    note_destroyable(int(handle), attrs, like=int(handle))
 
 
 # --- Multipart operation helpers ---
