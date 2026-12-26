@@ -77,15 +77,18 @@ A configured path that does not exist is an error (exit 2), never a silent full 
 ## Vendor-range mechanisms (KMAC)
 
 KMAC (Keccak MAC, NIST SP 800-185) has no OASIS-assigned code point in
-PKCS#11 through v3.2: no KMAC of any spelling appears in the v3.2
-`pkcs11t.h` header. A module exposing KMAC should only be doing so in its
-vendor range (at or above `CKM_VENDOR_DEFINED` = 0x80000000). This bit
-once in practice: FreeHSM advertised `CKM_KMAC128 = 0x4080` and
+PKCS #11 through v3.2. The [published PKCS #11 v3.2 header](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11t.h)
+has no KMAC identifiers. The [TC working header for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h#L1275-L1277)
+lists `CKM_KMAC128` and `CKM_KMAC256`. Those draft values fall outside
+the vendor range and do not belong in this option.
+
+Use this option only for vendor-defined values at or above
+`CKM_VENDOR_DEFINED` (0x80000000). FreeHSM once advertised `CKM_KMAC128 = 0x4080` and
 `CKM_KMAC256 = 0x4081`, which are historical unassigned values below
 the vendor range, i.e. neither standard mechanisms nor vendor-range
 values (framework issue #22).
 
-Because there is no standard name to key off, `TestKMAC` in
+For vendor-range KMAC, `TestKMAC` in
 `test_extended_mechanisms.py` runs only via explicit vendor opt-in.
 Register the module's code points with the repeatable flag:
 
