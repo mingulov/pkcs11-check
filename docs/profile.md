@@ -2,9 +2,15 @@
 
 Use `pkcs11-check info` for the module's reported inventory,
 `pkcs11-check profile` to measure selected behavior, and `pkcs11-check test`
-for ordinary conformance. These are separate commands. Profile uses the
+for conformance and regression tests. These are separate commands. Profile uses the
 existing native runner; it does not change ordinary `test` selection or its
 verdict. `--quick` is a fixed sample, not a different kind of evidence.
+
+The Provider Behavior Profile is a descriptive report for one run.
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+defines requirements for providers and consumers. A token advertises a
+profile through `CKO_PROFILE` and `CKA_PROFILE_ID`. Record that claim
+separately from observed behavior and from checks of individual requirements.
 
 Preview public, read-only measurements without loading a provider:
 
@@ -210,8 +216,9 @@ A merged log without trusted boundaries can supply a self-contained
 `call-only` snapshot, with no phase or checkpoint join. Earlier logs
 can lack snapshots entirely. A missing list leaves advertisement unknown.
 
-Cross-report mechanism IDs use the [published PKCS #11 v3.2 registry](https://github.com/oasis-tcs/pkcs11/blob/master/published/3-02/pkcs11t.h).
-The raw bindings also recognize two ExternalMu IDs from the v3.3 draft.
+Cross-report mechanism IDs use the [published PKCS #11 v3.2 registry](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11t.h).
+The raw bindings also recognize two ExternalMu IDs in the
+[TC working materials for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/identifier_db/raw_ids.db#L530-L531).
 They retain their numeric IDs and display the documented draft names in a
 separate `namespace` field, local to each report label. Neither spelling nor
 numeric equality pairs these cases across reports. This label does not prove

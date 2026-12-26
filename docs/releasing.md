@@ -2,9 +2,36 @@
 
 Releases are cut by dispatching the **Release** workflow (`.github/workflows/publish.yml`) from the Actions tab. The workflow does everything: it verifies the repository state, builds, tags, uploads to PyPI, and publishes the GitHub Release.
 
+## Writing release notes
+
+Write for someone upgrading from the previous release on PyPI. The [changelog](../CHANGELOG.md) also supplies the text of each GitHub Release. Keep it short enough to scan before an upgrade.
+
+- Lead with actions users need to take, especially token risks, changed defaults, exit codes, report compatibility and when to review a baseline. Describe a new feature once, in its final form.
+- Use plain English and give each point one user-visible outcome. A small fix can be one sentence. Aim for under 200 words even for a large release. Both publishing workflows warn above 250 words.
+- Leave internal builds, review counts, refactors and fixes to unreleased features out of the public history. Keep implementation details in the relevant issues and pull requests.
+- For a substantial upgrade, maintain one page in `docs/releases/X.Y.Z.md`. Group changes by task, with exact flags, compatibility details, limits and links to the current guides. A small release can use just the changelog.
+
+## While developing
+
+Choose the next public version and use `X.Y.Z.devN` for working builds. For example, after 0.5.0 use `0.6.0.dev1`, then `0.6.0.dev2` for a new build. For a patch use a target such as `0.5.1.dev1`. The current 0.4.x series can finish with its existing numbering.
+
+Keep the latest public version at the top of the changelog. Do not add `[Unreleased]`, development or RC entries. Accumulate changes for a large release under `# pkcs11-check X.Y.Z (draft)`. The [0.5.0 upgrade guide](releases/0.5.0.md) covers the whole upgrade from 0.3.5, including the intervening 0.3.x and 0.4.x builds.
+
+## Prepare the stable base before the first candidate
+
+In one release-preparation PR, set `__version__` in `src/pkcs11_check/__init__.py` to `X.Y.Z`, finalize any detail page by removing ` (draft)` from its title, and add the top changelog entry. Use the planned publication date in UTC and confirm it before release. If there is a page, end the entry with `[Release notes](docs/releases/X.Y.Z.md)`. The workflow rewrites that link to the release tag for GitHub.
+
+For example, to prepare 0.5.0, preview the exact GitHub text locally after making those edits.
+
+```sh
+python3 scripts/release_check.py --version 0.5.0 --notes-out release-notes.md
+```
+
+Check the preview and keep this generated file out of Git. For corrections during testing, update the same entry and detail page. Keep the stable version in the source tree.
+
 ## Rehearsing on TestPyPI
 
-Dispatch the manual **TestPyPI** workflow (`.github/workflows/publish-testpypi.yml`) from `main` with the package version. Leave `dry_run` ticked first to verify and build without uploading, then dispatch it again with `dry_run` unticked to publish the wheel and sdist to TestPyPI. This workflow never creates a tag or GitHub Release and never publishes to production PyPI.
+Dispatch the manual **TestPyPI** workflow (`.github/workflows/publish-testpypi.yml`) from `main` with a candidate such as `0.5.0rc1`. The workflow checks the stable base `0.5.0` and stages the candidate version only for the build. Increment the candidate number for the next upload. Leave `dry_run` ticked first to verify and build without uploading, then dispatch it again with `dry_run` unticked to publish the wheel and sdist to TestPyPI. This workflow never creates a tag or GitHub Release and never publishes to production PyPI.
 
 TestPyPI is a separate service and needs one-time setup before the first upload:
 
@@ -13,11 +40,11 @@ TestPyPI is a separate service and needs one-time setup before the first upload:
 
 The first successful upload creates the TestPyPI project and converts the pending publisher into the project's normal publisher. Files cannot be overwritten while they exist, so every repeat or changed rehearsal needs a new version; the workflow fails loudly if the version is already present. Unlike production PyPI, TestPyPI is not permanent and may periodically prune projects or accounts.
 
-Every successful TestPyPI run triggers the **PyPI gate** (`.github/workflows/pypi-gate.yml`), which installs the published wheel and sdist from TestPyPI on ubuntu/windows/macos and drives each through version check, entry points, doctor, vector fetch, smoke subset, vector slice, and report. It can also be dispatched manually (optionally pinned to a version and index) or called as a reusable workflow. A green gate is the sign-off to cut the release below. The same gate fires after every production release and validates the production-PyPI bytes the same way.
+After a successful TestPyPI upload, the **PyPI gate** (`.github/workflows/pypi-gate.yml`) installs the published wheel and sdist from TestPyPI on ubuntu/windows/macos and drives each through version check, entry points, doctor, vector fetch, smoke subset, vector slice, and report. It can also be dispatched manually (optionally pinned to a version and index) or called as a reusable workflow. A green gate is the sign-off to cut the release below. The same gate fires after every production release and validates the production-PyPI bytes the same way.
 
 ## Cutting a release
 
-1. On `main`, bump `__version__` in `src/pkcs11_check/__init__.py` and write the matching `## [X.Y.Z] - YYYY-MM-DD` section in `CHANGELOG.md`, reconciled to the merged commits. These are one atomic edit: the top changelog heading must match the package version at release time. Do not keep a `## [Unreleased]` section: the hygiene gate rejects any `## [` heading without a numeric version and date.
+1. Check that the stable base on `main` includes the final fixes, notes and UTC publication date. Repeat the rehearsal if the build changed.
 2. Run `uv lock` if dependencies changed, and check the whole gate set locally, including
    `tests/test_reporting_integrity_release_gate.py` and
    `tests/test_required_attribute_access_guard.py` - the evidence-integrity gate described in
@@ -55,11 +82,11 @@ Every successful TestPyPI run triggers the **PyPI gate** (`.github/workflows/pyp
 - Release when `uv.lock` is stale.
 - Release when the tag already exists on a different commit.
 
-The same version checks run on every push through `tests/test_release_hygiene.py::test_version_is_consistent_across_release_files`, so drift normally surfaces long before release day.
+Every push runs `tests/test_release_hygiene.py::test_version_is_consistent_across_release_files`. It allows a working version ahead of the public history. Both publishing workflows pass `--version` and require a matching stable package and top entry. All checks validate heading order, dates, summaries and linked release pages.
 
 ## If a release half-finishes
 
-The jobs are ordered `verify -> build -> tag -> publish -> github-release`, so the tag exists before anything irreversible happens: that ordering makes "on PyPI but recorded nowhere" impossible, which is exactly how 0.1.8 went out. It also means both partial states below are safe to repeat: the tag guard accepts a tag that already points at this commit, so recreating it is a no-op, and the PyPI upload uses `skip-existing`, so repeating it skips the duplicate instead of failing on it.
+The jobs are ordered `verify -> build -> tag -> publish -> verify-pypi -> github-release`, so the tag exists before anything irreversible happens: that ordering makes "on PyPI but recorded nowhere" impossible, which is exactly how 0.1.8 went out. It also means both partial states below are safe to repeat: the tag guard accepts a tag that already points at this commit, so recreating it is a no-op, and the PyPI upload uses `skip-existing`, so repeating it skips the duplicate instead of failing on it.
 
 The recovery path that actually works is **"Re-run failed jobs"** on the original workflow run, from the run's page in the Actions tab, not a fresh dispatch. Artifacts are scoped to the run, so the `distributions` and `release-notes` artifacts built by the first attempt are still there for the jobs that need them, and because `verify` and `build` already succeeded they are not re-executed, so the original inputs (the requested version, the commit, `dry_run`) stay exactly what they were the first time.
 
