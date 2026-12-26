@@ -2,14 +2,17 @@
 
 Prints matching pytest node-ids one per line to stdout (pipeable into a disabled-tests
 file); count and diagnostics go to stderr. Collection-only: no provider run.
+``--check-moves`` and ``--preview-effects`` say something about the tests instead.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 
 import typer
 from rich.console import Console
@@ -30,6 +33,12 @@ from pkcs11_check.core._unit_discovery import (
     load_isolation_policy,
 )
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from pkcs11_check.core.effects import (
+    effects_json,
+    effects_lines,
+    preview_effects,
+    shipped_effects,
+)
 from pkcs11_check.core.expected_failures import load_policy
 from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.core.policy_moves import (
@@ -75,6 +84,35 @@ def enumerate_nodeids(
     stale resume-unit suppression the two can still differ on that
     corner alone.
     """
+    pairs = _selected_pairs(
+        targets,
+        match=match,
+        marker=marker,
+        category=category,
+        skip_slow=skip_slow,
+        only_slow=only_slow,
+        module=module,
+        interface=interface,
+        slot=slot,
+        include_disabled=include_disabled,
+    )
+    return sorted({display for display, _ in pairs})
+
+
+def _selected_pairs(
+    targets: list[str],
+    *,
+    match: str | None,
+    marker: str | None,
+    category: str | None,
+    skip_slow: bool,
+    only_slow: bool,
+    module: Path | None,
+    interface: str,
+    slot: int,
+    include_disabled: bool,
+) -> list[tuple[str, str]]:
+    """The (display id, file) pairs of the listing, also for the preview of the effects."""
     # A wrong setting refuses the listing before anything is collected, also with
     # ``include_disabled``, which never reaches the baseline that reads the settings.
     load_selection_config()
@@ -92,7 +130,7 @@ def enumerate_nodeids(
     pairs = collect_pytest_nodeids_with_files(collect_targets, args, require_parseable=True)
     if not include_disabled:
         pairs = enabled_listing_pairs(pairs, stderr=_err)
-    return sorted({display for display, _ in pairs})
+    return pairs
 
 
 _DEFAULT_POLICY_FILE = Path(".pkcs11-check-isolation-policy.json")
@@ -182,6 +220,18 @@ def _emit_findings(findings: list[Finding]) -> None:
     _err.print(f"[dim]Saved policies: {summary or 'no entry is affected'}[/dim]")
 
 
+def _preview(pairs: list[tuple[str, str]], *, module: Path | None, as_json: bool) -> list[str]:
+    """Write what the tests of ``pairs`` may do to the token. Returns their ids."""
+    metadata = shipped_effects()
+    cases = preview_effects(pairs, metadata, get_testcases_root())
+    if as_json:
+        lines = [json.dumps(effects_json(cases, metadata, module=module), indent=2)]
+    else:
+        lines = [_shown(line) for line in effects_lines(cases, metadata, module=module)]
+    _emit_nodeids(lines)
+    return [case.nodeid for case in cases]
+
+
 def _emit_nodeids(nodeids: list[str]) -> None:
     """Write a redirected listing in the disabled-file reader's UTF-8 format."""
     if not nodeids:
@@ -237,6 +287,15 @@ def list_tests_command(
         "--policy-file",
         help=f"With --check-moves: isolation policy file (default: {_DEFAULT_POLICY_FILE})",
     ),
+    effects: bool = typer.Option(
+        False,
+        "--preview-effects",
+        help="Instead of node-ids, show which of the selected tests may write to the token, "
+        "want further sessions or act on the whole token. Runs no test",
+    ),
+    output: Literal["text", "json"] | None = typer.Option(
+        None, "--output", help="With --preview-effects: text (default) or json"
+    ),
 ) -> None:
     """Enumerate pytest node-ids matching a selection, one per line to stdout.
 
@@ -249,6 +308,12 @@ def list_tests_command(
         raise typer.Exit(code=2)
     if not moves and (expected_failures or policy_file):
         _err.print("[red]Error:[/red] --expected-failures and --policy-file need --check-moves")
+        raise typer.Exit(code=2)
+    if effects and moves:
+        _err.print("[red]Error:[/red] --preview-effects and --check-moves are mutually exclusive")
+        raise typer.Exit(code=2)
+    if output and not effects:
+        _err.print("[red]Error:[/red] --output needs --preview-effects")
         raise typer.Exit(code=2)
     if moves:
         try:
@@ -272,18 +337,36 @@ def list_tests_command(
         _emit_findings(findings)
         return
     try:
-        nodeids = enumerate_nodeids(
-            list(targets or []),
-            match=match,
-            marker=marker,
-            category=category,
-            skip_slow=skip_slow,
-            only_slow=only_slow,
-            module=module,
-            interface=interface,
-            slot=slot,
-            include_disabled=include_disabled,
-        )
+        if effects:
+            nodeids = _preview(
+                _selected_pairs(
+                    list(targets or []),
+                    match=match,
+                    marker=marker,
+                    category=category,
+                    skip_slow=skip_slow,
+                    only_slow=only_slow,
+                    module=module,
+                    interface=interface,
+                    slot=slot,
+                    include_disabled=include_disabled,
+                ),
+                module=module,
+                as_json=output == "json",
+            )
+        else:
+            nodeids = enumerate_nodeids(
+                list(targets or []),
+                match=match,
+                marker=marker,
+                category=category,
+                skip_slow=skip_slow,
+                only_slow=only_slow,
+                module=module,
+                interface=interface,
+                slot=slot,
+                include_disabled=include_disabled,
+            )
     except ConfigurationError as exc:
         _err.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from None
@@ -294,7 +377,8 @@ def list_tests_command(
         _err.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
     warn_unknown_variables(_err)
-    _emit_nodeids(nodeids)
+    if not effects:
+        _emit_nodeids(nodeids)
     selection = match or marker or category or "all"
     _err.print(f"[dim]{len(nodeids)} node-ids matched ({selection})[/dim]")
     if not nodeids:
