@@ -9,6 +9,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core._report_records import _report_record_cache_path
+from pkcs11_check.core.file_runner import (
+    _append_recovery_attempt_wrappers,
+    load_run_state,
+    state_results_by_status,
+)
 from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 # Strips ANSI so assertions on message content hold regardless of the caller's
@@ -128,3 +134,53 @@ def test_state_command_keeps_unverified_completion_out_of_the_status_totals(
     assert "Completion not verified: 1" in result.output
     table = result.output.split("Status Summary")[1].split("Completion not verified")[0]
     assert "incomplete" not in table
+
+
+def _files_beside(folder: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("output", ["rich", "json"])
+def test_state_command_changes_no_file_of_a_running_run(tmp_path: Path, output: str) -> None:
+    """A run that re-queued a unit has a journal and record caches beside its state."""
+    state_file = tmp_path / "state.json"
+    state_file.write_text(_state(("0.py", "passed"), ("1.py", "crashed")), encoding="utf-8")
+    for unit in ("0.py", "1.py"):
+        cache = _report_record_cache_path(state_file, unit)
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text('{"$report_type": "TestReport"}\n', encoding="utf-8")
+    _append_recovery_attempt_wrappers(
+        state_file,
+        [
+            {
+                "target": "1.py",
+                "reason": "daemon-recovery-requeue",
+                "status": "crashed",
+                "returncode": -11,
+                "completion_verified": False,
+                "attempt": 1,
+                "records": [],
+            }
+        ],
+    )
+    before = _files_beside(tmp_path)
+
+    result = runner.invoke(app, ["state", "--output", output, str(state_file)])
+
+    assert result.exit_code == 0, result.output
+    assert _files_beside(tmp_path) == before
+    if output == "rich":
+        # The superseded result of the re-queued unit is not counted.
+        assert "Results: 1" in result.output
+
+    assert state_results_by_status(state_file)["passed"] == 1
+    assert _files_beside(tmp_path) == before
+
+    # The run itself still removes the records that it replaces.
+    assert load_run_state(state_file) is not None
+    assert not _report_record_cache_path(state_file, "1.py").exists()
+    assert _report_record_cache_path(state_file, "0.py").exists()

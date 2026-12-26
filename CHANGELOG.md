@@ -42,15 +42,6 @@ Not published on PyPI; it is part of the upgrade to the next published version.
   flags; before, it selected nothing. `--marker fips186_4_legacy` selects the ACVP RSA
   vectors made for FIPS 186-2 and 186-4. A marker selects tests and says nothing about an
   approval. `--match` does not see these two markers (#496).
-- Asynchronous sessions: two that work at the same time must each get the result of their
-  own data, and an operation that `C_SessionCancel` ended must deliver no result, also
-  after `C_AsyncGetID` (#465, #466).
-- A module that advertises the Public Certificates Token profile is checked for what the
-  profile promises before the login, in a process of its own (first part of #492). A
-  module that advertises a profile is asked for the attributes that the Baseline Provider
-  profile lists, with a result for each (first part of #493).
-- A compatibility note if the token iterator of p11-kit would not get to the selected
-  token, with the call at which it stops. It is never a failure (#502).
 - New tests with several processes: an object that one process destroyed,
   relabelled or made stays so when another process writes, and running processes
   see it. A destroyed key that still works in a running process is a failure.

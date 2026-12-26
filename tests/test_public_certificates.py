@@ -24,8 +24,11 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
+    CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
@@ -59,6 +62,15 @@ class Token(ObjectStore):
     value_without_login = int(CKR_OK)
     stays_logged_in = False
     pages_of_one = False
+    logout = int(CKR_OK)
+    login = int(CKR_OK)
+    #: Classes that the token makes although it answers with an error.
+    half_made: tuple[int, ...] = ()
+    #: Attributes that no object shows, and that no search finds.
+    hides: tuple[int, ...] = ()
+    keeps = False
+    dead_after_login = False
+    dead = False
 
     def add(self, attributes: Attributes, out: Any, operation: str) -> int:
         kind = int.from_bytes(attributes[_CLASS], "little")
@@ -67,7 +79,16 @@ class Token(ObjectStore):
         attributes = attributes | self.changes.get(kind, {})
         if kind in self.login_only:
             attributes[_PRIVATE] = b"\1"
-        return super().add(attributes, out, operation)
+        rv = super().add(attributes, out, operation)
+        if kind in self.half_made:
+            out._obj.value = 0
+            return int(CKR_FUNCTION_FAILED)
+        return rv
+
+    def C_DestroyObject(self, session: int, handle: int) -> int:  # noqa: N802
+        if self.keeps:
+            return int(CKR_FUNCTION_FAILED)
+        return super().C_DestroyObject(session, handle)
 
     def C_GenerateKeyPair(  # noqa: N802
         self, session: int, mechanism: Any, pub: Any, n: int, priv: Any, m: int, *out: Any
@@ -84,10 +105,15 @@ class Token(ObjectStore):
         return int(CKR_OK)
 
     def C_Login(self, *_: Any) -> int:  # noqa: N802
+        if self.login:
+            self.dead = self.dead_after_login
+            return self.login
         self.user = True
         return int(CKR_OK)
 
     def C_Logout(self, session: int) -> int:  # noqa: N802
+        if self.logout:
+            return self.logout
         self.user = self.stays_logged_in
         return int(CKR_OK)
 
@@ -96,10 +122,12 @@ class Token(ObjectStore):
         return int(CKR_OK)
 
     def matches(self, wanted: Attributes) -> list[int]:
-        found = super().matches(wanted)
+        found = [] if wanted.keys() & set(self.hides) else super().matches(wanted)
         return [h for h in found if self.user or self.objects[h].get(_PRIVATE) != b"\1"]
 
     def C_FindObjectsInit(self, session: int, template: Any, count: int) -> int:  # noqa: N802
+        if self.dead:
+            return int(CKR_DEVICE_ERROR)
         if not self.user and self.search_without_login:
             return self.search_without_login
         return super().C_FindObjectsInit(session, template, count)
@@ -112,7 +140,14 @@ class Token(ObjectStore):
         if not self.user and self.value_without_login and wanted[0].type == CKA_VALUE:
             wanted[0].ulValueLen = 2 ** (8 * len(ulong(0))) - 1
             return self.value_without_login
-        return super().C_GetAttributeValue(session, handle, wanted, n)
+        if handle not in self.objects:
+            return int(CKR_OBJECT_HANDLE_INVALID)
+        everything = self.objects[handle]
+        self.objects[handle] = {k: v for k, v in everything.items() if k not in self.hides}
+        try:
+            return super().C_GetAttributeValue(session, handle, wanted, n)
+        finally:
+            self.objects[handle] = everything
 
 
 def _others(token: Token, *private: bytes) -> None:
@@ -319,3 +354,131 @@ def test_what_a_crashed_process_left_is_removed(monkeypatch: pytest.MonkeyPatch)
         judge.public_view(rs, SimpleNamespace(module="m", slot=0, pin=None), pair=False)
     assert _reason() == "crash"
     assert set(token.objects) == {1}
+
+
+@pytest.mark.parametrize(
+    ("pair", "half_made"),
+    [
+        (False, CKO_CERTIFICATE),
+        (True, CKO_CERTIFICATE),
+        (True, CKO_PUBLIC_KEY),
+        (True, CKO_PRIVATE_KEY),
+    ],
+)
+def test_an_object_that_was_made_with_an_error_is_removed(
+    capsys: pytest.CaptureFixture[str], pair: bool, half_made: int
+) -> None:
+    facts = _facts(capsys, pair=pair, half_made=(int(half_made),), others=(b"\0",))
+    assert facts["not_made"]["rv"] == CKR_FUNCTION_FAILED
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_objects_without_a_label_are_removed(
+    capsys: pytest.CaptureFixture[str], pair: bool
+) -> None:
+    _facts(capsys, pair=pair, hides=(int(CKA_LABEL),), others=(b"\0",))
+
+
+def _run(token: Token, *, pair: bool = False) -> None:
+    public_view.run(through_the_call_layer(token), 0, 1, tag=_TAG, pair=pair, pin=b"1234")
+
+
+def test_a_handle_that_belongs_to_somebody_else_now_is_left_alone(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """After the logout the number of our object may be that of another one, without a label."""
+
+    class Reuses(Token):
+        def C_Logout(self, session: int) -> int:  # noqa: N802
+            self.objects = {h: {_CLASS: _CERTIFICATE, int(CKA_TOKEN): b"\1"} for h in self.objects}
+            return super().C_Logout(session)
+
+    token = Reuses()
+    _run(token)
+    assert len(token.objects) == 1
+    assert judge.facts_in(capsys.readouterr().out)["left"] == 1
+
+
+@pytest.mark.parametrize("settings", [{"keeps": True}, {"hides": (CKA_LABEL, CKA_VALUE)}])
+def test_what_stays_is_told(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any]
+) -> None:
+    token = type("_Changed", (Token,), settings)()
+    _run(token)
+    out = capsys.readouterr().out
+    assert judge.facts_in(out)["left"] == 1
+    done = SimpleNamespace(returncode=0, stdout=out, stderr="", observation=None)
+    monkeypatch.setattr(judge, "run_probe", lambda *_, **__: done)
+    rs = SimpleNamespace(raw=through_the_call_layer(token), sh=1)
+    judge.public_view(rs, SimpleNamespace(module="m", slot=0, pin=None), pair=False)
+    assert any("may be left" in each.description for each in compliance.get_notes())
+
+
+@pytest.mark.parametrize("pair", [False, True])
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [
+        (CKR_FUNCTION_NOT_SUPPORTED, pytest.skip.Exception),
+        (CKR_FUNCTION_FAILED, pytest.xfail.Exception),
+        (CKR_DEVICE_ERROR, pytest.fail.Exception),
+        (0x12345, pytest.fail.Exception),
+    ],
+)
+def test_a_refused_logout_leaves_the_question_open(
+    capsys: pytest.CaptureFixture[str], pair: bool, rv: int, outcome: type[BaseException]
+) -> None:
+    facts = _facts(capsys, pair=pair, logout=int(rv))
+    assert facts["public"] is None
+    with pytest.raises(outcome, match="not known .*C_Logout"):
+        (judge.judge_pair if pair else judge.judge_certificate)(facts)
+    for record in classification.get_records():
+        assert record.operation == "C_Logout" and record.actual_ckr
+
+
+def _view_without_second_login(
+    capsys: pytest.CaptureFixture[str], rv: int, **settings: Any
+) -> dict[str, Any]:
+    _run(type("_Changed", (Token,), {"login": int(rv), **settings})())
+    return judge.facts_in(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("dead", [False, True])
+@pytest.mark.parametrize(
+    ("rv", "outcome"), [(CKR_FUNCTION_FAILED, "xfail"), (CKR_DEVICE_ERROR, "fail")]
+)
+def test_a_refused_second_login_has_a_record_of_its_own(
+    capsys: pytest.CaptureFixture[str], rv: int, outcome: str, dead: bool
+) -> None:
+    facts = _view_without_second_login(capsys, rv, dead_after_login=dead)
+    assert facts["public"]["own"]["value"] == "same" and facts["user"] is None
+    judge.judge_certificate(facts)
+    (record,) = classification.get_records()
+    assert (record.operation, record.outcome) == ("C_Login", outcome)
+
+
+def test_what_was_seen_before_the_refused_login_is_judged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    facts = _view_without_second_login(
+        capsys, CKR_FUNCTION_FAILED, login_only=(int(CKO_CERTIFICATE),)
+    )
+    with pytest.raises(pytest.fail.Exception, match="second login was refused"):
+        judge.judge_certificate(facts)
+    assert [each.operation for each in classification.get_records()] == ["C_Login", "C_FindObjects"]
+
+
+def test_the_probe_starts_once_for_each_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`run_probe` repeats only a start without a limit of its own."""
+    seen: list[tuple[str, Any]] = []
+
+    def start(_: str, params: dict[str, Any], **more: Any) -> Any:
+        seen.append((params["tag"], more.get("timeout")))
+        return SimpleNamespace(
+            returncode=0, stdout=f"{public_view.LEFT}0", stderr="", observation=None
+        )
+
+    monkeypatch.setattr(judge, "run_probe", start)
+    for _ in range(2):
+        judge.public_view(object(), SimpleNamespace(module="m", slot=0, pin=None), pair=False)
+    assert len({tag for tag, _ in seen}) == 2
+    assert all(limit for _, limit in seen)

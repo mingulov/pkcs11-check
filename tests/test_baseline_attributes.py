@@ -23,6 +23,8 @@ from pkcs11_check.raw.types_std import (
     CKO_DATA,
     CKO_PROFILE,
     CKP_BASELINE_PROVIDER,
+    CKP_COMPLETE_PROVIDER,
+    CKP_VENDOR_DEFINED,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
@@ -200,3 +202,19 @@ def test_an_empty_id_is_a_value_and_nothing_else_is(
     classification.clear()
     assert (shown.support, shown.rv, shown.length) == (support, int(rv), length)
     assert bool(records) == (support is not Support.EMPTY)
+
+
+def test_the_complete_provider_has_the_nine_attributes_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module, _, records = _run(monkeypatch, profile=int(CKP_COMPLETE_PROVIDER))
+    assert module.asked and not records
+
+
+def test_a_profile_of_a_vendor_is_not_known() -> None:
+    module = type("_Changed", (_Module,), {"profile": int(CKP_VENDOR_DEFINED) + 1})()
+    with pytest.raises(pytest.skip.Exception, match="only profiles that the standard does not"):
+        test_profiles.TestBaselineAttributes().test_attributes_of_a_data_object(
+            session(through_the_call_layer(module))
+        )
+    assert not module.asked

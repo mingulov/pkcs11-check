@@ -11,7 +11,8 @@ It prints facts and no verdict, one JSON object for each line, and no content of
 * ``VIEW_NOT_MADE:``  the call that refused an object, with its code
 * ``VIEW_IDS:``       whether certificate and private key have the same CKA_ID
 * ``VIEW_PUBLIC:`` / ``VIEW_USER:``  what `look` sees without and with the login
-* ``VIEW_LEFT:``      how many of the objects are still there at the end
+* ``VIEW_NO_STEP:``   a logout or a second login that was refused, with its code
+* ``VIEW_LEFT:``      how many of the objects may still be there at the end, or null: not known
 """
 
 from __future__ import annotations
@@ -74,6 +75,7 @@ from pkcs11_check.testcases.x509.conftest import _build_cert_template
 
 NOT_MADE, IDS = "VIEW_NOT_MADE:", "VIEW_IDS:"
 PUBLIC, USER, LEFT = "VIEW_PUBLIC:", "VIEW_USER:", "VIEW_LEFT:"
+NO_STEP = "VIEW_NO_STEP:"
 #: So many certificates of others are read, where the token has none of ours.
 _SAMPLE = 4
 _KEYS = {"private": CKO_PRIVATE_KEY, "public": CKO_PUBLIC_KEY}
@@ -104,6 +106,12 @@ class Own:
     certificate: bytes = b""
     ident: bytes = b""
     made: list[str] = field(default_factory=list)
+    #: What the calls that made them returned.
+    handles: list[int] = field(default_factory=list)
+    #: A call answered with an error, and may have made an object all the same.
+    doubt: bool = False
+    #: Since a logout a handle may be that of another object.
+    logged_out: bool = False
 
 
 def _tell(mark: str, facts: object) -> None:
@@ -138,8 +146,10 @@ def _make_certificate(raw: Any, sh: int, own: Own) -> int:
     try:
         handle = create_object(raw, sh, _build_cert_template(own.certificate, extra_attrs=asked))
     except CkrAssertionError as exc:
+        own.doubt = True
         raise NotMadeError("certificate", exc) from exc
     own.made.append("certificate")
+    own.handles.append(handle)
     return handle
 
 
@@ -159,9 +169,11 @@ def _make_pair(raw: Any, slot: int, sh: int, own: Own) -> tuple[int, int, int]:
             else:
                 pair = gen_rsa_keypair(raw, sh, public_attrs=public, private_attrs=private)
         except CkrAssertionError as exc:
+            own.doubt = True
             refused = refused or exc
             continue
         own.made += _KEYS
+        own.handles += pair
         return *pair, mechanism
     raise NotMadeError("key pair", refused)
 
@@ -207,7 +219,6 @@ def make(raw: Any, slot: int, sh: int, own: Own, *, pair: bool) -> None:
         own.certificate = _certificate_for(ec.generate_private_key(ec.SECP256R1()).public_key())
         _make_certificate(raw, sh, own)
         return
-    own.ident = secrets.token_bytes(16)
     public, private, mechanism = _make_pair(raw, slot, sh, own)
     own.certificate = _certificate_for(_public_key(raw, sh, public, mechanism))
     certificate = _make_certificate(raw, sh, own)
@@ -258,28 +269,81 @@ def look(raw: Any, sh: int, own: Own) -> dict[str, Any]:
     return facts
 
 
-def _clean(raw: Any, sh: int, own: Own) -> int:
-    for label in own.labels.values():
-        for handle in named(raw, sh, label):
-            destroy_quietly(raw, sh, handle)
-    return sum(len(named(raw, sh, label)) for label in own.labels.values())
+def _unlabeled(raw: Any, sh: int, own: Own, ident: bytes) -> list[int]:
+    """Our objects that do not show their label, known by the random CKA_ID or the certificate.
+
+    Until the logout a handle that this process was given is enough.
+    """
+    content = [(CKA_ID, ident), (CKA_VALUE, own.certificate)]
+    content = [(attribute, value) for attribute, value in content if value]
+    candidates = list(own.handles)
+    for attribute, value in content:
+        candidates += find_objects(raw, sh, template(attr_bytes(attribute, value)))
+    ours = []
+    for handle in dict.fromkeys(candidates):
+        if not hides_the_label(*label_of(raw, sh, handle)):
+            continue
+        given = handle in own.handles and not own.logged_out
+        if given or any(read_or_none(raw, sh, handle, a) == value for a, value in content):
+            ours.append(handle)
+    return ours
+
+
+def _clean(raw: Any, sh: int, own: Own, ident: bytes) -> int:
+    """Remove our objects, and say how many may be left."""
+
+    def destroy(handles: list[int]) -> int:
+        return [destroy_quietly(raw, sh, each) for each in handles].count(int(CKR_OK))
+
+    def labeled() -> list[int]:
+        return [handle for label in own.labels.values() for handle in named(raw, sh, label)]
+
+    if not own.handles and not own.doubt:
+        return 0
+    gone = destroy(labeled())
+    if own.doubt or gone < len(own.handles):
+        gone += destroy(_unlabeled(raw, sh, own, ident))
+    return max(len(labeled()), len(own.handles) - gone)
+
+
+def _view(raw: Any, sh: int, own: Own, pin: bytes | None) -> bool:
+    """Look without and with the login. Whether the module took the logout and the login."""
+    function = "C_Logout"
+    try:
+        if pin is not None:
+            own.logged_out = True  # perhaps also if the answer is an error
+            logout(raw, sh)
+        _tell(PUBLIC, look(raw, sh, own))
+        if pin is not None:
+            function = "C_Login"
+            login_user(raw, sh, CKU_USER, pin)
+    except CkrAssertionError as exc:
+        _tell(NO_STEP, {"function": function, "rv": exc.rv})
+        return False
+    if pin is not None:
+        _tell(USER, look(raw, sh, own))
+    return True
 
 
 def run(raw: Any, slot: int, sh: int, *, tag: str, pair: bool, pin: bytes | None) -> None:
     """The user is logged in if there is a ``pin``."""
-    own = Own(labels_of(tag))
+    own = Own(labels_of(tag), ident=secrets.token_bytes(16) if pair else b"")
+    ident = own.ident
     try:
         make(raw, slot, sh, own, pair=pair)
     except NotMadeError as exc:
         _tell(NOT_MADE, exc.facts)
+    served = True
     if "certificate" in own.made or not pair:
-        if pin is not None:
-            logout(raw, sh)
-        _tell(PUBLIC, look(raw, sh, own))
-        if pin is not None:
-            login_user(raw, sh, CKU_USER, pin)
-            _tell(USER, look(raw, sh, own))
-    _tell(LEFT, _clean(raw, sh, own) if own.made else 0)
+        served = _view(raw, sh, own, pin)
+    left: int | None = None
+    try:
+        left = _clean(raw, sh, own, ident)
+    except CkrAssertionError:
+        # After a refused step the parent judges that one, and cleans in its own session.
+        if served:
+            raise
+    _tell(LEFT, left)
 
 
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:

@@ -242,6 +242,8 @@ class AsyncToken:
             if "id_for_nothing" in self.faults:
                 return int(CKR_OK)
             return int(CKR_OPERATION_NOT_INITIALIZED)
+        if "id_unsupported" in self.faults:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
         if "unsaveable" in self.faults:
             return int(CKR_STATE_UNSAVEABLE)
         if "id_other_code" in self.faults:
@@ -269,6 +271,8 @@ class AsyncToken:
             return int(CKR_SAVED_STATE_INVALID)
         work = self.saved.pop(number)
         work.out, work.room, work.questions = out, room, self.questions
+        if "done_before_cancel" in self.faults:
+            self._end_now(work)
         session.works[function] = work
         session.active.clear()
         return int(CKR_PENDING if "join_is_pending" in self.faults else CKR_OK)
@@ -288,6 +292,9 @@ class AsyncToken:
                 continue
             session.active.pop(kind, None)
             function = f"C_{kind}"
+            if "cancels_everywhere" in self.faults:
+                for each in self.sessions.values():
+                    each.works.pop(function, None)
             mine = [each for each, origin in self.origins.items() if origin == (sh, function)]
             works = [session.works.get(function), *(self.saved.get(each) for each in mine)]
             if "cancel_tells_later" in self.faults:
@@ -299,11 +306,20 @@ class AsyncToken:
                 self._stale += [each.out for each in works if each is not None]
             if "cancel_leaves_it_active" in self.faults:
                 session.active[kind] = None
+            if "done_before_cancel" in self.faults:
+                self._end_now(session.works.get(function))
+                continue
             session.works.pop(function, None)
             if "cancel_forgets_the_id" not in self.faults:
                 for each in mine:
                     self.saved.pop(each, None)
         return self._finish(sh, "C_SessionCancel")
+
+    def _end_now(self, work: _Work | None) -> None:
+        """The work was over before the client asked for anything."""
+        if work is not None:
+            work.questions = 0
+            self._write(work.out, work.value, work.room)
 
     # -- sessions
 
