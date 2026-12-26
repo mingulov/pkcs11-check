@@ -218,7 +218,7 @@ Left alone: 1 that show no label
 * **Do not use `--remove` while a run uses the token**: its objects have such labels too. To take only those of one run, give its group: `--label-prefix p11chk-heeiy2vksy-`. A prefix that does not begin with `p11chk-` is refused.
 * The label is read from each object itself, and once more directly before the object is destroyed. An object that shows no label or another one is never touched. An object of your own whose label begins with `p11chk-` counts as one of ours.
 * The PIN is sent once. If the token refuses it, the command ends. Without a PIN it sees only public objects.
-* Exit codes: 0 if it listed the objects or removed all of them, 1 if some could not be removed, 2 for a mistake in the options or a refused PIN, 3 if the module failed.
+* Exit codes: 0 if it listed the objects or removed all of them, 1 if some could not be removed, 2 for a mistake in the options or a refused PIN, 3 if the module failed. If the module fails to read some labels, the other objects are still listed, and the exit code is 3: objects of ours may be missing in the list.
 
 ### SO PIN (CKU_SO tests)
 
