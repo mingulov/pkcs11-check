@@ -249,6 +249,14 @@ _MECH_SIMPLE_ALLOWLIST = {
     ("ckr/test_ckr_priority.py", "test_destroyed_handle_with_wrong_mechanism"),
     ("test_misc_kdf.py", "_digest_child_staged"),
     ("test_mechanism_fuzz.py", "test_sha256_with_param"),
+    # These give the digest mechanism to another function, which must refuse it on every token
+    # (tests/test_wrong_use_without_sha256.py).
+    ("ckr/test_ckr_codes.py", "test_ckr_mechanism_invalid"),
+    ("ckr/test_ckr_decrypt.py", "test_mechanism_invalid"),
+    ("ckr/test_ckr_derive.py", "test_mechanism_invalid"),
+    ("ckr/test_ckr_encrypt.py", "test_mechanism_invalid"),
+    ("ckr/test_ckr_keygen.py", "test_mechanism_invalid"),
+    ("ckr/test_ckr_wrap.py", "test_mechanism_invalid"),
 }
 
 
