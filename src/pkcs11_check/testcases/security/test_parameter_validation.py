@@ -967,14 +967,17 @@ def _xts_encrypt(data_half: bytes, tweak_half: bytes, data_unit: bytes, plaintex
     The XTS mode of the cryptography package takes no key with two identical halves.
     """
 
-    def encrypt_block(key: bytes, block: int) -> int:
-        cipher = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
-        return int.from_bytes(cipher.update(block.to_bytes(16, "little")), "little")
+    def number(block: bytes) -> int:
+        return int.from_bytes(block, "little")  # spec-mandated-le: IEEE 1619
 
-    mask = encrypt_block(tweak_half, int.from_bytes(data_unit, "little"))
+    def encrypt_block(key: bytes, block: int) -> int:
+        cipher = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
+        return number(cipher.update(block.to_bytes(16, "little")))
+
+    mask = encrypt_block(tweak_half, number(data_unit))
     made = b""
     for start in range(0, len(plaintext), 16):
-        block = int.from_bytes(plaintext[start : start + 16], "little")
+        block = number(plaintext[start : start + 16])
         made += (encrypt_block(data_half, block ^ mask) ^ mask).to_bytes(16, "little")
         mask <<= 1  # times x in GF(2^128)
         if mask >> 128:
