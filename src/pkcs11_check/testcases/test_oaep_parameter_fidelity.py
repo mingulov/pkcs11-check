@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
@@ -274,7 +275,7 @@ class TestOaepParameterFidelity:
             destroy_quietly(rs.raw, rs.sh, pub_h)
 
     def test_oaep_label_on_decryption(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """The host encrypts with a label: only the same label may open the data."""
+        """The host encrypts with a label: only the same label and all of the data may open it."""
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", CKF_DECRYPT)
         handles: list[int] = []
@@ -293,7 +294,7 @@ class TestOaepParameterFidelity:
                 _PLAINTEXT, padding.OAEP(mgf=padding.MGF1(sha256), algorithm=sha256, label=_LABEL)
             )
 
-            def decrypt(source: bytes | None) -> tuple[int, bytes]:
+            def decrypt(source: bytes | None, data: bytes = sealed) -> tuple[int, bytes]:
                 param = mech_oaep(
                     CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA256, source_data=source
                 )
@@ -303,7 +304,7 @@ class TestOaepParameterFidelity:
                         rs.sh,
                         handles[0],
                         CKM_RSA_PKCS_OAEP,
-                        sealed,
+                        data,
                         mech_param=param,
                         output_size_hint=len(sealed),
                     )
@@ -331,6 +332,15 @@ class TestOaepParameterFidelity:
                     decrypt(source)[0],
                     (CKR_ENCRYPTED_DATA_INVALID,),
                     label=f"OAEP decryption with {name}",
+                    kind="crypto",
+                    operation="C_Decrypt",
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
+            for name, data in (("one byte less", sealed[:-1]), ("one byte more", sealed + b"\0")):
+                classify_refusal(
+                    decrypt(_LABEL, data)[0],
+                    (CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID),
+                    label=f"OAEP decryption of {name} than the modulus",
                     kind="crypto",
                     operation="C_Decrypt",
                     mechanism="CKM_RSA_PKCS_OAEP",
