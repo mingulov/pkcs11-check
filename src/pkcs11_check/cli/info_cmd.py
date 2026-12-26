@@ -15,6 +15,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
+from pkcs11_check.core import interface_comparison as comparison
 from pkcs11_check.core.crash_codes import death_text, is_external_kill
 from pkcs11_check.core.loader import (
     InterfaceDiscovery,
@@ -276,7 +277,12 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
             try:
                 if isinstance(slot, RawSlot):
                     evidence = slot.inspect_mechanisms()
-                    if evidence.status != "returned":
+                    if evidence.is_delivered:
+                        given = len(evidence.entries)
+                        if given != evidence.announced_count:
+                            detail = f"announced {evidence.announced_count} mechanisms"
+                            add_warning(("C_GetMechanismList", f"{detail} and returned {given}"))
+                    else:
                         detail = f"{evidence.status}: {ckr_name(evidence.ckrs[-1])}"
                         add_error(("C_GetMechanismList", detail))
                     mechanisms = [MechValue(n) for n in evidence.entries if n is not None]
@@ -376,8 +382,15 @@ def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> 
         _sender = None
 
 
-def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) -> Any:
+def _run_isolated(
+    fn: Callable[..., Any],
+    *args: Any,
+    timeout: float = 120.0,
+    observe: Callable[[str, Any], None] | None = None,
+) -> Any:
     """Run ``fn`` in a spawned child; survive its crash, error, or hang.
+
+    ``observe`` gets what the child sends with ``_progress``, also of one that ends early.
 
     F-019: native module code must not be able to take down the parent.
     ``fn`` must be a top-level (picklable) callable; its return value must
@@ -410,7 +423,7 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
                 if kind != "prefix":
                     answer = kind, payload
                     break
-                progress.observe(*payload)
+                (observe or progress.observe)(*payload)
             proc.join(max(0.0, deadline - time.monotonic()))
             if proc.is_alive():
                 raise InfoQueryError(
@@ -467,6 +480,81 @@ def _render_interfaces(info: ModuleInfo) -> None:
         console.print(f"    Interface enumeration: {seen.status} ({returns})")
         if seen.status == "partial":
             console.print(f"    {len(seen.entries)} of {seen.announced} entries confirmed")
+
+
+#: For each row of the comparison.
+_COMPARISON_TIMEOUT = 120.0
+
+
+def _exercise_interface(
+    module: str,
+    selector: comparison.Selector | None,
+    slot_index: int | None,
+    digest: str | None,
+    reference: str | None,
+) -> None:
+    """One row of the comparison. Runs in a process of its own."""
+    _progress("begin", comparison.STEPS[0])
+    exports = comparison.Exports(module)
+    comparison.exercise(exports, selector, slot_index, digest, reference, _progress)
+
+
+def _compare_one(module: str, *wanted: Any) -> comparison.Progress:
+    progress = comparison.Progress()
+    try:
+        _run_isolated(
+            _exercise_interface,
+            module,
+            *wanted,
+            timeout=_COMPARISON_TIMEOUT,
+            observe=progress.observe,
+        )
+    except InfoQueryError as exc:
+        progress.interrupted(str(exc))
+    return progress
+
+
+def _compare_interfaces(module: str, info: ModuleInfo) -> bool:
+    """Use each listed interface once, one after the other. False if a step failed."""
+    slot = next((each for each in info.slots if each.initialized), None)
+    offered = {name for name, _, _ in slot.mechanisms} if slot is not None else set()
+    digest = next((name for name in comparison.DIGESTS if name in offered), None)
+    where = "no initialized token" if slot is None else f"token in slot {slot.index}"
+    console.print(f"\n[bold]Interface comparison[/bold] ({where}, no login)")
+
+    seen = info.interface_discovery
+    rows: list[tuple[str, comparison.Selector | comparison.Step | None]]
+    rows = [("Function list of C_GetFunctionList", None)]
+    if seen is not None:
+        flags = [_interface_flags(each) for each in seen.flags]
+        rows += [
+            (f"{number}. {_local_text(name)}, flags {flag}", selector)
+            for number, (name, flag, selector) in enumerate(
+                zip(info.interfaces, flags, comparison.selectors(seen), strict=True), start=1
+            )
+        ]
+    reference: str | None = None
+    good = True
+    for title, wanted in rows:
+        if isinstance(wanted, comparison.Step):
+            other = comparison.Step("every other step", comparison.Outcome.NOT_TRIED)
+            steps = [wanted, other]
+        else:
+            place = None if slot is None else slot.index
+            row = _compare_one(module, wanted, place, digest, reference)
+            reference = reference or row.identity
+            steps = row.steps()
+        console.print(f"    {title}", highlight=False, soft_wrap=True)
+        for step in steps:
+            detail = f" ({_local_text(step.detail)})" if step.detail else ""
+            text = f"        {step.name}: {step.outcome}{detail}"
+            console.print(text, highlight=False, soft_wrap=True)
+            good = good and step.outcome is not comparison.Outcome.FAILED
+    if len(rows) == 1:
+        console.print("    No other row: no interface was listed.")
+    elif seen is not None and seen.announced is not None and seen.announced > len(seen.entries):
+        console.print(f"    Not tried: {seen.announced - len(seen.entries)} unconfirmed entries")
+    return good
 
 
 def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
@@ -537,8 +625,13 @@ def info_command(
         "--show-uri",
         help="Print a PKCS#11 URI for each token, for --uri (can include serial numbers)",
     ),
+    compare_interfaces: bool = typer.Option(
+        False,
+        "--compare-interfaces",
+        help="Use each listed standard interface once, in a process of its own and without a login",
+    ),
 ) -> None:
-    """Show PKCS#11 module information: version, slots, mechanisms."""
+    """Show PKCS#11 module information: version, interfaces, slots, mechanisms."""
     if not module.exists():
         errors.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
@@ -549,15 +642,22 @@ def info_command(
     except InfoQueryCrashError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
+        if compare_interfaces:
+            console.print("The interfaces were not compared.")
         errors.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
     except InfoQueryError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
+        if compare_interfaces:
+            console.print("The interfaces were not compared.")
         errors.print(f"[red]Error loading module:[/red] {escape(str(exc))}")
         raise typer.Exit(code=3) from exc
 
     _render_module_info(info)
+    compared = not compare_interfaces or _compare_interfaces(str(module), info)
+    if not compared:
+        errors.print("[red]Error:[/red] a step of the interface comparison failed, see above.")
     if any(slot.errors for slot in info.slots) or (
         info.interface_discovery is not None
         and info.interface_discovery.status not in ("not_available", "returned")
@@ -567,4 +667,6 @@ def info_command(
             "[yellow]Incomplete:[/yellow] the module did not answer every question, "
             "see the lines above (exit code 3)."
         )
+        raise typer.Exit(code=3)
+    if not compared:
         raise typer.Exit(code=3)

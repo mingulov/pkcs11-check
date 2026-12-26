@@ -39,6 +39,10 @@ uv run pkcs11-check test --module /path/to/module.so --uri 'pkcs11:token=Lab%20A
 
 `info --show-uri` prints, for every token, a URI that matches only that token in the same inventory. It uses as few token fields as it can, so a serial number appears only when it is needed to tell tokens apart; `info` without the option prints no serial numbers. A URI marked as transient relies on the slot ID, which a module may assign differently next time. When no URI can be given, `info` says why, for example because the token information changed between two reads.
 
+`info --compare-interfaces` answers another question: a module can list several interfaces, also two with the same name and version, so which of them works? The option uses each listed standard interface once (`PKCS 11` with version 2.40, 3.0, 3.1 or 3.2), one after the other and each in a process of its own. The function list of `C_GetFunctionList` is the first row and never replaces another one. Every step has a result of its own: look-up, initialization, whether the same token is there, a SHA-256 (or SHA-1) digest of a short public text if the token offers it, and clean-up. There is no login, and nothing is made on the token. If the token wants a login for the digest, has no free session, or its policy does not allow the digest, that step is `unknown`. Without the option nothing of this happens.
+
+An entry is asked for with its own name, version and flags. A module may give an interface with more flags than asked for, and with flags 0 any one of that name and version. So the entry is used only if name, version, flags and function list of the answer are those of the entry in the list. `ambiguous` means that no request names this entry without doubt: two entries are the same, its flags are not known, the list is incomplete, or the module gives another entry. An interface with another name or version is `not tried`, because the layout of its functions is not known. No function of such an entry is called. These two results and `unknown` do not change the exit code; a `failed` step gives 3.
+
 `info` ends with exit code 0 when the module answered every question. It ends with 3 when the module cannot be loaded or crashes, and also when only a part could be read, for example when a call fails or `C_GetMechanismInfo` returns `CKR_OK` but does not set a key size. The text then names each missing part. Mechanism flags that the module does not set are only a warning, because `info` does not show flags. Wrong options give 2.
 
 | Attribute | Matches |
@@ -178,18 +182,43 @@ serializing commands does not isolate objects on a shared token.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
   source and expects a persistent copy. Neither example needs that marker.
-* Some fixture labels in the access and token-object tests have the form
-  `p11chk-<group>-<suffix>` (32 ASCII bytes). The CLI groups these by
-  invocation, not by a whole distributed plan. The suffix is fresh for
-  each object. Direct pytest without a run ID uses a local group. These
-  are incidental labels only: other tests may require exact values,
-  another naming convention, or no label.
-* Teardown is best effort. A refused operation, interrupted process, or
-  failed re-open can leave objects behind. The suite cannot guarantee
-  zero leftovers or a fixed storage budget. A prefix is **not** evidence
-  that a particular run owns an object. Do not delete by prefix. Use
-  the operator's normal inventory and reset policy for the isolated
-  test partition.
+  `list-tests --preview-effects` shows this for the tests that were
+  [reviewed for it](#preview-what-the-selected-tests-may-do-to-a-token).
+* The labels of the objects that tests store on the token begin with
+  `p11chk-`, followed by a group for the run and a part of its own for
+  each object: `p11chk-<group>-<suffix>`. So a test does not find the
+  objects of another run by their label. A few tests with several processes
+  use a group of their own. Direct pytest without a run ID uses a local
+  group. A few tests need an exact label or none, and tests that count all
+  objects still see those of other runs.
+* Tests remove their objects, nearly always also after a failure. That is
+  best effort: a refused operation, a crash, a time limit or a failed re-open
+  can leave objects behind. See [What a run left on a token](#what-a-run-left-on-a-token).
+* Most tests keep only a few small objects on the token at a time, but
+  there is no fixed limit.
+
+### What a run left on a token
+
+`cleanup` lists the token objects whose label begins with `p11chk-`. With `--remove` it destroys them:
+
+```bash
+P11TEST_PIN=... uv run pkcs11-check cleanup --module /path/to/module.so --slot 0
+P11TEST_PIN=... uv run pkcs11-check cleanup --module /path/to/module.so --slot 0 --remove
+```
+
+```text
+  removed: secret key p11chk-heeiy2vksy-7wgv3lyb25fxwl
+  removed: data object p11chk-heeiy2vksy-lvomrdbxuyvlcy
+Objects with a label that begins with p11chk-: 2
+Removed: 2
+Left alone: 2 with another label
+Left alone: 1 that show no label
+```
+
+* **Do not use `--remove` while a run uses the token**: its objects have such labels too. To take only those of one run, give its group: `--label-prefix p11chk-heeiy2vksy-`. A prefix that does not begin with `p11chk-` is refused.
+* The label is read from each object itself, and once more directly before the object is destroyed. An object that shows no label or another one is never touched. An object of your own whose label begins with `p11chk-` counts as one of ours.
+* The PIN is sent once. If the token refuses it, the command ends. Without a PIN it sees only public objects.
+* Exit codes: 0 if it listed the objects or removed all of them, 1 if some could not be removed, 2 for a mistake in the options or a refused PIN, 3 if the module failed.
 
 ### SO PIN (CKU_SO tests)
 
@@ -324,8 +353,9 @@ all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CM
 
 Use `--marker` for a pytest marker expression (`-m`). Both `--match` and
 `--category` use pytest keyword matching (`-k`). A nonempty `--match` takes
-precedence over `--category`. For example, a keyword in a file name can
-match even when a test has no marker with that name. Preview the selection
+precedence over `--category`. For example, a keyword in the name of a file or
+of its folder (`security`, `x509`) can match even when a test has no marker
+with that name. Preview the selection
 with `list-tests` using the same module, slot and filters. A preview shows
 what can be collected. Check the report for what actually ran.
 
@@ -359,6 +389,12 @@ has two places for that, and these are all the checks with this marker:
 |---|---|---|
 | `test_validation_objects.py` | `CKO_VALIDATION` objects can be searched for; their type, authority type, level and module ID can be read; they cannot be changed | All but the search: the token shows no `CKO_VALIDATION` object |
 | `test_session_validation_flags.py` | `C_GetSessionValidationFlags` writes the flags of the last operation, and each set bit is the `CKA_VALIDATION_FLAG` of a validation object | The module does not have the function, or it returns `CKR_FUNCTION_NOT_SUPPORTED` |
+| `test_session_validation_flags.py`, order of operations | The flags belong to the last operation that completed in this session: not to an earlier one, to another session, or to a digest that was refused, cancelled or not finished | As above, or the module gives all digests the same flags, so that its answers cannot be told apart |
+
+Which mechanism gets a flag is the policy of the module, so no test expects a certain flag. A
+flag that depends on an earlier operation or on another session is a failure, because the
+module then says two things about one operation. A digest that did not complete and still
+changes the flags is an expected failure.
 
 Modules without these v3.2 features skip most of them, which is no fault. The marker selects
 tests. It says nothing about an approval, a FIPS mode or a validation of the module: a run does
@@ -408,6 +444,15 @@ whole-tree counter reconciliation. Opt in explicitly:
 P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP=1 uv run pkcs11-check test --module <so> --marker interop
 ```
 
+## Running a call scenario
+
+```bash
+uv run pkcs11-check scenario case.xml --module /path/to/module.so --output-file report.json
+uv run pkcs11-check scenario --report report.json
+```
+
+Runs the calls of an XML file in the format of the OASIS PKCS#11 Profiles and compares the answers, see [Call scenarios](scenarios.md). A file that can change or replace something on the token, also by storing a new object, needs `--destructive`.
+
 ## Test vector data
 
 ```bash
@@ -415,6 +460,7 @@ uv run pkcs11-check fetch-data --status      # show what's present/missing
 uv run pkcs11-check fetch-data all           # fetch all sources (~800 MB)
 uv run pkcs11-check fetch-data wycheproof    # fetch individual source
 uv run pkcs11-check fetch-disabled           # fetch disabled-tests baseline
+uv run pkcs11-check fetch-data pkcs11-profiles  # examples for `scenario`; not part of `all`
 ```
 
 Fetching skips a source that is already current: the quick check compares
@@ -517,6 +563,37 @@ separately. A bare keyword such as `256` can catch a vector number from another 
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
 
+### Preview what the selected tests may do to a token
+
+```bash
+pkcs11-check list-tests --preview-effects test_digest.py digest \
+  test_access_control.py::TestCopyObject test_access_levels.py
+pkcs11-check list-tests --preview-effects --match "digest or copy" --output json > plan.json
+```
+
+`--preview-effects` shows, instead of node-ids, what a selection may do to the token. Use it before you book a test partition. It takes the same options as the listing and selects the same tests. It runs no test, needs no PIN and loads no module unless you give `--module`.
+
+```text
+Effects of 71 selected tests, from reviewed statements (no module was loaded)
+
+  may write to the token                               15 (9 only under a condition)
+  create session objects                               14
+  want more than one session at once                   9
+  change something for the whole token or application  7
+  reviewed, none of these effects found                29
+  unknown, not reviewed                                24
+
+Most sessions at once, unknown tests not counted: 3
+```
+
+The reasons and the tests behind each number follow. A test can be in several categories. A reason that begins with `if` applies only in that case, for example if the token refuses a session object. What the session fixture of a test does, such as the login, is named once for all tests with it. For tests that want more sessions the text says how many they need at least: with fewer they are not carried out.
+
+- **Unknown does not mean harmless.** A person has reviewed the tests of four families: digest, token copy, access visibility and asynchronous sessions. Every other test is `unknown`, also if it has no `destructive` marker. The text gives only the files and the number of these tests, JSON gives every ID.
+- **The preview is no permission and no promise.** It says what the tests ask for. A crash, a refused clean-up or a faulty module can leave more behind. The run itself also opens a session and tries the PIN before the first test. Keep using a [disposable token or partition](#shared-or-network-hsms).
+- **`--module` changes the selection only.** Then the module is loaded to collect the tests that depend on it, and the first line and `basis` in JSON name it. The statements about the effects stay the same: no limit of the token is looked up.
+
+JSON has a `version`, now 1. Each entry of `cases` has `id`, `family`, `fixture`, `sessions` (`most` and `needed`) and `effects` with `kind`, `why` and `when`. `when` is `null` if there is no condition. The kinds are `token-write`, `session-object`, `extra-sessions`, `token-wide`, `none-found` and `unknown`. `totals` counts the tests of each kind, and `conditional` those of them that are there only under a condition.
+
 ### Name one test file
 
 `test` and `list-tests` take paths and node-ids of tests. A name that does not
@@ -553,6 +630,42 @@ Only a move of a whole file is followed, also when the file moves again or back.
 A renamed, split or removed test needs an updated entry. A saved plan or `--resume` state from before the move is
 refused: make a new plan or start a new run. An `--expected-failures` file is not
 translated: an old ID there is reported as `not_observed` until you update it.
+
+#### Check saved policies before the next run
+
+```bash
+pkcs11-check list-tests --check-moves --expected-failures gaps.toml
+```
+
+`--check-moves` lists, instead of node-ids, the saved policies that need a look:
+the entries of the `--expected-failures` file, the isolation promotions of
+`--policy-file` (default: `.pkcs11-check-isolation-policy.json` in the current
+folder) and the entries of the configured disabled-tests file. It collects tests
+only and changes no file. It imports the shipped tests only: an entry for
+another file is `unresolved` and that file is not looked at, unless you name it
+as a target. For example:
+
+```text
+change: expected failures (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+  current: testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+  not observed any more: a run reports not_observed until the entry has the current ID
+```
+
+- `change`: the entry stops working. `current` is the one new ID or path; edit
+  the file yourself. Parameters stay as written.
+- `handled`: a disabled entry that still excludes its test.
+- `unresolved`: no current ID can be given. The reasons include a split, renamed
+  or removed case, a file that is still at the old path, both IDs in one file,
+  a file that only has the same name, and a promotion of another installation.
+- `not selected`: the ID is current, but the selection given to this command
+  (targets, `--match`, `--marker` and so on) does not have it.
+
+Entries that need nothing are not listed. The exit code is 0 whatever is listed,
+and 2 if a policy cannot be read or the tests cannot be collected. Give
+`--module` to include the cases that depend on a module. A promotion applies
+only to the module and settings that saved it, which the short code after
+`isolation promotion` identifies; the command does not check which module that
+is.
 
 A direct `pytest` command does not know about moves. A missing path is an error,
 but an old `--deselect` is ignored without a message, so the test runs. Change
@@ -629,6 +742,28 @@ Raw failures, xfails, quality metrics, worker receipts and existing nonzero
 exit codes stay visible. The remaining counts are **not** an overall CI
 verdict: do not ignore diagnostics, incomplete evidence or nonzero exits.
 Without these options the review is absent.
+
+## Watching a card leave its reader and come back
+
+`slot-events` shows what a client sees when a token is taken out and put back. Use a test card in a reader that nobody else uses:
+
+```bash
+uv run pkcs11-check slot-events --module /path/to/module.so --slot 0 --seconds 60
+```
+
+It asks `C_WaitForSlotEvent` without blocking, twice a second, for at most `--seconds`. Take the card out when it says so, wait for the message, and put the card back. After each event it reads the slots again, because only a visible change confirms an event. It follows the card by its label, serial number, manufacturer and model, not by its position, so it never takes another card for yours. It uses no PIN and opens no session. The report names the tokens `token 1`, `token 2` and has no serial number. `--output json` gives it as JSON, with a `version`.
+
+| Result | Meaning |
+|---|---|
+| `target event confirmed` | An event came for the slot of the card, and the slots show the change. The report also says whether the card was found again, and at which `--slot`. |
+| `inventory changed without an event` | A slot changed, and the module gave no event for it. |
+| `event without a visible change` | The slot of the card had an event, but the card is there as before. Several changes can share one event, so this proves nothing: repeat it more slowly. |
+| `unrelated event` | Only other slots had events. |
+| `no event seen` | None within the time. This is normal for a software token. |
+| `unsupported`, `refused` | `C_WaitForSlotEvent` is missing or returned an error. |
+| `ambiguous identity` | The card shows no serial number, or two tokens look the same. The command stops then. |
+
+The exit code is 0 only for the first result, 1 for the others, 2 for a mistake in the options and 3 if the module failed. This was tested with a scripted module with two slots, and not yet with a real reader.
 
 ## Recovering a crashing daemon
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import tomllib
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -132,6 +133,10 @@ class P11TestConfig(BaseSettings):
     stress_seconds: int = Field(default=0, ge=0)
     # One test makes no call for so long and then looks whether anything is lost; 0: skipped.
     idle_seconds: int = Field(default=0, ge=0)
+    # One test runs this command, which stops the other side of a module that passes its calls
+    # on, and looks what the application gets then. The second one starts the other side again.
+    lost_connection_cmd: str | None = None
+    restore_connection_cmd: str | None = None
 
     # How `test` isolates and repeats; see docs/file-isolation.md.
     isolation: Literal["auto", "file", "test", "none"] = "auto"
@@ -218,6 +223,14 @@ class P11TestConfig(BaseSettings):
             raise ValueError(NOT_PIN_TEXT)
         # In the C locale also a good PIN may have lone surrogates: put its letters together.
         return SecretStr(v.get_secret_value().encode("utf-8", "surrogateescape").decode("utf-8"))
+
+    @field_validator("lost_connection_cmd", "restore_connection_cmd")
+    @classmethod
+    def _is_a_command(cls, v: str | None) -> str | None:
+        try:
+            return v if v and shlex.split(v) else None
+        except ValueError:
+            raise ValueError("the quotes of this command are not closed") from None
 
     @field_validator("wrap_key_value")
     @classmethod

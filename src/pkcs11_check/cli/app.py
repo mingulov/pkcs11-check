@@ -35,6 +35,12 @@ class _Commands(LazyGroup):
             "Measure an authorized provider with the native runner. Report offline afterward.",
         ),
         LazyCommand(
+            "scenario",
+            "pkcs11_check.cli.scenario_cmd",
+            "scenario_command",
+            "Run call scenarios in the XML format of the OASIS PKCS#11 Profiles.",
+        ),
+        LazyCommand(
             "doctor",
             "pkcs11_check.cli.doctor_cmd",
             "doctor_command",
@@ -44,7 +50,19 @@ class _Commands(LazyGroup):
             "info",
             "pkcs11_check.cli.info_cmd",
             "info_command",
-            "Show PKCS#11 module information: version, slots, mechanisms.",
+            "Show PKCS#11 module information: version, interfaces, slots, mechanisms.",
+        ),
+        LazyCommand(
+            "cleanup",
+            "pkcs11_check.cli.cleanup_cmd",
+            "cleanup_command",
+            "List what earlier runs left on a token, and remove it with --remove.",
+        ),
+        LazyCommand(
+            "slot-events",
+            "pkcs11_check.cli.slot_events_cmd",
+            "slot_events_command",
+            "Watch one token leave its slot and come back, and report what the module tells.",
         ),
         LazyCommand(
             "list",

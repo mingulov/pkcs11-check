@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw.der import encode_ec_point
@@ -16,7 +17,9 @@ from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
     CKA_ID,
     CKA_LABEL,
+    CKA_MODULUS,
     CKA_PRIVATE,
+    CKA_PUBLIC_KEY_INFO,
     CKA_TOKEN,
     CKA_VALUE,
     CKM_EC_KEY_PAIR_GEN,
@@ -24,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -482,3 +486,239 @@ def test_the_probe_starts_once_for_each_tag(monkeypatch: pytest.MonkeyPatch) -> 
         judge.public_view(object(), SimpleNamespace(module="m", slot=0, pin=None), pair=False)
     assert len({tag for tag, _ in seen}) == 2
     assert all(limit for _, limit in seen)
+
+
+# --- A pair that the token had before the test --------------------------------------------------
+
+
+def _stored(
+    algorithm: str = "ec", *, ids: tuple[bytes | None, bytes | None] = (b"theirs", b"theirs")
+) -> dict[int, Attributes]:
+    """A certificate, its private key and its public key. No label says what belongs together."""
+    key: Any = (
+        ec.generate_private_key(ec.SECP384R1())
+        if algorithm == "ec"
+        else rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    )
+    public = key.public_key()
+    encoded = public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    token = {int(CKA_TOKEN): b"\1", int(CKA_LABEL): b"one label"}
+    certificate = token | {
+        _CLASS: _CERTIFICATE,
+        int(CKA_VALUE): public_view._certificate_for(public),
+        _PRIVATE: b"\0",
+    }
+    private = token | {_CLASS: ulong(CKO_PRIVATE_KEY), _PRIVATE: b"\1"}
+    its_public = token | {_CLASS: ulong(CKO_PUBLIC_KEY), _PRIVATE: b"\0"}
+    if algorithm == "ec":
+        numbers = public.public_numbers()
+        private[int(CKA_PUBLIC_KEY_INFO)] = encoded
+        its_public[int(CKA_EC_POINT)] = encode_ec_point(numbers.x, numbers.y, 48)
+    else:
+        modulus = public.public_numbers().n.to_bytes(256, "big")
+        private[int(CKA_MODULUS)] = its_public[int(CKA_MODULUS)] = modulus
+    for place, ident in ((certificate, ids[0]), (private, ids[1]), (its_public, ids[0])):
+        if ident is not None:
+            place[_ID] = ident
+    return {21: certificate, 22: private, 23: its_public}
+
+
+_NO_PAIR = {int(CKO_PUBLIC_KEY): int(CKR_TEMPLATE_INCONSISTENT)}
+
+
+def _their_facts(
+    capsys: pytest.CaptureFixture[str],
+    objects: dict[int, Attributes],
+    *,
+    base: type[Token] = Token,
+    **settings: Any,
+) -> dict[str, Any]:
+    token = type("_Changed", (base,), {"refuses": _NO_PAIR, **settings})()
+    token.objects = dict(objects)
+    _run(token, pair=True)
+    assert token.objects == objects, "nothing of somebody else is changed"
+    out = capsys.readouterr().out
+    assert "one label" not in out and "theirs" not in out
+    return judge.facts_in(out)
+
+
+@pytest.mark.parametrize("algorithm", ["ec", "rsa"])
+def test_a_stored_pair_is_known_by_its_public_key(
+    capsys: pytest.CaptureFixture[str], algorithm: str
+) -> None:
+    others = {k - 10: v | {_ID: b"theirs"} for k, v in _stored(algorithm).items()}
+    del others[12]  # A certificate without its private key, with the same CKA_ID.
+    facts = _their_facts(capsys, others | _stored(algorithm))
+    assert facts["theirs"] == {"ids": {"equal": True, "lengths": [6, 6]}, "examined": 2}
+    assert facts["public"]["keys"] == {"private": "none", "public": "found"}
+    judge.judge_pair(facts)
+    assert not classification.get_records()
+    (said,) = compliance.get_notes()
+    assert "had already" in said.description
+
+
+def test_the_private_key_of_a_stored_pair_is_a_witness_too(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    objects = _stored("rsa")
+    objects[22][_PRIVATE] = b"\0"
+    del objects[23]
+    facts = _their_facts(capsys, objects)
+    assert facts["public"]["keys"] == {"private": "found", "public": "none"}
+    judge.judge_pair(facts)
+
+
+@pytest.mark.parametrize("ids", [(b"one", b"other"), (b"", b""), (b"", b"other")])
+def test_a_wrong_id_of_a_stored_pair_is_a_deviation(
+    capsys: pytest.CaptureFixture[str], ids: tuple[bytes, bytes]
+) -> None:
+    facts = _their_facts(capsys, _stored(ids=ids))
+    assert facts["public"] is None, "nothing more is asked"
+    with pytest.raises(pytest.xfail.Exception, match="have not one CKA_ID"):
+        judge.judge_pair(facts)
+    assert _reason() == "honest_deviation"
+
+
+def test_a_stored_pair_without_a_public_witness(capsys: pytest.CaptureFixture[str]) -> None:
+    objects = _stored()
+    objects[23][_PRIVATE] = b"\1"
+    # The CKA_ID finds a public key without a login, but not the right one.
+    objects[24] = _stored()[23]
+    facts = _their_facts(capsys, objects)
+    assert facts["public"]["keys"] == {"private": "none", "public": "none"}
+    with pytest.raises(pytest.xfail.Exception, match="neither .* but with the login"):
+        judge.judge_pair(facts)
+
+
+@pytest.mark.parametrize(
+    "case", ["no private key", "equal CKA_ID and label only", "hidden CKA_ID", "no public value"]
+)
+def test_without_a_known_pair_the_question_stays_open(
+    capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    objects = _stored()
+    if case == "no private key":
+        del objects[22]
+    if case == "equal CKA_ID and label only":
+        objects[22] = _stored()[22]
+    if case == "hidden CKA_ID":
+        del objects[22][_ID]
+    if case == "no public value":
+        del objects[22][int(CKA_PUBLIC_KEY_INFO)]
+    with pytest.raises(pytest.skip.Exception, match="it is not known"):
+        judge.judge_pair(_their_facts(capsys, objects))
+    assert not classification.get_records()
+
+
+def test_a_search_that_ignores_the_public_key_proves_no_pair(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Careless(Token):
+        def matches(self, wanted: Attributes) -> list[int]:
+            return super().matches(
+                {k: v for k, v in wanted.items() if k not in (CKA_PUBLIC_KEY_INFO, CKA_MODULUS)}
+            )
+
+    objects = _stored(ids=(b"one", b"other"))
+    objects[22] = _stored()[22]
+    facts = _their_facts(capsys, objects, base=Careless)
+    assert facts["theirs"] == {"examined": 1}
+
+
+@pytest.mark.parametrize("made", [CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED])
+def test_a_stored_pair_does_not_cover_an_error_for_the_new_one(
+    capsys: pytest.CaptureFixture[str], made: int
+) -> None:
+    facts = _their_facts(capsys, _stored(), refuses={int(CKO_PUBLIC_KEY): int(made)})
+    with pytest.raises((pytest.xfail.Exception, pytest.fail.Exception)):
+        judge.judge_pair(facts)
+
+
+@pytest.mark.parametrize("rv", [CKR_FUNCTION_FAILED, CKR_DEVICE_ERROR])
+def test_a_refused_search_for_a_stored_pair_is_on_record(
+    capsys: pytest.CaptureFixture[str], rv: int
+) -> None:
+    class Refuses(Token):
+        def C_FindObjectsInit(self, session: int, template: Any, count: int) -> int:  # noqa: N802
+            if CKA_PUBLIC_KEY_INFO in parse(template, count):
+                return int(rv)
+            return super().C_FindObjectsInit(session, template, count)
+
+    facts = _their_facts(capsys, _stored(), base=Refuses)
+    with pytest.raises(pytest.skip.Exception):
+        judge.judge_pair(facts)
+    (record,) = classification.get_records()
+    assert record.outcome == ("fail" if rv == CKR_DEVICE_ERROR else "xfail")
+
+
+@pytest.mark.parametrize("rv", [CKR_TEMPLATE_INCONSISTENT, CKR_ATTRIBUTE_TYPE_INVALID])
+def test_a_token_may_refuse_to_search_for_a_public_key(
+    capsys: pytest.CaptureFixture[str], rv: int
+) -> None:
+    class Refuses(Token):
+        def C_FindObjectsInit(self, session: int, template: Any, count: int) -> int:  # noqa: N802
+            if CKA_PUBLIC_KEY_INFO in parse(template, count):
+                return int(rv)
+            return super().C_FindObjectsInit(session, template, count)
+
+    facts = _their_facts(capsys, _stored(), base=Refuses)
+    assert facts["theirs"] == {"examined": 1}
+
+
+# --- What stays unknown ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rv", [CKR_FUNCTION_FAILED, CKR_DEVICE_ERROR])
+def test_a_search_that_ends_early_is_no_absence(
+    capsys: pytest.CaptureFixture[str], rv: int
+) -> None:
+    class Stops(Token):
+        pages_of_one = True
+
+        def C_FindObjects(self, session: int, out: Any, capacity: int, count: Any) -> int:  # noqa: N802
+            if not self.user and self._found == [101]:
+                return int(rv)
+            return super().C_FindObjects(session, out, capacity, count)
+
+    token = Stops()
+    _others(token, b"\0")
+    _run(token)
+    facts = judge.facts_in(capsys.readouterr().out)
+    assert "certificates" not in facts["public"]
+    assert facts["public"]["refused"] == {"function": "C_FindObjects", "rv": int(rv)}
+    outcome = pytest.fail.Exception if rv == CKR_DEVICE_ERROR else pytest.xfail.Exception
+    with pytest.raises(outcome, match="C_FindObjects"):
+        judge.judge_certificate(facts)
+    assert "which certificates are found without a login" in judge.still_unknown(facts, pair=False)
+
+
+def test_what_stays_unknown_is_told(capsys: pytest.CaptureFixture[str]) -> None:
+    hidden, others = (
+        "certificates that this user cannot see either",
+        "the CKA_ID of every other certificate on the token",
+    )
+    assert judge.still_unknown(_facts(capsys), pair=False) == [hidden]
+    assert judge.still_unknown(_facts(capsys, pair=True), pair=True) == [others]
+    # Without a PIN nobody can say what a login shows.
+    assert judge.still_unknown(_facts(capsys, pin=None), pair=False) == [
+        hidden,
+        "whether a login shows more certificates",
+    ]
+    refuses = {int(CKO_CERTIFICATE): int(CKR_TEMPLATE_INCONSISTENT)}
+    facts = _facts(capsys, refuses=refuses)
+    assert judge.still_unknown(facts, pair=False)[1:] == [
+        "whether a new public certificate is readable without a login"
+    ]
+    facts = _facts(capsys, refuses=refuses, pair=True)
+    assert len(judge.still_unknown(facts, pair=True)) == 3
+    facts = _facts(capsys, stays_logged_in=True)
+    assert "which certificates are found without a login" in judge.still_unknown(facts, pair=False)
+
+
+def test_the_report_has_the_unknown_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    told: list[tuple[str, Any]] = []
+    monkeypatch.setattr(test_profiles, "_property_recorder", [lambda *each: told.append(each)])
+    facts = dict.fromkeys(judge._MARKS) | {"theirs": {"ids": {"equal": True, "lengths": [1, 1]}}}
+    test_profiles.TestPublicCertificates._told(facts, pair=True)
+    ((_, shown),) = told
+    assert shown["unknown"] and "were on the token before" in shown["scope"]

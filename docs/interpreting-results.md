@@ -79,6 +79,23 @@ see [commands.md](commands.md).
 passed test that claims a successful operation although no call that could give it succeeded is
 named. The [contract](integration-contract.md) lists the states.
 
+## What a profile test has not looked at
+
+A module can advertise a profile of the PKCS#11 Profiles document. The tests of a profile look at
+a part of its conditions, and no passed test means that the whole profile is right. Two properties
+in the report log (`user_properties`) say which part that was:
+
+- `pkcs11_baseline_attributes_v1` has a result for each of the nine attributes of the Baseline
+  Provider on one data object that the test makes. `other_requirements` lists the attributes that
+  this object cannot show, with the classes of objects and the condition that they need.
+  `no usable context` says nothing about the module.
+- `pkcs11_public_certificates_v1` tells what a session without a login shows of a certificate and
+  of its key. `unknown` lists what the run cannot say, for example whether other certificates have
+  the `CKA_ID` of their private key. A token that takes no new key pair may have a certificate and
+  its private key already. The test then uses the first such pair among eight certificates. It
+  knows the pair by the public key and not by `CKA_ID` or a label. A wrong `CKA_ID` there is an
+  expected failure, because whoever stored the objects chose it.
+
 ## Inventory smoke is information, not a profile verdict
 
 PKCS#11 requires no particular mechanism and no number of them. Five inventory tests

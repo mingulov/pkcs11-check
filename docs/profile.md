@@ -2,9 +2,15 @@
 
 Use `pkcs11-check info` for the module's reported inventory,
 `pkcs11-check profile` to measure selected behavior, and `pkcs11-check test`
-for ordinary conformance. These are separate commands. Profile uses the
+for conformance and regression tests. These are separate commands. Profile uses the
 existing native runner; it does not change ordinary `test` selection or its
 verdict. `--quick` is a fixed sample, not a different kind of evidence.
+
+The Provider Behavior Profile is a descriptive report for one run.
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+defines requirements for providers and consumers. A token advertises a
+profile through `CKO_PROFILE` and `CKA_PROFILE_ID`. Record that claim
+separately from observed behavior and from checks of individual requirements.
 
 Preview public, read-only measurements without loading a provider:
 
@@ -127,6 +133,8 @@ have no matching native phase record; that is not evidence of non-support.
 Preserve raw evidence privately even on a nonzero native exit. The separate
 `pkcs11-check-report` command reads saved
 reports without a provider; see the [reporter guide](characterization-reporter.md).
+To ask a report only about the operations that your application needs, see
+[requirements](characterization-reporter.md#check-the-operations-that-your-application-needs).
 A measured mismatch or refusal is distinct from whether the test collected
 its evidence successfully. Missing or partial evidence is unknown.
 
@@ -210,12 +218,61 @@ A merged log without trusted boundaries can supply a self-contained
 `call-only` snapshot, with no phase or checkpoint join. Earlier logs
 can lack snapshots entirely. A missing list leaves advertisement unknown.
 
-Cross-report mechanism IDs use the [published PKCS #11 v3.2 registry](https://github.com/oasis-tcs/pkcs11/blob/master/published/3-02/pkcs11t.h).
-The raw bindings also recognize two ExternalMu IDs from the v3.3 draft.
+Cross-report mechanism IDs use the [published PKCS #11 v3.2 registry](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11t.h).
+The raw bindings also recognize two ExternalMu IDs in the
+[TC working materials for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/identifier_db/raw_ids.db#L530-L531).
 They retain their numeric IDs and display the documented draft names in a
 separate `namespace` field, local to each report label. Neither spelling nor
 numeric equality pairs these cases across reports. This label does not prove
 that the provider implements the draft ABI or that an operation was attempted.
+
+## What the module reports about validations
+
+A successful call does not say whether the module counts the service as part of
+a validation, such as one for FIPS 140-3. PKCS #11 v3.2 has two places for
+that: flags of the last completed operation in a session, and flags of an
+object. `CKO_VALIDATION` objects say which validation a flag bit means.
+
+```sh
+pkcs11-check profile --module /path/to/authorized-disposable-module.so --slot 0 \
+  --disposable --target characterization/probe_validation.py \
+  --target characterization_disposable/probe_validation_indicators.py \
+  --run-dir new-validation-run
+pkcs11-check-report profile --report new-validation-run/report.jsonl --summary
+```
+
+`probe_validation.py` is read-only and also part of the full read-only roster.
+It lists the validation objects and asks for the indicator right after a known
+SHA-256 digest, in one call and in parts. The other file does the same for key
+generation, import, derivation, wrap and unwrap with its own session keys. AES
+key wrap and DES3-ECB wrap use the same target key, so their indicators can be
+compared where the module offers both. The `generated-` cases are for modules
+that refuse the import of a plain key.
+
+The indicator is asked only after a completed call. After a refused call the
+answer would belong to an earlier operation. A failed question leaves the
+result of the operation as it was.
+
+Some NSS builds have an own way, the interface `Vendor NSS FIPS Interface`. If
+the interface list of a module has an entry with this name and major version 1,
+it is asked too. This works also without the standard function. Both answers are
+kept, because they do not mean the same: the standard flags name validations by
+bits, the NSS status is one yes or no.
+
+These are observations, and no test fails because of them:
+
+```text
+Validation indicators, as the module reports them. They are no certificate and do not change the result of an operation.
+  validation 1: flag 0x1, type software, authority NIST CMVP, level 1, version 3.0, module id "Example module, unvalidated", certificate identifier "", ...
+  C_GenerateKey CKM_AES_KEY_GEN: CKR=0x0; last operation: flags 0x0, validation 1 not indicated; new object: flags 0x1, validation 1 indicated
+  C_WrapKey CKM_AES_KEY_WRAP: CKR=0x0; last operation: flags 0x0, validation 1 not indicated
+```
+
+A set flag means that the module indicates this validation. It does not show
+that the module, the token or a connection is validated. The example names an
+authority but has no certificate. Read the certificate identifier and ask the
+authority. `pkcs11-check test --marker fips` checks what the standard requires
+of these flags, see [commands](commands.md#checks-about-validations-fips).
 
 ## Digest, cipher and MAC coverage
 

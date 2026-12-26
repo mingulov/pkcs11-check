@@ -32,9 +32,10 @@ reference? What changed since the last release?
 ## What this is
 
 pkcs11-check calls your module through the public PKCS#11 interface. It
-covers PKCS#11 v2.40 through v3.2, including post-quantum mechanisms. The
-suite includes more than 100,000 checks. It combines hand-written API tests
-with public test data from Wycheproof, NIST ACVP, C2SP CCTV and x509-limbo.
+tests selected requirements from PKCS#11 v2.40 through v3.2, including
+post-quantum mechanisms. The suite includes more than 100,000 checks.
+It combines hand-written API tests with public test data from Wycheproof,
+NIST ACVP, C2SP CCTV and x509-limbo.
 The selection, available data and module capabilities determine how many
 checks actually run.
 
@@ -254,7 +255,7 @@ Examples of what the suite checks
 | Core crypto | AES, RSA, ECDSA, EdDSA, HMAC, digest |
 | Wycheproof | Edge-case vectors from C2SP |
 | PQC (v3.2) | ML-KEM, ML-DSA, SLH-DSA |
-| CKR compliance | Return code verification per OASIS spec |
+| Return codes | Compare selected CKR results with the applicable PKCS #11 requirements |
 | CVE regression | Regression checks for documented vulnerabilities and known issues |
 | Security | Attribute fuzz, Tookan, handle reuse |
 | Stress | Threading, resource exhaustion |
@@ -308,6 +309,7 @@ src/pkcs11_check/
 - `docs/configuration.md` - every setting, its env var and TOML key, and the merge order
 - `docs/architecture.md` - codebase structure and test writing guide
 - `docs/commands.md` - build, test, and Docker commands
+- `docs/scenarios.md` - run call scenarios in the XML format of the OASIS PKCS#11 Profiles
 - `docs/test-universe.md` - collected product-test counts by group (point-in-time snapshot, May 2026 -- illustrative, not current)
 - `docs/mechanism-output-parameters.md` - generated IV/nonce/tag output-parameter coverage
 - `docs/file-isolation.md` - isolation runner design
@@ -315,6 +317,23 @@ src/pkcs11_check/
 - `docs/providers.md` - PKCS#11 implementations pkcs11-check is exercised against
 - `docs/platform-support.md` - OS support matrix (Linux / Windows / macOS / FreeBSD)
 - `docs/roadmap.md` - planned and considered work
+
+## Standards
+
+The Provider Behavior Profile records what a particular module did in a
+given configuration. A token can also advertise standard profiles through
+`CKO_PROFILE`. The suite checks selected requirements of those profiles.
+A test report does not certify the module or establish full profile conformance.
+
+OASIS Open approved
+[PKCS #11 Specification Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html) and
+[PKCS #11 Profiles Version 3.2](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+on 3 June 2026.
+
+The [OASIS trademark policy](https://www.oasis-open.org/policies-guidelines/trademark/)
+identifies “OASIS” and the names of its specifications as trademarks of OASIS Open.
+The cited standards are © 2026 OASIS Open. All rights reserved.
+This project is independent of OASIS Open.
 
 ## Contributing
 

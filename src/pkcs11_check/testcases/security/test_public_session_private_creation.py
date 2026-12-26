@@ -99,6 +99,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
@@ -389,7 +390,7 @@ class TestPublicSessionPrivateCreation:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("CKM_AES_KEY_WRAP not advertised")
-        label = f"pub-unwrap-priv-{id(self)}"
+        label = new_object_label()
         own = new_label()  # of the object that must not be made
 
         try:
@@ -491,7 +492,7 @@ class TestPublicSessionPrivateCreation:
             pytest.skip("CKM_ECDH1_DERIVE not advertised")
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("CKM_EC_KEY_PAIR_GEN not advertised")
-        label = f"pub-derive-ecdh-{id(self)}"
+        label = new_object_label()
         own = new_label()  # of the object that must not be made
 
         try:
@@ -597,7 +598,7 @@ class TestPublicSessionPrivateCreation:
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("CKM_HKDF_DERIVE not advertised")
-        label = f"pub-derive-hkdf-{id(self)}"
+        label = new_object_label()
         own = new_label()  # of the object that must not be made
 
         try:
@@ -680,7 +681,7 @@ class TestPublicSessionPrivateCreation:
         """
         _require_pin(p11_config)
         rs = p11_raw_session
-        label = f"pub-copy-priv-{id(self)}"
+        label = new_object_label()
         own = new_label()  # of the object that must not be made
 
         try:

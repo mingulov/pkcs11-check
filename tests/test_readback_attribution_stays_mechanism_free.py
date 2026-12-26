@@ -310,7 +310,7 @@ def test_ulong_attribute_state_read_ignores_active_mechanism(
 _VISIBILITY_STUBS: dict[str, Any] = {
     "skip_if_token_write_protected": lambda *a, **k: None,
     "get_pin_bytes": lambda cfg: b"pin",
-    "_ulabel": lambda prefix="vis": "FIXED-LABEL",
+    "new_object_label": lambda: "FIXED-LABEL",
     "_open_rw_session": lambda *a, **k: 11,
     "_open_ro_session": lambda *a, **k: 12,
     "_create_data_obj": lambda *a, **k: 7,

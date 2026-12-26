@@ -11,7 +11,6 @@ Covers:
 from __future__ import annotations
 
 import datetime
-import uuid
 from typing import Any
 
 import pytest
@@ -114,7 +113,7 @@ class TestCertificateLifecycle:
     ) -> None:
         """A certificate made with CKA_TOKEN=True shows that value."""
         rs = p11_raw_session
-        label = f"token-cert-{uuid.uuid4().hex[:8]}"
+        label = new_object_label()
         h = 0
         try:
             h = import_cert_object(
@@ -204,8 +203,8 @@ class TestCertificateLifecycle:
     ) -> None:
         """Verify CKA_MODIFIABLE prevents label updates."""
         rs = p11_raw_session
-        label_orig = f"mod-orig-{uuid.uuid4().hex[:8]}"
-        label_new = f"mod-new-{uuid.uuid4().hex[:8]}"
+        label_orig = new_object_label()
+        label_new = new_object_label()
 
         try:
             h = import_cert_object(

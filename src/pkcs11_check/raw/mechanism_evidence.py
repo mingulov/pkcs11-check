@@ -30,8 +30,8 @@ class MechanismListEvidence:
     """Keep every observed CKR and justified value, even when the list is incomplete.
 
     ``entries`` is the first usable sample in its provider order, with None
-    for unconfirmed positions. Only ``returned`` establishes the complete
-    multiset. The other statuses never establish mechanism absence. A
+    for unconfirmed positions. ``returned`` says that every count agrees too. Only
+    a list with ``is_delivered`` establishes mechanism absence. A
     candidate in the first sample may be confirmed by an exact second read;
     it does not prove that the first call wrote every byte independently.
     """
@@ -42,6 +42,21 @@ class MechanismListEvidence:
     returned_counts: tuple[int, ...] = ()
     entries: Sample = ()
     samples: tuple[Sample, ...] = ()
+
+    @property
+    def is_delivered(self) -> bool:
+        """Whether two reads gave the same list, also if fewer entries than announced.
+
+        A client that passes the calls on can announce the number of the module behind it and
+        leave out what it cannot pass on. An application that reads the list gets a good one.
+        An empty list after another number stays open: it would make every mechanism absent.
+        """
+        if self.status == "returned":
+            return True
+        if self.status != "partial" or len(self.samples) != 2 or not all(self.samples):
+            return False
+        left, right = self.samples
+        return None not in left and None not in right and Counter(left) == Counter(right)
 
 
 def _confirmed(value: int, prefill: int) -> bool:

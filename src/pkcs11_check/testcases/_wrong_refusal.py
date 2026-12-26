@@ -2,8 +2,8 @@
 
 If nothing happened, only the code is wrong, and that is an expected failure like every other
 refusal of this kind. The code alone does not show this: a module can do what it must not do and
-return an error. So each caller looks for the effect, see `Look`. What happened is a failure, and
-so is a request of which nobody can tell.
+return an error. So each caller looks for the effect, see `Look`. What happened is a failure, also
+after a code that fits, and so is a request of which nobody can tell after one that does not.
 
 CKR_GENERAL_ERROR belongs to these codes: modules without a better one give it. Codes about the
 state of the module, the token or the session are no refusal, and neither are those that say that
@@ -18,13 +18,27 @@ from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.classification import fail_as
+from pkcs11_check.core.leftovers import LABEL_PREFIX
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import template_from_dict
-from pkcs11_check.raw.recipes import destroy_labeled, find_objects, output_left_by, read_attributes
+from pkcs11_check.raw.recipes import (
+    create_object,
+    destroy_labeled,
+    destroy_quietly,
+    find_objects,
+    output_left_by,
+    read_attributes,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKA_LABEL,
+    CKA_PRIVATE,
+    CKA_TOKEN,
+    CKA_TRUSTED,
+    CKA_VALUE,
+    CKO_DATA,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_FIPS_SELF_TEST_FAILED,
     CKR_FUNCTION_CANCELED,
@@ -40,7 +54,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
 )
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
-from pkcs11_check.testcases._own_objects import LABEL_PREFIX, recent_labels
+from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import recent_labels
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -63,8 +78,19 @@ _NO_REFUSAL = frozenset(int(rv) for rv in _MODULE_FAULT_RVS if rv != CKR_GENERAL
 _UNKNOWN_HERE = (int(CKR_FUNCTION_NOT_SUPPORTED), int(CKR_ATTRIBUTE_TYPE_INVALID))
 
 #: Looks for the effect of a refused request: what it finds, "" if surely nothing happened, or
-#: None if that is not known. It is only called after a code that does not fit.
+#: None if that is not known.
 Look = Callable[[], str | None]
+
+
+class LeftObject(str):
+    """What a `Look` found, if a refused creation left an object without what was forbidden.
+
+    No protection is broken: the module only did not clean up.
+    """
+
+
+#: What a creation asks for in vain. An object that does not have it is only left over.
+_ASKED_IN_VAIN = (int(CKA_PRIVATE), int(CKA_TOKEN), int(CKA_TRUSTED))
 
 
 def leaves_nothing() -> str:
@@ -87,7 +113,7 @@ def fail_if_it_happened(
     answer = f"{label}: {function} returned {refusal_name(rv)}"
     fail_as(
         "probe_incomplete" if found is None else "self_contradiction",
-        kind=kind,
+        kind=None if isinstance(found, LeftObject) else kind,
         label=label,
         operation=function,
         inherit_mechanism=False,
@@ -105,23 +131,19 @@ def fail_if_done(
     function: str,
     label: str,
     happened: Look,
-    right_too: bool = False,
 ) -> None:
     """Fail if a forbidden request was refused, but was done all the same.
 
-    For a test that judges the code itself: the call goes before that. A right code needs no
-    look, or only one that finds something (``right_too``). The same goes for a code that says
-    that the module has no such function or attribute, or that is about its state: there the
-    test decides what it means that nobody can tell.
+    For a test that judges the code itself: the call goes before that. After a right code only
+    what is found counts, and not that nobody can tell. The same goes for a code that says that
+    the module has no such function or attribute, or that is about its state: there the test
+    decides what that means.
     """
     rv = refusal.rv if isinstance(refusal, CkrAssertionError) else refusal
     if not isinstance(rv, int) or rv == CKR_OK or is_undefined_ckr(rv):
         return
-    right = rv in tuple(expected)
-    if right and not right_too:
-        return
     found = happened()
-    silent = right or rv in _UNKNOWN_HERE or not refuses_the_request(rv)
+    silent = rv in tuple(expected) or rv in _UNKNOWN_HERE or not refuses_the_request(rv)
     if found or (found is None and not silent):
         fail_if_it_happened(rv, function=function, label=label, happened=lambda: found)
 
@@ -138,8 +160,9 @@ def judge_wrong_refusal(
     if not isinstance(exc, CkrAssertionError) or function not in (exc.called, exc.operation):
         return
     if refuses_the_request(exc.rv):
-        if exc.rv not in expected:
-            fail_if_it_happened(exc.rv, function=function, label=label, happened=happened)
+        found = happened()
+        if found or exc.rv not in expected:
+            fail_if_it_happened(exc.rv, function=function, label=label, happened=lambda: found)
         classify_negative_rv(exc.rv, expected, label=label, kind="policy", operation=function)
     elif is_undefined_ckr(exc.rv):
         classify_negative_rv(exc.rv, expected, label=label, kind="policy", operation=function)
@@ -297,11 +320,43 @@ def left_with_label(rs: Any, label: str | bytes, known: int, attribute: int) -> 
 def made_with_label(rs: Any, label: str | bytes, attribute: int = CKA_LABEL) -> str | None:
     """`Look` for an object with a ``label`` that only the refused call was given.
 
-    As `left_with_label`, but no other object has the label, so nothing shows that the search
-    works: that it finds none is taken for a proof. A refused search is none. An object that
+    As `left_with_label`, but no other object has the label. So a control object with a label of
+    its own has to show that the search works, and how the module stores labels. Only if the
+    token makes none, an empty search is believed. A refused search is no proof. An object that
     shows no label or another one is the new one if the search obeys its template.
     """
-    return _left(rs, _bytes(label), (), attribute)
+    want = _bytes(label)
+    found = _left(rs, want, (), attribute)
+    if found != "":
+        return found
+    stored = _stored_label(rs, want)
+    if stored is None or stored == want:
+        return None if stored is None else ""
+    return _left(rs, stored, (), attribute)
+
+
+def _stored_label(rs: Any, want: bytes) -> bytes | None:
+    """The text by which a search would find an object with the label ``want``, or None.
+
+    Shown by a control object. It gets a label of the same length, because blanks may be added.
+    """
+    own = (LABEL_PREFIX + secrets.token_hex(len(want))).encode()
+    own = own[: max(len(want), len(LABEL_PREFIX) + 8)]
+    wanted: dict[int, Any] = {
+        CKA_CLASS: CKO_DATA,
+        CKA_TOKEN: False,
+        CKA_LABEL: own,
+        CKA_VALUE: b"control",
+    }
+    try:
+        control = create_object(rs.raw, rs.sh, wanted)
+    except (CkrAssertionError, AttributeError):  # refused, or there is no C_CreateObject
+        return want
+    try:
+        finds = label_before(rs, control, own).finds
+    finally:
+        destroy_quietly(rs.raw, rs.sh, control)
+    return want + finds[0][len(own) :] if finds else None
 
 
 def copied_from(rs: Any, source: int, attribute: int, *others: int) -> str | None:
@@ -336,7 +391,9 @@ def _left(rs: Any, want: bytes, known: tuple[int, ...], attribute: int) -> str |
         if attribute == CKA_LABEL or isinstance(told, (bytes, str)):  # may be the key itself
             return "the object exists"
         value = "not readable" if told is None else told
-        return f"the object exists, and its {_name(attribute)} is {value}"
+        text = f"the object exists, and its {_name(attribute)} is {value}"
+        in_vain = int(attribute) in _ASKED_IN_VAIN and told is not True
+        return LeftObject(text) if in_vain else text
     if set(shown) <= set(known) and (not known or known[0] in shown):
         return ""
     # A search may give a known object under a new handle: only one more than those is new.
@@ -347,7 +404,7 @@ def _left(rs: Any, want: bytes, known: tuple[int, ...], attribute: int) -> str |
 
 def _search_obeys(rs: Any) -> bool:
     """Whether a search for a label that nobody has finds nothing, so that a find is a proof."""
-    nobodys = LABEL_PREFIX + secrets.token_hex(8).encode()
+    nobodys = new_object_label().encode()
     try:
         return not find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: nobodys}))
     except (CkrAssertionError, AttributeError):  # refused, or there is no search

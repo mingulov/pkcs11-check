@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import _supervise
+from pkcs11_check.raw import forbidden_pages, red_zones
 from pkcs11_check.report.__main__ import _unit_deaths
 
 # Both processes of the command get the answer of a working module from the capability check.
@@ -89,6 +90,8 @@ def test_the_notice_of_a_missing_function_is_in_every_output(tmp_path: Path, out
     said = "C_CreateObject"
     assert done.returncode == 0, done.stderr
     told = [line for line in done.stderr.splitlines() if line.startswith("Note:")]
+    if forbidden_pages.why_not():
+        assert red_zones.NOT_WATCHED in told.pop()
     assert len(told) == 1 and said in told[0]
     if output != "rich":
         suites = ET.parse(tmp_path / "out.junit").getroot().iter("testsuite")

@@ -28,6 +28,7 @@ from pkcs11_check.testcases import test_session_state_machine as state_machine
 from pkcs11_check.testcases import test_set_attribute as set_attribute
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object
+from pkcs11_check.testcases.security import test_api_security as api_security
 from pkcs11_check.testcases.security import test_cve_regression as cve_regression
 from pkcs11_check.testcases.security import test_handle_reuse as handle_reuse
 from pkcs11_check.testcases.security import test_public_session_private_creation as public_session
@@ -193,6 +194,8 @@ _RO_NEW, _RO_OLD = read_only.TestROTokenObjectCreation(), read_only.TestROTokenO
 _RO_CODE, _TRUSTED = read_only.TestROExactCKR(), access_levels.TestTrustedAttribute()
 _PUBLIC = access_levels.TestPublicSessionRestrictions()
 _REUSE = handle_reuse.TestHandleReuseAfterDestroy()
+_ESCALATION = api_security.TestAttributeEscalation()
+_COPIES = api_security.TestAttributeLaunderingViaCopy()
 _SITES: list[tuple[Any, tuple[Any, ...]]] = [
     (tookan.TestSensitivePreservation().test_extractable_cannot_escalate_on_copy, ()),
     (_TRUSTED.test_user_cannot_set_trusted, ()),
@@ -224,6 +227,11 @@ _SITES: list[tuple[Any, tuple[Any, ...]]] = [
     (_REUSE.test_set_attribute_after_destroy, ()),
     (_REUSE.test_copy_after_destroy, ()),
     (cve_regression.TestCKATrusted().test_create_trusted_data_object, ()),
+    (enforcement.TestTokenAttributePromotion().test_setattr_token_promotion_consistency, ()),
+    (_ESCALATION.test_extractable_cannot_be_set_true, ()),
+    (_ESCALATION.test_sensitive_cannot_be_set_false, ()),
+    (_COPIES.test_copy_cannot_escalate_extractable, ()),
+    (_COPIES.test_copy_cannot_downgrade_sensitive, ()),
     (
         public_session.TestPublicSessionPrivateCreation().test_public_cannot_copy_to_private_object,
         (_CONFIG,),
@@ -285,7 +293,67 @@ def test_a_right_code_and_nothing_to_read_pass(check: Any, right: int) -> None:
     assert outcome(lambda: check(_session(Blind(right)))) == "pass"
 
 
-def _judged(code: int, found: str | None, *, right_too: bool = False) -> tuple[str, int]:
+_FITTING = [
+    int(each)
+    for each in (
+        ck.CKR_ACTION_PROHIBITED,
+        ck.CKR_ATTRIBUTE_READ_ONLY,
+        ck.CKR_OBJECT_HANDLE_INVALID,
+        ck.CKR_SESSION_READ_ONLY,
+        ck.CKR_TEMPLATE_INCONSISTENT,
+        ck.CKR_USER_NOT_LOGGED_IN,
+    )
+]
+
+
+@pytest.mark.parametrize(("check", "more"), _SITES, ids=_NAMES)
+def test_no_code_that_fits_hides_the_change(check: Any, more: tuple[Any, ...]) -> None:
+    def judged(code: int, done: bool) -> str:
+        C.clear()
+        rv.ever_accepted.clear()
+        known_state.forget_everything()
+        return outcome(lambda: check(_session(Module(code, done=done)), *more))
+
+    fits = [code for code in _FITTING if judged(code, False) == "pass"]
+    assert fits
+    assert {code: judged(code, True) for code in fits} == dict.fromkeys(fits, "fail")
+
+
+class _LeavesOne(Module):
+    """A refused creation leaves the object, but without the property that was forbidden."""
+
+    def add(self, attributes: dict[int, bytes], out: Any, operation: str) -> int:
+        answer = super().add(attributes, out, operation)
+        if answer == self.code:
+            plain = {int(ck.CKA_TRUSTED): NO, int(ck.CKA_TOKEN): NO, int(ck.CKA_PRIVATE): NO}
+            made = SimpleNamespace(_obj=SimpleNamespace(value=0))
+            ObjectStore.add(self, _DEFAULTS | attributes | plain, made, operation)
+        return answer
+
+
+@pytest.mark.parametrize("code", [ERROR, int(ck.CKR_ATTRIBUTE_READ_ONLY)], ids=["poor", "right"])
+@pytest.mark.parametrize(
+    ("check", "more"),
+    [
+        (cve_regression.TestCKATrusted().test_create_trusted_data_object, ()),
+        (_TRUSTED.test_user_cannot_set_trusted, ()),
+        (_RO_NEW.test_create_token_object_in_ro_fails, (_CONFIG,)),
+        (_PUBLIC.test_public_create_private_session_object_rejected, (_CONFIG,)),
+    ],
+    ids=["trusted data", "trusted key", "token object", "private object"],
+)
+def test_an_object_that_a_refused_creation_leaves_is_no_broken_protection(
+    check: Any, more: tuple[Any, ...], code: int
+) -> None:
+    for module, severity in ((_LeavesOne(code), "HIGH"), (Module(code, done=True), "CRITICAL")):
+        C.clear()
+        assert outcome(lambda module=module: check(_session(module), *more)) == "fail"
+        record = next(each for each in C.get_records() if each.outcome == "fail")
+        assert (record.reason, record.severity) == ("self_contradiction", severity)
+        assert "the object exists" in str(record.summary)
+
+
+def _judged(code: int, found: str | None) -> tuple[str, int]:
     looks: list[int] = []
 
     def happened() -> str | None:
@@ -293,9 +361,7 @@ def _judged(code: int, found: str | None, *, right_too: bool = False) -> tuple[s
         return found
 
     def check() -> None:
-        wrong_refusal.fail_if_done(
-            code, (_RIGHT,), function="C_X", label="x", happened=happened, right_too=right_too
-        )
+        wrong_refusal.fail_if_done(code, (_RIGHT,), function="C_X", label="x", happened=happened)
 
     return outcome(check), len(looks)
 
@@ -319,11 +385,14 @@ def test_only_the_effect_decides(code: int, nobody_knows: str) -> None:
 
 
 def test_when_nobody_looks() -> None:
-    """After CKR_OK and an undefined code the test itself fails; a right code is no question."""
-    for code in (_RIGHT, 0, 0x1234):
+    """After CKR_OK and an undefined code the test itself fails."""
+    for code in (0, 0x1234):
         assert _judged(code, "it exists") == ("pass", 0)
-    assert _judged(_RIGHT, "it exists", right_too=True) == ("fail", 1)
-    assert _judged(_RIGHT, None, right_too=True) == ("pass", 1)
+
+
+def test_after_a_right_code_only_a_proof_counts() -> None:
+    assert _judged(_RIGHT, "it exists") == ("fail", 1)
+    assert _judged(_RIGHT, None) == _judged(_RIGHT, "") == ("pass", 1)
 
 
 def _key(module: Module, label: bytes) -> int:
@@ -354,6 +423,47 @@ def test_an_object_that_nothing_proves_absent() -> None:
     made = _key(module, label)
     assert "CKA_COPYABLE is True" in str(wrong_refusal.made_with_label(rs, label, ck.CKA_COPYABLE))
     assert made not in module.objects
+
+
+class _Labels(Module):
+    """It drops the label of a new object, or stores it with blanks behind it."""
+
+    def __init__(self, stored: Callable[[bytes], bytes | None]) -> None:
+        super().__init__(ERROR)
+        self.stored = stored
+
+    def add(self, attributes: dict[int, bytes], out: Any, operation: str) -> int:
+        label = self.stored(attributes.get(int(ck.CKA_LABEL), b""))
+        kept = {k: v for k, v in attributes.items() if k != int(ck.CKA_LABEL)}
+        return super().add(kept | ({int(ck.CKA_LABEL): label} if label else {}), out, operation)
+
+
+def test_a_search_by_label_that_finds_nothing_at_all_proves_nothing() -> None:
+    module = _Labels(lambda _label: None)
+    rs, label = _session(module), new_label()
+    assert wrong_refusal.made_with_label(rs, label) is None
+    assert not module.objects, "the control object is destroyed"
+
+
+def test_a_module_that_stores_labels_with_blanks() -> None:
+    module = _Labels(lambda label: label.ljust(32))
+    rs, label = _session(module), new_label()
+    assert wrong_refusal.made_with_label(rs, label) == ""
+    _key(module, label.ljust(32))
+    assert wrong_refusal.made_with_label(rs, label) == "the object exists"
+    assert not module.objects
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["refused", "missing"])
+def test_without_a_control_object_an_empty_search_is_believed(missing: bool) -> None:
+    """A token that makes no such object is common, and its search is not known to be wrong."""
+    module = Module(ERROR)
+    rs = _session(module)
+    if missing:
+        del rs.raw._funcs["C_CreateObject"]
+    else:
+        rs.raw._funcs["C_CreateObject"] = lambda *_args: int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+    assert wrong_refusal.made_with_label(rs, new_label()) == ""
 
 
 def test_a_destroyed_object() -> None:
@@ -646,4 +756,4 @@ def test_the_table_of_changes_asks_what_happened(code: int) -> None:
 
     right, unsupported = code == _RIGHT, code == ck.CKR_FUNCTION_NOT_SUPPORTED
     assert judge("") == ("pass" if right else "skip" if unsupported else "xfail")
-    assert judge("the object exists") == ("pass" if right else "fail")
+    assert judge("the object exists") == "fail"

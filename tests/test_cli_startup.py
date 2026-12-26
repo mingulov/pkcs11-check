@@ -23,8 +23,11 @@ from pkcs11_check.cli.app import app
 COMMANDS = (
     "test",
     "profile",
+    "scenario",
     "doctor",
     "info",
+    "cleanup",
+    "slot-events",
     "list",
     "list-tests",
     "state",

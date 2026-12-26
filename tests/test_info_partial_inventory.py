@@ -65,8 +65,9 @@ def module_info(refusal: str) -> SimpleNamespace:
 class _Lib:
     """One initialized token whose module leaves out some mechanism fields."""
 
-    def __init__(self, unset: str):
+    def __init__(self, unset: str, announced: int = 1):
         self.unset = unset.split("+")
+        self.announced = announced
 
     def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
         info._obj.flags = CKF_TOKEN_INITIALIZED
@@ -75,7 +76,7 @@ class _Lib:
     def C_GetMechanismList(self, slot: int, out: Any, count: Any) -> int:  # noqa: N802
         if out is not None:
             out[0] = CKM_AES_GCM
-        count._obj.value = 1
+        count._obj.value = self.announced if out is None else 1
         return int(CKR_OK)
 
     def C_GetMechanismInfo(self, slot: int, mechanism: int, info: Any) -> int:  # noqa: N802
@@ -85,8 +86,8 @@ class _Lib:
         return int(CKR_OK)
 
 
-def _read(unset: str) -> info_cmd.ModuleInfo:
-    slot = RawSlot(0, cast(Any, _Lib(unset)))
+def _read(unset: str, announced: int = 1) -> info_cmd.ModuleInfo:
+    slot = RawSlot(0, cast(Any, _Lib(unset, announced)))
     module = SimpleNamespace(
         path="demo.so",
         interface_version="2.40",
@@ -116,6 +117,17 @@ def test_unset_flags_are_a_warning_and_an_unset_key_size_is_missing_data(
     assert (
         "Warning: AES_GCM: C_GetMechanismInfo returns CKR_OK but does not set flags" in text
     ) == (unset == "flags")
+
+
+def test_a_list_shorter_than_announced_is_complete_with_a_warning(tmp_path: Path) -> None:
+    path = tmp_path / "inert"
+    path.touch()
+    with patch.object(info_cmd, "_run_isolated", return_value=_read("", announced=3)):
+        r = PlainCliRunner().invoke(app, ["info", "--module", str(path)])
+    text = " ".join(r.output.split())
+    assert r.exit_code == 0, r.output
+    assert "AES_GCM" in text and "Incomplete:" not in text
+    assert "Warning: C_GetMechanismList: announced 3 mechanisms and returned 1" in text
 
 
 def child(module: str, interface: str, refusal: str) -> Any:

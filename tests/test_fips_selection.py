@@ -24,6 +24,14 @@ _FLAGS = "test_session_validation_flags.py::TestSessionValidationFlags::"
 _OBJECTS = "test_validation_objects.py::TestValidationObjects::"
 _SELECTED = {
     _FLAGS + "test_get_session_validation_flags_returns_flags",
+    _FLAGS + "test_flags_after_a_completed_digest[single]",
+    _FLAGS + "test_flags_after_a_completed_digest[multipart]",
+    _FLAGS + "test_flags_follow_the_last_completed_operation",
+    _FLAGS + "test_flags_belong_to_their_session",
+    *(
+        _FLAGS + f"test_an_operation_that_did_not_complete_keeps_the_flags[{attempt}]"
+        for attempt in ("update", "size-query", "cancel", "error")
+    ),
     _OBJECTS + "test_validation_object_enumeration",
     _OBJECTS + "test_validation_type_is_known",
     _OBJECTS + "test_validation_level_is_readable",

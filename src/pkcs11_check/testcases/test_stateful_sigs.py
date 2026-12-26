@@ -287,6 +287,7 @@ def _generate_hss_keypair(
     pub_tmpl = template(
         attr_bool(CKA_VERIFY, True),
         attr_bool(CKA_TOKEN, token),
+        *([attr_bytes(CKA_LABEL, new_label())] if token else []),
     )
     priv_tmpl = template(
         attr_bool(CKA_SIGN, True),

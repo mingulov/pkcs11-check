@@ -140,11 +140,12 @@ def follow_moved_targets(targets: list[str], *, console: Console) -> list[str]:
                 current.append(found + rest)
                 continue
             moved = shipped_moved_tests()
-            # A path given from inside the tree names testcases/ only once it is absolute.
-            new = moved.new_nodeid(target) or moved.new_nodeid(os.path.abspath(head) + rest)
-            if new is None and (shipped := _shipped_path(head)) is not None:
-                new = moved.new_nodeid(shipped + rest)
-            if new is not None and Path(new.partition("::")[0]).is_file():
+            # A path given from inside the tree names testcases/ only once it is absolute. From
+            # any other folder the file is only in the shipped testcases.
+            places = (head, os.path.abspath(head), _shipped_path(head))
+            candidates = (moved.new_nodeid(place + rest) for place in places if place is not None)
+            new = next((c for c in candidates if c and Path(c.partition("::")[0]).is_file()), None)
+            if new is not None:
                 console.print(
                     f"[yellow]Moved test file:[/yellow] {escape(target)} is now {escape(new)}",
                     soft_wrap=True,

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 import pkcs11_check
-from pkcs11_check.core import doctor_probe, file_runner
+from pkcs11_check.core import doctor_probe, file_runner, operator_command
 from pkcs11_check.testcases import _throwaway_token
 from pkcs11_check.testcases._probes import runner
 
@@ -75,7 +75,19 @@ def _unit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: Callable[..., A
     file_runner._run_subprocess_tee(["unit"], env={}, timeout=5)
 
 
-@pytest.mark.parametrize("launch", [_probe, _login, _mint, _unit])
+def _command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: Callable[..., Any]) -> None:
+    wait = subprocess.Popen.wait
+
+    def broken_off(process: Any, timeout: float | None = None) -> int:
+        if timeout == 5:
+            fail()
+        return wait(process, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", broken_off)
+    operator_command.run_operator_command(["stop"], seconds=5)
+
+
+@pytest.mark.parametrize("launch", [_probe, _login, _mint, _unit, _command])
 @pytest.mark.parametrize("error", [OSError("no answer"), KeyboardInterrupt()], ids=["error", "^C"])
 def test_the_child_ends_when_the_wait_for_it_is_broken_off(
     tmp_path: Path,

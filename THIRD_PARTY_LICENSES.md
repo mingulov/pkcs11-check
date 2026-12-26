@@ -41,7 +41,8 @@ See also `third_party/pkcs11-headers/3.2/README.md` in the source tree.
 
 - `mu_additions.h`: the ML-DSA ExternalMu mechanism pair
   (`CKM_ML_DSA_EXTERNAL_MU_GEN = 0x403B`, `CKM_ML_DSA_EXTERNAL_MU = 0x403C`)
-  and the `CK_MU_GEN_PARAMS` struct.
+  and the `CK_MU_GEN_PARAMS` struct. See the [v3.3 working text](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/doc/spec/ml_dsa.md#L364-L406)
+  for the proposed API. The project supplies its own declarations.
 - `latchset_3_2_fixes.h`: the `CK_X9_42_MQV_DERIVE_PARAMS` struct with its
   pointer fields spelled `pOtherInfo`/`pPublicData`/`pPublicData2`.
 
@@ -123,6 +124,17 @@ License:
 
 After fetch the file lands at
 `data/x509-limbo/x509-limbo-<commit>/LICENSE`.
+
+### OASIS PKCS#11 Profiles v3.2 - OASIS terms
+
+The archive of the [OASIS PKCS#11 Profiles](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+standard, fetched only by `pkcs11-check fetch-data pkcs11-profiles` (URL and SHA-256 in
+`src/pkcs11_check/scenario/source.py`).
+
+Copyright (c) OASIS Open. The notices are in the documents of the archive, which is kept
+unchanged in `data/pkcs11-profiles/`. See also the
+[OASIS IPR Policy](https://www.oasis-open.org/policies-guidelines/ipr/). No file of it is in
+this repository or in the package.
 
 ## Notes
 
