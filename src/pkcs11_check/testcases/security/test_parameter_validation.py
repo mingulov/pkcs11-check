@@ -13,6 +13,7 @@ Tests invalid parameters and records allowed-but-risky choices:
 
 from __future__ import annotations
 
+import ctypes
 from typing import Any
 
 import pytest
@@ -39,9 +40,10 @@ from pkcs11_check.raw.recipes import (
     gen_keypair,
     read_attributes,
     sign_single,
+    to_ubyte_buf,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_refusal
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_refusal
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -58,8 +60,10 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKD_NULL,
+    CKF_DECRYPT,
     CKF_EC_COMPRESS,
     CKF_EC_UNCOMPRESS,
+    CKF_ENCRYPT,
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
     CKK_AES_XTS,
@@ -93,6 +97,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -112,12 +117,14 @@ from pkcs11_check.testcases._usable_sizes import RSA, SIZES, gen_aes_key, normal
 from pkcs11_check.testcases._well_formed import is_device_or_general_error, judge_valid_request
 from pkcs11_check.testcases.conftest import (
     assert_correct,
+    classify_lifecycle_effect,
     classify_negative_rv,
     classify_refusal,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
     reject_or_classify,
     skip_if_start_not_offered,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.security._normal_keys import require_rsa_generation
@@ -500,6 +507,108 @@ class TestCcmOversizeNonce:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+
+# ---------------------------------------------------------------------------
+# Lengths just outside of the range
+# ---------------------------------------------------------------------------
+
+
+def _aead(name: str, lengths: dict[str, int]) -> Any:
+    """The parameters of AES-GCM or AES-CCM for `_AEAD_TEXT`, with other ``lengths``."""
+    iv = bytes(range(1, lengths.get("nonce bytes", 12) + 1))
+    if name == "AES_GCM":
+        return mech_gcm(CKM_AES_GCM, iv, tag_bits=lengths.get("tag bits", 128))
+    size = lengths.get("MAC bytes", 16)
+    return mech_ccm(CKM_AES_CCM, iv, data_len=len(_AEAD_TEXT), aad=None, mac_len=size)
+
+
+_AEAD_TEXT = bytes(range(32))
+
+
+class TestAeadLengthsOutOfRange:
+    """The lengths next to the allowed ones, and the operation after the refusal.
+
+    PKCS#11 v3.2, section 6.13.3: ulTagBits is "any value between 0 and 128". Section 6.13.4: the
+    nonce of CCM has 7 to 13 bytes, and its MAC 4, 6, 8, 10, 12, 14 or 16.
+    """
+
+    @pytest.mark.parametrize(
+        ("name", "lengths"),
+        [
+            pytest.param("AES_GCM", {"tag bits": 136}, id="gcm-tag-136-bits"),
+            pytest.param("AES_CCM", {"nonce bytes": 6}, id="ccm-nonce-6"),
+            pytest.param("AES_CCM", {"nonce bytes": 14}, id="ccm-nonce-14"),
+            pytest.param("AES_CCM", {"MAC bytes": 2}, id="ccm-mac-2"),
+            pytest.param("AES_CCM", {"MAC bytes": 5}, id="ccm-mac-5"),
+            pytest.param("AES_CCM", {"MAC bytes": 18}, id="ccm-mac-18"),
+        ],
+    )
+    def test_refused_and_the_next_one_works(
+        self, p11_raw_session: Any, name: str, lengths: dict[str, int]
+    ) -> None:
+        rs = p11_raw_session
+        for flag in (CKF_ENCRYPT, CKF_DECRYPT):
+            skip_unless_mechanism_flag(rs, name, int(flag))
+        attrs = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
+        key = gen_aes_key_or_xfail(rs, attrs=attrs)
+        try:
+            sealed = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {})
+            judge_valid_request(sealed[0], f"{name} encryption", "C_Encrypt")
+            answers = {}
+            for function, data, right in (
+                ("Encrypt", _AEAD_TEXT, sealed[1]),
+                ("Decrypt", sealed[1], _AEAD_TEXT),
+            ):
+                answers[function] = self._run(rs, name, key, function, data, lengths)[0]
+                rv, given = self._run(rs, name, key, function, data, {})
+                self._judge_the_next(function, name, answers[function], rv)
+                assert_correct(
+                    actual=given,
+                    expected=right,
+                    label=f"C_{function} after refused {name} parameters",
+                    operation=f"C_{function}",
+                    mechanism=f"CKM_{name}",
+                )
+            for function, rv in answers.items():
+                classify_negative_rv(
+                    rv,
+                    _WEAK_PARAM_REJECT_RVS,
+                    label=f"C_{function} with {name}, "
+                    + ", ".join(f"{what} {size}" for what, size in lengths.items()),
+                    kind="crypto",
+                    operation=f"C_{function}Init",
+                    mechanism=f"CKM_{name}",
+                )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    @staticmethod
+    def _run(
+        rs: Any, name: str, key: int, function: str, data: bytes, lengths: dict[str, int]
+    ) -> tuple[int, bytes]:
+        """The first error of Init and the call after it, or CKR_OK and the output."""
+        mech = _aead(name, lengths)
+        rv = int(getattr(rs.raw, f"C_{function}Init")(rs.sh, mech.byref(), key))
+        if rv != CKR_OK:
+            return rv, b""
+        out, size = (ctypes.c_ubyte * 128)(), ctypes.c_ulong(128)
+        call = getattr(rs.raw, f"C_{function}")
+        rv = int(call(rs.sh, to_ubyte_buf(data), len(data), out, ctypes.byref(size)))
+        return rv, bytes(out[: min(size.value, 128)])
+
+    @staticmethod
+    def _judge_the_next(function: str, name: str, refusal: int, rv: int) -> None:
+        if rv == CKR_OPERATION_ACTIVE:
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=True,
+                label=f"C_{function}Init or C_{function} refused {name} parameters with "
+                f"{ckr_name(refusal)} but left the operation active",
+                label_tells_all=True,
+            )
+        # The same request was accepted before.
+        expect_rv(rv, CKR_OK, operation=f"C_{function}")
 
 
 # ---------------------------------------------------------------------------
