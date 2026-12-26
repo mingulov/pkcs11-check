@@ -7,12 +7,13 @@ Every object here belongs to the session and has a label of its own.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ec import generate_private_key
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import record_as
@@ -23,13 +24,11 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    gen_ec_keypair,
-    gen_rsa_keypair,
     read_attributes,
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -52,6 +51,9 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_KEY_DERIVATION,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
@@ -60,7 +62,10 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     require_bool_attr,
 )
-from pkcs11_check.testcases._own_objects import P256, new_label
+from pkcs11_check.testcases._ec_export import nist_curve
+from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
+from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
@@ -92,9 +97,29 @@ def _helper(rs: Any, *handles: int) -> Iterator[None]:
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
+#: The slots whose token refused a data object and then took a key.
+_no_data_objects: set[int] = set()
+
+
 def _created(rs: Any) -> list[int]:
-    value = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"destroy me"}
-    return [create_object(rs.raw, rs.sh, value | _session_object())]
+    """A data object, or a key on a token that has no data objects."""
+    refusal: CkrAssertionError | None = None
+    if rs.slot_id not in _no_data_objects:
+        value = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"destroy me"}
+        try:
+            return [create_object(rs.raw, rs.sh, value | _session_object())]
+        except CkrAssertionError as exc:
+            if not is_clean_refusal(exc):
+                raise
+            refusal = exc
+    try:
+        key = create_object(rs.raw, rs.sh, _secret_key() | {CKA_VALUE: os.urandom(16)})
+    except CkrAssertionError as exc:
+        if refusal is not None and is_clean_refusal(exc):
+            raise refusal from None
+        raise
+    _no_data_objects.add(rs.slot_id)
+    return [key]
 
 
 def _require(rs: Any, name: str) -> None:
@@ -110,7 +135,11 @@ def _generated(rs: Any) -> list[int]:
 def _pair(rs: Any) -> list[int]:
     public, private = _session_object(), _session_object()
     if rs.has_mechanism("EC_KEY_PAIR_GEN"):
-        return list(gen_ec_keypair(rs.raw, rs.sh, P256, public, private))
+        try:
+            return list(gen_nist_keypair(rs.raw, rs.sh, public, private))
+        except CkrAssertionError as exc:
+            if not (rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN") and is_clean_refusal(exc)):
+                raise
     _require(rs, "RSA_PKCS_KEY_PAIR_GEN")
     return list(gen_rsa_keypair(rs.raw, rs.sh, 2048, public_attrs=public, private_attrs=private))
 
@@ -131,11 +160,10 @@ def _derived(rs: Any) -> list[int]:
         mechanism = mech_simple(CKM_SHA256_KEY_DERIVATION)
         keys = [gen_generic_secret(rs, 256, base | _session_object())]
     elif offers("ECDH1_DERIVE", "EC_KEY_PAIR_GEN"):
-        peer = ec.generate_private_key(ec.SECP256R1()).public_key()
+        keys = [*gen_nist_keypair(rs.raw, rs.sh, _session_object(), base | _session_object())]
+        peer = generate_private_key(nist_curve(keys[-1]).host).public_key()
         point = peer.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
         mechanism = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
-        public, private = _session_object(), base | _session_object()
-        keys = [*gen_ec_keypair(rs.raw, rs.sh, P256, public, private)]
     else:
         pytest.skip(
             "the token offers none of CKM_AES_ECB_ENCRYPT_DATA, CKM_SHA256_KEY_DERIVATION and "
@@ -219,12 +247,14 @@ def _judge(destroyable: bool | None, rv: int, origin: str, what: str) -> None:
             summary=f"CKA_DESTROYABLE of {what} reads false although the test did not ask for "
             f"it, and the default is true; {answer}",
         )
-    if rv == CKR_OK or (destroyable is False and not is_undefined_ckr(rv)):
+    # No refusal, so never a right answer.
+    broken = rv in (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED)
+    if rv == CKR_OK or (destroyable is False and not broken and not is_undefined_ckr(rv)):
         return
     reads = "true" if destroyable else "false" if destroyable is False else "nothing"
     contradicts = destroyable and rv != CKR_FUNCTION_NOT_SUPPORTED
     record_as(
-        "self_contradiction" if contradicts else "not_operational",
+        "self_contradiction" if contradicts else "wrong_result" if broken else "not_operational",
         kind="lifecycle",
         label=f"C_DestroyObject for {what}",
         operation="C_DestroyObject",

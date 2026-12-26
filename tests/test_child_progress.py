@@ -50,13 +50,15 @@ def plugin():
 """
 
 
-def _run(tmp_path: Path, code: int, body: str, granularity: Any = "mixed") -> dict[str, Any]:
+def _run(
+    tmp_path: Path, code: int, body: str, granularity: Any = "mixed", options: tuple[str, ...] = ()
+) -> dict[str, Any]:
     target = tmp_path / "test_a.py"
     target.write_text(SOURCE.replace("{code}", str(code)) + body, encoding="utf-8")
     results = tmp_path / "results.json"
     run_isolated_pytest_units(
         [str(target)],
-        ["-p", "no:cacheprovider"],
+        ["-p", "no:cacheprovider", *options],
         timeout=120,
         state_file=tmp_path / "state.json",
         policy_file=None,
@@ -324,6 +326,90 @@ def test_the_only_test_left_hangs_once(tmp_path: Path, limit_in_a_hang: None, fi
     assert timed_out == ["test_hangs"]
     assert payload["summary"]["timeout"] == 1
     assert payload["summary"]["crashed"] == bool(first)
+
+
+@pytest.fixture
+def short_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every process gets 12 s, and a second more than the limit that a test sets itself."""
+    monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 12)
+    monkeypatch.setattr(file_runner, "_OWN_LIMIT_MARGIN_SECONDS", 1)
+
+
+def _ends(payload: dict[str, Any]) -> dict[str, str]:
+    return {
+        test["nodeid"].rpartition("::")[2]: test["outcome"]
+        for unit in payload["units"]
+        for test in unit.get("tests", [])
+    }
+
+
+_LIMIT = ("--timeout", "90")
+_SLOW = "import time\n@pytest.mark.timeout({limit})\ndef test_slow(): {body}\n"
+
+
+@pytest.mark.parametrize("granularity", ["test", "file"])
+def test_a_process_gets_the_time_that_its_test_asks_for(
+    tmp_path: Path, short_limits: None, granularity: str
+) -> None:
+    body = "def test_first(): pass\n" + _SLOW.format(limit=60, body="time.sleep(13)")
+    payload = _run(tmp_path, 0, body, granularity, _LIMIT)
+    assert (payload["summary"]["passed"], payload["summary"]["timeout"]) == (2, 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_test_with_its_own_limit_is_not_cut_off_when_it_runs_alone(
+    tmp_path: Path, short_limits: None
+) -> None:
+    """It dies in the process of its file, so it runs again in one of its own."""
+    seen = tmp_path / "seen"
+    slow = f"(Path({str(seen)!r}).exists() or (Path({str(seen)!r}).touch(), die(-11))"
+    body = _SLOW.format(limit=60, body=f"{slow}) and time.sleep(13)")
+    payload = _run(tmp_path, 0, body + "def test_last(): pass\n", options=_LIMIT)
+    assert (payload["summary"]["crashed"], payload["summary"]["timeout"]) == (1, 0)
+    (dead,) = [t for unit in payload["units"] for t in unit["tests"] if t["outcome"] == "crashed"]
+    assert dead["isolation_outcome"] == "passed-in-isolation"
+
+
+def test_a_hang_still_ends_after_the_limit_of_the_test(tmp_path: Path, short_limits: None) -> None:
+    """The process cannot end itself: its own timers are away."""
+    stops = "    __import__('threading').Timer.cancel(request.node._pkcs11_check_timeout_timer)\n"
+    stops += "    __import__('faulthandler').cancel_dump_traceback_later(); time.sleep(100)\n"
+    body = "import time\n@pytest.mark.timeout(14)\ndef test_hangs(request):\n" + stops
+    start = time.monotonic()
+    payload = _run(tmp_path, 0, body, "test", _LIMIT)
+    assert payload["summary"]["timeout"] == 1
+    assert 14 < time.monotonic() - start < 60
+
+
+def test_the_limit_of_the_command_gives_a_process_no_more_time(
+    tmp_path: Path, short_limits: None
+) -> None:
+    """Otherwise the limit of a file would grow with each of its tests."""
+    body = "import time\ndef test_slow(): time.sleep(100)\n"
+    payload = _run(tmp_path, 0, body, "file", _LIMIT)
+    assert _ends(payload) == {"test_slow": "timeout"}
+
+
+@pytest.mark.parametrize(("left", "wanted"), [(None, 100), (30, 30)])
+def test_a_limit_of_a_test_does_not_exceed_the_budget_of_the_run(
+    progress: Path, monkeypatch: pytest.MonkeyPatch, left: float | None, wanted: float
+) -> None:
+    now = [0.0]
+
+    class Child:
+        def wait(self, timeout: float) -> int:
+            now[0] += timeout
+            raise subprocess.TimeoutExpired("x", timeout)
+
+    monkeypatch.setattr(file_runner.time, "monotonic", lambda: now[0])
+    budget = lambda: None if left is None else left - now[0]  # noqa: E731
+    monkeypatch.setattr(file_runner, "seconds_remaining", budget)
+    child_progress.note_test("a.py::t")
+    child_progress.note_own_limit(39)
+    env = {child_progress.PROGRESS_ENV: str(child_progress.progress_file_for(progress))}
+    with pytest.raises(subprocess.TimeoutExpired):
+        file_runner._wait_for_child(Child(), 10.0, ["x", *_LIMIT], env)  # type: ignore[arg-type]
+    assert now[0] == pytest.approx(wanted, abs=2)
 
 
 @pytest.mark.parametrize("died", ["crashed", "timeout"])
