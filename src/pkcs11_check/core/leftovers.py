@@ -8,6 +8,7 @@ and a module may give the number of a dead object to another one.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -90,7 +91,7 @@ def is_ours(prefix: str) -> bool:
 
 def _kind(raw: Any, session: int, handle: int) -> str:
     value = read_or_none(raw, session, handle, CKA_CLASS)
-    number = None if value is None else int.from_bytes(value, "little")
+    number = None if value is None else int.from_bytes(value, sys.byteorder)
     return "object" if number is None else _CLASSES.get(number, f"object of class 0x{number:x}")
 
 

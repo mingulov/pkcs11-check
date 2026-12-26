@@ -389,15 +389,38 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork)
 
 
+def _entry(page: int) -> bytes:
+    """What the kernel says about a page. OSError if there is no /proc."""
+    entry = os.pread(_pagemap_file(), 8, page * 8)
+    if len(entry) < 8:
+        raise OSError(f"{_PAGEMAP} is empty")
+    return entry
+
+
+@cache
+def _kernel_order() -> Literal["little", "big"]:
+    """The byte order of the kernel, which writes the page map.
+
+    It is not always the one of the process: QEMU runs a big-endian program on a little-endian
+    kernel and hands on this file as it is.
+    """
+    written = ctypes.create_string_buffer(b"x")
+    entry = _entry(ctypes.addressof(written) // PAGE)
+
+    def fits(order: Literal["little", "big"]) -> bool:
+        """In memory, not swapped, not of a file, and the reserved bits are zero."""
+        return int.from_bytes(entry, order) >> 58 == 0b100000
+
+    other: Literal["little", "big"] = "big" if sys.byteorder == "little" else "little"
+    return other if fits(other) and not fits(sys.byteorder) else sys.byteorder
+
+
 def _is_own(page: int) -> bool:
     """Whether this page belongs to the process alone. If it was only read, all share one of zeros.
 
     OSError if there is no /proc.
     """
-    entry = os.pread(_pagemap_file(), 8, page * 8)
-    if len(entry) < 8:
-        raise OSError(f"{_PAGEMAP} is empty")
-    return bool(int.from_bytes(entry, sys.byteorder) >> 56 & 1)
+    return bool(int.from_bytes(_entry(page), _kernel_order()) >> 56 & 1)
 
 
 @cache

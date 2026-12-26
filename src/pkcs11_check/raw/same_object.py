@@ -12,6 +12,7 @@ public value of their own.
 from __future__ import annotations
 
 import ctypes
+import sys
 from collections.abc import Iterable
 from typing import Any
 
@@ -47,7 +48,7 @@ _IDENTITY = (CKA_UNIQUE_ID, CKA_LABEL, CKA_ID, CKA_MODULUS, CKA_EC_POINT)
 _IDENTIFYING = {int(attribute) for attribute in (*_IDENTITY, CKA_VALUE)}
 # CKA_VALUE of other classes is key material, which nothing here needs to read.
 _PUBLIC_VALUE = tuple(
-    int(cls).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
+    int(cls).to_bytes(ctypes.sizeof(ctypes.c_ulong), sys.byteorder)
     for cls in (CKO_DATA, CKO_CERTIFICATE, CKO_PUBLIC_KEY)
 )
 _LONGEST = 1 << 20
