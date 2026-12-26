@@ -219,20 +219,10 @@ class Pools:
     """The regions for one call at a time: small ones, and a few large ones once they are needed."""
 
     def __init__(self) -> None:
-        #: There may be something in it from a call that was ended by an exception.
-        self._is_unknown = False
-        self._large: Pool | None = None
         self._small = Pool()
-
-    def __del__(self) -> None:
-        """Nobody has given it back: an exception has ended the call, for example a time limit.
-
-        That can come between any two steps. The memory itself stays, so the next call takes it.
-        """
-        if (small := getattr(self, "_small", None)) is not None:
-            again = object.__new__(Pools)
-            again._is_unknown, again._large, again._small = True, self._large, small
-            _idle.append(again)
+        self._large: Pool | None = None
+        #: There may be something in it from a call that an exception has ended.
+        self.is_unknown = False
 
     def place(self, data: bytes, tag: object, side: Literal["end", "start"]) -> Region | None:
         if len(data) <= PAGE:
@@ -264,12 +254,27 @@ class Pools:
         return self._small.give_back(small) + self._large.give_back(large)
 
     def start_again(self) -> None:
-        """Forget what a call has left that was ended."""
-        if self._is_unknown:
-            self._small.start_again()
-            if self._large is not None:
-                self._large.start_again()
-            self._is_unknown = False
+        self._small.start_again()
+        if self._large is not None:
+            self._large.start_again()
+
+
+class Lent:
+    """Regions that one call has.
+
+    An exception can end a call between any two steps, for example the time limit of a test. Then
+    nobody gives them back, and they are here for the next call when this object goes.
+    """
+
+    is_back = True
+
+    def __init__(self, pools: Pools) -> None:
+        self.pools = pools
+        self.is_back = False
+
+    def __del__(self) -> None:
+        if not self.is_back and _idle is not None:  # None: at the end of the interpreter
+            _idle.append(self.pools)
 
 
 #: Not in use now. Their memory is never freed, so there are only as many as there were calls at
@@ -277,18 +282,22 @@ class Pools:
 _idle: list[Pools] = []
 
 
-def take() -> Pools:
+def take(place: int = -1) -> Lent:
     """Regions that no other call uses until `put_back`."""
     try:
-        pools = _idle.pop()
+        lent = Lent(_idle.pop(place))
     except IndexError:
-        return Pools()
-    pools.start_again()
-    return pools
+        lent = Lent(Pools())
+    if lent.pools.is_unknown:
+        lent.pools.start_again()
+    lent.pools.is_unknown = True
+    return lent
 
 
-def put_back(pools: Pools) -> None:
-    _idle.append(pools)
+def put_back(lent: Lent) -> None:
+    lent.pools.is_unknown = False
+    lent.is_back = True
+    _idle.append(lent.pools)
 
 
 def take_late_hits() -> list[Hit]:
@@ -298,13 +307,9 @@ def take_late_hits() -> list[Hit]:
     """
     hits: list[Hit] = []
     for _ in range(len(_idle)):
-        try:
-            pools = _idle.pop(0)
-        except IndexError:
-            break
-        pools.start_again()
-        hits += pools.take_hits()
-        _idle.append(pools)
+        lent = take(0)
+        hits += lent.pools.take_hits()
+        put_back(lent)
     return hits
 
 

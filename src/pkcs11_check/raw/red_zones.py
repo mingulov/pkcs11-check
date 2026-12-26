@@ -51,7 +51,7 @@ from typing import Any, Literal, NamedTuple
 from zlib import crc32
 
 from . import forbidden_pages, metadata_std, operations, types_std
-from .forbidden_pages import Hit, Pools, Region
+from .forbidden_pages import Hit, Lent, Region
 from .pointer_fields import POINTER, ULONG, PointerField, pointer_fields
 from .probe_lines import take, tell
 from .rv import ckr_name, this_test
@@ -559,7 +559,7 @@ _SMALLEST_ARENA = 1 << 16
 _SPARE = 1 << 12
 _local = threading.local()
 #: Arenas that a module may still write to, because it answered CKR_PENDING.
-_given_away: list[_Arena | Pools] = []
+_given_away: list[_Arena | Lent] = []
 #: After so many of these answers from a function it gets the memory of the caller. The session is
 #: not asynchronous then, and each of them would keep its memory until the process ends.
 _MOST_PENDING = 32
@@ -1063,7 +1063,7 @@ def _call(
         if arena is not None:
             _given_away.append(arena)
         if inputs is not None:
-            _given_away.append(inputs.pools)
+            _given_away.append(inputs.lent)
     else:
         if arena is not None:
             _local.arena = arena
@@ -1330,12 +1330,13 @@ class _Inputs:
     missing.
     """
 
-    __slots__ = ("mechanism", "name", "placed", "pools", "regions", "side", "turn")
+    __slots__ = ("lent", "mechanism", "name", "placed", "pools", "regions", "side", "turn")
 
-    def __init__(self, name: str, mechanism: int | None, pools: Pools) -> None:
+    def __init__(self, name: str, mechanism: int | None, lent: Lent) -> None:
         self.name = name
         self.mechanism = mechanism
-        self.pools = pools
+        self.lent = lent
+        self.pools = lent.pools
         self.turn = _next_turn()
         #: Mostly a read behind a buffer is looked for, and now and then one in front of it.
         self.side: Literal["start", "end"] = "end" if self.turn % _START_EVERY else "start"
@@ -1565,7 +1566,7 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
     except OSError as error:
         _stop_watching(error)
         return  # what is in it now, nobody knows
-    forbidden_pages.put_back(inputs.pools)
+    forbidden_pages.put_back(inputs.lent)
     for hit in hits:
         if hit.where == "after the call":
             _add_late_use(hit, name, rv)
