@@ -847,6 +847,22 @@ not erase a failure or a crash. When a process dies during a test, the checks of
 are lost and the test is listed as started without a saved result. A test that has a record in
 only one of the two reports cannot be compared; it is listed and does not change the exit code.
 
+All this looks at the attempts of a test together. If one attempt checked input A and the next
+one input B, every input has a result, but no attempt did the whole job. Such a test is listed
+under `Every planned input has a result, but only over several attempts`. With `--before` it is
+also listed if one attempt made all the earlier checks alone and now none does, with the same
+inputs, references and kinds of check. These lists do not change the exit code. An attempt
+without a readable record is unknown, for example when its process died during the test. If it
+could have been the whole one, the test is listed as not known instead.
+
+In the JSON, `only_combined` of a case is true, false or null for not known. `attempts` has one
+entry for each attempt: `number` (from the runner, or null), `phases`, `finished` (null when
+the log has no setup of it), `outcome`, `planned`, `checks`, `inputs` (how many have a result)
+and `complete`: whether this attempt reached its end and has a result for as many inputs as the
+largest plan of the test. A refusal is a result; a check that was not made is none. The names of
+inputs without a result are not known. `summary` and `changes` have the lists `only_combined`
+and `attempts_unknown`.
+
 So far only the digest tests of `test_mech_digest.py` record their checks. All other tests,
 and older reports, count as unknown. Unknown does not mean that nothing was checked.
 
