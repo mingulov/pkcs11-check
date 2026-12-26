@@ -3353,7 +3353,6 @@ def _run_planned_shard(
     pinned-ini write itself failing) exits 2 leaving prior attempt
     state for a retry.
     """
-    from pkcs11_check.core._report_records import _report_record_cache_dir
     from pkcs11_check.core._run_state import StateFingerprintMismatchError
     from pkcs11_check.core.characterization.shard_scope import PUBLIC_PROFILE_PYTEST_ARGS
     from pkcs11_check.core.collection_identity import (
@@ -3364,14 +3363,22 @@ def _run_planned_shard(
         isolation_policy_sha256,
     )
     from pkcs11_check.core.shard_execution import (
+        DIAGNOSTICS_FILENAME,
+        OUTCOMES_FILENAME,
+        PINNED_INI_FILENAME,
+        PREFLIGHT_MANIFEST_FILENAME,
         RECEIPT_FILENAME,
         RESULTS_FILENAME,
+        STATE_FILENAME,
+        WORKER_OUTPUT_NAMES,
         admit_attempt_dir,
         build_started_receipt,
         build_terminal_receipt,
         publish_receipt_results,
         shard_file_sha256,
+        state_output_names,
         write_shard_receipt,
+        writer_temp_names,
     )
     from pkcs11_check.core.shard_plan import ShardPlanError, _node_digest
 
@@ -3386,17 +3393,17 @@ def _run_planned_shard(
         receipt_results = attempt_dir / RESULTS_FILENAME
         if receipt_results.is_symlink():
             raise ValueError("the canonical shard results path cannot be a symlink")
-        state_file = attempt_dir / ".pkcs11-check-isolation-state.json"
+        state_file = attempt_dir / STATE_FILENAME
         if resume and (reason := _unusable_state_reason(state_file)):
             raise ValueError(
                 f"state file {state_file} {reason}; it is left in place. "
                 "Use a new --shard-attempt-id to start over."
             )
         receipt_path = attempt_dir / RECEIPT_FILENAME
-        outcomes_path = attempt_dir / "outcomes.jsonl"
-        diagnostics_path = attempt_dir / "diagnostics.jsonl"
-        manifest_path = attempt_dir / "preflight-manifest.json"
-        pinned_ini = attempt_dir / "pinned-pytest.ini"
+        outcomes_path = attempt_dir / OUTCOMES_FILENAME
+        diagnostics_path = attempt_dir / DIAGNOSTICS_FILENAME
+        manifest_path = attempt_dir / PREFLIGHT_MANIFEST_FILENAME
+        pinned_ini = attempt_dir / PINNED_INI_FILENAME
         report_config = _isolated_report_config("json", str(results_path))
         _preflight_evidence_path: Path | None = None
         guard_paths = _run_artifact_guard_paths(state_file, report_config) + [
@@ -3413,21 +3420,9 @@ def _run_planned_shard(
             if path.resolve().parent == attempt_dir
         }
         artifact_names = (
-            {
-                results_path.name,
-                RESULTS_FILENAME,
-                "report.jsonl",
-                "quality.json",
-                "coverage.json",
-                "provisioning.json",
-                outcomes_path.name,
-                diagnostics_path.name,
-                manifest_path.name,
-                pinned_ini.name,
-                "shard-allowed",
-            }
-            | {p.name for p, _label in state_derived_sibling_paths(state_file)}
-            | {_report_record_cache_dir(state_file).name}
+            {results_path.name, RESULTS_FILENAME}
+            | WORKER_OUTPUT_NAMES
+            | state_output_names(state_file)
         )
     except Exception as exc:  # noqa: BLE001 - pre-guard setup refusal is static exit 2
         console.print(f"[red]Error:[/red] {exc}")
@@ -3664,28 +3659,14 @@ def _run_planned_shard(
             # the resolved results basename): an external symlink to an
             # ordinary results path inside the attempt dir stays legal,
             # while a link resolving onto a reserved artifact refuses.
+            # The writer temp names are in it (tier-2 R13 F5): an
+            # --output-file landing on one would be replaced or
+            # unlinked by that writer.
             _reserved_basenames = (
-                {
-                    "outcomes.jsonl",
-                    "diagnostics.jsonl",
-                    RECEIPT_FILENAME,
-                    "preflight-manifest.json",
-                    "pinned-pytest.ini",
-                    "report.jsonl",
-                    # Writer temp residue names (tier-2 R13 F5): the
-                    # merged-report and state writers stage through
-                    # these siblings; --output-file landing on either
-                    # would be replaced/unlinked by those writers.
-                    "report.jsonl.tmp",
-                    state_file.name + ".tmp",
-                    "quality.json",
-                    "coverage.json",
-                    "provisioning.json",
-                    "shard-allowed",
-                    state_file.name,
-                }
-                | {_sibling.name for _sibling, _lbl in state_derived_sibling_paths(state_file)}
-                | {_report_record_cache_dir(state_file).name}
+                {RECEIPT_FILENAME, state_file.name}
+                | WORKER_OUTPUT_NAMES
+                | state_output_names(state_file)
+                | writer_temp_names(state_file.name)
             )
             _owned_paths = {(attempt_dir / _name).resolve() for _name in _reserved_basenames}
             _owned_paths.add(state_file.resolve())
@@ -6196,34 +6177,20 @@ def test_command(
             _shard_refuse("--policy-file is not used in planned mode (derived state only)")
         # The results path must not alias a worker-owned attempt artifact
         # (attempt dir is the results parent): refuse before any receipt.
-        # Derived from the same sources as the lifecycle artifact_names
-        # (never a hand-copied subset): ledger/manifest/report names,
-        # the state file, its derived siblings, report-record cache dir,
-        # the allowlist dir, plus their guard-lock variants.
-        from pkcs11_check.core._report_records import _report_record_cache_dir
-        from pkcs11_check.core.shard_execution import RECEIPT_FILENAME, RESULTS_FILENAME
+        # The same groups as the lifecycle artifact_names, plus the
+        # receipt, the state file and their guard-lock variants.
+        from pkcs11_check.core.shard_execution import (
+            RECEIPT_FILENAME,
+            RESULTS_FILENAME,
+            STATE_FILENAME,
+            WORKER_OUTPUT_NAMES,
+            state_output_names,
+        )
 
         _alias_basenames = (
-            {
-                "outcomes.jsonl",
-                "diagnostics.jsonl",
-                RECEIPT_FILENAME,
-                "preflight-manifest.json",
-                "pinned-pytest.ini",
-                "report.jsonl",
-                "quality.json",
-                "coverage.json",
-                "provisioning.json",
-                "shard-allowed",
-                ".pkcs11-check-isolation-state.json",
-            }
-            | {
-                _sibling.name
-                for _sibling, _label in state_derived_sibling_paths(
-                    Path(".pkcs11-check-isolation-state.json")
-                )
-            }
-            | {_report_record_cache_dir(Path(".pkcs11-check-isolation-state.json")).name}
+            {RECEIPT_FILENAME, STATE_FILENAME}
+            | WORKER_OUTPUT_NAMES
+            | state_output_names(Path(STATE_FILENAME))
         )
         _alias_basenames |= {f"{_name}.lock" for _name in list(_alias_basenames)}
         _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
