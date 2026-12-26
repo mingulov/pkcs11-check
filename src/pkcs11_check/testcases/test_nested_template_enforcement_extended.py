@@ -40,6 +40,7 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.recipes import (
+    derive_key,
     destroy_quietly,
     function_is_missing,
     read_attributes,
@@ -69,6 +70,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKD_NULL,
+    CKF_DERIVE,
     CKF_EC_COMPRESS,
     CKF_EC_UNCOMPRESS,
     CKF_UNWRAP,
@@ -124,7 +126,12 @@ from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unjudged_refusal import probe_session
 from pkcs11_check.testcases._usable_sizes import EC, RSA, aes_len, ask_for_aes_key, normal_size
-from pkcs11_check.testcases._well_formed import AES_KEY, require_import
+from pkcs11_check.testcases._well_formed import (
+    AES_KEY,
+    judge_valid_request,
+    judge_valid_start,
+    require_import,
+)
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -872,6 +879,57 @@ class TestHkdfDeriveTemplateEnforcement:
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
         C.raise_strongest(deferred_records)
+
+    def test_attribute_that_the_caller_left_out(self, p11_raw_session: Any) -> None:
+        """An attribute of CKA_DERIVE_TEMPLATE is added to the new key (v3.2, C_DeriveKey)."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "HKDF_DERIVE", CKF_DERIVE)
+        label = "CKA_EXTRACTABLE false from CKA_DERIVE_TEMPLATE"
+        base, derived = CK_OBJECT_HANDLE(0), 0
+        nested = template(attr_bool(CKA_EXTRACTABLE, False))
+        base_template = template(
+            attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
+            attr_ulong(CKA_KEY_TYPE, CKK_GENERIC_SECRET),
+            attr_bytes(CKA_VALUE, bytes(range(32))),
+            attr_bool(CKA_DERIVE, True),
+            attr_bool(CKA_EXTRACTABLE, True),
+            attr_bool(CKA_SENSITIVE, False),
+            attr_bool(CKA_TOKEN, False),
+            attr_template(CKA_DERIVE_TEMPLATE, nested),
+        )
+        records: list[C.Classification] = []
+        try:
+            rv = rs.raw.C_CreateObject(rs.sh, base_template.ptr, base_template.count, byref(base))
+            if rv != CKR_OK:
+                _skip_if_template_is_refused(rv, "CKA_DERIVE_TEMPLATE", "C_CreateObject")
+                judge_valid_request(rv, "key with CKA_DERIVE_TEMPLATE", "C_CreateObject")
+            claimed, unread = _read_claimed_template(
+                rs, base.value, CKA_DERIVE_TEMPLATE, label=label, mechanism="CKM_HKDF_DERIVE"
+            )
+            if unread is not None:
+                records.append(unread)
+            attrs = {
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                CKA_VALUE_LEN: 32,
+                CKA_TOKEN: False,
+            }
+            mech = mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256)
+            try:
+                derived = derive_key(
+                    rs.raw, rs.sh, base.value, CKM_HKDF_DERIVE, attrs, mech_param=mech
+                )
+            except CkrAssertionError as exc:
+                judge_valid_start(rs, exc.rv, "C_DeriveKey", CKM_HKDF_DERIVE)
+                raise
+            read = read_attributes(rs.raw, rs.sh, derived, [CKA_EXTRACTABLE])
+            if read.get(CKA_EXTRACTABLE) is not False:
+                _defer_policy_result(records, claimed=claimed, label=label)
+        finally:
+            for handle in (derived, base.value):
+                if handle:
+                    destroy_quietly(rs.raw, rs.sh, handle)
+        C.raise_strongest(records)
 
 
 class TestUnwrapTemplateRepeatedAttributes:
