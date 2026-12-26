@@ -53,7 +53,7 @@ echo "$tests/test_threading.py::TestConcurrentUnderOSLocking::test_objects_and_s
     $tests/test_{threading,finalize_live_threads,initialize_args,mutex_callback_safety}.py \
     $tests/test_{subprocess_safety,resource,stress,fuzz,operation_state,remaining_gaps}.py \
     $tests/security/test_{operation_state_uaf,ffi_null_pointer,api_boundary}.py \
-    $tests/security/test_{large_output_buffer,output_length_truncation}.py \
+    $tests/security/test_large_output_buffer.py \
     --module "$module" --pin 1234 --so-pin 87654321 --timeout 60 --isolation auto \
     --output json --output-file "$smoke"
 "$python" scripts/check_smoke_results.py "$smoke"

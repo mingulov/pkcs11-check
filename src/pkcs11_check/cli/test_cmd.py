@@ -576,11 +576,8 @@ def _collect_module_reported_info(
             module_usable = provenance_mod.module_file_identity(module_path) is not None
         if not module_usable:
             return None
-        interface = (
-            getattr(manifest, "interface_version", None)
-            or getattr(manifest, "requested_interface", None)
-            or "auto"
-        )
+        # Not the version that the module gave: some give a 3.x table and no C_GetInterface.
+        interface = getattr(manifest, "requested_interface", None) or "auto"
         if not isinstance(interface, str):
             interface = "auto"
         counters = metadata_probe.engaged_metadata_counters()
@@ -630,7 +627,10 @@ def _collect_module_reported_info(
         on_warning(
             f"{result.error or 'module metadata child crashed'}; module-reported provenance omitted"
         )
-    elif result.status == "error" and result.reason not in _CENSUS_OWNED_METADATA_REASONS:
+    elif result.status == "error" and (
+        result.reason not in _CENSUS_OWNED_METADATA_REASONS
+        or getattr(manifest, "interface_version", None) is not None  # the census loaded it
+    ):
         # Harness-integrity errors (traceback exit, exit without output,
         # unusable output, counter-persistence failure): no other component
         # reports them, so silence would lose the diagnostic (CX7a).

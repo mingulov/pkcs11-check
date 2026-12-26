@@ -563,7 +563,7 @@ def test_engaged_unloadable_child_retains_nothing_and_stays_silent(
     fake = tmp_path / "fake.so"
     fake.write_bytes(b"not a library")
     got = test_cmd._collect_module_reported_info(
-        _collect_manifest(str(fake)), on_warning=warnings.append
+        _collect_manifest(str(fake), interface_version=None), on_warning=warnings.append
     )
     assert got is None
     assert warnings == []
@@ -1088,7 +1088,7 @@ def test_collect_fake_module_fails_silent(tmp_path: Path) -> None:
     fake.write_bytes(b"not a library")
     warnings: list[str] = []
     got = test_cmd._collect_module_reported_info(
-        _collect_manifest(str(fake)), on_warning=warnings.append
+        _collect_manifest(str(fake), interface_version=None), on_warning=warnings.append
     )
     assert got is None
     assert warnings == []
@@ -1287,10 +1287,14 @@ def test_collect_census_owned_errors_stay_silent(
     )
     warnings: list[str] = []
     got = test_cmd._collect_module_reported_info(
-        _collect_manifest(str(fake)), on_warning=warnings.append
+        _collect_manifest(str(fake), status="error", interface_version=None),
+        on_warning=warnings.append,
     )
     assert got is None
     assert warnings == []
+    # The census loaded the module: then it says nothing about a failure here.
+    test_cmd._collect_module_reported_info(_collect_manifest(str(fake)), on_warning=warnings.append)
+    assert warnings == ["boom; module-reported provenance omitted"]
 
 
 @pytest.mark.parametrize(
@@ -1348,10 +1352,13 @@ def test_collect_garbage_module_path_warns_without_raising(tmp_path: Path) -> No
     assert len(warnings) == 1
 
 
-def test_collect_interface_falls_back_to_requested(
+def test_collect_asks_for_the_interface_that_the_run_asked_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Resolved interface wins; requested is the fallback; garbage means auto."""
+    """Not for the one that the module gave: a module may have a 3.x table and no C_GetInterface.
+
+    SoftHSM2 2.7.0 is one. To ask it for 3.2 by name fails. Garbage means auto.
+    """
     from pkcs11_check.cli import test_cmd
 
     fake = tmp_path / "fake.so"
@@ -1363,11 +1370,9 @@ def test_collect_interface_falls_back_to_requested(
         return metadata_probe.MetadataResult(status="error", error="stop")
 
     monkeypatch.setattr(metadata_probe, "run_metadata_child", _capture)
-    test_cmd._collect_module_reported_info(
-        _collect_manifest(str(fake), interface_version=None), on_warning=lambda message: None
-    )
-    assert seen["interface"] == "auto"  # requested_interface is "auto" here
-    manifest = _collect_manifest(str(fake), interface_version=None)
+    manifest = _collect_manifest(str(fake), interface_version="3.2")
+    test_cmd._collect_module_reported_info(manifest, on_warning=lambda message: None)
+    assert seen["interface"] == "auto"
     manifest.requested_interface = "3.0"
     test_cmd._collect_module_reported_info(manifest, on_warning=lambda message: None)
     assert seen["interface"] == "3.0"
