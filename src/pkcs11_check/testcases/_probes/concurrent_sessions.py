@@ -44,7 +44,13 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
+from pkcs11_check.raw.recipes import (
+    OutputLengthOverrunError,
+    destroy_quietly,
+    fitting,
+    output_bytes,
+    to_ubyte_buf,
+)
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
@@ -92,10 +98,10 @@ def _two_parts(
             continue
         size = CK_ULONG(len(out))
         call(raw, "C_EncryptUpdate", session, to_ubyte_buf(part), len(part), out, byref(size))
-        result += bytes(out[: size.value])
+        result += output_bytes("C_EncryptUpdate", out, size.value)
     size = CK_ULONG(len(out))
     call(raw, f"C_{name}Final", session, out, byref(size))
-    return result + bytes(out[: size.value])
+    return result + output_bytes(f"C_{name}Final", out, size.value)
 
 
 def _new_key(raw: RawPKCS11, session: int, label: bytes = b"") -> int:
@@ -158,7 +164,8 @@ class Workload:
         call(self.raw, "C_FindObjects", session, found, 4, byref(count))
         call(self.raw, "C_FindObjectsFinal", session)
         # A module may return the object under a new handle.
-        return with_known_handles(self.raw, session, found[: count.value], (self.key,))
+        handles = found[: fitting("C_FindObjects", len(found), count.value, "handles")]
+        return with_known_handles(self.raw, session, handles, (self.key,))
 
 
 def run_threads(
@@ -177,6 +184,7 @@ def run_threads(
     refused: list[tuple[str, int]] = []
     internal: list[str] = []
     crashed: list[str] = []
+    overruns: list[OutputLengthOverrunError] = []
     no_handle: list[int] = []
     borrowed: list[int] = []  # the thread that works in the main session
     refused_flags: list[int] = []
@@ -200,6 +208,9 @@ def run_threads(
             code = ctypes_access_violation_code(error)
             with lock:
                 crashed.append(str(error) if code is None else f"0x{code:08x}")
+        except OutputLengthOverrunError as error:
+            with lock:
+                overruns.append(error)
         except Exception as error:
             with lock:
                 internal.append(f"{type(error).__name__}: {error}")
@@ -264,6 +275,8 @@ def run_threads(
         item.start()
     for item in running:
         item.join()
+    if overruns:
+        raise overruns[0]
     found: dict[str, Any] = {}
     if refused_flags:
         # The narrowest request that was refused, and the sessions that were open.

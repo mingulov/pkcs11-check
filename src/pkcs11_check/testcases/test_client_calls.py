@@ -33,6 +33,7 @@ from pkcs11_check.raw.pack_mechanisms import mech_tls12_key_mat
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     destroy_quietly,
+    output_bytes,
     request_session_reopen,
     to_ubyte_buf,
     told_attribute,
@@ -190,7 +191,7 @@ def _with_one_block_at_the_end(
         length = CK_ULONG(len(out))
         rv = getattr(rs.raw, update)(rs.sh, to_ubyte_buf(data), len(data), out, byref(length))
         expect_rv(rv, CKR_OK, operation=update)
-        start = bytes(out[: length.value])
+        start = output_bytes(update, out, length.value)
         rv, needed, end = _final(rs, final, block)
         if rv != CKR_BUFFER_TOO_SMALL:
             expect_rv(rv, CKR_OK, operation=final)

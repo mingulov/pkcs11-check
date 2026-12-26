@@ -26,7 +26,7 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import get_slot_ids, login_user, open_session, resolve_slot_id
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import to_ubyte_buf
+from pkcs11_check.raw.recipes import output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ASYNC_DATA,
@@ -140,7 +140,11 @@ def _hand_over(client: _Client) -> None:
     result = CK_ASYNC_DATA()
     client.kept.append(result)
     rv = client.wait_for(sh, "C_Digest", result)
-    print(f"RESULT:{output.contents()[: min(result.ulValue, output.room)].hex()}", flush=True)
+    digest = b""
+    if rv == CKR_OK:
+        whole = output.contents()
+        digest = output_bytes("C_AsyncComplete", whole, result.ulValue, room=output.room)
+    print(f"RESULT:{digest.hex()}", flush=True)
     _tell("COMPLETE", rv)
 
 

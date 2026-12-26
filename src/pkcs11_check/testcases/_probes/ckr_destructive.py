@@ -44,6 +44,7 @@ import ctypes
 from collections.abc import Callable
 from typing import Any
 
+from pkcs11_check.raw.recipes import fitting
 from pkcs11_check.raw.types_std import (
     CK_NOTIFY,
     CKF_RW_SESSION,
@@ -70,7 +71,7 @@ def _slots(ctx: ProbeContext) -> list[int]:
         return []
     sl = (ctypes.c_ulong * sc.value)()
     _require_ok("C_GetSlotList", ctx.raw.C_GetSlotList(1, sl, ctypes.byref(sc)))
-    return [int(slot) for slot in sl[: sc.value]]
+    return [int(slot) for slot in sl[: fitting("C_GetSlotList", len(sl), sc.value, "slots")]]
 
 
 def _discover_slot(ctx: ProbeContext) -> int:

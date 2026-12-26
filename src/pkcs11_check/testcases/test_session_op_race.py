@@ -34,7 +34,7 @@ from pkcs11_check import classification
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, output_of, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
@@ -476,7 +476,7 @@ class TestSameSessionInitRace:
         def digest() -> tuple[str, int, bytes]:
             out, size = (ctypes.c_ubyte * 64)(), CK_ULONG(64)
             rv = rs.raw.C_Digest(rs.sh, to_ubyte_buf(_DATA), len(_DATA), out, byref(size))
-            return "C_Digest", int(rv), bytes(out[: size.value])
+            return "C_Digest", int(rv), output_of("C_Digest", rv, out, size.value)
 
         operation = Operation(
             "C_DigestInit",
@@ -501,7 +501,7 @@ class TestSameSessionInitRace:
                 out, size = (ctypes.c_ubyte * (len(_DATA) + 32))(), CK_ULONG(len(_DATA) + 32)
                 data = to_ubyte_buf(_DATA)
                 rv = rs.raw.C_Encrypt(rs.sh, data, len(_DATA), out, byref(size))
-                return "C_Encrypt", int(rv), bytes(out[: size.value])
+                return "C_Encrypt", int(rv), output_of("C_Encrypt", rv, out, size.value)
 
             expected = mode.encrypt(rs, key, _DATA)
             _race_inits(rs, Operation("C_EncryptInit", init_encrypt, encrypt, expected))
@@ -530,7 +530,7 @@ class TestSameSessionInitRace:
                 data = to_ubyte_buf(_DATA)
                 rv = int(rs.raw.C_EncryptUpdate(rs.sh, data, len(_DATA), out, byref(size)))
                 if rv == CKR_OK:
-                    parts.append(bytes(out[: size.value]))
+                    parts.append(output_bytes("C_EncryptUpdate", out, size.value))
                 return rv
 
             def finish() -> tuple[str, int, bytes]:
@@ -538,7 +538,11 @@ class TestSameSessionInitRace:
                     return "C_EncryptUpdate", rv, b""
                 out, size = (ctypes.c_ubyte * 64)(), CK_ULONG(64)
                 rv = int(rs.raw.C_EncryptFinal(rs.sh, out, byref(size)))
-                return "C_EncryptFinal", rv, b"".join(parts) + bytes(out[: size.value])
+                return (
+                    "C_EncryptFinal",
+                    rv,
+                    b"".join(parts) + output_of("C_EncryptFinal", rv, out, size.value),
+                )
 
             def reinit_attempt() -> int:
                 return int(rs.raw.C_EncryptInit(rs.sh, mech_b.byref(), key))
@@ -581,7 +585,7 @@ class TestSameSessionInitRace:
                 return "C_DigestUpdate", rv, b""
             out, size = (ctypes.c_ubyte * 64)(), CK_ULONG(64)
             rv = int(rs.raw.C_DigestFinal(rs.sh, out, byref(size)))
-            return "C_DigestFinal", rv, bytes(out[: size.value])
+            return "C_DigestFinal", rv, output_of("C_DigestFinal", rv, out, size.value)
 
         sign_mechanism, key = _signing_key(rs)
         # Without a key the request is invalid in itself. A module may look at that first.

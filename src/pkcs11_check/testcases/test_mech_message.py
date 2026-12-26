@@ -39,6 +39,8 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     get_mechanism_info,
+    output_bytes,
+    output_of,
     read_attributes,
     to_ubyte_buf,
 )
@@ -502,7 +504,7 @@ def _aead_message_call(
         out,
         byref(out_len),
     )
-    return int(rv), bytes(out[: out_len.value])
+    return int(rv), output_of(function, rv, out, out_len.value)
 
 
 def _sealed_message(
@@ -1618,7 +1620,7 @@ class TestMessageEncrypt:
                 rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
                 assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
-            ciphertext = bytes(ciphertext_buf[: ciphertext_len.value])
+            ciphertext = output_bytes("C_EncryptMessageNext", ciphertext_buf, ciphertext_len.value)
             tag = packed.buffer_bytes("tag")
             assert ciphertext != plaintext
             iv = packed.buffer_bytes("iv")  # made by the module if it takes none of the client
@@ -1749,7 +1751,9 @@ class TestMessageEncrypt:
                             ct_buf = (ctypes.c_ubyte * ct_len.value)()
                 if rv != CKR_OK:
                     end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
-                return step, int(rv), bytes(ct_buf or b"")[: ct_len.value]
+                if rv != CKR_OK or ct_buf is None:
+                    return step, int(rv), b""
+                return step, int(rv), output_bytes(step, ct_buf, ct_len.value)
 
             step, rv, ciphertext = with_any_iv(
                 "C_EncryptMessage", CKM_AES_GCM, encrypt, lambda answer: answer[1]
@@ -1836,7 +1840,7 @@ class TestMessageEncrypt:
                 assert rv == CKR_OK, f"C_MessageDecryptFinal failed: 0x{rv:08x}"
 
             evidence["decryption"] = "performed"
-            decoded = bytes(pt_out_buf[: pt_out_len.value])
+            decoded = output_bytes("C_DecryptMessage", pt_out_buf, pt_out_len.value)
             evidence["agreement"] = "matched" if decoded == plaintext else "different"
             assert decoded == plaintext
         finally:
@@ -2017,7 +2021,7 @@ class TestMessageEncrypt:
             )
             iv = bytes(probe.iv)
             tag = bytes(probe.tag)
-            ciphertext = bytes(ct_buf[: ct_len.value])
+            ciphertext = output_bytes("C_EncryptMessage", ct_buf, ct_len.value)
             assert any(tag), "C_EncryptMessage did not write GCM tag to pTag"
             # Any first value is right, also zero: decryption shows whether it is the used one.
             message = generated_iv.Message(rs.sh, 1, iv, ciphertext + tag)
@@ -2100,7 +2104,7 @@ class TestMessageEncrypt:
 
             nonce = msg_mech.buffer_bytes("nonce")
             mac = msg_mech.buffer_bytes("mac")
-            ciphertext = bytes(ct_buf[: ct_len.value])
+            ciphertext = output_bytes("C_EncryptMessage", ct_buf, ct_len.value)
             assert any(mac), "C_EncryptMessage did not write CCM MAC"
             message = generated_iv.Message(rs.sh, 1, nonce, ciphertext + mac)
             raise_strongest(generated_iv.judge(case, CKG_GENERATE, [message], key_value=key_bytes))

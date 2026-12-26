@@ -32,6 +32,7 @@ from typing import Any
 from pkcs11_check.raw import CK_ATTRIBUTE_PTR, CK_MECHANISM, CK_OBJECT_HANDLE
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.pack import attr_bool, attr_ulong
+from pkcs11_check.raw.recipes import output_bytes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -101,7 +102,7 @@ def _run_digest_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     if rv != CKR_OK:
         print(f"CKR:DigestFinal_1shot:0x{rv:08x}")
         return
-    singleshot = binascii.hexlify(bytes(dbuf[: dlen.value])).decode()
+    singleshot = binascii.hexlify(output_bytes("C_DigestFinal", dbuf, dlen.value)).decode()
     if singleshot != ref:
         print(f"SINGLESHOT:{singleshot}")
         return
@@ -137,7 +138,7 @@ def _run_digest_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     if rv != CKR_OK:
         print(f"CKR:GetState_data:0x{rv:08x}")
         return
-    state_bytes = bytes(state_buf[: state_len.value])
+    state_bytes = output_bytes("C_GetOperationState", state_buf, state_len.value)
     state_bytes_buf = _byte_array(state_bytes)
     print(f"STATE_SAVED:{len(state_bytes)}")
 
@@ -173,7 +174,7 @@ def _run_digest_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     if rv != CKR_OK:
         print(f"CKR:DigestFinal_mp:0x{rv:08x}")
         return
-    restored = binascii.hexlify(bytes(dbuf2[: dlen2.value])).decode()
+    restored = binascii.hexlify(output_bytes("C_DigestFinal", dbuf2, dlen2.value)).decode()
     print(f"RESTORED:{restored}")
     print("OK:digest_same_session")
 
@@ -226,7 +227,7 @@ def _run_digest_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:GetState_data:0x{rv:08x}")
         return
-    state_bytes = bytes(state_buf[: state_len.value])
+    state_bytes = output_bytes("C_GetOperationState", state_buf, state_len.value)
     state_bytes_buf = _byte_array(state_bytes)
     print(f"STATE_SAVED:{len(state_bytes)}")
 
@@ -260,7 +261,7 @@ def _run_digest_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
             print(f"CKR:DigestFinal_cross:0x{rv3:08x}")
             close_session_quietly(raw, sh2)
             return
-        restored = binascii.hexlify(bytes(dbuf[: dlen.value])).decode()
+        restored = binascii.hexlify(output_bytes("C_DigestFinal", dbuf, dlen.value)).decode()
         print(f"RESTORED:{restored}")
     else:
         print(f"CROSS_SESSION_REJECTED:0x{rv2:08x}")
@@ -330,7 +331,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:EncryptUpdate_ref1:0x{rv:08x}")
         return
-    ref_out += bytes(out_buf[: out_len.value])
+    ref_out += output_bytes("C_EncryptUpdate", out_buf, out_len.value)
 
     out_len2 = c_ulong(32)
     out_buf2 = (c_ubyte * 32)()
@@ -338,7 +339,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:EncryptUpdate_ref2:0x{rv:08x}")
         return
-    ref_out += bytes(out_buf2[: out_len2.value])
+    ref_out += output_bytes("C_EncryptUpdate", out_buf2, out_len2.value)
 
     final_len = c_ulong(32)
     final_buf = (c_ubyte * 32)()
@@ -346,7 +347,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:EncryptFinal_ref:0x{rv:08x}")
         return
-    ref_out += bytes(final_buf[: final_len.value])
+    ref_out += output_bytes("C_EncryptFinal", final_buf, final_len.value)
     ref_hex = binascii.hexlify(bytes(ref_out)).decode()
     print(f"REFERENCE:{ref_hex}")
 
@@ -363,7 +364,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:EncryptUpdate_mp1:0x{rv:08x}")
         return
-    mp_out += bytes(mp_buf1[: mp_len1.value])
+    mp_out += output_bytes("C_EncryptUpdate", mp_buf1, mp_len1.value)
 
     # Save encrypt state (length query)
     state_len = c_ulong(0)
@@ -384,7 +385,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:GetState_data:0x{rv:08x}")
         return
-    state_bytes = bytes(state_buf[: state_len.value])
+    state_bytes = output_bytes("C_GetOperationState", state_buf, state_len.value)
     state_bytes_buf = _byte_array(state_bytes)
     print(f"STATE_SAVED:{len(state_bytes)}")
 
@@ -419,7 +420,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:EncryptUpdate_mp2:0x{rv:08x}")
         return
-    mp_out += bytes(mp_buf2[: mp_len2.value])
+    mp_out += output_bytes("C_EncryptUpdate", mp_buf2, mp_len2.value)
 
     mp_final_len = c_ulong(32)
     mp_final_buf = (c_ubyte * 32)()
@@ -427,7 +428,7 @@ def _run_encrypt_same_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if rv != CKR_OK:
         print(f"CKR:EncryptFinal_mp:0x{rv:08x}")
         return
-    mp_out += bytes(mp_final_buf[: mp_final_len.value])
+    mp_out += output_bytes("C_EncryptFinal", mp_final_buf, mp_final_len.value)
 
     restored_hex = binascii.hexlify(bytes(mp_out)).decode()
     print(f"RESTORED:{restored_hex}")

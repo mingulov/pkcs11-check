@@ -17,6 +17,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
+    output_bytes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -306,7 +307,7 @@ class TestRSAOAEPCrossVerify:
                     actual=rv,
                     summary=f"OAEP param mismatch between module and cryptography: {ckr_name(rv)}",
                 )
-            pt = bytes(out_buf[: out_len.value])
+            pt = output_bytes("C_Decrypt", out_buf, out_len.value)
             assert_correct(
                 actual=pt,
                 expected=plaintext,
@@ -367,7 +368,7 @@ class TestRSAOAEPCrossVerify:
                     mechanism="CKM_RSA_PKCS_OAEP",
                 )
                 return
-            opened = bytes(out_buf[: out_len.value]) == b"wrong key test"
+            opened = output_bytes("C_Decrypt", out_buf, out_len.value) == b"wrong key test"
             classify(
                 "accepted_invalid",
                 kind="crypto",

@@ -35,7 +35,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly, sign_single, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, sign_single, to_ubyte_buf
 from pkcs11_check.raw.rv import (
     ckr_name,
     is_standard_ckr,
@@ -518,7 +518,7 @@ def _output(rs: Any, function: str, called: str, *data: bytes) -> bytes:
     rv = int(getattr(rs.raw, called)(rs.sh, *given, out, byref(size)))
     if rv != CKR_OK:
         _refused(rs, function, called, rv)
-    return bytes(out[: size.value])
+    return output_bytes(called, out, size.value)
 
 
 @pytest.fixture
