@@ -22,6 +22,7 @@ def test_native_planner_keeps_suites_separate() -> None:
         "characterization/probe_mechanism_metadata.py",
         "characterization/probe_sha2.py",
         "characterization/probe_sha3.py",
+        "characterization/probe_validation.py",
     }
     ordinary = discover_pytest_units([str(root)], root)
     assert ordinary and set(ordinary).isdisjoint(map(str, probes))

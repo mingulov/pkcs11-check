@@ -246,6 +246,59 @@ The observed-parameter matrix and native counters do not use plans as measuremen
 evidence. An invalid optional selection exits 2 and leaves the existing native
 evidence available.
 
+## Check the operations that your application needs
+
+Name the operations once, then ask each saved report for the evidence. No module
+is loaded. Start with an example made from a Profile selection:
+
+```sh
+pkcs11-check profile --list --quick --export-requirements app.json
+pkcs11-check-report profile --requirements app.json \
+  --report A=first/report.jsonl --selection A=first/profile-selection.json \
+  --report B=second/report.jsonl --selection B=second/profile-selection.json
+```
+
+The export knows two cases, SHA-256 of `abc` in one call and in two updates. It
+writes a new file only. Each entry of `requirements` has these seven fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Your name for the requirement. |
+| `operation`, `mechanism` | The C function and a standard `CKM_` name. Vendor mechanisms are refused: the same number can mean something else in another module. |
+| `parameters`, `context` | The exact input and session, as a report records them. Leave out results such as `advertised`, and `check_method`. |
+| `oracle` | The ID of the public check. It also stands for the message, which a report does not contain. |
+| `check_methods` | The checks that you accept: `known_answer`, `independent_implementation`, `public_invariant` or `same_provider_round_trip`. |
+
+To add another operation, copy these values from an observation in the `--json`
+output of an ordinary `pkcs11-check-report profile`. The file is JSON, has no
+expressions, and an unknown `schema` or field is an error.
+
+```text
+sha256-abc-multipart: C_DigestFinal CKM_SHA256, rfc6234-sha256-abc
+  accepted checks: independent_implementation, known_answer
+  A: satisfied
+    "testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2" (line 12): match, checked by known answer, CKR=0x0, stage C_DigestFinal, collection passed
+  B: insufficient evidence
+    the case was not selected in this run
+    case that measures this (not run): --target testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2
+```
+
+| Result | When |
+| --- | --- |
+| satisfied | A completed attempt recorded a match with a check that you accept, and nothing contradicts it. |
+| observed mismatch, observed refusal | The report has this answer. It stays visible if the attempt was not completed. |
+| conflicting observations | Attempts disagree, or one matched and another failed or ended early. |
+| insufficient evidence | Everything else, with the reason: not selected, skipped, not completed, a merged report without attempt boundaries, an unknown or not accepted check, or another input. For another input the differences are listed. |
+
+- An advertised mechanism, a passed test and a missing row prove nothing here.
+- Runs are judged one by one. Evidence of two reports is never added up.
+- The suggested case is only a hint for a requirement that is not satisfied. The
+  reporter does not start it, and it does not ask for a PIN.
+- `--json` prints the same decisions with schema
+  `pkcs11-check/profile-requirements-result/1`; `input_errors` is separate.
+- The exit code says whether the inputs could be read (0 or 2), not whether the
+  requirements are satisfied. Read `state` for that.
+
 ## Read an optional execution-limit diagnostic
 
 A native `results.json` can report an incomplete summary and an
@@ -266,6 +319,25 @@ changes the other.
 When the field is absent, the reporter does not infer a reason. A malformed
 or inconsistent diagnostic is omitted with exit 2, without erasing independently
 valid call receipts or counters.
+
+## Read validation indicators
+
+An attempt can have `validation`, a list with one record per completed or
+refused call, taken from the property `pkcs11_validation_v1`. It is separate
+from `observations`, so a match with a missing indicator is still a match.
+
+| Field | Meaning |
+| --- | --- |
+| `operation`, `mechanism_id`, `operation_ckr` | The call and its own return code. All are null in a record that only lists validation objects. |
+| `indicators[*].source` | `session_flags` and `object_flags` are the standard ways, `nss_session_status` and `nss_object_status` the NSS interface. |
+| `indicators[*].ckr`, `written`, `value` | The raw answer. `ckr` is null if the module does not offer this way. `written` is false if the module returned `CKR_OK` and wrote nothing, which is different from the value 0. |
+| `indicators[*].state` | `reported` for flags; `indicated` or `not-indicated` for the NSS status; `unsupported`, `query-error` or `unknown`. |
+| `indicators[*].validations` | For flags, one status per entry of `validations.objects`: `indicated`, `not-indicated`, `ambiguous` if a bit belongs to several validations or only a part of the bits is set, `unknown` if the object does not tell its flag. |
+| `indicators[*].unmapped_bits`, `mapping_complete` | Set bits that no validation object names, and whether all objects told their flag. |
+| `path_comparison` | `same` or `different`, if the standard and the NSS way both answered. |
+
+The texts of a validation object come from the module and can identify it. Older
+reports have no such records and are read as before.
 
 ## Read the native call counters
 

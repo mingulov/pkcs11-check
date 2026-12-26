@@ -1,122 +1,137 @@
-"""Positive Verify operations must adjudicate the module's actual boolean result."""
+"""Positive Verify tests take the right answer of a module and reject a wrong one.
+
+See ``_positive_controls.py`` for the controls and for what a new test needs.
+"""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any
+import os
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from pkcs11_check import classification
-from pkcs11_check.raw.types_std import (
-    CKA_MODULUS,
-    CKA_PUBLIC_EXPONENT,
-    CKR_OK,
-    CKR_SIGNATURE_INVALID,
+from pkcs11_check.core.collection import collect_pytest_items_with_skips
+from pkcs11_check.core.moved_tests import parse_moved_tests
+from pkcs11_check.core.nodeids import testcases_tail as tail_of
+from pkcs11_check.core.test_selection import get_testcases_root
+from tests._positive_controls import (
+    CONTROLS,
+    FAMILY,
+    MATCH,
+    UNREVIEWED,
+    Control,
+    family_files,
+    problems,
+    run_control,
 )
-from pkcs11_check.testcases import test_buffers as buffers
-from pkcs11_check.testcases import test_gost as gost
-from pkcs11_check.testcases import test_object as obj
+
+_ROOT = get_testcases_root()
+_BY_NAME = {control.name: control for control in CONTROLS}
+_COVERED = [each for control in CONTROLS for each in control.covers]
 
 
 @pytest.mark.parametrize(
-    ("collection", "family", "method", "expected_handles"),
+    ("control", "answer"),
     [
-        (buffers, "TestSignBufferSizes", "test_sign_empty", [11, 12]),
-        (buffers, "TestSignBufferSizes", "test_sign_single_byte", [11, 12]),
-        (buffers, "TestSignBufferSizes", "test_sign_100kb", [11, 12]),
-        (gost, "TestGOST28147MAC", "test_mac_sign_verify", [31]),
-        (gost, "TestGOSTR3410Signature", "test_sign_verify_raw", [12, 11]),
-        (gost, "TestGOSTR3410Signature", "test_sign_verify_with_hash", [12, 11]),
-        (gost, "TestGOSTR3411Digest", "test_hmac_sign_verify", [32]),
-        (obj, "TestKeyImportExport", "test_imported_key_verifies_signature", [99, 11, 12]),
-    ],
-    ids=[
-        "rsa-empty",
-        "rsa-byte",
-        "rsa-large",
-        "gost-mac",
-        "gost-raw",
-        "gost-hash",
-        "gost-hmac",
-        "imported-rsa",
+        pytest.param(control, answer, id=f"{control.name}-{answer.replace(' ', '-')}")
+        for control in CONTROLS
+        for answer in control.answers
     ],
 )
-@pytest.mark.parametrize("accepted", [True, False], ids=["match", "wrong-result"])
-def test_positive_roundtrip_requires_the_real_verify_result(
-    monkeypatch: pytest.MonkeyPatch,
-    collection: Any,
-    family: str,
-    method: str,
-    expected_handles: list[int],
-    accepted: bool,
-) -> None:
-    # Only provider operations are modeled; verify_single is the real recipe.
-    terminal: list[int] = []
-    initialized: list[int] = []
-    cleaned: list[int] = []
-    signed: list[bytes] = []
+def test_the_test_judges_the_answer_of_the_module(control: Control, answer: str) -> None:
+    assert run_control(control, answer) == []
 
-    class Raw:
-        def C_VerifyInit(self, session: int, _mech: Any, handle: int) -> int:  # noqa: N802
-            assert session == 1
-            initialized.append(handle)
-            return int(CKR_OK)
 
-        def C_Verify(self, session: int, _data: Any, length: int, _sig: Any, width: int) -> int:  # noqa: N802
-            assert session == 1 and width == 256
-            terminal.append(length)
-            return int(CKR_OK if accepted else CKR_SIGNATURE_INVALID)
-
-    def sign(_raw: Any, _session: int, _key: int, _mech: int, data: bytes) -> bytes:
-        signed.append(data)
-        return b"a" * 256
-
-    raw = Raw()
-    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _n: True)
-    classification.clear()
-    monkeypatch.setattr(collection, "sign_single", sign)
-    monkeypatch.setattr(collection, "destroy_quietly", lambda _r, _s, h: cleaned.append(h))
-    if collection is buffers:
-        monkeypatch.setattr(buffers, "_gen_rsa_sign_buffer_keypair", lambda *_a: (11, 12))
-    elif collection is gost:
-        monkeypatch.setattr(gost, "_gost_keypair", lambda *_a: (11, 12))
-        monkeypatch.setattr(gost, "_gost_key", lambda *_a: 31)
-        monkeypatch.setattr(gost, "import_secret_key", lambda *_a, **_kw: 32)
-    else:
-        monkeypatch.setattr(obj, "gen_rsa_keypair_or_xfail", lambda *_a, **_kw: (11, 12))
-        monkeypatch.setattr(
-            obj,
-            "read_attributes",
-            lambda *_a: {CKA_MODULUS: b"\x01\x01", CKA_PUBLIC_EXPONENT: b"\x03"},
-        )
-        monkeypatch.setattr(obj, "rsa_public_key_from_attrs_or_xfail", lambda *_a, **_kw: None)
-        monkeypatch.setattr(obj, "create_object", lambda *_a: 99)
-
-    call = getattr(getattr(collection, family)(), method)
-    if accepted:
-        call(rs)
-        assert not classification.get_records()
-    else:
-        with pytest.raises(pytest.fail.Exception, match="output does not match known answer"):
-            call(rs)
-        (record,) = classification.get_records()
-        assert (record.reason, record.operation, record.outcome) == (
-            "wrong_result",
-            "C_Verify",
-            "fail",
-        )
-    assert len(signed) == 1 and terminal == [len(signed[0])]
-    expected_key = (
-        expected_handles[0]
-        if collection is not gost
-        else {
-            "test_mac_sign_verify": 31,
-            "test_sign_verify_raw": 11,
-            "test_sign_verify_with_hash": 11,
-            "test_hmac_sign_verify": 32,
-        }[method]
+def test_every_collected_test_of_the_family_has_one_control_that_ran() -> None:
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
+    items, skips = collect_pytest_items_with_skips(
+        [str(_ROOT / file.removeprefix("testcases/")) for file in family_files()],
+        ["-o", "addopts=", "-p", "no:cacheprovider"],
+        env={**env, "PKCS11_CHECK_NO_COLLECTION_CACHE": "1"},
     )
-    assert initialized == [expected_key]
-    assert cleaned == expected_handles
-    classification.clear()
+    assert skips == []
+    assert problems([tail_of(item.nodeid) for item in items]) == []
+
+
+def test_new_missing_stale_and_doubled_entries_are_named() -> None:
+    collected = [*_COVERED, *UNREVIEWED]
+    assert problems(collected) == []
+    new = f"{FAMILY[0]}::test_new"
+    assert problems([*collected, new]) == [f"{new}: no control"]
+    first = CONTROLS[0].covers[0]
+    assert problems(collected, controls=CONTROLS[1:]) == [f"{first}: no control"]
+    assert problems(collected, unreviewed=(*UNREVIEWED, first)) == [f"{first}: 2 entries, not one"]
+    assert problems([each for each in collected if each != first]) == [
+        f"{first}: has an entry, but is no collected test"
+    ]
+    nothing = replace(CONTROLS[0], name="nothing", covers=())
+    assert problems(collected, controls=(*CONTROLS, nothing))[0] == "nothing: covers no test"
+
+
+def test_cases_of_one_test_share_a_control_only_if_it_says_so() -> None:
+    first = CONTROLS[0].covers[0]
+    cases = [f"{first}[a]", f"{first}[b]"]
+    collected = [*cases, *(each for each in (*_COVERED, *UNREVIEWED) if each != first)]
+    assert problems(collected) == []  # the control names the test, so all its cases
+    named = replace(CONTROLS[0], covers=(cases[0],))
+    assert problems(collected, controls=(named, *CONTROLS[1:])) == [f"{cases[1]}: no control"]
+    both = replace(CONTROLS[0], covers=tuple(cases))
+    assert problems(collected, controls=(both, *CONTROLS[1:])) == []
+
+
+def test_a_control_that_skips_did_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    def skip(*_args: object) -> None:
+        pytest.skip("set-up not possible")
+
+    monkeypatch.setattr("pkcs11_check.testcases.test_gost._try_or_xfail", skip)
+    found = problems([*_COVERED, *UNREVIEWED])
+    assert "gost-raw [match]: expected ('passed', []), got ('skipped', [])" in found
+    assert not [each for each in found if each.startswith(("rsa", "imported"))]
+
+
+def _copy_of_gost(root: Path, addition: str) -> None:
+    root.mkdir(parents=True)
+    source = (_ROOT / "test_gost.py").read_text(encoding="utf-8")
+    (root / "test_gost.py").write_text(source + addition, encoding="utf-8")
+
+
+def test_a_test_without_its_last_comparison_is_found(tmp_path: Path) -> None:
+    root = tmp_path / "testcases"
+    _copy_of_gost(root, "\n\ndef assert_correct(**_values: Any) -> None:\n    pass\n")
+    control = _BY_NAME["gost-mac"]
+    assert run_control(control, MATCH, root=root) == []
+    assert run_control(control, "wrong C_Verify", root=root) == [
+        "gost-mac [wrong C_Verify]: expected ('failed', [('wrong_result', 'C_Verify', 'fail')]), "
+        "got ('passed', [])"
+    ]
+
+
+def test_a_test_that_blames_a_permitted_refusal_is_found(tmp_path: Path) -> None:
+    root = tmp_path / "testcases"
+    strict = "\n\ndef _try_or_xfail(fn: Any, msg: str) -> Any:\n    try:\n        return fn()\n"
+    strict += "    except AssertionError:\n        pytest.fail(msg)\n"
+    _copy_of_gost(root, strict)
+    (found,) = run_control(_BY_NAME["gost-mac"], "refused", root=root)
+    assert found.endswith("got ('failed', [])")
+
+
+def test_a_reviewed_move_of_the_file_needs_no_new_entry(tmp_path: Path) -> None:
+    record = {
+        "type": "move",
+        "old": "testcases/test_gost.py::",
+        "new": ["testcases/gost/test_gost.py::"],
+        "release": "0.5.0",
+        "reason": "example",
+        "reassess": False,
+    }
+    moved = parse_moved_tests({"schema": 1, "records": [record]})
+    root = tmp_path / "testcases"
+    _copy_of_gost(root / "gost", "")
+    for name in ("test_buffers.py", "test_object.py"):
+        (root / name).write_bytes((_ROOT / name).read_bytes())
+    assert "testcases/gost/test_gost.py" in family_files(moved)
+    collected = [moved.new_nodeid(each) or each for each in (*_COVERED, *UNREVIEWED)]
+    assert problems(collected, root=root, moved=moved) == []
+    # Without the record the same change is reported.
+    assert problems(collected, root=root)
