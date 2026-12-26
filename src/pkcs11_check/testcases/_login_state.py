@@ -9,7 +9,7 @@ track of a login, so an answer that shows that it does not is a skip there, not 
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from ctypes import byref
 from typing import Any
@@ -18,7 +18,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
-from pkcs11_check.raw.rv import ckr_name, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
     CK_SESSION_INFO,
@@ -228,6 +228,41 @@ def logged_out(rs: Any, pin: bytes | None, *, sh: int | None = None) -> Iterator
                 if primary is None:
                     raise
                 primary.add_note(f"logging the user in again also failed: {exc}")
+
+
+def fail_if_private_without_login(rs: Any, found: Sequence[int]) -> None:
+    """Fail if a search while nobody was logged in ``found`` private objects."""
+    if not found:
+        return
+    if not login_required(rs):
+        pytest.skip(f"{NEEDS_NO_LOGIN}: a search without a login finds private objects")
+    fail_as(
+        "self_contradiction",
+        kind="policy",
+        label="private object in a public session",
+        operation="C_FindObjects",
+        inherit_mechanism=False,
+        expected="no private object",
+        actual=f"{len(found)} object(s)",
+        summary="a search without a login found an object with CKA_PRIVATE=CK_TRUE",
+    )
+
+
+@contextmanager
+def used_without_login(rs: Any, pin: bytes | None) -> Iterator[None]:
+    """`logged_out` for a function that the token may keep for a user who is logged in.
+
+    CKF_LOGIN_REQUIRED says that there are such functions, but not which. Without a PIN the
+    run itself judges the refusal, see `pkcs11_check.raw.without_login`.
+    """
+    with logged_out(rs, pin):
+        try:
+            yield
+        except CkrAssertionError as exc:
+            refused = pin is not None and exc.rv == CKR_USER_NOT_LOGGED_IN
+            if refused and (_token_flags(rs) or 0) & CKF_LOGIN_REQUIRED:
+                pytest.skip(f"the token wants a login for {exc.called or exc.operation}")
+            raise
 
 
 @contextmanager

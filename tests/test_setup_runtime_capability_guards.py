@@ -1158,6 +1158,7 @@ def test_api_security_extra_session_capacity_reject_is_skip(
     assert_skips(
         test_api_security.TestAccessControl().test_no_login_private_objects_invisible,
         rs,
+        None,
         match="additional session",
     )
 

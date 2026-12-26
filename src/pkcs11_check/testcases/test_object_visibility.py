@@ -48,11 +48,14 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKU_USER,
 )
+from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
+from pkcs11_check.testcases._login_state import fail_if_private_without_login, logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_it_happened,
     refuses_the_request,
@@ -367,15 +370,13 @@ class TestPrivateVisibility:
         try:
             sh_pub = _open_ro_session(rs.raw, rs.slot_id)
             try:
-                found = _find_data_by_label(rs.raw, sh_pub, label)
-                if len(found) > 0:
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "CKA_PRIVATE=True object visible without login "
-                        "(token may keep login state across sessions)",
-                        ComplianceLevel.VENDOR,
-                    )
+                with logged_out(rs, pin_bytes):
+                    found = _find_data_by_label(rs.raw, sh_pub, label)
+                    for each in found:
+                        fail_if_made_differently(
+                            rs, each, CKA_PRIVATE, True, "C_CreateObject", session=sh_pub
+                        )
+                fail_if_private_without_login(rs, found)
             finally:
                 close_session_quietly(rs.raw, sh_pub)
         finally:
@@ -401,33 +402,26 @@ class TestPrivateVisibility:
         try:
             sh_pub = _open_ro_session(rs.raw, rs.slot_id)
             try:
-                found = _find_data_by_label(rs.raw, sh_pub, label)
-                if len(found) == 0:
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "CKA_PRIVATE=False object not visible without login",
-                        ComplianceLevel.NOT_RECOMMENDED,
-                        reference="PKCS#11 spec: public objects visible in public sessions",
-                    )
-                else:
+                with logged_out(rs, pin_bytes):
+                    found = _find_data_by_label(rs.raw, sh_pub, label)
+                    judge_public_object_without_login(found)
                     attrs = read_attributes(rs.raw, sh_pub, found[0], [CKA_VALUE])
-                    value = attr_or_record(
-                        attrs,
-                        CKA_VALUE,
+                value = attr_or_record(
+                    attrs,
+                    CKA_VALUE,
+                    label="CKO_DATA:public CKA_VALUE readback in public session",
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                )
+                if value is not MISSING_ATTRIBUTE:
+                    assert_correct(
+                        actual=value,
+                        expected=b"public-data",
                         label="CKO_DATA:public CKA_VALUE readback in public session",
-                        reason="not_operational",
+                        operation="C_GetAttributeValue",
                         inherit_mechanism=False,
+                        kind="metadata",
                     )
-                    if value is not MISSING_ATTRIBUTE:
-                        assert_correct(
-                            actual=value,
-                            expected=b"public-data",
-                            label="CKO_DATA:public CKA_VALUE readback in public session",
-                            operation="C_GetAttributeValue",
-                            inherit_mechanism=False,
-                            kind="metadata",
-                        )
             finally:
                 close_session_quietly(rs.raw, sh_pub)
         finally:

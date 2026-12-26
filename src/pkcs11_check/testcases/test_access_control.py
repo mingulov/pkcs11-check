@@ -109,8 +109,10 @@ from pkcs11_check.testcases._further_session import (
     own_session_replaced,
 )
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
 from pkcs11_check.testcases._wrong_refusal import (
     copied_from,
@@ -262,15 +264,9 @@ class TestPrivateAttribute:
                         CKA_LABEL: label,
                     }
                 )
-                found = find_objects(rs.raw, ro_sh, tmpl)
-                if len(found) == 0:
-                    from pkcs11_check.compliance import ComplianceLevel, note
-
-                    note(
-                        "PRIVATE=False object not visible without login",
-                        ComplianceLevel.NOT_RECOMMENDED,
-                        reference="PKCS#11 spec: CKA_PRIVATE=False objects visible in public",
-                    )
+                with logged_out(rs, pin_bytes):
+                    found = find_objects(rs.raw, ro_sh, tmpl)
+                judge_public_object_without_login(found)
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:

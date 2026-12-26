@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_GENERAL_ERROR,
     CKR_OK,
+    CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases import _provisioning
 from pkcs11_check.testcases import test_attribute_defaults as _defaults
@@ -392,7 +393,10 @@ def test_object_visibility_readback_ignores_active_mechanism(
     """S15-S21: each visibility readback stays mechanism-free."""
     _stub_module(monkeypatch, _visibility, **_VISIBILITY_STUBS)
     _stub_module(monkeypatch, _visibility, read_attributes=lambda *a, **k: dict(read_dict))
-    session = SimpleNamespace(raw=object(), sh=1, slot_id=0)
+    raw = SimpleNamespace(
+        C_Logout=lambda _session: int(CKR_USER_NOT_LOGGED_IN), C_Login=lambda *_a: int(CKR_OK)
+    )
+    session = SimpleNamespace(raw=raw, sh=1, slot_id=0)
 
     def _emit() -> None:
         method = getattr(getattr(_visibility, class_name)(), method_name)

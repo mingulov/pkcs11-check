@@ -46,6 +46,24 @@ def wanted_and_other(rs: Any, make: Callable[[int], int]) -> Iterator[tuple[int,
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
+def judge_public_object_without_login(found: Sequence[int]) -> None:
+    """An expected failure if a search without a login did not find a public token object.
+
+    A search finds the objects that the session can view (section 5.7.7), and only those with
+    CKA_PRIVATE=CK_TRUE need a login before that. A token that hides the others breaks an
+    application that reads certificates or public keys before it asks for the PIN.
+    """
+    if not found:
+        xfail_as(
+            "honest_deviation",
+            label="public token object in a public session",
+            operation="C_FindObjects",
+            inherit_mechanism=False,
+            summary="a search without a login did not find a token object that was made with "
+            "CKA_PRIVATE=CK_FALSE; only private objects need a login",
+        )
+
+
 def check_search(
     rs: Any,
     attribute: int,

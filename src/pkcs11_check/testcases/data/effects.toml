@@ -143,7 +143,9 @@ ids = [
 ]
 fixture = "p11_raw_session"
 sessions = { most = 2, needed = 1 }
-effects = []
+effects = [
+    { kind = "token-wide", why = "logs the application out" },
+]
 
 [[test]]
 ids = [
