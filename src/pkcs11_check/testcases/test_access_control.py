@@ -116,7 +116,7 @@ from pkcs11_check.testcases._wrong_refusal import (
     copied_from,
     fail_if_done,
     judge_wrong_refusal,
-    label_of,
+    label_before,
     leaves_nothing,
     shows_change,
 )
@@ -477,7 +477,7 @@ class TestModifiableAttribute:
                     ),
                 )
 
-            seen = label_of(rs, key_h)
+            seen = label_before(rs, key_h, own)
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-false-after"})
             except CkrAssertionError as e:

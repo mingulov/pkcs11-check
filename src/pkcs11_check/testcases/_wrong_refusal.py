@@ -12,7 +12,9 @@ the object of the request does not exist.
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.classification import fail_as
@@ -38,7 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
 )
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
-from pkcs11_check.testcases._own_objects import recent_labels
+from pkcs11_check.testcases._own_objects import LABEL_PREFIX, recent_labels
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -188,6 +190,51 @@ def told_as_number(
     return f"{_name(attribute)} reads as {told} now" if told == forbidden else None
 
 
+@dataclass(frozen=True)
+class LabelBefore:
+    """What was known of an object before the refused call, see `label_before`."""
+
+    #: How the label read, or None if the module did not show it.
+    told: bytes | None
+    #: The texts by which a search found the object. Only these prove later that it is gone.
+    finds: tuple[bytes, ...] = ()
+
+
+def label_before(rs: Any, handle: int, label: str | bytes) -> LabelBefore:
+    """The label of ``handle`` before a forbidden call, for `is_gone` and `shows_change`.
+
+    A module may show blanks behind the label, and it may store them too: then only a search
+    with the blanks finds the object. So both texts are tried, the asked one first.
+    """
+    want = _bytes(label)
+    told = _label_or_none(rs, handle)
+    for text in texts_of_label(want, told):
+        if _is_found(rs, rs.sh, handle, CKA_LABEL, text):
+            return LabelBefore(told, (text,))
+    return LabelBefore(told)
+
+
+def _bytes(label: str | bytes) -> bytes:
+    return label.encode() if isinstance(label, str) else label
+
+
+def texts_of_label(want: bytes, told: bytes | None) -> list[bytes]:
+    """The asked label, and how it reads if that only adds something behind it."""
+    return [want] if not told or told == want or not told.startswith(want) else [want, told]
+
+
+def _reads_as(told: bytes | None, text: bytes) -> bool:
+    """Whether the module shows ``text``, with or without blanks behind it."""
+    return told is not None and told.rstrip(b" \0") == text.rstrip(b" \0")
+
+
+def _label_or_none(rs: Any, handle: int) -> bytes | None:
+    try:
+        return read_or_none(rs.raw, rs.sh, handle, CKA_LABEL)
+    except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
+        return None
+
+
 def shows_change(
     rs: Any,
     handle: int,
@@ -195,31 +242,35 @@ def shows_change(
     before: str,
     after: str,
     *,
-    seen: bytes | None = None,
+    seen: LabelBefore | None = None,
     session: int | None = None,
 ) -> str | None:
     """`Look` for a change of a text or a value. Only a value that was read is a proof.
 
-    ``seen`` is how the attribute read before the refused call. A module may show a text with
-    blanks behind it, and one that does not show it at all may still find the object by it.
+    ``seen`` is `label_before` the refused call. A module may show a text with blanks behind it,
+    and one that does not show it at all may still find the object by it. A handle may also go
+    on showing the old text: then a search that found the object by it finds it no more.
     """
     session = rs.sh if session is None else session
+    seen = seen or LabelBefore(None)
     try:
         told = read_or_none(rs.raw, session, handle, attribute)
     except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
         return None
     old, new = before.encode(), after.encode()
-    if told == old or (told == seen and told is not None and told.startswith(old)):
-        return ""
-    changed = f"{_name(attribute)} reads as {after!r} now"
-    if told == new:
-        return changed
-    if told != seen or told:
+    as_before = told == old or (told is not None and told == seen.told and told.startswith(old))
+    if not as_before and _reads_as(told, new):
+        return f"{_name(attribute)} reads as {after!r} now"
+    hidden = not told and told == seen.told
+    if not (as_before or hidden):
         return None
-    finds = [_is_found(rs, session, handle, attribute, text) for text in (old, new)]
-    if finds == [False, True]:
-        return f"a search for {_name(attribute)} {after!r} finds the object now"
-    return "" if finds == [True, False] else None
+    if as_before and not seen.finds:
+        return ""  # the search never knew the object, so it cannot tell more than the handle
+    still = _is_found(rs, session, handle, attribute, seen.finds[0] if seen.finds else old)
+    by_new = hidden and _is_found(rs, session, handle, attribute, new)
+    if still is False and (by_new or seen.finds):
+        return f"a search for {_name(attribute)} {before!r} does not find the object any more"
+    return "" if still and by_new is False else None
 
 
 def _is_found(rs: Any, session: int, handle: int, attribute: int, value: bytes) -> bool | None:
@@ -238,17 +289,19 @@ def left_with_label(rs: Any, label: str | bytes, known: int, attribute: int) -> 
     of the user too, so only an object that shows ``label`` is one of ours: it is destroyed. The
     search proves that there is none only if it finds ``known`` and nothing else.
     """
-    return _left(rs, label, (known,), attribute)
+    return _left_beside(
+        rs, texts_of_label(_bytes(label), _label_or_none(rs, known)), (known,), attribute
+    )
 
 
 def made_with_label(rs: Any, label: str | bytes, attribute: int = CKA_LABEL) -> str | None:
     """`Look` for an object with a ``label`` that only the refused call was given.
 
     As `left_with_label`, but no other object has the label, so nothing shows that the search
-    works: that it finds none is taken for a proof. A refused search is none, and neither is one
-    that finds an object that shows no label or another one: it may have been made just now.
+    works: that it finds none is taken for a proof. A refused search is none. An object that
+    shows no label or another one is the new one if the search obeys its template.
     """
-    return _left(rs, label, (), attribute)
+    return _left(rs, _bytes(label), (), attribute)
 
 
 def copied_from(rs: Any, source: int, attribute: int, *others: int) -> str | None:
@@ -257,53 +310,57 @@ def copied_from(rs: Any, source: int, attribute: int, *others: int) -> str | Non
     A copy inherits the label. ``others`` are further objects of the test that may have it. A
     module that does not show the label can still find ``source`` by it.
     """
-    try:
-        told = read_or_none(rs.raw, rs.sh, source, CKA_LABEL)
-    except AttributeError:  # there is no C_GetAttributeValue
-        return None
-    for label in [each for each in recent_labels if not told or told.startswith(each)]:
-        found = _left(rs, label, (source, *others), attribute)
-        if found is not None:
-            return found
-    return None
+    told = _label_or_none(rs, source)
+    labels = [each for each in recent_labels if not told or told.startswith(each)]
+    texts = [text for each in labels for text in texts_of_label(each, told)]
+    return _left_beside(rs, texts, (source, *others), attribute)
 
 
-def _left(rs: Any, label: str | bytes, known: tuple[int, ...], attribute: int) -> str | None:
-    want = label.encode() if isinstance(label, str) else label
+def _left_beside(rs: Any, texts: list[bytes], known: tuple[int, ...], attribute: int) -> str | None:
+    """`_left` for the first of ``texts`` that gives an answer."""
+    answers = (_left(rs, text, known, attribute) for text in texts)
+    return next((each for each in answers if each is not None), None)
+
+
+def _left(rs: Any, want: bytes, known: tuple[int, ...], attribute: int) -> str | None:
     try:
         found = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: want}), known=known)
     except (CkrAssertionError, AttributeError):  # refused, or there is no search
         return None
     shown = {handle: read_or_none(rs.raw, rs.sh, handle, CKA_LABEL) for handle in found}
-    ours = [handle for handle, told in shown.items() if told == want]
-    others = [handle for handle in ours if handle not in known]
+    others = [h for h, told in shown.items() if h not in known and _reads_as(told, want)]
     if others:
         told = told_before_a_failure(rs, others[0], attribute)
-        destroy_labeled(rs.raw, rs.sh, others, want)
+        for handle in others:
+            destroy_labeled(rs.raw, rs.sh, [handle], shown[handle] or want)
         if attribute == CKA_LABEL or isinstance(told, (bytes, str)):  # may be the key itself
             return "the object exists"
         value = "not readable" if told is None else told
         return f"the object exists, and its {_name(attribute)} is {value}"
-    if not known:
-        return None if shown else ""
-    return "" if known[0] in shown and set(shown) <= set(known) else None
+    if set(shown) <= set(known) and (not known or known[0] in shown):
+        return ""
+    # A search may give a known object under a new handle: only one more than those is new.
+    if len(shown) > len(known) and _search_obeys(rs):
+        return "a search for the label of the refused call finds an object that nothing else made"
+    return None
 
 
-def label_of(rs: Any, handle: int) -> bytes | None:
-    """How the label reads, for the ``seen`` of a look after the forbidden call."""
+def _search_obeys(rs: Any) -> bool:
+    """Whether a search for a label that nobody has finds nothing, so that a find is a proof."""
+    nobodys = LABEL_PREFIX + secrets.token_hex(8).encode()
     try:
-        return read_or_none(rs.raw, rs.sh, handle, CKA_LABEL)
-    except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
-        return None
+        return not find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: nobodys}))
+    except (CkrAssertionError, AttributeError):  # refused, or there is no search
+        return False
 
 
-def is_gone(rs: Any, handle: int, label: str | bytes, seen: bytes | None) -> str | None:
+def is_gone(rs: Any, handle: int, label: str | bytes, seen: LabelBefore) -> str | None:
     """`Look` for the effect of a refused C_DestroyObject on the object with ``label``.
 
-    ``seen`` is `label_of` before that call. The handle of a dead object may still answer, so
-    only the same label is a proof, or without any label a search that finds the object by it.
+    ``seen`` is `label_before` that call. The handle of a dead object may still answer, even with
+    the same label. So the search that found the object before is asked again, and only if there
+    was none is the same label taken for a proof.
     """
-    want = label.encode() if isinstance(label, str) else label
     try:
         read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL])
         told = read_or_none(rs.raw, rs.sh, handle, CKA_LABEL)
@@ -311,11 +368,12 @@ def is_gone(rs: Any, handle: int, label: str | bytes, seen: bytes | None) -> str
         return "the object does not exist any more" if exc.rv == CKR_OBJECT_HANDLE_INVALID else None
     except AttributeError:  # there is no C_GetAttributeValue
         return None
-    if told != seen:
+    still = _is_found(rs, rs.sh, handle, CKA_LABEL, seen.finds[0]) if seen.finds else None
+    if still is False:
+        return "a search for its label does not find the object any more"
+    if told != seen.told or (told and not told.startswith(_bytes(label))):
         return None
-    if told:
-        return "" if told.startswith(want) else None
-    return "" if _is_found(rs, rs.sh, handle, CKA_LABEL, want) else None
+    return "" if still or (told and not seen.finds) else None
 
 
 def gives_another_result(use: Callable[[], bytes], before: bytes | None) -> str | None:
