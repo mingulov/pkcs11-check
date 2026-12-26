@@ -15,8 +15,8 @@ from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.cli.info_cmd import InfoQueryError, _local_text, _progress, _run_isolated
 from pkcs11_check.core.loader import load_module
 from pkcs11_check.core.slot_observation import Outcome, Report, Slot, observe
-from pkcs11_check.core.target_binding import select_by_uri
-from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
+from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
+from pkcs11_check.raw.bootstrap import slot_positions
 
 console = Console()
 errors = Console(stderr=True)
@@ -28,11 +28,7 @@ def _watch(module: str, interface: str, slot: int, uri: str | None, seconds: int
     """Runs in a process of its own."""
     raw = load_module(Path(module), interface=interface).raw
     try:
-        positions = slot_positions(raw)
-        if uri is not None:
-            slot, _ = select_by_uri(raw, positions, uri)
-        slot_id = resolve_slot_id(positions, slot)
-        assert slot_id is not None
+        _, slot_id = choose_slot(raw, slot_positions(raw), slot, uri)
         return observe(
             raw,
             slot_id,
@@ -97,9 +93,9 @@ def slot_events_command(
             timeout=seconds + _SPARE_SECONDS,
             observe=show,
         )
-    except InfoQueryError as exc:
+    except (InfoQueryError, WrongSlotError) as exc:
         errors.print(f"[red]Error:[/red] {_local_text(str(exc))}", soft_wrap=True)
-        raise typer.Exit(code=3) from None
+        raise typer.Exit(code=2 if isinstance(exc, WrongSlotError) else 3) from None
     if output == "json":
         typer.echo(json.dumps(report.as_json(), indent=2))
     else:

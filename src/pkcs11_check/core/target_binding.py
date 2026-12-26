@@ -24,7 +24,12 @@ from typing import Any
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.pkcs11_uri import Pkcs11URI, URIError, parse_pkcs11_uri
 from pkcs11_check.core.target_selection import SlotObservation, TargetSelectionError, resolve_uri
-from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, target_not_confirmed
+from pkcs11_check.raw.bootstrap import (
+    TARGET_BINDING_ENV,
+    UnconfirmedSlotListError,
+    resolve_slot_id,
+    target_not_confirmed,
+)
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.struct_evidence import observe_structure
 from pkcs11_check.raw.types_std import CK_SLOT_INFO, CK_TOKEN_INFO, CKR_OK
@@ -140,6 +145,34 @@ def select_by_uri(raw: Any, positions: Sequence[int | None], uri_text: str) -> t
             "unconfirmed", "The token label and serial number could not be confirmed"
         )
     return index, identity
+
+
+class WrongSlotError(ValueError):
+    """The options name no token of the module, or more than one: a mistake of the user."""
+
+
+def choose_slot(
+    raw: Any, positions: Sequence[int | None], slot: int, uri_text: str | None
+) -> tuple[int, int]:
+    """Return (slot position, slot ID) for ``--slot`` and ``--uri``.
+
+    A module that does not say which slots or tokens it has raises another error than
+    ``WrongSlotError``, so a command can tell the two apart in its exit code.
+    """
+    try:
+        if uri_text is not None:
+            slot, _ = select_by_uri(raw, positions, uri_text)
+        slot_id = resolve_slot_id(positions, slot)
+    except UnconfirmedSlotListError:
+        raise
+    except TargetSelectionError as exc:
+        if exc.code == "unconfirmed":
+            raise
+        raise WrongSlotError(str(exc)) from None
+    except (ValueError, IndexError) as exc:
+        raise WrongSlotError(str(exc)) from None
+    assert slot_id is not None  # `resolve_slot_id` refuses a position without an ID.
+    return slot, slot_id
 
 
 def encode_binding(uri: str, module: Path, slot_index: int, raw_id: int, identity: str) -> str:

@@ -25,8 +25,8 @@ from pkcs11_check.core.leftovers import (
     look_on_token,
 )
 from pkcs11_check.core.loader import load_module
-from pkcs11_check.core.target_binding import select_by_uri
-from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
+from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
+from pkcs11_check.raw.bootstrap import slot_positions
 
 console = Console()
 errors = Console(stderr=True)
@@ -38,11 +38,7 @@ def _look(
     """Runs in a process of its own. A text says that the token did not take the PIN."""
     raw = load_module(Path(module), interface=interface).raw
     try:
-        positions = slot_positions(raw)
-        if uri is not None:
-            slot, _ = select_by_uri(raw, positions, uri)
-        slot_id = resolve_slot_id(positions, slot)
-        assert slot_id is not None
+        _, slot_id = choose_slot(raw, slot_positions(raw), slot, uri)
         return look_on_token(raw, slot_id, pin, tell=partial(_progress, "found"), **how)
     except LoginRefusedError as exc:
         return str(exc)
@@ -116,6 +112,8 @@ def cleanup_command(
             timeout=timeout,
             observe=show,
         )
+    except WrongSlotError as exc:
+        raise _fail(str(exc), 2) from None
     except InfoQueryError as exc:
         raise _fail(f"{exc}; objects shown before that: {len(told)}", 3) from None
     if isinstance(result, str):
