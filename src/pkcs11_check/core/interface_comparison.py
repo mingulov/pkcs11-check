@@ -23,6 +23,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.call_counters import current_bucket, record_call, record_return
 from pkcs11_check.core.loader import (
     InterfaceDiscovery,
     P11Module,
@@ -151,32 +152,35 @@ class Exports:
     """The functions that a library exports, which may be called before C_Initialize."""
 
     def __init__(self, path: str) -> None:
-        path = str(Path(path).absolute())
+        self._path = path = str(Path(path).absolute())
         directory = windows_dll_directory(path)
         if directory is not None and sys.platform == "win32":
             self._directory = os.add_dll_directory(directory)
         self._library = ctypes.CDLL(path)
 
-    def _function(self, name: str, *arguments: Any) -> Any:
+    def _call(self, name: str, types: tuple[Any, ...], *arguments: Any) -> int:
         function = getattr(self._library, name)
-        function.restype, function.argtypes = CK_RV, list(arguments)
-        return function
+        function.restype, function.argtypes = CK_RV, list(types)
+        bucket = current_bucket()
+        record_call(name, bucket=bucket, module=self._path)
+        rv = int(function(*arguments))
+        record_return(name, rv, bucket=bucket, module=self._path)
+        return rv
 
     def available_function_names(self) -> set[str]:
         name = "C_GetInterfaceList"
         return {name} if hasattr(self._library, name) else set()
 
     def C_GetInterfaceList(self, out: Any, count: Any) -> int:  # noqa: N802
-        call = self._function("C_GetInterfaceList", CK_INTERFACE_PTR, CK_ULONG_PTR)
-        return int(call(out, count))
+        return self._call("C_GetInterfaceList", (CK_INTERFACE_PTR, CK_ULONG_PTR), out, count)
 
     def C_GetInterface(self, name: Any, version: Any, out: Any, flags: int) -> int:  # noqa: N802
         types = (CK_UTF8CHAR_PTR, CK_VERSION_PTR, CK_INTERFACE_PTR_PTR, CK_FLAGS)
-        call = self._function("C_GetInterface", *types)
-        return int(call(ctypes.cast(name, CK_UTF8CHAR_PTR), version, out, flags))
+        text = ctypes.cast(name, CK_UTF8CHAR_PTR)
+        return self._call("C_GetInterface", types, text, version, out, flags)
 
     def C_GetFunctionList(self, out: Any) -> int:  # noqa: N802
-        return int(self._function("C_GetFunctionList", CK_FUNCTION_LIST_PTR_PTR)(out))
+        return self._call("C_GetFunctionList", (CK_FUNCTION_LIST_PTR_PTR,), out)
 
 
 class _StepError(Exception):
