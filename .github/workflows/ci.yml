@@ -312,7 +312,7 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       - name: Install SoftHSM2 for Windows + provision a token
         if: matrix.part == 1
         shell: pwsh

@@ -1035,6 +1035,10 @@ _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the C library's mmap; no PKCS#11 module",
     ),
+    ("testcases/_probes/large_output_buffer.py", "_pages_in_memory"): (
+        1,
+        "the C library's mincore; no PKCS#11 module",
+    ),
     ("testcases/_probes/raw_session.py", "_load_cdll"): (
         1,
         "the caller wraps: probe_main_raw applies _CountingCDLL",

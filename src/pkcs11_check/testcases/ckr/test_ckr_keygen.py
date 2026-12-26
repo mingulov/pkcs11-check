@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
 from pkcs11_check.testcases._usable_sizes import AES, EC, normal_size
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_KEYGEN, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import (
@@ -200,7 +201,6 @@ class TestGenerateKeyErrors:
     def test_bad_key_size_zero(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """AES key size 0 -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session
-        exp = CKR_KEYGEN["genkey_bad_size"]
         mech = mech_simple(CKM_AES_KEY_GEN)
         tmpl = template(attr_ulong(CKA_VALUE_LEN, 0))
         key = CK_OBJECT_HANDLE(0)
@@ -212,31 +212,15 @@ class TestGenerateKeyErrors:
             byref(key),
         )
         if rv == CKR_OK:
-            destroy_quietly(rs.raw, rs.sh, key.value)
-            if not exp.allow_success:
-                classify(
-                    "accepted_invalid",
-                    kind="policy",
-                    label="C_GenerateKey:AES-size-zero",
-                    operation="C_GenerateKey",
-                    mechanism="CKM_AES_KEY_GEN",
-                    actual=rv,
-                    summary="Should have rejected AES key size 0",
-                )
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "C_GenerateKey accepted AES key size 0",
-                ComplianceLevel.NOT_RECOMMENDED,
-                reference=exp.spec_ref,
-            )
-        else:
-            assert_ckr(exp, rv, ckr_strict)
+            try:
+                judge_accepted_aes_size(rs, key.value, 0)
+            finally:
+                destroy_quietly(rs.raw, rs.sh, key.value)
+        assert_ckr(CKR_KEYGEN["genkey_bad_size"], rv, ckr_strict)
 
     def test_bad_key_size_non_standard(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """AES key size 100 bits (not 128/192/256) -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session
-        exp = CKR_KEYGEN["genkey_bad_size"]
         mech = mech_simple(CKM_AES_KEY_GEN)
         # AES CKA_VALUE_LEN is in bytes; 100 bits ~= 12.5 bytes, use 13
         tmpl = template(attr_ulong(CKA_VALUE_LEN, 13))
@@ -249,26 +233,11 @@ class TestGenerateKeyErrors:
             byref(key),
         )
         if rv == CKR_OK:
-            destroy_quietly(rs.raw, rs.sh, key.value)
-            if not exp.allow_success:
-                classify(
-                    "accepted_invalid",
-                    kind="policy",
-                    label="C_GenerateKey:AES-size-non-standard",
-                    operation="C_GenerateKey",
-                    mechanism="CKM_AES_KEY_GEN",
-                    actual=rv,
-                    summary="Should have rejected AES key size 13 bytes (non-standard)",
-                )
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "C_GenerateKey accepted AES key size 13 bytes (non-standard)",
-                ComplianceLevel.NOT_RECOMMENDED,
-                reference=exp.spec_ref,
-            )
-        else:
-            assert_ckr(exp, rv, ckr_strict)
+            try:
+                judge_accepted_aes_size(rs, key.value, 13)
+            finally:
+                destroy_quietly(rs.raw, rs.sh, key.value)
+        assert_ckr(CKR_KEYGEN["genkey_bad_size"], rv, ckr_strict)
 
     def test_template_inconsistent(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """SENSITIVE=False + EXTRACTABLE=False -> CKR_TEMPLATE_INCONSISTENT.

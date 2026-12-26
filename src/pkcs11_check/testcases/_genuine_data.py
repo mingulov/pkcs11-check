@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from pkcs11_check.classification import fail_as, record_as
+from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
@@ -36,7 +36,7 @@ _DECRYPT = frozenset(
     | {"C_DecryptDigestUpdate", "C_DecryptVerifyUpdate"}
 )
 _UNWRAP = frozenset({"C_UnwrapKey", "C_UnwrapKeyAuthenticated", "C_DecapsulateKey"})
-_VERIFY = frozenset(
+GETS_A_SIGNATURE = frozenset(
     {"C_Verify", "C_VerifyFinal", "C_VerifyRecover", "C_VerifyMessage", "C_VerifyMessageNext"}
     # The start of this one already gets the signature.
     | {"C_VerifySignatureInit", "C_VerifySignatureUpdate"}
@@ -86,13 +86,37 @@ def calls_data_invalid(exc: BaseException, *, holds_valid_key: bool = False) -> 
     if not isinstance(exc, CkrAssertionError):
         return False
     function = exc.called or exc.operation
-    if function in _VERIFY:
+    if function in GETS_A_SIGNATURE:
         return exc.rv in _BAD_SIGNATURE
     if function in _DECRYPT:
         return exc.rv in _BAD_CIPHERTEXT | _OR_NO_SUCH_KEY
     if function in _UNWRAP:
         return exc.rv in _BAD_CIPHERTEXT or (holds_valid_key and exc.rv in _OR_NO_SUCH_KEY)
     return function is None and exc.rv in _BAD_CIPHERTEXT
+
+
+def may_be_refused(exc: BaseException) -> None:
+    """Note that the module may refuse the request of ``exc``, or has to.
+
+    Another request, a valid one, may have worked before with the same mechanism, kind of key
+    and size. That shows nothing about this one, so no refusal of it is a contradiction. The
+    verdict on a poor code then does not depend on the order of the tests. Call it before the
+    record is made, and never for a request that has to work.
+    """
+    if isinstance(exc, CkrAssertionError):
+        exc.wanted_ok = False
+
+
+def xfail_poor_code(exc: BaseException, *, label: str, **fields: Any) -> None:
+    """An expected failure if a request that has to be refused got CKR_GENERAL_ERROR.
+
+    The refusal is right and only the code is poor. Every other code goes on to the caller.
+    """
+    if isinstance(exc, CkrAssertionError) and exc.rv == CKR_GENERAL_ERROR:
+        may_be_refused(exc)
+        fields = {"operation": exc.called or exc.operation, **fields}
+        summary = f"{label}: refused with CKR_GENERAL_ERROR, which does not say why"
+        xfail_as("nonspec_reject", label=label, actual=exc.rv, summary=summary, **fields)
 
 
 def verdict_text(exc: CkrAssertionError) -> str:

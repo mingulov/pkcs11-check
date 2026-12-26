@@ -57,14 +57,12 @@ def test_no_literal_discrimination_legs() -> None:
     exercises the classifier's branches with no module). All product callers
     pass observed values and stay clean.
     """
-    allow = {"test_classify_discrimination.py"}
+    allow = {TESTS / "test_classify_discrimination.py"}
     pat = re.compile(
         r"classify_discrimination\([^)]*\b(valid_accepted|invalid_outcome)\s*=\s*(True|False)\b"
     )
     bad = [
-        _rel(p)
-        for p in _files()
-        if p.name not in allow and pat.search(p.read_text(encoding="utf-8"))
+        _rel(p) for p in _files() if p not in allow and pat.search(p.read_text(encoding="utf-8"))
     ]
     assert not bad, f"classify_discrimination called with a literal leg (masking smell): {bad}"
 

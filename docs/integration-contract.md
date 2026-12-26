@@ -570,6 +570,16 @@ has an `INCOMPLETE` line that counts the tests without a final result, and
 the result is followed by `(incomplete run)`. The exit code does not change.
 `--verbose` affects text only; the JSON shape is fixed.
 
+Both files are checked for `contract_version` before anything is compared. A file
+without the key (written before the stamp) and a file with `"1"` can be compared, in
+any combination. Any other value or type (`"2"`, `1`, `""`, `null`) is an input error,
+also when both files have the same one: exit 2, with `--no-fail` too, no verdict, and a
+message that names what each file has (with `--output json` in the
+`{"status": "error", "errors": [...]}` envelope). Earlier versions ignored the key.
+`differential` has the same rule for the `results.json` beside each report log, also with
+`--allow-unverified-provenance`, `merge-shards` for each shard, and
+`pkcs11-check-report` for each `--results-json`.
+
 JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
@@ -680,7 +690,7 @@ be added but existing keys keep their meaning.
 ### Which run a file is from
 `results.json`, `quality.json` and the `ProvenanceReport` record of `report.jsonl` have
 `run_ids`: the IDs of the calls of `pkcs11-check test` that ran the tests. An ordinary run has
-one. A `--resume` adds its own if it ran at least one test unit, and none if it only wrote the
+one. A `--resume` adds its own with its first result, and none if it only wrote the
 reports again. A merge has those of all shards. Files with different lists are from different
 runs and must not be read together, even if the framework and the module were the same.
 
@@ -691,6 +701,14 @@ from an earlier release, still has the `run_id` of its `CallCountersReport` reco
 
 If a shard has no `report.jsonl`, or one without an ID, the merged results name its runs also in
 `run_ids_not_in_report`. The merged log then has all the other IDs of `run_ids`.
+
+`merge-shards` refuses a shard whose `results.json` and `report.jsonl` name different runs
+(exit 2, nothing is written), and `differential` refuses such a pair too, also with
+`--allow-unverified-provenance`. If one of the two files does not name its run, both commands
+go on and say so. The merged files then have `"run_pairs_unproven": true`: although they
+belong together, nothing proves it for the files of at least one shard. The key is absent
+otherwise, and a merge of merged files keeps it. No output may be a link to an input, or another
+name of it: `merge-shards`, `evidence-export` and the artifact audit then exit 2 and write nothing.
 
 ### Provenance
 For ordinary (non-planned) runs the CLI records what was tested
@@ -754,7 +772,7 @@ spelling only (see the version-stamp gate below).
   prints the pinned `commit` in its place. An incomplete receipt leaves only
   `fetched_commit`. A resumed isolated run describes the data its results came
   from, not the data there at resume time: the run state records the commits of
-  each invocation that ran tests (`data_used`). Where they differ from the
+  each invocation that has a result (`data_used`). Where they differ from the
   receipt on disk, `fetched` is left out and `fetched_commit` names the one
   commit, or `used_commits` lists them all (`null`: not recorded, as for results
   of a state file from an earlier release). An empty `used_commits` means the
@@ -767,7 +785,7 @@ spelling only (see the version-stamp gate below).
   commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
   one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin, which is not checked),
   `git-describe`, or `package`. It names the version that ran the tests: the run
-  state records that of each invocation that ran tests (`versions_used`). If a
+  state records that of each invocation that has a result (`versions_used`). If a
   `--resume` with another version only wrote the reports again, `written_by` names
   that one in the same form. If several versions ran tests, or the version of
   some results is not recorded (`null`, as after a resume from a state file of an
@@ -822,11 +840,10 @@ recorded digest against a nonempty pinned digest is stale.
 
 Merge rules (merge-time behavior, distinct from assembly-time rules above):
 
-- Version-stamp gate: an absent key, explicit `null`, or `""` on a real shard
-  all count as legacy votes, and the literal string `"legacy"` casts a legacy
-  vote too; any other nonempty string disagrees with the legacy vote, while
-  unanimous non-legacy strings agree with each other. More than one distinct
-  vote raises and the merge is rejected, as does any other non-string value.
+- Version-stamp gate: an absent key on a real shard counts as a legacy vote.
+  Any value other than `"1"` rejects the merge, also when all shards have the
+  same one (exit 2, nothing is written). Shards with `"1"` and shards without
+  the key do not merge with each other.
   The two synthetic shapes abstain before the stamp is read (the
   evidence-less missing-shard payload and JSONL salvage reconstructions --
   an exhaustive list); the final merge omits the stamp when no non-legacy
@@ -838,7 +855,11 @@ Merge rules (merge-time behavior, distinct from assembly-time rules above):
   -- base identity (including `present`), optional leaves, or selection
   values (version-vote disagreement rejects at the prior stamp gate) --
   merge raises and the merge is rejected; disagreement never silently picks
-  a winner.
+  a winner. The message names the fields that differ and, for `framework`, the
+  versions of each shard. A shard that was started with one version and resumed
+  with another has the results of both, so it merges only with shards that have
+  the same `used_versions`, and not with a shard that ran with the later version
+  alone. Run it again without `--resume`, with the version of the other shards.
 - The `status: mixed` marker covers only the some-missing case: the shards
   carrying provenance agree, but at least one merged payload carries no
   provenance at all (neither synthetic shape carries one). The

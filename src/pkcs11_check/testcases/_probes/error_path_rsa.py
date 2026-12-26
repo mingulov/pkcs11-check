@@ -390,7 +390,7 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             return
 
         bad_sig = bytearray(sig)
-        bad_sig[0] ^= 0x01
+        bad_sig[-1] ^= 0x01  # the first byte could lift it above the modulus
         data = b"test data for verification"
         mech = CK_MECHANISM()
         mech.mechanism = CKM_SHA256_RSA_PKCS

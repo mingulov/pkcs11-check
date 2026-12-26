@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from pkcs11_check.core._file_replace import UNENCODABLE
+from pkcs11_check.core._file_replace import UNENCODABLE, output_problem
 from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.report_log import (
@@ -53,7 +53,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
 )
-from pkcs11_check.provenance import known_run_ids, same_runs, versions_used
+from pkcs11_check.provenance import known_run_ids, same_runs, unknown_contract, versions_used
 from pkcs11_check.report import health
 from pkcs11_check.report.correlate import correlate, enrich
 from pkcs11_check.report.extract import (
@@ -264,6 +264,8 @@ def _read_results_payload(provider: str, path: Path) -> tuple[dict[str, Any] | N
         return None, f"provider {provider!r}: results-json {str(path)!r} is not valid JSON"
     if not isinstance(payload, dict):
         return None, (f"provider {provider!r}: results-json {str(path)!r} must be a JSON object")
+    if (problem := unknown_contract(payload)) is not None:
+        return None, f"provider {provider!r}: results-json {str(path)!r}: {problem}"
     return payload, None
 
 
@@ -551,7 +553,6 @@ def _output_name_problem(
     if len(planned) > len(_provider_file_names("")):
         planned += [(name, "the overview of all providers") for name in _OVERVIEW_FILES]
     seen: dict[str, list[tuple[str, str]]] = {}
-    sources = [path for path in inputs if path.exists()]
     for name, owner in planned:
         folded = unicodedata.normalize("NFD", name).upper().casefold()
         alike = seen.setdefault(unicodedata.normalize("NFD", folded), [])
@@ -559,11 +560,7 @@ def _output_name_problem(
             if name == other or _one_file_for_both(out_dir, other, name):
                 return f"{other_owner} and {owner} would both write {str(out_dir / name)!r}"
         alike.append((name, owner))
-        target = out_dir / name
-        for source in sources:
-            if target.exists() and target.samefile(source):
-                return f"{owner} would overwrite the input {str(source)!r}"
-    return None
+    return output_problem((out_dir / name for name, _ in planned), inputs)
 
 
 def _write_provider(
@@ -732,6 +729,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.out)
     explicit_mi = Path(args.module_issues) if args.module_issues else None
     inputs = [*report_logs.values(), *results_jsons.values()]
+    inputs += [path.parent / "quality.json" for path in results_jsons.values()]
     if issues_file := explicit_mi or os.environ.get("PKCS11_CHECK_MODULE_ISSUES"):
         inputs.append(Path(issues_file))
     try:

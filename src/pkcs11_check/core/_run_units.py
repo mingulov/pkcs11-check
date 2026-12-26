@@ -71,6 +71,15 @@ class FileRunResult:
     cut_off: bool = False
 
 
+@dataclass(frozen=True)
+class RanBy:
+    """What the state says about its results as soon as this invocation has one."""
+
+    data_used: dict[str, list[str | None]] | None
+    versions_used: list[dict[str, Any] | None] | None
+    run_ids: list[str]
+
+
 @dataclass
 class FileRunState:
     """Persistent state for resumable isolated runs."""
@@ -113,6 +122,8 @@ class FileRunState:
     run_ids: list[str] = field(default_factory=list)
     # The versions of pkcs11-check of these invocations (None: not recorded), as `data_used`.
     versions_used: list[dict[str, Any] | None] | None = field(default_factory=list)
+    # Not saved. An invocation that ends before its first result has no part in the results.
+    ran_by: RanBy | None = None
     # The files and options that chose the tests of the run, see cli/_resume.py. None if
     # the state is from an earlier release.
     choice: dict[str, Any] | None = None

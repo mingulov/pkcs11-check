@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import unquote
@@ -128,7 +129,7 @@ def test_an_input_is_never_overwritten(
         args += ["--report-log", f"other={_log(tmp_path / 'in', 'other')}"]
         before = _files(tmp_path)
     assert report.main(args) == 2
-    assert f"provider 'report' would overwrite the input {str(log)!r}" in capsys.readouterr().err
+    assert f"would overwrite the input {str(log)!r}" in capsys.readouterr().err
     assert _files(tmp_path) == before
 
 
@@ -137,3 +138,59 @@ def test_a_second_export_replaces_the_first_one(tmp_path: Path) -> None:
     first = _files(tmp_path / "out")
     assert _export(tmp_path, "demo", "other") == 0
     assert _files(tmp_path / "out") == first
+
+
+def _link(link: Path, target: Path, kind: str) -> None:
+    try:
+        if kind == "hard":
+            os.link(target, link)
+        else:
+            link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"this system makes no such link here: {exc}")
+
+
+@pytest.mark.parametrize("kind", ["symbolic", "hard"])
+@pytest.mark.parametrize("name", ["_index.md", "demo.md", "demo.fail.md", "demo.jsonl"])
+@pytest.mark.parametrize("source", ["results.json", "quality.json", "run0-log.jsonl"])
+def test_a_link_in_the_output_folder_does_not_lead_to_an_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], source: str, name: str, kind: str
+) -> None:
+    logs = [_log(tmp_path, "run0"), _log(tmp_path, "run1")]
+    for each in ("results.json", "quality.json"):
+        (tmp_path / each).write_text("{}", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    _link(out / name, tmp_path / source, kind)
+    before = _files(tmp_path)
+    args = ["--out", str(out), "--results-json", f"demo={tmp_path / 'results.json'}"]
+    args += ["--report-log", f"demo={logs[0]}", "--report-log", f"other={logs[1]}"]
+    assert report.main(args) == 2
+    assert "would overwrite the input" in capsys.readouterr().err
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["there", "dangling"])
+@pytest.mark.parametrize("target", ["other.md", "_index.md", "demo.fail.md"])
+def test_two_outputs_are_never_one_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], target: str, there: bool
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    if there:
+        (out / target).write_text("from an earlier run", encoding="utf-8")
+    _link(out / "demo.md", out / target, "symbolic")
+    before = _files(out)
+    assert _export(tmp_path, "demo", "other") == 2
+    assert "are the same file" in capsys.readouterr().err
+    assert _files(out) == before
+
+
+def test_other_links_in_the_output_folder_are_followed(tmp_path: Path) -> None:
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere.md"
+    out.mkdir()
+    elsewhere.write_text("old", encoding="utf-8")
+    _link(out / "demo.md", elsewhere, "symbolic")
+    for _ in range(2):
+        assert _export(tmp_path, "demo") == 0
+    assert "# demo - conformance report" in elsewhere.read_text(encoding="utf-8")

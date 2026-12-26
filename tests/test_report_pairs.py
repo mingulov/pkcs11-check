@@ -169,3 +169,45 @@ def test_a_resumed_run_belongs_together(tmp_path: Path) -> None:
     earlier = _run(tmp_path / "earlier", "run-1")
     assert _export(tmp_path / "out", demo=(run, run)) == 0
     assert _export(tmp_path / "out", demo=(run, earlier)) == 2
+
+
+@pytest.mark.parametrize("version", ["2", "", None, 1])
+def test_results_of_an_unknown_contract_are_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: object
+) -> None:
+    run = _run(tmp_path / "one", "run-1")
+    payload = json.loads((run / "results.json").read_text(encoding="utf-8"))
+    (run / "results.json").write_text(
+        json.dumps({**payload, "contract_version": version}), encoding="utf-8"
+    )
+    assert _export(tmp_path / "out", demo=(run, run)) == 2
+    error = capsys.readouterr().err
+    assert "provider 'demo'" in error and f"contract_version {version!r} is not known" in error
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_results_of_the_known_contract_and_older_ones_are_read(tmp_path: Path, known: bool) -> None:
+    run = _run(tmp_path / "one", "run-1")
+    payload = json.loads((run / "results.json").read_text(encoding="utf-8"))
+    payload.pop("contract_version", None)
+    if known:
+        payload["contract_version"] = "1"
+    (run / "results.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert _export(tmp_path / "out", demo=(run, run)) == 0
+
+
+def test_a_merge_does_not_prove_what_a_part_did_not(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = _run(tmp_path / "old")
+    lines = (old / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+    text = "".join(json.dumps({**each, "run_ids": ["run-1"]}) + "\n" for each in records)
+    (old / "report.jsonl").write_text(text, encoding="utf-8")
+    merged = tmp_path / "merged"
+    merge_shard_dirs([old], merged)
+    capsys.readouterr()
+    assert _export(tmp_path / "out", demo=(merged, merged)) == 0
+    assert "nothing proves that" in capsys.readouterr().err
+    assert "NOT PROVEN" in (tmp_path / "out" / "demo.md").read_text(encoding="utf-8")

@@ -124,9 +124,7 @@ def test_the_first_use_of_a_command_does_not_fix_its_width(
     assert str(missing) in result.output
 
 
-def test_cli_tests_use_the_plain_runner() -> None:
-    """A stock runner brings back both traps, so new files may not import it."""
-    tests = Path(__file__).resolve().parent
+def _stock_runner_users(tests: Path) -> list[str]:
     allowed = {
         "_plain_cli_runner.py",
         Path(__file__).name,
@@ -134,9 +132,10 @@ def test_cli_tests_use_the_plain_runner() -> None:
         "test_disabled_owner_roundtrip.py",
     }
     offenders = []
-    for path in sorted(tests.glob("*.py")):
+    for path in sorted(tests.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if path.name in allowed or ".testing import" not in text or "CliRunner" not in text:
+        name = path.relative_to(tests).as_posix()
+        if name in allowed or ".testing import" not in text or "CliRunner" not in text:
             continue
         for node in ast.walk(ast.parse(text)):
             if (
@@ -144,5 +143,10 @@ def test_cli_tests_use_the_plain_runner() -> None:
                 and node.module in {"typer.testing", "click.testing"}
                 and any(alias.name == "CliRunner" for alias in node.names)
             ):
-                offenders.append(f"{path.name}:{node.lineno}")
-    assert offenders == []
+                offenders.append(f"{name}:{node.lineno}")
+    return offenders
+
+
+def test_cli_tests_use_the_plain_runner() -> None:
+    """A stock runner brings back both traps, so new files may not import it."""
+    assert _stock_runner_users(Path(__file__).resolve().parent) == []

@@ -175,7 +175,59 @@ def test_a_merge_takes_the_run_from_the_report_if_the_results_are_old_or_lost(
     (lost / "results.json").unlink()
     merged = tmp_path / "merged"
     merge_shard_dirs([old, lost], merged)
-    _agree(merged, "run-1", "run-2")
+    assert _load(merged / "results.json")["run_ids"] == ["run-1", "run-2"]
+
+
+def _merge_error(shards: list[Path], out: Path) -> str:
+    with pytest.raises(ValueError) as caught:
+        merge_shard_dirs(shards, out)
+    assert not out.exists()
+    return str(caught.value)
+
+
+def test_a_shard_with_files_of_two_runs_is_not_merged(run: _Runs, tmp_path: Path) -> None:
+    good, one, other = run("good", "run-0"), run("one", "run-1"), run("other", "run-2")
+    (one / "report.jsonl").write_bytes((other / "report.jsonl").read_bytes())
+    error = _merge_error([good, one], tmp_path / "merged")
+    assert "different runs" in error and str(one) in error
+
+
+@pytest.mark.parametrize("name", ["results.json", "report.jsonl"])
+def test_a_merge_keeps_the_doubt_about_a_pair(run: _Runs, tmp_path: Path, name: str) -> None:
+    """One file of a shard does not name its run, so nothing proves that they belong together."""
+    good, old = run("good", "run-0"), run("old", "run-1")
+    lines = (old / name).read_text(encoding="utf-8")
+    if name == "results.json":
+        payload = json.loads(lines)
+        del payload["run_ids"]
+        text = json.dumps(payload)
+    else:
+        records = [json.loads(line) for line in lines.splitlines()]
+        text = "".join(
+            json.dumps({k: v for k, v in each.items() if k != "run_ids"}) + "\n" for each in records
+        )
+    (old / name).write_text(text, encoding="utf-8")
+    merged, again = tmp_path / "merged", tmp_path / "again"
+    merge_shard_dirs([good, old], merged)
+    merge_shard_dirs([merged, run("more", "run-2")], again)
+    for out, more in ((merged, []), (again, ["run-2"])):
+        log = extract_run_ids_from_jsonl(out / "report.jsonl")
+        for each in ("results.json", "quality.json"):
+            payload = _load(out / each)
+            assert payload["run_ids"] == ["run-0", "run-1", *more]
+            assert payload["run_pairs_unproven"] is True
+            assert same_runs(payload, log) is None
+            assert same_runs(payload, ["run-9"]) is False
+
+
+def test_a_merge_of_proven_or_incomplete_shards_has_no_doubt(run: _Runs, tmp_path: Path) -> None:
+    """Without one of the files there is no pair; the merge says that it is not there."""
+    shards = [run("one", "run-1"), run("two", "run-2"), run("three", "run-3")]
+    (shards[1] / "report.jsonl").unlink()
+    (shards[2] / "results.json").unlink()
+    merged = tmp_path / "merged"
+    assert "run_pairs_unproven" not in merge_shard_dirs(shards, merged)
+    _agree(merged, "run-1", "run-2", "run-3")
 
 
 def test_one_process_for_all_files_names_the_run_too(tmp_path: Path) -> None:

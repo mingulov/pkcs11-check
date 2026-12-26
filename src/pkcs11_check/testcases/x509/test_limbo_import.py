@@ -10,25 +10,31 @@ the others also get the subject, issuer and serial number, copied from it byte b
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_TRUSTED,
     CKA_VALUE,
+    CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._import_negotiation import RefusalCodes
+from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, left_with_label
 from pkcs11_check.testcases.conftest import (
     TRUSTED_USER_SET_REJECT_RVS,
     assert_correct,
-    is_known_error,
+    negative_rv_record,
 )
 from pkcs11_check.testcases.x509.conftest import (
     import_cert_raw,
@@ -47,6 +53,8 @@ pytestmark = [
 
 # After these the certificate is imported without CKA_TRUSTED.
 _TRUSTED_FLAG_REFUSALS = RefusalCodes((*TRUSTED_USER_SET_REJECT_RVS, CKR_USER_NOT_LOGGED_IN))
+# These may be about the flag: the import without it tells.
+_WITHOUT_A_REASON = (CKR_FUNCTION_FAILED, CKR_GENERAL_ERROR)
 
 _all_cases = load_limbo_testcases()
 
@@ -179,6 +187,7 @@ class TestLimboCertImport:
                 continue
 
             label = portable_label(f"{tc['id']}-ca-{i}")
+            own = new_label().decode()  # to find what this test made
             h = None
             try:
                 try:
@@ -186,20 +195,38 @@ class TestLimboCertImport:
                         rs,
                         der,
                         extra_attrs={
-                            CKA_LABEL: label,
+                            CKA_LABEL: own,
                             CKA_TOKEN: False,
                             CKA_TRUSTED: True,
                         },
                     )
                 except AssertionError as e:
-                    if is_known_error(e, _TRUSTED_FLAG_REFUSALS):
+                    if isinstance(e, CkrAssertionError) and (
+                        e.rv in _TRUSTED_FLAG_REFUSALS or e.rv in _WITHOUT_A_REASON
+                    ):
                         h = import_cert_raw(
                             rs,
                             der,
                             extra_attrs={
-                                CKA_LABEL: label,
+                                CKA_LABEL: own,
                                 CKA_TOKEN: False,
                             },
+                        )
+                        what = "import of a certificate with CKA_TRUSTED=TRUE by a user"
+                        if e.rv not in tuple(_TRUSTED_FLAG_REFUSALS):
+                            fail_if_it_happened(
+                                e.rv,
+                                function="C_CreateObject",
+                                label=what,
+                                happened=partial(left_with_label, rs, own, h, CKA_TRUSTED),
+                            )
+                        # The same certificate works without the flag, so it was about that.
+                        negative_rv_record(
+                            e.rv,
+                            _TRUSTED_FLAG_REFUSALS,
+                            label=what,
+                            kind="policy",
+                            operation="C_CreateObject",
                         )
                     else:
                         raise

@@ -37,12 +37,17 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import (
+    UNENCODABLE,
+    output_problem,
+    replace_when_free,
+    write_whole_text,
+)
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -109,6 +114,8 @@ from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
 
 _SUMMARY_KEYS = RESULT_OUTCOME_KEYS
+#: What a merge writes into its folder.
+_MERGED_FILES = ("report.jsonl", "results.json", "coverage.json", "quality.json")
 
 
 def _concat_jsonl(paths: list[Path], output_path: Path) -> frozenset[int]:
@@ -677,6 +684,7 @@ def _validate_selection_payloads(
 
 def _merged_shard_provenance(
     payloads: list[dict[str, Any]],
+    names: Sequence[str] = (),
 ) -> tuple[dict[str, Any] | None, bool]:
     """Decide merged provenance without borrowing identity (F-025).
 
@@ -696,12 +704,19 @@ def _merged_shard_provenance(
     compare under the same unknown-rule: two KNOWN values that differ
     (same archive, different selections) refuse (EX4).
     """
-    known = [p for _, p in provenance_mod.direct_shard_blocks(payloads, "provenance")]
+    owned = list(provenance_mod.direct_shard_blocks(payloads, "provenance"))
+    known = [p for _, p in owned]
     unknown = len(payloads) - len(known)
     if known:
-        first_key = provenance_mod.provenance_compare_key(known[0])
-        if any(provenance_mod.provenance_compare_key(p) != first_key for p in known[1:]):
-            raise ValueError("shard provenance differs; refusing to merge mismatched test inputs")
+        # Two folders can have the same name.
+        labels = [names[i] if i < len(names) else f"shard {i + 1}" for i, _ in owned]
+        if len(set(labels)) != len(labels):
+            labels = [
+                f"shard {i + 1} ({label})" for (i, _), label in zip(owned, labels, strict=True)
+            ]
+        difference = provenance_mod.shard_difference(dict(zip(labels, known, strict=True)))
+        if difference is not None:
+            raise ValueError(f"{difference}; refusing to merge mismatched test inputs")
         provenance_mod.check_optional_key_agreement(known)
         provenance_mod.check_test_data_include_agreement(known)
     if not known:
@@ -1493,6 +1508,9 @@ def _reject_output_alias(shard_dirs: list[Path], output_dir: Path) -> None:
                 f"merge output {output_dir} aliases its input shard dir "
                 f"{shard_dir}: refusing to overwrite raw evidence"
             )
+    names = (*_MERGED_FILES, "report.jsonl.tmp")
+    if (problem := output_problem((output_dir / name for name in names), shard_dirs)) is not None:
+        raise ValueError(f"nothing is written, because {problem}")
 
 
 def _lexists(path: Path) -> bool:
@@ -1579,6 +1597,8 @@ def _merge_shard_bundle(
     payloads: list[dict[str, Any]] = []
     coverage_dirs: list[Path] = []
     payload_sources: list[dict[str, int]] = []
+    unproven_pairs: list[str] = []
+    payload_names: list[str] = []
     files_per_shard: list[int] = []
     warnings: list[str] = []
     if expected_count is not None and len(shard_dirs) < expected_count:
@@ -1597,7 +1617,18 @@ def _merge_shard_bundle(
         if payload is None:
             files_per_shard.append(0)
             continue
+        report = (d if planned is None else planned[2]) / "report.jsonl"
+        if payload.get("synthetic") is not True and report.is_file():
+            same = provenance_mod.same_runs(payload, extract_run_ids_from_jsonl(report))
+            if same is False:
+                raise ValueError(
+                    f"results.json and report.jsonl in {d} are from different runs; "
+                    "copy both files of one run again"
+                )
+            if same is None:
+                unproven_pairs.append(d.name)
         payloads.append(payload)
+        payload_names.append(d.name)
         coverage_dirs.append(d if planned is None else planned[2])
         # This is the position in shards.dirs, not a basename (which
         # can repeat), a compressed run index, or the original CLI order
@@ -1633,7 +1664,7 @@ def _merge_shard_bundle(
 
     # Same gate as merge_results_payloads (shared helper, same verdict), run
     # before any output writes; a mixed merge also warns loudly here.
-    _, shard_provenance_mixed = _merged_shard_provenance(payloads)
+    _, shard_provenance_mixed = _merged_shard_provenance(payloads, payload_names)
     if shard_provenance_mixed:
         warnings.append(
             "shard provenance is mixed: some shards carry no provenance, so "
@@ -1718,6 +1749,12 @@ def _merge_shard_bundle(
         # artifacts untouched, and unrelated files are never disturbed.
         coverage_path.unlink(missing_ok=True)
 
+    if unproven_pairs:
+        print(
+            "[merge] note: nothing proves that results.json and report.jsonl are from the same "
+            f"run in: {', '.join(unproven_pairs)}",
+            file=sys.stderr,
+        )
     for warning in warnings:
         print(f"[merge] WARNING: {warning}", file=sys.stderr)
 
@@ -1745,6 +1782,8 @@ def _merge_shard_bundle(
         testcases_root=testcases_root,
         shard_dirs=coverage_dirs,
     )
+    if unproven_pairs:
+        merged["run_pairs_unproven"] = True
     # A shard names its runs in its results, or an older one only in its report.
     runs = provenance_mod.known_run_ids(
         [

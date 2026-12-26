@@ -17,7 +17,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
@@ -359,6 +359,14 @@ from pkcs11_check.core._run_units import (
     IsolationGranularity as IsolationGranularity,
 )
 from pkcs11_check.core._run_units import (
+    RanBy,
+    _failed_test_lines,
+    _incomplete_lines,
+    _report_counter_lines,
+    _reports_line,
+    _unit_totals_line,
+)
+from pkcs11_check.core._run_units import (
     RunnerGranularity as RunnerGranularity,
 )
 from pkcs11_check.core._run_units import (
@@ -369,13 +377,6 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._run_units import (
     _extract_option_value as _extract_option_value,
-)
-from pkcs11_check.core._run_units import (
-    _failed_test_lines,
-    _incomplete_lines,
-    _report_counter_lines,
-    _reports_line,
-    _unit_totals_line,
 )
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
@@ -500,6 +501,7 @@ from pkcs11_check.core.child_progress import (
     progress_file_for,
     running_test,
     settle,
+    timeout_exit_was_due,
 )
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
@@ -548,7 +550,7 @@ from pkcs11_check.provenance import (
     mixed_versions,
     note_data_used,
     note_version_used,
-    with_versions_used,
+    provenance_report,
 )
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
@@ -2299,9 +2301,14 @@ def _run_outer_tee(
         tee_kwargs["lane"] = lane
     if changed_pins.run_is_over(env):
         raise WorkerStoppedError  # the token has another PIN: the command says which
+    second_timer = False
     try:
         with lane.child_running() if lane is not None else nullcontext():
             tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
+        # The test held the interpreter lock, so the process could not report its time limit.
+        second_timer = (
+            tee_result[0] == 1 and report_path is not None and timeout_exit_was_due(report_path)
+        )
     except subprocess.TimeoutExpired:
         _append_process_observation(
             state,
@@ -2314,11 +2321,22 @@ def _run_outer_tee(
     finally:
         changed_pins.process_ended(env)
         if report_path is not None:
-            settle(report_path)
+            settle(report_path, timed_out=second_timer)
 
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
     captured_stderr = tee_result[2]
+    if second_timer and report_path is not None:
+        # The process could only write its stack, which does not say which test it was.
+        test = running_test(iter_report_log_records(report_path)) or target
+        notice = f"\n=== pkcs11-check: per-test timeout expired in {test} ===\n"
+        captured_stderr += notice
+        with suppress(OSError, ValueError):  # our own output is closed or full
+            if lane is not None:
+                lane.write(notice.encode())
+            else:
+                sys.stderr.write(notice)
+                sys.stderr.flush()
     if len(tee_result) > 3 and isinstance(tee_result[3], dict):
         # A provided verdict (mock oracle or real tee observation) is trusted.
         observation = tee_result[3]
@@ -2328,7 +2346,9 @@ def _run_outer_tee(
         observation = build_process_observation(target, role, 0, returncode)
     if _observation_claims_timeout(observation):
         pass
-    elif returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence():
+    elif second_timer or (
+        returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence()
+    ):
         # F-012 upgrade: the child exited 124 on its own with no timeout
         # verdict yet. Only positive watchdog evidence (the TimeoutExpired
         # record in its stream) promotes this to a timeout; a provider that
@@ -3115,7 +3135,9 @@ def _exit_code_for_no_pending_units(
                     attempt_history=state.attempt_history,
                     recovery_events=state.recovery_events,
                     collection_failure_path=collection_failure_sidecar_path(state_file),
-                    provenance_record=parent_provenance_record,
+                    provenance_record=provenance_report(
+                        parent_provenance_record["framework"], state.versions_used, state.run_ids
+                    ),
                 )
                 if wrote_report_jsonl or report_config.jsonl_path.exists():
                     coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
@@ -3400,7 +3422,9 @@ def _write_final_reports(
                     attempt_history=state.attempt_history,
                     recovery_events=state.recovery_events,
                     collection_failure_path=collection_failure_sidecar_path(state_file),
-                    provenance_record=parent_provenance_record,
+                    provenance_record=provenance_report(
+                        parent_provenance_record["framework"], state.versions_used, state.run_ids
+                    ),
                 )
                 if wrote_report_jsonl or report_config.jsonl_path.exists():
                     merged_details = _build_per_unit_details_from_record_sources(
@@ -3660,6 +3684,7 @@ def _run_isolated_pytest_units_impl(
     shard_binding: Any | None = None,
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
+    on_state_accepted: Callable[[], None] | None = None,
     target_binding: str | None = None,
     workers: Sequence[RunWorker] = (),
     choice: Mapping[str, Any] | None = None,
@@ -3679,6 +3704,9 @@ def _run_isolated_pytest_units_impl(
     durable at each publication point (no-pending + final-reports arms,
     before the secondaries): the CLI's explicit commit signal, replacing
     the (mtime, ino) inference on the runner path.
+
+    ``on_state_accepted`` is called when the saved state fits this run and before any
+    report is written; an exception from it ends the run like a state that does not fit.
 
     ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines
     (e.g. the reportlog plugin's tmp-path notice) from live display;
@@ -3862,6 +3890,14 @@ def _run_isolated_pytest_units_impl(
             state.module_snapshot = run_module_snapshot
         pending_units = units_remaining_for_resume(units, previous_state)
 
+    if on_state_accepted is not None:
+        try:
+            on_state_accepted()
+        except BaseException:
+            if counters_barrier_plan is not None:  # as above: a later resume needs them
+                _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
+            raise
+
     if units and resume and previous_state is not None and not state.process_observations_complete:
         state.process_observations = _hydrate_process_observations(
             state.process_observations,
@@ -3916,30 +3952,21 @@ def _run_isolated_pytest_units_impl(
     )
 
     if pending_units:
-        state.data_used = note_data_used(
-            state.data_used, provenance, earlier_results=bool(state.results)
+        earlier = bool(state.results)
+        state.ran_by = RanBy(
+            data_used=note_data_used(state.data_used, provenance, earlier_results=earlier),
+            versions_used=note_version_used(
+                state.versions_used, parent_provenance_record["framework"], earlier_results=earlier
+            ),
+            run_ids=known_run_ids([*state.run_ids, run_id_value]),
         )
-        state.versions_used = note_version_used(
-            state.versions_used,
-            parent_provenance_record["framework"],
-            earlier_results=bool(state.results),
-        )
-        state.run_ids = known_run_ids([*state.run_ids, run_id_value])
-        save_run_state(state_file, state)
-    # The report names the versions and the runs that ran its tests, which this one may not have.
-    parent_provenance_record = (
-        with_versions_used(parent_provenance_record, state.versions_used)
-        or parent_provenance_record
-    )
-    parent_provenance_record.pop("run_ids", None)
-    if state.run_ids:
-        parent_provenance_record["run_ids"] = state.run_ids
-    if resume and (versions := mixed_versions(state.versions_used)):
+    history = state.ran_by or state
+    if resume and (versions := mixed_versions(history.versions_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run are from different versions of "
             f"pkcs11-check: {', '.join(versions)}. The report names each one."
         )
-    if resume and (mixed := mixed_data_sets(state.data_used)):
+    if resume and (mixed := mixed_data_sets(history.data_used)):
         console.print(
             "[yellow]Warning:[/yellow] the results of this run use test data of "
             f"different commits: {', '.join(mixed)}. The report names each one."

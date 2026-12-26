@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.compliance import get_notes
 from pkcs11_check.raw.types_std import CK_ULONG, CKR_BUFFER_TOO_SMALL, CKR_OK
 from pkcs11_check.testcases import test_buffers as buffers
 from pkcs11_check.testcases._probes import ckr_raw_buffer as probe
@@ -263,3 +264,28 @@ def test_the_end_of_an_operation(
     else:
         with pytest.raises(verdict):
             run(None)
+
+
+@pytest.mark.parametrize(
+    ("version", "named", "noted"),
+    [
+        ("2.40", 48, True),
+        ("3.0", 48, True),
+        # The newer text allows it, and an unknown edition proves nothing.
+        ("3.1", 48, False),
+        ("3.2", 48, False),
+        (None, 48, False),
+        ("unknown", 48, False),
+        ("2.40", 32, False),
+    ],
+)
+def test_a_longer_length_is_a_note_for_an_older_edition(
+    version: str | None, named: int, noted: bool
+) -> None:
+    rs = SimpleNamespace(raw=SimpleNamespace(interface_version=version))
+    before = len(get_notes())
+    buffers._judge_length_after_a_small_buffer(rs, named, 32, "C_DigestFinal", "CKM_SHA256")
+    added = [note.description for note in get_notes()[before:]]
+    assert len(added) == noted
+    if noted:
+        assert f"the length {named} for 32 bytes. PKCS#11 {version} asks for the exact" in added[0]
