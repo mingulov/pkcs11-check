@@ -287,8 +287,11 @@ def _judge(
                     canonical(differences),
                     {"node": source["node"], "line": source["line"], "differences": differences},
                 )
-        if not exact and not other and profile_node(attempt["node"]) in nodes:
-            evidence.append(_unobserved(attempt))
+        if not exact and profile_node(attempt["node"]) in nodes:
+            missing = _unobserved(attempt)
+            # A case can measure several inputs. One that passed did not fail at this one.
+            if not other or missing["result"] != "no-observation":
+                evidence.append(missing)
     for ended in view["source"]["ended_early"]:
         if ended["node"] is not None and profile_node(ended["node"]) in nodes:
             source = {"node": ended["node"], "phase_lines": {"end": None}, "phases": {}}

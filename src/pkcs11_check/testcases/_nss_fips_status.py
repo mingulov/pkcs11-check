@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG_PTR,
     CK_VERSION,
     CKR_OK,
+    _CKStructure,
 )
 
 INTERFACE_NAME = b"Vendor NSS FIPS Interface"
@@ -33,7 +34,7 @@ _PATTERNS = (0xA5A5A5A5, 0x5A5A5A5A)
 type StatusQuery = Callable[[int, int, int], tuple[int, int | None]]
 
 
-class _Functions(ctypes.Structure):
+class _Functions(_CKStructure):  # the headers pack it on Windows like all others
     _fields_ = [("version", CK_VERSION), ("NSC_NSSGetFIPSStatus", ctypes.c_void_p)]
 
 
