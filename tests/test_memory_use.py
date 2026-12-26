@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mmap
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ def test_linux_counts_in_pages(
     assert memory_use._from_proc() == expected
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no ps")
+@pytest.mark.skipif(shutil.which("ps") is None, reason="no ps here, as in a small container")
 def test_ps_tells_the_same(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     usual = _now()
     monkeypatch.setattr(memory_use, "_STATM", tmp_path / "missing")
