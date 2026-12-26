@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_PIN_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases._changed_pin import run_null_pin_probe
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probe_key import used_a_real_key
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -403,6 +404,7 @@ class TestZeroLengthData:
             pub, priv = gen_rsa_keypair_or_xfail(
                 rs,
                 2048,
+                KeyUse.SIGN,
                 private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
                 public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             )

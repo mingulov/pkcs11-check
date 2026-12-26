@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,7 +28,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _key_pairs
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair, gen_rsa_keypair
+from pkcs11_check.testcases._probes import api_boundary as boundary_probe
 from pkcs11_check.testcases.conftest import gen_ec_keypair_or_xfail, gen_rsa_keypair_or_xfail
+from pkcs11_check.testcases.security import test_api_boundary as boundary
 
 _USES = {
     int(attr): use
@@ -273,3 +276,26 @@ def test_a_use_that_the_template_does_not_ask_for_is_a_mistake(module: _Module) 
     with pytest.raises(ValueError, match="WRAP"):
         gen_rsa_keypair(None, 1, 2048, KeyUse.WRAP)
     assert module.sent == []
+
+
+def test_the_empty_message_needs_a_key_for_signatures_only(
+    module: _Module, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The test and its probe each generate a pair, and neither of them decrypts."""
+    probed = SimpleNamespace(returncode=0, stdout="init_rv=0\nrv=0\n", stderr="")
+    monkeypatch.setattr(boundary, "run_probe", lambda *_a, **_k: probed)
+    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_a: None)
+    monkeypatch.setattr(boundary, "pin_from_config", lambda _config: None)
+    boundary.TestZeroLengthData().test_zero_length_data(
+        module, SimpleNamespace(module="module", slot=0), "sign", "RSA_PKCS", "CKM_RSA_PKCS"
+    )
+    assert module.uses == [_BOTH, {"sign"}]
+    raw = SimpleNamespace(
+        C_SignInit=lambda *_a: 0, C_Sign=lambda *_a: 0, C_DestroyObject=lambda *_a: 0
+    )
+    _key_pairs.reset_key_pair_cache()  # the probe is another process
+    boundary_probe._run_zero_length_rsa(
+        SimpleNamespace(raw=raw, sh=1),  # type: ignore[arg-type]
+        {"mech_name": "CKM_RSA_PKCS"},
+    )
+    assert module.uses[2:] == [_BOTH, {"sign"}]
