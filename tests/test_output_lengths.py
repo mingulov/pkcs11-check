@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import CKM_AES_CBC_PAD, CKM_AES_GCM, CKM_SHA256,
 from pkcs11_check.testcases import _subprocess_result
 from pkcs11_check.testcases._probes import _changing_threads, concurrent_sessions, mutex_workload
 from pkcs11_check.testcases._probes import session as probe_session
+from pkcs11_check.testcases.acvp.aes import base_runner_simple as monte_carlo
 
 _ASKED, _CLAIMED = 16, 5000
 
@@ -340,3 +341,20 @@ def test_no_test_case_cuts_an_output_in_silence() -> None:
     ]
     unchecked = [each for each in unchecked if each.split(":")[0] not in _CHECKED_ELSEWHERE]
     assert not unchecked, "use output_bytes() or fitting() of raw.recipes: " + ", ".join(unchecked)
+
+
+@pytest.mark.parametrize("claimed", [_CLAIMED, 300])
+def test_the_monte_carlo_loop_does_not_fall_back_without_a_word(claimed: int) -> None:
+    """Another right length may go back to single calls, but one above the buffer may not."""
+    rs = SimpleNamespace(raw=_Module(claimed), sh=7)
+    with pytest.raises(OutputLengthOverrunError, match=f"C_EncryptUpdate.*{claimed}"):
+        monte_carlo._mct_update_part(rs, "C_EncryptUpdate", _DATA)
+    with pytest.raises(OutputLengthOverrunError, match=f"C_EncryptFinal.*{claimed}"):
+        monte_carlo._mct_finish(rs, "C_EncryptFinal")
+
+    rs.raw.claimed = len(_DATA)
+    assert monte_carlo._mct_update_part(rs, "C_EncryptUpdate", _DATA) == bytes(len(_DATA))
+    assert not monte_carlo._mct_finish(rs, "C_EncryptFinal")
+    rs.raw.claimed = 0
+    assert monte_carlo._mct_update_part(rs, "C_EncryptUpdate", _DATA) is None
+    assert monte_carlo._mct_finish(rs, "C_EncryptFinal")

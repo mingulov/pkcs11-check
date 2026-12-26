@@ -52,6 +52,9 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_KEY_DERIVATION,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_DEVICE_REMOVED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
@@ -219,12 +222,14 @@ def _judge(destroyable: bool | None, rv: int, origin: str, what: str) -> None:
             summary=f"CKA_DESTROYABLE of {what} reads false although the test did not ask for "
             f"it, and the default is true; {answer}",
         )
-    if rv == CKR_OK or (destroyable is False and not is_undefined_ckr(rv)):
+    # No refusal, so never a right answer.
+    broken = rv in (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED)
+    if rv == CKR_OK or (destroyable is False and not broken and not is_undefined_ckr(rv)):
         return
     reads = "true" if destroyable else "false" if destroyable is False else "nothing"
     contradicts = destroyable and rv != CKR_FUNCTION_NOT_SUPPORTED
     record_as(
-        "self_contradiction" if contradicts else "not_operational",
+        "self_contradiction" if contradicts else "wrong_result" if broken else "not_operational",
         kind="lifecycle",
         label=f"C_DestroyObject for {what}",
         operation="C_DestroyObject",

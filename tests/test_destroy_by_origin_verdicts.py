@@ -137,6 +137,7 @@ def test_a_right_module_passes_and_nothing_stays(origin: str) -> None:
 
 _CONTRADICTION = ("self_contradiction", "lifecycle", "fail")
 _NOT_TOLD = ("honest_deviation", "metadata", "xfail")
+_BROKEN = ("wrong_result", "lifecycle", "fail")
 _CASES = [
     # What CKA_DESTROYABLE reads, the answer of C_DestroyObject, and the verdicts.
     (True, ck.CKR_ACTION_PROHIBITED, [_CONTRADICTION]),
@@ -147,6 +148,11 @@ _CASES = [
     (False, ck.CKR_OK, [("honest_deviation", "metadata", "xfail")]),
     (None, ck.CKR_OK, [_NOT_TOLD]),
     (None, ck.CKR_ACTION_PROHIBITED, [_NOT_TOLD, ("not_operational", "lifecycle", "xfail")]),
+    # An error of the device is no refusal, whatever the attribute reads.
+    (False, ck.CKR_DEVICE_ERROR, [_NOT_TOLD, _BROKEN]),
+    (None, ck.CKR_DEVICE_ERROR, [_NOT_TOLD, _BROKEN]),
+    (None, ck.CKR_DEVICE_REMOVED, [_NOT_TOLD, _BROKEN]),
+    (None, ck.CKR_DEVICE_MEMORY, [_NOT_TOLD, _BROKEN]),
 ]
 
 

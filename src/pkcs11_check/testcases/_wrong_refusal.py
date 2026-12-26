@@ -90,9 +90,9 @@ def fail_if_it_happened(
         operation=function,
         inherit_mechanism=False,
         actual=rv,
-        summary=f"{answer}, and it could not be checked whether it was done all the same"
+        summary=f"{answer}, and it could not be checked whether it had an effect all the same"
         if found is None
-        else f"{answer}, but it was done all the same: {found}",
+        else f"{answer}, but it had an effect all the same: {found}",
     )
 
 
@@ -215,7 +215,8 @@ def made_with_label(rs: Any, label: str | bytes, attribute: int = CKA_LABEL) -> 
     """`Look` for an object with a ``label`` that only the refused call was given.
 
     As `left_with_label`, but no other object has the label, so nothing shows that the search
-    works: that it finds none is taken for a proof, and only a refused search is not.
+    works: that it finds none is taken for a proof. A refused search is none, and neither is one
+    that finds an object that shows no label or another one: it may have been made just now.
     """
     return _left(rs, label, (), attribute)
 
@@ -251,7 +252,7 @@ def _left(rs: Any, label: str | bytes, known: tuple[int, ...], attribute: int) -
         value = "not readable" if told is None else told
         return f"the object exists, and its {_name(attribute)} is {value}"
     if not known:
-        return ""
+        return None if shown else ""
     return "" if known[0] in ours and len(ours) == len(shown) else None
 
 
