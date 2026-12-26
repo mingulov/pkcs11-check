@@ -60,6 +60,8 @@ class _Module(ObjectStore):
         if self.fault in ("8 digits", "no length") and LENGTH in attributes:
             if attributes[LENGTH] != ulong(8 if self.fault == "8 digits" else 9):
                 return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+        if self.fault == "sets the counter" and REQUIREMENT in attributes:
+            return int(ck.CKR_ATTRIBUTE_READ_ONLY)
         if self.fault == "own counter":
             if REQUIREMENT in attributes:
                 return int(ck.CKR_ATTRIBUTE_READ_ONLY)
@@ -219,10 +221,18 @@ def test_a_token_that_wants_another_password_first_is_not_judged(fault: str) -> 
     assert not C.get_records()
 
 
-@pytest.mark.parametrize("test", [GENERATED, DIFFER])
+@pytest.mark.parametrize("test", [SIGN, VERIFY])
+def test_a_key_that_takes_no_counter_attributes_is_judged_by_its_values(test: str) -> None:
+    _run(test, "sets the counter")
+    (record,) = C.get_records()
+    assert (record.reason, record.operation) == ("not_operational", "C_CreateObject")
+    assert "without CKA_OTP_COUNTER and" in str(record.summary)
+
+
+@pytest.mark.parametrize("test", [GENERATED, DIFFER, SIGN, VERIFY])
 def test_a_key_with_its_own_counter_is_not_judged_by_ours(test: str) -> None:
     """Its counter has moved on when C_Verify comes, so the same value is wrong by then."""
-    if test == DIFFER:
+    if test != GENERATED:
         with pytest.raises(pytest.skip.Exception, match="ignores the counter"):
             _run(test, "own counter")
     else:

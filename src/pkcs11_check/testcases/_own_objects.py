@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import secrets
+import time
 from collections.abc import Callable, Container, Iterable, Iterator
 from ctypes import byref
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import record_as, xfail_as
+from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import (
     PackedAttribute,
@@ -35,6 +36,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
@@ -54,6 +56,9 @@ from pkcs11_check.raw.types_std import (
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_SHA256_HMAC,
     CKO_DATA,
+    CKO_HW_FEATURE,
+    CKO_MECHANISM,
+    CKO_PROFILE,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -78,6 +83,12 @@ _BLOCK = bytes(range(16))
 NO_OBJECT = (CKR_OBJECT_HANDLE_INVALID, CKR_KEY_HANDLE_INVALID)
 #: There is an object, but the module does not tell the label.
 _LABEL_NOT_TOLD = (CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_SENSITIVE, CKR_BUFFER_TOO_SMALL)
+#: A search gives these only if it asks for their class.
+_NOT_SEARCHED = [bytes(CK_ULONG(each)) for each in (CKO_HW_FEATURE, CKO_MECHANISM, CKO_PROFILE)]
+#: More objects than this are not asked for their labels.
+_MOST_OBJECTS = 4096
+#: Nor for longer than this.
+_MOST_SECONDS = 5.0
 
 
 def new_label() -> bytes:
@@ -260,6 +271,31 @@ def hides_the_label(rv: int, label: bytes) -> bool:
     return rv in _LABEL_NOT_TOLD or (rv == CKR_OK and not label)
 
 
+def is_of_nobody(raw: Any, session: int, handle: int, rv: int, label: bytes) -> bool:
+    """Whether no object can have ``handle``, for which `label_of` gave ``rv`` and no ``label``.
+
+    An object without a label, or one that hides it, may be one of the user. A search for all
+    objects finds it then. The label is compared and not the number: a module may give every
+    object a new handle in each search. On a slow module with many objects the time ends the
+    search, and then nobody can tell.
+    """
+    if not hides_the_label(rv, label):
+        return False
+    if read_or_none(raw, session, handle, CKA_CLASS) in _NOT_SEARCHED:
+        return False
+    try:
+        found = find_objects(raw, session, max_count=_MOST_OBJECTS)
+    except CkrAssertionError:  # audit-ok: a side question; without a search nobody can tell
+        return False
+    if len(found) >= _MOST_OBJECTS:
+        return False
+    end = time.monotonic() + _MOST_SECONDS
+    for each in found:
+        if time.monotonic() > end or hides_the_label(*label_of(raw, session, each)):
+            return False
+    return True
+
+
 def named(raw: Any, session: int, label: bytes, *more: PackedAttribute) -> list[int]:
     """The objects with this label, and with ``more``. Only these may be destroyed."""
     return list(dict.fromkeys(named_as_found(raw, session, label, *more)))
@@ -269,7 +305,8 @@ def named_as_found(raw: Any, session: int, label: bytes, *more: PackedAttribute)
     """The same, with a handle twice if the search returned it twice.
 
     A module that ignores the template gives the objects of the user too, so each one has to
-    show the label. One that shows no labels has to find nothing for a label that nobody uses.
+    show the label. One that shows no labels has to find nothing for a label that nobody uses,
+    and then as many as before for this one: it may give each object in one search only.
     """
 
     def search(wanted: bytes) -> list[int]:
@@ -278,7 +315,7 @@ def named_as_found(raw: Any, session: int, label: bytes, *more: PackedAttribute)
     found = search(label)
     told = {handle: label_of(raw, session, handle) for handle in dict.fromkeys(found)}
     hidden = [handle for handle, answer in told.items() if hides_the_label(*answer)]
-    if hidden and search(new_label()):
+    if hidden and (search(new_label()) or len(search(label)) != len(told)):
         hidden = []
     return [h for h in found if told[h] == (CKR_OK, label) or h in hidden]
 
@@ -299,12 +336,26 @@ def is_free_or_ours(
 
     A module may give the number to any other object, also to a key of the user that a login or
     a search made visible. Only a handle that names nothing, or an object with one of our
-    ``labels``, may be used. ``what`` names the dead object.
+    ``labels``, may be used. ``what`` names the dead object. CKR_OK for a handle that no object
+    can have is a failure.
     """
     rv, label = label_of(raw, session, handle)
     if rv in NO_OBJECT or (rv == CKR_OK and label in labels):
         return True
-    if rv == CKR_OK or hides_the_label(rv, label):
+    of_nobody = is_of_nobody(raw, session, handle, rv, label)
+    if of_nobody and rv == CKR_OK:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"C_GetAttributeValue with the handle of {what}",
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            expected=NO_OBJECT,
+            actual=rv,
+            summary=f"C_GetAttributeValue returned CKR_OK and an empty label for the handle of "
+            f"{what}, but a search finds no object without a label",
+        )
+    if not of_nobody and (rv == CKR_OK or hides_the_label(rv, label)):
         note_reused_number(f"an object that is not of this test has the number of {what}")
         return False
     classify_refusal(

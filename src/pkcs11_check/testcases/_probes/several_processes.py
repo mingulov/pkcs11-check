@@ -128,7 +128,7 @@ class RealProcess:
                 return answer
             self._asked -= 1
             if late and self._asked == 0:  # else it is about a command before this one
-                return {"late": answer["call"], "seconds": answer["seconds"]}
+                return {"late": answer.pop("call"), **answer}
 
     def kill(self) -> None:
         self._process.kill()
@@ -156,6 +156,7 @@ class Group:
         #: Nothing is known about the first process, so it gets half of the time for a call.
         self._hangs_after = max(_HANGS_AFTER_SECONDS, self._limit / 2)
         self._longest_call = 0.0
+        self._loaded_in: float | None = None  # seconds of the first process
         self.members: list[Process] = []
         #: The kind of the objects, and whether their label can be changed (``try_out``).
         self.kind, self.renames = KEY, True
@@ -178,7 +179,10 @@ class Group:
     def spawn(self, number: int) -> list[Process]:
         new = [self._start() for _ in range(number)]
         self.members += new
+        begun = time.monotonic()
         self.hear(new, "loaded")
+        if self._loaded_in is None:
+            self._loaded_in = time.monotonic() - begun
         return new
 
     def hear(self, asked: list[Process], what: str) -> list[Answer]:
@@ -361,18 +365,28 @@ class Group:
                 self._number = number
                 self._hangs_after = max(_HANGS_AFTER_SECONDS, 3 * number * self._longest_call)
                 return count
-        self.found["too_slow"] = start + alone + cost(2, 1)
+        # A little more, because the next run does not take the same time to the second.
+        self.found["too_slow"] = 1.1 * (start + alone + cost(2, 1))
         return 0
 
     def _is_slow_alone(self) -> bool:
-        """Whether the time was too short for the first process, although its calls return."""
+        """Whether the time was too short for the first process, although nothing hangs.
+
+        A call returned, or the library was loaded and the first call has not run long enough for
+        a hang. A library that does not even load may hang.
+        """
         found = self.found
         if found["ended"] or found["wrong"] or any(hangs for _, _, hangs in found["late"]):
             return False
         if not found["late"]:
             return False
+        in_a_call = self._loaded_in is not None and any(name for _, name, _ in found["late"])
+        if not self._longest_call and not in_a_call:
+            return False
         found["late"] = []
-        found["too_slow"] = max(_ALL_CALLS * self._longest_call, 2 * self._limit)
+        needed = _ALL_CALLS * self._longest_call + (self._loaded_in or 0.0)
+        # A first call that has not returned gets half of the time, so that has to be longer too.
+        found["too_slow"] = max(needed, (2 if self._longest_call else 4) * self._limit)
         return True
 
     def begin(

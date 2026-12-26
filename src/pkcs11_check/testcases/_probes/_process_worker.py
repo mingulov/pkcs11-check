@@ -244,6 +244,12 @@ class Current:
 
         raw._call = watched
 
+    def told(self) -> dict[str, Any]:
+        """The answer to ``how_long``. Only from ``longest`` it is known that a call returned."""
+        name = self.name
+        seconds = time.monotonic() - self.since if name else 0.0
+        return {"call": name, "seconds": seconds, "longest": self.longest}
+
 
 def _say(answer: dict[str, Any]) -> None:
     print(f"\n{ANSWER}{json.dumps(answer)}", flush=True)
@@ -262,8 +268,7 @@ def main() -> None:
         for line in sys.stdin:
             command = json.loads(line)
             if command == ["how_long"]:
-                name = current.name
-                _say({"call": name, "seconds": time.monotonic() - current.since if name else 0.0})
+                _say(current.told())
             else:
                 commands.put(command)
         os._exit(3)

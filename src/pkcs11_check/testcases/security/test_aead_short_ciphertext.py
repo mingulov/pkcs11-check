@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
+from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     reject_or_classify,
@@ -76,7 +77,8 @@ def _cut_tag(rs: Any, key: int, mechanism: CKM, param: PackedMechanism, length: 
     """
     try:
         tag = encrypt_single(rs.raw, rs.sh, key, mechanism, b"", mech_param=param)
-    except CkrAssertionError:  # audit-ok: setup only; the refusal to encrypt has its own tests
+    except CkrAssertionError as refused:  # the refusal to encrypt has its own tests
+        record_replaced(refused, "a genuine tag to cut short", "arbitrary bytes")
         tag = b""
     return cut_short(tag if len(tag) == _TAG_BYTES else b"\xaa" * _TAG_BYTES, length)
 

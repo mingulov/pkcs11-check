@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,15 +20,25 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check.classification import clear, get_records
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.recipes import cut_short, to_ubyte_buf
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKM_AES_GCM,
+    CKM_ECDSA,
+    CKM_SHA_1,
+    CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases import _oaep
 from pkcs11_check.testcases._probes import error_path_kwp, error_path_rsa
+from pkcs11_check.testcases._usable_sizes import RSA, sized
 from pkcs11_check.testcases.ckr import test_ckr_decrypt, test_ckr_verify
 from pkcs11_check.testcases.security import test_aead_short_ciphertext as aead
+from pkcs11_check.testcases.security import test_error_path_rsa as parent
 from pkcs11_check.testcases.test_operation_termination import _bad_sig_variants
 
 NO_SKIP_OR_XFAIL = True
@@ -72,6 +83,7 @@ class _Verifier:
 
 _VERIFY_TESTS = {
     "rsa": ("test_signature_wrong_length", 256),
+    "rsa-3072": ("test_signature_wrong_length", 384),
     "ecdsa": ("test_ecdsa_signature_wrong_length", 64),
     "eddsa": ("test_eddsa_signature_wrong_length", 64),
     "hmac": ("test_hmac_signature_wrong_length", 32),
@@ -89,7 +101,8 @@ def test_the_verify_tests_of_a_wrong_length(
         genuine = hmac.digest(bytes(range(32)), b"CKR compliance test data", "sha256")
     subject = test_ckr_verify
     for gen in ("gen_rsa_keypair", "gen_ec_keypair", "gen_edwards_keypair"):
-        monkeypatch.setattr(subject, f"{gen}_or_xfail", lambda *_a, **_k: (1, 2))
+        pair = sized(RSA, size * 8, (1, 2)) if "rsa" in gen else (1, 2)
+        monkeypatch.setattr(subject, f"{gen}_or_xfail", lambda *_a, pair=pair, **_k: pair)
     for silent in ("skip_unless_mechanism_flag", "judge_valid_start", "destroy_quietly"):
         monkeypatch.setattr(subject, silent, lambda *_a, **_k: None)
     monkeypatch.setattr(subject, "import_secret_key", lambda *_a, **_k: 3)
@@ -164,6 +177,99 @@ def test_the_cut_wrapped_key_lies_whole_in_memory() -> None:
 
     error_path_kwp._do_unwrap(Module(), 1, 2, blob, 3)
     assert seen == [wrapped]
+
+
+@pytest.mark.parametrize("given", ["the whole", "another", "a longer one", "none"])
+def test_the_probe_tells_when_the_whole_ciphertext_was_opened(
+    capsys: pytest.CaptureFixture[str], given: str
+) -> None:
+    """Another plaintext is the answer of a module that hides a wrong padding."""
+    plaintext = {"the whole": b"genuine", "another": b"random!", "a longer one": b"genuine!"}
+
+    class Module:
+        def C_DecryptInit(self, *_args: Any) -> int:
+            return int(CKR_OK)
+
+        def C_Decrypt(self, _s: int, _c: Any, _n: int, out: Any, size: Any) -> int:
+            if given == "none":
+                return int(CKR_ENCRYPTED_DATA_LEN_RANGE)
+            text = plaintext[given]
+            ctypes.memmove(out, text, len(text))
+            size._obj.value = len(text)
+            return int(CKR_OK)
+
+    case = "decrypt:pkcs:truncated"
+    error_path_rsa._pkcs_decrypt(Module(), 1, 2, bytes(128), 256, case)
+    line = capsys.readouterr().out.splitlines()[-1]
+    told = parent._parse_rv(line, case_id=case, mechanism="CKM_RSA_PKCS")
+    assert ("opened" in told) is (given == "the whole")
+    record = parent._record_rv(
+        told,
+        label=case,
+        mechanism="CKM_RSA_PKCS",
+        expected_rvs=(int(CKR_ENCRYPTED_DATA_LEN_RANGE),),
+    )
+    reason = record.reason if record else ""
+    others = "" if given == "none" else "honest_deviation"
+    assert reason == ("accepted_invalid" if given == "the whole" else others)
+
+
+@pytest.mark.parametrize(
+    ("case", "change"),
+    [
+        ("decrypt:pkcs:random", {"opened": True}),
+        ("decrypt:pkcs:truncated", {"opened": False}),
+        ("decrypt:pkcs:truncated", {"opened": True, "rv": 0x41}),
+        ("decrypt:pkcs:truncated", {"opened": True, "stage": "decrypt_init"}),
+    ],
+)
+def test_the_parent_believes_no_other_opened_ciphertext(case: str, change: dict[str, Any]) -> None:
+    told = {"schema": 1, "case": case, "stage": "decrypt", "operation": "C_Decrypt"}
+    told |= {"mechanism": "CKM_RSA_PKCS", "rv": 0, **change}
+    with pytest.raises(ValueError):
+        parent._parse_rv("RSA_RV:" + json.dumps(told), case_id=case, mechanism="CKM_RSA_PKCS")
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome"),
+    [(CKR_DEVICE_ERROR, "xfail"), (0x7777, "fail"), (CKR_KEY_FUNCTION_NOT_PERMITTED, "")],
+)
+@pytest.mark.parametrize("use", ["signature", "tag", "hash", "ciphertext"])
+def test_a_module_that_makes_no_genuine_value_is_on_record(
+    monkeypatch: pytest.MonkeyPatch, use: str, rv: int, outcome: str
+) -> None:
+    """The test goes on without it. A plain refusal is only a note, an error is a record."""
+
+    def refuse(*_args: Any, **_kwargs: Any) -> bytes:
+        raise CkrAssertionError("refused", int(rv), "C_SignInit")
+
+    monkeypatch.setattr(test_ckr_verify, "sign_single", refuse)
+    monkeypatch.setattr(aead, "encrypt_single", refuse)
+    monkeypatch.setattr(_oaep, "encrypt_single", refuse)
+    clear()
+    clear_notes()
+    rs = SimpleNamespace(raw=None, sh=1)
+    if use == "signature":
+        made = test_ckr_verify._genuine_signature(rs, 1, CKM_ECDSA, b"data", 64)
+        assert made == bytes(64)
+    elif use == "tag":
+        assert aead._cut_tag(rs, 1, CKM_AES_GCM, None, 4) == b"\xaa" * 4  # type: ignore[arg-type]
+    elif use == "ciphertext":
+        pair = sized(RSA, 2048, (1, 2))
+        monkeypatch.setattr(test_ckr_decrypt, "encrypt_single", refuse)
+        monkeypatch.setattr(test_ckr_decrypt, "gen_rsa_keypair_or_xfail", lambda *_a, **_k: pair)
+        for silent in ("skip_unless_mechanism_flag", "judge_valid_start", "destroy_quietly"):
+            monkeypatch.setattr(test_ckr_decrypt, silent, lambda *_a, **_k: None)
+        rs.raw = SimpleNamespace(
+            C_DecryptInit=lambda *_a: int(CKR_OK),
+            C_Decrypt=lambda *_a: int(CKR_ENCRYPTED_DATA_LEN_RANGE),
+        )
+        test_ckr_decrypt.TestDecryptDataErrors().test_rsa_ciphertext_wrong_length(rs, False)
+    else:
+        hashed = _oaep.oaep_for(rs, sized(RSA, 2048, 1)).packed.params.hashAlg
+        assert hashed == CKM_SHA_1
+    assert [each.outcome for each in get_records()] == ([outcome] if outcome else [])
+    assert len(get_notes()) == (0 if outcome else 1)
 
 
 @pytest.mark.parametrize("mech", ["pkcs", "oaep"])
