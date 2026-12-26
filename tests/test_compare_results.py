@@ -1265,3 +1265,61 @@ def test_text_says_that_a_run_is_incomplete_and_what_is_missing(
         assert text.endswith("(incomplete run)")
     same = _plain_runner.invoke(app, ["compare-results", str(complete), str(complete)])
     assert "ncomplete" not in same.stdout and "INCOMPLETE" not in same.stdout
+
+
+_ABSENT = object()
+
+
+def _stamped(path: Path, stamp: object, status: str = "passed") -> str:
+    data: dict[str, Any] = {
+        "units": [{"target": "test_a.py", "status": status, "counts": {status: 1}}],
+        "summary": {status: 1},
+    }
+    if stamp is not _ABSENT:
+        data["contract_version"] = stamp
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def _compare_stamps(tmp_path: Path, base: object, curr: object, *args: str, status: str = "passed"):
+    return PlainCliRunner().invoke(
+        app,
+        [
+            "compare-results",
+            _stamped(tmp_path / "base.json", base),
+            _stamped(tmp_path / "curr.json", curr, status),
+            *args,
+        ],
+    )
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+@pytest.mark.parametrize(
+    "base,curr",
+    [("1", "2"), ("2", "1"), ("2", "2"), (_ABSENT, "2"), ("1", 1), (1, 1), ("1", ""), (None, "1")],
+)
+def test_an_unknown_contract_version_gets_no_verdict(
+    tmp_path: Path, base: object, curr: object, output: str
+) -> None:
+    result = _compare_stamps(tmp_path, base, curr, "--output", output, "--no-fail")
+    assert result.exit_code == 2, result.output
+    assert "regressions" not in result.output
+    if output == "json":
+        (message,) = json.loads(result.output)["errors"]
+    else:
+        message = result.output
+    for side, stamp in (("base.json", base), ("curr.json", curr)):
+        shown = "no contract_version" if stamp is _ABSENT else f"contract_version {stamp!r}"
+        assert f"{side} has {shown}" in message
+
+
+@pytest.mark.parametrize("base,curr", [("1", "1"), (_ABSENT, "1"), ("1", _ABSENT), (_ABSENT,) * 2])
+def test_a_known_or_absent_contract_version_is_compared(
+    tmp_path: Path, base: object, curr: object
+) -> None:
+    clean = _compare_stamps(tmp_path, base, curr, "--output", "json")
+    assert clean.exit_code == 0, clean.output
+    assert json.loads(clean.output)["verdict"] == "no-regressions"
+    broken = _compare_stamps(tmp_path, base, curr, "--output", "json", status="failed")
+    assert broken.exit_code == 1, broken.output
+    assert json.loads(broken.output)["verdict"] == "regressions"

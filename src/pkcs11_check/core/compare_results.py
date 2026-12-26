@@ -48,6 +48,7 @@ from pkcs11_check.core.report_log import (
     marker_attempt_scope,
 )
 from pkcs11_check.core.run_metrics import run_is_incomplete, unit_has_no_test
+from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
 
 StatusClass = Literal["failure", "skipped", "pass", "unknown"]
 
@@ -124,6 +125,28 @@ def read_results(path: Path) -> Mapping[str, Any]:
         raise ValueError(f"{path} is not a results.json of pkcs11-check test: {problem}")
     assert isinstance(data, dict)
     return data
+
+
+def check_contract(sides: Iterable[tuple[Path, Mapping[str, Any]]]) -> None:
+    """ValueError if a file says it follows a results contract that is not known here.
+
+    A file without ``contract_version`` is from before the stamp and is read as it
+    always was. A stamp of any other value, or of another type, cannot be
+    interpreted, also when both files have the same one.
+    """
+    stated, unknown = [], False
+    for path, data in sides:
+        if "contract_version" not in data:
+            stated.append(f"{path} has no contract_version")
+            continue
+        version = data["contract_version"]
+        unknown = unknown or version != RESULTS_CONTRACT_VERSION
+        stated.append(f"{path} has contract_version {version!r}")
+    if unknown:
+        raise ValueError(
+            f"cannot compare: {' and '.join(stated)}; this pkcs11-check reads "
+            f"contract_version {RESULTS_CONTRACT_VERSION!r} and files without one"
+        )
 
 
 def _shape_problem(data: object) -> str | None:
