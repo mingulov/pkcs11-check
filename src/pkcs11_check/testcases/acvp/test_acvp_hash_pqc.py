@@ -107,14 +107,16 @@ class Signed:
     valid: bool
 
 
-def _load(algorithm: str) -> list[Signed]:
+def _hashed(vectors: list[dict[str, Any]]) -> list[Signed]:
     """The rows with a hashed message, the ones with the least data first."""
     found = []
-    for vector in load_acvp_vectors(algorithm):
+    for vector in vectors:
         group, row = vector["group"], vector["input"]
         if group.get("preHash") != "preHash" or group.get("signatureInterface") != "external":
             continue
-        name, is_slh, answer = row["hashAlg"], algorithm.startswith("SLH"), vector["expected"]
+        name, answer = row["hashAlg"], vector["expected"]
+        is_slh = group["parameterSet"].startswith("SLH")
+        kind = "sigVer" if "testPassed" in answer else "sigGen"
         if name not in HASH_SLH_DSA_OF:
             continue  # PKCS#11 has no mechanism with SHA-512/224 or SHA-512/256
         # The private key of SLH-DSA ends with the public one.
@@ -122,8 +124,8 @@ def _load(algorithm: str) -> list[Signed]:
         sets = _PARAM_SET_MAP if is_slh else _ML_DSA_PARAM_MAP
         found.append(
             Signed(
-                vector_id=f"{algorithm.split('-')[2]}-{group['parameterSet']}-{name}-tc{row['tcId']}",
-                source=f"ACVP {algorithm}",
+                vector_id=f"{kind}-{group['parameterSet']}-{name}-tc{row['tcId']}",
+                source=f"ACVP SLH-DSA-{kind}-FIPS205" if is_slh else f"ACVP ML-DSA-{kind}-FIPS204",
                 key_type=CKK_SLH_DSA if is_slh else CKK_ML_DSA,
                 parameter_set=sets[group["parameterSet"]],
                 mechanism=HASH_SLH_DSA_OF[name] if is_slh else get_mldsa_mechanism(name),
@@ -145,8 +147,11 @@ def _one_of_each(rows: list[Signed]) -> list[Signed]:
 
 
 # Not every hash has a right signature among the rows for a verification.
-_SLH_DSA = [*_load("SLH-DSA-sigVer-FIPS205"), *_load("SLH-DSA-sigGen-FIPS205")]
-_ML_DSA = _load("ML-DSA-sigVer-FIPS204")
+_SLH_DSA = [
+    *_hashed(load_acvp_vectors("SLH-DSA-sigVer-FIPS205")),
+    *_hashed(load_acvp_vectors("SLH-DSA-sigGen-FIPS205")),
+]
+_ML_DSA = _hashed(load_acvp_vectors("ML-DSA-sigVer-FIPS204"))
 #: One right signature with a context for each family.
 _WITH_CONTEXT = [
     next(row for row in rows if row.valid and row.context and row.hash_name in DIGEST_OF)
