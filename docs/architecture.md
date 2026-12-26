@@ -39,6 +39,7 @@ Helpers used from more than one test file live in private modules next to their 
 ## Core modules
 
 - `core/loader.py` - PKCS#11 module loading with v2.40/v3.0/v3.1/v3.2 interface negotiation
+- `core/interface_comparison.py` - `info --compare-interfaces`: select each listed standard interface without doubt and use it once in a process of its own
 - `core/file_runner.py` - main isolated runner for `auto|file|test`, with resume, adaptive promotion, and aggregated reports
 - `core/preflight.py` - collection-safe capability probe written through a helper subprocess manifest
 - `core/collection.py` - pytest item metadata collection for marker-aware isolation planning
@@ -232,6 +233,24 @@ helpers - **use these instead of hand-rolling per-CKR allowlists or bare `pytest
 *advertises* the mechanism is "advertised but not operational" → `xfail`, never `skip`. Use the
 `import_*_negotiated` helpers (`testcases/conftest.py`); skip is only for genuinely-absent
 capability.
+
+### State what a test does to the token
+
+`testcases/data/effects.toml` says for the tests of some families which objects they create, how many sessions they want and what they do to the whole token. `list-tests --preview-effects` shows it (`core/effects.py`). A new test in one of these families needs an entry, and `tests/test_effects.py` names it otherwise. Until then it is shown as unknown.
+
+Read the test, its fixtures and all its helpers for this, also the ways that are taken only after a refusal: `create_object_negotiated`, for example, can end with a token object. Give such an effect a `when`. Change the entry when a test or a helper changes; no check can find that. To review another family, add a `[[family]]` and entries for all its tests.
+
+### Show that a positive test decides in both directions
+
+A positive test can pass after its last comparison was removed, or blame a correct module. A control in `tests/_positive_controls.py` calls the body of the test with modeled answers and no provider: the right answer has to pass without a record, each wrong answer has to give `wrong_result` for the right function, and a permitted refusal must not become a failure of the module. Each time the test has to reach the call with the right key and clean up.
+
+This is a pilot for the test classes in `FAMILY`, which verify signatures and MACs. A new test in one of them needs a control:
+
+1. Add a `Control` to `CONTROLS` with the ID of the test, the set-up functions to replace (`doubles`), the key that `C_VerifyInit` must get, and the keys that must be destroyed.
+2. Name the test without `[...]` if all its parameters decide in the same way. Otherwise name each case.
+3. Run `uv run pytest tests/test_positive_verify_outcomes.py`. It takes a few seconds and names every test without a control, every entry without a test, and every control that skipped.
+
+A recorded move of the file needs no change. `UNREVIEWED` lists older tests of these classes that have no control; do not add new tests there. Nothing is known in this way about the tests outside `FAMILY`.
 
 ## What a test is about and what it only needs
 

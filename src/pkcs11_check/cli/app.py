@@ -50,7 +50,7 @@ class _Commands(LazyGroup):
             "info",
             "pkcs11_check.cli.info_cmd",
             "info_command",
-            "Show PKCS#11 module information: version, slots, mechanisms.",
+            "Show PKCS#11 module information: version, interfaces, slots, mechanisms.",
         ),
         LazyCommand(
             "list",

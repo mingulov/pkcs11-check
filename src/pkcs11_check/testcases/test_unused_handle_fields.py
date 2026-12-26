@@ -34,7 +34,13 @@ from pkcs11_check.raw.recipes import (
     pack_attrs,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, is_undefined_ckr, refusal_name
+from pkcs11_check.raw.rv import (
+    NO_REASON_RVS,
+    CkrAssertionError,
+    expect_rv,
+    is_undefined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -198,11 +204,16 @@ def judge_same_result(
         other = derive(NO_OBJECT)
     except CkrAssertionError as exc:
         summary = (
-            f"{label}: {exc.operation} returned {refusal_name(exc.rv)} with an unused number in "
+            f"{label}: C_DeriveKey returned {refusal_name(exc.rv)} with an unused number in "
             f"{field}, and CKR_OK with 0. The field does not count in this request"
         )
         if is_undefined_ckr(exc.rv):
             fail_as("self_contradiction", kind="metadata", actual=exc.rv, summary=summary, **fields)
+        if exc.rv in NO_REASON_RVS:
+            # Not the code of a strict module, and nothing but this field is new.
+            fail_as(
+                "self_contradiction", kind="lifecycle", actual=exc.rv, summary=summary, **fields
+            )
         xfail_as("not_operational", kind="crypto", actual=exc.rv, summary=summary, **fields)
     if None in usual or None in other:
         note(

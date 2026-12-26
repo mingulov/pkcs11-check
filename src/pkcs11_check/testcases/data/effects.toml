@@ -1,0 +1,279 @@
+# What the tests of some families may do to a token. `list-tests --preview-effects` shows it.
+#
+# This is a statement of a person who read the test, its fixtures and its helpers, also the
+# ways that they take only after a refusal. Do not derive an entry from a marker or a name. A
+# family names all its tests here, tests/test_effects.py fails otherwise. Every test outside of
+# the families is shown as unknown.
+#
+# kind: token-write     an object with CKA_TOKEN=TRUE, or another change that stays
+#       session-object  an object that goes with its session
+#       token-wide      a login, logout, C_Finalize and the like: other sessions notice it
+#       unknown         the review could not tell
+# when: only then; without it, always when the test gets to its work
+# sessions: the most that the application has open at once, with that of the fixture, and the
+#           fewest with which the test can do its work
+#
+# Refused clean-ups, crashes and wrong answers of a module are not effects of a test.
+
+version = 1
+
+[[family]]
+name = "digest"
+scope = ["testcases/test_digest.py", "testcases/digest/test_sha3.py"]
+
+[[family]]
+name = "token copy"
+scope = ["testcases/test_access_control.py::TestCopyObject"]
+
+[[family]]
+name = "access visibility"
+scope = [
+    "testcases/test_access_levels.py::TestPublicSessionVisibility",
+    "testcases/test_access_levels.py::TestAccessLevelMatrix",
+]
+
+[[family]]
+name = "async sessions"
+scope = ["testcases/test_async_sessions.py"]
+
+# --- fixtures ---------------------------------------------------------------------------
+
+[[fixture]]
+name = "p11_raw_session"
+effects = [
+    { kind = "token-wide", when = "a PIN is configured", why = "a session of its own for each test, with a login before it and a logout after it" },
+]
+
+[[fixture]]
+name = "p11_module_session"
+effects = [
+    { kind = "token-wide", when = "a PIN is configured", why = "one session for the whole file, with a login before it and a logout after it" },
+]
+
+# --- digest -----------------------------------------------------------------------------
+
+[[test]]
+ids = [
+    "testcases/test_digest.py::TestDigestLengths::test_digest_length",
+    "testcases/test_digest.py::TestDigestProperties::test_sha256_deterministic",
+    "testcases/test_digest.py::TestDigestProperties::test_sha256_different_input_different_digest",
+    "testcases/test_digest.py::TestDigestProperties::test_sha256_empty_data",
+    "testcases/test_digest.py::TestDigestProperties::test_sha1_empty_data",
+    "testcases/test_digest.py::TestDigestProperties::test_digest_large_data",
+    "testcases/test_digest.py::TestDigestCrossVerify::test_cross_verify",
+    "testcases/test_digest.py::TestDigestCrossVerify::test_cross_verify_binary_data",
+    "testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_abc",
+    "testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_empty",
+    "testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_large",
+]
+fixture = "p11_raw_session"
+sessions = { most = 1, needed = 1 }
+effects = []
+
+[[test]]
+ids = [
+    "testcases/test_digest.py::TestDigestKey::test_digest_key_matches_hashlib",
+    "testcases/test_digest.py::TestDigestKey::test_digest_key_with_data",
+    "testcases/test_digest.py::TestDigestKey::test_digest_key_256bit",
+    "testcases/test_digest.py::TestDigestKey::test_digest_key_sensitive_non_extractable_imported_key",
+]
+fixture = "p11_raw_session"
+sessions = { most = 1, needed = 1 }
+effects = [
+    { kind = "session-object", why = "an AES key" },
+    { kind = "token-write", when = "the module makes token objects by default", why = "a key whose template does not name CKA_TOKEN" },
+]
+
+# --- token copy -------------------------------------------------------------------------
+
+[[test]]
+ids = [
+    "testcases/test_access_control.py::TestCopyObject::test_copy_with_modified_label",
+    "testcases/test_access_control.py::TestCopyObject::test_copy_changes_extractable",
+    "testcases/test_access_control.py::TestCopyObject::test_non_copyable_key_rejected",
+    "testcases/test_access_control.py::TestCopyObject::test_copy_session_object_stays_session",
+]
+fixture = "p11_raw_session"
+sessions = { most = 1, needed = 1 }
+effects = [
+    { kind = "session-object", why = "a trial key, an AES key and its copy" },
+    { kind = "token-write", when = "the module makes token objects by default", why = "a key whose template does not name CKA_TOKEN" },
+]
+
+[[test]]
+ids = ["testcases/test_access_control.py::TestCopyObject::test_copy_token_object_stays_token"]
+fixture = "p11_raw_session"
+sessions = { most = 1, needed = 1 }
+effects = [
+    { kind = "token-write", why = "an AES key with CKA_TOKEN=TRUE and its copy, both destroyed at the end" },
+    { kind = "session-object", why = "a trial key" },
+]
+
+# --- access visibility ------------------------------------------------------------------
+
+[[test]]
+ids = [
+    "testcases/test_access_levels.py::TestPublicSessionVisibility::test_public_sees_non_private_objects",
+    "testcases/test_access_levels.py::TestAccessLevelMatrix::test_token_public_object_visible_in_public",
+]
+fixture = "p11_raw_session"
+sessions = { most = 2, needed = 1 }
+effects = [
+    { kind = "token-write", why = "a data object with CKA_TOKEN=TRUE, destroyed at the end by a search for its label" },
+    { kind = "token-wide", why = "logs the application out and in again" },
+]
+
+[[test]]
+ids = [
+    "testcases/test_access_levels.py::TestPublicSessionVisibility::test_public_cannot_see_private_objects",
+    "testcases/test_access_levels.py::TestAccessLevelMatrix::test_token_private_object_invisible_in_public",
+]
+fixture = "p11_raw_session"
+sessions = { most = 2, needed = 1 }
+effects = [
+    { kind = "token-write", why = "an AES key with CKA_TOKEN=TRUE, destroyed at the end by a search for its label" },
+    { kind = "session-object", why = "a trial key" },
+    { kind = "token-wide", why = "logs the application out and in again" },
+]
+
+[[test]]
+ids = [
+    "testcases/test_access_levels.py::TestPublicSessionVisibility::test_public_session_can_digest",
+    "testcases/test_access_levels.py::TestPublicSessionVisibility::test_public_session_can_generate_random",
+]
+fixture = "p11_raw_session"
+sessions = { most = 2, needed = 1 }
+effects = []
+
+[[test]]
+ids = [
+    "testcases/test_access_levels.py::TestAccessLevelMatrix::test_session_public_object_visible_in_public",
+]
+fixture = "p11_raw_session"
+sessions = { most = 3, needed = 2 }
+effects = [
+    { kind = "session-object", why = "a data object" },
+    { kind = "token-wide", why = "logs the application out" },
+]
+
+[[test]]
+ids = [
+    "testcases/test_access_levels.py::TestAccessLevelMatrix::test_session_private_object_invisible_after_logout",
+]
+fixture = "p11_raw_session"
+sessions = { most = 2, needed = 1 }
+effects = [
+    { kind = "session-object", why = "a trial key and an AES key" },
+    { kind = "token-write", when = "the module makes token objects by default", why = "a key whose template does not name CKA_TOKEN" },
+    { kind = "token-wide", why = "logs the application out" },
+]
+
+[[test]]
+ids = [
+    "testcases/test_access_levels.py::TestAccessLevelMatrix::test_user_session_visibility_matrix",
+]
+fixture = "p11_raw_session"
+sessions = { most = 2, needed = 1 }
+effects = [
+    { kind = "token-write", why = "two data objects with CKA_TOKEN=TRUE, destroyed at the end" },
+    { kind = "session-object", why = "two data objects" },
+    { kind = "token-wide", why = "logs the application out" },
+]
+
+# --- async sessions ---------------------------------------------------------------------
+# The keys of this file stay until its session is closed, or until the token needs the room.
+
+[[test]]
+ids = [
+    "testcases/test_async_sessions.py::TestTheSession::test_the_flags_agree",
+    "testcases/test_async_sessions.py::TestResults::test_digest",
+    "testcases/test_async_sessions.py::TestResults::test_digest_in_parts",
+]
+fixture = "p11_module_session"
+sessions = { most = 2, needed = 2 }
+effects = []
+
+[[test]]
+ids = [
+    "testcases/test_async_sessions.py::TestTheSession::test_an_ordinary_session_beside_it_is_never_pending",
+]
+fixture = "p11_module_session"
+sessions = { most = 3, needed = 2 }
+effects = []
+
+[[test]]
+ids = ["testcases/test_async_sessions.py::TestTwoSessions::test_each_session_gets_its_own_result"]
+fixture = "p11_module_session"
+sessions = { most = 3, needed = 3 }
+effects = []
+
+[[test]]
+ids = [
+    "testcases/test_async_sessions.py::TestResults::test_encryption",
+    "testcases/test_async_sessions.py::TestResults::test_decryption",
+    "testcases/test_async_sessions.py::TestErrors::test_an_error_reaches_the_client",
+]
+fixture = "p11_module_session"
+sessions = { most = 2, needed = 2 }
+effects = [
+    { kind = "session-object", why = "an AES key" },
+    { kind = "token-write", when = "the token refuses to import a secret key as a session object", why = "the same key once more with CKA_TOKEN=TRUE" },
+]
+
+[[test]]
+ids = [
+    "testcases/test_async_sessions.py::TestResults::test_signature",
+    "testcases/test_async_sessions.py::TestResults::test_verification",
+]
+fixture = "p11_module_session"
+sessions = { most = 2, needed = 2 }
+effects = [
+    { kind = "session-object", why = "a key or a key pair of the family" },
+    { kind = "token-write", when = "it is the HMAC case and the token refuses to import a secret key as a session object", why = "the same key once more with CKA_TOKEN=TRUE" },
+]
+
+[[test]]
+ids = ["testcases/test_async_sessions.py::TestResults::test_generated_key"]
+fixture = "p11_module_session"
+sessions = { most = 2, needed = 2 }
+effects = [{ kind = "session-object", why = "a new key or key pair" }]
+
+[[test]]
+ids = ["testcases/test_async_sessions.py::TestErrors::test_a_short_buffer_is_refused_at_once"]
+fixture = "p11_module_session"
+sessions = { most = 2, needed = 2 }
+effects = [
+    { kind = "session-object", when = "it is not the digest case", why = "a key or a key pair" },
+    { kind = "token-write", when = "it is not the digest case and the token refuses to import a secret key as a session object", why = "the same key once more with CKA_TOKEN=TRUE" },
+]
+
+[[test]]
+ids = [
+    "testcases/test_async_sessions.py::TestTheSession::test_closing_it_ends_a_pending_operation",
+    "testcases/test_async_sessions.py::TestCancel::test_a_canceled_operation_gives_no_result",
+    "testcases/test_async_sessions.py::TestCancel::test_no_flag_cancels_nothing",
+]
+fixture = "p11_module_session"
+sessions = { most = 2, needed = 2 }
+effects = [
+    { kind = "session-object", when = "a digest is not pending", why = "keys for the next kinds of work, until one is pending" },
+    { kind = "token-write", when = "a digest is not pending and the token refuses to import a secret key as a session object", why = "the same key once more with CKA_TOKEN=TRUE" },
+]
+
+[[test]]
+ids = ["testcases/test_async_sessions.py::TestHandover::test_a_new_session_takes_the_operation_over"]
+fixture = "p11_module_session"
+sessions = { most = 3, needed = 3 }
+effects = [
+    { kind = "session-object", when = "a digest is not pending", why = "keys for the next kinds of work, until one is pending" },
+    { kind = "token-write", when = "a digest is not pending and the token refuses to import a secret key as a session object", why = "the same key once more with CKA_TOKEN=TRUE" },
+]
+
+[[test]]
+ids = ["testcases/test_async_sessions.py::TestHandover::test_the_operation_outlives_c_finalize"]
+fixture = "p11_module_session"
+# One of them belongs to a second process, which is an application of its own.
+sessions = { most = 2, needed = 2 }
+effects = [
+    { kind = "token-wide", why = "a second process loads the module, logs in if a PIN is configured, and calls C_Finalize there" },
+]

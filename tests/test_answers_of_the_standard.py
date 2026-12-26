@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKF_WRAP,
     CKK_DES3,
     CKM_AES_GCM,
+    CKM_RSA_PKCS_OAEP,
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
@@ -55,7 +56,7 @@ def _no_records() -> Any:
 def _token(flags: dict[str, int], **extra: Any) -> Any:
     def has_flag(name: Any, flag: int) -> bool:
         if not isinstance(name, str):
-            name = {int(CKM_AES_GCM): "AES_GCM"}[int(name)]
+            name = {int(CKM_AES_GCM): "AES_GCM", int(CKM_RSA_PKCS_OAEP): "RSA_PKCS_OAEP"}[int(name)]
         return bool(flags.get(name, 0) & int(flag))
 
     return SimpleNamespace(
@@ -195,7 +196,9 @@ def test_contradictory_rsa_parameters_may_be_refused(
     monkeypatch.setattr(pss, "sign_single", _refuse(rv, "C_SignInit"))
     monkeypatch.setattr(oaep, "_import_known_keypair", lambda *_a: (None, 1, 2))
     monkeypatch.setattr(oaep, "encrypt_single", _refuse(rv, "C_EncryptInit"))
-    rs = _token({"SHA256_RSA_PKCS_PSS": 0, "RSA_PKCS_KEY_PAIR_GEN": 0, "RSA_PKCS_OAEP": 0})
+    rs = _token(
+        {"SHA256_RSA_PKCS_PSS": 0, "RSA_PKCS_KEY_PAIR_GEN": 0, "RSA_PKCS_OAEP": int(CKF_ENCRYPT)}
+    )
     calls = (
         lambda: pss.TestPssParamMismatch().test_pss_hash_mismatch(rs),
         lambda: oaep.TestOaepParamMismatch().test_oaep_source_param_self_contradiction(rs, None),

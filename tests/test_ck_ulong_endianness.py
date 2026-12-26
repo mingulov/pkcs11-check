@@ -40,6 +40,11 @@ SPEC_MANDATED_LITTLE_ENDIAN_LINES = [
         "build_params_from_vector",
         'counter_value = int.from_bytes(counter_bytes, "little")',
     ),
+    (
+        "security/test_parameter_validation.py",
+        "_xts_encrypt.number",
+        'return int.from_bytes(block, "little")',
+    ),
 ]
 
 _MARKER = "# spec-mandated-le:"
