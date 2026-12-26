@@ -29,8 +29,8 @@ NULL template, non-zero count (extra: ``func_name``):
 
 Zero-length data (extra: ``operation``, ``mech_name``):
   ``"zero_length_aes"`` -- encrypt/decrypt with AES_ECB or AES_CBC; zero-length data
-  ``"zero_length_rsa"`` -- C_Sign(CKM_SHA256_RSA_PKCS) with zero-length data
-  ``"zero_length_ecdsa"`` -- C_Sign(CKM_ECDSA_SHA256) with zero-length data
+  ``"zero_length_rsa"`` -- C_Sign(CKM_SHA256_RSA_PKCS or CKM_RSA_PKCS) with zero-length data
+  ``"zero_length_ecdsa"`` -- C_Sign(CKM_ECDSA_SHA256 or CKM_ECDSA) with zero-length data
 
 Standalone boundary probes:
   ``"generate_rsa_extreme"`` -- C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)
@@ -71,7 +71,9 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_AES_KEY_GEN,
+    CKM_ECDSA,
     CKM_ECDSA_SHA256,
+    CKM_RSA_PKCS,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_RSA_PKCS,
     CKM_SHA256_RSA_PKCS_PSS,
@@ -358,8 +360,16 @@ def _run_zero_length_aes(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         destroy_quietly(raw, sh, key)
 
 
-def _run_zero_length_rsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_Sign(CKM_SHA256_RSA_PKCS) with zero-length data.
+_SIGN_MECHANISMS = {
+    "CKM_SHA256_RSA_PKCS": CKM_SHA256_RSA_PKCS,
+    "CKM_RSA_PKCS": CKM_RSA_PKCS,
+    "CKM_ECDSA_SHA256": CKM_ECDSA_SHA256,
+    "CKM_ECDSA": CKM_ECDSA,
+}
+
+
+def _run_zero_length_rsa(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    """C_Sign with zero-length data and the RSA mechanism ``mech_name``.
 
     Generates an RSA session keypair inside the child, calls C_SignInit
     then C_Sign with zero-length input, destroys both keys.
@@ -380,7 +390,7 @@ def _run_zero_length_rsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     )
     try:
         mech = CK_MECHANISM()
-        mech.mechanism = CKM_SHA256_RSA_PKCS
+        mech.mechanism = _SIGN_MECHANISMS[extra["mech_name"]]
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), priv)
@@ -397,8 +407,8 @@ def _run_zero_length_rsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         destroy_quietly(raw, sh, priv)
 
 
-def _run_zero_length_ecdsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_Sign(CKM_ECDSA_SHA256) with zero-length data on secp256r1.
+def _run_zero_length_ecdsa(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    """C_Sign with zero-length data and the ECDSA mechanism ``mech_name`` on secp256r1.
 
     Generates an EC session keypair inside the child, calls C_SignInit then
     C_Sign with zero-length input, destroys both keys.
@@ -416,7 +426,7 @@ def _run_zero_length_ecdsa(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     )
     try:
         mech = CK_MECHANISM()
-        mech.mechanism = CKM_ECDSA_SHA256
+        mech.mechanism = _SIGN_MECHANISMS[extra["mech_name"]]
         mech.pParameter = None
         mech.ulParameterLen = 0
         rv = raw.C_SignInit(sh, ctypes.byref(mech), priv)

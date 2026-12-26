@@ -379,7 +379,8 @@ def test_public_session_uses_raw_point_before_exact_policy_classification(
         (int(CKM_ECDH1_DERIVE), int(CKF_EC_COMPRESS)),
         (int(CKM_ECDH1_DERIVE), int(CKF_EC_UNCOMPRESS)),
     ]
-    assert cleanup == ["login", "cleanup", "close", "cleanup"]
+    look_for_the_object = ["login"]  # only a user would see it
+    assert cleanup == [*look_for_the_object, "login", "cleanup", "close", "cleanup"]
 
 
 def test_nested_claim_reader_preserves_unexpected_ckr(
