@@ -38,20 +38,26 @@ def _last_operation_flags(rs: Any, prefill: int) -> int | None:
     return None if flags.value == pattern else int(flags.value)
 
 
-def _named_flags(rs: Any) -> int:
-    """All bits that the validation objects of the token name."""
-    named = 0
+def _named_flags(rs: Any) -> tuple[int, int, int]:
+    """Bits that the validation objects name, how many did not tell theirs, and how many exist."""
+    named = untold = 0
     objects = template(attr_ulong(CKA_CLASS, CKO_VALIDATION))
-    for handle in find_objects_exhaustive(rs.raw, rs.sh, objects):
+    handles = find_objects_exhaustive(rs.raw, rs.sh, objects)
+    for handle in handles:
         value = attr_or_record(
-            read_attributes(rs.raw, rs.sh, handle, [CKA_VALIDATION_FLAG]),
+            # A value that the module did not write must not name a bit: the bytes left
+            # in the buffer have bits set.
+            read_attributes(rs.raw, rs.sh, handle, [CKA_VALIDATION_FLAG], verify_delivery=True),
             CKA_VALIDATION_FLAG,
             label="CKO_VALIDATION:CKA_VALIDATION_FLAG",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if value is not MISSING_ATTRIBUTE and isinstance(value, int):
             named |= value
-    return named
+        else:
+            untold += 1
+    return named, untold, len(handles)
 
 
 class TestSessionValidationFlags:
@@ -80,14 +86,25 @@ class TestSessionValidationFlags:
             )
         if flags == 0:
             return
-        unknown = flags & ~_named_flags(rs)
+        named, untold, objects = _named_flags(rs)
+        unknown = flags & ~named
         if unknown:
+            if untold:
+                reason = (
+                    f"the mapping is incomplete: {untold} of {objects} CKO_VALIDATION objects "
+                    f"did not tell their CKA_VALIDATION_FLAG, so the bits 0x{unknown:x} "
+                    "could not be matched"
+                )
+            else:
+                reason = (
+                    "no CKO_VALIDATION object has a CKA_VALIDATION_FLAG with the bits "
+                    f"0x{unknown:x}"
+                )
             xfail_as(
                 "honest_deviation",
                 kind="metadata",
                 label=f"{_FUNCTION}:unknown-bits",
                 operation=_FUNCTION,
                 inherit_mechanism=False,
-                summary=f"{_FUNCTION} returned 0x{flags:x}, but no CKO_VALIDATION object has a "
-                f"CKA_VALIDATION_FLAG with the bits 0x{unknown:x}",
+                summary=f"{_FUNCTION} returned 0x{flags:x}, but {reason}",
             )
