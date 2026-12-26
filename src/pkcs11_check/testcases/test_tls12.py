@@ -8,8 +8,7 @@ CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH, and legacy TLS 1.0 mechanisms.
 These mechanisms derive keys and MAC keys for TLS 1.2 sessions. They require
 complex C parameter structures (CK_TLS12_MASTER_KEY_DERIVE_PARAMS, etc.) that
 the raw packers in pkcs11_check.raw.pack provide proper struct packing for.
-Availability is tested on all modules; full operational tests xfail because
-most tokens do not implement these mechanisms.
+Operational tests xfail where a token lists a mechanism but cannot use it.
 
 OASIS PKCS#11 v3.2 spec: TLS 1.2 mechanisms.
 """
@@ -583,11 +582,6 @@ def _derive_tls_key_material_template_conflict(
 class TestTLS10PreMasterKeyGen:
     """Legacy TLS 1.0 mechanisms - CKM_TLS_PRE_MASTER_KEY_GEN and related."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_PRE_MASTER_KEY_GEN is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_PRE_MASTER_KEY_GEN"):
-            pytest.skip("CKM_TLS_PRE_MASTER_KEY_GEN not supported")
-
     def test_pre_master_key_gen(self, p11_raw_session: Any) -> None:
         """Generate a TLS pre-master secret key via CKM_TLS_PRE_MASTER_KEY_GEN."""
         rs = p11_raw_session
@@ -678,21 +672,11 @@ class TestTLS10PreMasterKeyGen:
                 )
             raise
 
-    def test_tls_master_key_derive_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_MASTER_KEY_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_MASTER_KEY_DERIVE"):
-            pytest.skip("CKM_TLS_MASTER_KEY_DERIVE not supported")
-
     def test_tls_master_key_derive(self, p11_raw_session: Any) -> None:
         """CKM_TLS_MASTER_KEY_DERIVE gives the master secret of TLS 1.0."""
         _check_tls_master_secret(
             p11_raw_session, CKM_TLS_MASTER_KEY_DERIVE, _PRE_MASTER_SECRET, with_version=True
         )
-
-    def test_tls_key_and_mac_derive_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_KEY_AND_MAC_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_KEY_AND_MAC_DERIVE"):
-            pytest.skip("CKM_TLS_KEY_AND_MAC_DERIVE not supported")
 
     def test_tls_key_and_mac_derive(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS_KEY_AND_MAC_DERIVE with CK_SSL3_KEY_MAT_PARAMS."""
@@ -816,11 +800,6 @@ class TestTLS10PreMasterKeyGen:
             p11_raw_session, CKM_TLS_MASTER_KEY_DERIVE_DH, bytes(range(1, 34)), with_version=False
         )
 
-    def test_tls_prf_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_PRF is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_PRF"):
-            pytest.skip("CKM_TLS_PRF not supported")
-
     def test_tls_prf(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS_PRF to derive pseudorandom data."""
         rs = p11_raw_session
@@ -909,11 +888,6 @@ class TestTLS10PreMasterKeyGen:
 class TestTLS12MasterKeyDerive:
     """CKM_TLS12_MASTER_KEY_DERIVE and CKM_TLS12_MASTER_KEY_DERIVE_DH."""
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_MASTER_KEY_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_MASTER_KEY_DERIVE"):
-            pytest.skip("CKM_TLS12_MASTER_KEY_DERIVE not supported")
-
     def test_master_key_derive(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_MASTER_KEY_DERIVE with proper struct params."""
         rs = p11_raw_session
@@ -996,11 +970,6 @@ class TestTLS12MasterKeyDerive:
             raise
         finally:
             destroy_quietly(rs.raw, rs.sh, pms)
-
-    def test_master_key_derive_dh_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_MASTER_KEY_DERIVE_DH is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_MASTER_KEY_DERIVE_DH"):
-            pytest.skip("CKM_TLS12_MASTER_KEY_DERIVE_DH not supported")
 
     def test_master_key_derive_dh(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_MASTER_KEY_DERIVE_DH for DH-based key exchange."""
@@ -1091,11 +1060,6 @@ class TestTLS12MasterKeyDerive:
 
 class TestTLS12KeyAndMacDerive:
     """CKM_TLS12_KEY_AND_MAC_DERIVE and CKM_TLS12_KEY_SAFE_DERIVE."""
-
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_KEY_AND_MAC_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_KEY_AND_MAC_DERIVE"):
-            pytest.skip("CKM_TLS12_KEY_AND_MAC_DERIVE not supported")
 
     def test_key_and_mac_derive(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_KEY_AND_MAC_DERIVE - derives client/server key material."""
@@ -1211,11 +1175,6 @@ class TestTLS12KeyAndMacDerive:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, master_secret)
-
-    def test_key_safe_derive_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_KEY_SAFE_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_KEY_SAFE_DERIVE"):
-            pytest.skip("CKM_TLS12_KEY_SAFE_DERIVE not supported")
 
     def test_key_safe_derive(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_KEY_SAFE_DERIVE - safe variant of key-and-MAC derive."""
@@ -1409,11 +1368,6 @@ class TestTLS12KeyAndMacDerive:
 class TestTLS12Mac:
     """CKM_TLS12_MAC and CKM_TLS_MAC - TLS MAC computation mechanisms."""
 
-    def test_tls12_mac_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_MAC is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_MAC"):
-            pytest.skip("CKM_TLS12_MAC not supported")
-
     def test_tls12_mac(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_MAC to compute a TLS 1.2 MAC."""
         rs = p11_raw_session
@@ -1445,11 +1399,6 @@ class TestTLS12Mac:
             raise
         finally:
             destroy_quietly(rs.raw, rs.sh, mac_key)
-
-    def test_tls_mac_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_MAC is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_MAC"):
-            pytest.skip("CKM_TLS_MAC not supported")
 
     def test_tls_mac(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS_MAC to compute a TLS MAC."""
@@ -1486,11 +1435,6 @@ class TestTLS12Mac:
 
 class TestTLS12KDF:
     """CKM_TLS12_KDF and CKM_TLS_KDF - TLS key derivation function mechanisms."""
-
-    def test_tls12_kdf_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_KDF is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_KDF"):
-            pytest.skip("CKM_TLS12_KDF not supported")
 
     def test_tls12_kdf(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_KDF to derive keying material."""
@@ -1662,11 +1606,6 @@ class TestTLS12KDF:
         finally:
             destroy_quietly(rs.raw, rs.sh, base_key)
 
-    def test_tls_kdf_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS_KDF is advertised."""
-        if not p11_raw_session.has_mechanism("TLS_KDF"):
-            pytest.skip("CKM_TLS_KDF not supported")
-
     def test_tls_kdf(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS_KDF to derive keying material."""
         rs = p11_raw_session
@@ -1836,11 +1775,6 @@ class TestTLS12Extended:
     attacks by binding the master secret to the full handshake transcript hash.
     """
 
-    def test_mechanism_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_EXTENDED_MASTER_KEY_DERIVE"):
-            pytest.skip("CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE not supported")
-
     def test_extended_master_key_derive(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE with handshake hash."""
         rs = p11_raw_session
@@ -1926,11 +1860,6 @@ class TestTLS12Extended:
             raise
         finally:
             destroy_quietly(rs.raw, rs.sh, pms)
-
-    def test_extended_master_key_derive_dh_availability(self, p11_raw_session: Any) -> None:
-        """Probe whether CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH is advertised."""
-        if not p11_raw_session.has_mechanism("TLS12_EXTENDED_MASTER_KEY_DERIVE_DH"):
-            pytest.skip("CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH not supported")
 
     def test_extended_master_key_derive_dh(self, p11_raw_session: Any) -> None:
         """Attempt CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH for DH-based key exchange."""

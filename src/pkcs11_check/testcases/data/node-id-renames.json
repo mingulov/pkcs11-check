@@ -170,6 +170,566 @@
       "reassess": true,
       "release": "0.4.0",
       "type": "rename"
+    },
+    {
+      "new": [],
+      "old": "testcases/security/test_kdf_output_cap.py::TestTLS12KeyMaterialOverLength::test_tls12_key_and_mac_derive_over_length",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12KeyAndMacDerive::test_key_and_mac_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_cms.py::TestCMSSig::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_cms.py::TestCMSSig::test_cms_sig_signs_with_params calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_double_ratchet.py::TestX2RatchetDerive::test_x2ratchet_initialize_mechanism_check",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_double_ratchet.py::TestX2RatchetDerive::test_x2ratchet_initialize_derive_generic_secret calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_double_ratchet.py::TestX2RatchetDerive::test_x2ratchet_respond_mechanism_check",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_double_ratchet.py::TestX2RatchetDerive::test_x2ratchet_respond_derive_generic_secret calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_double_ratchet.py::TestX2RatchetEncrypt::test_x2ratchet_encrypt_mechanism_check",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_double_ratchet.py::TestX2RatchetEncrypt::test_x2ratchet_encrypt_decrypt_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_double_ratchet.py::TestX2RatchetEncrypt::test_x2ratchet_decrypt_mechanism_check",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_double_ratchet.py::TestX2RatchetEncrypt::test_x2ratchet_encrypt_decrypt_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ecdh_extended.py::TestECMQVDerive::test_ecmqv_mechanism_listed",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ecdh_extended.py::TestECMQVDerive::test_ecmqv_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_extended_mechanisms.py::TestKMAC::test_kmac_128_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_extended_mechanisms.py::TestKMAC::test_kmac_128_sign_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_extended_mechanisms.py::TestKMAC::test_kmac_256_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_extended_mechanisms.py::TestKMAC::test_kmac_256_sign_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_extended_mechanisms.py::TestMLDSAExternalMU::test_external_mu_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_extended_mechanisms.py::TestMLDSAExternalMU::test_external_mu_sign_verify_with_dummy_mu calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_hash_ml_dsa.py::TestHashMLDSAGeneric::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_hash_ml_dsa.py::TestHashMLDSAGeneric::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_hash_ml_dsa.py::TestHashMLDSAVariants::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_hash_ml_dsa.py::TestHashMLDSAVariants::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_hash_slh_dsa.py::TestHashSLHDSAGeneric::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_hash_slh_dsa.py::TestHashSLHDSAGeneric::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_hash_slh_dsa.py::TestHashSLHDSAVariants::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_hash_slh_dsa.py::TestHashSLHDSAVariants::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ike.py::TestIKE2PRFPlusDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ike.py::TestIKE2PRFPlusDerive::test_prf_plus_hmac_sha256_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ike.py::TestIKEPRFDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ike.py::TestIKEPRFDerive::test_data_as_key_hmac_sha256_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ike.py::TestIKE1PRFDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ike.py::TestIKE1PRFDerive::test_prf_hmac_sha256_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ike.py::TestIKE1ExtendedDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ike.py::TestIKE1ExtendedDerive::test_extended_hmac_sha256_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_kdf.py::TestHKDF::test_hkdf_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/wycheproof/test_wycheproof_hkdf.py::test_hkdf calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_kem.py::TestMLKEMKeyGeneration::test_ml_kem_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_kem.py::TestMLKEMEncapsulateDecapsulate::test_encapsulate_decapsulate_shared_secret_matches calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_mech_probe.py::TestMechProbeNoRegistry::test_no_registry_entry",
+      "reason": "judged nothing; testcases/test_mech_probe.py::TestMechProbeNoRegistry::test_init_does_not_crash runs for the same mechanisms",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pbe.py::TestPBESHA1DES3::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_pbe.py::TestPBESHA1DES3::test_generate_key calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pbe.py::TestPBESHA1DES2::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_pbe.py::TestPBESHA1DES2::test_generate_key calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pbe.py::TestPBASHA1::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_pbe.py::TestPBASHA1::test_generate_key calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pbe.py::TestPKCS5PBKD2::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/wycheproof/test_wycheproof_pbkdf2.py::test_pbkdf2 calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pqc_sign.py::TestMLDSAKeyGeneration::test_ml_dsa_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_pqc_sign.py::TestMLDSASignVerify::test_sign_and_verify calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_pqc_sign.py::TestSLHDSAKeyGeneration::test_slh_dsa_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_pqc_sign.py::TestSLHDSASignVerify::test_sign_and_verify calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestRsaPkcsNull::test_null_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism, which the end of the run now says for every mechanism that no test called",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestKmac::test_kmac_128_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_extended_mechanisms.py::TestKMAC::test_kmac_128_sign_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestKmac::test_kmac_256_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_extended_mechanisms.py::TestKMAC::test_kmac_256_sign_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestShakeXof::test_shake_128_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/acvp/test_acvp_hash.py::test_acvp_shake calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestShakeXof::test_shake_256_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/acvp/test_acvp_hash.py::test_acvp_shake calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestMlDsaExternalMu::test_external_mu_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_extended_mechanisms.py::TestMLDSAExternalMU::test_external_mu_sign_verify_with_dummy_mu calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestPkcs12Pbe::test_pkcs12_pbe_export_availability",
+      "reason": "only looked whether the module lists the mechanism, which the end of the run now says for every mechanism that no test called",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_remaining_gaps.py::TestPkcs12Pbe::test_pkcs12_pbe_import_availability",
+      "reason": "only looked whether the module lists the mechanism, which the end of the run now says for every mechanism that no test called",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_sp800_108_kdf.py::TestSP800108CounterKDF::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_sp800_108_kdf.py::TestSP800108CounterKDF::test_derive_aes128 calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_sp800_108_kdf.py::TestSP800108FeedbackKDF::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_sp800_108_kdf.py::TestSP800108FeedbackKDF::test_derive_aes128 calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_sp800_108_kdf.py::TestSP800108DoublePipelineKDF::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_sp800_108_kdf.py::TestSP800108DoublePipelineKDF::test_derive_aes128 calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ssl3.py::TestSSL3PreMasterKeyGen::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ssl3.py::TestSSL3PreMasterKeyGen::test_generate_pre_master_key calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ssl3.py::TestSSL3MasterKeyDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ssl3.py::TestSSL3MasterKeyDerive::test_derive_master_secret_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ssl3.py::TestSSL3MasterKeyDeriveDH::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ssl3.py::TestSSL3MasterKeyDeriveDH::test_derive_master_secret_dh_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ssl3.py::TestSSL3KeyAndMacDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ssl3.py::TestSSL3KeyAndMacDerive::test_derive_key_material_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ssl3.py::TestSSL3Mac::test_mechanism_availability_md5_mac",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ssl3.py::TestSSL3Mac::test_md5_mac_sign calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_ssl3.py::TestSSL3Mac::test_mechanism_availability_sha1_mac",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_ssl3.py::TestSSL3Mac::test_sha1_mac_sign calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_stateful_sigs.py::TestHSSKeyGeneration::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_stateful_sigs.py::TestHSSKeyGeneration::test_keypair_gen calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_stateful_sigs.py::TestHSSSignVerify::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_stateful_sigs.py::TestHSSSignVerify::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_stateful_sigs.py::TestXMSSKeyGeneration::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_stateful_sigs.py::TestXMSSKeyGeneration::test_keypair_gen calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_stateful_sigs.py::TestXMSSSignVerify::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_stateful_sigs.py::TestXMSSSignVerify::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_stateful_sigs.py::TestXMSSMTKeyGeneration::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_stateful_sigs.py::TestXMSSMTKeyGeneration::test_keypair_gen calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_stateful_sigs.py::TestXMSSMTSignVerify::test_mechanism_available",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_stateful_sigs.py::TestXMSSMTSignVerify::test_sign_verify_roundtrip calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_pre_master_key_gen calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_master_key_derive_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_master_key_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_key_and_mac_derive_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_key_and_mac_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_prf_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS10PreMasterKeyGen::test_tls_prf calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12MasterKeyDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12MasterKeyDerive::test_master_key_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12MasterKeyDerive::test_master_key_derive_dh_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12MasterKeyDerive::test_master_key_derive_dh calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12KeyAndMacDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12KeyAndMacDerive::test_key_and_mac_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12KeyAndMacDerive::test_key_safe_derive_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12KeyAndMacDerive::test_key_safe_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12Mac::test_tls12_mac_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12Mac::test_tls12_mac calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12Mac::test_tls_mac_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12Mac::test_tls_mac calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12KDF::test_tls12_kdf_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12KDF::test_tls12_kdf_context_data_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12KDF::test_tls_kdf_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12KDF::test_tls_kdf_tls10_prf_exact_vector calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12Extended::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12Extended::test_extended_master_key_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_tls12.py::TestTLS12Extended::test_extended_master_key_derive_dh_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_tls12.py::TestTLS12Extended::test_extended_master_key_derive_dh calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_wtls.py::TestWTLSPreMasterKeyGen::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_wtls.py::TestWTLSPreMasterKeyGen::test_generate_pre_master_key calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_wtls.py::TestWTLSMasterKeyDerive::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_wtls.py::TestWTLSMasterKeyDerive::test_derive_master_key calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_wtls.py::TestWTLSMasterKeyDeriveDHECC::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_wtls.py::TestWTLSMasterKeyDeriveDHECC::test_derive_master_key_dh_ecc calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_wtls.py::TestWTLSKeyAndMacDerive::test_server_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_wtls.py::TestWTLSKeyAndMacDerive::test_server_key_and_mac_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_wtls.py::TestWTLSKeyAndMacDerive::test_client_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_wtls.py::TestWTLSKeyAndMacDerive::test_client_key_and_mac_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_wtls.py::TestWTLSPRF::test_mechanism_availability",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_wtls.py::TestWTLSPRF::test_prf_derive calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
     }
   ],
   "schema": 1

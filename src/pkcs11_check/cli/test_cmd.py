@@ -208,6 +208,7 @@ from pkcs11_check.core.file_runner import (
     write_quality_json_report,
 )
 from pkcs11_check.core.moved_tests import MovedTestsError
+from pkcs11_check.core.never_called import announce_never_called, set_whole_suite
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
@@ -1998,6 +1999,14 @@ def _effective_run_selection(
     return selection
 
 
+def _say_if_whole_suite(
+    run_selection: Mapping[str, Any], case_selection: object, *, shard: bool = False
+) -> None:
+    """Only a run of every test case can say that no test called a mechanism."""
+    chosen = {"marker", "keyword", "targets"} & run_selection.keys()
+    set_whole_suite(not chosen and case_selection is None and not shard)
+
+
 def _run_block_or_warn(
     run_clock: provenance_mod.RunClock | None,
     run_finished_at: str | None,
@@ -3238,6 +3247,8 @@ def _assemble_json_artifacts_from_jsonl(
         elif incomplete:
             append_junit_incomplete_case(junit_path, "the test process did not end normally")
     announce_run_limits(results_payload.get("units", ()), coverage_data)
+    if not not_run and completion_verified is not False:
+        announce_never_called(coverage_data, saved=bool(coverage_data))
     return results_payload
 
 
@@ -5535,10 +5546,12 @@ def _tell_changed_pins() -> bool:
 def _end_of_the_run() -> Iterator[None]:
     """Whatever ends the run: say what it left out, and if a token has another PIN than before."""
     _said_at_the_end.clear()
+    set_whole_suite(False)
     try:
         with _watch_changed_pins():
             yield
     finally:
+        set_whole_suite(False)
         for text in _said_at_the_end:
             console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
 
@@ -6345,6 +6358,7 @@ def test_command(
         if saved_run.choice and not targets and (saved_files := saved_run.choice.get("files")):
             targets = list(saved_files)
             run_selection["targets"] = targets
+    _say_if_whole_suite(run_selection, case_selection, shard=_shard_requested)
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")
@@ -8220,6 +8234,8 @@ def test_command(
                 )
             junit_path = Path(output_file or "pkcs11-check-results.xml")
             announce_run_limits([detail], coverage)
+            if evidence_complete and not not_run:
+                announce_never_called(coverage, saved=False)
             if output == "junit":  # a report of an incomplete run gets it when it is written
                 append_junit_run_limits(junit_path, [detail], coverage)
                 for test in _refused_end([detail]):

@@ -686,10 +686,6 @@ def _record_exhaustion_result(
 class TestHSSKeyGeneration:
     """CKM_HSS_KEY_PAIR_GEN - HSS key generation (RFC 8554)."""
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_HSS_KEY_PAIR_GEN is advertised by the module."""
-        _skip_if_no(p11_raw_session, "HSS_KEY_PAIR_GEN")
-
     def test_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an HSS key pair."""
         rs = p11_raw_session
@@ -824,10 +820,6 @@ class TestPublishedSignatures:
 
 class TestHSSSignVerify:
     """CKM_HSS - HSS sign/verify (RFC 8554)."""
-
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_HSS is advertised by the module."""
-        _skip_if_no(p11_raw_session, "HSS")
 
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """HSS sign + verify round-trip (single signature)."""
@@ -1072,10 +1064,6 @@ class TestHSSState:
 class TestXMSSKeyGeneration:
     """CKM_XMSS_KEY_PAIR_GEN - XMSS key generation (RFC 8391)."""
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSS_KEY_PAIR_GEN is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSS_KEY_PAIR_GEN")
-
     def test_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an XMSS key pair."""
         rs = p11_raw_session
@@ -1176,10 +1164,6 @@ class TestXMSSKeyGeneration:
 class TestXMSSSignVerify:
     """CKM_XMSS - XMSS sign/verify (RFC 8391)."""
 
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSS is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSS")
-
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """XMSS sign + verify round-trip (single signature)."""
         rs = p11_raw_session
@@ -1228,10 +1212,6 @@ class TestXMSSSignVerify:
 
 class TestXMSSMTKeyGeneration:
     """CKM_XMSSMT_KEY_PAIR_GEN - XMSS^MT key generation (RFC 8391)."""
-
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSSMT_KEY_PAIR_GEN is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSSMT_KEY_PAIR_GEN")
 
     def test_keypair_gen(self, p11_raw_session: Any) -> None:
         """Generate an XMSS^MT key pair."""
@@ -1332,10 +1312,6 @@ class TestXMSSMTKeyGeneration:
 
 class TestXMSSMTSignVerify:
     """CKM_XMSSMT - XMSS^MT sign/verify (RFC 8391)."""
-
-    def test_mechanism_available(self, p11_raw_session: Any) -> None:
-        """Check that CKM_XMSSMT is advertised by the module."""
-        _skip_if_no(p11_raw_session, "XMSSMT")
 
     def test_sign_verify_roundtrip(self, p11_raw_session: Any) -> None:
         """XMSS^MT sign + verify round-trip (single signature)."""
