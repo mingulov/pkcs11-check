@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated, is_known_error
@@ -166,6 +167,51 @@ class TestMechEncryptRoundtrip:
             destroy_quietly(rs.raw, rs.sh, enc_key)
             if dec_key is not None:
                 destroy_quietly(rs.raw, rs.sh, dec_key)
+
+
+class TestMechEncryptLengthQuery:
+    """C_Encrypt with NULL_PTR names a length that has room for the tag too (section 5.2).
+
+    The other tests know the tag and give the room for it, so they never ask.
+    """
+
+    def test_query_names_enough(
+        self, p11_module_session: RawSession, mech_aead_entry: MechEntry
+    ) -> None:
+        """Encrypt with enough room, then ask for the length and give exactly that much."""
+        rs, entry = p11_module_session, mech_aead_entry
+        config = entry.config
+        assert config is not None
+        key, _ = generate_key_for_encrypt(rs, entry, config)
+        plaintext = get_test_plaintext_bytes()
+
+        def encrypt(room: int) -> bytes:
+            # New parameters each time: a module may refuse a nonce that this key had before.
+            return encrypt_single(
+                rs.raw,
+                rs.sh,
+                key,
+                CKM(entry.mech_id),
+                plaintext,
+                mech_param=make_mech_param_or_skip(entry),
+                output_overhead=room,
+                retry_on_buffer_too_small=room > 0,
+            )
+
+        try:
+            try:
+                needed = len(encrypt(16))
+            except AssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:encrypt"):
+                    return
+            output_after_a_query(
+                lambda: encrypt(0),
+                needed,
+                operation="C_Encrypt",
+                mechanism=f"CKM_{entry.mech_name.removeprefix('CKM_')}",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
 
 
 class TestMechEncryptKAT:

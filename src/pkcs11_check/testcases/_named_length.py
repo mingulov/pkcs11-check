@@ -9,9 +9,11 @@ with a buffer comes with the exact number.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.rv import CkrAssertionError
 
 #: The length "may somewhat exceed the precise number of bytes needed, but should not exceed it
 #: by a large amount". The standard gives no number; this is ours.
@@ -74,3 +76,21 @@ def judge_named_length(
         actual=f"{named} bytes",
         summary=f"{label} is {named}, far above the {needed} bytes that the output needs",
     )
+
+
+def output_after_a_query(
+    ask_and_use: Callable[[], bytes], needed: int, *, operation: str, mechanism: str
+) -> bytes:
+    """What ``ask_and_use`` gives: a recipe without a size, which asks for the length first.
+
+    ``needed`` is the length of the same output from a call that had enough room. If the module
+    names less, that is the finding and not the refusal of the buffer that follows from it.
+    """
+    try:
+        return ask_and_use()
+    except CkrAssertionError as exc:
+        if exc.own_size is not None and exc.own_size < needed:
+            judge_named_length(
+                exc.own_size, needed, after="for a query", operation=operation, mechanism=mechanism
+            )
+        raise
