@@ -219,7 +219,7 @@ def _case_record(case: Case, verdict: str, reason: str) -> dict[str, Any]:
 def _run_case(
     target: Target, slot: Slot, case: Case, refused: set[str], *, exact: bool, destructive: bool
 ) -> dict[str, Any]:
-    """The record of a case. ``refused`` gets the users whose PIN the token refused."""
+    """The record of a case. ``refused`` gets the users whose PIN was not accepted."""
     assert case.plan is not None
     record = _case_record(case, "passed", "")
     request = {
@@ -238,8 +238,12 @@ def _run_case(
     for line in child.lines:
         if (finished := line.get("finished")) is not None:
             record["steps"][finished["step"] - 1] |= finished
-    # Both were written when they happened, so a crash after that does not hide them.
-    refused |= {line["pin_refused"] for line in child.lines if "pin_refused" in line}
+    # Written before and after each call with a PIN, so a crash in it leaves the user here.
+    for line in child.lines:
+        if "pin_tried" in line:
+            refused.add(line["pin_tried"])
+        elif "pin_usable" in line:
+            refused.discard(line["pin_usable"])
     record["objects_left"] = objects_left(child.lines)
     _judge(record, child, target.timeout)
     return record
@@ -327,7 +331,9 @@ def run(
             case.plan.needs_so_pin and SO in refused
         ):
             # Each more try could lock the token.
-            record = _case_record(case, "incomplete", "an earlier scenario found the PIN refused")
+            record = _case_record(
+                case, "incomplete", "the PIN was not accepted before"
+            )
         else:
             assert slot is not None
             record = _run_case(target, slot, case, refused, exact=exact, destructive=destructive)

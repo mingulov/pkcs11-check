@@ -177,6 +177,24 @@ def test_an_expected_refusal_stops_later_files_even_after_a_crash(tmp_path: Path
     assert three["verdict"] == "passed"
 
 
+@pytest.mark.parametrize("behaviour", ["abort", "exit", "hang", "raise"])
+def test_a_login_without_an_answer_is_not_made_again(tmp_path: Path, behaviour: str) -> None:
+    data = document(START, OPEN, LOGIN, END)
+    officer = document(START, OPEN, LOGIN.replace('"USER"', '"SO"'), END)
+    goal = target(tmp_path, f"C_Login={behaviour}", pin=PIN, so_pin=PIN, timeout=6)
+    one, two, three = run(goal, data, data, officer)["cases"]
+    assert one["verdict"] in ("crashed", "hung", "error")
+    assert two["verdict"] == "incomplete"
+    assert {step["status"] for step in two["steps"]} == {"not_run"}
+    assert three["verdict"] == one["verdict"]  # It has another PIN.
+
+
+def test_a_login_that_worked_is_made_in_the_next_file(tmp_path: Path) -> None:
+    data = document(START, OPEN, LOGIN, END)
+    cases = run(target(tmp_path, pin=PIN), data, data)["cases"]
+    assert [case["verdict"] for case in cases] == ["passed", "passed"]
+
+
 def session_info_of_session() -> str:
     return pair("C_GetSessionInfo", SESSION)
 

@@ -20,9 +20,9 @@ from pkcs11_check.raw.pointer_fields import pointer_fields
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.scenario.calls import (
     CHANGING_OBJECTS,
-    CHECKING_PIN,
     CREATING,
     STORING,
+    WITH_PIN,
     Parameter,
 )
 from pkcs11_check.scenario.plan import (
@@ -65,6 +65,19 @@ _PIN_REFUSED = frozenset(
         "PIN_LOCKED",
         "PIN_EXPIRED",
         "USER_PIN_NOT_INITIALIZED",
+    )
+)
+#: After these the PIN can be used again: it was right, or the call ended before a PIN check. Any
+#: other code, also one of a vendor, could be the answer to a wrong PIN.
+_PIN_USABLE = frozenset(
+    int(getattr(types_std, f"CKR_{name}"))
+    for name in (
+        "OK",
+        "USER_ALREADY_LOGGED_IN",
+        "USER_ANOTHER_ALREADY_LOGGED_IN",
+        "SESSION_HANDLE_INVALID",
+        "CRYPTOKI_NOT_INITIALIZED",
+        "USER_TYPE_INVALID",
     )
 )
 _TOKEN_IN_THE_WAY = frozenset(
@@ -151,7 +164,7 @@ class Settings:
     exact: bool = False
     #: Objects may be stored on the token, and those of others changed and destroyed.
     destructive: bool = False
-    #: The users whose PIN the token refused in an earlier scenario.
+    #: The users whose PIN was tried in an earlier scenario and not accepted.
     refused: frozenset[str] = frozenset()
 
 
@@ -170,7 +183,7 @@ class Interpreter:
     """Runs one plan on one loaded module.
 
     ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running, and
-    ``note`` at once if the token refused a PIN, and each token object that is made or removed.
+    ``note`` before a PIN is used and after it was accepted, and each token object that is made or removed.
     """
 
     def __init__(
@@ -225,14 +238,18 @@ class Interpreter:
             return outcome.end("incomplete", str(exc))
         except ScenarioError as exc:
             return outcome.end("error", str(exc))
+        # Whatever the file expects: each more try could lock the token. So the PIN counts as
+        # refused before the call, which may never return.
+        owner = self._pin_owner(step) if step.function in WITH_PIN else None
+        if owner is not None:
+            self._refused.add(owner)
+            self._note({"pin_tried": owner})
         self._progress(step.index, step.function)
         rv = int(function(*call.arguments))
         outcome.rv = rv
-        if step.function in CHECKING_PIN and rv in _PIN_REFUSED:
-            # Whatever the file expects: each more try could lock the token.
-            owner = self._pin_owner(step)
-            self._refused.add(owner)
-            self._note({"pin_refused": owner})
+        if owner is not None and rv in _PIN_USABLE:
+            self._refused.discard(owner)
+            self._note({"pin_usable": owner})
         self._follow(step, rv, call)
         if rv != step.rv:
             return self._other_return_value(step, rv, outcome)
@@ -257,7 +274,7 @@ class Interpreter:
     def _other_return_value(self, step: Step, rv: int, outcome: Outcome) -> Outcome:
         name = ckr_name(rv)
         if step.rv == OK:
-            if step.function in CHECKING_PIN and rv in _PIN_REFUSED:
+            if step.function in WITH_PIN and rv in _PIN_REFUSED:
                 return outcome.end(
                     "incomplete", f"the token refused the PIN of the options: {name}"
                 )
@@ -342,9 +359,10 @@ class Interpreter:
         return USER
 
     def _check_pin(self, step: Step) -> None:
-        if step.function in CHECKING_PIN and (owner := self._pin_owner(step)) in self._refused:
+        if step.function in WITH_PIN and (owner := self._pin_owner(step)) in self._refused:
             raise UnresolvedError(
-                f"the token refused the PIN of {owner} before; another try could lock it"
+                f"the PIN of {owner} was tried before and not accepted; another try could lock "
+                "the token"
             )
 
     def _check_object(self, step: Step) -> None:

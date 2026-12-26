@@ -322,9 +322,60 @@ def test_a_refusal_is_told_before_the_next_call() -> None:
     runner.run(lambda step, _: notes.append({"finished": step.function}))
     assert notes == [
         {"finished": "C_OpenSession"},
-        {"pin_refused": "USER"},
+        {"pin_tried": "USER"},
         {"finished": "C_Login"},
     ]
+
+
+def test_a_login_is_told_before_its_call_and_taken_back_after_it() -> None:
+    order: list[Any] = []
+    module = ScenarioModule()
+    module._Login = lambda *_: order.append("called") or 0  # type: ignore[method-assign, func-returns-value]
+    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN)
+    plan = make_plan(document(OPEN, login()))
+    # The line before the call stays the last one, because it names the step of a crash.
+    Interpreter(module, plan, settings, lambda *a: order.append(a[1]), order.append).run(
+        lambda *_: None
+    )
+    assert order[1:5] == [{"pin_tried": "USER"}, "C_Login", "called", {"pin_usable": "USER"}]
+
+
+NO_CHECK = (
+    "USER_ALREADY_LOGGED_IN", "USER_ANOTHER_ALREADY_LOGGED_IN", "SESSION_HANDLE_INVALID",
+    "CRYPTOKI_NOT_INITIALIZED", "USER_TYPE_INVALID",
+)  # fmt: skip
+PIN_CHANGE = '<OldPin value="${Pin}"/><NewPin value="${Pin}"/>'
+
+
+@pytest.mark.parametrize("user", ["USER", "CONTEXT_SPECIFIC"])
+@pytest.mark.parametrize(
+    ("rv", "calls"),
+    [("FUNCTION_FAILED", 1), ("GENERAL_ERROR", 1), ("0x80000005", 1), *((c, 2) for c in NO_CHECK)],
+)
+def test_a_login_is_repeated_only_if_the_pin_was_surely_not_checked(
+    user: str, rv: str, calls: int
+) -> None:
+    module = ScenarioModule()
+    code = int(rv, 16) if rv.startswith("0x") else int(getattr(std, f"CKR_{rv}"))
+    module.returns["C_Login"] = code
+    done = run(module, OPEN, *[login(user, rv)] * 2)
+    assert len(module.calls("C_Login")) == calls
+    assert done[-1][1].status == ("passed" if calls == 2 else "incomplete")
+
+
+@pytest.mark.parametrize(
+    ("function", "pins"), [("C_SetPIN", PIN_CHANGE), ("C_InitPIN", '<Pin value="${Pin}"/>')]
+)
+def test_a_pin_change_that_did_not_work_stops_the_logins(function: str, pins: str) -> None:
+    module = ScenarioModule()
+    module.returns[function] = int(std.CKR_FUNCTION_FAILED)
+    change = pair(function, SESSION + pins, rv="FUNCTION_FAILED")
+    assert run(module, OPEN, change, login(), destructive=True)[-1][1].status == "incomplete"
+    assert module.calls("C_Login") == []
+
+
+def test_a_login_that_was_not_made_blocks_nothing() -> None:
+    assert not any("pin_tried" in note for note in notes_of(ScenarioModule(), OPEN, login("SO")))
 
 
 def test_the_pin_change_of_the_security_officer_gets_his_pin() -> None:

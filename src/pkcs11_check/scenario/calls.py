@@ -166,8 +166,8 @@ DESTRUCTIVE = frozenset({"C_InitToken", "C_InitPIN", "C_SetPIN"})
 #: They change or end an object. Without ``--destructive`` it has to be one of the scenario.
 CHANGING_OBJECTS = frozenset({"C_DestroyObject", "C_SetAttributeValue"})
 
-#: The token checks a PIN in them, and may lock after some wrong ones.
-CHECKING_PIN = frozenset({"C_Login", "C_LoginUser", "C_SetPIN", "C_InitToken"})
+#: They have a PIN, and the token may lock after some wrong ones.
+WITH_PIN = frozenset({"C_Login", "C_LoginUser", "C_SetPIN", "C_InitPIN", "C_InitToken"})
 
 #: They make an object, one for each template; their ``new`` outputs are its handles.
 CREATING = frozenset(
