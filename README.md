@@ -309,6 +309,7 @@ src/pkcs11_check/
 - `docs/configuration.md` - every setting, its env var and TOML key, and the merge order
 - `docs/architecture.md` - codebase structure and test writing guide
 - `docs/commands.md` - build, test, and Docker commands
+- `docs/scenarios.md` - run call scenarios in the XML format of the OASIS PKCS#11 Profiles
 - `docs/test-universe.md` - collected product-test counts by group (point-in-time snapshot, May 2026 -- illustrative, not current)
 - `docs/mechanism-output-parameters.md` - generated IV/nonce/tag output-parameter coverage
 - `docs/file-isolation.md` - isolation runner design

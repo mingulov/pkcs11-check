@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.scenario.source import NAME as PROFILES
 from pkcs11_check.testcases.data import SOURCES_TOML
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -69,7 +70,7 @@ def test_named_commands_exist() -> None:
     commands = {"pkcs11-check": set(typer.main.get_command(app).list_commands(None))}  # type: ignore[attr-defined, arg-type]
     commands["pkcs11-check-report"] = {"profile", "checks"}
     with open(SOURCES_TOML, "rb") as fh:
-        sources = {"all", *tomllib.load(fh)}
+        sources = {"all", PROFILES, *tomllib.load(fh)}
     named = _named_commands()
     assert any(command == "fetch-data" for _, _, command, _ in named)
     unknown = [

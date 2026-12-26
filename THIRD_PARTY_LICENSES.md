@@ -125,6 +125,17 @@ License:
 After fetch the file lands at
 `data/x509-limbo/x509-limbo-<commit>/LICENSE`.
 
+### OASIS PKCS#11 Profiles v3.2 - OASIS terms
+
+The archive of the [OASIS PKCS#11 Profiles](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html)
+standard, fetched only by `pkcs11-check fetch-data pkcs11-profiles` (URL and SHA-256 in
+`src/pkcs11_check/scenario/source.py`).
+
+Copyright (c) OASIS Open. The notices are in the documents of the archive, which is kept
+unchanged in `data/pkcs11-profiles/`. See also the
+[OASIS IPR Policy](https://www.oasis-open.org/policies-guidelines/ipr/). No file of it is in
+this repository or in the package.
+
 ## Notes
 
 - Container-based interoperability runs use real third-party PKCS#11

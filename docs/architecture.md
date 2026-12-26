@@ -32,6 +32,7 @@ Helpers used from more than one test file live in private modules next to their 
 - `src/pkcs11_check/testcases/data/sources.toml` - tracked manifest: pinned commits, SHA-256 checksums, include filters (ships in wheel)
 - `data/.gitignore` - tracked, ignores extracted directories
 - `data/wycheproof/`, `data/cctv/`, `data/acvp/`, `data/x509-limbo/` - gitignored, fetched by `pkcs11-check fetch-data`
+- `data/pkcs11-profiles/` - gitignored, the archive of the OASIS PKCS#11 Profiles for the `scenario` command. It is pinned in `scenario/source.py` and not in `sources.toml`, because that set is part of shard plans, data snapshots and `fetch-data all`
 - Own test data (mechanism_vectors, KAT JSONs) stays in `src/pkcs11_check/testcases/data/` (tracked)
 - Override data location with `PKCS11_CHECK_DATA_DIR` env var
 
@@ -54,6 +55,19 @@ Helpers used from more than one test file live in private modules next to their 
 - `fixtures.py` - p11_raw_session / p11_session (function-scoped, fresh session per test), p11_module_session (module-scoped, self-healing for fast verification tests), p11_module, p11_config, p11_interface_version
 - `testcases/conftest.py` - shared fixture and provider-operation helpers, including `get_pin_bytes()`
 - `testcases/ckr/` - return-code checks. The `ckr_strict` fixture hands `--ckr-strict` to the tests that pass it into `assert_ckr`; other checks keep their own policy. See [interpreting results](interpreting-results.md).
+
+## Call scenarios (`pkcs11_check.scenario`)
+
+Used only by `pkcs11-check scenario`, see [Call scenarios](scenarios.md). The file goes through these modules in order, and no module knows a file name, a case or a profile:
+
+- `reader.py` - XML to elements with line numbers; no document type, limits for size, depth and number of elements
+- `calls.py` - one table with the parameters of every function. A new function of the standard is one line here
+- `plan.py` and `values.py` - check every name, value and reference before the module is loaded, and make the steps
+- `interpreter.py` - makes the calls, keeps the values that they return, compares
+- `worker.py` and `runner.py` - one child process for each scenario; a line before each call tells which step was running if the process ends
+- `report.py` - the JSON report with its version, and the text made from it
+
+Tests use `tests/_scenario_module.py`, a module made of Python functions.
 
 ## Raw PKCS#11 access (`pkcs11_check.raw`)
 
