@@ -1667,7 +1667,8 @@ def write_quality_json_report(
         owner_aliases=owner_aliases,
     )
     # So that a reader can tell whether this file belongs to the results and the log beside it.
-    payload |= {key: results[key] for key in ("run_ids", "run_ids_not_in_report") if key in results}
+    identity = ("run_ids", "run_ids_not_in_report", "run_pairs_unproven")
+    payload |= {key: results[key] for key in identity if key in results}
     write_whole_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 

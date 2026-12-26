@@ -29,7 +29,7 @@ from pkcs11_check.testcases import (
     test_operations_after_close,
 )
 from pkcs11_check.testcases._own_objects import DATA
-from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule, UserKeysModule
+from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule, UserKeysModule, _Object
 
 CONFIG = SimpleNamespace(pin=SecretStr(PIN.decode()), module="fake", slot=0)
 HANDLES, CLOSED, TWICE = (
@@ -373,6 +373,147 @@ def test_an_answer_counts_also_where_the_token_gives_no_further_session(
     assert [each.reason for each in classification.get_records()] == ["honest_deviation"]
     assert _run(monkeypatch, OneSession(), case) == ("passed", "")
     assert any("no further session" in each.description for each in get_notes())
+
+
+class _EmptyLabels(HandleModule):
+    """Correct, but every CKA_LABEL is empty."""
+
+    def C_GetAttributeValue(self, sh: int, handle: int, wanted: Any, n: int) -> int:  # noqa: N802
+        rv = super().C_GetAttributeValue(sh, handle, wanted, n)
+        if rv == 0 and int(wanted[0].type) == ck.CKA_LABEL:
+            wanted[0].ulValueLen = 0
+        return rv
+
+
+class _DeadWithoutLabel(HandleModule):
+    """A dead object still answers and can be used, and its label is empty."""
+
+    def _find(self, handle: Any, use: str) -> Any:
+        if (found := super()._find(handle, use)) is not None:
+            return found
+        found = self.dead.get(int(getattr(handle, "value", None) or handle or 0))
+        if found is not None:
+            assert use == "read", "nobody knows whose object that is"
+            found.attributes[int(ck.CKA_LABEL)] = b""
+        return found
+
+
+@pytest.mark.parametrize("tests", CASES, ids=lambda module: module.__name__.rsplit(".", 1)[-1])
+def test_a_module_with_empty_labels_is_not_blamed(
+    monkeypatch: pytest.MonkeyPatch, tests: ModuleType
+) -> None:
+    for name, case in CASES[tests].items():
+        assert _run(monkeypatch, _EmptyLabels(), case) == ("passed", ""), name
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *(f"{_OLD}[{how}]" for how in ("destroy", "logout", "close", "close-all")),
+        "test_a_mechanism_parameter[hkdf-salt-key]",
+        "test_a_mechanism_parameter[ecmqv-second-key]",
+        "test_a_saved_operation[Sign]",
+    ],
+)
+def test_a_dead_object_that_answers_without_a_label_is_found(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    outcome, said = _run(monkeypatch, _DeadWithoutLabel(), CASES[HANDLES][name])
+    assert outcome == "failed" and "no object without a label" in said
+
+
+@pytest.mark.parametrize("name", [f"{_OLD}[destroy]", "test_a_saved_operation[Sign]"])
+@pytest.mark.parametrize("moves", [False, True])
+def test_the_number_may_be_that_of_an_object_without_a_label(
+    monkeypatch: pytest.MonkeyPatch, name: str, moves: bool
+) -> None:
+    """Also where a search gives every object a new handle."""
+
+    class Unlabelled(_DeadWithoutLabel):
+        def C_FindObjects(self, sh: int, room: Any, most: int, count: Any) -> int:  # noqa: N802
+            found = self.sessions[sh].active["search"][0]
+            for place, handle in enumerate(found if moves else ()):
+                self.objects[new := self._new_handle()] = self.objects.pop(handle)
+                found[place] = new
+            return super().C_FindObjects(sh, room, most, count)
+
+    module = Unlabelled()
+    kind = bytes(ck.CK_ULONG(int(ck.CKO_SECRET_KEY)))
+    users = _Object(None, False, kind, {int(ck.CKA_LABEL): b"", int(ck.CKA_CLASS): kind})
+    module.objects[77] = users
+    assert _run(monkeypatch, module, CASES[HANDLES][name]) == ("passed", "")
+    assert any("handle number reused" in each.description for each in get_notes())
+    assert any(each is users for each in module.objects.values())
+
+
+def test_a_slow_module_with_many_objects_is_not_asked_for_every_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = HandleModule()
+    rs = _session(module)
+    _own_objects.OwnObjects(rs).make((DATA,))
+    assert _own_objects.is_of_nobody(module, rs.sh, 9999, int(ck.CKR_OK), b"")
+    monkeypatch.setattr(_own_objects, "_MOST_SECONDS", -1.0)
+    assert not _own_objects.is_of_nobody(module, rs.sh, 9999, int(ck.CKR_OK), b"")
+
+
+def test_a_hardware_feature_is_not_in_a_search_for_everything() -> None:
+    class Clock(HandleModule):
+        def C_GetAttributeValue(self, sh: int, handle: int, *args: Any) -> int:  # noqa: N802
+            self.objects[9] = clock
+            rv = super().C_GetAttributeValue(sh, handle, *args)
+            del self.objects[9]
+            return rv
+
+    kind = bytes(ck.CK_ULONG(int(ck.CKO_HW_FEATURE)))
+    clock = _Object(None, False, kind, {int(ck.CKA_CLASS): kind})
+    module = Clock()
+    rs = _session(module)
+    assert not _own_objects.is_free_or_ours(module, rs.sh, 9, (b"mine",), "a destroyed key")
+    assert any("handle number reused" in each.description for each in get_notes())
+
+
+@pytest.mark.parametrize("kind", [ck.CKO_PRIVATE_KEY, ck.CKO_PUBLIC_KEY, ck.CKO_SECRET_KEY])
+def test_a_live_object_that_loses_its_label_is_found(
+    monkeypatch: pytest.MonkeyPatch, kind: int
+) -> None:
+    class Empties(HandleModule):
+        def C_DestroyObject(self, sh: int, handle: int) -> int:  # noqa: N802
+            rv = super().C_DestroyObject(sh, handle)
+            wanted = bytes(ck.CK_ULONG(int(kind)))
+            next(o for o in self.objects.values() if o.object_class == wanted).attributes = {}
+            return rv
+
+        def _init(self, sh: int, name: str, *key: int) -> int:
+            empty = key and not self.objects[key[0]].attributes
+            return int(ck.CKR_KEY_HANDLE_INVALID) if empty else super()._init(sh, name, *key)
+
+    outcome, said = _run(monkeypatch, Empties(), CASES[HANDLES][_LIVE])
+    assert outcome == "failed" and "the module shows the label of such an object" in said
+
+
+def test_an_object_that_a_second_search_does_not_give_is_not_named() -> None:
+    """Without labels, a search that ignores its template would name an object of the user."""
+
+    class Once(HandleModule):
+        hides_labels = True
+        once = False
+
+        def C_FindObjectsInit(self, sh: int, wanted: Any, n: int) -> int:  # noqa: N802
+            rv = super().C_FindObjectsInit(sh, wanted, 0 if self.once else n)
+            if self.once:
+                found = self.sessions[sh].active["search"][0]
+                found[:] = [each for each in found if each not in self.given]
+                self.given |= set(found)
+            return rv
+
+    module = Once()
+    module.given = set()
+    rs = _session(module)
+    (mine,) = _own_objects.OwnObjects(rs).make((DATA,))
+    assert _own_objects.named(module, rs.sh, mine.label) == [mine.handle]
+    module.once = True
+    assert _own_objects.named(module, rs.sh, mine.label) == []
 
 
 @pytest.mark.parametrize("hides", [False, True])

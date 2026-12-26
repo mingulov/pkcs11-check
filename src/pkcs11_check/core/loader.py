@@ -80,16 +80,24 @@ class MechValue(int):
 def decode_token_field(raw: bytes) -> str:
     """Decode a fixed-width token string field without losing malformed bytes.
 
+    Only the trailing blank padding of the field is removed; leading blanks and
+    other whitespace are part of the value.
+
     F-024: provider bytes are not guaranteed UTF-8, and diagnostics (``info``,
     reports) must not die on them -- nor silently substitute U+FFFD. Valid
     input decodes exactly as before; otherwise each offending byte surfaces
     as a ``\\xNN`` escape. The result is always strict-UTF-8-encodable and
     the offending byte values stay recoverable from the rendered text.
     """
-    try:
-        return raw.decode("utf-8").strip()
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="backslashreplace").strip()
+    return raw.rstrip(b" ").decode("utf-8", errors="backslashreplace")
+
+
+def decode_interface_name(raw: bytes) -> str:
+    """Decode the bytes before the terminator of an interface name.
+
+    The name is not a padded field: a space in it is part of the name.
+    """
+    return raw.decode("utf-8", errors="backslashreplace")
 
 
 class RawToken:
@@ -197,6 +205,53 @@ class RawSlot:
     def get_token(self) -> RawToken:
         """Return token info for this slot."""
         return RawToken(self._slot_id, self._raw)
+
+
+_ALL_BITS = int(CK_UNAVAILABLE_INFORMATION)  # Every bit of a CK_ULONG, as of CK_FLAGS.
+
+#: One CK_INTERFACE as read: (name address, function list address, flags).
+_InterfaceRow = tuple[int | None, int | None, int]
+
+
+def _interface_row(entry: Any) -> _InterfaceRow:
+    return (
+        ctypes.cast(entry.pInterfaceName, ctypes.c_void_p).value,
+        ctypes.cast(entry.pFunctionList, ctypes.c_void_p).value,
+        int(entry.flags),
+    )
+
+
+def _matched_rows(first: list[_InterfaceRow], second: list[_InterfaceRow]) -> list[tuple[int, int]]:
+    """Pair the rows of two fills, one to one, whatever order each came in.
+
+    PKCS #11 gives an entry no fixed position in the list. A row is confirmed by
+    a row of the other fill with the same name and table addresses; a partner
+    with the same flags as well is preferred, then one at the same position.
+    Returns (first index, second index) in the order of the first fill.
+    """
+    partner: dict[int, int] = {}
+    free = set(range(len(second)))
+    for width in (3, 2):
+        for same_place in (True, False):
+            waiting: dict[tuple[int | None, ...], list[int]] = {}
+            for index in sorted(free, reverse=True):
+                waiting.setdefault(second[index][:width], []).append(index)
+            for index, row in enumerate(first):
+                if index in partner or not row[0] or not row[1]:
+                    continue
+                found = waiting.get(row[:width], [])
+                if same_place:
+                    if index not in found:
+                        continue
+                    found.remove(index)
+                    other = index
+                elif found:
+                    other = found.pop()
+                else:
+                    continue
+                partner[index] = other
+                free.discard(other)
+    return sorted(partner.items())
 
 
 # ---------------------------------------------------------------------------
@@ -468,19 +523,15 @@ class P11Module:
             sizes.append(count.value)
         from pkcs11_check.raw.types_std import CK_VERSION
 
+        rows = [
+            [_interface_row(arr[index]) for index in range(size)]
+            for arr, size in zip(arrays, sizes, strict=True)
+        ]
         result: list[tuple[str, int, int]] = []
         flags: list[int | None] = []
-        for index in range(min(sizes)):
-            first, second = arrays[0][index], arrays[1][index]
-            address = ctypes.cast(second.pInterfaceName, ctypes.c_void_p).value
-            table = ctypes.cast(second.pFunctionList, ctypes.c_void_p).value
-            if (
-                not address
-                or not table
-                or address != ctypes.cast(first.pInterfaceName, ctypes.c_void_p).value
-                or table != ctypes.cast(first.pFunctionList, ctypes.c_void_p).value
-            ):
-                continue
+        for first_index, second_index in _matched_rows(rows[0], rows[1]):
+            address, table, value = rows[0][first_index]
+            assert address and table  # A row without both is never matched.
             # A returned pointer is module-owned. Bound reads AND stop at
             # the first NUL, without reading beyond a short valid string.
             chars = ctypes.cast(address, ctypes.POINTER(ctypes.c_ubyte))
@@ -493,8 +544,12 @@ class P11Module:
             else:
                 continue
             ver = ctypes.cast(table, ctypes.POINTER(CK_VERSION)).contents
-            result.append((decode_token_field(bytes(name)), int(ver.major), int(ver.minor)))
-            flags.append(int(second.flags) if first.flags == second.flags else None)
+            result.append((decode_interface_name(bytes(name)), int(ver.major), int(ver.minor)))
+            # The second fill began as the complement of the row at this position,
+            # which is not the matched row when the module changed the order.
+            unwritten = _ALL_BITS ^ rows[0][second_index][2] if second_index < sizes[0] else None
+            seen = rows[1][second_index][2]
+            flags.append(value if seen == value and seen != unwritten else None)
         status = (
             "returned" if len(result) == capacity and sizes == [capacity, capacity] else "partial"
         )

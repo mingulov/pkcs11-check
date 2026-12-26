@@ -12,11 +12,8 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.core._json_input import read_json_object
-from pkcs11_check.core.file_runner import (
-    load_isolation_policy,
-    load_run_state,
-    state_results_by_status,
-)
+from pkcs11_check.core._run_units import _state_summary
+from pkcs11_check.core.file_runner import load_isolation_policy, load_run_state
 
 console = Console()
 
@@ -28,8 +25,9 @@ def _fail(reason: str) -> NoReturn:
 
 def _render_state_file(path: Path) -> None:
     try:
+        # Read once: a running run replaces the file after each unit, and every
+        # number shown has to be of the same checkpoint.
         state = load_run_state(path)
-        counts = state_results_by_status(path)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         _fail(f"damaged state file {path}: {type(exc).__name__}: {exc}")
     if state is None:
@@ -40,12 +38,18 @@ def _render_state_file(path: Path) -> None:
     console.print(f"[bold]Results:[/bold] {len(state.results)}")
     console.print(f"[bold]Fingerprint:[/bold] {state.fingerprint}")
 
+    counts = _state_summary(state)
+    del counts["total"]
+    # Not a status: a unit can have one and still no verified completion.
+    unverified = counts.pop("incomplete")
+
     summary = Table(title="Status Summary")
     summary.add_column("Status", style="cyan")
     summary.add_column("Count", justify="right")
     for status, count in sorted(counts.items()):
         summary.add_row(status, str(count))
     console.print(summary)
+    console.print(f"[bold]Completion not verified:[/bold] {unverified}")
 
     interesting = [result for result in state.results if result.status not in {"passed", "empty"}]
     if interesting:

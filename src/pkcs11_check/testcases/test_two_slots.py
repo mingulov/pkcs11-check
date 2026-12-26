@@ -189,7 +189,7 @@ def _tidy(two: TwoTokens) -> Iterator[None]:
     yield
     for side in two.both():
         if side.sh:
-            side.destroy(*side.made)
+            side.tidy()
 
 
 @pytest.fixture
@@ -470,6 +470,7 @@ class TestLogin:
         try:
             with preparing("log out"):
                 acts.need("C_Logout", acts.sh)
+            acts.made.clear()  # as in Side.log_out
             _expect_logged_out(acts)
             if not other.is_logged_in():
                 fail_mixed(
@@ -806,7 +807,7 @@ class TestHandles:
     @_visible
     def test_copy(self, two: TwoTokens, private: bool) -> None:
         tested, second = two.both()
-        label, made = new_label(), CK_OBJECT_HANDLE(0)
+        label, made, taken = new_label(), CK_OBJECT_HANDLE(0), False
         with preparing("make an object"):
             handle = tested.object_named(label, private=private)
         try:
@@ -817,7 +818,7 @@ class TestHandles:
             rv = second.ask("C_CopyObject", second.sh, handle, *given)
             taken = rv == CKR_OK and second.label_of(int(made.value))[1] == label
         finally:
-            if made.value:
+            if taken:  # after a refusal the number may be that of any object
                 second.destroy(int(made.value))
             tested.destroy(handle)
         stolen = "made a copy of its object on the second token" if taken else None
@@ -1002,7 +1003,15 @@ class TestHandles:
         return bytes(out[: size.value])
 
     @staticmethod
-    def _unwrap(side: Side, mechanism: PackedMechanism, key: int, blob: bytes) -> int:
+    def _opened(
+        side: Side,
+        mechanism: PackedMechanism,
+        key: int,
+        blob: bytes,
+        cipher: PackedMechanism,
+        text: bytes,
+    ) -> bytes:
+        """What the key in ``blob`` makes of ``text``."""
         wanted = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
@@ -1014,8 +1023,10 @@ class TestHandles:
         given = to_ubyte_buf(blob), len(blob), wanted.ptr, wanted.count, byref(made)
         side.need("C_UnwrapKey", side.sh, mechanism.byref(), key, *given)
         side.ended.discard(int(made.value))
-        side.made.append(int(made.value))
-        return int(made.value)
+        try:
+            return side.once("Encrypt", cipher, int(made.value), text)
+        finally:
+            side.destroy(int(made.value))
 
     @staticmethod
     def _wrap_mechanism(two: TwoTokens) -> PackedMechanism:
@@ -1046,8 +1057,7 @@ class TestHandles:
         def use() -> bool:
             blob = self._wrap(second, mechanism, wrapping, own)
             with suppress(RefusedError):  # wrapped with another key
-                opened = self._unwrap(tested, mechanism, wrapping, blob)
-                return tested.once("Encrypt", cipher, opened, text) == expected
+                return self._opened(tested, mechanism, wrapping, blob, cipher, text) == expected
             return False
 
         self._use(two, wrapping, label, "C_WrapKey", use, "wrapped with its key")
@@ -1067,8 +1077,7 @@ class TestHandles:
         def use() -> bool:
             blob = self._wrap(second, mechanism, wrapping, key)
             with suppress(RefusedError):
-                opened = self._unwrap(second, mechanism, wrapping, blob)
-                return second.once("Encrypt", cipher, opened, text) == expected
+                return self._opened(second, mechanism, wrapping, blob, cipher, text) == expected
             return False
 
         self._use(two, key, label, "C_WrapKey", use, "wrapped its key with one of the second token")

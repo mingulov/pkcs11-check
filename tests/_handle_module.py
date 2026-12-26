@@ -310,7 +310,8 @@ class HandleModule:
         return 0
 
     def C_FindObjectsInit(self, sh: int, wanted: Any, n: int) -> int:  # noqa: N802
-        asked = {int(a.type): _bytes(a.pValue, a.ulValueLen) for a in wanted[: int(n)]}
+        given = wanted[: int(n)] if n else ()  # a search for everything may come with NULL
+        asked = {int(a.type): _bytes(a.pValue, a.ulValueLen) for a in given}
 
         def fits(each: _Object) -> bool:
             has = each.attributes | {_CLASS: each.object_class}

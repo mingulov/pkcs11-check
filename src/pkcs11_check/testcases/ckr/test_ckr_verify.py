@@ -102,6 +102,7 @@ from pkcs11_check.testcases._ec_export import (
     parse_raw_dss_or_classify,
 )
 from pkcs11_check.testcases._generated_key import generated_instead, readable_instead
+from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import (
     OP_NOT_OPERATIONAL_RVS,
@@ -109,6 +110,7 @@ from pkcs11_check.testcases._signature_policy import (
     xfail_if_op_not_operational,
 )
 from pkcs11_check.testcases._typed_key import typed_key_fault
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import (
     fail_if_start_contradicts,
     is_device_or_general_error,
@@ -369,7 +371,8 @@ def _genuine_signature(rs: Any, key: int, mechanism: CKM, data: bytes, width: in
     """A genuine signature to cut short, or zeros where the module refuses to make one."""
     try:
         signature = sign_single(rs.raw, rs.sh, key, mechanism, data)
-    except CkrAssertionError:  # audit-ok: setup only; the refusal to sign has its own tests
+    except CkrAssertionError as refused:  # the refusal to sign has its own tests
+        record_replaced(refused, "a genuine signature to cut short", "zeros")
         return bytes(width)
     return signature if len(signature) == width else bytes(width)
 
@@ -511,15 +514,15 @@ class TestVerifyErrors:
         try:
             exp = CKR_VERIFY["signature_len_range"]
             data = b"CKR compliance test data"
-            genuine = _genuine_signature(rs, _priv, CKM_SHA256_RSA_PKCS, data, 256)
+            width = rsa_len(pub)  # the token may take larger keys only
+            genuine = _genuine_signature(rs, _priv, CKM_SHA256_RSA_PKCS, data, width)
 
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
             judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_RSA_PKCS)
 
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            # RSA-2048 signature is 256 bytes, declare 128
-            short = cut_short(genuine, 128)
+            short = cut_short(genuine, width // 2)
             rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), to_ubyte_buf(short), len(short))
             # CKR_DEVICE_ERROR is a clean non-spec reject -> classified as a noted
             # deviation (xfail) by assert_ckr via _TOKEN_UNIVERSAL; no provider-

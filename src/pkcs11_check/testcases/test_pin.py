@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKF_USER_PIN_FINAL_TRY,
     CKF_USER_PIN_LOCKED,
     CKR_ARGUMENTS_BAD,
+    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LEN_RANGE,
@@ -154,7 +155,7 @@ class TestWrongPIN:
                 # A wrong PIN that logs in is an authentication bypass:
                 # fail outright -- "no objects found" must not rescue it.
                 judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a wrong PIN")
-            assert_no_module_fault(rv, "C_Login with a wrong PIN")
+            assert_no_module_fault(rv, "C_Login with a wrong PIN", of_bad_request=True)
             found = find_objects(rs.raw, test_sh, template_from_dict({CKA_PRIVATE: True}))
             if found and login_required(rs):
                 fail_as(
@@ -166,6 +167,8 @@ class TestWrongPIN:
                     inherit_mechanism=False,
                     summary=f"{len(found)} private object(s) visible after a refused C_Login",
                 )
+            if rv == CKR_GENERAL_ERROR:  # a poor code for a wrong PIN
+                judge_wrong_pin(rs, rv, _INVALID_PIN_CKRS, label="C_Login with a wrong PIN")
         _judge_locked_claim(rv)
 
 

@@ -143,7 +143,10 @@ _COPY_TESTS: dict[str, tuple[str, tuple[Any, ...]]] = {
         *((name, None, "pass") for name in _COPY_TESTS),
         *((name, "copy_not_enforced", "fail") for name in _COPY_TESTS),
         *((name, "copy_refused", "xfail") for name in _COPY_TESTS),
-        *((name, "source_not_enforced", "xfail") for name in _COPY_TESTS),
+        *((name, "source_not_enforced", "xfail") for name in _COPY_TESTS if name != "mechanisms"),
+        # The source names the only mechanism it allows, and another one completes.
+        ("mechanisms", "source_not_enforced", "fail"),
+        ("mechanisms", "source_not_enforced+list_read_refused", "xfail"),
         ("flags", "copy_resets_flags", "fail"),
         ("flags", "copy_loses_a_permission", "fail"),
         ("flags", "copy_changes_value", "fail"),

@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 
-from pkcs11_check import _plugin_report_attach, check_evidence
+from pkcs11_check import _plugin_report_attach, check_evidence, classification
 from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -155,6 +155,32 @@ def test_two_vectors_with_one_name_stay_two(monkeypatch: pytest.MonkeyPatch) -> 
     test_mech_digest.TestMechDigestKAT().test_kat_vector(_SESSION, entry)
     planned, checks = _checks()
     assert planned == 3 and [c["input"] for c in checks] == ["a", "a #1", "#2"]
+
+
+@pytest.mark.parametrize(
+    "supplied,ids",
+    [
+        (["a #2", "a", "a"], ["a #2", "a", "a #2 #2"]),
+        (["a", "a", "a #1"], ["a", "a #1", "a #1 #2"]),
+        (["a #2 #2", "a #2", "a", "a"], ["a #2 #2", "a #2", "a", "a #3"]),
+        (["#1", ""], ["#1", "#1 #1"]),
+    ],
+)
+def test_a_name_that_looks_like_a_suffix_still_stays_its_own_input(
+    monkeypatch: pytest.MonkeyPatch, supplied: list[str], ids: list[str]
+) -> None:
+    vectors = [_vector(name, bytes([number])) for number, name in enumerate(supplied)]
+    entry = _vectors(monkeypatch, *vectors)
+    runs = []
+    for _run in range(2):
+        classification.clear()
+        _provider(monkeypatch)
+        test_mech_digest.TestMechDigestKAT().test_kat_vector(_SESSION, entry)
+        runs.append(_checks())
+    planned, checks = runs[0]
+    assert planned == len(supplied)
+    assert [(c["input"], c["status"]) for c in checks] == [(name, "match") for name in ids]
+    assert runs[1] == runs[0]  # The same IDs in every run.
 
 
 def test_a_repeated_output_is_no_reference(monkeypatch: pytest.MonkeyPatch) -> None:

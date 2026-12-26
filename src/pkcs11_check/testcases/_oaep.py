@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKM_SHA_1,
 )
+from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases._usable_sizes import OAEP, RSA, key_size, with_usable_size
 
 
@@ -76,7 +77,8 @@ def oaep_for(rs: Any, public_key: int) -> Oaep:
     """
     try:
         return oaep_encrypt(rs, public_key, b"\x00")[0]
-    except CkrAssertionError:  # audit-ok: only chooses the hash; the test judges what follows
+    except CkrAssertionError as refused:  # only chooses the hash; the test judges what follows
+        record_replaced(refused, "an encryption to choose the hash of OAEP", "SHA-1")
         return _with(CKM_SHA_1)
 
 

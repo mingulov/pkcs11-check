@@ -426,11 +426,10 @@ def test_self_scan_guard_covers_split_files(
     # I/O keeps the shadow exact on Windows (CRLF round-trip). The loop
     # calls the guard test itself with the roots monkeypatched to the
     # shadow tuple, so the guard's use of the roots is pinned too.
-    family = {
-        path.name for path in Path(__file__).parent.glob("test_call_counters_durability*.py")
-    } | {"_durability_fakes.py"}
+    tests = Path(__file__).parent
+    family = {*tests.rglob("test_call_counters_durability*.py"), tests / "_durability_fakes.py"}
     roots = _GUARD_SCAN_FILES
-    scanned = {path.name for path in roots}
+    scanned = set(roots)
     assert scanned == family, (
         f"guard scan roots drifted: missing={sorted(family - scanned)} "
         f"extra={sorted(scanned - family)}"

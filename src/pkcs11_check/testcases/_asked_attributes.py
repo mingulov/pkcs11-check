@@ -71,3 +71,13 @@ def fail_if_other(told: Any, attribute: int, asked: bool, maker: str) -> None:
         summary=f"{maker} returned CKR_OK and made an object with {name}={str(told).upper()}, "
         f"although {str(asked).upper()} was asked for",
     )
+
+
+def must_be_as_asked(told: Any, attribute: int, asked: bool, maker: str = "C_GenerateKey") -> None:
+    """For a test that is about the attribute: ``told`` has to be the value asked for.
+
+    A value that is no boolean is a failure here too.
+    """
+    fail_if_other(told, attribute, asked, maker)
+    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+    assert told is asked, f"{name} is no boolean: {told!r}"

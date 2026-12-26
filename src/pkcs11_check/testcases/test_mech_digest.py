@@ -289,7 +289,7 @@ class TestMechDigestKAT:
         names: set[str] = set()
         for number, vec in enumerate(selected_vectors):
             name = str(vec.get("id") or f"#{number}")
-            if name in names:
+            while name in names:  # A supplied name can look like a suffix.
                 name = f"{name} #{number}"  # Two vectors never count as one.
             names.add(name)
             try:
