@@ -197,7 +197,8 @@ def _attribute(element: Element, *, reading: bool) -> Attribute:
     if kind == "bytes" and kind_of & int(types_std.CKF_ARRAY_ATTRIBUTE):
         # The value would be an array of attributes with addresses in it.
         raise ScenarioError("this array of attributes needs elements inside, not a value", line)
-    if kind_of not in ATTR_VALUE_TYPES and not reading:
+    is_vendor = kind_of & int(types_std.CKA_VENDOR_DEFINED) != 0
+    if (is_vendor or kind_of not in ATTR_VALUE_TYPES) and not reading:
         raise ScenarioError(
             "this attribute cannot be sent with a value: it is not known to this version, and its "
             "bytes could have addresses in them",
@@ -588,28 +589,28 @@ def _returned(step: Step) -> list[tuple[str, str]]:
     names = []
     for each in step.parameters:
         if each.kind in ("out", "fill"):
-            names += [(each.name, _returned_kind(step, "bytes")), (f"{each.name}.length", "")]
+            names += [(each.name, returned_kind(step, "bytes")), (f"{each.name}.length", "")]
         elif each.kind in ("list", "find"):
             kind = "handle" if each.kind == "find" else ""
             names += [(f"{each.name}.{each.item}", kind), (f"{each.name}.length", "")]
         elif each.kind in ("new", "result"):
             names.append((each.name, "handle" if each.kind == "new" else ""))
         elif each.kind == "read":
-            names.append((f"{each.name}.Attribute", ""))
+            names += [(f"{each.name}.Attribute", ""), (f"{each.name}.Attribute.length", "")]
         elif each.is_structure:
-            names += [
-                (f"{each.name}.{normalized(name)}", "")
-                for name, kind in structure_kinds(each.kind).values()
-                if kind != "version"
-            ]
+            for name, kind in structure_kinds(each.kind).values():
+                item = f"{each.name}.{normalized(name)}"
+                parts = (".major", ".minor") if kind == "version" else ("",)
+                names += [(item + part, "") for part in parts]
     for expected in step.expected:
         for value, kind in ((expected.value, expected.kind), (expected.length, "number")):
             if isinstance(value, Reference):
-                names.append((_INDEX.sub("", value.name), _returned_kind(step, kind)))
+                names.append((_INDEX.sub("", value.name), returned_kind(step, kind)))
     return names
 
 
-def _returned_kind(step: Step, kind: str) -> str:
+def returned_kind(step: Step, kind: str) -> str:
+    """The kind of an output if it is one of `RETURNED`."""
     if step.function == "C_GetOperationState" and kind == "bytes":
         return "state"
     return kind if kind in RETURNED else ""

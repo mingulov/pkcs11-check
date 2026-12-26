@@ -2,14 +2,32 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from pkcs11_check.raw import types_std as std
 from pkcs11_check.raw.metadata_std import FUNCTION_SIGNATURES
 from pkcs11_check.scenario import reader
 from pkcs11_check.scenario.calls import NOT_SUPPORTED, functions, parameters
-from pkcs11_check.scenario.plan import _STRUCTURES, Mechanism, Structure, field_kinds, make_plan
+from pkcs11_check.scenario.interpreter import Interpreter, Settings, _Known
+from pkcs11_check.scenario.plan import (
+    _STRUCTURES,
+    Argument,
+    Attribute,
+    Buffer,
+    Mechanism,
+    Pin,
+    Plan,
+    Step,
+    Structure,
+    _returned,
+    field_kinds,
+    make_plan,
+)
 from pkcs11_check.scenario.reader import ScenarioError, read_steps
+from pkcs11_check.scenario.values import Reference
+from tests._scenario_module import SLOTS, ScenarioModule
 
 
 def document(*steps: str, attributes: str = "") -> bytes:
@@ -319,7 +337,7 @@ def test_raw_bytes_as_an_unknown_array_of_attributes_are_refused() -> None:
 @pytest.mark.parametrize("value", ["4141", "${RandomData}"])
 def test_bytes_for_an_attribute_that_nobody_knows_here_are_refused(value: str) -> None:
     random = pair("C_GenerateRandom", SESSION + '<RandomData length="8"/>')
-    for kind in ("0x80000001", "0x7001"):
+    for kind in ("0x80000001", "0x7001", "0x80000000", "VENDOR_DEFINED"):
         template = f'<Template><Attribute type="{kind}" {{}}/></Template>'
         sent = template.format(f'value="{value}"')
         assert "not known" in refused(
@@ -394,6 +412,71 @@ def test_a_handle_comes_only_from_the_module(value: str) -> None:
     for good in ("${H}", "0"):
         for step in uses(good):
             make_plan(document(OPEN, CREATE, SIZE, step))
+
+
+@pytest.mark.parametrize(
+    ("name", "between"),
+    [
+        (
+            "Template.Attribute[0].length",
+            pair(
+                "C_GetAttributeValue",
+                f'{SESSION}<Object value="${{H}}"/>'
+                '<Template><Attribute type="LABEL" length="4096"/></Template>',
+            ),
+        ),
+        ("Info.CryptokiVersion.major", pair("C_GetInfo")),
+        ("Info.LibraryVersion.minor", pair("C_GetInfo")),
+    ],
+)
+def test_a_name_that_a_later_call_writes_is_no_handle(name: str, between: str) -> None:
+    bound = CREATE.replace("${H}", f"${{{name}}}")
+    use = pair("C_DigestKey", f'{SESSION}<Key value="${{{name}}}"/>')
+    make_plan(document(OPEN, CREATE, bound, use))
+    assert "address" in refused(document(OPEN, CREATE, bound, between, use))
+
+
+#: One argument for each kind of parameter. Every output gets a buffer, so that it has a value.
+ARGUMENTS: dict[str, Argument] = {
+    **dict.fromkeys(("out", "fill", "list", "find"), Buffer(2, 1)),
+    **dict.fromkeys(("handle", "bool", "flags", "CKM", "CKS"), 0),
+    **dict.fromkeys(("bytes", "text", "label", "state"), b""),
+    "CKU": int(std.CKU_USER),
+    "slot": SLOTS[0],
+    "pin": Pin(),
+    "mechanism": Mechanism(1, None),
+    "template": (),
+    "read": (Attribute(int(std.CKA_LABEL), "LABEL", "text", 1, length=8),),
+}
+
+
+@pytest.mark.parametrize("function", functions())
+def test_every_name_that_a_call_writes_is_known_with_its_kind(function: str) -> None:
+    known = parameters(function) or ()
+    given = {each.name: ARGUMENTS.get(each.kind) for each in known}
+    step = Step(1, 1, function, known, given, 0, (), {})
+    settings = Settings(SLOTS[0], SLOTS, b"1", b"1", destructive=True)
+    interpreter = Interpreter(ScenarioModule(), Plan(), settings, lambda *_: None)
+    observed = {}
+    for read in interpreter._prepare(step).readers:
+        observed |= read(0)
+    interpreter._assign(step, observed)
+    written = {
+        (re.sub(r"\[\d+\]", "", name), value.kind) for name, value in interpreter._names.items()
+    }
+    assert written == set(_returned(step))
+
+
+def test_the_kind_is_looked_at_again_before_the_call() -> None:
+    interpreter = Interpreter(ScenarioModule(), Plan(), Settings(SLOTS[0]), lambda *_: None)
+    interpreter._names = {
+        "N": _Known(0x4141, ("C_GetObjectSize", "Size")),
+        "H": _Known(5, ("C_CreateObject", "Object"), "handle"),
+    }
+    assert interpreter._resolve(Reference("H", 1, "handle")) == 5
+    assert interpreter._resolve(Reference("N", 1)) == 0x4141
+    with pytest.raises(ScenarioError, match="address"):
+        interpreter._resolve(Reference("N", 1, "handle"))
 
 
 # ---- calls that this command cannot make -------------------------------------------------

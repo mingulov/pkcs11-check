@@ -38,11 +38,12 @@ from pkcs11_check.scenario.plan import (
     Structure,
     is_officer_call,
     normalized,
+    returned_kind,
     structure_kinds,
     token_values,
 )
 from pkcs11_check.scenario.reader import ScenarioError
-from pkcs11_check.scenario.values import UNAVAILABLE, Reference, Value, show
+from pkcs11_check.scenario.values import RETURNED, UNAVAILABLE, Reference, Value, show
 
 #: That one scenario can make.
 MAX_TOKEN_OBJECTS = 100
@@ -126,6 +127,8 @@ class _Known:
     value: int | bytes
     #: The function and the output that it came from.
     origin: tuple[str, str]
+    #: If it is one of `RETURNED`.
+    kind: str = ""
 
 
 @dataclass
@@ -295,6 +298,13 @@ class Interpreter:
         if known is None:
             why = self._lost.get(value.name, "no call returned it")
             raise UnresolvedError(f"${{{value.name}}} has no value: {why}")
+        if value.wants and known.kind != value.wants:
+            # `plan` refuses such a file; this is for a name that it would not know.
+            raise ScenarioError(
+                f"${{{value.name}}} is not {RETURNED[value.wants]}: the module could use it as an "
+                "address",
+                value.line,
+            )
         return known.value
 
     def _integer(self, value: Value) -> int:
@@ -600,7 +610,8 @@ class Interpreter:
             if each.value is None and each.capacity is not None:
                 self._lose(item, step)
             elif each.value is not None:
-                self._names[item] = _Known(each.value, (step.function, item))
+                kind = returned_kind(step, each.kind)
+                self._names[item] = _Known(each.value, (step.function, item), kind)
             if each.length is not None:
                 self._names[f"{item}.length"] = _Known(each.length, (step.function, item))
 
@@ -642,7 +653,7 @@ class Interpreter:
                 or earlier.origin == origin
                 or _without_index(wanted.name) == _without_index(canonical)
             ):
-                self._names[wanted.name] = _Known(actual, origin)
+                self._names[wanted.name] = _Known(actual, origin, returned_kind(step, kind))
                 return
             if not _equal(kind, earlier.value, actual):
                 self._differs(expected, kind, earlier.value, actual, outcome, may_vary=False)
