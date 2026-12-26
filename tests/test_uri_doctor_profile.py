@@ -57,6 +57,7 @@ def _doubles(
             interface_version="3.2",
             slot_count=2,
             mechanisms=[],
+            token_flags=0,
             **fields,
         )
 

@@ -1010,6 +1010,7 @@ def _doctor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, probe: LoginProbe, 
         slot_index=0,
         slot_count=1,
         mechanisms=[],
+        token_flags=0,
         error=None,
     )
     monkeypatch.delenv("P11TEST_PIN", raising=False)
