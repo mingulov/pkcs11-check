@@ -23,12 +23,16 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.pack_mechanisms import mech_ccm, mech_gcm
-from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly
+from pkcs11_check.raw.recipes import cut_short, decrypt_single, destroy_quietly, encrypt_single
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
+    CKA_ENCRYPT,
     CKA_TOKEN,
     CKF_DECRYPT,
+    CKM,
     CKM_AES_CCM,
     CKM_AES_GCM,
     CKR_AEAD_DECRYPT_FAILED,
@@ -64,6 +68,19 @@ _CCM_NONCE = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d"  # 13 bytes
 _TAG_BYTES = 16  # 128-bit tag / MAC for both probes
 
 
+def _cut_tag(rs: Any, key: int, mechanism: CKM, param: PackedMechanism, length: int) -> bytes:
+    """The first *length* bytes of the genuine tag of an empty plaintext.
+
+    A module that reads a whole tag then finds a valid one. Where the module makes none,
+    the bytes are arbitrary.
+    """
+    try:
+        tag = encrypt_single(rs.raw, rs.sh, key, mechanism, b"", mech_param=param)
+    except CkrAssertionError:  # audit-ok: setup only; the refusal to encrypt has its own tests
+        tag = b""
+    return cut_short(tag if len(tag) == _TAG_BYTES else b"\xaa" * _TAG_BYTES, length)
+
+
 class TestGcmShortCiphertext:
     """GCM ciphertext shorter than the 128-bit authentication tag must be rejected.
 
@@ -89,12 +106,18 @@ class TestGcmShortCiphertext:
         key = gen_aes_key_or_xfail(
             rs,
             256,
-            attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
             purpose="GCM short-ciphertext probe",
         )
         try:
             mech = mech_gcm(CKM_AES_GCM, _GCM_IV, tag_bits=_TAG_BYTES * 8)
-            short_ct = b"\xaa" * ct_len
+            short_ct = _cut_tag(
+                rs,
+                key,
+                CKM_AES_GCM,
+                mech_gcm(CKM_AES_GCM, _GCM_IV, tag_bits=_TAG_BYTES * 8),
+                ct_len,
+            )
             label = (
                 f"AES-GCM C_Decrypt of {ct_len}-byte ciphertext with 16-byte tag "
                 f"(SP 800-38D: ciphertext must be >= tag length)"
@@ -147,7 +170,7 @@ class TestCcmShortCiphertext:
         key = gen_aes_key_or_xfail(
             rs,
             256,
-            attrs={CKA_DECRYPT: True, CKA_TOKEN: False},
+            attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
             purpose="CCM short-ciphertext probe",
         )
         try:
@@ -158,7 +181,8 @@ class TestCcmShortCiphertext:
                 aad=None,
                 mac_len=_TAG_BYTES,
             )
-            short_ct = b"\xbb" * ct_len
+            tag_maker = mech_ccm(CKM_AES_CCM, _CCM_NONCE, data_len=0, aad=None, mac_len=_TAG_BYTES)
+            short_ct = _cut_tag(rs, key, CKM_AES_CCM, tag_maker, ct_len)
             label = (
                 f"AES-CCM C_Decrypt of {ct_len}-byte ciphertext with 16-byte MAC "
                 f"(SP 800-38C: ciphertext must be >= MAC length)"

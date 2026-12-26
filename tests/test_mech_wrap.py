@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
     CK_CCM_WRAP_PARAMS,
@@ -20,7 +21,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_mech_wrap
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
-from pkcs11_check.testcases.mechanism_registry import MechConfig, ParamRecipe
+from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, MechConfig, ParamRecipe
 
 
 def _entry(input_constraint: str, *, flags: int = 0) -> MechEntry:
@@ -162,3 +163,22 @@ def test_make_wrap_mech_param_builds_ccm_wrap_params() -> None:
     assert params.ulNonceFixedBits == 0
     assert params.nonceGenerator == 0
     assert params.ulMACLen == 16
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "GOSTR3410_KEY_WRAP",
+        "SKIPJACK_PRIVATE_WRAP",
+        "SKIPJACK_RELAYX",
+        "KEY_WRAP_SET_OAEP",
+        "KIP_WRAP",
+    ],
+)
+def test_a_mechanism_whose_parameter_is_not_built_is_not_called(name: str) -> None:
+    mech_id = int(getattr(types_std, f"CKM_{name}"))
+    config = MECHANISM_REGISTRY[mech_id]
+    entry = MechEntry(mech_id, f"CKM_{name}", 0, 0, 0, config)
+
+    with pytest.raises(pytest.skip.Exception, match="does not call this mechanism"):
+        test_mech_wrap._make_wrap_mech_param(entry)
