@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import secrets
 import time
+from collections import deque
 from collections.abc import Callable, Container, Iterable, Iterator
 from ctypes import byref
 from dataclasses import dataclass, field
@@ -97,9 +98,14 @@ _MOST_SECONDS = 5.0
 LABEL_PREFIX = b"p11check-"
 
 
+#: The last results of `new_label`, the newest first.
+recent_labels: deque[bytes] = deque(maxlen=8)
+
+
 def new_label() -> bytes:
     """A label that nobody else uses: an object with it is the one that was made with it."""
-    return LABEL_PREFIX + secrets.token_hex(8).encode()
+    recent_labels.appendleft(LABEL_PREFIX + secrets.token_hex(8).encode())
+    return recent_labels[0]
 
 
 @dataclass(frozen=True)

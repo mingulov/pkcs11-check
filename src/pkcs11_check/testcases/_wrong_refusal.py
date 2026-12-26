@@ -38,7 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
 )
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
-from pkcs11_check.testcases._own_objects import LABEL_PREFIX
+from pkcs11_check.testcases._own_objects import recent_labels
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -189,16 +189,46 @@ def told_as_number(
 
 
 def shows_change(
-    rs: Any, handle: int, attribute: int, before: str, after: str, *, session: int | None = None
+    rs: Any,
+    handle: int,
+    attribute: int,
+    before: str,
+    after: str,
+    *,
+    seen: bytes | None = None,
+    session: int | None = None,
 ) -> str | None:
-    """`Look` for a change of a text or a value. Only a value that was read is a proof."""
+    """`Look` for a change of a text or a value. Only a value that was read is a proof.
+
+    ``seen`` is how the attribute read before the refused call. A module may show a text with
+    blanks behind it, and one that does not show it at all may still find the object by it.
+    """
+    session = rs.sh if session is None else session
     try:
-        told = read_or_none(rs.raw, rs.sh if session is None else session, handle, attribute)
+        told = read_or_none(rs.raw, session, handle, attribute)
     except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
         return None
-    if told == before.encode():
+    old, new = before.encode(), after.encode()
+    if told == old or (told == seen and told is not None and told.startswith(old)):
         return ""
-    return f"{_name(attribute)} reads as {after!r} now" if told == after.encode() else None
+    changed = f"{_name(attribute)} reads as {after!r} now"
+    if told == new:
+        return changed
+    if told != seen or told:
+        return None
+    finds = [_is_found(rs, session, handle, attribute, text) for text in (old, new)]
+    if finds == [False, True]:
+        return f"a search for {_name(attribute)} {after!r} finds the object now"
+    return "" if finds == [True, False] else None
+
+
+def _is_found(rs: Any, session: int, handle: int, attribute: int, value: bytes) -> bool | None:
+    """Whether a search for ``value`` finds the object, or None if there is no answer."""
+    try:
+        wanted = template_from_dict({attribute: value})
+        return handle in find_objects(rs.raw, session, wanted, known=(handle,))
+    except (CkrAssertionError, AttributeError):  # refused, or there is no search
+        return None
 
 
 def left_with_label(rs: Any, label: str | bytes, known: int, attribute: int) -> str | None:
@@ -206,7 +236,7 @@ def left_with_label(rs: Any, label: str | bytes, known: int, attribute: int) -> 
 
     ``label`` has to be new for each test. A search that ignores its template gives the objects
     of the user too, so only an object that shows ``label`` is one of ours: it is destroyed. The
-    search proves that there is none only if it finds ``known`` and nothing with another label.
+    search proves that there is none only if it finds ``known`` and nothing else.
     """
     return _left(rs, label, (known,), attribute)
 
@@ -224,15 +254,18 @@ def made_with_label(rs: Any, label: str | bytes, attribute: int = CKA_LABEL) -> 
 def copied_from(rs: Any, source: int, attribute: int, *others: int) -> str | None:
     """`Look` for a copy of ``source``, whose label is one of `new_label` and not in the request.
 
-    A copy inherits the label. ``others`` are further objects of the test that may have it.
+    A copy inherits the label. ``others`` are further objects of the test that may have it. A
+    module that does not show the label can still find ``source`` by it.
     """
     try:
-        label = read_or_none(rs.raw, rs.sh, source, CKA_LABEL)
+        told = read_or_none(rs.raw, rs.sh, source, CKA_LABEL)
     except AttributeError:  # there is no C_GetAttributeValue
         return None
-    if label is None or not label.startswith(LABEL_PREFIX):
-        return None
-    return _left(rs, label, (source, *others), attribute)
+    for label in [each for each in recent_labels if not told or told.startswith(each)]:
+        found = _left(rs, label, (source, *others), attribute)
+        if found is not None:
+            return found
+    return None
 
 
 def _left(rs: Any, label: str | bytes, known: tuple[int, ...], attribute: int) -> str | None:
@@ -253,11 +286,23 @@ def _left(rs: Any, label: str | bytes, known: tuple[int, ...], attribute: int) -
         return f"the object exists, and its {_name(attribute)} is {value}"
     if not known:
         return None if shown else ""
-    return "" if known[0] in ours and len(ours) == len(shown) else None
+    return "" if known[0] in shown and set(shown) <= set(known) else None
 
 
-def is_gone(rs: Any, handle: int, label: str | bytes) -> str | None:
-    """`Look` for the effect of a refused C_DestroyObject on the object with ``label``."""
+def label_of(rs: Any, handle: int) -> bytes | None:
+    """How the label reads, for the ``seen`` of a look after the forbidden call."""
+    try:
+        return read_or_none(rs.raw, rs.sh, handle, CKA_LABEL)
+    except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
+        return None
+
+
+def is_gone(rs: Any, handle: int, label: str | bytes, seen: bytes | None) -> str | None:
+    """`Look` for the effect of a refused C_DestroyObject on the object with ``label``.
+
+    ``seen`` is `label_of` before that call. The handle of a dead object may still answer, so
+    only the same label is a proof, or without any label a search that finds the object by it.
+    """
     want = label.encode() if isinstance(label, str) else label
     try:
         read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL])
@@ -266,7 +311,11 @@ def is_gone(rs: Any, handle: int, label: str | bytes) -> str | None:
         return "the object does not exist any more" if exc.rv == CKR_OBJECT_HANDLE_INVALID else None
     except AttributeError:  # there is no C_GetAttributeValue
         return None
-    return "" if told == want else None
+    if told != seen:
+        return None
+    if told:
+        return "" if told.startswith(want) else None
+    return "" if _is_found(rs, rs.sh, handle, CKA_LABEL, want) else None
 
 
 def gives_another_result(use: Callable[[], bytes], before: bytes | None) -> str | None:
