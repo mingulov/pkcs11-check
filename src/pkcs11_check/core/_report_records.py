@@ -82,6 +82,7 @@ from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
 from pkcs11_check.core.collection import CollectedPytestItem
+from pkcs11_check.core.counted_tests import CLAIM_STATE, Counted, CounterReader
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.quality_audit import build_quality_audit
 from pkcs11_check.core.report_log import (
@@ -1397,7 +1398,8 @@ def _build_per_unit_details_from_record_sources(
 # quality audit starts reading a new record field, add it here (the golden test
 # on quality.json will catch the omission). Two user properties are kept: a positive
 # call's pkcs11_claimed_op for the hollow-pass oracle, and the clean-ups that the
-# module refused; every other user property stays dropped.
+# module refused; every other user property stays dropped. A claim also gets what the
+# call counters say about it, see `counted_tests`.
 _QUALITY_AUDIT_RECORD_FIELDS = frozenset(
     {
         "$report_type",
@@ -1443,6 +1445,8 @@ def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str
     # iter_report_log_records) rather than a text-mode `for line in fh` loop, so a
     # single undecodable byte anywhere in the file only drops that one line instead
     # of raising UnicodeDecodeError and losing every remaining record.
+    counters = CounterReader()
+    claims: list[tuple[dict[str, Any], Counted]] = []
     for rec in _iter_report_log_records(jsonl_path):
         report_type = rec.get("$report_type", "TestReport")
         if not isinstance(report_type, str):
@@ -1450,14 +1454,21 @@ def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str
             # unknown record type, skipped like any other unknown type and
             # never hashed (an unhashable value aborts the projection).
             continue
+        counted = counters.read(rec)
         if report_type in {"TestReport", "SelectionReport"}:
             slim = {k: v for k, v in rec.items() if k in _QUALITY_AUDIT_RECORD_FIELDS}
+            slim.pop(CLAIM_STATE, None)  # only the counters of this log say it
             claim = _positive_call_claim(rec)
             kept: list[Any] = [] if claim is None else [["pkcs11_claimed_op", claim]]
             kept += refused_cleanups.properties_of(rec.get("user_properties"))
             if kept:
                 slim["user_properties"] = kept
+            if counted is not None and counted.claim is not None and rec.get("when") == "call":
+                claims.append((slim, counted))
             records.append(slim)
+    counters.settle()
+    for slim, counted in claims:
+        slim[CLAIM_STATE] = counted.claim_state
     return records
 
 

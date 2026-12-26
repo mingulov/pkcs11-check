@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.check_evidence import PROPERTY, VERSION
+from pkcs11_check.core.counted_tests import Counted, CounterReader
 from pkcs11_check.core.moved_tests import shipped_moved_tests
 from pkcs11_check.core.nodeids import name_across_runs
 from pkcs11_check.core.report_log import (
@@ -63,6 +64,8 @@ class Attempt:
     checks: list[Mapping[str, Any]] | None = None
     planned: int | None = None
     setup_passed: bool = False
+    #: What the call counters say about this attempt.
+    counted: Counted | None = field(default=None, repr=False)
     segment: int = field(default=0, repr=False)
 
     @property
@@ -240,12 +243,14 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
     """
     cases: dict[str, CaseChecks] = {}
     segment, number = 0, None
+    counters = CounterReader()
     for record in iter_report_log_records(path):
         if record.get("$report_type") in ("SessionStart", "IsolatedUnitReport"):
             # Another process: no attempt goes on behind it.
             segment += 1
             if record["$report_type"] == "IsolatedUnitReport":
                 number = marker_attempt_scope(record)[1]
+        counted = counters.read(record)
         nodeid, phase = record.get("nodeid"), record.get("when")
         if (
             record.get("$report_type") != "TestReport"
@@ -256,6 +261,7 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
         case = cases.setdefault(name_across_runs(nodeid), CaseChecks())
         case.saw(phase)
         attempt = case.attempt(phase, segment, number)
+        attempt.counted = attempt.counted or counted
         outcome = map_report_record_outcome(record)
         attempt.setup_passed |= phase == "setup" and outcome == "passed"
         vote = logical_test_vote(phase, outcome)
@@ -265,9 +271,77 @@ def read_checks(path: Path) -> dict[str, CaseChecks]:
             case.outcome = vote
         if phase == "call":
             _add_evidence(case, attempt, record)
+    counters.settle()
     for case in cases.values():
         case.saw("setup")  # The log ended: whatever is still open did not finish.
     return cases
+
+
+#: The lists of `summarize_counters`, with their titles for a reader.
+_COUNTER_LISTS = {
+    "claims_without_result": "Passed, but no call that could give the claimed result succeeded",
+    "refused_destroys": "Destroys that the module refused (a clean-up, or the subject of the test)",
+    "pending": "Functions that were pending",
+    "no_memory_after_refused_destroys": "No memory, after refused destroys in the same process",
+}
+
+
+def summarize_counters(cases: Mapping[str, CaseChecks]) -> dict[str, Any]:
+    """What the saved call counters say, for each attempt. Nothing here is a verdict.
+
+    A test that claims a successful operation has one of four states, see `counted_tests`. Only
+    the state "no result" is proved to be a gap; without counters it is unknown.
+    """
+    claims = Counter({"result": 0, "result_or_length": 0, "no_result": 0, "unknown": 0})
+    lists: dict[str, list[str]] = {name: [] for name in _COUNTER_LISTS}
+    without = 0
+    for nodeid, case in sorted(cases.items()):
+        for place, attempt in enumerate(case.attempts, 1):
+            found = attempt.counted
+            if found is None:
+                continue
+            without += not found.has_counters
+            name = nodeid
+            if len(case.attempts) > 1:
+                name += f" (attempt {place} of {len(case.attempts)})"
+            if found.claim is not None:
+                claims[found.claim_state] += 1
+                if found.claim_state == "no_result":
+                    lists["claims_without_result"].append(f"{name}: {found.claim}")
+            if found.refused_destroys:
+                text = f"{name}: {_numbers(found.refused_destroys)}"
+                if found.refused_cleanups:
+                    text += f"; recorded as refused clean-ups: {found.refused_cleanups}"
+                lists["refused_destroys"].append(text)
+            if found.pending:
+                lists["pending"].append(f"{name}: {_numbers(found.pending)}")
+            if found.refused_before:
+                lists["no_memory_after_refused_destroys"].append(
+                    f"{name}: {_numbers(found.no_memory)} returned CKR_DEVICE_MEMORY; "
+                    f"{found.refused_before} refused destroys before it, first in "
+                    f"{name_across_runs(found.first_refused or '')}"
+                )
+    return {"attempts_without_counters": without, "claims": dict(claims), **lists}
+
+
+def _numbers(counts: Mapping[str, int]) -> str:
+    return ", ".join(f"{name} {count}" for name, count in sorted(counts.items()))
+
+
+def _print_counters(found: Mapping[str, Any]) -> None:
+    claims = found["claims"]
+    either, unknown = claims["result_or_length"], claims["unknown"]
+    without = found["attempts_without_counters"]
+    print(f"Attempts without call counters (no call at all, or unknown): {without}")
+    print(f"Passed attempts that claim a successful operation: {sum(claims.values())}")
+    print(f"  with a success that gives a result: {claims['result']}")
+    print(f"  unknown, the success can also be a question for the length: {either}")
+    print(f"  unknown for another reason, such as lost counters: {unknown}")
+    for name, title in _COUNTER_LISTS.items():
+        if found[name] or name == "claims_without_result":
+            _print_list(title, found[name])
+    if found["no_memory_after_refused_destroys"]:
+        print("  A hint, not a cause: it is not known whether these objects were still there.")
 
 
 def compare_checks(
@@ -450,6 +524,7 @@ def main(args: list[str]) -> int:
     now = read_checks(parsed.report_log)
     before = read_checks(parsed.before) if parsed.before else None
     summary = summarize(now)
+    counters = summarize_counters(now)
     changes = None if before is None else compare_checks(before, now)
     if parsed.json:
         cases = {
@@ -476,7 +551,13 @@ def main(args: list[str]) -> int:
             for nodeid, case in now.items()
             if case.checks is not None
         }
-        data = {"schema": 1, "summary": summary, "changes": changes, "cases": cases}
+        data = {
+            "schema": 1,
+            "summary": summary,
+            "counters": counters,
+            "changes": changes,
+            "cases": cases,
+        }
         print(json.dumps(data, indent=2))
     else:
         print(f"Tests that ran: {summary['tests']} (and {summary['skipped']} skipped)")
@@ -498,6 +579,7 @@ def main(args: list[str]) -> int:
             "Passed although a planned check was not made",
             summary["passed_without_a_planned_check"],
         )
+        _print_counters(counters)
         if changes is not None:
             print(f"Compared with the earlier report: {changes['compared']}")
             _print_list("Passed before, but not now", changes["passed_only_before"])

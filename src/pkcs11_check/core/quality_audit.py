@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any, Literal, cast
 
 from pkcs11_check import refused_cleanups
+from pkcs11_check.core.counted_tests import CLAIM_STATE
 from pkcs11_check.core.hollow_coverage import assess_hollow_coverage
 from pkcs11_check.core.report_log import (
     F11_CONTRACT_VERSION,
@@ -29,6 +30,30 @@ _OP_FAMILY_MAP: dict[str, frozenset[str]] = {
     "C_Verify": frozenset({"C_Verify", "C_VerifyUpdate", "C_VerifyFinal"}),
     "C_Digest": frozenset({"C_Digest", "C_DigestUpdate", "C_DigestFinal"}),
 }
+
+
+def _collect_claim_results(records: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """What the call counters say about each passed test that claims a successful operation.
+
+    Beside the totals of `_collect_hollow_coverage`, which cannot show a single empty test. A
+    record without a state, for example of an older log, is unknown and never a warning.
+    """
+    states: Counter[str] = Counter({"result": 0, "result_or_length": 0, "unknown": 0})
+    without: list[dict[str, str]] = []
+    for record in records:
+        if record.get("$report_type", "TestReport") != "TestReport":
+            continue
+        if record.get("when") != "call" or record.get("outcome") != "passed":
+            continue
+        operation = first_claimed_op(record)
+        if operation is None:
+            continue
+        state = record.get(CLAIM_STATE)
+        if state == "no_result":
+            without.append({"nodeid": str(record["nodeid"]), "operation": operation})
+        else:
+            states[state if isinstance(state, str) and state in states else "unknown"] += 1
+    return {**states, "without_result": without}
 
 
 def _collect_hollow_coverage(
@@ -515,6 +540,15 @@ def build_quality_audit(
         )
         warnings.append(f"HOLLOW COVERAGE: passing tests did not productively exercise {ops}")
 
+    claim_results = _collect_claim_results(report_records)
+    if without := claim_results["without_result"]:
+        names = ", ".join(f"{each['nodeid']} ({each['operation']})" for each in without[:3])
+        more = f" and {len(without) - 3} more" if len(without) > 3 else ""
+        warnings.append(
+            f"CLAIM WITHOUT A RESULT: passed, but no call that could give the claimed result "
+            f"succeeded: {names}{more}"
+        )
+
     refused = [
         {"nodeid": str(record.get("nodeid")), "when": record.get("when"), **entry}
         for record in report_records
@@ -531,6 +565,7 @@ def build_quality_audit(
         "selection_findings": selection_findings,
         "mechanism_findings": mechanism_findings,
         "hollow_coverage": hollow_coverage,
+        "claim_results": claim_results,
         "refused_cleanups": refused,
         "data_quality_warnings": _dedupe_preserve_order(warnings),
         "classification_observability": _build_classification_observability(

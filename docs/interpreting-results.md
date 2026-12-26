@@ -73,6 +73,12 @@ check (`reference_bytes`, `length`, `same_output` or `presence`) and its `status
 the outcome. No property means unknown, not unchecked. `pkcs11-check-report checks` reads it;
 see [commands.md](commands.md).
 
+## A claim without a result
+
+`claim_results` in `quality.json` looks at single tests, where `hollow_coverage` compares totals: a
+passed test that claims a successful operation although no call that could give it succeeded is
+named. The [contract](integration-contract.md) lists the states.
+
 ## Inventory smoke is information, not a profile verdict
 
 PKCS#11 requires no particular mechanism and no number of them. Five inventory tests
