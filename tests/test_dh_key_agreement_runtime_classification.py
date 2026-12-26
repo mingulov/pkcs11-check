@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Generator
 from types import SimpleNamespace
 from typing import Any
@@ -11,11 +12,13 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKA_BASE,
     CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_PRIME,
+    CKA_PRIME_BITS,
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE,
@@ -471,10 +474,80 @@ def test_generated_prime_missing_is_honest_deviation_and_cleans_up(
     assert records[0].spec_ref == "PKCS#11 v3.2 · C_GetAttributeValue"
 
 
+class _RawSizes(_RawGenerateKey):
+    """Takes only parameters of ``sizes`` bits, and notes what it was asked for."""
+
+    def __init__(self, *sizes: int, code: int = int(CKR_KEY_SIZE_RANGE)) -> None:
+        self.sizes, self.code, self.asked = sizes, code, list[int]()
+
+    def C_GenerateKey(  # noqa: N802
+        self, sh: int, mech: Any, tmpl: Any, count: int, out: Any
+    ) -> int:
+        bits = next(
+            ctypes.cast(tmpl[each].pValue, ctypes.POINTER(CK_ULONG)).contents.value
+            for each in range(count)
+            if tmpl[each].type == CKA_PRIME_BITS
+        )
+        self.asked.append(bits)
+        if bits not in self.sizes:
+            return self.code
+        return super().C_GenerateKey(sh, mech, tmpl, count, out)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "asked", "bits"),
+    [
+        pytest.param((1024, 2048), [1024], 1024, id="small"),
+        pytest.param((2048,), [1024, 2048], 2048, id="large_only"),
+    ],
+)
+def test_the_search_for_a_prime_starts_with_the_small_size(
+    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, ...], asked: list[int], bits: int
+) -> None:
+    """The time for a safe prime of 2048 bits is random and may be minutes: ask for less first."""
+    raw = _RawSizes(*sizes)
+    monkeypatch.setattr(dh, "read_attributes", lambda *_a: {CKA_PRIME: b"\xff" * (bits // 8)})
+    monkeypatch.setattr(dh, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+
+    dh.TestDHParameterGeneration().test_generate_dh_parameters(session)
+
+    assert raw.asked == asked
+    assert not C.get_records()
+
+
+def test_a_prime_below_the_size_that_the_module_took_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dh, "read_attributes", lambda *_a: {CKA_PRIME: b"\xff" * 128})
+    monkeypatch.setattr(dh, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=_RawSizes(2048), sh=1, has_mechanism=lambda _name: True)
+
+    with pytest.raises(pytest.fail.Exception, match="wrong shape"):
+        dh.TestDHParameterGeneration().test_generate_dh_parameters(session)
+
+
+def test_a_device_error_is_no_answer_to_the_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _RawSizes(2048, code=int(CKR_DEVICE_ERROR))
+    monkeypatch.setattr(dh, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+
+    with pytest.raises(CkrAssertionError):
+        dh.TestDHParameterGeneration().test_generate_dh_parameters(session)
+
+    assert raw.asked == [1024]
+
+
+def test_the_search_for_a_prime_has_time() -> None:
+    """A random search that takes long is no fault, so the usual limit of a test is too short."""
+    marks = getattr(dh.TestDHParameterGeneration, "pytestmark", [])
+    assert [mark.args for mark in marks if mark.name == "timeout"] == [(900,)]
+
+
 def test_generated_prime_too_short_is_classified_metadata_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: generated CKA_PRIME readback is present but under the requested 2048 bits.
+    """Mutation: generated CKA_PRIME readback is present but under the requested size.
 
     Before the fix this was a bare ``assert isinstance(prime, bytes)`` /
     ``assert len(prime) * 8 >= 2048`` -- an unclassified pytest failure. It must now surface

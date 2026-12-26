@@ -78,6 +78,7 @@ EC = "EC key pair"
 ML_DSA = "ML-DSA key pair"
 ML_KEM = "ML-KEM key pair"
 SLH_DSA = "SLH-DSA key pair"
+DH_PARAMETERS = "set of DH parameters"
 OAEP = "RSA-OAEP encryption"
 
 #: The sizes of each kind in the order to try, after the one that the test asks for.
@@ -89,6 +90,9 @@ SIZES: dict[str, tuple[Any, ...]] = {
     ML_KEM: (CKP_ML_KEM_768, CKP_ML_KEM_1024, CKP_ML_KEM_512),
     # The fast ones first: the small ones need much more time to sign.
     SLH_DSA: (CKP_SLH_DSA_SHA2_128F, CKP_SLH_DSA_SHAKE_128F, CKP_SLH_DSA_SHA2_128S),
+    # The small one first: the time to find a safe prime is random. With 2048 bits it is often a
+    # minute and sometimes several, with 1024 bits seconds.
+    DH_PARAMETERS: (1024, 2048),
     # Not a size but the same question: the hash function of the padding (see `_oaep`).
     OAEP: (CKM_SHA_1, CKM_SHA256),
 }
@@ -356,7 +360,7 @@ def _made_now[Size, Made](make: Callable[[Size], Made], size: Size) -> tuple[Mad
 
 
 def _words(kind: str, size: Any) -> str:
-    if kind in (AES, RSA):
+    if kind in (AES, RSA, DH_PARAMETERS):
         return f"{size} bits"
     named = next((each for each in SIZES[kind] if each == size), size)
     return str(getattr(named, "name", named)).removeprefix("CKP_")
@@ -373,8 +377,9 @@ def _say_so(request: _Asked, usual: Any, size: Any, *, new: bool) -> None:
         # One write, so that two threads of a probe do not mix their lines.
         sys.stdout.write(f"{PROBE_PREFIX}{json.dumps(found)}\n")
         sys.stdout.flush()
+    article = "a" if kind == DH_PARAMETERS else "an"
     text = (
-        f"The token refused this request for an {kind} with {_words(kind, usual)} "
+        f"The token refused this request for {article} {kind} with {_words(kind, usual)} "
         f"({refusal_name(refused[usual].rv)}), and this test does not need that size: "
         f"it used {_words(kind, size)}"
     )

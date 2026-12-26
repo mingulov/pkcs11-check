@@ -105,6 +105,7 @@ from pkcs11_check.testcases._dh_fixture import (
     GROUP14_EXPECTED_SECRET_32 as _DH_RFC3526_GROUP14_EXPECTED_SECRET_32,
 )
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
+from pkcs11_check.testcases._usable_sizes import DH_PARAMETERS, with_usable_size
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -113,6 +114,10 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.keymgmt
+
+#: Seconds for a test that lets the module search a safe prime. The time is random: 1 to 50 seconds
+#: for 2048 bits in software on one machine, and more than 180 when that machine was busy.
+_PRIME_SEARCH_LIMIT = 900
 
 _DH_DERIVE_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -1317,6 +1322,7 @@ class TestDHKeyAgreement:
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(_PRIME_SEARCH_LIMIT)
 class TestDHParameterGeneration:
     """Test CKM_DH_PKCS_PARAMETER_GEN (on-token DH parameter generation)."""
 
@@ -1352,14 +1358,19 @@ class TestDHParameterGeneration:
         if not rs.has_mechanism("DH_PKCS_PARAMETER_GEN"):
             pytest.skip("CKM_DH_PKCS_PARAMETER_GEN not supported")
 
-        dp_handle = CK_OBJECT_HANDLE(
-            gen_secret_key(
+        bits, handle = with_usable_size(
+            DH_PARAMETERS,
+            1024,
+            lambda size: gen_secret_key(
                 rs.raw,
                 rs.sh,
                 CKM_DH_PKCS_PARAMETER_GEN,
-                {CKA_PRIME_BITS: 2048, CKA_TOKEN: False},
-            )
+                {CKA_PRIME_BITS: size, CKA_TOKEN: False},
+            ),
+            asked="session object",
+            discard=lambda made: destroy_quietly(rs.raw, rs.sh, made),
         )
+        dp_handle = CK_OBJECT_HANDLE(handle)
         try:
             assert dp_handle.value != 0
 
@@ -1372,7 +1383,7 @@ class TestDHParameterGeneration:
             )
             if prime is MISSING_ATTRIBUTE:
                 return
-            if type(prime) is bytes and len(prime) * 8 >= 2048:
+            if type(prime) is bytes and len(prime) * 8 >= bits:
                 return
             try:
                 actual: dict[str, Any] = {"type": type(prime).__name__, "bits": len(prime) * 8}
@@ -1387,7 +1398,7 @@ class TestDHParameterGeneration:
                 inherit_mechanism=False,
                 detail={
                     "attribute": _dh_attribute_info(CKA_PRIME),
-                    "expected": {"type": "bytes", "min_bits": 2048},
+                    "expected": {"type": "bytes", "min_bits": bits},
                     "actual": actual,
                     "producer_operation": "C_GenerateKey",
                     "producer_mechanism": "CKM_DH_PKCS_PARAMETER_GEN",
