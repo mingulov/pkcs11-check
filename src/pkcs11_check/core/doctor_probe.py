@@ -141,6 +141,10 @@ def _probe_profile_login(
 
 
 #: C_Login with a NULL PIN would make the token ask somebody for it, so it is never tried.
+NO_USER = (
+    "the token has no user who could log in (CKR_USER_TYPE_INVALID); run without a PIN to test "
+    "what needs no login"
+)
 PIN_AT_READER = (
     "the token refuses the PIN of the call (CKR_ARGUMENTS_BAD) and wants it at its own reader "
     "(CKF_PROTECTED_AUTHENTICATION_PATH), which a run cannot use; run without a PIN to test "
@@ -251,6 +255,7 @@ def probe_login(
         CKR_OK,
         CKR_TOKEN_NOT_RECOGNIZED,
         CKR_TOKEN_WRITE_PROTECTED,
+        CKR_USER_TYPE_INVALID,
         CKU_USER,
     )
 
@@ -317,6 +322,8 @@ def probe_login(
             pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
             rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
         refusal = _pin_refusal(rv)
+        if rv == int(CKR_USER_TYPE_INVALID):
+            refusal = LoginProbe("pin_unusable", NO_USER)
         info = CK_TOKEN_INFO()
         at_reader = (
             rv == int(CKR_ARGUMENTS_BAD)
