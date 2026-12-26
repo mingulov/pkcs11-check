@@ -201,7 +201,8 @@ def test_a_merge_does_not_prove_what_a_part_did_not(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     old = _run(tmp_path / "old")
-    records = [json.loads(line) for line in (old / "report.jsonl").read_text("utf-8").splitlines()]
+    lines = (old / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
     text = "".join(json.dumps({**each, "run_ids": ["run-1"]}) + "\n" for each in records)
     (old / "report.jsonl").write_text(text, encoding="utf-8")
     merged = tmp_path / "merged"
