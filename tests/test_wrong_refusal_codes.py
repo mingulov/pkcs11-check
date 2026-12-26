@@ -12,9 +12,10 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes import ckr_dual as dual_probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
-from pkcs11_check.testcases._wrong_refusal import refuses_the_request
+from pkcs11_check.testcases._wrong_refusal import made_with_label, refuses_the_request
 from pkcs11_check.testcases.ckr import (
     test_ckr_dual,
     test_ckr_session,
@@ -170,7 +171,7 @@ def test_a_refused_change_that_happened(monkeypatch: pytest.MonkeyPatch, check: 
         assert _outcome(lambda module=module: check(_session(module, monkeypatch))) == "fail"
         (record,) = C.get_records()
         assert (record.reason, record.severity) == ("self_contradiction", "CRITICAL")
-        assert "it was done all the same" in record.summary
+        assert "it had an effect all the same" in record.summary
 
 
 @pytest.mark.parametrize("check", _CHANGES, ids=lambda check: check.__name__)
@@ -242,6 +243,49 @@ def test_a_search_that_ignores_its_template(
     (record,) = C.get_records()
     assert record.reason == ("self_contradiction" if copies else "probe_incomplete")
     assert ("the object exists" in record.summary) == copies
+
+
+@pytest.mark.parametrize("shows", ["padded", "nothing"])
+def test_an_object_that_does_not_show_its_label_is_no_proof_of_nothing(
+    monkeypatch: pytest.MonkeyPatch, shows: str
+) -> None:
+    """Only the request had the label, so what a search finds by it was made by the request.
+
+    That needs a search that obeys its template. Another one finds the objects of the user too.
+    """
+
+    class Shows(ObjectStore):
+        def C_GetAttributeValue(  # noqa: N802
+            self, session: int, handle: int, template: Any, count: int
+        ) -> int:
+            told = dict(self.objects[handle])
+            label = told.pop(int(ck.CKA_LABEL))
+            if shows == "padded":
+                told[int(ck.CKA_LABEL)] = label.ljust(32)
+            real, self.objects = self.objects, {handle: told}
+            try:
+                return super().C_GetAttributeValue(session, handle, template, count)
+            finally:
+                self.objects = real
+
+        def matches(self, wanted: dict[int, bytes]) -> list[int]:
+            return super().matches(wanted if obeys else {})
+
+    obeys = True
+    store = Shows()
+    label = new_label()
+    rs = _session(store, monkeypatch)
+    assert made_with_label(rs, label) == ""
+    made = SimpleNamespace(_obj=SimpleNamespace(value=0))
+    store.add({int(ck.CKA_LABEL): label}, made, "C_CreateObject")
+
+    if shows == "nothing":
+        obeys = False
+        assert made_with_label(rs, label) is None
+        obeys = True
+    assert made_with_label(rs, label)
+    left = [] if shows == "padded" else [made._obj.value]
+    assert list(store.objects) == left, "only an object that shows our label is destroyed"
 
 
 def test_labels_are_new_each_time(monkeypatch: pytest.MonkeyPatch) -> None:

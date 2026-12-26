@@ -323,6 +323,8 @@ of their own with the reason. A resumed run does run them.
 - `--sessions` is ignored in isolated modes.
 - The normal `--timeout` value is still passed through to pytest as per-test timeout.
 - The file runner also has an outer subprocess timeout so a dead file runner does not hang forever.
+  A test with a time limit of its own (`pytest.mark.timeout`), such as the search for a DH prime,
+  gets that time and 60 seconds more in every isolated mode, whatever `--timeout` says.
   Once no test is left, a test process has twice `--timeout`, at least 60 seconds, to close the
   module and end. After that it is ended and the file is a timeout.
 - A test that runs the module in a process of its own (a probe) gives that process 60 seconds,

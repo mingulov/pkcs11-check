@@ -88,7 +88,7 @@ from pkcs11_check.core.process_observation import (
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
-from pkcs11_check.raw import without_login
+from pkcs11_check.raw import red_zones, without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
@@ -1216,7 +1216,7 @@ def _launch_probe(
         env.pop(name, None)
         if value:
             env[name] = value
-    env |= without_login.environment()
+    env |= without_login.environment() | red_zones.environment()
 
     # Probe children ride the receipt channel (coverage + probe sidecar),
     # never the registry: strip the counters identity so a grandchild can
@@ -1378,6 +1378,12 @@ def _launch_probe(
                 err += f"\n{PROBE_PHASE_MARKER}{phase}\n{PROBE_LIMIT_MARKER}{limit_note}\n"
                 err += f"{SUBPROCESS_TIMEOUT_MARKER}:{timeout}s\n"  # I8
                 rc = SUBPROCESS_TIMEOUT_RC
+            except BaseException:
+                # Without this the end of the ``with`` waits for a child that may never end,
+                # for example when the time limit of the test breaks off the wait.
+                proc.kill()
+                proc.wait()
+                raise
 
         # A non-negative exit code alone cannot tell "the module called exit() from inside
         # the PKCS#11 call" apart from "Python raised and died normally" -- both arrive
@@ -1464,13 +1470,12 @@ def _launch_probe(
             cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
-        out = _survival.judge(probe, out)
+        out = take_sizes_of_probe(_survival.judge(probe, out))
+        answers = take_generated_key_of_probe(take_choice_of_probe(out))
         return ProbeResult(
             returncode=rc,
-            stdout=without_login.take_from_probe(
-                take_from_probe(
-                    take_generated_key_of_probe(take_choice_of_probe(take_sizes_of_probe(out)))
-                )
+            stdout=red_zones.take_from_probe(
+                without_login.take_from_probe(take_from_probe(answers))
             ),
             stderr=err,
             observation=observation,

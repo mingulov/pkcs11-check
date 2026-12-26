@@ -56,6 +56,7 @@ from typing import Any
 
 from pkcs11_check.core.call_counters import note_lost_probe
 from pkcs11_check.core.child_output import child_output
+from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     TargetNotConfirmedError,
@@ -104,6 +105,7 @@ _CHILD_RELAY_PREFIXES = (
     "CHILD_PHASE:",
     "P11_RV_TRACE_JSON:",
     HARNESS_ERROR_MARKER,
+    red_zones.LINE,
 )
 
 
@@ -535,6 +537,10 @@ def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None
                 out = _stream_text(exc.stdout) + rest_out
                 err = _stream_text(exc.stderr) + rest_err
                 timed_out = True
+            except BaseException:
+                proc.kill()
+                proc.wait()
+                raise
         # Fold the grandchild's C_* traffic into this probe child's globals; a
         # grandchild whose counters never arrived (crash/timeout/corrupt) counts
         # one lost probe (fw#73). The legacy accumulators this also updates are

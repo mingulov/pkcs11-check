@@ -293,7 +293,7 @@ def test_setattr_rejected_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     told: list[str | None] = ["", "CKA_CLASS reads as 4 now", None]
     monkeypatch.setattr(test_ckr_object, "told_as_number", lambda *_a: told.pop(0))
     _run_setattr(monkeypatch, setattr_rv=int(CKR_FUNCTION_FAILED), changed=False)
-    for reason in ("done all the same: CKA_CLASS", "could not be checked"):
+    for reason in ("had an effect all the same: CKA_CLASS", "could not be checked"):
         with pytest.raises(Failed, match=reason):
             _run_setattr(monkeypatch, setattr_rv=int(CKR_FUNCTION_FAILED), changed=False)
 

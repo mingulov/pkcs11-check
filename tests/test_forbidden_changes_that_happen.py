@@ -360,10 +360,253 @@ def test_a_destroyed_object() -> None:
     module = Module(ERROR)
     rs, label = _session(module), new_label()
     key = _key(module, label)
-    assert wrong_refusal.is_gone(rs, key, label) == ""
-    assert wrong_refusal.is_gone(rs, key, b"another") is None
+    before = wrong_refusal.label_before(rs, key, label)
+    assert wrong_refusal.is_gone(rs, key, label, before) == ""
+    other = wrong_refusal.label_before(rs, key, b"another")
+    assert wrong_refusal.is_gone(rs, key, b"another", other) is None
     del module.objects[key]
-    assert "not exist" in str(wrong_refusal.is_gone(rs, key, label))
+    assert "not exist" in str(wrong_refusal.is_gone(rs, key, label, before))
+
+
+class _OddLabels(Module):
+    """It has its own way with labels.
+
+    It shows them with blanks up to a fixed length, or not at all, or it stores the blanks too.
+    """
+
+    def __init__(self, habit: str, code: int = ERROR, *, done: bool = False) -> None:
+        super().__init__(code, done=done)
+        self.habit = habit
+        #: What the handle of a dead object answers when it is asked for the label, if it does.
+        self.after_death: bytes | None = None
+        self.answers_after_death = False
+        self.answers_as_before = False  # also for a changed label
+        self.first_labels: dict[int, bytes] = {}
+        self.ignores_template = False
+
+    def add(self, attributes: dict[int, bytes], out: Any, operation: str) -> int:
+        label = attributes.get(int(ck.CKA_LABEL))
+        if self.habit == "store" and label is not None:
+            attributes = attributes | {int(ck.CKA_LABEL): label.ljust(40)}
+        return super().add(attributes, out, operation)
+
+    def matches(self, wanted: dict[int, bytes]) -> list[int]:
+        return super().matches({} if self.ignores_template else wanted)
+
+    def _shown(self, handle: int) -> dict[int, bytes]:
+        if handle not in self.objects:
+            shown = dict(self.gone[handle])
+            del shown[int(ck.CKA_LABEL)]
+            told = self.after_death
+            return shown if told is None else shown | {int(ck.CKA_LABEL): told}
+        label = self.objects[handle].get(int(ck.CKA_LABEL), b"")
+        if self.answers_as_before:
+            label = self.first_labels.setdefault(handle, label)
+        odd = {"pad": label.ljust(40), "empty": b""}.get(self.habit, label)
+        return self.objects[handle] | {int(ck.CKA_LABEL): odd}
+
+    def C_GetAttributeValue(self, session: int, handle: int, template: Any, count: int) -> int:
+        dead = handle not in self.objects
+        if dead and not (self.answers_after_death and handle in self.gone):
+            return int(ck.CKR_OBJECT_HANDLE_INVALID)
+        shown = self._shown(handle)
+        if self.habit == "hidden" and not dead:
+            del shown[int(ck.CKA_LABEL)]
+        real, self.objects = self.objects, {handle: shown}
+        try:
+            return ObjectStore.C_GetAttributeValue(self, session, handle, template, count)
+        finally:
+            self.objects = real
+
+
+_LABELLED_SITES = [
+    (tookan.TestSensitivePreservation().test_extractable_cannot_escalate_on_copy, ()),
+    (enforcement.TestDestroyable().test_destroyable_false_blocks_destroy, ()),
+    (access_control.TestModifiableAttribute().test_modifiable_false_blocks_set_attribute, ()),
+    (access_control.TestCopyObject().test_non_copyable_key_rejected, ()),
+    (_RO_OLD.test_destroy_token_object_in_ro_fails, ()),
+    (_RO_OLD.test_set_attribute_token_object_in_ro_fails, ()),
+    (_RO_OLD.test_copy_token_object_in_ro_as_token_fails, ()),
+    (_RO_CODE.test_destroy_token_object_returns_session_read_only, ()),
+]
+
+
+@pytest.mark.parametrize("habit", ["pad", "empty", "hidden", "store"])
+@pytest.mark.parametrize(
+    ("check", "more"), _LABELLED_SITES, ids=lambda each: getattr(each, "__name__", "")
+)
+def test_a_module_that_shows_labels_in_its_own_way(
+    check: Any, more: tuple[Any, ...], habit: str
+) -> None:
+    for done, wanted in ((False, "xfail"), (True, "fail")):
+        C.clear()
+        module = _OddLabels(habit, done=done)
+        assert outcome(lambda module=module: check(_session(module), *more)) == wanted
+
+
+@pytest.mark.parametrize("habit", ["pad", "empty", "hidden"])
+@pytest.mark.parametrize("told", [b"", b"another label", None])
+@pytest.mark.parametrize("check", [each for each, _ in _LABELLED_SITES if "destroy" in str(each)])
+def test_the_handle_of_a_dead_object_that_still_answers(
+    check: Any, told: bytes | None, habit: str
+) -> None:
+    module = _OddLabels(habit, done=True)
+    module.answers_after_death, module.after_death = True, told
+    assert outcome(lambda: check(_session(module))) == "fail"
+
+
+class _Remembers(_OddLabels):
+    """A handle answers with the label of before, also when the object is gone or changed."""
+
+    def __init__(self, habit: str) -> None:
+        super().__init__(habit, done=True)
+        self.answers_after_death = self.answers_as_before = True
+
+    def C_DestroyObject(self, session: int, handle: int) -> int:
+        self.after_death = self._shown(handle)[int(ck.CKA_LABEL)]
+        return super().C_DestroyObject(session, handle)
+
+
+@pytest.mark.parametrize("habit", ["plain", "pad", "store"])
+@pytest.mark.parametrize(
+    "check",
+    [each for each, _ in _LABELLED_SITES if "copy" not in str(each)],
+    ids=lambda each: each.__name__,
+)
+def test_a_handle_that_answers_as_before_proves_nothing(check: Any, habit: str) -> None:
+    """The search does not find the object by its label any more, but it did before the call."""
+    assert outcome(lambda: check(_session(_Remembers(habit)))) == "fail"
+    assert [each.reason for each in C.get_records()] == ["self_contradiction"]
+
+
+@pytest.mark.parametrize("ignores_template", [False, True], ids=["finds nothing", "finds all"])
+@pytest.mark.parametrize("habit", ["plain", "pad"])
+def test_a_search_that_shows_nothing_is_no_proof_of_an_effect(
+    habit: str, ignores_template: bool
+) -> None:
+    """The label reads as before, and the search did not know the object before the call either."""
+
+    class NoSearch(_OddLabels):
+        def matches(self, wanted: dict[int, bytes]) -> list[int]:
+            return super().matches(wanted) if ignores_template else []
+
+    module = NoSearch(habit)
+    module.ignores_template = ignores_template
+    rs, label = _session(module), new_label()
+    key = _key(module, label)
+    before = wrong_refusal.label_before(rs, key, label)
+    assert wrong_refusal.is_gone(rs, key, label, before) == ""
+    change = (ck.CKA_LABEL, label.decode(), "after")
+    assert wrong_refusal.shows_change(rs, key, *change, seen=before) == ""
+
+
+def test_a_search_that_is_refused_now_is_no_answer() -> None:
+    module = Module(ERROR)
+    rs, label = _session(module), new_label()
+    key = _key(module, label)
+    before = wrong_refusal.label_before(rs, key, label)
+    rs.raw._funcs["C_FindObjectsInit"] = lambda *_args: ERROR
+    assert wrong_refusal.is_gone(rs, key, label, before) is None
+
+
+def _sees(told: bytes | None, *finds: bytes) -> wrong_refusal.LabelBefore:
+    return wrong_refusal.LabelBefore(told, finds)
+
+
+def test_a_label_that_is_neither_the_old_nor_the_new_one() -> None:
+    module = Module(ERROR)
+    rs, label = _session(module), new_label()
+    key = _key(module, label)
+
+    def look(seen: wrong_refusal.LabelBefore | None) -> str | None:
+        return wrong_refusal.shows_change(rs, key, ck.CKA_LABEL, label.decode(), "after", seen=seen)
+
+    assert look(None) == look(_sees(label)) == look(_sees(label, label)) == ""
+    module.objects[key][int(ck.CKA_LABEL)] = padded = label + b"  "
+    assert (look(_sees(padded)), look(_sees(label)), look(None)) == ("", None, None)
+    for now in (b"after", b"after   "):
+        module.objects[key][int(ck.CKA_LABEL)] = now
+        assert look(_sees(label)) == "CKA_LABEL reads as 'after' now"
+
+
+def test_a_module_is_asked_once_before_and_once_after() -> None:
+    module = Module(ERROR)
+    rs, label = _session(module), new_label()
+    key = _key(module, label)
+    asked = module.searches
+    before = wrong_refusal.label_before(rs, key, label)
+    assert (before, module.searches) == (_sees(label, label), asked + 1)
+    assert wrong_refusal.is_gone(rs, key, label, before) == ""
+    assert module.searches == asked + 2
+
+
+@pytest.mark.parametrize("habit", ["hidden", "empty"])
+def test_an_object_found_by_a_label_that_only_the_refused_call_had(habit: str) -> None:
+    module = _OddLabels(habit)
+    rs, label = _session(module), new_label()
+    assert wrong_refusal.made_with_label(rs, label) == ""
+    made = _key(module, label)
+    assert "finds an object" in str(wrong_refusal.made_with_label(rs, label))
+    module.ignores_template = True
+    assert wrong_refusal.made_with_label(rs, label) is None, "that may be any object"
+    assert made in module.objects, "nothing shows that it is ours"
+
+
+def test_an_object_with_blanks_behind_our_label_is_ours() -> None:
+    module = _OddLabels("pad")
+    rs, label = _session(module), new_label()
+    source = _key(module, label)
+    longer = _key(module, label + b"-2")
+    assert wrong_refusal.left_with_label(rs, label, source, ck.CKA_CLASS) == ""
+    _key(module, label)
+    found = wrong_refusal.left_with_label(rs, label, source, ck.CKA_VALUE)
+    assert found == "the object exists"
+    assert set(module.objects) == {source, longer}, "only the copy is destroyed"
+
+
+@pytest.mark.parametrize("habit", ["hidden", "empty"])
+def test_a_copy_that_only_the_number_of_objects_shows(habit: str) -> None:
+    """Each search may give new handles, so an unknown one may be an object of the test."""
+
+    class NewHandles(_OddLabels):
+        aliases: dict[int, int] = {}  # noqa: RUF012 - filled by one test
+
+        def matches(self, wanted: dict[int, bytes]) -> list[int]:
+            found = super().matches(wanted)
+            return [self.aliases.get(each, each) for each in found]
+
+        def C_GetAttributeValue(self, session: int, handle: int, *more: Any) -> int:
+            back = {new: old for old, new in self.aliases.items()}
+            return super().C_GetAttributeValue(session, back.get(handle, handle), *more)
+
+    module = NewHandles(habit)
+    rs, label = _session(module), new_label()
+    source, other = _key(module, label), _key(module, label)
+    module.aliases = {other: 9000}
+    assert wrong_refusal.copied_from(rs, source, ck.CKA_CLASS, other) in ("", None)
+    _key(module, label)
+    assert "finds" in str(wrong_refusal.copied_from(rs, source, ck.CKA_CLASS, other))
+
+
+_SILENT = [int(ck.CKR_FUNCTION_NOT_SUPPORTED), int(ck.CKR_DEVICE_ERROR)]
+
+
+@pytest.mark.parametrize("code", _SILENT, ids=["not supported", "device error"])
+@pytest.mark.parametrize("habit", ["pad", "empty", "hidden"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        cve_regression.TestCKATrusted().test_create_trusted_data_object,
+        access_control.TestCopyObject().test_non_copyable_key_rejected,
+        _RO_OLD.test_copy_token_object_in_ro_as_token_fails,
+    ],
+    ids=lambda each: each.__name__,
+)
+def test_a_code_that_needs_no_answer_does_not_hide_a_proof(
+    check: Any, habit: str, code: int
+) -> None:
+    assert outcome(lambda: check(_session(_OddLabels(habit, code, done=True)))) == "fail"
+    assert C.get_records()[0].reason == "self_contradiction"
 
 
 def test_a_hidden_key_is_used_again() -> None:

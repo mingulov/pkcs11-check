@@ -198,9 +198,16 @@ def test_only_objects_with_our_label_are_destroyed(monkeypatch: pytest.MonkeyPat
     assert destroyed == [6]
 
 
-def test_a_read_only_session_risks_only_our_object() -> None:
-    module = _Module({5: _key(b"payroll"), 6: _key(b"ours")}, [[5, 6]])
-    assert _find_ours(SimpleNamespace(raw=module), 1, "ours") == [6]
+@pytest.mark.parametrize("shown", [b"ours", b"ours   "])
+def test_a_read_only_session_risks_only_our_object(shown: bytes) -> None:
+    module = _Module({5: _key(b"payroll"), 6: _key(shown)}, [[5, 6]])
+    assert _find_ours(SimpleNamespace(raw=module), 1, "ours", 6) == [6]
+
+
+def test_a_read_only_session_finds_our_object_under_a_new_number() -> None:
+    objects = {5: _key(b"payroll"), 6: _key(b"ours"), 9: _key(b"other")}
+    module = _Module(objects, [[5, 6]])
+    assert _find_ours(SimpleNamespace(raw=module), 1, "ours", 9) == [6]
 
 
 def test_the_sweep_knows_the_objects_from_before() -> None:

@@ -7,12 +7,15 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_destroy_by_origin as subject
 from pkcs11_check.testcases._usable_sizes import reset_usable_sizes
 from tests._fake_token import decode_template
+from tests._scripted_objects import through_the_call_layer, ulong
 
 _ALL = frozenset(
     {"AES_KEY_GEN", "EC_KEY_PAIR_GEN", "AES_ECB_ENCRYPT_DATA", "AES_KEY_WRAP", "AES_CBC_PAD"}
@@ -23,7 +26,7 @@ _OK = int(ck.CKR_OK)
 
 
 class _Token:
-    """Makes objects without any key material. ``raw`` and ``rs`` in one.
+    """Makes objects without any key material. It is the ``rs`` too.
 
     ``refuses`` is what C_DestroyObject answers for the objects of ``origin``, whose
     CKA_DESTROYABLE reads as ``destroyable`` (None: the module does not know it).
@@ -36,10 +39,15 @@ class _Token:
         destroyable: bool | None = True,
         refuses: int = _OK,
         offers: frozenset[str] = _ALL,
+        curves: tuple[str, ...] = ("secp256r1", "secp384r1", "secp521r1"),
+        no_data_objects: int = _OK,
     ) -> None:
-        self.raw, self.sh, self.slot_id = self, 1, 0
+        self.raw, self.sh, self.slot_id = through_the_call_layer(self), 1, 0
         self.origin, self.destroyable, self.refuses = origin, destroyable, refuses
         self.offers = offers
+        self.curves = [encode_named_curve_parameters(curve) for curve in curves]
+        self.no_data_objects = no_data_objects
+        self.asked: list[str] = []
         self.objects: dict[int, str] = {}
         self.templates: list[dict[int, Any]] = []
         self.destroys: list[int] = []
@@ -62,12 +70,20 @@ class _Token:
         return _OK
 
     def C_CreateObject(self, _sh: int, template: Any, count: int, out: Any) -> int:  # noqa: N802
+        data = dict(decode_template(template, count))[int(ck.CKA_CLASS)] == ulong(ck.CKO_DATA)
+        self.asked.append("data" if data else "key")
+        if data and self.no_data_objects != _OK:
+            return self.no_data_objects
         return self._make("C_CreateObject", template, count, out)
 
     def C_GenerateKey(self, _sh: int, _m: Any, template: Any, count: int, out: Any) -> int:  # noqa: N802
         return self._make("C_GenerateKey", template, count, out)
 
     def C_GenerateKeyPair(self, _sh: int, _m: Any, *rest: Any) -> int:  # noqa: N802
+        curve = dict(decode_template(rest[0], rest[1])).get(int(ck.CKA_EC_PARAMS))
+        self.asked.append("RSA" if curve is None else "EC")
+        if curve is not None and curve not in self.curves:
+            return int(ck.CKR_CURVE_NOT_SUPPORTED)
         self._make("C_GenerateKeyPair", rest[0], rest[1], rest[4])
         return self._make("C_GenerateKeyPair", rest[2], rest[3], rest[5])
 
@@ -112,11 +128,18 @@ class _Token:
 def _fresh() -> Any:
     known_state.forget_everything()
     reset_usable_sizes()
+    subject._no_data_objects.clear()
     classification.clear()
+    compliance.clear_notes()
     yield
     known_state.forget_everything()
     reset_usable_sizes()
     classification.clear()
+    compliance.clear_notes()
+
+
+def _noted() -> list[str]:
+    return [each.description for each in compliance.get_notes()]
 
 
 def _run(token: _Token, origin: str) -> list[tuple[str, str | None, str | None]]:
@@ -137,6 +160,7 @@ def test_a_right_module_passes_and_nothing_stays(origin: str) -> None:
 
 _CONTRADICTION = ("self_contradiction", "lifecycle", "fail")
 _NOT_TOLD = ("honest_deviation", "metadata", "xfail")
+_BROKEN = ("wrong_result", "lifecycle", "fail")
 _CASES = [
     # What CKA_DESTROYABLE reads, the answer of C_DestroyObject, and the verdicts.
     (True, ck.CKR_ACTION_PROHIBITED, [_CONTRADICTION]),
@@ -147,6 +171,11 @@ _CASES = [
     (False, ck.CKR_OK, [("honest_deviation", "metadata", "xfail")]),
     (None, ck.CKR_OK, [_NOT_TOLD]),
     (None, ck.CKR_ACTION_PROHIBITED, [_NOT_TOLD, ("not_operational", "lifecycle", "xfail")]),
+    # An error of the device is no refusal, whatever the attribute reads.
+    (False, ck.CKR_DEVICE_ERROR, [_NOT_TOLD, _BROKEN]),
+    (None, ck.CKR_DEVICE_ERROR, [_NOT_TOLD, _BROKEN]),
+    (None, ck.CKR_DEVICE_REMOVED, [_NOT_TOLD, _BROKEN]),
+    (None, ck.CKR_DEVICE_MEMORY, [_NOT_TOLD, _BROKEN]),
 ]
 
 
@@ -200,3 +229,50 @@ def test_another_derivation_is_used(missing: set[str]) -> None:
 def test_the_copy_of_a_token_without_aes_is_a_data_object() -> None:
     token = _Token(offers=frozenset())
     assert _run(token, "C_CopyObject") == [] and not token.objects
+
+
+_RSA = "RSA_PKCS_KEY_PAIR_GEN"
+
+
+@pytest.mark.parametrize("origin", ["C_GenerateKeyPair", "C_DeriveKey"])
+def test_another_curve_is_used(origin: str) -> None:
+    offers = frozenset({"EC_KEY_PAIR_GEN", "ECDH1_DERIVE"})
+    token = _Token(offers=offers, curves=("secp384r1",))
+    assert _run(token, origin) == [] and not token.objects
+    assert token.asked == ["EC", "EC"]
+
+
+def test_an_rsa_pair_is_used_on_a_token_without_a_usual_curve() -> None:
+    token = _Token(offers=_ALL | {_RSA}, curves=())
+    assert _run(token, "C_GenerateKeyPair") == [] and not token.objects
+    assert token.asked == ["EC", "EC", "EC", "RSA"]
+    assert _noted() == ["The token made no EC key pair, so an RSA key pair was destroyed instead."]
+
+
+def test_the_usual_objects_need_no_note() -> None:
+    for origin in _MAKERS:
+        _run(_Token(offers=_ALL | {_RSA}), origin)
+    assert _noted() == []
+
+
+def test_a_refused_curve_is_reported_without_rsa() -> None:
+    with pytest.raises(CkrAssertionError) as refused:
+        _run(_Token(curves=()), "C_GenerateKeyPair")
+    assert refused.value.rv == ck.CKR_CURVE_NOT_SUPPORTED
+
+
+def test_a_key_is_created_on_a_token_without_data_objects() -> None:
+    offers = frozenset[str]()
+    token = _Token(offers=offers, no_data_objects=int(ck.CKR_ATTRIBUTE_VALUE_INVALID))
+    assert _run(token, "C_CreateObject") == []
+    assert _run(token, "C_CopyObject") == [] and not token.objects
+    assert token.asked == ["data", "key", "key"], "a token is asked once for a data object"
+    assert _noted() == ["The token made no data object, so a secret key was used instead."]
+
+
+@pytest.mark.parametrize("code", [ck.CKR_GENERAL_ERROR, ck.CKR_DEVICE_ERROR, 0x7FFFFFF1])
+def test_an_error_is_no_refusal_of_data_objects(code: int) -> None:
+    token = _Token(no_data_objects=int(code))
+    with pytest.raises(CkrAssertionError) as raised:
+        _run(token, "C_CreateObject")
+    assert raised.value.rv == code and token.asked == ["data"]

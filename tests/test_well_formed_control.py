@@ -63,8 +63,10 @@ class _Module:
         self.calls.append("C_SeedRandom")
         return self.rng
 
-    def C_CreateObject(self, *_args: Any) -> int:  # noqa: N802
+    def C_CreateObject(self, _sh: int, _attributes: Any, _count: int, handle: Any) -> int:  # noqa: N802
         self.calls.append("C_CreateObject")
+        if self.create == CKR_OK:
+            handle._obj.value = 5
         return self.create
 
     def C_DestroyObject(self, *_args: Any) -> int:  # noqa: N802
