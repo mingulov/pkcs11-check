@@ -14,6 +14,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
@@ -23,7 +24,8 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_errors
+from pkcs11_check.testcases import _invalid_key_size, test_errors
+from pkcs11_check.testcases.ckr import test_ckr_keygen
 from tests._skip_assert import assert_skips
 
 
@@ -234,14 +236,26 @@ def test_invalid_key_size_other_reject_xfails() -> None:
     assert record.detail is None
 
 
-def _generate_key_accepting(*mechanisms: str) -> SimpleNamespace:
-    """Session whose C_GenerateKey accepts (writes handle 7, returns CKR_OK)."""
+def _generate_key_accepting(*mechanisms: str, told: int | None = None) -> SimpleNamespace:
+    """Session whose C_GenerateKey accepts (writes handle 7, returns CKR_OK).
+
+    The key says that it has ``told`` bytes.
+    """
 
     def _gen(*args: Any) -> int:
         ctypes.cast(args[-1], ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value = 7
         return int(CKR_OK)
 
-    raw = SimpleNamespace(C_GenerateKey=_gen)
+    def _read(_sh: int, _key: int, tmpl: Any, _count: int) -> int:
+        if told is None:
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
+        entry = tmpl[0]
+        if entry.pValue:
+            ctypes.memmove(entry.pValue, bytes(CK_ULONG(told)), ctypes.sizeof(CK_ULONG))
+        entry.ulValueLen = ctypes.sizeof(CK_ULONG)
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GenerateKey=_gen, C_GetAttributeValue=_read)
     return _session_with_mechanisms(*mechanisms, raw=raw)
 
 
@@ -249,9 +263,9 @@ def test_invalid_key_size_accepted_usable_key_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A 1-byte AES key that encrypts is broken crypto (F-11 probe)."""
-    monkeypatch.setattr(test_errors, "encrypt_single", lambda *_a, **_k: bytes(16))
+    monkeypatch.setattr(_invalid_key_size, "encrypt_single", lambda *_a, **_k: bytes(16))
     monkeypatch.setattr(test_errors, "destroy_quietly", lambda *_a, **_k: None)
-    rs = _generate_key_accepting("AES_KEY_GEN", "AES_ECB")
+    rs = _generate_key_accepting("AES_KEY_GEN", "AES_ECB", told=1)
 
     with pytest.raises(Failed) as ei:
         test_errors.TestInvalidOperations().test_generate_key_invalid_size(rs)
@@ -285,7 +299,7 @@ def test_invalid_key_size_accepted_dangling_key_xfails(
             int(CKR_DEVICE_ERROR),
         )
 
-    monkeypatch.setattr(test_errors, "encrypt_single", _unusable)
+    monkeypatch.setattr(_invalid_key_size, "encrypt_single", _unusable)
     monkeypatch.setattr(test_errors, "destroy_quietly", lambda *_a, **_k: None)
     rs = _generate_key_accepting("AES_KEY_GEN", "AES_ECB")
 
@@ -330,6 +344,36 @@ def test_invalid_key_size_accepted_no_ecb_xfails(monkeypatch: pytest.MonkeyPatch
     assert record.operation == "C_GenerateKey"
     assert record.actual_ckr == "CKR_OK"
     assert record.summary == ("module accepted a 1-byte AES key; no AES_ECB to probe it with")
+
+
+_CKR_SIZES = {
+    0: test_ckr_keygen.TestGenerateKeyErrors().test_bad_key_size_zero,
+    13: test_ckr_keygen.TestGenerateKeyErrors().test_bad_key_size_non_standard,
+}
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("size", _CKR_SIZES)
+def test_other_key_sizes_that_aes_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, size: int, strict: bool
+) -> None:
+    monkeypatch.setattr(_invalid_key_size, "encrypt_single", lambda *_a, **_k: bytes(16))
+    monkeypatch.setattr(test_ckr_keygen, "destroy_quietly", lambda *_a, **_k: None)
+    with pytest.raises(Failed):
+        _CKR_SIZES[size](_generate_key_accepting("AES_KEY_GEN", "AES_ECB", told=size), strict)
+    (record,) = C.get_records()
+    assert (record.reason, record.kind) == ("accepted_invalid", "crypto")
+    assert record.summary == f"module generated a {size}-byte AES key that encrypts (broken crypto)"
+    for told, says in ((16, "made one with CKA_VALUE_LEN=16"), (None, "does not tell")):
+        C.clear()
+        with pytest.raises(Failed):
+            _CKR_SIZES[size](_generate_key_accepting("AES_KEY_GEN", "AES_ECB", told=told), strict)
+        (record,) = C.get_records()
+        assert (record.operation, record.severity) == ("C_GenerateKey", "HIGH")
+        assert says in record.summary and "broken" not in record.summary
+    C.clear()
+    _CKR_SIZES[size](_generate_key_returning(int(CKR_ATTRIBUTE_VALUE_INVALID)), strict)
+    assert not C.get_records()
 
 
 def _encrypt_init_returning(rv: int) -> SimpleNamespace:

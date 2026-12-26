@@ -17,7 +17,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
@@ -497,6 +497,7 @@ from pkcs11_check.core.child_progress import (
     progress_file_for,
     running_test,
     settle,
+    timeout_exit_was_due,
 )
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
@@ -2289,9 +2290,14 @@ def _run_outer_tee(
         tee_kwargs["lane"] = lane
     if changed_pins.run_is_over(env):
         raise WorkerStoppedError  # the token has another PIN: the command says which
+    second_timer = False
     try:
         with lane.child_running() if lane is not None else nullcontext():
             tee_result = _run_subprocess_tee(cmd, env=env, timeout=timeout, **tee_kwargs)
+        # The test held the interpreter lock, so the process could not report its time limit.
+        second_timer = (
+            tee_result[0] == 1 and report_path is not None and timeout_exit_was_due(report_path)
+        )
     except subprocess.TimeoutExpired:
         _append_process_observation(
             state,
@@ -2304,11 +2310,22 @@ def _run_outer_tee(
     finally:
         changed_pins.process_ended(env)
         if report_path is not None:
-            settle(report_path)
+            settle(report_path, timed_out=second_timer)
 
     returncode = tee_result[0]
     captured_stdout = tee_result[1]
     captured_stderr = tee_result[2]
+    if second_timer and report_path is not None:
+        # The process could only write its stack, which does not say which test it was.
+        test = running_test(iter_report_log_records(report_path)) or target
+        notice = f"\n=== pkcs11-check: per-test timeout expired in {test} ===\n"
+        captured_stderr += notice
+        with suppress(OSError, ValueError):  # our own output is closed or full
+            if lane is not None:
+                lane.write(notice.encode())
+            else:
+                sys.stderr.write(notice)
+                sys.stderr.flush()
     if len(tee_result) > 3 and isinstance(tee_result[3], dict):
         # A provided verdict (mock oracle or real tee observation) is trusted.
         observation = tee_result[3]
@@ -2318,7 +2335,9 @@ def _run_outer_tee(
         observation = build_process_observation(target, role, 0, returncode)
     if _observation_claims_timeout(observation):
         pass
-    elif returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence():
+    elif second_timer or (
+        returncode == _TIMEOUT_RETURN_CODE and timeout_evidence is not None and timeout_evidence()
+    ):
         # F-012 upgrade: the child exited 124 on its own with no timeout
         # verdict yet. Only positive watchdog evidence (the TimeoutExpired
         # record in its stream) promotes this to a timeout; a provider that

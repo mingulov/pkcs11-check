@@ -38,6 +38,7 @@ from pkcs11_check.testcases._operability import (
     not_operational_reason,
     probe_operability,
 )
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
@@ -224,6 +225,9 @@ def test_chacha20_poly1305(p11_module_session: Any, vec_id: str, vec: dict[str, 
                 kind="lifecycle",
             )
         _require_chacha_decrypt_operational(rs, vec_id, exc.rv)
+        note_unverified_plaintext(
+            exc, msg_expected, mechanism="CKM_CHACHA20_POLY1305", function="C_Decrypt"
+        )
         expected_rvs = (
             _CHACHA_NONCE_REJECT_RVS
             if "InvalidNonceSize" in vec.get("flags", [])

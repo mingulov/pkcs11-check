@@ -161,7 +161,7 @@ def test_a_probe_prints_the_vendor_code(
     monkeypatch.setattr(dual_probe, "get_mechanism_list", gives([int(ck.CKM_SHA256)]))
     raw = SimpleNamespace(**{function: lambda *_args: next(codes)})
     probe(SimpleNamespace(raw=raw, sh=1, slot_id=0))
-    assert capsys.readouterr().out == f"VENDOR_RV:{function}:{code}\n"
+    assert capsys.readouterr().out == f"OTHER_RV:{function}:{code}\n"
 
 
 # --- Another form is tried after a refusal --------------------------------------------------
