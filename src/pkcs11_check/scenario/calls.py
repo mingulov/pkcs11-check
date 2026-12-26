@@ -6,9 +6,9 @@ reserved parameters have none either (sections 4.2 and 4.3.6).
 
 ``name:kind`` stands for one parameter, or for a pointer and its length. Kinds of input:
 ``handle`` ``slot`` ``bool`` ``flags`` ``CKU`` ``CKM`` ``CKS`` (one value), ``bytes`` ``text``
-``pin`` ``label`` (a buffer), ``template`` ``mechanism`` ``parameter`` ``initargs``. Kinds of
-output: ``out`` (a buffer that can be asked for its length), ``fill`` (a buffer of a fixed
-length), ``new`` (a handle), ``result`` (a number), ``list`` ``find`` (arrays), ``read`` (a
+``pin`` ``label`` ``state`` (a buffer), ``template`` ``mechanism`` ``parameter`` ``initargs``.
+Kinds of output: ``out`` (a buffer that can be asked for its length), ``fill`` (a buffer of a
+fixed length), ``new`` (a handle), ``result`` (a number), ``list`` ``find`` (arrays), ``read`` (a
 template to fill), and a ``CK_`` structure. ``null`` is a reserved pointer,
 ``callback`` a function that is not given.
 """
@@ -43,7 +43,7 @@ _CALLS = {
     "C_GetSessionInfo": "Session:handle SessionInfo:CK_SESSION_INFO",
     "C_GetOperationState": "Session:handle OperationState:out",
     "C_SetOperationState": (
-        "Session:handle OperationState:bytes EncryptionKey:handle AuthenticationKey:handle"
+        "Session:handle OperationState:state EncryptionKey:handle AuthenticationKey:handle"
     ),
     "C_Login": "Session:handle UserType:CKU Pin:pin",
     "C_LoginUser": "Session:handle UserType:CKU Pin:pin Username:text",
@@ -166,8 +166,8 @@ DESTRUCTIVE = frozenset({"C_InitToken", "C_InitPIN", "C_SetPIN"})
 #: They change or end an object. Without ``--destructive`` it has to be one of the scenario.
 CHANGING_OBJECTS = frozenset({"C_DestroyObject", "C_SetAttributeValue"})
 
-#: The token checks a PIN in them, and may lock after some wrong ones.
-CHECKING_PIN = frozenset({"C_Login", "C_LoginUser", "C_SetPIN", "C_InitToken"})
+#: They have a PIN, and the token may lock after some wrong ones.
+WITH_PIN = frozenset({"C_Login", "C_LoginUser", "C_SetPIN", "C_InitPIN", "C_InitToken"})
 
 #: They make an object, one for each template; their ``new`` outputs are its handles.
 CREATING = frozenset(
@@ -184,8 +184,22 @@ CREATING = frozenset(
     }
 )
 
+#: Their templates can put an object on the token. That may take the place of another one: some
+#: modules keep one object for each class and CKA_ID, and some tokens have fixed places for keys.
+STORING = CREATING | {"C_SetAttributeValue"}
+
+#: They make an object from a key, and the parameter of that key. A template inside the key, such
+#: as CKA_UNWRAP_TEMPLATE, is added to the one of the call.
+FROM_KEY = {
+    "C_UnwrapKey": "UnwrappingKey",
+    "C_UnwrapKeyAuthenticated": "UnwrappingKey",
+    "C_DeriveKey": "BaseKey",
+    "C_EncapsulateKey": "PublicKey",
+    "C_DecapsulateKey": "PrivateKey",
+}
+
 _INPUTS = frozenset(
-    "handle slot bool flags CKU CKM CKS bytes text pin label template mechanism".split()
+    "handle slot bool flags CKU CKM CKS bytes text pin label state template mechanism".split()
 )
 #: Without an element for them, NULL and no length are passed, or the output is not asked for.
 _OPTIONAL = frozenset("initargs parameter new result null callback".split())

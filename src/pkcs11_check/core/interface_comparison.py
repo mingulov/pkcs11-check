@@ -54,6 +54,9 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKM_SHA_1,
     CKR_OK,
+    CKR_OPERATION_NOT_VALIDATED,
+    CKR_SESSION_COUNT,
+    CKR_USER_NOT_LOGGED_IN,
 )
 
 STANDARD_NAME = b"PKCS 11"
@@ -63,6 +66,12 @@ STEPS = ("look-up", "initialization", "same token", "digest", "clean-up")
 #: The mechanisms of the digest check, by the names that `info` shows: the first that is offered.
 DIGESTS = {"SHA256": (int(CKM_SHA256), "sha256"), "SHA_1": (int(CKM_SHA_1), "sha1")}
 _MESSAGE = b"pkcs11-check"
+#: Answers of a correct module to the digest check, which then says nothing about the interface.
+_PERMITTED = {
+    int(CKR_USER_NOT_LOGGED_IN): "this command makes no login",
+    int(CKR_OPERATION_NOT_VALIDATED): "the policy of the module does not allow it",
+    int(CKR_SESSION_COUNT): "the token has no free session",
+}
 
 
 class Outcome(StrEnum):
@@ -311,13 +320,28 @@ def _compared(read: TokenRead, slot_index: int, reference: str | None) -> tuple[
     return Outcome.PASSED, "label, serial number, manufacturer and model are the same"
 
 
+def _require_use(function: str, rv: int) -> None:
+    if (reason := _PERMITTED.get(rv)) is not None:
+        raise _StepError(f"{function} returned {ckr_name(rv)}: {reason}", Outcome.UNKNOWN)
+    _require_ok(function, rv)
+
+
+def _open(raw: RawPKCS11, slot_id: int) -> int:
+    try:
+        return open_session(raw, slot_id, int(CKF_SERIAL_SESSION))
+    except CkrAssertionError as exc:
+        _require_use("C_OpenSession", int(exc.rv))
+        raise
+
+
 def _digest(raw: RawPKCS11, session: int, name: str) -> str:
     """Digest a short public text."""
     mechanism, algorithm = DIGESTS[name]
-    _require_ok("C_DigestInit", int(raw.C_DigestInit(session, mech_simple(mechanism).byref())))
+    _require_use("C_DigestInit", int(raw.C_DigestInit(session, mech_simple(mechanism).byref())))
     room, length = (CK_BYTE * 64)(), CK_ULONG(64)
     text = to_ubyte_buf(_MESSAGE)
-    _require_ok("C_Digest", int(raw.C_Digest(session, text, len(_MESSAGE), room, byref(length))))
+    rv = int(raw.C_Digest(session, text, len(_MESSAGE), room, byref(length)))
+    _require_use("C_Digest", rv)
     if bytes(room)[: length.value] != hashlib.new(algorithm, _MESSAGE).digest():
         raise _StepError(f"C_Digest with CKM_{name} gave another value than it should")
     return f"CKM_{name} gives the right value"
@@ -399,7 +423,7 @@ def exercise(
     elif digest is not None and slot_id is not None:
         with step(digest_check):
             _require_functions(raw, "C_OpenSession", "C_DigestInit", "C_Digest")
-            session = open_session(raw, slot_id, int(CKF_SERIAL_SESSION))
+            session = _open(raw, slot_id)
             tell("step", Step(digest_check, Outcome.PASSED, _digest(raw, session, digest)))
     with step(clean_up):
         tell("step", Step(clean_up, Outcome.PASSED, _clean(raw, session)))
