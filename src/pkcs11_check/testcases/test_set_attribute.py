@@ -567,9 +567,8 @@ def _classify_readonly_write(
     if after_error is not None:
         (hard_results if after_error.outcome == "fail" else soft_results).append(after_error)
     if setter_rejected and setter_rv == CKR_GENERAL_ERROR:
-        # CKR_GENERAL_ERROR leaves the post-call state unspecified.  Keep the
-        # independent readback evidence, but never turn it into a mutation
-        # verdict for this setter result.
+        # CKR_GENERAL_ERROR leaves the state after the call open, but no error allows a change of
+        # an attribute that is read-only, so the comparison below holds for it too.
         note(
             f"{label}: C_SetAttributeValue returned CKR_GENERAL_ERROR; "
             "post-call state is explicitly unspecified",
@@ -577,11 +576,7 @@ def _classify_readonly_write(
             reference="PKCS#11 base specification: CKR_GENERAL_ERROR execution semantics",
         )
     if value is MISSING_ATTRIBUTE:
-        if (
-            baseline is not MISSING_ATTRIBUTE
-            and baseline_malformed is None
-            and setter_rv != CKR_GENERAL_ERROR
-        ):
+        if baseline is not MISSING_ATTRIBUTE and baseline_malformed is None:
             hard_results.append(
                 _record_lost_attribute(
                     attr,
@@ -658,12 +653,7 @@ def _classify_readonly_write(
                     "attribute was malformed so its effect could not be observed"
                 ),
             )
-    if (
-        malformed is None
-        and not (setter_rejected and setter_rv == CKR_GENERAL_ERROR)
-        and baseline is not MISSING_ATTRIBUTE
-        and baseline_malformed is None
-    ):
+    if malformed is None and baseline is not MISSING_ATTRIBUTE and baseline_malformed is None:
         if value != baseline:
             mutation = _record_effect_mutation(
                 attr,
@@ -718,6 +708,22 @@ def _classify_readonly_write(
                 f"{label}: C_SetAttributeValue returned CKR_OK, but the baseline was "
                 "unavailable so the observed value cannot establish its effect"
             ),
+        )
+    elif malformed is None and value == new_value and baseline_malformed is None:
+        # The key was hidden before the refused write, and now shows what was written.
+        hard_results.append(
+            record_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation="C_SetAttributeValue",
+                expected=_SET_ATTR_REJECT_RVS,
+                actual=setter_rv,
+                summary=(
+                    f"{label}: C_SetAttributeValue was refused, but {_attribute_name(attr)} "
+                    "reads as the requested value now"
+                ),
+            )
         )
     # Deliberate order (not the canonical reducer): hard setter evidence
     # terminates before soft readback evidence.
@@ -1113,7 +1119,8 @@ class TestSetAttributeAtomicity:
 
             # CKR_GENERAL_ERROR explicitly leaves post-call object state
             # unspecified.  Still validate present values for ABI integrity,
-            # retain every omission, and do not apply an atomicity oracle.
+            # retain every omission, and do not apply an atomicity oracle to the
+            # label. The class may not change with any code.
             if rv == CKR_GENERAL_ERROR:
                 state_parts: list[str] = []
                 for attr, value in ((CKA_LABEL, label_after), (CKA_CLASS, class_after)):
@@ -1130,6 +1137,17 @@ class TestSetAttributeAtomicity:
                     )
                     if malformed is not None:
                         hard_results.append(malformed)
+                    elif attr == CKA_CLASS and value != observable_baseline.get(attr, value):
+                        mutation = _record_effect_mutation(
+                            attr,
+                            observable_baseline[attr],
+                            value,
+                            requested=CKO_PUBLIC_KEY,
+                            setter_rv=rv,
+                            label="C_SetAttributeValue mixed template changed CKA_CLASS",
+                        )
+                        if mutation is not None:
+                            hard_results.append(mutation)
                 note(
                     "C_SetAttributeValue returned CKR_GENERAL_ERROR for a mixed template; "
                     f"post-call state is explicitly unspecified ({', '.join(state_parts)})",
