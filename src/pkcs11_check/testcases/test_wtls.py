@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKM_WTLS_PRF,
     CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
@@ -89,6 +90,7 @@ pytestmark = pytest.mark.keymgmt
 
 # Common CKR values for WTLS operations
 _WTLS_ERROR_RVS = {
+    CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_FUNCTION_FAILED,

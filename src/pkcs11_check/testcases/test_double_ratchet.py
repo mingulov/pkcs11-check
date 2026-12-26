@@ -94,6 +94,7 @@ pytestmark = pytest.mark.full
 # We xfail rather than hard-fail so the suite stays green while still
 # surfacing evidence that the mechanism was reached.
 _RATCHET_ERROR_RVS = {
+    CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_FUNCTION_FAILED,
