@@ -58,6 +58,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     skip_if_start_not_offered,
+    skip_if_start_refused,
     skip_unless_mechanism_flag,
 )
 
@@ -117,7 +118,7 @@ class TestDecryptInitErrors:
                 )
             if rv == CKR_MECHANISM_INVALID:
                 # Without CKF_DECRYPT, or the mechanism, this says nothing about the key.
-                skip_unless_mechanism_flag(rs, "RSA_PKCS", int(CKF_DECRYPT))
+                skip_if_start_refused(rs, rv, "C_DecryptInit", int(CKM_RSA_PKCS))
             assert_ckr(CKR_DECRYPT["init_key_type_inconsistent"], rv, ckr_strict)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

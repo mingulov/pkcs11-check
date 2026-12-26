@@ -54,11 +54,9 @@ from pkcs11_check.raw.types_std import (
     CKA_PUBLIC_EXPONENT,
     CKA_SIGN,
     CKA_VERIFY,
-    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
-    CKF_SIGN,
     CKM_RSA_PKCS,
     CKM_SHA256_RSA_PKCS,
     CKR_BUFFER_TOO_SMALL,
@@ -84,7 +82,7 @@ from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases.conftest import (
     fail_for_a_vendor_code,
     is_known_error,
-    skip_unless_mechanism_flag,
+    skip_if_start_refused,
 )
 
 pytestmark = [pytest.mark.access]
@@ -320,7 +318,6 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("SHA256_RSA_PKCS not supported")
-        skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
         if _pin_bytes(p11_config) is None:
             pytest.skip("Requires PIN to test context-specific re-auth")
 
@@ -332,6 +329,7 @@ class TestAlwaysAuthenticateEnforcement:
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
+            skip_if_start_refused(rs, rv_init, "C_SignInit", int(CKM_SHA256_RSA_PKCS))
             _must_work(rv_init, "C_SignInit")
 
             # Attempt to sign without first calling CKU_CONTEXT_SPECIFIC login.
@@ -379,7 +377,6 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("SHA256_RSA_PKCS not supported")
-        skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
         pin = _pin_bytes(p11_config)
         if pin is None:
             pytest.skip("Requires PIN to test context-specific re-auth")
@@ -392,6 +389,7 @@ class TestAlwaysAuthenticateEnforcement:
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
+            skip_if_start_refused(rs, rv_init, "C_SignInit", int(CKM_SHA256_RSA_PKCS))
             _must_work(rv_init, "C_SignInit")
 
             # Context-specific re-auth
@@ -430,7 +428,6 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("SHA256_RSA_PKCS not supported")
-        skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
         pin = _pin_bytes(p11_config)
         if pin is None:
             pytest.skip("Requires PIN to test context-specific re-auth")
@@ -455,6 +452,7 @@ class TestAlwaysAuthenticateEnforcement:
             # First sign: re-auth + sign should succeed.
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv_init = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
+            skip_if_start_refused(rs, rv_init, "C_SignInit", int(CKM_SHA256_RSA_PKCS))
             _must_work(rv_init, "C_SignInit")
             rv_ctx = _context_specific_login(rs.raw, rs.sh, pin)
             if rv_ctx == int(CKR_FUNCTION_NOT_SUPPORTED):
@@ -1772,6 +1770,8 @@ def _qc10b_check_rsa_signature(
 def _qc10b_sign_init(rs: Any, sh: int, key: int, *, after_terminal: bool, label: str) -> None:
     mech = mech_simple(CKM_SHA256_RSA_PKCS)
     rv = int(rs.raw.C_SignInit(sh, mech.byref(), key))
+    if not after_terminal:
+        skip_if_start_refused(rs, rv, "C_SignInit", int(CKM_SHA256_RSA_PKCS))
     _qc10b_init_or_judge(
         rv, operation="C_SignInit", function="sign", after_terminal=after_terminal, label=label
     )
@@ -1780,6 +1780,8 @@ def _qc10b_sign_init(rs: Any, sh: int, key: int, *, after_terminal: bool, label:
 def _qc10b_decrypt_init(rs: Any, sh: int, key: int, *, after_terminal: bool, label: str) -> None:
     mech = mech_simple(CKM_RSA_PKCS)
     rv = int(rs.raw.C_DecryptInit(sh, mech.byref(), key))
+    if not after_terminal:
+        skip_if_start_refused(rs, rv, "C_DecryptInit", int(CKM_RSA_PKCS))
     _qc10b_init_or_judge(
         rv,
         operation="C_DecryptInit",
@@ -1900,23 +1902,25 @@ def _qc10b_failure_stage_or_judge(rv: int, *, label: str) -> None:
 
 def _qc10b_require_sign_gates(rs: Any, p11_config: Any) -> bytes:
     """Gate a sign leg on mechanisms + PIN; returns the PIN bytes."""
-    if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
-        pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not supported")
-    if not rs.has_mechanism("SHA256_RSA_PKCS"):
-        pytest.skip("CKM_SHA256_RSA_PKCS not supported")
-    skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
-    pin = _pin_bytes(p11_config)
-    if pin is None:
-        pytest.skip("Requires PIN to test context-specific re-auth")
-    return pin
+    return _qc10b_require_gates(rs, p11_config, "SHA256_RSA_PKCS")
 
 
 def _qc10b_require_decrypt_gates(rs: Any, p11_config: Any) -> bytes:
     """Gate a decrypt leg on mechanisms + PIN; returns the PIN bytes."""
-    pin = _qc10b_require_sign_gates(rs, p11_config)
-    if not rs.has_mechanism("RSA_PKCS"):
-        pytest.skip("CKM_RSA_PKCS not supported")
-    skip_unless_mechanism_flag(rs, "RSA_PKCS", int(CKF_DECRYPT))
+    return _qc10b_require_gates(rs, p11_config, "RSA_PKCS")
+
+
+def _qc10b_require_gates(rs: Any, p11_config: Any, mechanism: str) -> bytes:
+    """What every leg needs, and the one mechanism of its operation.
+
+    Its flag is asked for only when the first start is refused, see `skip_if_start_refused`.
+    """
+    for name in ("RSA_PKCS_KEY_PAIR_GEN", mechanism):
+        if not rs.has_mechanism(name):
+            pytest.skip(f"CKM_{name} not supported")
+    pin = _pin_bytes(p11_config)
+    if pin is None:
+        pytest.skip("Requires PIN to test context-specific re-auth")
     return pin
 
 

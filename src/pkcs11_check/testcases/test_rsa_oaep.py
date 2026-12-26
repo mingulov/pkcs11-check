@@ -24,7 +24,6 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
-    CKF_ENCRYPT,
     CKG_MGF1_SHA384,
     CKG_MGF1_SHA512,
     CKM_RSA_PKCS_OAEP,
@@ -52,7 +51,6 @@ from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_rsa_keypair_or_xfail,
     skip_if_start_not_offered,
-    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -331,7 +329,6 @@ class TestRSAOAEPCrossVerify:
         rejection, which returns random data instead of an error, exists for PKCS#1 v1.5 only.
         """
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", int(CKF_ENCRYPT))
         pub1, priv1 = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -347,7 +344,11 @@ class TestRSAOAEPCrossVerify:
             private_attrs=_PRIV_ATTRS,
         )
         try:
-            oaep, ct = oaep_encrypt(rs, pub1, b"wrong key test")
+            try:
+                oaep, ct = oaep_encrypt(rs, pub1, b"wrong key test")
+            except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
+                raise
             # The other key has another modulus, and only the padding shall be wrong.
             ct = make_below_every_modulus(
                 lambda attempt: oaep_encrypt(rs, pub1, b"wrong key test")[1] if attempt else ct

@@ -162,7 +162,7 @@ def test_random_pkcs1_diversity_is_diagnostic_not_oracle(
     compliance.clear_notes()
 
     test_padding_oracle.TestRSAPaddingOracle().test_pkcs1v15_error_uniformity(
-        SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True)
+        SimpleNamespace(raw=object(), sh=1)
     )
 
     assert classification.get_records() == []
@@ -193,7 +193,7 @@ def test_random_oaep_diversity_is_diagnostic_not_oracle(
     compliance.clear_notes()
 
     test_padding_oracle.TestRSAPaddingOracle().test_oaep_error_uniformity(
-        SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True)
+        SimpleNamespace(raw=object(), sh=1)
     )
 
     assert classification.get_records() == []
@@ -259,7 +259,7 @@ def test_structured_bleichenbacher_distinction_still_fails_oracle(
 
     with pytest.raises(Failed) as excinfo:
         test_padding_oracle.TestRSAPaddingOracle().test_pkcs1v15_bleichenbacher_structured_oracle(
-            SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True), math.inf
+            SimpleNamespace(raw=object(), sh=1), math.inf
         )
 
     assert "Bleichenbacher" in str(excinfo.value)
@@ -288,7 +288,7 @@ def test_structured_manger_distinction_still_fails_oracle(
 
     with pytest.raises(Failed) as excinfo:
         test_padding_oracle.TestRSAPaddingOracle().test_oaep_manger_structured_oracle(
-            SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True), math.inf
+            SimpleNamespace(raw=object(), sh=1), math.inf
         )
 
     assert "Manger" in str(excinfo.value)
@@ -334,7 +334,7 @@ def test_rsa_timing_gap_is_diagnostic_not_oracle(monkeypatch: pytest.MonkeyPatch
     compliance.clear_notes()
 
     test_padding_oracle.TestTimingBasic().test_rsa_decrypt_timing_sanity(
-        SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True)
+        SimpleNamespace(raw=object(), sh=1)
     )
 
     assert classification.get_records() == []
@@ -371,9 +371,7 @@ def _stub_cbc_timing(
 
 
 def _cbc_session() -> SimpleNamespace:
-    return SimpleNamespace(
-        raw=object(), sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
-    )
+    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
 
 
 def test_cbc_timing_gap_is_diagnostic_not_lucky13(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,7 +463,7 @@ def test_rsa_timing_setup_refusal_remains_adverse_xfail(
 
     with pytest.raises(pytest.xfail.Exception):
         test_padding_oracle.TestTimingBasic().test_rsa_decrypt_timing_sanity(
-            SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True)
+            SimpleNamespace(raw=object(), sh=1)
         )
 
     assert [r.reason for r in classification.get_records()] == ["not_operational"]

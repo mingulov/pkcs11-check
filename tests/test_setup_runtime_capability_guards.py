@@ -2309,7 +2309,6 @@ def test_crossverify_missing_rsa_private_attrs_are_xfail(
         raw=object(),
         sh=1,
         has_mechanism=lambda name: name == "RSA_PKCS_OAEP",
-        has_mechanism_flag=lambda *_a: True,
     )
 
     monkeypatch.setattr(

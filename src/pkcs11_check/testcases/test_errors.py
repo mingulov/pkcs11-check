@@ -44,7 +44,6 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
-    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_PAD,
@@ -88,6 +87,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
+    skip_if_start_refused,
     skip_unless_generate_random_supported,
     skip_unless_mechanism,
     skip_unless_mechanism_flag,
@@ -442,7 +442,7 @@ class TestInvalidOperations:
             if rv != CKR_OK:
                 if rv == CKR_MECHANISM_INVALID:
                     # Without CKF_DECRYPT this refusal is not about the key or the data.
-                    skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_DECRYPT)
+                    skip_if_start_refused(rs, rv, "C_DecryptInit", int(CKM_RSA_PKCS))
                 # Some modules reject decrypt on default-generated keys -- a
                 # clean rejection at init is acceptable; other clean codes xfail.
                 classify_negative_rv(

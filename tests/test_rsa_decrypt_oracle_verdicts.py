@@ -117,10 +117,7 @@ def run(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
             "v15": tests.test_pkcs1v15_bleichenbacher_structured_oracle,
         }[request.param]
         try:
-            test(
-                SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_a: True),
-                subject._SECONDS_TO_ASK,
-            )
+            test(SimpleNamespace(raw=object(), sh=1), subject._SECONDS_TO_ASK)
         except (Failed, pytest.xfail.Exception):
             return module, classification.get_records()[0].reason
         return module, "pass"

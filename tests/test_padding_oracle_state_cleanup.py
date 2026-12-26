@@ -55,7 +55,7 @@ def test_rsa_padding_oracle_aborts_after_expected_decrypt_reject(
     monkeypatch.setattr(test_padding_oracle, "destroy_quietly", lambda *_args: None)
 
     test_padding_oracle.TestRSAPaddingOracle().test_pkcs1v15_error_uniformity(
-        SimpleNamespace(raw=raw, sh=1, has_mechanism_flag=lambda *_a: True)
+        SimpleNamespace(raw=raw, sh=1)
     )
 
     assert raw.abort_count == 10
@@ -93,8 +93,6 @@ def test_the_cbc_pad_sweep_holds_one_key_at_a_time(monkeypatch: pytest.MonkeyPat
         module, "_decrypt_result_or_error", lambda *_a, **_k: (None, "CKR_ENCRYPTED_DATA_INVALID")
     )
     monkeypatch.setattr(module, "destroy_quietly", lambda _raw, _sh, key: held.discard(key))
-    session = SimpleNamespace(
-        raw=None, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
-    )
+    session = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
     module.TestAESPaddingOracle().test_cbc_pad_all_last_block_positions(session)
     assert (most, held) == (1, set())

@@ -13,7 +13,8 @@ from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_MODULUS,
-    CKF_DECRYPT,
+    CKM_RSA_PKCS,
+    CKM_RSA_PKCS_OAEP,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_OK,
@@ -21,13 +22,13 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
-from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.security.conftest import skip_if_probe_start_refused
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
 
@@ -1183,7 +1184,20 @@ def _check_protocol(
     C.raise_strongest(semantic)
 
 
-def _run_decrypt_probe(p11_config: Any, *, mech: str, variant: str, context: str) -> None:
+def _refused_decrypt_init(stdout: str, *, case_id: str, mechanism: str) -> int:
+    """The code with which C_DecryptInit was refused in the probe, or CKR_OK."""
+    for line in stdout.splitlines():
+        if line.startswith("RSA_RV:"):
+            try:
+                item = _parse_rv(line, case_id=case_id, mechanism=mechanism)
+            except (KeyError, TypeError, ValueError):
+                continue  # `_check_protocol` judges the line
+            if item["stage"] == "decrypt_init":
+                return int(item["rv"])
+    return int(CKR_OK)
+
+
+def _run_decrypt_probe(rs: Any, p11_config: Any, *, mech: str, variant: str) -> None:
     result = run_probe(
         "error_path_rsa",
         {
@@ -1206,11 +1220,20 @@ def _run_decrypt_probe(p11_config: Any, *, mech: str, variant: str, context: str
         if variant in {"truncated", "extended"}
         else (int(CKR_ENCRYPTED_DATA_INVALID),)
     )
+    case_id = f"decrypt:{mech}:{variant}"
+    skip_if_probe_start_refused(
+        rs,
+        result,
+        _refused_decrypt_init(result.stdout, case_id=case_id, mechanism=mechanism),
+        "C_DecryptInit",
+        int(CKM_RSA_PKCS if mech == "pkcs" else CKM_RSA_PKCS_OAEP),
+        context=case_id,
+    )
     _check_protocol(
         result.returncode,
         result.stdout,
         result.stderr,
-        case_id=f"decrypt:{mech}:{variant}",
+        case_id=case_id,
         mechanism=mechanism,
         operation="C_Decrypt",
         expected_rvs=expected,
@@ -1222,8 +1245,7 @@ class TestRsaPkcsDecryptErrorPaths:
     def _run(self, p11_raw_session: Any, p11_config: Any, variant: str) -> None:
         if not p11_raw_session.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
-        skip_unless_mechanism_flag(p11_raw_session, "RSA_PKCS", int(CKF_DECRYPT))
-        _run_decrypt_probe(p11_config, mech="pkcs", variant=variant, context=variant)
+        _run_decrypt_probe(p11_raw_session, p11_config, mech="pkcs", variant=variant)
 
     def test_rsa_pkcs_decrypt_random_ciphertext(
         self, p11_raw_session: Any, p11_config: Any
@@ -1247,8 +1269,7 @@ class TestRsaOaepDecryptErrorPaths:
     def _run(self, p11_raw_session: Any, p11_config: Any, variant: str) -> None:
         if not p11_raw_session.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("CKM_RSA_PKCS_OAEP not supported")
-        skip_unless_mechanism_flag(p11_raw_session, "RSA_PKCS_OAEP", int(CKF_DECRYPT))
-        _run_decrypt_probe(p11_config, mech="oaep", variant=variant, context=variant)
+        _run_decrypt_probe(p11_raw_session, p11_config, mech="oaep", variant=variant)
 
     def test_rsa_oaep_decrypt_random_ciphertext(
         self, p11_raw_session: Any, p11_config: Any

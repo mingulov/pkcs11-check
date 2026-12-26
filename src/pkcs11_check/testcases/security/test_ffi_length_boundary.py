@@ -36,13 +36,13 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
-    CKF_ENCRYPT,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
     CKF_MULTI_MESSAGE,
     CKM_AES_GCM,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -83,7 +83,7 @@ from pkcs11_check.testcases.conftest import (
     gen_edwards_keypair_or_xfail,
     gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
-    skip_unless_mechanism_flag,
+    skip_if_start_refused,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import (
@@ -1418,7 +1418,7 @@ class TestMechanismNullInnerParams:
         rv = _parse_prefixed_int(stdout, "TARGET_RV:")
         if rv == CKR_MECHANISM_INVALID:
             # Without CKF_ENCRYPT this says nothing about the parameter.
-            skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", int(CKF_ENCRYPT))
+            skip_if_start_refused(rs, rv, "C_EncryptInit", int(CKM_RSA_PKCS_OAEP))
         classify_negative_rv(
             rv,
             _PARAM_LENGTH_REJECT_RVS,

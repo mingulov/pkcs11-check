@@ -87,6 +87,8 @@ from pkcs11_check.testcases.conftest import (
     is_refusal_without_a_reason,
     reject_or_classify,
     require_operational_aes_keygen,
+    skip_if_start_not_offered,
+    skip_if_start_refused,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -229,7 +231,9 @@ def _decrypt_result_or_error(
     ciphertext: bytes,
     *,
     mech_param: Any | None = None,
+    on_refusal: Callable[[CkrAssertionError], None] | None = None,
 ) -> tuple[bytes | None, str | None]:
+    """The plaintext, or the name of the error. ``on_refusal`` sees the error first."""
     try:
         result = decrypt_single(
             raw,
@@ -241,6 +245,8 @@ def _decrypt_result_or_error(
         )
     except CkrAssertionError as exc:
         _abort_decrypt_operation(raw, session)
+        if on_refusal is not None:
+            on_refusal(exc)
         return None, ckr_name(exc.rv)
     return result, None
 
@@ -872,7 +878,6 @@ class TestRSAPaddingOracle:
         test_pkcs1v15_bleichenbacher_structured_oracle.
         """
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -890,7 +895,14 @@ class TestRSAPaddingOracle:
                     rs.raw, rs.sh, rsa_len(pub), context=rs
                 )  # 256 bytes = 2048 bits
                 bad_ct = lower_below_every_modulus(bad_ct)
-                _, error = _decrypt_result_or_error(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)
+                _, error = _decrypt_result_or_error(
+                    rs.raw,
+                    rs.sh,
+                    priv,
+                    CKM_RSA_PKCS,
+                    bad_ct,
+                    on_refusal=lambda exc: skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS)),
+                )
                 if error is not None:
                     error_types.add(error)
 
@@ -925,7 +937,6 @@ class TestRSAPaddingOracle:
         test_oaep_manger_structured_oracle.
         """
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -947,6 +958,9 @@ class TestRSAPaddingOracle:
                     CKM_RSA_PKCS_OAEP,
                     bad_ct,
                     mech_param=oaep,
+                    on_refusal=lambda exc: skip_if_start_not_offered(
+                        rs, exc, int(CKM_RSA_PKCS_OAEP)
+                    ),
                 )
                 if error is not None:
                     error_types.add(error)
@@ -1009,7 +1023,6 @@ class TestRSAPaddingOracle:
         Closes Phase 4.5 GAP-P2 (HIGH).
         """
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -1065,6 +1078,8 @@ class TestRSAPaddingOracle:
                         encoded=encoded,
                         retained=retained,
                     )
+                    if first.phase == "init":
+                        skip_if_start_refused(rs, first.rv, "C_DecryptInit", int(CKM_RSA_PKCS))
                     if first.rv != CKR_OK:
                         _abort_decrypt_operation(rs.raw, rs.sh)
                     obs = observe_v15_sample(
@@ -1341,7 +1356,6 @@ class TestRSAPaddingOracle:
         Closes Phase 4.5 GAP-P1 (HIGH).
         """
         rs = p11_raw_session
-        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -1375,6 +1389,7 @@ class TestRSAPaddingOracle:
                     )
                 except CkrAssertionError as exc:
                     _abort_decrypt_operation(rs.raw, rs.sh)
+                    skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                     return int(exc.rv)
                 if category == "cat2":
                     _fail_accepted_encoding(
