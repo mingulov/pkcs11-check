@@ -54,8 +54,9 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 - A compatibility note if the token iterator of p11-kit would not get to the selected
   token, with the call at which it stops (#502).
 - `report.jsonl` has the optional property `pkcs11_cleanup` for a test whose clean-up the
-  module refused. `quality.json` lists these refusals in `refused_cleanups` with a warning,
-  and the last lines of `test` give their number. No verdict changes (#473).
+  module refused. `quality.json` lists these refusals in `refused_cleanups`, with a warning
+  if the module had no reason for it, and the last lines of `test` give their number. No
+  verdict changes (#473).
 - One object of each origin (created, generated, generated as a pair, derived, unwrapped,
   copied) is asked for `CKA_DESTROYABLE` and destroyed. Before, only a generated AES key
   was tested.
@@ -100,15 +101,16 @@ Not published on PyPI; it is part of the upgrade to the next published version.
     read twice anyway are compared);
   - `CKR_OK` for a NULL output pointer in `C_GetInfo`, `C_GetSlotList`, `C_OpenSession`
     and `C_GenerateRandom` (was a note);
-  - a forbidden change, copy or creation that is refused but happens all the same, whatever
-    the code, in more tests: protected attributes, trusted keys and certificates, objects
-    made or destroyed in a read-only session, private objects made in a public session, keys
-    against `CKA_UNWRAP_TEMPLATE` or `CKA_DERIVE_TEMPLATE`, copies of destroyed objects.
-    Four tests also look after a right code;
+  - a forbidden change, copy or creation that is refused with a code that does not fit, but
+    has an effect all the same, in more tests: protected attributes, trusted keys and
+    certificates, objects made or destroyed in a read-only session, private objects made in
+    a public session, keys against `CKA_UNWRAP_TEMPLATE` or `CKA_DERIVE_TEMPLATE`, copies of
+    destroyed objects. The same if nobody can tell. After a right code only four tests look;
   - a reported output length above the size of the buffer, in every test that reads an
     output. Before, multipart encryption and many single tests cut the output to the buffer
     and then said "wrong bytes" or nothing (#477);
-  - an object that cannot be destroyed although its `CKA_DESTROYABLE` reads true;
+  - an object that cannot be destroyed although its `CKA_DESTROYABLE` reads true (a module
+    without `C_DestroyObject` gets an expected failure);
   - `CKR_SIGNATURE_INVALID` for the right HMAC when the key is destroyed during `C_Verify`.
 - Expected failures now (they were failures): a bad or forbidden request that is refused
   with `CKR_GENERAL_ERROR` or another code that does not fit, in every order of the tests,
@@ -163,6 +165,9 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 - A new run no longer warns about plain files that are only named like its counters folder.
 - The tests of `CKM_DH_PKCS_PARAMETER_GEN` have a time limit of their own. The search for a
   safe prime takes a random time, and a run could end with a timeout of a correct module.
+  With `--isolation test` the limit for each process still comes first.
+- A probe or another process that a test started is ended after any error. Before, a test
+  could wait for it without a limit.
 - The note about asynchronous sessions names the functions that were pending and those that
   answered at once. A pending `C_DigestInit` alone no longer looks like an asynchronous
   digest (#467).
