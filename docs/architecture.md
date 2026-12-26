@@ -38,6 +38,7 @@ Helpers used from more than one test file live in private modules next to their 
 ## Core modules
 
 - `core/loader.py` - PKCS#11 module loading with v2.40/v3.0/v3.1/v3.2 interface negotiation
+- `core/interface_comparison.py` - `info --compare-interfaces`: select each listed standard interface without doubt and use it once in a process of its own
 - `core/file_runner.py` - main isolated runner for `auto|file|test`, with resume, adaptive promotion, and aggregated reports
 - `core/preflight.py` - collection-safe capability probe written through a helper subprocess manifest
 - `core/collection.py` - pytest item metadata collection for marker-aware isolation planning

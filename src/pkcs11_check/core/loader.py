@@ -100,6 +100,20 @@ def decode_interface_name(raw: bytes) -> str:
     return raw.decode("utf-8", errors="backslashreplace")
 
 
+def read_interface_name(address: int | None) -> bytes | None:
+    """The bytes of a name in the memory of the module, None without an end within 128 bytes."""
+    if not address:
+        return None
+    # Bound reads AND stop at the first NUL, without reading beyond a short valid string.
+    chars = ctypes.cast(address, ctypes.POINTER(ctypes.c_ubyte))
+    name = bytearray()
+    for offset in range(128):
+        if chars[offset] == 0:
+            return bytes(name)
+        name.append(chars[offset])
+    return None
+
+
 class RawToken:
     """Minimal token info wrapper (replaces python-pkcs11 Token)."""
 
@@ -269,6 +283,10 @@ class InterfaceDiscovery:
     returned: int | None = None
     entries: tuple[tuple[str, int, int], ...] = ()
     flags: tuple[int | None, ...] = ()
+    #: The names as the module wrote them; ``entries`` has them as text to show.
+    names: tuple[bytes, ...] = ()
+    #: Addresses of the function lists, of use only in the process that read them.
+    tables: tuple[int, ...] = ()
 
 
 @dataclass
@@ -529,22 +547,18 @@ class P11Module:
         ]
         result: list[tuple[str, int, int]] = []
         flags: list[int | None] = []
+        names: list[bytes] = []
+        tables: list[int] = []
         for first_index, second_index in _matched_rows(rows[0], rows[1]):
             address, table, value = rows[0][first_index]
             assert address and table  # A row without both is never matched.
-            # A returned pointer is module-owned. Bound reads AND stop at
-            # the first NUL, without reading beyond a short valid string.
-            chars = ctypes.cast(address, ctypes.POINTER(ctypes.c_ubyte))
-            name = bytearray()
-            for offset in range(128):
-                ch = chars[offset]
-                if ch == 0:
-                    break
-                name.append(ch)
-            else:
+            name = read_interface_name(address)
+            if name is None:
                 continue
             ver = ctypes.cast(table, ctypes.POINTER(CK_VERSION)).contents
-            result.append((decode_interface_name(bytes(name)), int(ver.major), int(ver.minor)))
+            result.append((decode_interface_name(name), int(ver.major), int(ver.minor)))
+            names.append(name)
+            tables.append(table)
             # The second fill began as the complement of the row at this position,
             # which is not the matched row when the module changed the order.
             unwritten = _ALL_BITS ^ rows[0][second_index][2] if second_index < sizes[0] else None
@@ -554,7 +568,14 @@ class P11Module:
             "returned" if len(result) == capacity and sizes == [capacity, capacity] else "partial"
         )
         return InterfaceDiscovery(
-            status, tuple(returns), capacity, sizes[-1], tuple(result), tuple(flags)
+            status,
+            tuple(returns),
+            capacity,
+            sizes[-1],
+            tuple(result),
+            tuple(flags),
+            tuple(names),
+            tuple(tables),
         )
 
 
