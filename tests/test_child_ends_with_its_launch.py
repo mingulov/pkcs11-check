@@ -26,11 +26,17 @@ _CHILD_SECONDS = 600
 
 @pytest.fixture()
 def children(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen[Any]]]:
-    """Every process started now only sleeps; it is here, and does not outlive the test."""
+    """Every process started now only sleeps; it is here, and does not outlive the test.
+
+    Not so ``taskkill``, with which the runner ends the processes of a unit on Windows.
+    """
     started: list[subprocess.Popen[Any]] = []
 
     class Sleeper(subprocess.Popen):  # type: ignore[type-arg]
-        def __init__(self, _command: object, **options: Any) -> None:
+        def __init__(self, command: Any, **options: Any) -> None:
+            if command[0] == "taskkill":
+                super().__init__(command, **options)
+                return
             code = f"import time; time.sleep({_CHILD_SECONDS})"
             super().__init__([sys.executable, "-S", "-c", code], **options)
             started.append(self)
