@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases._key_size_limits import uses_key_sizes
 from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import classify_refusal
@@ -214,14 +215,13 @@ class TestMechFlags:
     ) -> None:
         """min_key_size must be <= max_key_size from C_GetMechanismInfo.
 
-        Both being 0 is valid (digest mechanisms or mechanisms with no key size
-        constraints return 0/0 per spec).
+        Both may be 0. For a digest and a few other mechanisms the two mean nothing.
         """
         entry = mech_any_entry
         low, high = entry.min_key_size, entry.max_key_size
         if low is None or high is None:
             _unmeasured_info(entry, "key-size-bounds")
-        if low > high:
+        if low > high and uses_key_sizes(entry.mech_id, high):
             fail_as(
                 "self_contradiction",
                 kind="metadata",
