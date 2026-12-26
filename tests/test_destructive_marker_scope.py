@@ -171,6 +171,10 @@ _REASONS = {
         "so_login",
         ("test_so_logout_returns_to_public",),
     ),
+    "test_several_processes.py::TestPinOfSeveralProcesses": (
+        "pin",
+        ("test_a_new_pin_stays_when_another_process_writes",),
+    ),
     "test_so_pin.py::TestSOLogin": (
         "so_login",
         (

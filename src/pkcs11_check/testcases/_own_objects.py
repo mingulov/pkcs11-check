@@ -261,7 +261,12 @@ def hides_the_label(rv: int, label: bytes) -> bool:
 
 
 def named(raw: Any, session: int, label: bytes, *more: PackedAttribute) -> list[int]:
-    """The objects with this label, and with ``more``. Only these may be destroyed.
+    """The objects with this label, and with ``more``. Only these may be destroyed."""
+    return list(dict.fromkeys(named_as_found(raw, session, label, *more)))
+
+
+def named_as_found(raw: Any, session: int, label: bytes, *more: PackedAttribute) -> list[int]:
+    """The same, with a handle twice if the search returned it twice.
 
     A module that ignores the template gives the objects of the user too, so each one has to
     show the label. One that shows no labels has to find nothing for a label that nobody uses.
@@ -270,11 +275,12 @@ def named(raw: Any, session: int, label: bytes, *more: PackedAttribute) -> list[
     def search(wanted: bytes) -> list[int]:
         return find_objects(raw, session, template(attr_bytes(CKA_LABEL, wanted), *more))
 
-    told = {handle: label_of(raw, session, handle) for handle in search(label)}
+    found = search(label)
+    told = {handle: label_of(raw, session, handle) for handle in dict.fromkeys(found)}
     hidden = [handle for handle, answer in told.items() if hides_the_label(*answer)]
     if hidden and search(new_label()):
         hidden = []
-    return [h for h, answer in told.items() if answer == (CKR_OK, label) or h in hidden]
+    return [h for h in found if told[h] == (CKR_OK, label) or h in hidden]
 
 
 def note_reused_number(what: str) -> None:
