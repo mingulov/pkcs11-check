@@ -18,6 +18,8 @@ What is not seen:
 
 - How far behind the buffer a read was, only that it was in the page there. Of a write, the
   bytes that are not zero show the place.
+- Whether zeros were written there or the page was locked in memory (``mlock``). The page is then
+  an own one of the process with nothing in it, and the kernel does not say why.
 - An access to the rest of the buffer's own page: in front of a buffer at the end, behind one at
   the start. Place it with a known pattern on that side to find writes there.
 - Which call did it, if threads make calls at the same time.
@@ -54,8 +56,9 @@ class Hit(NamedTuple):
 
     region: Region
     where: Literal["behind", "in front of", "after the call"]
-    #: None if the system does not tell. Then it was read, or zeros were written.
-    access: Literal["read", "write"] | None
+    #: "zeros": they were written there, or somebody has locked the page in memory. None if the
+    #: system does not tell. Then it was read, or one of these two.
+    access: Literal["read", "write", "zeros"] | None
     #: The nearest and the farthest changed byte. The first byte next to the buffer is 1, and
     #: after the call it is the first byte of the buffer. None if that is not known.
     first: int | None
@@ -88,7 +91,7 @@ class Pool:
         self._open: set[int] = set()
         self._next = 0
         # One byte for each page, as mincore has it.
-        self._watched = int.from_bytes(b"\1" * pages, "little")
+        self._all = self._watched = int.from_bytes(b"\1" * pages, "little")
         own = int.from_bytes(b"\1" * inner, "little")
         self._own = [own << 8 * (slot * self._span + 1) for slot in range(slots)]
 
@@ -152,6 +155,16 @@ class Pool:
             self._watched ^= self._own[region.slot]
         return hits
 
+    def start_again(self) -> None:
+        """Take back all regions and forget what was in them and what was touched.
+
+        For a call that an exception has ended. It can come between any two steps, for example
+        from the time limit of a test, so a region may have data and not be open.
+        """
+        self._forget(0, len(self._touched) - 1)
+        self._open.clear()
+        self._watched = self._all
+
     def _check_open(self, region: Region) -> None:
         if region.slot not in self._open or self._regions[region.slot] is not region:
             raise ValueError("this region was given back")
@@ -170,7 +183,7 @@ class Pool:
         content = self._memory[first * PAGE : (last + 1) * PAGE]
         self._forget(first, last)
         if not content.strip(b"\0"):
-            access: Literal["read", "write"] | None = "write" if any(written) else "read"
+            access: Literal["read", "zeros"] | None = "zeros" if any(written) else "read"
             return Hit(region, where, None if None in written else access, None, None)
         # Both counted from the first byte of the buffer, which is 1.
         zero = first * PAGE - (region.address - self._base) + 1
@@ -211,7 +224,10 @@ class Pools:
         if len(data) > LARGEST:
             return None
         if self._large is None:
-            self._large = Pool(slots=8, room=LARGEST)
+            try:
+                self._large = Pool(slots=8, room=LARGEST)
+            except OSError:
+                return None  # the process may not have more memory
         return self._large.place(data, tag, side)
 
     def content(self, region: Region) -> bytes:
@@ -230,6 +246,11 @@ class Pools:
         small = [region for region in regions if region.size <= PAGE]
         large = [region for region in regions if region.size > PAGE]
         return self._small.give_back(small) + self._large.give_back(large)
+
+    def start_again(self) -> None:
+        self._small.start_again()
+        if self._large is not None:
+            self._large.start_again()
 
 
 #: Not in use now. Their memory is never freed, so there are only as many as there were calls at
@@ -250,8 +271,19 @@ def put_back(pools: Pools) -> None:
 
 
 def take_late_hits() -> list[Hit]:
-    """What has been touched since the end of each call. Not in the memory of a call that runs."""
-    return [hit for pools in list(_idle) for hit in pools.take_hits()]
+    """What has been touched since the end of each call. Not in the memory of a call that runs.
+
+    A thread can begin a call at any moment, so nobody else may have the regions during the look.
+    """
+    hits: list[Hit] = []
+    for _ in range(len(_idle)):
+        try:
+            pools = _idle.pop(0)
+        except IndexError:
+            break
+        hits += pools.take_hits()
+        _idle.append(pools)
+    return hits
 
 
 def _runs(numbers: list[int]) -> list[tuple[int, int]]:

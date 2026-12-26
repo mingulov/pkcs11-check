@@ -434,7 +434,11 @@ def test_a_changed_pin_is_found() -> None:
 
     pin = (ctypes.c_ubyte * 4)(*b"1234")
     assert _module(C_Login=login).C_Login(SESSION, 1, pin, 4) == OK
-    assert "1 of 4 bytes, the first at offset 1" in _found().text
+    # Reports are published, so the text does not say how long the PIN is.
+    assert _found().text == (
+        "C_Login changed argument 3 (CK_UTF8CHAR_PTR), which is no output of this call; "
+        "it returned CKR_OK"
+    )
 
 
 def test_the_end_of_large_data_is_compared() -> None:

@@ -785,6 +785,10 @@ _MEMORY_VERDICTS = {
 }
 
 
+#: These are only looked for with the setting. Without it, the run shows what the module does alone.
+_NEEDS_THE_SETTING = frozenset({"read", "read later", "wrote later", "not written"})
+
+
 def _record_red_zones(report: Any) -> None:
     """A module used memory that was not for it. That is a finding, however the test ended.
 
@@ -799,6 +803,9 @@ def _record_red_zones(report: Any) -> None:
         if finding.how == "not written" and _has_said_it(finding):
             continue
         reason, kind, label, expected, section = _MEMORY_VERDICTS[finding.how]
+        text = finding.text
+        if finding.how in _NEEDS_THE_SETTING:
+            text += " (P11TEST_WATCH_MEMORY=false runs without this check)"
         classification.record_as(
             reason,
             kind=kind,
@@ -809,7 +816,7 @@ def _record_red_zones(report: Any) -> None:
             expected=expected,
             actual=None if "later" in finding.how else ckr_name(finding.rv),
             spec_ref=f"PKCS#11 v3.2 Sec.{section}",
-            summary=finding.text,
+            summary=text,
         )
     if getattr(report, "when", None) == "teardown":
         red_zones.end_of_test()

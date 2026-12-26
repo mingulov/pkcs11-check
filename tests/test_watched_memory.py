@@ -7,8 +7,12 @@ also of structures that point to other memory, so this is also about every byte 
 from __future__ import annotations
 
 import ctypes
+import sys
+import threading
+import warnings
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -187,7 +191,8 @@ _MECHANISM = "argument 2 (CK_MECHANISM_PTR)"
 #: What reads, what the module has to see (None: not told), and how the finding names the place.
 _PLACES: dict[str, tuple[Callable[[_Read], bytes], bytes | None, str]] = {
     "data": (_digest, b"some data", "argument 2 (CK_BYTE_PTR), which has 9 bytes"),
-    "PIN": (_login, b"12345678", "argument 3 (CK_UTF8CHAR_PTR), which has 8 bytes"),
+    # Reports are published, so nobody is told how long a PIN is.
+    "PIN": (_login, b"12345678", "argument 3 (CK_UTF8CHAR_PTR): the application"),
     "label": (_label, b"a token".ljust(32), "argument 4 (CK_UTF8CHAR_PTR), which has 32 bytes"),
     "template": (lambda more: _create(more, -1), None, f"{_ATTRIBUTES}, which has 48 bytes"),
     "attribute": (
@@ -766,6 +771,25 @@ def test_every_pointer_in_a_structure_is_decided() -> None:
     assert copied | left_out == pointers, "decide what each pointer is, see pointer_fields"
 
 
+def test_the_other_pointers_are_known_by_their_place() -> None:
+    """Two pointers of a call can lead to the same memory, so each has to be found."""
+    others = {
+        (kind.__name__, each.name)
+        for kind in _structures()
+        for each in pointer_fields.other_pointers(kind)
+        if any(field[0] == each.name for field in kind._fields_)
+    }
+    assert others == set(pointer_fields.LEFT_OUT)
+    assert set(pointer_fields._SIZES) <= others
+    outputs = {key for key, why in pointer_fields.LEFT_OUT.items() if why == "an output"}
+    unknown = {name for _kind, name in outputs - set(pointer_fields._SIZES)}
+    # The size of these stands in another structure, or behind another pointer.
+    assert unknown == {
+        *("pIV", "pIVClient", "pIVServer", "pOutput"),
+        *("pValue", "pInterfaceName", "pFunctionList"),
+    }
+
+
 def test_the_length_of_a_pointer_is_in_its_structure() -> None:
     for kind in _structures():
         names = {getattr(kind, field[0]).offset: field[0] for field in kind._fields_}
@@ -834,6 +858,9 @@ def test_a_read_is_less_severe_than_a_write_and_keeps_the_result() -> None:
     assert (read.outcome, read.severity) == ("fail", "HIGH")
     assert (write.outcome, write.severity) == ("fail", "CRITICAL")
     assert read.operation == "C_Digest" and "read next to argument 2" in read.label
+    # So a user can compare. Writes are found without the setting as well.
+    assert "P11TEST_WATCH_MEMORY=false" in read.summary
+    assert "P11TEST_WATCH_MEMORY" not in write.summary
 
 
 # -- output that was not written ----------------------------------------------------------
@@ -1247,6 +1274,321 @@ def test_a_use_between_two_calls_is_found_at_the_end_of_the_test() -> None:
     (finding,) = red_zones.take_findings()
     assert finding.text.endswith("The first call was in an earlier test")
     assert finding.how == "wrote later"
+
+
+# -- what must not blame a correct module --------------------------------------------------
+
+
+def _correct(_session: int, data: Any, size: int, out: Any, out_len: Any) -> int:
+    assert ctypes.string_at(_address(data), size) == b"some data"
+    ctypes.memset(out, 0xA5, 32)
+    out_len[0] = 32
+    return OK
+
+
+def _use(raw: Any) -> None:
+    out, length = _bytes(bytes(32)), CK_ULONG(32)
+    raw.C_Digest(SESSION, _bytes(b"some data"), 9, out, ctypes.byref(length))
+    assert (bytes(out), length.value) == (b"\xa5" * 32, 32)
+
+
+class _TimeLimitError(Exception):
+    """As pytest-timeout raises one in a signal handler."""
+
+
+@watched
+def test_an_exception_at_any_moment_blames_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time limit of a test can end a call between any two steps of the call layer.
+
+    With few regions each of them is soon in use again.
+    """
+    monkeypatch.setattr(forbidden_pages, "Pool", partial(forbidden_pages.Pool, slots=6))
+    monkeypatch.setattr(forbidden_pages, "_idle", [])
+    ours = {red_zones.__file__, forbidden_pages.__file__}
+    raw = _module(C_Digest=_correct)
+    for _ in range(6):
+        _use(raw)
+    left = -1
+
+    def step(frame: Any, _event: str, _argument: object) -> Any:
+        nonlocal left
+        if frame.f_code.co_filename not in ours:
+            return None
+        left -= 1
+        if left == 0:
+            raise _TimeLimitError
+        return step
+
+    before = sys.gettrace()
+    ended = steps = 0
+    while ended == steps:
+        steps += 1
+        left = steps
+        sys.settrace(step)
+        try:
+            _use(raw)
+        except _TimeLimitError:
+            ended += 1
+        finally:
+            sys.settrace(before)
+        assert not red_zones.take_findings(), f"in the test itself, step {steps}"
+        red_zones.end_of_test()
+        for _ in range(6):
+            _use(raw)
+        assert not red_zones.take_findings(), f"in a later test, step {steps}"
+    assert steps > 200
+    # And what the module does wrong later is still found.
+    test_a_pointer_that_is_used_later_is_found()
+
+
+@watched
+def test_nobody_begins_a_call_in_the_memory_that_is_looked_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A thread that a test left behind can make calls while the test ends."""
+    raw = _module(C_Digest=_correct)
+    _use(raw)
+    real = forbidden_pages.Pools.take_hits
+    looked: list[object] = []
+
+    def look(pools: forbidden_pages.Pools) -> list[forbidden_pages.Hit]:
+        other = forbidden_pages.take()
+        assert other is not pools
+        forbidden_pages.put_back(other)
+        thread = threading.Thread(target=_use, args=(raw,))
+        thread.start()
+        thread.join(30)
+        looked.append(pools)
+        return real(pools)
+
+    before = set(map(id, forbidden_pages._idle))
+    monkeypatch.setattr(forbidden_pages.Pools, "take_hits", look)
+    assert not red_zones.take_findings()
+    assert looked
+    assert before <= set(map(id, forbidden_pages._idle))
+
+
+def _locks(more: int, then: Callable[[int], object] = lambda _end: None) -> Any:
+    """C_Login that locks the PIN in memory, and ``more`` bytes behind it."""
+    libc = ctypes.CDLL(None)
+    libc.mlock.argtypes = libc.munlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+
+    def login(_session: int, _user: int, pin: Any, size: int) -> int:
+        assert libc.mlock(_address(pin), size + more) == 0
+        assert libc.munlock(_address(pin), size + more) == 0
+        then(_address(pin) + size)
+        return OK
+
+    return _module(C_Login=login)
+
+
+@watched
+@pytest.mark.parametrize(
+    ("more", "then", "how", "severity", "says"),
+    [
+        (0, lambda _end: None, None, "", ""),
+        # The kernel does not tell these two apart, so the text does not say that it wrote.
+        (PAGE, lambda _end: None, "read", "HIGH", "wrote zeros behind {}, or locked the memory"),
+        (0, lambda end: ctypes.memset(end, 0, 1), "read", "HIGH", "wrote zeros behind {}, or"),
+        (0, lambda end: ctypes.memset(end, 1, 1), "wrote", "CRITICAL", "wrote behind {}: byte 1"),
+    ],
+    ids=["what it got", "a page more", "and writes a zero", "and writes a byte"],
+)
+def test_a_module_may_lock_the_pin(
+    more: int, then: Callable[[int], object], how: str | None, severity: str, says: str
+) -> None:
+    raw = _locks(more, then)
+    for _ in range(red_zones._START_EVERY):
+        raw.C_Login(SESSION, 1, _bytes(b"12345678"), 8)
+    findings = red_zones.take_findings()
+    assert [each.how for each in findings] == ([how] if how else [])
+    if how:
+        assert says.format("argument 3 (CK_UTF8CHAR_PTR)") in findings[0].text
+        assert findings[0].outside == (how == "wrote")
+        red_zones._state.findings += findings
+        _record_red_zones(SimpleNamespace(when="call", outcome="passed"))
+        (record,) = C.get_records()
+        assert (record.outcome, record.severity) == ("fail", severity)
+
+
+_VENDOR = int(ck.CKM_VENDOR_DEFINED) | 5
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+@pytest.mark.parametrize("name", ["C_SignMessage", "C_SignMessageBegin", "C_EncryptMessage"])
+@pytest.mark.parametrize("known", [True, False], ids=["a structure", "bytes"])
+def test_the_parameter_of_a_message_may_be_an_output(name: str, known: bool, wanted: bool) -> None:
+    """ "pParameter may be either an input or an output parameter", and only its vendor knows.
+
+    The vendor may use a structure of the standard, and nothing is known about the key.
+    """
+    red_zones.watch_memory(wanted)
+
+    def function(_session: int, parameter: Any, size: int, *_rest: Any) -> int:
+        ctypes.memset(parameter, 0x77, size)
+        return OK
+
+    parameter = ck.CK_GCM_MESSAGE_PARAMS() if known else _bytes(bytes(16))
+    kinds = _FUNCTION_TYPES[name]._argtypes_[3:]
+    rest = [0 if kind is CK_ULONG else None for kind in kinds]
+    args = [SESSION, ctypes.byref(parameter), ctypes.sizeof(parameter), *rest]
+    start = f"C_Message{'Encrypt' if 'Encrypt' in name else 'Sign'}Init"
+    raw = _module(**{name: function, start: lambda *_args: OK})
+
+    def begin(mechanism: int) -> None:
+        assert getattr(raw, start)(SESSION, ctypes.byref(ck.CK_MECHANISM(mechanism)), 99) == OK
+
+    begin(_VENDOR)
+    getattr(raw, name)(*args)
+    assert bytes(parameter) == b"\x77" * ctypes.sizeof(parameter)
+    assert not red_zones.take_findings()
+    assert red_zones.left_out()[name, "parameter of a vendor"] == 1
+    if known:
+        begin(int(ck.CKM_AES_GCM))
+        ctypes.memset(ctypes.byref(parameter), 0, 1)
+        getattr(raw, name)(*args)
+        assert red_zones.take_findings()[0].how == "changed"
+
+
+# -- when the system or the module does something unusual ----------------------------------
+
+
+@watched
+def test_a_system_that_no_longer_tells_is_no_error_of_the_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A module can close its process, or there is no more memory. Writes are still found."""
+    raw = _module(C_Digest=_correct)
+    _use(raw)
+    for pools in forbidden_pages._idle:
+        monkeypatch.setattr(pools._small, "_mincore", lambda *_args: -1)
+    with pytest.warns(UserWarning, match="Reads next to a buffer are no longer looked for"):
+        _use(raw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _use(raw)
+        assert not red_zones.take_findings()
+        _output(lambda out, _size: ctypes.memset(out + 32, 0x5A, 1))
+    assert "wrote behind argument 4" in red_zones.take_findings()[0].text
+
+
+@watched
+@pytest.mark.parametrize("where", ["take", "take_late_hits"])
+def test_a_refusal_before_a_call_or_at_the_end_is_no_error(
+    where: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused() -> None:
+        raise OSError(12, "mmap")
+
+    raw = _module(C_Digest=_correct)
+    monkeypatch.setattr(forbidden_pages, where, refused)
+    with pytest.warns(UserWarning, match="no longer looked for in this process: .*mmap"):
+        _use(raw)
+        assert not red_zones.take_findings()
+
+
+@watched
+def test_a_large_buffer_is_left_alone_if_there_is_no_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pools = forbidden_pages.Pools()
+
+    def refused(_size: int) -> None:
+        raise OSError(12, "mmap")
+
+    monkeypatch.setattr(forbidden_pages, "_new_memory", refused)
+    assert pools.place(bytes(PAGE + 1), None, "end") is None
+    assert pools.place(bytes(PAGE), None, "end") is not None
+
+
+def test_a_module_that_always_answers_pending_does_not_use_up_the_memory() -> None:
+    """The session is not asynchronous, so nothing says when the memory would be free again."""
+    seen = []
+
+    def digest(_session: int, data: Any, _size: int, _out: Any, _out_len: Any) -> int:
+        seen.append(_address(data))
+        return int(ck.CKR_PENDING)
+
+    raw = _module(C_Digest=digest)
+    data, out, length = _bytes(b"abc"), _bytes(bytes(32)), CK_ULONG(32)
+    before = len(red_zones._given_away)
+    for _ in range(4 * red_zones._MOST_PENDING):
+        raw.C_Digest(SESSION, data, 3, out, ctypes.byref(length))
+    assert len(red_zones._given_away) - before <= 2 * red_zones._MOST_PENDING
+    assert seen[-1] == ctypes.addressof(data)
+    assert red_zones.left_out()["C_Digest", "too many answers of CKR_PENDING"]
+    assert not red_zones.take_findings()
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["known", "a cast of a reference"])
+@pytest.mark.parametrize("wanted", [True, False])
+def test_a_pointer_that_is_not_aligned_stays_so(wanted: bool, kept: bool) -> None:
+    """A test sends such pointers on purpose, and a copy would hide what the module does then."""
+    red_zones.watch_memory(wanted)
+    seen: list[int] = []
+
+    def init(_session: int, mechanism: Any, _key: int) -> int:
+        seen.append(mechanism)
+        return OK
+
+    def create(_session: int, rows: Any, _count: int, _handle: Any) -> int:
+        seen.append(rows[0].pValue)
+        return OK
+
+    def digest(_session: int, data: Any, _size: int, _out: Any, _length: Any) -> int:
+        seen.append(_address(data))
+        return OK
+
+    storage = _bytes(bytes(ctypes.sizeof(ck.CK_MECHANISM) + 1))
+
+    def behind_one_byte(kind: Any) -> Any:
+        if not kept:
+            return ctypes.cast(ctypes.byref(storage, 1), kind)
+        pointer = ctypes.cast(storage, kind)
+        ctypes.c_void_p.from_buffer(pointer).value = ctypes.addressof(storage) + 1
+        return pointer
+
+    data, given = behind_one_byte(ck.CK_BYTE_PTR), behind_one_byte(ctypes.POINTER(ck.CK_MECHANISM))
+    rows = (CK_ATTRIBUTE * 1)()
+    rows[0].type, rows[0].ulValueLen = ck.CKA_VALUE_LEN, ctypes.sizeof(CK_ULONG)
+    rows[0].pValue = behind_one_byte(ctypes.c_void_p)
+    raw = _module(
+        C_EncryptInit=lambda s, m, k: init(s, _address(m), k),
+        C_CreateObject=create,
+        C_Digest=digest,
+    )
+    for _ in range(red_zones._START_EVERY):
+        raw.C_EncryptInit(SESSION, given, 1)
+        raw.C_CreateObject(SESSION, rows, 1, ctypes.byref(CK_ULONG()))
+        raw.C_Digest(SESSION, data, 16, None, ctypes.byref(CK_ULONG()))
+    assert {each % 8 for each in seen} == {(ctypes.addressof(storage) + 1) % 8}
+    assert not red_zones.take_findings()
+
+
+def test_a_changed_pointer_in_a_copy_is_one_of_the_caller() -> None:
+    """The copy is gone after the call. What the test finds must not lead there."""
+    given = mech_bytes(ck.CKM_AES_CBC, bytes(16))
+    own = given.ck.pParameter
+    values = (CK_ATTRIBUTE * 1)()
+    buffer = _bytes(bytes(16))
+    values[0].type, values[0].ulValueLen = ck.CKA_ID, 16
+    values[0].pValue = ctypes.addressof(buffer)
+    values._buffers = [buffer]
+
+    def init(_session: int, mechanism: Any, _key: int) -> int:
+        mechanism[0].pParameter += 4
+        return OK
+
+    def read(_session: int, _object: int, rows: Any, _count: int) -> int:
+        rows[0].pValue += 4
+        return OK
+
+    raw = _module(C_DecryptInit=init, C_GetAttributeValue=read)
+    raw.C_DecryptInit(SESSION, given.byref(), 1)
+    raw.C_GetAttributeValue(SESSION, 1, values, 1)
+    assert given.ck.pParameter == own + 4
+    assert values[0].pValue == ctypes.addressof(buffer) + 4
+    assert {each.how for each in red_zones.take_findings()} >= {"changed"}
 
 
 @pytest.mark.parametrize(("name", "place"), red_zones._USED_LATER)

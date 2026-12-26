@@ -215,7 +215,7 @@ def test_a_zero_written_behind_a_buffer_is_no_read(libc: Any) -> None:
     pool = Pool(slots=2)
     region = _place(pool, b"text", "pLabel")
     libc.memset(region.address + 4, 0, 1)
-    assert _short(pool.take_hits()) == [("pLabel", "behind", "write", None, None)]
+    assert _short(pool.take_hits()) == [("pLabel", "behind", "zeros", None, None)]
 
 
 @linux
@@ -352,6 +352,37 @@ def test_a_module_may_lock_an_argument_in_memory(libc: Any) -> None:
     assert pool.give_back([pin]) == []
     libc.memset(pin.address, 0, 1)
     assert [hit.where for hit in pool.take_hits()] == ["after the call"]
+
+
+@linux
+def test_a_page_that_was_locked_or_cleared_is_not_said_to_be_written(libc: Any) -> None:
+    """The kernel does not tell these apart. A module can round a length up to whole pages."""
+    pool = Pool(slots=3)
+    locked, cleared, read = (_place(pool, b"1234", name) for name in ("locked", "cleared", "read"))
+    assert libc.mlock(locked.address, PAGE) == 0
+    libc.memset(cleared.address + 4, 0, 1)
+    libc.memchr(read.address, 0, 5)
+    assert _short(pool.give_back([locked, cleared, read])) == [
+        ("locked", "behind", "zeros", None, None),
+        ("cleared", "behind", "zeros", None, None),
+        ("read", "behind", "read", None, None),
+    ]
+
+
+@linux
+def test_a_pool_can_start_again(libc: Any) -> None:
+    pool = Pool(slots=2)
+    old = _place(pool, b"old", "old")
+    libc.memset(old.address + 3, 1, 1)
+    # As if an exception had come between two steps of `place`.
+    libc.memset(old.address + 4 * PAGE, 1, 1)
+    pool.start_again()
+    assert pool.take_hits() == []
+    with pytest.raises(ValueError, match="given back"):
+        pool.content(old)
+    regions = [_place(pool, b"new", name) for name in ("one", "other")]
+    libc.memset(regions[1].address + 3, 1, 1)
+    assert _short(pool.give_back(regions)) == [("other", "behind", "write", 1, 1)]
 
 
 @linux
