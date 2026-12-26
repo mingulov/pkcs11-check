@@ -1845,6 +1845,8 @@ class TestROvsRWSessionState:
         flags = CKF_SERIAL_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
+            # The login of the run ends if it had to close its session for this one.
+            _login_user_raw(rs.raw, test_sh, get_pin_bytes(p11_config))
             digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"RO session digest")
             assert len(digest) == 32
         finally:
