@@ -42,7 +42,12 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import (
+    UNENCODABLE,
+    output_problem,
+    replace_when_free,
+    write_whole_text,
+)
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -109,6 +114,8 @@ from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
 
 _SUMMARY_KEYS = RESULT_OUTCOME_KEYS
+#: What a merge writes into its folder.
+_MERGED_FILES = ("report.jsonl", "results.json", "coverage.json", "quality.json")
 
 
 def _concat_jsonl(paths: list[Path], output_path: Path) -> frozenset[int]:
@@ -1493,6 +1500,9 @@ def _reject_output_alias(shard_dirs: list[Path], output_dir: Path) -> None:
                 f"merge output {output_dir} aliases its input shard dir "
                 f"{shard_dir}: refusing to overwrite raw evidence"
             )
+    names = (*_MERGED_FILES, "report.jsonl.tmp")
+    if (problem := output_problem((output_dir / name for name in names), shard_dirs)) is not None:
+        raise ValueError(f"nothing is written, because {problem}")
 
 
 def _lexists(path: Path) -> bool:
