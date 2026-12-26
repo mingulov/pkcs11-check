@@ -418,7 +418,7 @@ def test_plan_shards_reads_the_disabled_list_before_the_collection(
     monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(missing))
     result = runner.invoke(app, _plan_args(_planner_env, _planner_env["root"] / "plan"))
     assert result.exit_code == 2, result.output
-    assert missing.name in result.output
+    assert missing.name in result.output.replace("\n", "")  # a long folder folds the line
 
 
 @pytest.mark.parametrize("matches", [False, True])

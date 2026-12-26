@@ -19,7 +19,7 @@ def _job(name: str) -> dict[str, Any]:
     return job
 
 
-@pytest.mark.parametrize("name", ["linux-32bit", "windows-arm64", "linux-s390x"])
+@pytest.mark.parametrize("name", ["linux-32bit", "windows-arm64", "linux-s390x", "linux-musl"])
 def test_one_job_that_may_not_fail_silently(name: str) -> None:
     job = _job(name)
     assert "strategy" not in job and "if" not in job and not job.get("continue-on-error")
@@ -152,8 +152,30 @@ def test_linux_s390x_checks_the_byte_order_the_findings_and_the_counts() -> None
         assert required in script
 
 
-def test_linux_s390x_names_files_that_exist() -> None:
-    script = (_ROOT / "scripts/ci_linux_s390x.sh").read_text(encoding="utf-8")
+def test_linux_musl_checks_the_c_library_the_findings_and_the_counts() -> None:
+    assert '"$IMAGE"' in _run_text("linux-musl", "ci_linux_musl.sh")
+    (image,) = _job("linux-musl")["env"].values()
+    assert re.fullmatch(r"alpine:[\d.]+@sha256:[0-9a-f]{64}", image)
+    script = (_ROOT / "scripts/ci_linux_musl.sh").read_text(encoding="utf-8")
+    assert script.startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in script
+    for required in (
+        '.get("name") == "musl"',
+        "uv sync --quiet --frozen",
+        "tests._platform_files platform",
+        'check_run_floor.py "$meta"',
+        'check_smoke_results.py "$smoke"',
+        'check_run_floor.py "$smoke"',
+    ):
+        assert required in script
+    (left_out,) = re.findall(r'^echo "\$tests/(\S+)::\w+::(\w+)\[', script, flags=re.MULTILINE)
+    file, test = left_out
+    text = (_ROOT / "src/pkcs11_check/testcases" / file).read_text(encoding="utf-8")
+    assert f"def {test}(" in text
+
+
+@pytest.mark.parametrize("system", ["s390x", "musl"])
+def test_the_container_jobs_name_files_that_exist(system: str) -> None:
+    script = (_ROOT / f"scripts/ci_linux_{system}.sh").read_text(encoding="utf-8")
     groups = re.findall(r"^\s*(\S*)/test_\{([\w,]+)\}\.py", script, flags=re.MULTILINE)
     files = [
         _ROOT / folder.replace("$tests", "src/pkcs11_check/testcases") / f"test_{name}.py"

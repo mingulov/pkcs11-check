@@ -33,6 +33,10 @@ weaker guarantee; `n/a` = not applicable.
   s390x (big-endian LP64), and another one runs a 32-bit process. The external provider matrix has
   full emulated s390x, armhf, and i386 lanes. That evidence is diagnostic rather than a support
   certification: the latest full s390x provider runs were incomplete.
+- Alpine Linux has the C library musl. A CI job runs the meta tests that depend on the platform and
+  about 30 functional files with SoftHSM2 there. Two things differ: musl never takes a module out of
+  memory, so the unload tests are skipped, and it has no malloc settings with which such a test
+  shows the use of freed memory. `cryptography` has a ready wheel for it.
 - PyPI has no ready `cryptography` for s390x, 32-bit x86 and riscv64. Install version 49 or later
   from the distribution (Fedora 44 has one) and use `python3 -m venv --system-site-packages`, or
   let `pip` compile it, which needs Rust and the OpenSSL headers.

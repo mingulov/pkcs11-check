@@ -49,7 +49,12 @@ def test_linux_counts_in_pages(
     assert memory_use._from_proc() == expected
 
 
-@pytest.mark.skipif(shutil.which("ps") is None, reason="no ps here, as in a small container")
+def _has_a_full_ps() -> bool:
+    ps = shutil.which("ps")
+    return ps is not None and Path(ps).resolve().name != "busybox"
+
+
+@pytest.mark.skipif(not _has_a_full_ps(), reason="no ps here, or a small one without -p")
 def test_ps_tells_the_same(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     usual = _now()
     monkeypatch.setattr(memory_use, "_STATM", tmp_path / "missing")
