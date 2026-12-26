@@ -10,6 +10,16 @@ Not published on PyPI; it is part of the upgrade to the next published version.
   does not know, also with `--no-fail` (#499).
 - `list-tests --include-disabled` refuses invalid settings with exit code 2, as
   `list-tests` and `test` do (#491).
+- `merge-shards`, `differential` and `pkcs11-check-report` exit 2 for a
+  `contract_version` that they do not know. An empty or `null` value is unknown too;
+  before, `merge-shards` took it for an old file (#499).
+- The same three commands refuse `results.json` (and the report also `quality.json`) of
+  another run than the report log, with exit code 2. If a file does not name its run,
+  they say so: `NOT PROVEN` in the report, `run_pairs_unproven` in merged files (#483).
+- A resumed run names the version of pkcs11-check that ran its tests, not the one that
+  wrote the report. With several versions, or an unknown one, `provenance.framework` has
+  `used_versions` and no `version`, `differential` refuses the results, and the Markdown
+  report says `mixed` or `not recorded` (#500).
 - A standard mechanism alias (`CKM_EC_KEY_PAIR_GEN` and 15 others) can no longer
   be registered as a vendor name. It resolves to its standard ID in the catalog
   and in packing (#486).
@@ -18,6 +28,29 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 
 ### Added
 
+- `compare-results --require-complete` for CI also asks whether every test of the baseline
+  still has a result. An incomplete run, a missing file or test, a baseline without tests,
+  tests without known names, or a `report.jsonl` of another run end with exit code 4, and
+  so does a comparison with files of 0.4.0 and earlier, which have no run ID. The text and
+  the JSON (`evidence`) give each reason. A regression keeps exit code 1 (#468).
+- `results.json`, `quality.json` and the `ProvenanceReport` record name their runs in
+  `run_ids` (#483).
+- `pkcs11-check-report checks` shows when the planned inputs of a test have results only
+  over several attempts, and, with `--before`, when one attempt did all of it earlier and
+  now none does. `--json` lists every attempt with its checks (#475).
+- `--marker fips` selects the seven checks of validation objects and session validation
+  flags; before, it selected nothing. `--marker fips186_4_legacy` selects the ACVP RSA
+  vectors made for FIPS 186-2 and 186-4. A marker selects tests and says nothing about an
+  approval. `--match` does not see these two markers (#496).
+- Asynchronous sessions: two that work at the same time must each get the result of their
+  own data, and an operation that `C_SessionCancel` ended must deliver no result, also
+  after `C_AsyncGetID` (#465, #466).
+- A module that advertises the Public Certificates Token profile is checked for what the
+  profile promises before the login, in a process of its own (first part of #492). A
+  module that advertises a profile is asked for the attributes that the Baseline Provider
+  profile lists, with a result for each (first part of #493).
+- A compatibility note if the token iterator of p11-kit would not get to the selected
+  token, with the call at which it stops. It is never a failure (#502).
 - New tests with several processes: an object that one process destroyed,
   relabelled or made stays so when another process writes, and running processes
   see it. A destroyed key that still works in a running process is a failure.
@@ -64,6 +97,8 @@ Not published on PyPI; it is part of the upgrade to the next published version.
   if the test showed that nothing happened; and `CKR_OK` for a protected value without a
   value. A forbidden request that was done all the same stays a failure, and so do device
   errors and a general error for a valid request.
+- `TestFIPSMode::test_token_flags_readable` fails when the module returns `CKR_OK` without
+  writing the token flags. It says now that it is a smoke test (#496).
 - A login to the second token that is refused once and works when it is repeated at
   once no longer skips the rest of the two-token tests. The refusal is on record.
 - The HOTP tests also work with a token that does not let the caller set the counter
@@ -73,6 +108,15 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 - A CKA_VALIDATION_FLAG that the module reported but did not write no longer explains
   a bit of the session validation flags. The result says when the mapping is
   incomplete (#495).
+
+### Changed
+
+- `list-tests` warns on stderr when the selection is empty. The exit code stays 0 (#496).
+- `compare-results` does not take the names of passed tests from a `report.jsonl` of
+  another run than `results.json`; only the numbers are compared then, and the output says
+  so (#468).
+- `merge-shards` names the versions of shards that do not merge, and what to do with a
+  shard that was resumed with another version (#500).
 
 ### Fixed
 
@@ -87,6 +131,13 @@ Not published on PyPI; it is part of the upgrade to the next published version.
 - `state` takes its totals, status counts and unit list from one checkpoint, and
   shows units without verified completion outside the status table (first part of
   #501).
+- `merge-shards` no longer loses a contradiction between shards when a report log was
+  written again with other JSON spacing (#472).
+- `merge-shards`, `evidence-export`, the artifact audit and `pkcs11-check-report` no longer
+  overwrite an input or another output, also not through a link, a second name of the
+  file, or two provider names that give the same file name. They exit 2 and write nothing.
+- `pkcs11-check-report checks --before` no longer takes a length check as a replacement for
+  a check that two outputs are equal.
 - The pytest plugin no longer overrides `mech_*` fixtures or parametrizations of
   other projects, also in their own `testcases/` folders (#498).
 - A `--p11-vendor-mechanism` registration ends with its pytest run (#487).
