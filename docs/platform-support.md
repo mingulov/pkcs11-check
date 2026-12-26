@@ -29,9 +29,13 @@ weaker guarantee; `n/a` = not applicable.
 ## Notes
 
 - Linux support is not x86-only: ABI width comes from `ctypes` and integer attributes use native
-  byte order. The external provider matrix now includes full emulated s390x (big-endian LP64),
-  armhf, and i386 lanes. That evidence is diagnostic rather than a support certification: s390x
-  is not a framework CI lane, and the latest full s390x provider runs were incomplete.
+  byte order. A CI job runs the byte order tests and 16 functional files with SoftHSM2 on emulated
+  s390x (big-endian LP64), and another one runs a 32-bit process. The external provider matrix has
+  full emulated s390x, armhf, and i386 lanes. That evidence is diagnostic rather than a support
+  certification: the latest full s390x provider runs were incomplete.
+- PyPI has no ready `cryptography` for s390x, 32-bit x86 and riscv64. Install version 49 or later
+  from the distribution (Fedora 44 has one) and use `python3 -m venv --system-site-packages`, or
+  let `pip` compile it, which needs Rust and the OpenSSL headers.
 - pkcs11-check sets `CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1`, unless you set the variable, so that a
   `cryptography` built against the system OpenSSL does not load the legacy provider into the
   library that your module may share, which would change what the module offers.

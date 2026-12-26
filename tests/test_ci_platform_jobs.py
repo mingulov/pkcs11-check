@@ -161,3 +161,6 @@ def test_linux_s390x_names_files_that_exist() -> None:
         for name in names.split(",")
     ]
     assert len(files) > 25 and [file for file in files if not file.is_file()] == []
+    # A name that no longer exists would leave nothing out, without a word.
+    for file, test in re.findall(r"--deselect (\S+)::(\w+)", script):
+        assert f"def {test}(" in (_ROOT / file).read_text(encoding="utf-8")
