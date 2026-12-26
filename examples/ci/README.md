@@ -1,15 +1,27 @@
-# Planned runs with pkcs11-check 0.4.0
+# Planned runs with pkcs11-check
 
 Use the [sharding contract](../../docs/ci-sharding.md) for runner setup,
 capability matching, corpus transfer, and merge exit codes. The [GitHub
 Actions](github-actions.yml) and [GitLab CI](gitlab-ci.yml) files are
 pipeline examples, not active workflows in this repository.
 
+## Choose one version
+
+Set `P11CHECK_VERSION` to an exact version that supports planned sharding
+in GitHub repository variables or GitLab CI/CD variables. Use the same
+build for planning, execution and merging. The pipeline examples install
+from PyPI. Use `0.5.0` once published. The 0.4.x builds are unavailable there.
+
+For a local rehearsal, install the candidate separately, set `CHECKER`
+to its absolute executable path and set `P11CHECK_VERSION` to its exact
+version (for example, `0.5.0rc1`). The launcher checks both the executable
+and the plan against this value.
+
 ## Two or three independent test instances on one Linux host
 
 `run-local-shards.py` is a standard-library example for the built-in
 ACVP HMAC known-answer selection on file-backed SoftHSM2. Run it with
-Python 3.12 or newer and the `pkcs11-check` 0.4.0 entry point in a
+Python 3.12 or newer and the selected `pkcs11-check` entry point in a
 clean virtual environment.
 The script creates no token or provider configuration and downloads
 nothing. Its checks exercise the installed CLI with provider-free
@@ -43,7 +55,7 @@ Before running it:
 
 ```sh
 python3 examples/ci/run-local-shards.py \
-  --checker "$CHECKER" --module "$MODULE" \
+  --checker "$CHECKER" --checker-version "$P11CHECK_VERSION" --module "$MODULE" \
   --data-dir "$CORPUS" --expect-receipt "$SNAPSHOT_SHA256" \
   --runtime-equivalence-sha256 "$RUNTIME_SHA256" \
   --match test_acvp_hmac --max-admitted "$CASE_LIMIT" \
