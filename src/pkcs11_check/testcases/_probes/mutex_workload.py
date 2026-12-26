@@ -28,6 +28,7 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_id
 from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import OutputLengthOverrunError, output_bytes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
@@ -244,7 +245,7 @@ def _digest_in_session(
             errors.append(f"C_Digest:{ckr_name(rv)}")
             break
         report["digests"] += 1
-        if bytes(out)[: size.value] != expected:
+        if output_bytes("C_Digest", out, size.value) != expected:
             report["wrong"] += 1
 
 
@@ -293,14 +294,18 @@ def _workload(
             length = min(MESSAGE_BYTES, max(TRIAL_BYTES, suits))
     inputs = [_messages(worker, length) for worker in range(len(sessions))]
     start = threading.Barrier(max(len(sessions), 1), timeout=START_TIMEOUT)
+    overruns: list[OutputLengthOverrunError] = []
 
     def run(worker: int) -> None:
         start.wait()
         deadline = time.monotonic() + budget
         if not trial["errors"]:
-            _digest_in_session(
-                raw, sessions[worker], inputs[worker], deadline, calls, reports[worker]
-            )
+            try:
+                _digest_in_session(
+                    raw, sessions[worker], inputs[worker], deadline, calls, reports[worker]
+                )
+            except OutputLengthOverrunError as error:
+                overruns.append(error)
         reports[worker]["done"] = True
 
     pool = [_Worker(target=run, args=(worker,)) for worker in range(len(sessions))]
@@ -308,6 +313,8 @@ def _workload(
         thread.start()
     for thread in pool:
         thread.join()
+    if overruns:
+        raise overruns[0]
     if not all(report["done"] for report in reports):
         raise RuntimeError("a workload thread died")
     for session in sessions:

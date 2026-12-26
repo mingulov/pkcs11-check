@@ -88,6 +88,7 @@ from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
 from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label, told_as_number
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_attr_null_pointer,
@@ -613,6 +614,15 @@ class TestSetAttributeErrors:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
             rv = rs.raw.C_SetAttributeValue(rs.sh, handle, tmpl.ptr, tmpl.count)
             if rv != CKR_OK:
+                fail_if_done(
+                    rv,
+                    (CKR_ATTRIBUTE_READ_ONLY,),
+                    function="C_SetAttributeValue",
+                    label="C_SetAttributeValue of CKA_CLASS",
+                    happened=lambda: told_as_number(
+                        rs, handle, CKA_CLASS, CKO_DATA, CKO_SECRET_KEY
+                    ),
+                )
                 # Rejected a write to a read-only attribute -- correct.
                 classify_refusal(
                     rv,
@@ -676,7 +686,7 @@ class TestCopyObjectErrors:
             rs.raw, rs.sh, key, (label,), "a destroyed key"
         ):
             return
-        tmpl = template(attr_bytes(CKA_LABEL, b"ckr-copy-result"))
+        tmpl = template(attr_bytes(CKA_LABEL, own := new_label()))
         new_handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CopyObject(
             rs.sh,
@@ -696,6 +706,13 @@ class TestCopyObjectErrors:
             claimed_success=destroy_rv == CKR_OK,
             effect_observed=produced,
             label="copy an object via its destroyed handle (use-after-destroy)",
+        )
+        fail_if_done(
+            rv,
+            (CKR_OBJECT_HANDLE_INVALID,),
+            function="C_CopyObject",
+            label="C_CopyObject with a destroyed handle",
+            happened=lambda: made_with_label(rs, own),
         )
         classify_refusal(
             rv,

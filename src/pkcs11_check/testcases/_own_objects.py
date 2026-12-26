@@ -33,6 +33,8 @@ from pkcs11_check.raw.recipes import (
     gen_ec_keypair,
     gen_rsa_keypair,
     gen_secret_key,
+    output_bytes,
+    output_of,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
@@ -91,9 +93,13 @@ _MOST_OBJECTS = 4096
 _MOST_SECONDS = 5.0
 
 
+#: What each label of `new_label` begins with.
+LABEL_PREFIX = b"p11check-"
+
+
 def new_label() -> bytes:
     """A label that nobody else uses: an object with it is the one that was made with it."""
-    return b"p11check-" + secrets.token_hex(8).encode()
+    return LABEL_PREFIX + secrets.token_hex(8).encode()
 
 
 @dataclass(frozen=True)
@@ -124,7 +130,7 @@ class KeyWork:
         out, size = (ctypes.c_ubyte * 128)(), CK_ULONG(128)
         do = getattr(raw, f"C_{self.name}")
         rv = int(do(session, to_ubyte_buf(_BLOCK), len(_BLOCK), out, byref(size)))
-        return rv, bytes(out[: min(size.value, 128)]) if rv == CKR_OK else b""
+        return rv, output_of(f"C_{self.name}", rv, out, size.value)
 
 
 def mac_work(rs: Any) -> KeyWork | None:
@@ -385,7 +391,9 @@ class InParts:
         out, size = (ctypes.c_ubyte * 128)(), CK_ULONG(128)
         gives = () if (self.operation, step) == ("Sign", "Update") else (out, byref(size))
         rv = int(getattr(self.rs.raw, f"C_{self.operation}{step}")(self.rs.sh, *data, *gives))
-        return rv, bytes(out[: min(size.value, 128)]) if gives and rv == CKR_OK else b""
+        return rv, output_bytes(
+            f"C_{self.operation}{step}", out, size.value
+        ) if gives and rv == CKR_OK else b""
 
     def update(self) -> bytes:
         rv, out = self._call("Update", to_ubyte_buf(bytes(range(16))), 16)
@@ -431,7 +439,7 @@ class InParts:
         if rv != CKR_OK:
             why = f"the module does not save this operation: {ckr_name(rv)}"
             skip_refused(rv, why, label="state of an operation", operation=function)
-        return bytes(room[: min(size.value, len(room))])
+        return output_bytes(function, room, size.value)
 
     def restore(self, state: bytes, key: int) -> int:
         keys = (0, key) if self.operation == "Sign" else (key, 0)

@@ -318,6 +318,10 @@ top-level `summary` and `findings` as stable; nested detail may grow.
 Mechanism findings include a primary `status` plus additive
 `telemetry_states`/boolean fields when the richer mechanism buckets are present.
 `schema_version` stays `"1"`.
+`refused_cleanups` (additive) lists each entry of `pkcs11_cleanup` in the report log with its
+`nodeid` and `when`. A refusal for an object that the test program knows, an undefined code and an
+error of the device also give a `REFUSED CLEAN-UP` line in `data_quality_warnings`, and the last
+lines of `test` give their number.
 
 #### `classification_observability` (additive)
 A separately-versioned top-level block reporting raw evidence about serialized
@@ -385,6 +389,14 @@ The raw pytest-reportlog stream (one JSON record per line: TestReport,
 CoverageReport, SelectionReport, …). Large; stream it line-by-line. Per-test
 CK_RV traces ride in `user_properties` when `--rv-trace` is on. A fresh non-resume run clears the
 known path before execution; resumed runs preserve saved per-unit shards and merge them.
+`pkcs11_cleanup` in `user_properties` lists the clean-ups of that phase that the module refused:
+`{"v": 1, "refused": [{"operation": "C_DestroyObject", "rv": 27, "name": "CKR_ACTION_PROHIBITED",
+"known": true, "count": 1}]}`. It is optional and never changes an outcome. It is present only if a
+clean-up was refused. Absent means that none was recorded; after the death of a process that is
+unknown, and a probe process does not pass its records on. `rv` and `name` are null if the call
+gave no return code. `known` says that the test program made the object and nothing had ended it
+since. `asked_for: true` is there if the test itself had asked for an object that cannot be
+destroyed. The totals of `C_DestroyObject` are in `pkcs11_call_counters`.
 Collection/configuration failures add a failed `CollectReport` with `stderr:` and `stdout:`
 diagnostics. An unverified pytest attempt adds a separate `HarnessError` record carrying its raw
 return code and `completion_verified: false`; it is not encoded as a `CollectReport`. The
@@ -570,6 +582,16 @@ has an `INCOMPLETE` line that counts the tests without a final result, and
 the result is followed by `(incomplete run)`. The exit code does not change.
 `--verbose` affects text only; the JSON shape is fixed.
 
+Both files are checked for `contract_version` before anything is compared. A file
+without the key (written before the stamp) and a file with `"1"` can be compared, in
+any combination. Any other value or type (`"2"`, `1`, `""`, `null`) is an input error,
+also when both files have the same one: exit 2, with `--no-fail` too, no verdict, and a
+message that names what each file has (with `--output json` in the
+`{"status": "error", "errors": [...]}` envelope). Earlier versions ignored the key.
+`differential` has the same rule for the `results.json` beside each report log, also with
+`--allow-unverified-provenance`, `merge-shards` for each shard, and
+`pkcs11-check-report` for each `--results-json`.
+
 JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
@@ -616,11 +638,13 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `incomplete`: whether EITHER side was incomplete (timeout, crash limit,
   unverified completion, summary flags), re-derived per side via the same
   helper the writers use; `incomplete_by_side` carries the per-side booleans.
-  This flag does not change `verdict` or the comparison exit code by itself.
+  This flag does not change `verdict`, and the comparison exit code only with
+  `--require-complete`.
   A release sign-off should require `incomplete: false`, a clean verdict and
   accepted original execution and merge outcomes.
 - `tool_version`: `{baseline, current}` from `provenance.framework.version` per
-  side, null when unrecorded (legacy payloads, and mixed-provenance merges
+  side, null when unrecorded (legacy payloads, runs that were resumed with another
+  version of pkcs11-check, and mixed-provenance merges
   which carry no single version by design).
 - `unknown_statuses`: `[{target, status}]`; fail-closed: any unknown forces a
   `regressions` verdict, is listed (never silent), and never crashes.
@@ -647,20 +671,56 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   that was skipped before it started has no names, only a number of tests: it is
   the `same` when that number is equal on both sides, and `unknown` otherwise.
   `raw` is `{verdict, transitions}` without any mapping.
+- `evidence`: present only with `--require-complete`: `{complete, gaps, compared_by_number}`.
+  It does not change `verdict` or any other key. `gaps` is
+  `[{side, reason, detail, targets}]`; `side` is `baseline` or `current`, `detail` is text for
+  people, `targets` can be empty. `reason` is `incomplete_run`, `no_tests` (the baseline has no
+  test), `missing_files` or `missing_tests` (in the baseline, without a result now) or
+  `names_unknown` (tests in a file of both runs have no known name, so a replaced one would not
+  be noticed), `other_run` (the run IDs show that `report.jsonl` is not of the run of
+  `results.json`) or `run_not_proven` (names come from a `report.jsonl`, but one of the two files
+  has no run ID, as in earlier releases). `complete` is true when `gaps` is empty. `compared_by_number` names the files
+  that one run skipped before they started; they have only a number of tests, and fewer than
+  before are `missing_tests`.
 
 Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage
 errors (missing or unreadable input file, malformed JSON, a file that is no
-`results.json`, invalid `--output` value). Up to 0.3 a JSON file of
-another shape ended with 1 or 0. Report and errors go to stdout in
-both modes. In JSON mode every error is the adopted
-error envelope `{"status": "error", "errors": [...]}` on stdout with the exit
-preserved; an invalid `--output` value always reports human text (the mode is
-unknown, so json cannot be honored). Lifecycle-ID tolerance is out of scope
-here (owned by the 0.3.11 lifecycle item); unknown statuses of any shape follow
-the never-crash-never-silent rule above.
+`results.json`, invalid `--output` value, `--require-complete` with `--no-fail`). Only with
+`--require-complete`, 4 means that there is no regression but `evidence.complete` is false.
+The order is 2, 1, 4, 0: a regression keeps exit 1 also when evidence is missing. Code 3 is not
+used here, because it means a module that cannot be loaded or read in other commands. Up
+to 0.3 a JSON file of another shape ended with 1 or 0. Report and errors go to stdout in
+both modes. In JSON mode every error is the adopted error envelope `{"status": "error",
+"errors": [...]}` on stdout with the exit preserved; an invalid `--output` value always
+reports human text (the mode is unknown, so json cannot be honored). Lifecycle-ID
+tolerance is out of scope here (owned by the 0.3.11 lifecycle item); unknown statuses of
+any shape follow the never-crash-never-silent rule above.
 
 Compatibility: additive-only per the Stability commitment below -- new keys may
 be added but existing keys keep their meaning.
+
+### Which run a file is from
+`results.json`, `quality.json` and the `ProvenanceReport` record of `report.jsonl` have
+`run_ids`: the IDs of the calls of `pkcs11-check test` that ran the tests. An ordinary run has
+one. A `--resume` adds its own with its first result, and none if it only wrote the
+reports again. A merge has those of all shards. Files with different lists are from different
+runs and must not be read together, even if the framework and the module were the same.
+
+The key is absent if no ID is known, for example in files of an earlier release. A state file
+of an earlier release does not name its run, so after a `--resume` from it the list has only
+the later runs. A log without the record, from a run that ended before its first test or
+from an earlier release, still has the `run_id` of its `CallCountersReport` records.
+
+If a shard has no `report.jsonl`, or one without an ID, the merged results name its runs also in
+`run_ids_not_in_report`. The merged log then has all the other IDs of `run_ids`.
+
+`merge-shards` refuses a shard whose `results.json` and `report.jsonl` name different runs
+(exit 2, nothing is written), and `differential` refuses such a pair too, also with
+`--allow-unverified-provenance`. If one of the two files does not name its run, both commands
+go on and say so. The merged files then have `"run_pairs_unproven": true`: although they
+belong together, nothing proves it for the files of at least one shard. The key is absent
+otherwise, and a merge of merged files keeps it. No output may be a link to an input, or another
+name of it: `merge-shards`, `evidence-export` and the artifact audit then exit 2 and write nothing.
 
 ### Provenance
 For ordinary (non-planned) runs the CLI records what was tested
@@ -724,7 +784,7 @@ spelling only (see the version-stamp gate below).
   prints the pinned `commit` in its place. An incomplete receipt leaves only
   `fetched_commit`. A resumed isolated run describes the data its results came
   from, not the data there at resume time: the run state records the commits of
-  each invocation that ran tests (`data_used`). Where they differ from the
+  each invocation that has a result (`data_used`). Where they differ from the
   receipt on disk, `fetched` is left out and `fetched_commit` names the one
   commit, or `used_commits` lists them all (`null`: not recorded, as for results
   of a state file from an earlier release). An empty `used_commits` means the
@@ -735,8 +795,17 @@ spelling only (see the version-stamp gate below).
   `--allow-unverified-provenance` also gets past the refusal, but it skips every
   provenance check, so it can hide a real difference in test data. `test` warns once when a fetched
   commit differs from the pinned one. `framework` is `{version, dirty, source}` with `source`
-  one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
-  `git-describe`, or `package`; `environment` carries preflight facts only
+  one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin, which is not checked),
+  `git-describe`, or `package`. It names the version that ran the tests: the run
+  state records that of each invocation that has a result (`versions_used`). If a
+  `--resume` with another version only wrote the reports again, `written_by` names
+  that one in the same form. If several versions ran tests, or the version of
+  some results is not recorded (`null`, as after a resume from a state file of an
+  earlier release), `framework` has no `version` and only `used_versions`, a list
+  of all of them. `test --resume` warns when there are two, `compare-results`
+  gives `null` as the `tool_version`, and `differential` refuses the results. The
+  `ProvenanceReport` record of `report.jsonl` says the same. A merge ignores
+  `written_by`, and keeps it only if it is the same in all shards; `environment` carries preflight facts only
   (`interface` from capability discovery, `slots` and `mechanisms` as
   counts) -- the assembler only places or omits the block.
 - The build file (`$PKCS11_CHECK_BUILD_PROVENANCE` first, else
@@ -783,11 +852,10 @@ recorded digest against a nonempty pinned digest is stale.
 
 Merge rules (merge-time behavior, distinct from assembly-time rules above):
 
-- Version-stamp gate: an absent key, explicit `null`, or `""` on a real shard
-  all count as legacy votes, and the literal string `"legacy"` casts a legacy
-  vote too; any other nonempty string disagrees with the legacy vote, while
-  unanimous non-legacy strings agree with each other. More than one distinct
-  vote raises and the merge is rejected, as does any other non-string value.
+- Version-stamp gate: an absent key on a real shard counts as a legacy vote.
+  Any value other than `"1"` rejects the merge, also when all shards have the
+  same one (exit 2, nothing is written). Shards with `"1"` and shards without
+  the key do not merge with each other.
   The two synthetic shapes abstain before the stamp is read (the
   evidence-less missing-shard payload and JSONL salvage reconstructions --
   an exhaustive list); the final merge omits the stamp when no non-legacy
@@ -799,7 +867,11 @@ Merge rules (merge-time behavior, distinct from assembly-time rules above):
   -- base identity (including `present`), optional leaves, or selection
   values (version-vote disagreement rejects at the prior stamp gate) --
   merge raises and the merge is rejected; disagreement never silently picks
-  a winner.
+  a winner. The message names the fields that differ and, for `framework`, the
+  versions of each shard. A shard that was started with one version and resumed
+  with another has the results of both, so it merges only with shards that have
+  the same `used_versions`, and not with a shard that ran with the later version
+  alone. Run it again without `--resume`, with the version of the other shards.
 - The `status: mixed` marker covers only the some-missing case: the shards
   carrying provenance agree, but at least one merged payload carries no
   provenance at all (neither synthetic shape carries one). The

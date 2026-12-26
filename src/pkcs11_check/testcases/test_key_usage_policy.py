@@ -25,6 +25,7 @@ from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template, template_ptr_count
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    output_bytes,
     read_attributes,
     to_ubyte_buf,
     unwrap_key,
@@ -253,7 +254,7 @@ def _raw_rsa_sign(rs: Any, key: int, mech: Any, data: bytes, size: int) -> bytes
             test_id="TestRSAKeyUsagePolicy.test_sign_only_rsa_raw_sign_does_not_decrypt",
         )
         return None
-    return bytes(out)[: length.value]
+    return output_bytes("C_Sign", out, length.value)
 
 
 class TestAESKeyUsagePolicy:
@@ -1576,7 +1577,7 @@ class TestKEMKeyUsagePolicy:
             # ciphertext.  Decapsulation is skipped until both length and
             # capacity are exact.
             if full_length_record is None and full_handle.value:
-                ct = bytes(ct_buf[: int(full_len.value)])
+                ct = output_bytes("C_EncapsulateKey", ct_buf, full_len.value)
                 handle = CK_OBJECT_HANDLE(0)
                 mech = mech_simple(CKM_ML_KEM)
                 packed = [

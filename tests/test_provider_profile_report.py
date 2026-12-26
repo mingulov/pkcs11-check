@@ -14,6 +14,7 @@ import pytest
 
 from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core.merge import merge_shard_dirs
+from pkcs11_check.report.__main__ import main
 from tests.test_characterization_native_profile import capture, phase, session, special
 
 _PREFIX = "src/pkcs11_check/testcases/characterization/probe_public_digest.py"
@@ -642,3 +643,22 @@ def test_merged_shards_keep_each_scopes_admission_beside_a_foreign_inventory(
     assert "invalid observation property" not in text.stdout
     assert "1 distinct mechanism(s) across 2 session scopes" not in text.stdout  # one scope
     assert "1 distinct mechanism inventory finding(s)" in text.stdout
+
+
+@pytest.mark.parametrize("version", ["2", "", None, 1])
+def test_results_of_an_unknown_contract_are_not_shown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], version: object
+) -> None:
+    raw = tmp_path / "report.jsonl"
+    raw.write_text('{"$report_type": "SessionStart"}\n', encoding="utf-8")
+    results = tmp_path / "results.json"
+    postprocess_jsonl_to_unified(raw, results)
+    args = ["profile", "--json", "--report", str(raw), "--results-json", str(results)]
+    main(args)
+    assert "contract_version" not in capsys.readouterr().err
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    results.write_text(json.dumps({**payload, "contract_version": version}), encoding="utf-8")
+    assert main(args) == 2
+    captured = capsys.readouterr()
+    assert f"contract_version {version!r} is not known" in captured.err
+    assert "diagnostic_summary" not in captured.out

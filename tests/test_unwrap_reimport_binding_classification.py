@@ -130,6 +130,7 @@ def _run_binding_result(
         return 9
 
     monkeypatch.setattr(target, "unwrap_key", _unwrap)
+    monkeypatch.setattr(target, "made_with_label", lambda *_a: "")
     target.TestUnwrapTemplateBinding().test_unwrap_template_binding_enforced(_session(int(CKR_OK)))
 
 

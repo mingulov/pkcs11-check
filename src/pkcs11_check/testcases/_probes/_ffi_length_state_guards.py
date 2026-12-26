@@ -9,7 +9,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKR_OK,
@@ -42,7 +42,7 @@ def _finish_accepted_update(
     print(f"FINISH_RV:0x{rv:08x}", flush=True)
     if rv != CKR_OK:
         return
-    joined = written + bytes(rest)[: rest_len.value]
+    joined = written + output_bytes(f"C_{side}Final", rest, rest_len.value)
     print(f"JOINED_LEN:{len(written) + rest_len.value}", flush=True)
     whole = (ctypes.c_ubyte * 64)()
     whole_len = CK_ULONG(64)
@@ -53,7 +53,7 @@ def _finish_accepted_update(
     rv = getattr(raw, f"C_{side}")(sh, source, 16, whole, ctypes.byref(whole_len))
     print(f"ONE_STEP_RV:0x{rv:08x}", flush=True)
     if rv == CKR_OK:
-        same = joined == bytes(whole)[: whole_len.value]
+        same = joined == output_bytes(f"C_{side}", whole, whole_len.value)
         print(f"OUTPUT_SAME:{int(same)}", flush=True)
 
 

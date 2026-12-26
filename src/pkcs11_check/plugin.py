@@ -32,6 +32,7 @@ from pkcs11_check._plugin_finalize import (
 from pkcs11_check._plugin_finalize import (
     _TeardownFinalizeTimeoutError as _TeardownFinalizeTimeoutError,
 )
+from pkcs11_check._plugin_keywords import restore_keyword, select_by_keyword
 from pkcs11_check._plugin_report_attach import (
     _RV_TRACE_RAW_SOURCES as _RV_TRACE_RAW_SOURCES,
 )
@@ -55,6 +56,9 @@ from pkcs11_check._plugin_report_attach import (
 )
 from pkcs11_check._plugin_report_attach import (
     _attach_compliance_notes_to_report as _attach_compliance_notes_to_report,
+)
+from pkcs11_check._plugin_report_attach import (
+    _attach_refused_cleanups_to_report as _attach_refused_cleanups_to_report,
 )
 from pkcs11_check._plugin_report_attach import (
     _attach_rv_trace_to_report as _attach_rv_trace_to_report,
@@ -1061,6 +1065,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for item in items:
             if _is_testcase_item(item):
                 item.add_marker(pytest.mark.skip(reason="No --p11-module specified"))
+        select_by_keyword(config, items)
         return
 
     destructive_enabled = config.getoption("p11_destructive", default=False)
@@ -1085,6 +1090,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                     reason="Concurrent same-session test (use --p11-thread-safe to enable)"
                 )
             )
+    select_by_keyword(config, items)
+
+
+@pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
+def pytest_collection_modifyitems_keyword(config: pytest.Config) -> Any:
+    """The ``-k`` step may be done early; the option keeps its value for everybody else."""
+    try:
+        return (yield)
+    finally:
+        restore_keyword(config)
 
 
 @pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
@@ -1282,6 +1297,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_check_evidence_to_report(item, report)
+    _attach_refused_cleanups_to_report(item, report)
     _attach_classification_to_report(item, report, call=call)
     if getattr(report, "when", None) == "teardown":
         if (reason := changed_pins.why_stopped()) is not None:

@@ -72,9 +72,21 @@ def compare_results_command(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show per-target detail"),
     no_fail: bool = typer.Option(False, "--no-fail", help="Report but exit 0 even on regression"),
     output: str = typer.Option("text", "--output", help="Output: text|json"),
+    require_complete: bool = typer.Option(
+        False,
+        "--require-complete",
+        help="Exit 4 if nothing got worse but not every baseline test is accounted for",
+    ),
 ) -> None:
     """Compare two pkcs11-check results.json files and report regressions."""
+    from pkcs11_check.core._compare_evidence import (
+        EVIDENCE_INCOMPLETE_EXIT,
+        evidence_block,
+        evidence_gaps,
+        render_evidence,
+    )
     from pkcs11_check.core.compare_results import (
+        SHOWN_CASES,
         check_contract,
         compare_results,
         files_with_only_skips,
@@ -89,6 +101,13 @@ def compare_results_command(
 
     if output not in ("text", "json"):
         console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
+        raise typer.Exit(code=2)
+
+    if require_complete and no_fail:
+        conflict = "--require-complete and --no-fail contradict each other; use one of them"
+        if output == "json":
+            _die_json(2, conflict)
+        console.print(f"[red]Error:[/red] {conflict}", soft_wrap=True)
         raise typer.Exit(code=2)
 
     for path in (baseline, current):
@@ -120,14 +139,17 @@ def compare_results_command(
             (baseline, base_data, base_map, base_summary),
             (current, curr_data, curr_map, curr_summary),
         )
+        base_side, curr_side = project_side_info(base_data), project_side_info(curr_data)
+        gaps = evidence_gaps(comparison, base_side, curr_side) if require_complete else ()
         if output == "json":
             typer.echo(
                 render_json(
                     comparison,
                     base_map=base_map,
                     curr_map=curr_map,
-                    base_side=project_side_info(base_data),
-                    curr_side=project_side_info(curr_data),
+                    base_side=base_side,
+                    curr_side=curr_side,
+                    evidence=evidence_block(comparison, gaps) if require_complete else None,
                 )
             )
         else:
@@ -140,12 +162,18 @@ def compare_results_command(
                     baseline_name=names[0],
                     current_name=names[1],
                     verbose=verbose,
-                    base_side=project_side_info(base_data),
-                    curr_side=project_side_info(curr_data),
+                    base_side=base_side,
+                    curr_side=curr_side,
                 ),
                 markup=False,
                 soft_wrap=True,
             )
+            if require_complete:
+                console.print(
+                    render_evidence(comparison, gaps, shown=None if verbose else SHOWN_CASES),
+                    markup=False,
+                    soft_wrap=True,
+                )
     except MovedTestsError as exc:
         refuse(exc)
     except Exception as exc:
@@ -156,6 +184,8 @@ def compare_results_command(
 
     if comparison.has_regressions and not no_fail:
         raise typer.Exit(code=1)
+    if gaps:
+        raise typer.Exit(code=EVIDENCE_INCOMPLETE_EXIT)
 
 
 def _input_error(reason: str) -> NoReturn:

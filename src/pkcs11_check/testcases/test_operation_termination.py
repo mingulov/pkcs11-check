@@ -51,6 +51,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     import_dsa_public_key,
     import_secret_key,
+    output_bytes,
     sign_single,
     to_ubyte_buf,
     verify_single,
@@ -559,7 +560,7 @@ def _next_operation(rs: Any, operation: str, key: int, mech: Any, data: bytes) -
     out, out_len = (ctypes.c_ubyte * 256)(), ctypes.c_ulong(256)
     rv = getattr(rs.raw, finish)(rs.sh, to_ubyte_buf(given), len(given), out, ctypes.byref(out_len))
     expect_rv(rv, CKR_OK)
-    return bytes(out[: out_len.value])
+    return output_bytes(finish, out, out_len.value)
 
 
 def _assert_cancel_leaves_nothing(rs: Any, operation: str, route: str) -> None:

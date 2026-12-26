@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
     logical_test_vote,
@@ -21,6 +22,7 @@ from pkcs11_check.core.report_log import (
     outcome_is_higher,
 )
 from pkcs11_check.core.run_metrics import unit_has_no_test
+from pkcs11_check.provenance import known_run_ids, same_runs
 
 _FAILING = ("failed", "error", "crashed", "timeout")
 #: No failure, but the test did not do what a passed test does.
@@ -63,6 +65,18 @@ class CaseChanges:
     """Xfailed or skipped now; the baseline does not tell what they were before."""
     names_unknown: Mapping[str, str] = field(default_factory=dict)
     """Side to the reason why its passed tests have no names."""
+    missing_files: tuple[str, ...] = ()
+    """Files with a test in the baseline that the current run does not have."""
+    unnamed_files: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    """Side to the files of both runs in which a test of that side has no name."""
+    compared_by_number: tuple[str, ...] = ()
+    """Files of both runs that one of them skipped before it started: no test has a name."""
+    fewer_by_number: tuple[CaseChange, ...] = ()
+    """Those of them with a lower number of tests now, unless ``missing`` has the file already."""
+    other_run: Mapping[str, str] = field(default_factory=dict)
+    """Side to its log, when that log is of another run than the results."""
+    run_not_proven: Mapping[str, str] = field(default_factory=dict)
+    """Side to the reason why nobody knows that the log it used is of the same run."""
 
 
 @dataclass
@@ -88,6 +102,26 @@ class _File:
     def all_named(self) -> bool:
         return self.passed_named and len(self.named) >= self.total
 
+    @property
+    def only_a_number(self) -> bool:
+        """Whether the file was skipped before it started: nothing ran, and no test is named."""
+        return (
+            self.counted
+            and not self.named
+            and self.total > 0
+            and self.number("skipped") == self.total
+        )
+
+
+def log_is_of_this_run(data: Mapping[str, Any], log: Path) -> bool | None:
+    """Whether a report log is of the same run as the results; None if they do not say it."""
+    if not known_run_ids(data.get("run_ids")):
+        return None
+    try:
+        return same_runs(data, extract_run_ids_from_jsonl(log))
+    except OSError:
+        return None  # The reader of the log says why.
+
 
 class CaseSide:
     """The tests of one results file, for each test file."""
@@ -97,6 +131,9 @@ class CaseSide:
         self.problem = ""
         self._normalize = normalize
         self.log = results.with_name("report.jsonl")
+        self.same_run = log_is_of_this_run(data, self.log)
+        self.log_used = False
+        self._has_id = bool(known_run_ids(data.get("run_ids")))
         for unit in data.get("units", []):
             if unit_has_no_test(unit):
                 continue
@@ -113,6 +150,13 @@ class CaseSide:
             for nodeid in skipped if isinstance(skipped, Mapping) else ():
                 self._name(file, nodeid, "skipped")
 
+    @property
+    def not_proven(self) -> str:
+        """Why it is not known that the log is of this run, or an empty string."""
+        if not self.log_used or self.same_run is not None:
+            return ""
+        return f"no run ID in {self.log if self._has_id else 'the results'}"
+
     def _name(self, file: _File, nodeid: object, outcome: str) -> None:
         name = self._normalize(str(nodeid or ""))
         if name and outcome_is_higher(outcome, file.named.get(name)):
@@ -127,6 +171,9 @@ class CaseSide:
             else:
                 self.files[name].passed_named = True
         if not found:
+            return
+        if self.same_run is False:
+            self.problem = f"{self.log} is of another run than the results"
             return
         problems: list[str] = []
         try:
@@ -151,6 +198,7 @@ class CaseSide:
         if problems:
             self.problem = f"{self.log} {problems[0]}"
             return
+        self.log_used = True
         for name, cases in found.items():
             file = self.files[name]
             extra = {case: vote for case, vote in cases.items() if case not in file.named}
@@ -277,6 +325,10 @@ def compare_cases(
             )
             worse += more_worse
             missing = missing or more_missing
+    by_number = tuple(
+        name for name in common if base.files[name].only_a_number or curr.files[name].only_a_number
+    )
+    said = {change.name.partition("::")[0] for change in missing}
     return CaseChanges(
         tuple(worse),
         tuple(missing),
@@ -286,6 +338,38 @@ def compare_cases(
             for label, side in (("baseline", base), ("current", curr))
             if side.problem
         },
+        missing_files=tuple(
+            name
+            for name in sorted(base.files.keys() - curr.files.keys())
+            if base.files[name].total or not base.files[name].counted
+        ),
+        unnamed_files={
+            label: files
+            for label, side in (("baseline", base), ("current", curr))
+            if (
+                files := tuple(
+                    name
+                    for name in common
+                    if not (file := side.files[name]).all_named and not file.only_a_number
+                )
+            )
+        },
+        compared_by_number=by_number,
+        other_run={
+            label: str(side.log)
+            for label, side in (("baseline", base), ("current", curr))
+            if side.same_run is False
+        },
+        run_not_proven={
+            label: side.not_proven
+            for label, side in (("baseline", base), ("current", curr))
+            if side.not_proven
+        },
+        fewer_by_number=tuple(
+            CaseChange(name, "", "", fewer)
+            for name in by_number
+            if name not in said and (fewer := base.files[name].total - curr.files[name].total) > 0
+        ),
     )
 
 

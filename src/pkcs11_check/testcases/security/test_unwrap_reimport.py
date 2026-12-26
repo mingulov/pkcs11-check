@@ -89,6 +89,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_NEVER_EXTRACTABLE,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -115,7 +116,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_policy_enforcement,
@@ -598,6 +601,7 @@ class TestUnwrapTemplateBinding:
                 CKA_KEY_TYPE: CKK_AES,
                 CKA_SENSITIVE: False,  # caller tries to override the binding
                 CKA_EXTRACTABLE: True,
+                CKA_LABEL: (own := new_label()),
             }
             unwrapped_h: int | None = None
             try:
@@ -614,6 +618,13 @@ class TestUnwrapTemplateBinding:
                 # the C_UnwrapKey call because the caller template contradicts
                 # the wrapping key's CKA_UNWRAP_TEMPLATE constraint.  That is
                 # correct enforcement behaviour.
+                fail_if_done(
+                    exc,
+                    _UNWRAP_BINDING_ENFORCEMENT_RVS,
+                    function="C_UnwrapKey",
+                    label="C_UnwrapKey against the CKA_UNWRAP_TEMPLATE of the key",
+                    happened=lambda: made_with_label(rs, own, CKA_SENSITIVE),
+                )
                 if is_known_error(exc, _UNWRAP_BINDING_ENFORCEMENT_RVS):
                     if template_readback_issue is not None:
                         classify(

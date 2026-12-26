@@ -23,7 +23,7 @@ from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
-from pkcs11_check.raw.recipes import gen_ec_keypair, to_ubyte_buf
+from pkcs11_check.raw.recipes import gen_ec_keypair, output_of, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
@@ -210,7 +210,7 @@ class _Operation:
             out, size = (ctypes.c_ubyte * 256)(), CK_ULONG(256)
             room = (out, byref(size)) if gives else ()
             rv = int(getattr(self.raw, name)(session, *args, *room))
-            return rv, bytes(out[: min(size.value, 256)]) if gives and rv == CKR_OK else b""
+            return rv, output_of(name, rv, out, size.value) if gives else b""
 
         gives = verb != "Verify"
         if self.is_message:

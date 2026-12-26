@@ -229,6 +229,7 @@ def test_copy_runner_proved_change_beats_vendor_refusal(
 
     monkeypatch.setattr(sec, "read_attributes", _scripted_read)
     monkeypatch.setattr(sec, "copy_object", _vendor_copy)
+    monkeypatch.setattr(sec, "copied_from", lambda *_a: "")
     monkeypatch.setattr(sec, "_skip_unless_mechanism", lambda *_a: None)
     monkeypatch.setattr(sec, "_import_exponent_source", lambda *_a, **_k: (0, 100))
     monkeypatch.setattr(sec, "destroy_quietly", lambda *_a: None)

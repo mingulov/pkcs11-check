@@ -251,6 +251,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
+from pkcs11_check.refused_cleanups import end_of_run_lines, saved_in
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
@@ -2454,6 +2455,8 @@ def _persist_collection_failure(
             base_state,
             units=[target],
             data_used={},  # none of the other run's data is in these results
+            run_ids=[],
+            versions_used=[],
             results=[
                 FileRunResult(
                     target=target,
@@ -2498,6 +2501,11 @@ def _persist_collection_failure(
                 inline_records_by_unit=inline_records_by_unit,
                 output_path=jsonl_path,
                 collection_failure_path=collection_sidecar,
+                provenance_record=provenance_mod.provenance_report(
+                    framework, reporting_state.versions_used, reporting_state.run_ids
+                )
+                if (framework := provenance.get("framework"))
+                else None,
             )
         details = _build_per_unit_details_from_record_sources(
             state_file,
@@ -3674,6 +3682,11 @@ def _run_planned_shard(
         own_result_guard = ExitStack()
         try:
             try:
+                # A resume may replace a result of its own, not another file.
+                if resume and results_path != receipt_results and results_path.exists():
+                    saved = load_run_state(state_file, look_only=True)
+                    if saved is None or results_path.name not in saved.output_names:
+                        artifact_names.discard(results_path.name)
                 admit_mode = admit_attempt_dir(
                     attempt_dir,
                     binding=binding,
@@ -8279,6 +8292,11 @@ def test_command(
         if incomplete_cause or none_incomplete:
             cause = incomplete_cause or "reported units are incomplete"
             end.append(f"INCOMPLETE non-isolated pytest run: {cause}")
+        if assembled_payload is not None:
+            saved = Path(output_file or "pkcs11-check-results.json")
+            end += end_of_run_lines([saved_in(saved.with_name("quality.json"))])
+        elif detail:
+            end += end_of_run_lines([detail])
         reports = _none_reports(output, output_file, junit_file)
         if reports or output == "rich":
             end.append(_reports_line(*reports))

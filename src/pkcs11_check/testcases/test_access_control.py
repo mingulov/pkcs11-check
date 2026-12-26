@@ -112,7 +112,13 @@ from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
-from pkcs11_check.testcases._wrong_refusal import judge_wrong_refusal, shows_change
+from pkcs11_check.testcases._wrong_refusal import (
+    copied_from,
+    fail_if_done,
+    judge_wrong_refusal,
+    leaves_nothing,
+    shows_change,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -473,23 +479,29 @@ class TestModifiableAttribute:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_LABEL: "mod-false-after"})
             except CkrAssertionError as e:
-                if is_known_error(
-                    e,
-                    {
-                        CKR_ACTION_PROHIBITED,
-                        CKR_ATTRIBUTE_READ_ONLY,
-                        CKR_ATTRIBUTE_VALUE_INVALID,
-                        CKR_TEMPLATE_INCONSISTENT,
-                    },
-                ):
-                    return
+                right = (
+                    CKR_ACTION_PROHIBITED,
+                    CKR_ATTRIBUTE_READ_ONLY,
+                    CKR_ATTRIBUTE_VALUE_INVALID,
+                    CKR_TEMPLATE_INCONSISTENT,
+                )
                 label = "change of a CKA_MODIFIABLE=False key"
+                fail_if_done(
+                    e,
+                    right,
+                    function="C_SetAttributeValue",
+                    label=label,
+                    happened=lambda: shows_change(rs, key_h, CKA_LABEL, own, "mod-false-after"),
+                    right_too=True,
+                )
+                if is_known_error(e, right):
+                    return
                 judge_wrong_refusal(
                     e,
                     (CKR_ACTION_PROHIBITED,),
                     function="C_SetAttributeValue",
                     label=label,
-                    happened=lambda: shows_change(rs, key_h, CKA_LABEL, own, "mod-false-after"),
+                    happened=leaves_nothing,  # looked above
                 )
                 raise
 
@@ -806,7 +818,7 @@ class TestCopyObject:
                 rs.raw,
                 rs.sh,
                 128,
-                attrs={CKA_COPYABLE: False, CKA_LABEL: "non-copyable"},
+                attrs={CKA_COPYABLE: False, CKA_LABEL: new_label()},  # a copy inherits it
             )
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
@@ -839,10 +851,17 @@ class TestCopyObject:
                     ),
                 )
             try:
-                copied_h = copy_object(rs.raw, rs.sh, key_h, {CKA_LABEL: "should-fail"})
+                copied_h = copy_object(rs.raw, rs.sh, key_h, {CKA_TOKEN: False})
             except CkrAssertionError as exc:
                 if exc.rv == CKR_ACTION_PROHIBITED:
                     return
+                fail_if_done(
+                    exc,
+                    (CKR_ACTION_PROHIBITED,),
+                    function="C_CopyObject",
+                    label="CKA_COPYABLE=False enforcement (C_CopyObject)",
+                    happened=lambda: copied_from(rs, key_h, CKA_COPYABLE),
+                )
                 classify(
                     "nonspec_reject",
                     kind="policy",

@@ -17,6 +17,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.differential import (
     ProvenanceFingerprint,
@@ -30,6 +31,7 @@ from pkcs11_check.core.differential import (
 )
 from pkcs11_check.core.report_log import SessionCompletionTracker, lifecycle_failed
 from pkcs11_check.core.run_metrics import run_is_incomplete
+from pkcs11_check.provenance import same_runs, unknown_contract
 
 console = Console()
 _err = Console(stderr=True)
@@ -237,24 +239,40 @@ def _check_sibling(report_path: Path, *, verify_provenance: bool) -> ProvenanceF
         raise ValueError(f"cannot read provenance from {results_path}: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError(f"invalid sibling results.json: {results_path}")
+    if (problem := unknown_contract(payload)) is not None:
+        raise ValueError(f"cannot compare {results_path}: {problem}")
+    same = same_runs(payload, extract_run_ids_from_jsonl(report_path))
+    if same is False:
+        raise ValueError(f"{results_path} and {report_path} are from different runs")
+    if same is None:
+        _err.print(
+            f"[yellow]WARNING:[/yellow] nothing proves that {escape(str(results_path))} and "
+            "the report log beside it are from the same run"
+        )
     _check_completion(payload, results_path)
     if not verify_provenance:
         return None
     if (fingerprint := provenance_fingerprint(payload)) is None:
-        if _names_resumed_data(payload):
+        if _names_resumed_run(payload):
             raise ValueError(
-                f"a resumed run does not have one known test data version for all of its "
-                f"results: {results_path}. Run that provider again without --resume. "
+                f"a resumed run does not have one known version of pkcs11-check and of the "
+                f"test data for all of its results: {results_path}. Run that provider "
+                "again without --resume. "
                 "The other way, --allow-unverified-provenance, skips every provenance "
-                "check, so it can hide a real difference in test data."
+                "check, so it can hide a real difference in the tests or the test data."
             )
         raise ValueError(f"incomplete framework/test-data provenance: {results_path}")
     return fingerprint
 
 
-def _names_resumed_data(payload: Mapping[str, Any]) -> bool:
+def _names_resumed_run(payload: Mapping[str, Any]) -> bool:
     provenance = payload.get("provenance")
-    entries = provenance.get("test_data") if isinstance(provenance, Mapping) else None
+    if not isinstance(provenance, Mapping):
+        return False
+    framework = provenance.get("framework")
+    if isinstance(framework, Mapping) and "used_versions" in framework:
+        return True
+    entries = provenance.get("test_data")
     return isinstance(entries, list) and any(
         isinstance(entry, Mapping) and "used_commits" in entry for entry in entries
     )

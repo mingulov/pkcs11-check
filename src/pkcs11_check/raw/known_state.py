@@ -10,8 +10,8 @@ in? Only then the module contradicts itself, because anything else may be a good
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterable
-from typing import NamedTuple
+from collections.abc import Iterable, Mapping
+from typing import Any, NamedTuple
 
 from .types_std import (
     CKA_ALWAYS_AUTHENTICATE,
@@ -88,6 +88,9 @@ key_rules: dict[int, KeyRules] = {}
 
 #: The keys with CKA_ALWAYS_AUTHENTICATE that nobody asked for it, see `raw.key_login`.
 wants_login: set[int] = set()
+
+#: The objects for which a test itself asked that they cannot be destroyed.
+not_destroyable: set[int] = set()
 
 
 #: What the template of any object may have: what the object is, its values, name and uses. A
@@ -344,6 +347,19 @@ def new_handle(session: int, handle: int) -> None:
     _key_sessions[handle] = session, next(_object_numbers)
 
 
+def note_destroyable(handle: int, attributes: Mapping[Any, Any], like: int | None = None) -> None:
+    """``handle`` was asked for with ``attributes``; what they do not say, it has from ``like``."""
+    if int(CKA_DESTROYABLE) in map(int, attributes):
+        value = next(each for attr, each in attributes.items() if int(attr) == CKA_DESTROYABLE)
+        kept = value is not None and not any(value if isinstance(value, bytes) else (value,))
+    else:
+        kept = like in not_destroyable
+    if kept:
+        not_destroyable.add(handle)
+    else:
+        not_destroyable.discard(handle)
+
+
 def handle_gone(handle: int) -> None:
     """The object of ``handle`` was destroyed: the next one may get its number."""
     if not made_here(handle):
@@ -355,6 +371,7 @@ def _forget_handle(handle: int) -> None:
     key_facts.pop(handle, None)
     key_rules.pop(handle, None)
     wants_login.discard(handle)
+    not_destroyable.discard(handle)
     object_facts.pop(handle, None)
     _key_sessions.pop(handle, None)
     _found_objects.pop(handle, None)
@@ -387,7 +404,8 @@ def all_sessions_closed(slot: int | None) -> None:
     for session in [s for s, (its, _) in list(sessions.items()) if slot in (None, its)]:
         session_closed(session)
     _changed()
-    for facts in (key_facts, key_rules, object_facts, _key_sessions, wants_login):
+    kept = (key_facts, key_rules, object_facts, _key_sessions, wants_login, not_destroyable)
+    for facts in kept:
         facts.clear()
     if slot is None:
         logins.clear()

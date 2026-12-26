@@ -29,6 +29,7 @@ from typing import Any
 
 from pkcs11_check.raw import CK_ATTRIBUTE_PTR, CK_OBJECT_HANDLE
 from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_simple, template
+from pkcs11_check.raw.recipes import output_bytes
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_KEY_TYPE,
@@ -145,7 +146,7 @@ def _run_sign_recover_produces_output(ctx: ProbeContext, _extra: dict[str, Any])
         print(f"CKR:SignRecover:0x{rv:08x}")
         return
 
-    sig_hex = binascii.hexlify(bytes(sig_buf[: sig_len.value])).decode()
+    sig_hex = binascii.hexlify(output_bytes("C_SignRecover", sig_buf, sig_len.value)).decode()
     print(f"MODULUS_LEN:{rsa_len(h_prv)}")
     print(f"SIG_LEN:{sig_len.value}")
     print(f"SIG:{sig_hex}")
@@ -194,7 +195,7 @@ def _run_verify_recover_round_trip(ctx: ProbeContext, _extra: dict[str, Any]) ->
     if rv != CKR_OK:
         print(f"CKR:SignRecover:0x{rv:08x}")
         return
-    sig_bytes = bytes(sig_buf[: sig_len.value])
+    sig_bytes = output_bytes("C_SignRecover", sig_buf, sig_len.value)
     sig_in = _byte_array(sig_bytes)
     print(f"SIG_LEN:{sig_len.value}")
 
@@ -217,7 +218,9 @@ def _run_verify_recover_round_trip(ctx: ProbeContext, _extra: dict[str, Any]) ->
         print(f"CKR:VerifyRecover:0x{rv:08x}")
         return
 
-    recovered_hex = binascii.hexlify(bytes(rec_buf[: rec_len.value])).decode()
+    recovered_hex = binascii.hexlify(
+        output_bytes("C_VerifyRecover", rec_buf, rec_len.value)
+    ).decode()
     print(f"RECOVERED:{recovered_hex}")
     print("OK:verify_recover_round_trip")
 

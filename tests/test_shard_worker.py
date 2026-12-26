@@ -1833,3 +1833,60 @@ def test_a_resume_can_choose_a_new_name_that_nobody_else_writes(
     assert results == (attempt_dir / "results.json").read_bytes()
     # No call is lost: the check of the module ran three times, nine calls each.
     assert json.loads(results)["call_counters"]["total_calls"] == 27
+
+
+@pytest.mark.timeout(240)
+def test_a_resume_does_not_replace_a_file_of_the_user(
+    tmp_path, tiny_root, qe3_so, monkeypatch
+) -> None:
+    _build_plan(tmp_path, qe3_so, tiny_root)
+    attempt_dir = _interrupted_before_the_receipt(tmp_path, tiny_root, qe3_so, monkeypatch)
+    (attempt_dir / "mine.json").write_text("of the user", encoding="utf-8")
+
+    refused = _resume(tmp_path, tiny_root, qe3_so, "mine.json")
+
+    assert refused.exit_code == 2, refused.output
+    assert "foreign entries: ['mine.json']" in " ".join(refused.output.split())
+    assert (attempt_dir / "mine.json").read_text(encoding="utf-8") == "of the user"
+    assert not (attempt_dir / "mine.json.lock").exists()
+    assert _receipt(attempt_dir).state == "started"
+
+
+@pytest.mark.timeout(240)
+@pytest.mark.parametrize("left", ["whole", "part", "nothing"])
+def test_a_resume_replaces_the_output_of_its_own_run(
+    tmp_path, tiny_root, qe3_so, monkeypatch, left
+) -> None:
+    from pkcs11_check.core import file_runner
+
+    _build_plan(tmp_path, qe3_so, tiny_root)
+    attempt_dir = tmp_path / "attempt"
+    output = ("--output-file", str(attempt_dir / "mine.json"))
+    with monkeypatch.context() as patch:
+        if left == "nothing":
+
+            def killed(*_args: object, **_options: object) -> None:
+                raise OSError("killed")
+
+            patch.setattr(file_runner, "write_isolated_json_report", killed)
+        from pkcs11_check.core import shard_execution
+
+        write = shard_execution.write_shard_receipt
+
+        def no_last_receipt(path, receipt):
+            if receipt.state != "started":
+                raise OSError("killed")
+            write(path, receipt)
+
+        patch.setattr(shard_execution, "write_shard_receipt", no_last_receipt)
+        _invoke(tmp_path, tiny_root, qe3_so, extra=output)
+    assert _receipt(attempt_dir).state == "started"
+    assert (attempt_dir / "mine.json").exists() is (left != "nothing")
+    if left == "part":
+        (attempt_dir / "mine.json").write_text('{"summ', encoding="utf-8")
+
+    result = _resume(tmp_path, tiny_root, qe3_so, "mine.json")
+
+    assert result.exit_code == 0, result.output
+    assert _receipt(attempt_dir).state == "completed"
+    assert json.loads((attempt_dir / "mine.json").read_bytes())["summary"]["passed"] == 2

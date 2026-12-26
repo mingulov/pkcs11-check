@@ -59,6 +59,7 @@ from pkcs11_check.raw.bootstrap import (
     open_session,
     resolve_slot_id,
 )
+from pkcs11_check.raw.recipes import OutputLengthOverrunError
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM_INFO,
@@ -74,6 +75,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes._emit import (
     emit_harness_error,
+    emit_output_overrun,
     emit_rv_trace,
     flush_probe_sidecar,
     mark_python_finalized,
@@ -580,6 +582,9 @@ def probe_main(
         raise
     except AssertionError as exc:
         without_login.tell_the_end(exc)
+        raise
+    except OutputLengthOverrunError as exc:
+        emit_output_overrun(exc)
         raise
     finally:
         note_probe_phase("closing")

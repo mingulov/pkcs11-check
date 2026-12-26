@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._ec_export import MalformedSignature, parse_provider_ec_point
 from pkcs11_check.testcases._further_session import check_probe_refusal
@@ -112,7 +113,7 @@ _AES_DECRYPT_REJECT_RVS = _COMPLETION_REJECT_RVS + (
 )
 
 
-#: A finished C_Verify may only say that the 32 zero bytes are no signature.
+#: Without the right HMAC, a finished C_Verify may only say that the 32 zero bytes are no signature.
 _VERIFY_REJECT_RVS = _COMPLETION_REJECT_RVS + (CKR_SIGNATURE_INVALID,)
 
 # Only GCM of these modes authenticates.
@@ -502,7 +503,32 @@ class TestVerifyOperationStateUAF:
             context="C_Verify after C_DestroyObject (operation-state UAF)",
         )
         verify_rv = _parse_rv(out, "VERIFY_RV:")
-        if verify_rv is not None:
+        if verify_rv is not None and _parse_line(out, "VERIFY_INPUT:") == "right":
+            label = "C_Verify of the right HMAC after destroy of the active key"
+            if verify_rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+                fail_as(
+                    "self_contradiction",
+                    kind="crypto",
+                    label=label,
+                    operation="C_Verify",
+                    mechanism="CKM_SHA256_HMAC",
+                    expected=(CKR_OK, *_COMPLETION_REJECT_RVS),
+                    actual=verify_rv,
+                    summary=(
+                        f"{label}: {ckr_name(verify_rv)}, so the module neither refused to go "
+                        "on nor used the key of the operation"
+                    ),
+                )
+            classify_negative_rv(
+                verify_rv,
+                (CKR_OK, *_COMPLETION_REJECT_RVS),
+                label=label,
+                kind="crypto",
+                allow_ok=True,
+                operation="C_Verify",
+                mechanism="CKM_SHA256_HMAC",
+            )
+        elif verify_rv is not None:
             classify_negative_rv(
                 verify_rv,
                 _VERIFY_REJECT_RVS,

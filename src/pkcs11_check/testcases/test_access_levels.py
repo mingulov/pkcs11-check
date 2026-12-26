@@ -130,6 +130,7 @@ from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
     guard_so_lockout,
@@ -139,6 +140,7 @@ from pkcs11_check.testcases._so_login import (
 )
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases._well_formed import require_rsa_pair
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label, told_as
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -477,6 +479,12 @@ def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
     rv = raw.C_Login(sh, CKU_USER, pin_buf, len(pin_bytes))
     if rv not in (CKR_OK, CKR_USER_ALREADY_LOGGED_IN, CKR_USER_TYPE_INVALID):
         expect_rv(rv, CKR_OK)
+
+
+def _made_in_public(rs: Any, public_sh: int, pin_bytes: bytes, label: str) -> str | None:
+    """`Look` for a private object that a public session made. Only a user sees it: log in."""
+    _login_user_raw(rs.raw, public_sh, pin_bytes)
+    return made_with_label(rs, label, CKA_PRIVATE)
 
 
 def _logout_safe(raw: Any, sh: int) -> None:
@@ -1208,6 +1216,7 @@ class TestTrustedAttribute:
         rs = p11_raw_session
         who = _session_user(rs)
         require_operational_aes_keygen(rs)
+        own = new_label()
         try:
             key_h = gen_aes_key(
                 rs.raw,
@@ -1217,9 +1226,17 @@ class TestTrustedAttribute:
                     CKA_TOKEN: False,
                     CKA_WRAP: True,
                     CKA_TRUSTED: True,
+                    CKA_LABEL: own,
                 },
             )
         except CkrAssertionError as exc:
+            fail_if_done(
+                exc,
+                _TRUSTED_CREATE_REJECT_RVS,
+                function="C_GenerateKey",
+                label=f"C_GenerateKey CKA_TRUSTED=True from a {who} session",
+                happened=lambda: made_with_label(rs, own, CKA_TRUSTED),
+            )
             _classify_operation_rejection(
                 exc,
                 expected_rvs=_TRUSTED_CREATE_REJECT_RVS,
@@ -1382,6 +1399,13 @@ class TestTrustedAttribute:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_TRUSTED: True})
             except CkrAssertionError as e:
+                fail_if_done(
+                    e,
+                    _TRUSTED_SETATTR_REJECT_RVS,
+                    function="C_SetAttributeValue",
+                    label=f"C_SetAttributeValue CKA_TRUSTED=True from a {who} session",
+                    happened=lambda: told_as(rs, key_h, CKA_TRUSTED, True),
+                )
                 _classify_setter_rejection(
                     e,
                     expected_rvs=_TRUSTED_SETATTR_REJECT_RVS,
@@ -1485,7 +1509,7 @@ class TestTrustedAttribute:
             label = f"{operation} with CKA_TRUSTED=True from a {_session_user(rs)} session"
             untested = f"CKA_TRUSTED was not tested for {operation}"
             try:
-                destroy_quietly(rs.raw, rs.sh, make({}))
+                destroy_quietly(rs.raw, rs.sh, make({CKA_LABEL: new_label()}))
             except CkrAssertionError as exc:
                 if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
                     pytest.skip(f"{untested}: the function is not supported")
@@ -1498,9 +1522,17 @@ class TestTrustedAttribute:
                     operation=operation,
                     mechanism=mechanism,
                 )
+            own = new_label()
             try:
-                key = make({CKA_TRUSTED: True})
+                key = make({CKA_TRUSTED: True, CKA_LABEL: own})
             except CkrAssertionError as exc:
+                fail_if_done(
+                    exc,
+                    _TRUSTED_CREATE_REJECT_RVS,
+                    function=operation,
+                    label=label,
+                    happened=lambda: made_with_label(rs, own, CKA_TRUSTED),
+                )
                 _classify_operation_rejection(
                     exc,
                     expected_rvs=_TRUSTED_CREATE_REJECT_RVS,
@@ -1621,6 +1653,13 @@ class TestTrustedAttribute:
             try:
                 set_attributes(rs.raw, rs.sh, target_h, {CKA_WRAP_WITH_TRUSTED: False})
             except CkrAssertionError as exc:
+                fail_if_done(
+                    exc,
+                    _WRAP_WITH_TRUSTED_SETATTR_REJECT_RVS,
+                    function="C_SetAttributeValue",
+                    label="C_SetAttributeValue CKA_WRAP_WITH_TRUSTED=True->False",
+                    happened=lambda: told_as(rs, target_h, CKA_WRAP_WITH_TRUSTED, False),
+                )
                 _classify_setter_rejection(
                     exc,
                     expected_rvs=_WRAP_WITH_TRUSTED_SETATTR_REJECT_RVS,
@@ -2592,6 +2631,13 @@ class TestPublicSessionRestrictions:
                     },
                 )
             except CkrAssertionError as exc:
+                fail_if_done(
+                    exc,
+                    (CKR_USER_NOT_LOGGED_IN,),
+                    function="C_GenerateKey",
+                    label="C_GenerateKey CKA_PRIVATE=True token object in a public session",
+                    happened=lambda: _made_in_public(rs, s1, pin_bytes, label),
+                )
                 _classify_operation_rejection(
                     exc,
                     expected_rvs=(CKR_USER_NOT_LOGGED_IN,),
@@ -2779,6 +2825,13 @@ class TestPublicSessionRestrictions:
                     },
                 )
             except CkrAssertionError as exc:
+                fail_if_done(
+                    exc,
+                    (CKR_USER_NOT_LOGGED_IN,),
+                    function="C_CreateObject",
+                    label="C_CreateObject CKA_PRIVATE=True session object in a public session",
+                    happened=lambda: _made_in_public(rs, s1, pin_bytes, label),
+                )
                 _classify_operation_rejection(
                     exc,
                     expected_rvs=(CKR_USER_NOT_LOGGED_IN,),

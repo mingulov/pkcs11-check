@@ -105,6 +105,8 @@ from pkcs11_check.raw.recipes import (
     RSAUsage,
     destroy_quietly,
     import_secret_key,
+    output_bytes,
+    output_of,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
@@ -370,7 +372,7 @@ def _digest_buffer_too_small(ctx: ProbeContext) -> None:
             retry_len = CK_ULONG(32)
             retry_buf = (ctypes.c_ubyte * retry_len.value)()
             retry_rv = raw.C_Digest(sh, data, 16, retry_buf, ctypes.byref(retry_len))
-            retry_value = bytes(retry_buf[: retry_len.value])
+            retry_value = output_of("C_Digest", retry_rv, retry_buf, retry_len.value)
             expected = hashlib.sha256(bytes([0x42] * 16)).digest()
             print(f"RETRY_CKR:0x{retry_rv:08x}")
             print(f"RETRY_LEN:{retry_len.value}")
@@ -910,7 +912,7 @@ def _hmac_buffer_too_small(ctx: ProbeContext, *, general: bool, multipart: bool)
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:{operation}:0x{rv:08x}")
         return
-    if bytes(full)[: full_len.value] != mac:
+    if output_bytes(final_op, full, full_len.value) != mac:
         print("BREAK:the MAC written to a large enough buffer differs from a local HMAC")
         return
 
@@ -995,7 +997,9 @@ def _aes_cbc_pad_decrypt_buffer_too_small(ctx: ProbeContext) -> None:
                         for idx in range(guard_size):
                             probe.guard[idx] = guard
 
-                        ct_buf = (ctypes.c_ubyte * enc_len.value)(*enc_buf[: enc_len.value])
+                        ct_buf = (ctypes.c_ubyte * enc_len.value)(
+                            *output_bytes("C_Encrypt", enc_buf, enc_len.value)
+                        )
                         out_len = CK_ULONG(1)
                         rv = raw.C_Decrypt(
                             sh,
@@ -1023,7 +1027,7 @@ def _aes_cbc_pad_decrypt_buffer_too_small(ctx: ProbeContext) -> None:
                         )
                         print(f"RETRY_CKR:0x{retry_rv:08x}")
                         print(f"RETRY_LEN:{retry_len.value}")
-                        retry_value = bytes(retry_buf[: retry_len.value])
+                        retry_value = output_of("C_Decrypt", retry_rv, retry_buf, retry_len.value)
                         print(f"RETRY_MATCH:{int(retry_value == plaintext)}")
                         print(f"RETRY_LENGTH:{retry_len.value}")
                         retry_correct = (
@@ -1092,7 +1096,9 @@ def _aes_cbc_pad_decrypt_update_buffer_too_small(ctx: ProbeContext) -> None:
                         for idx in range(guard_size):
                             probe.guard[idx] = guard
 
-                        ct_buf = (ctypes.c_ubyte * enc_len.value)(*enc_buf[: enc_len.value])
+                        ct_buf = (ctypes.c_ubyte * enc_len.value)(
+                            *output_bytes("C_Encrypt", enc_buf, enc_len.value)
+                        )
                         update_len = CK_ULONG(1)
                         rv = raw.C_DecryptUpdate(
                             sh,
@@ -1117,7 +1123,9 @@ def _aes_cbc_pad_decrypt_update_buffer_too_small(ctx: ProbeContext) -> None:
                                 cast(final_buf, ctypes.POINTER(ctypes.c_ubyte)),
                                 byref(final_len),
                             )
-                            combined = update_value + bytes(final_buf[: final_len.value])
+                            combined = update_value + output_of(
+                                "C_DecryptFinal", final_rv, final_buf, final_len.value
+                            )
                             print(f"FINAL_CKR:0x{final_rv:08x}")
                             print(f"FINAL_LEN:{final_len.value}")
                             print(f"MATCH:{int(combined == plaintext)}")
@@ -1143,8 +1151,11 @@ def _aes_cbc_pad_decrypt_update_buffer_too_small(ctx: ProbeContext) -> None:
                                     cast(final_buf, ctypes.POINTER(ctypes.c_ubyte)),
                                     byref(final_len),
                                 )
-                                combined = bytes(retry_buf[: retry_len.value]) + bytes(
-                                    final_buf[: final_len.value]
+                                combined = output_of(
+                                    "C_DecryptUpdate", retry_rv, retry_buf, retry_len.value
+                                )
+                                combined += output_of(
+                                    "C_DecryptFinal", final_rv, final_buf, final_len.value
                                 )
                                 print(f"RETRY_CKR:0x{retry_rv:08x}")
                                 print(f"RETRY_LEN:{retry_len.value}")
@@ -1200,7 +1211,7 @@ def _aes_cbc_pad_encrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                     byref(plain_len),
                 )
                 print(f"VERIFY_CKR:0x{dec_rv:08x}")
-                return bytes(plain_buf[: plain_len.value]) if dec_rv == CKR_OK else b""
+                return output_of("C_Decrypt", dec_rv, plain_buf, plain_len.value)
 
             enc_mech = mech_bytes(CKM_AES_CBC_PAD, iv)
             rv = raw.C_EncryptInit(sh, enc_mech.byref(), key.value)
@@ -1246,7 +1257,7 @@ def _aes_cbc_pad_encrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                     print(f"GUARD_OVERWRITTEN:{overwritten}")
                     print(f"RETURNED_COUNT:{final_len.value}")
 
-                    update_value = bytes(update_buf[: update_len.value])
+                    update_value = output_bytes("C_EncryptUpdate", update_buf, update_len.value)
                     if rv == CKR_OK:
                         print(f"OUTPUT_LENGTH_WITHIN_DECLARED:{int(final_len.value <= 1)}")
                         final_value = bytes(probe.data[: final_len.value])
@@ -1265,7 +1276,9 @@ def _aes_cbc_pad_encrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                                 cast(retry_buf, ctypes.POINTER(ctypes.c_ubyte)),
                                 byref(retry_len),
                             )
-                            retry_value = bytes(retry_buf[: retry_len.value])
+                            retry_value = output_of(
+                                "C_EncryptFinal", retry_rv, retry_buf, retry_len.value
+                            )
                             combined = update_value + retry_value
                             decrypted = decrypt_ciphertext(combined)
                             print(f"RETRY_CKR:0x{retry_rv:08x}")
@@ -1321,7 +1334,9 @@ def _aes_cbc_pad_decrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                     if rv != CKR_OK:
                         print(f"SETUP_REFUSED:C_DecryptInit:0x{rv:08x}")
                     else:
-                        ct_buf = (ctypes.c_ubyte * enc_len.value)(*enc_buf[: enc_len.value])
+                        ct_buf = (ctypes.c_ubyte * enc_len.value)(
+                            *output_bytes("C_Encrypt", enc_buf, enc_len.value)
+                        )
                         update_buf = (ctypes.c_ubyte * len(plaintext))()
                         update_len = CK_ULONG(len(plaintext))
                         rv = raw.C_DecryptUpdate(
@@ -1360,7 +1375,9 @@ def _aes_cbc_pad_decrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                             print(f"GUARD_OVERWRITTEN:{overwritten}")
                             print(f"RETURNED_COUNT:{final_len.value}")
 
-                            update_value = bytes(update_buf[: update_len.value])
+                            update_value = output_bytes(
+                                "C_DecryptUpdate", update_buf, update_len.value
+                            )
                             if rv == CKR_OK:
                                 print(f"OUTPUT_LENGTH_WITHIN_DECLARED:{int(final_len.value <= 1)}")
                                 final_value = bytes(probe.data[: final_len.value])
@@ -1378,7 +1395,9 @@ def _aes_cbc_pad_decrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                                         cast(retry_buf, ctypes.POINTER(ctypes.c_ubyte)),
                                         byref(retry_len),
                                     )
-                                    retry_value = bytes(retry_buf[: retry_len.value])
+                                    retry_value = output_of(
+                                        "C_DecryptFinal", retry_rv, retry_buf, retry_len.value
+                                    )
                                     combined = update_value + retry_value
                                     print(f"RETRY_CKR:0x{retry_rv:08x}")
                                     print(f"RETRY_LEN:{retry_len.value}")

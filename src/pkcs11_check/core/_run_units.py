@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.refused_cleanups import end_of_run_lines
 
 IsolationGranularity = Literal["file", "test"]
 
@@ -71,6 +72,15 @@ class FileRunResult:
     cut_off: bool = False
 
 
+@dataclass(frozen=True)
+class RanBy:
+    """What the state says about its results as soon as this invocation has one."""
+
+    data_used: dict[str, list[str | None]] | None
+    versions_used: list[dict[str, Any] | None] | None
+    run_ids: list[str]
+
+
 @dataclass
 class FileRunState:
     """Persistent state for resumable isolated runs."""
@@ -109,9 +119,18 @@ class FileRunState:
     # Data set name -> the commits of the invocations that ran tests (None: not
     # recorded). None as a whole: a state with results from an earlier release.
     data_used: dict[str, list[str | None]] | None = field(default_factory=dict)
+    # The IDs of the invocations that ran tests, as far as they are known.
+    run_ids: list[str] = field(default_factory=list)
+    # The versions of pkcs11-check of these invocations (None: not recorded), as `data_used`.
+    versions_used: list[dict[str, Any] | None] | None = field(default_factory=list)
+    # Not saved. An invocation that ends before its first result has no part in the results.
+    ran_by: RanBy | None = None
     # The files and options that chose the tests of the run, see cli/_resume.py. None if
     # the state is from an earlier release.
     choice: dict[str, Any] | None = None
+    # File names of the JSON results that this run wrote or was about to write. A resume may
+    # replace such a file; see the admission of a shard attempt folder.
+    output_names: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -230,7 +249,7 @@ def _report_counter_lines(
         pre.append(f"{unproved} unproved count{'s' if unproved != 1 else ''}")
     if pre:
         lines.append("Pre-execution: " + ", ".join(pre))
-    return lines
+    return lines + end_of_run_lines(details.values())
 
 
 #: How many names the end of a run shows. A broken module fails thousands of tests.
