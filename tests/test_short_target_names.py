@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import pytest
 from rich.console import Console
 
 from pkcs11_check.cli import _selection
+from pkcs11_check.cli._selection import follow_moved_targets
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.moved_tests import MovedTests
 from pkcs11_check.core.nodeids import normalize_nodeid
@@ -85,3 +86,22 @@ def test_the_list_of_one_file_by_its_short_name(
     result = PlainCliRunner().invoke(app, ["list-tests", "test_digest.py"])
     assert result.exit_code == 0, result.output
     assert result.stdout and all("test_digest.py::" in x for x in result.stdout.splitlines())
+
+
+@pytest.mark.parametrize("folder", ["", "testcases/"])
+@pytest.mark.parametrize("rest", ["", "::TestSHA3Digest::test_sha3_abc[SHA3_256]"])
+def test_a_moved_file_is_found_from_any_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, rest: str
+) -> None:
+    """An ID of an older report begins with testcases/, and there is no such folder here."""
+    monkeypatch.chdir(tmp_path)
+    said = StringIO()
+    (found,) = follow_moved_targets([f"{folder}test_sha3.py{rest}"], console=Console(file=said))
+    file, _, name = found.partition("::")
+    assert Path(file).is_file() and PurePath(file).parts[-3:] == (
+        "testcases",
+        "digest",
+        "test_sha3.py",
+    )
+    assert name == rest.removeprefix("::")
+    assert "Moved test file" in said.getvalue()
