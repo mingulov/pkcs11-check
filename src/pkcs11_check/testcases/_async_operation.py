@@ -48,6 +48,7 @@ from pkcs11_check.testcases._genuine_step import step_accepted
 from pkcs11_check.testcases._probes.runner import (
     HUNG_PROBE_TIMEOUT_SECONDS,
     default_probe_timeout,
+    time_for_probes,
 )
 
 ASYNCHRONOUS = int(READ_WRITE | CKF_ASYNC_SESSION)
@@ -134,6 +135,16 @@ def _time_to_wait(function: str) -> int:
         return 1
     limit = default_probe_timeout()
     return min(limit, HUNG_PROBE_TIMEOUT_SECONDS) if _never_ended else limit
+
+
+def _time_to_wait_for_all(functions: Sequence[str]) -> float:
+    """Seconds for calls that a module may do one after the other.
+
+    That is the time of each of them, as far as the test has it, but never less than for one.
+    """
+    limits = [_time_to_wait(function) for function in functions] or [0]
+    left = time_for_probes()
+    return sum(limits) if left is None else min(sum(limits), max(*limits, left))
 
 
 def wait_for_all(
@@ -234,7 +245,7 @@ class Session:
             _record_about_result(call, "changed *pResult although it answered CKR_PENDING")
         if call.pending:
             _never_ended.add(call.function)
-            _never_ends(call, f"it was still pending after {limit} s")
+            _never_ends(call, f"it was still pending after {limit:.0f} s")
         if call.rv in (CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_NOT_SUPPORTED):
             _never_ends(call, f"C_AsyncComplete returned {ckr_name(call.rv)} for it")
         _judge_completed(call)
@@ -262,15 +273,26 @@ class Session:
         """Call ``function`` and wait until it is complete."""
         return self.finish(self.start(function, *args, output=output, keep=keep))
 
-    def last_answer(self, function: str) -> int:
-        """What C_AsyncComplete tells in the end about ``function``, which should not succeed."""
-        result = CK_ASYNC_DATA()
-        _kept.append(result)
-        rv, _unchanged = wait_for(self.raw, self.sh, function, result, _time_to_wait(function))
+    def ask_about_ended(self, function: str, output: Output | None) -> tuple[Call, bool]:
+        """What C_AsyncComplete tells in the end about a call that should be over.
+
+        ``output`` is the buffer of the call. Also returns whether it was ever pending. Only the
+        fields of a result are judged here.
+        """
+        call = Call(function, int(CKR_PENDING), output)
+        call.result = CK_ASYNC_DATA()
+        _kept.append(call.result)
+        call.rv, _unchanged = wait_for(self.raw, self.sh, function, call.result, 0)
+        waited = call.pending
+        if waited:
+            limit = _time_to_wait(function)
+            call.rv, _unchanged = wait_for(self.raw, self.sh, function, call.result, limit)
         last_call.seen = last_call.work = None
-        if rv == CKR_PENDING:
+        if call.pending:
             _never_ended.add(function)
-        return rv
+        elif call.rv == CKR_OK:
+            _judge_completed(call)
+        return call, waited
 
     def join(self, function: str, number: int, output: Output) -> Call:
         """C_AsyncJoin. The call is pending if the module took the identifier ``number``.
@@ -317,7 +339,7 @@ def wait_in_turn(calls: Sequence[tuple[Session, Call]]) -> list[Callable[[], obj
     for _session, call in pending:
         call.result = CK_ASYNC_DATA() if call.wants_result else None
         _kept.append(call.result)
-    limit = max((_time_to_wait(call.function) for _session, call in pending), default=0)
+    limit = _time_to_wait_for_all([call.function for _session, call in pending])
     answers = wait_for_all(
         [(session.raw, session.sh, call.function, call.result) for session, call in pending], limit
     )

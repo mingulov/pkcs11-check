@@ -37,7 +37,13 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     told_attribute,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, refusal_name
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_undefined_ckr,
+    refusal_name,
+)
 from pkcs11_check.raw.types_std import (
     CK_INFO,
     CK_SLOT_ID,
@@ -460,14 +466,30 @@ def _where_the_iterator_stops(raw: Any, target: int) -> str | None:
 
     None if it gets there, or the call at which it does not and what that answered.
     """
+
+    def ask(function: str, *args: Any) -> int:
+        rv = int(getattr(raw, function)(*args))
+        if is_undefined_ckr(rv):
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label=f"{function} of a token iterator",
+                operation=function,
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=rv,
+                summary=f"{function} returned the undefined CK_RV {ckr_name(rv)}",
+            )
+        return rv
+
     info = CK_INFO()
-    rv = int(raw.C_GetInfo(byref(info)))
+    rv = ask("C_GetInfo", byref(info))
     if rv != CKR_OK:
         return f"C_GetInfo returned {ckr_name(rv)}, so the client skips the module"
 
     unknown = int(CK_UNAVAILABLE_INFORMATION)
     count = CK_ULONG(unknown)
-    rv = int(raw.C_GetSlotList(1, None, byref(count)))
+    rv = ask("C_GetSlotList", 1, None, byref(count))
     if rv != CKR_OK:
         return f"C_GetSlotList for the count returned {ckr_name(rv)}, so the client gives up"
     capacity = count.value
@@ -479,7 +501,7 @@ def _where_the_iterator_stops(raw: Any, target: int) -> str | None:
     # never looks like the target.
     unwritten = unknown ^ target
     slots = (CK_SLOT_ID * (capacity + 1))(*[unwritten] * (capacity + 1))
-    rv = int(raw.C_GetSlotList(1, slots, byref(count)))
+    rv = ask("C_GetSlotList", 1, slots, byref(count))
     found = f"with room for {capacity} slots returned {ckr_name(rv)} and the count {count.value}"
     if rv != CKR_OK:
         return f"C_GetSlotList {found}, so the client gives up"
@@ -493,7 +515,7 @@ def _where_the_iterator_stops(raw: Any, target: int) -> str | None:
         ("C_GetSlotInfo", CK_SLOT_INFO()),
         ("C_GetTokenInfo", CK_TOKEN_INFO()),
     ):
-        rv = int(getattr(raw, function)(target, byref(answer)))
+        rv = ask(function, target, byref(answer))
         if rv != CKR_OK:
             return f"{function} returned {ckr_name(rv)}, so the client skips the slot"
     return None
@@ -504,7 +526,8 @@ def test_token_iterator_reaches_the_token(p11_module_session: RawSession) -> Non
 
     p11_kit_iter_next asks each of these calls once and does not try again, also if the number
     of slots changes between the two calls of C_GetSlotList, which the standard expects. So a
-    lookup that ends early is a note about this client and no failure. It passes without a note
+    lookup that ends early is a note about this client and no failure, unless the module gives a
+    code that the standard does not know. It passes without a note
     if the client gets the token. A session, a login or an object is not part of this.
     """
     rs = p11_module_session

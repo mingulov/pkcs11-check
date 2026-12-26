@@ -410,6 +410,19 @@ def test_each_refusal_ends_the_iterator(refused: str, told: str) -> None:
     assert raw.calls == ITERATOR[: ITERATOR.index(refused) + 1]
 
 
+@pytest.mark.parametrize("asked", ITERATOR)
+def test_a_code_that_the_standard_does_not_know_is_a_failure(asked: str) -> None:
+    session: Any = SimpleNamespace(raw=Slots(3, 7, **{asked: 0x12345}), slot_id=7)
+    assert outcome(tcc.test_token_iterator_reaches_the_token, session) == "fail"
+    (record,) = classification.get_records()
+    function = asked if asked.startswith("C_") else "C_GetSlotList"
+    assert (record.operation, record.outcome) == (function, "fail")
+    # A vendor code is defined, so it stays a note.
+    classification.clear()
+    vendor = Slots(3, 7, **{asked: int(ck.CKR_VENDOR_DEFINED) + 1})
+    assert iterate(vendor, 7) is not None
+
+
 def _changed(count: int | None, ids: tuple[int, ...], **state: Any) -> Slots:
     raw = Slots(*ids)
     raw.count = count

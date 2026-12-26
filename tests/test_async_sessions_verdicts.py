@@ -261,6 +261,9 @@ _FAULTS: list[tuple[str, Callable[..., None], tuple[Any, ...], tuple[str, str, s
     ("cancels_nothing", _CANCELED, (False,), (_LIFE, "C_SessionCancel", _FAIL)),
     ("cancels_nothing", _CANCELED, (True,), (_LIFE, "C_SessionCancel", _FAIL)),
     ("cancel_forgets_the_id", _CANCELED, (True,), (_LIFE, "C_SessionCancel", _FAIL)),
+    ("cancels_everywhere", _TWO, (), (_LIFE, "C_SessionCancel", _FAIL)),
+    ("done_before_cancel", _CANCELED, (False,), ("honest_deviation", "C_SessionCancel", _XFAIL)),
+    ("done_before_cancel", _CANCELED, (True,), ("honest_deviation", "C_SessionCancel", _XFAIL)),
     ("cancel_leaves_it_active", _CANCELED, (False,), (_LIFE, "C_SessionCancel", _FAIL)),
     ("cancel_other_code", _CANCELED, (False,), ("nonspec_reject", "C_SessionCancel", _XFAIL)),
     ("writes_after_cancel", _CANCELED, (False,), (_LIFE, "C_Digest", _FAIL)),
@@ -312,6 +315,7 @@ def test_the_digests_of_two_sessions_run_together(monkeypatch: pytest.MonkeyPatc
         return complete(sh, name, result)
 
     monkeypatch.setattr(token, "C_AsyncComplete", spy)
+    monkeypatch.setattr(token, "available_function_names", set)  # no round with a cancel
     assert _run(monkeypatch, _TWO, token) == []
     first, second = sorted(set(asked))
     assert asked == [second, first] * 2 + [first, second] * 2
@@ -366,6 +370,116 @@ def test_a_cancel_that_fails_proves_nothing(
     with pytest.raises(pytest.skip.Exception, match="CKR_FUNCTION_NOT_SUPPORTED"):
         _run(monkeypatch, test, token, *args)
     assert set(token.sessions) == {1}
+
+
+@pytest.mark.parametrize("identified", [False, True])
+@pytest.mark.parametrize(
+    ("fault", "verdict"),
+    [
+        ("wrong_when_pending", ("wrong_result", "C_Digest", _FAIL)),
+        ("writes_after_cancel", (_LIFE, "C_Digest", _FAIL)),
+        ("cancel_leaves_it_active", (_LIFE, "C_SessionCancel", _FAIL)),
+    ],
+)
+def test_work_that_ended_before_the_cancel_excuses_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, fault: str, verdict: tuple[str, str, str], identified: bool
+) -> None:
+    found = _run(monkeypatch, _CANCELED, AsyncToken("done_before_cancel", fault), identified)
+    assert verdict in found
+
+
+def test_a_result_that_comes_at_once_after_a_cancel_is_explained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run(monkeypatch, _CANCELED, AsyncToken("done_before_cancel"), False)
+    (record,) = classification.get_records()
+    assert "may have ended before the cancel" in record.summary
+    assert "may already have freed the buffer" in record.summary
+
+
+def test_a_buffer_that_is_filled_only_after_the_cancel_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result is right and comes at once, but the client may have freed the buffer."""
+    found = _run(monkeypatch, _CANCELED, AsyncToken("cancels_nothing", questions=0), False)
+    assert (_LIFE, "C_Digest", _FAIL) in found
+
+
+@pytest.mark.parametrize(("test", "args"), [(_CANCELED, (True,)), (_TAKE_OVER, ())])
+def test_a_module_without_identifiers_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], args: tuple[Any, ...]
+) -> None:
+    with pytest.raises(pytest.skip.Exception, match="C_AsyncGetID returns CKR_FUNCTION_NOT_SUPP"):
+        _run(monkeypatch, test, AsyncToken("id_unsupported"), *args)
+    assert classification.get_records() == []
+
+
+class _OneAfterTheOther(AsyncToken):
+    """A correct module: a digest takes ``need`` seconds, and the next starts when it is fetched."""
+
+    def __init__(self, need: float) -> None:
+        super().__init__(pending=lambda function: function == "C_Digest")
+        self.need = need
+        self.queue: list[int] = []
+        self.end = 0.0
+
+    def C_Digest(self, sh: int, *args: Any) -> int:  # noqa: N802
+        rv = super().C_Digest(sh, *args)
+        if not self.queue:
+            self.end = _async_operation._clock() + self.need
+        self.queue.append(sh)
+        return rv
+
+    def C_SessionCancel(self, sh: int, flags: int) -> int:  # noqa: N802
+        self.queue.remove(sh)
+        return super().C_SessionCancel(sh, flags)
+
+    def C_AsyncComplete(self, sh: int, name: Any, result: Any) -> int:  # noqa: N802
+        work = self.sessions[sh].works.get("C_Digest")
+        if work is not None:
+            now = _async_operation._clock()
+            work.questions = 0 if self.queue[0] == sh and now >= self.end else 1
+            if not work.questions:
+                self.queue.pop(0)
+                self.end = now + self.need
+        return super().C_AsyncComplete(sh, name, result)
+
+
+@pytest.mark.parametrize("need", [1, 35, 55])
+def test_two_sessions_may_be_served_one_after_the_other(
+    monkeypatch: pytest.MonkeyPatch, need: float
+) -> None:
+    assert _run(monkeypatch, _TWO, _OneAfterTheOther(need)) == []
+
+
+@pytest.mark.parametrize(("left", "waited"), [(None, 120), (500.0, 120), (80.0, 80), (5.0, 60)])
+def test_the_wait_for_two_calls_ends_with_the_time_of_the_test(
+    monkeypatch: pytest.MonkeyPatch, left: float | None, waited: int
+) -> None:
+    """The sum of both limits, or what is left, but never less than for one call."""
+    monkeypatch.setattr(_async_operation, "time_for_probes", lambda: left)
+    before = _async_operation._clock()
+    token = AsyncToken("never_ends", pending=lambda function: function == "C_Digest")
+    assert set(_run(monkeypatch, _TWO, token)) == {(_LIFE, "C_Digest", _FAIL)}
+    assert round(_async_operation._clock() - before) == waited
+
+
+@pytest.mark.parametrize("skipped", [0, 1])
+def test_a_skip_for_one_session_does_not_cover_the_other(
+    monkeypatch: pytest.MonkeyPatch, skipped: int
+) -> None:
+    deliver = tests.Operation.deliver
+    calls: list[object] = []
+
+    def skip_one(*args: Any) -> Any:
+        calls.append(args)
+        if len(calls) - 1 == skipped:
+            pytest.skip("a policy")
+        return deliver(*args)
+
+    monkeypatch.setattr(tests.Operation, "deliver", skip_one)
+    found = _run(monkeypatch, _TWO, AsyncToken("wrong_when_pending"))
+    assert found == [("wrong_result", "C_Digest", _FAIL)]
 
 
 class _OtherSizes(AsyncToken):
