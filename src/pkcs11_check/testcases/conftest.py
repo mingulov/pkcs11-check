@@ -7,7 +7,6 @@ collection-safe capability manifest before test setup.
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -21,7 +20,7 @@ if TYPE_CHECKING:
 from pkcs11_check import classification as _classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
-from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import destroy_quietly, observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
@@ -122,6 +121,18 @@ from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
 from pkcs11_check.testcases._key_strength import KeyStrength
+
+# Re-exported, so that `from ...conftest import skip_unless_mechanism` still works; new
+# tests import these from _mechanism_requirements.
+from pkcs11_check.testcases._mechanism_requirements import (
+    needs_mechanism as needs_mechanism,
+)
+from pkcs11_check.testcases._mechanism_requirements import (
+    skip_unless_mechanism as skip_unless_mechanism,
+)
+from pkcs11_check.testcases._mechanism_requirements import (
+    skip_unless_mechanism_flag as skip_unless_mechanism_flag,
+)
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._probes.runner import set_test_timeout
 
@@ -423,55 +434,6 @@ def skip_if_data_objects_unsupported(rs: Any) -> None:
     finally:
         if handle:
             destroy_quietly(rs.raw, rs.sh, handle)
-
-
-def needs_mechanism(name: str) -> Callable[[Any], Any]:
-    """Decorator that skips the test if the mechanism is not supported."""
-
-    def decorator(func: Any) -> Any:
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            rs = kwargs.get("p11_raw_session")
-            if rs is not None and not rs.has_mechanism(name):
-                pytest.skip(f"{name} not supported")
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
-
-
-def skip_unless_mechanism(rs: Any, name: str) -> None:
-    if not rs.has_mechanism(name):
-        pytest.skip(f"{name} not supported")
-
-
-def skip_unless_mechanism_flag(
-    rs: Any,
-    mechanism: str | int,
-    flag: int,
-    *,
-    on_missing_flag: Callable[[str, int, int], None] | None = None,
-) -> None:
-    """Skip the test unless *mechanism* advertises *flag* in C_GetMechanismInfo.
-
-    A missing operation flag is the module declaring it does not expose that
-    operation for that mechanism -- a genuine capability absence, the one
-    sanctioned skip category. The metadata deviation itself is recorded once by
-    test_mech_flags.py::test_expected_flags_present.
-    """
-    if rs.has_mechanism_flag(mechanism, flag):
-        return
-    from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-
-    name = (
-        MECHANISM_NAMES.get(int(mechanism), str(mechanism))
-        if isinstance(mechanism, int)
-        else mechanism
-    )
-    if on_missing_flag is not None and isinstance(mechanism, int):
-        on_missing_flag(name, int(mechanism), flag)
-    pytest.skip(f"Mechanism {name} lacks required capability {mechanism_flag_name(flag)}")
 
 
 def resolve_mechanism_or_skip(name: str) -> CKM:
