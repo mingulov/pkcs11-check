@@ -730,6 +730,22 @@
       "reassess": false,
       "release": "0.4.0",
       "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_x3dh.py::TestX3DH::test_x3dh_initialize_mechanism_check",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_x3dh.py::TestX3DH::test_x3dh_initialize_derive_generic_secret calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
+    },
+    {
+      "new": [],
+      "old": "testcases/test_x3dh.py::TestX3DH::test_x3dh_respond_mechanism_check",
+      "reason": "only looked whether the module lists the mechanism; testcases/test_x3dh.py::TestX3DH::test_x3dh_respond_derive_generic_secret calls it and judges the answer",
+      "reassess": false,
+      "release": "0.4.0",
+      "type": "retire"
     }
   ],
   "schema": 1

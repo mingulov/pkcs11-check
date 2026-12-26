@@ -86,6 +86,7 @@ from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
 from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.ckr import _object_policy as _qc4
 from pkcs11_check.testcases.ckr._malformed_attrs import (
@@ -666,8 +667,13 @@ class TestCopyObjectErrors:
     def test_copy_destroyed_handle(self, p11_raw_session: Any) -> None:
         """Copy destroyed object -> CKR_OBJECT_HANDLE_INVALID."""
         rs = p11_raw_session
-        key = gen_aes_key_or_xfail(rs, 128)
+        label = new_label()
+        key = gen_aes_key_or_xfail(rs, 128, attrs={CKA_LABEL: label})
         destroy_rv = rs.raw.C_DestroyObject(rs.sh, key)
+        if destroy_rv == CKR_OK and not is_free_or_ours(
+            rs.raw, rs.sh, key, (label,), "a destroyed key"
+        ):
+            return
         tmpl = template(attr_bytes(CKA_LABEL, b"ckr-copy-result"))
         new_handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CopyObject(

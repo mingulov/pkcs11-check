@@ -73,7 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
-from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._usable_sizes import RSA, SizedKey
 
 _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases"
 
@@ -3482,7 +3482,7 @@ def test_order_always_auth_clean_malformed_exponent_fails_despite_marked_modulus
     """
     from pkcs11_check.testcases import test_always_authenticate as aa
 
-    modulus_size = rsa_len()
+    modulus_size = 256
     modulus_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(modulus_size))
     exponent_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(9))
     specs = [
@@ -3513,7 +3513,7 @@ def test_order_always_auth_clean_malformed_exponent_fails_despite_marked_modulus
     with pytest.raises(Failed, match="public-key readback is malformed"):
         aa._qc10b_verify_rsa_signature(
             SimpleNamespace(raw=raw, sh=1),
-            7,
+            SizedKey(7, RSA, 2048),
             b"msg",
             b"s" * modulus_size,
             label="order probe",
@@ -3722,7 +3722,7 @@ def test_order_always_auth_wellformed_exponent_still_yields_on_marked_modulus() 
     """Control: no clean malformation, the unreadable material still yields."""
     from pkcs11_check.testcases import test_always_authenticate as aa
 
-    modulus_size = rsa_len()
+    modulus_size = 256
     exponent_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(3))
     specs = [
         (CKA_MODULUS, modulus_size, None),
@@ -3751,7 +3751,7 @@ def test_order_always_auth_wellformed_exponent_still_yields_on_marked_modulus() 
     with pytest.raises(XFailed, match="attribute value unproved"):
         aa._qc10b_verify_rsa_signature(
             SimpleNamespace(raw=raw, sh=1),
-            7,
+            SizedKey(7, RSA, 2048),
             b"msg",
             b"s" * modulus_size,
             label="order control",

@@ -63,7 +63,7 @@ class TestSignRecover:
         try:
             # Pad data to the length of the modulus for raw RSA.
             # Layout: 0x00 0x01 || PS (0xff bytes) || 0x00 || M
-            data = b"\x00\x01" + (b"\x00" + b"SignRecover data").rjust(rsa_len() - 2, b"\xff")
+            data = b"\x00\x01" + (b"\x00" + b"SignRecover data").rjust(rsa_len(priv) - 2, b"\xff")
             try:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             except NotImplementedError:
@@ -71,7 +71,7 @@ class TestSignRecover:
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key="CKM_RSA_X_509:sign-recover"):
                     return
-            assert len(sig) == rsa_len(), f"Unexpected signature length: {len(sig)}"
+            assert len(sig) == rsa_len(priv), f"Unexpected signature length: {len(sig)}"
 
             try:
                 ok, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
@@ -100,7 +100,7 @@ class TestSignRecover:
         pub, priv = _rsa_x509_keypair(rs)
         try:
             # Build a valid PKCS#1 raw-RSA padded block (same layout as roundtrip test)
-            data = b"\x00\x01" + (b"\x00" + b"SignRecover data").rjust(rsa_len() - 2, b"\xff")
+            data = b"\x00\x01" + (b"\x00" + b"SignRecover data").rjust(rsa_len(priv) - 2, b"\xff")
             try:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             except NotImplementedError:

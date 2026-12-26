@@ -18,8 +18,6 @@ _BROAD_JOBS = {
 #: No ``faulthandler_timeout``: its watchdog reads frames without the GIL and can crash a
 #: busy test, which a test with a longer limit of its own is after 50 s.
 _PARALLEL = "-n 2 --dist=loadfile --max-worker-restart=0"
-#: Lanes that run the suite in two parts side by side. macOS runners are scarce: one job.
-_IN_PARTS = ("meta-tests", "meta-tests-ascii-locale", "smoke-windows")
 _PART = "--ci-part=${{ matrix.part }}/2"
 _WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
 
@@ -59,16 +57,11 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
 
     command = f"uv run pytest tests/ {verbosity} --tb=short --timeout=60 -o addopts= {_PARALLEL}"
     later = job["steps"][job["steps"].index(step) + 1 :]
-    if lane in _IN_PARTS:
-        # Every part runs, whatever the other does; what follows the suite runs once.
-        # On Linux one after the other: together they take no longer than one part on Windows.
-        limit = {} if lane == "smoke-windows" else {"max-parallel": 1}
-        assert job["strategy"] == {"fail-fast": False, **limit, "matrix": {"part": [1, 2]}}
-        assert all(other.get("if") == "matrix.part == 1" for other in later)
-        command = f"{command} {_PART}"
-    else:
-        assert "strategy" not in job
-        assert all("if" not in other for other in later)
+    # Two parts side by side, and each runs whatever the other does; what follows the suite
+    # runs once.
+    assert job["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2]}}
+    assert all(other.get("if") == "matrix.part == 1" for other in later)
+    command = f"{command} {_PART}"
     assert all("if" not in other for other in job["steps"][: job["steps"].index(step)])
     assert step["run"].strip() in (
         command,

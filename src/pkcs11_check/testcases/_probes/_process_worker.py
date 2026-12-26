@@ -55,8 +55,8 @@ class NoTokenError(Exception):
 class Worker:
     """An application with one session."""
 
-    def __init__(self, raw: Any, slot: int | None, pin: bytes) -> None:
-        self._raw, self._wanted_slot, self._pin = raw, slot, pin
+    def __init__(self, raw: Any, slot: int | None, pin: bytes, tag: str = "") -> None:
+        self._raw, self._wanted_slot, self._pin, self._tag = raw, slot, pin, tag
         self._slot = self._session = 0
 
     def answer(self, command: str, *args: Any) -> dict[str, Any]:
@@ -133,6 +133,7 @@ class Worker:
     def do_own_objects(self, rounds: int, seconds: float) -> list[str]:
         """Make a token object, find exactly this one, and remove it. Returns some names."""
         objects = TokenObjects(self._raw, self._slot, _FLAGS, self._session, Seen())
+        objects.tag = self._tag
         try:
             self._repeat(rounds, seconds, lambda: objects.work(self._session, 1))
         except (WrongError, RefusedError):
@@ -153,10 +154,10 @@ class Worker:
 
 
 class Current:
-    """The call that runs, and since when."""
+    """The call that runs, since when, and what the longest one took."""
 
     def __init__(self, raw: Any) -> None:
-        self.name, self.since = "", 0.0
+        self.name, self.since, self.longest = "", 0.0, 0.0
         passed_on = raw._call
 
         def watched(name: str, *args: Any) -> Any:
@@ -165,6 +166,7 @@ class Current:
                 return passed_on(name, *args)
             finally:
                 self.name = ""
+                self.longest = max(self.longest, time.monotonic() - self.since)
 
         raw._call = watched
 
@@ -181,7 +183,8 @@ def main() -> None:
     params = ProbeParams.load(sys.argv[1])
     raw = RawPKCS11.from_lib(params.module_path, interface=params.interface or "auto")
     current = Current(raw)
-    worker = Worker(raw, params.slot_id, os.environ["_P11CHECK_PIN"].encode())
+    pin, tag = os.environ["_P11CHECK_PIN"].encode(), str(params.extra.get("tag", ""))
+    worker = Worker(raw, params.slot_id, pin, tag)
     commands: queue.SimpleQueue[list[Any]] = queue.SimpleQueue()
 
     def listen() -> None:
@@ -200,7 +203,7 @@ def main() -> None:
         command = commands.get()
         if command == ["quit"]:
             return
-        _say(worker.answer(*command))
+        _say(worker.answer(*command) | {"longest": current.longest})
 
 
 if __name__ == "__main__":

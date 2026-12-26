@@ -194,6 +194,7 @@ def _run_copy_destroyed(monkeypatch: pytest.MonkeyPatch, *, destroy_rv: int, cop
     raw = SimpleNamespace(
         C_DestroyObject=lambda *_a, **_k: int(destroy_rv),
         C_CopyObject=_copy,
+        C_GetAttributeValue=lambda *_a: int(CKR_OBJECT_HANDLE_INVALID),
     )
     test_ckr_object.TestCopyObjectErrors().test_copy_destroyed_handle(
         SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda n: True)

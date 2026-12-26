@@ -57,6 +57,9 @@ from pkcs11_check.testcases._usable_sizes import (
     RSA,
     SIZES,
     SLH_DSA,
+    key_size,
+    remember_size,
+    sized,
     with_usable_size,
 )
 
@@ -226,7 +229,7 @@ def gen_rsa_keypair(
             )
 
         templates = recipes.describe_request(public_attrs, private_attrs)
-        asked = (needs, usage.value, templates)
+        asked = (needs and needs.name, usage.value, templates)
         discard = discard_with(raw, session)
         return with_usable_size(RSA, bits, generate_size, asked=asked, discard=discard)[1]
 
@@ -241,7 +244,7 @@ def gen_rsa_keypair(
         )
 
     if needs is None:
-        return usual()
+        return sized(RSA, bits, usual())
     public_uses, private_uses = recipes.rsa_usage_attrs(usage)
 
     def generate(public: Attrs, private: Attrs) -> KeyPair:
@@ -249,7 +252,7 @@ def gen_rsa_keypair(
             raw, session, bits, usage=RSAUsage(0), public_attrs=public, private_attrs=private
         )
 
-    return generate_for_use(
+    pair = generate_for_use(
         int(CKM_RSA_PKCS_KEY_PAIR_GEN),
         needs,
         {**public_uses, **(public_attrs or {})},
@@ -257,6 +260,7 @@ def gen_rsa_keypair(
         generate,
         usual,
     )
+    return sized(RSA, bits, pair)
 
 
 _PQC_KINDS = {
@@ -276,7 +280,7 @@ def gen_pqc_keypair(
 ) -> KeyPair:
     """An ML-DSA, ML-KEM or SLH-DSA pair of ``parameter_set``, or of a set that the token has.
 
-    ``expected_size`` tells which set it is.
+    ``_usable_sizes.key_size`` tells which set it is.
     """
 
     def generate(each: int) -> KeyPair:
@@ -298,12 +302,22 @@ def gen_pqc_keypair(
 
 
 def with_usable_curve(
-    raw: Any, session: int, generate: Callable[[bytes], KeyPair], asked: object
+    raw: Any,
+    session: int,
+    generate: Callable[[bytes], KeyPair],
+    asked: object,
+    *,
+    partner: int = 0,
 ) -> KeyPair:
     """What ``generate`` gives for the parameters of P-256, or else of P-384 or P-521.
 
     ``asked`` as in ``with_usable_size``. ``_ec_export.nist_curve`` tells the curve.
+    With ``partner``, a key of another pair, it is the curve of that one and no other: the two
+    can agree on a secret only then.
     """
+    if partner:
+        curve = key_size(EC, partner)
+        return remember_size(EC, curve, generate(encode_named_curve_parameters(curve)), asked)
     return with_usable_size(
         EC,
         SIZES[EC][0],
@@ -320,14 +334,18 @@ def gen_nist_keypair(
     private_attrs: Attrs | None = None,
     *,
     needs: KeyUse | None = None,
+    partner: int = 0,
 ) -> KeyPair:
-    """`gen_ec_keypair` on P-256, or on another NIST curve that the token has."""
+    """`gen_ec_keypair` on P-256, or on another NIST curve that the token has.
+
+    ``partner`` as in ``with_usable_curve``.
+    """
 
     def generate(curve_oid: bytes) -> KeyPair:
         return gen_ec_keypair(raw, session, curve_oid, public_attrs, private_attrs, needs=needs)
 
-    asked = (needs, recipes.describe_request(public_attrs, private_attrs))
-    return with_usable_curve(raw, session, generate, asked)
+    asked = (needs and needs.name, recipes.describe_request(public_attrs, private_attrs))
+    return with_usable_curve(raw, session, generate, asked, partner=partner)
 
 
 def discard_with(raw: Any, session: int) -> Callable[[KeyPair], None]:

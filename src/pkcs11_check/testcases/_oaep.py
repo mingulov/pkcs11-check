@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 from pkcs11_check.raw.pack import PackedMechanism, mech_oaep
 from pkcs11_check.raw.recipes import decrypt_single, encrypt_single
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
@@ -21,7 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKM_SHA_1,
 )
-from pkcs11_check.testcases._usable_sizes import OAEP, with_usable_size
+from pkcs11_check.testcases._usable_sizes import OAEP, RSA, key_size, with_usable_size
 
 
 class Oaep(NamedTuple):
@@ -46,7 +47,7 @@ def _with(hash_mechanism: int) -> Oaep:
 
 
 def with_usable_oaep[Made](
-    use: Callable[[Oaep], Made], *, asked: object = None, confirm: bool = True
+    use: Callable[[Oaep], Made], *, asked: object, confirm: bool = True
 ) -> tuple[Oaep, Made]:
     """What ``use`` gives with SHA-1, or with SHA-256 if the token refuses SHA-1.
 
@@ -64,8 +65,33 @@ def oaep_encrypt(rs: Any, public_key: int, data: bytes) -> tuple[Oaep, bytes]:
         lambda oaep: encrypt_single(
             rs.raw, rs.sh, public_key, CKM_RSA_PKCS_OAEP, data, mech_param=oaep.packed
         ),
-        asked="encryption",
+        asked=("encryption", len(data), key_size(RSA, public_key)),
     )
+
+
+def oaep_for(rs: Any, public_key: int) -> Oaep:
+    """The parameters for a test that sends ciphertexts which are not meant to open.
+
+    A refusal of the hash function would answer each of them, so one encryption asks first.
+    """
+    try:
+        return oaep_encrypt(rs, public_key, b"\x00")[0]
+    except CkrAssertionError:  # audit-ok: only chooses the hash; the test judges what follows
+        return _with(CKM_SHA_1)
+
+
+def with_usable_param[Made](
+    mechanism: int,
+    param: PackedMechanism | None,
+    use: Callable[[PackedMechanism | None], Made],
+    *,
+    asked: object,
+) -> tuple[PackedMechanism | None, Made]:
+    """``use`` with ``param``, or for CKM_RSA_PKCS_OAEP with the hash that the token takes."""
+    if mechanism != CKM_RSA_PKCS_OAEP:
+        return param, use(param)
+    oaep, made = with_usable_oaep(lambda each: use(each.packed), asked=asked)
+    return oaep.packed, made
 
 
 def oaep_decrypt(rs: Any, private_key: int, ciphertext: bytes, oaep: Oaep) -> bytes:

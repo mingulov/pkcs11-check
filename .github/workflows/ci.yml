@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 # The free plan gives the account 20 jobs at a time, for all repositories together. The runs
-# for a push or a pull request take at most 12: they wait in one queue, the three quick jobs
-# of a run come first, and the long ones start only if those pass (tests/test_ci_job_limit.py).
+# for a push or a pull request take at most 12: they wait in one queue, the quick jobs of a
+# run come first, and the long ones start only if those pass (tests/test_ci_job_limit.py).
 # The publish workflows and pypi-gate.yml are not in this queue and can run at the same time.
 # `queue: max` keeps waiting runs; by default a new run replaces a waiting one.
 concurrency:
@@ -38,12 +38,11 @@ jobs:
         run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   meta-tests:
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         part: [1, 2]
     # Some guards enumerate git-TRACKED files and skip where that is impossible (sdist
@@ -130,12 +129,11 @@ jobs:
     # quietly coercing C -> UTF-8 and hiding the very thing being tested; PYTHONUTF8=0 stops
     # PEP 540 UTF-8 mode doing the same. Verified to reproduce the original failure and to
     # pass once the encodings are explicit.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     runs-on: ubuntu-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         part: [1, 2]
     env:
@@ -194,17 +192,16 @@ jobs:
           uv run python scripts/check_smoke_results.py "$smoke"
 
   smoke-nss-arm64:
-    # TRIAL: native ARM64 execution against NSS softoken (apt-provided
-    # libnss3, no build). Module path resolved dynamically: the arch
-    # triplet differs per runner (aarch64 vs x86_64).
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    # Native ARM64 execution against NSS softoken. The current version comes from
+    # the Fedora 44 packages that .github/nss/fetch.sh pins; the older one is the
+    # libnss3 of Ubuntu, which many users have. Neither needs a build.
     runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
       - run: |
           attempt=0
-          until sudo apt-get update && sudo apt-get install -y libnss3; do
+          until sudo apt-get update && sudo apt-get install -y libnss3 rpm2cpio cpio; do
             attempt=$((attempt + 1))
             if [ "$attempt" -ge 5 ]; then exit 1; fi
             sleep 30
@@ -215,18 +212,31 @@ jobs:
         run: |
           dpkg-query -W -f='${Version}\n' libnss3
           dpkg -L libnss3 | grep '/libsoftokn3\.so$'
+      - name: Get the pinned NSS
+        run: bash .github/nss/fetch.sh "$HOME/nss"
       - name: NSS smoke (known findings deselected)
+        run: |
+          export LD_LIBRARY_PATH="$HOME/nss/usr/lib64"
+          MOD="$LD_LIBRARY_PATH/libsoftokn3.so"
+          strings "$MOD" | grep -m1 '^Version: NSS'
+          # The lists are shared with the windows-arm64 job.
+          cp .github/nss-smoke/arm64-deselected.txt /tmp/nss-smoke-disabled.txt
+          cat .github/nss-smoke/eddsa-deselected.txt >> /tmp/nss-smoke-disabled.txt
+          smoke="$(mktemp -d)/results.json"
+          P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
+            --module "$MOD" \
+            --slot 1 \
+            --timeout 60 \
+            --isolation auto \
+            --marker "not security" \
+            --match "test_encrypt or test_sign or test_digest" \
+            --output json --output-file "$smoke" || exit $?
+          uv run python scripts/check_smoke_results.py "$smoke"
+      - name: NSS smoke with the Ubuntu package (older version)
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
           dpkg -l libnss3 | tail -n 1
-          # The list is shared with the windows-arm64 job.
-          cp .github/nss-smoke/arm64-deselected.txt /tmp/nss-smoke-disabled.txt
-          # Ubuntu 26.04 ARM's libnss3 3.120 (2:3.120-1ubuntu2.2):
-          # these positive EdDSA C_Sign calls return CKR_ARGUMENTS_BAD instead of CKR_OK.
-          # Recheck on package upgrades; these exclusions belong only to this smoke lane.
-          if [ "$(dpkg-query -W -f='${Version}' libnss3:arm64)" = '2:3.120-1ubuntu2.2' ]; then
-            cat .github/nss-smoke/eddsa-deselected.txt >> /tmp/nss-smoke-disabled.txt
-          fi
+          cat .github/nss-smoke/nss-3.120-deselected.txt >> /tmp/nss-smoke-disabled.txt
           smoke="$(mktemp -d)/results.json"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
@@ -238,12 +248,13 @@ jobs:
             --output json --output-file "$smoke" || exit $?
           uv run python scripts/check_smoke_results.py "$smoke"
       - name: NSS slot 0 (mechanisms and functions that no other job has)
-        # Slot 0 needs no login. It has CDMF, MD2, the DES, RC2 and SEED MACs,
+        # Slot 0 needs no login. It has CDMF, MD2, the DES and RC2 MACs,
         # C_GetOperationState and the combined digest and cipher functions.
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/nss-smoke/slot0-deselected.txt
         run: |
-          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          export LD_LIBRARY_PATH="$HOME/nss/usr/lib64"
+          MOD="$LD_LIBRARY_PATH/libsoftokn3.so"
           tests=src/pkcs11_check/testcases
           results="$(mktemp -d)/results.json"
           uv run pkcs11-check test \
@@ -257,16 +268,14 @@ jobs:
             --isolation auto \
             --output json --output-file "$results" || exit $?
           uv run python scripts/check_smoke_results.py "$results"
-          uv run python scripts/check_run_floor.py "$results" 280
+          uv run python scripts/check_run_floor.py "$results" 270
 
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
     # tests/test_llp64_sim_census.py). Surfaces LLP64 value/layout premises in
-    # minutes instead of waiting for smoke-windows. Latency leg only, never
-    # ABI proof: smoke-windows below remains the sole real-DLL gate and does
-    # not depend on this job.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    # minutes instead of waiting for smoke-windows, which starts only if this
+    # passes. Never ABI proof: smoke-windows remains the sole real-DLL gate.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
@@ -283,7 +292,7 @@ jobs:
     # the ABI). uv installs the package normally, so the pytest plugin entry point
     # registers and the isolated `test` runner works natively -- unlike the Wine
     # src-only mount. SoftHSM2-for-Windows (disig portable) is the provider.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     runs-on: windows-latest
     # The suite runs in two parts side by side (tests/_ci_parts.py).
     strategy:
@@ -348,8 +357,13 @@ jobs:
     # macOS (arm64) portability proof: the framework meta-tests plus a real
     # Homebrew SoftHSM2 .dylib functional smoke. macOS is LP64, so the ctypes ABI
     # path matches Linux; this lane exercises the .dylib load + POSIX-on-Darwin code.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     runs-on: macos-latest
+    # The suite runs in two parts side by side (tests/_ci_parts.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -360,8 +374,9 @@ jobs:
       - name: Meta-test suite (macOS)
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
-        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts= -n 2 --dist=loadfile --max-worker-restart=0 --ci-part=${{ matrix.part }}/2
       - name: Install SoftHSM2 + provision a token
+        if: matrix.part == 1
         run: |
           brew install softhsm
           MODULE="$(brew --prefix)/lib/softhsm/libsofthsm2.so"
@@ -375,10 +390,12 @@ jobs:
           echo "P11_MODULE=$MODULE" >> "$GITHUB_ENV"
           echo "SOFTHSM2_CONF=$CONF" >> "$GITHUB_ENV"
       - name: doctor + info (macOS .dylib smoke)
+        if: matrix.part == 1
         run: |
           uv run pkcs11-check info   --module "$P11_MODULE"
           uv run pkcs11-check doctor --module "$P11_MODULE" --pin 1234
       - name: functional smoke (encrypt / sign / digest on macOS)
+        if: matrix.part == 1
         run: |
           # Strict clean functional subset -- any finding here is a real macOS issue.
           smoke="$(mktemp -d)/results.json"
@@ -414,13 +431,12 @@ jobs:
     # most key imports, so it shows tests that blame a correct but strict token.
     # Runs every test except the Wycheproof and ACVP vector files. TesseraHSM is
     # MIT licensed; it is built from a pinned commit and not published.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      TESSERA_COMMIT: 317884dbf6f27105ff9f5f55526670bc78530f07
+      TESSERA_COMMIT: 323a53da2e0a65ffd6374c8ff7aaccd1d77eebbe
     steps:
       - uses: actions/checkout@v6
         with:
@@ -470,7 +486,7 @@ jobs:
         env:
           P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
         run: |
-          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") test"
+          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
           grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
@@ -491,7 +507,7 @@ jobs:
     # parts together run every test, the vector files included, each on four
     # tokens at once. FreeHSM is Apache-2.0 licensed; it is built from a pinned
     # commit and not published. ubuntu-26.04 has the OpenSSL 3.5 it needs.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     permissions:
       contents: read
     runs-on: ubuntu-26.04
@@ -514,7 +530,7 @@ jobs:
             min-total: 11700
             min-passed: 7100
     env:
-      FREEHSM_COMMIT: 988f61d0d27af31739bd4a118c41ef90fa17265c
+      FREEHSM_COMMIT: ddd2167e557f965e0da2fa4d6ab82f733de13520
     steps:
       - uses: actions/checkout@v6
         with:
@@ -581,7 +597,6 @@ jobs:
     # NOT run here: every other test file. These files reach all the mechanisms that the
     # modules add; the vector files add none.
     # Nothing of the modules is published here.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
     permissions:
       contents: read
     # Has the ASP.NET Core 10 runtime that the BouncyHSM server needs.
@@ -655,7 +670,7 @@ jobs:
     # the MSYS2 packages. NOT run here: the meta tests that do not depend on the
     # platform (the other jobs run the whole suite; tests/_platform_files.py says which
     # files run), and every functional test outside the encrypt/sign/digest subset.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     runs-on: windows-11-arm
     timeout-minutes: 20
     env:
@@ -740,7 +755,7 @@ jobs:
     # struct and ffi meta tests (tests/_platform_files.py), then the SoftHSM2 smoke
     # run of smoke-softhsm2. NOT run here: the other meta tests and every functional
     # test outside the encrypt/sign/digest subset.
-    needs: [static, smoke-softhsm2, provider-profile-wheel]
+    needs: [static, smoke-softhsm2, provider-profile-wheel, windows-contracts, smoke-nss-arm64, provider-tessera, provider-released]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

@@ -23,6 +23,7 @@ from pkcs11_check.testcases import _ec_export
 from pkcs11_check.testcases import test_ecdh_extended as tee
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from pkcs11_check.testcases._ec_export import ConventionalECPoint, RawECPointFamily
+from pkcs11_check.testcases._usable_sizes import EC, SizedKey
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +74,7 @@ def test_p256_consumer_uses_explicit_curve_and_x962_normalization(
 
     monkeypatch.setattr(tee, "read_conventional_ec_point_or_xfail", _read)
 
-    result = tee._p256_point(_rs(), 7, mechanism=CKM_ECDH1_DERIVE)
+    result = tee._nist_point(_rs(), SizedKey(7, EC, "secp256r1"), mechanism=CKM_ECDH1_DERIVE)
 
     assert result == _p256_point(key)
     assert calls[0][0] == 7
@@ -93,7 +94,7 @@ def test_p256_consumer_normalizes_raw_and_wrapped_provider_points(
         lambda *_args, **_kwargs: {CKA_EC_POINT: provider_value},
     )
 
-    result = tee._p256_point(_rs(), 7, mechanism=CKM_ECDH1_DERIVE)
+    result = tee._nist_point(_rs(), SizedKey(7, EC, "secp256r1"), mechanism=CKM_ECDH1_DERIVE)
 
     assert result == point
     assert C.get_records() == []

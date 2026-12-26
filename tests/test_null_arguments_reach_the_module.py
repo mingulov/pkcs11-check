@@ -113,8 +113,11 @@ def test_the_module_gets_the_null_pointer(
     calls = tmp_path / "calls"
     assert _run(name, config, mode, monkeypatch, calls) == outcome
     function = _TESTS[name]
-    # The other calls are those of the setup, which give a buffer.
-    assert calls.read_text(encoding="utf-8").splitlines()[-1] == f"{function} NULL"
+    arrived = calls.read_text(encoding="utf-8").splitlines()
+    # The other calls are those of the setup, and those that ask afterwards whether the module
+    # still works. They give a buffer.
+    assert arrived.count(f"{function} NULL") == 1
+    assert all(call.endswith(" buffer") for call in arrived if call != f"{function} NULL")
     found = C.strongest_record(C.get_records())
     if outcome == "pass":
         assert found is None

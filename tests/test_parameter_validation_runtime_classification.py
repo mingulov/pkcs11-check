@@ -533,7 +533,7 @@ def test_invalid_point_crafting_preserves_form_and_is_locally_invalid(
     key = ec.derive_private_key(1, ec.SECP256R1()).public_key()
     selected = key.public_bytes(serialization.Encoding.X962, form)
 
-    crafted = pv.TestEcPointValidation._craft_invalid_point(selected, "off_curve")
+    crafted = pv.TestEcPointValidation._craft_invalid_point(selected, "off_curve", ec.SECP256R1())
 
     assert len(crafted) == len(selected)
     assert crafted[0] == selected[0]
@@ -636,10 +636,27 @@ def test_ecdh_negative_vectors_reach_mechanism_exactly(
     ]
     assert len(passed) == 1
     expected = (
-        pv.TestEcPointValidation._craft_invalid_point(selected, point_type)
+        pv.TestEcPointValidation._craft_invalid_point(selected, point_type, ec.SECP256R1())
         if point_type == "off_curve"
         else b"\x00"
         if point_type == "infinity"
         else selected[: len(selected) // 2]
     )
     assert passed[0] == expected
+
+
+def test_xts_identical_keys_are_tried_with_the_data_unit_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the mandatory parameter a correct module refuses before it looks at the key."""
+    lengths: list[int] = []
+
+    def encrypt(*_args: Any, mech_param: Any) -> bytes:
+        lengths.append(mech_param.byref()._obj.ulParameterLen)
+        raise CkrAssertionError("rejected", int(CKR_ATTRIBUTE_VALUE_INVALID))
+
+    monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(pv, "import_secret_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(pv, "encrypt_single", encrypt)
+    pv.TestXtsKeyValidation().test_xts_identical_keys(_session())
+    assert lengths == [16]

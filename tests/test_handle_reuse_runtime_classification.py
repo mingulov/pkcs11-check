@@ -2,13 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.types_std import CKR_MECHANISM_INVALID, CKR_OK
+from pkcs11_check import classification
+from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.raw.bootstrap import login_user, open_session
+from pkcs11_check.raw.types_std import (
+    CKA_LABEL,
+    CKR_MECHANISM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
+    CKU_USER,
+)
+from pkcs11_check.testcases import test_resource
+from pkcs11_check.testcases.ckr import test_ckr_object
 from pkcs11_check.testcases.security import test_handle_reuse
+from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule
 from tests._skip_assert import assert_skips
 
 
@@ -135,7 +148,9 @@ def test_double_destroy_unexpected_ckr_xfails(
         calls += 1
         return CKR_OK if calls == 1 else CKR_MECHANISM_INVALID
 
-    raw = SimpleNamespace(C_DestroyObject=_destroy)
+    raw = SimpleNamespace(
+        C_DestroyObject=_destroy, C_GetAttributeValue=lambda *_a: CKR_OBJECT_HANDLE_INVALID
+    )
     monkeypatch.setattr(
         test_handle_reuse,
         "gen_aes_key_or_xfail",
@@ -148,3 +163,65 @@ def test_double_destroy_unexpected_ckr_xfails(
         test_handle_reuse.TestHandleReuseAfterDestroy().test_double_destroy(
             _session("AES_KEY_GEN", raw=raw)
         )
+
+
+class _TakenAtOnce(HandleModule):
+    """Gives the number of a destroyed object to an object of somebody else at once."""
+
+    label = b"somebody else's key"
+
+    def C_DestroyObject(self, sh: int, handle: int) -> int:  # noqa: N802
+        found = self.objects.get(handle)
+        rv = super().C_DestroyObject(sh, handle)
+        if rv == CKR_OK and found is not None:
+            found.attributes[int(CKA_LABEL)] = self.label
+            self.objects[handle] = found
+        return rv
+
+
+def _logged_in(module: HandleModule) -> Any:
+    sh = open_session(module, SLOT, 6)
+    login_user(module, sh, int(CKU_USER), PIN)
+    return SimpleNamespace(
+        raw=module, sh=sh, slot_id=SLOT, has_mechanism=lambda name: name in MECHANISMS
+    )
+
+
+@pytest.fixture(autouse=True)
+def _clean() -> Iterator[None]:
+    clear_notes()
+    yield
+    clear_notes()
+    classification.clear()
+
+
+_CHANGING = {
+    "destroy": lambda rs: test_handle_reuse.TestHandleReuseAfterDestroy().test_double_destroy(rs),
+    "set": lambda rs: (
+        test_handle_reuse.TestHandleReuseAfterDestroy().test_set_attribute_after_destroy(rs)
+    ),
+    "copy": lambda rs: test_handle_reuse.TestHandleReuseAfterDestroy().test_copy_after_destroy(rs),
+    "resource": lambda rs: test_resource.TestUseAfterDestroy().test_double_destroy(rs),
+    "ckr": lambda rs: test_ckr_object.TestCopyObjectErrors().test_copy_destroyed_handle(rs),
+}
+
+
+@pytest.mark.parametrize("change", _CHANGING.values(), ids=_CHANGING)
+def test_an_object_that_has_the_number_now_is_not_changed(change: Any) -> None:
+    module = _TakenAtOnce()
+    rs = _logged_in(module)
+    change(rs)
+    assert [each.attributes[int(CKA_LABEL)] for each in module.objects.values()] == [module.label]
+    assert len(get_notes()) == 1 and "handle number reused" in get_notes()[0].description
+
+
+@pytest.mark.parametrize("change", _CHANGING.values(), ids=_CHANGING)
+def test_a_destroyed_object_that_still_works_is_a_failure(change: Any) -> None:
+    class Lives(HandleModule):
+        def C_DestroyObject(self, *_args: Any) -> int:  # noqa: N802
+            return int(CKR_OK)
+
+    module = Lives()
+    rs = _logged_in(module)
+    with pytest.raises(pytest.fail.Exception):
+        change(rs)

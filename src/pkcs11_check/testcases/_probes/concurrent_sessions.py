@@ -339,6 +339,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 threads=threads,
                 rounds=rounds,
                 seconds=seconds,
+                tag=str(extra.get("tag", "")),
             )
             _finish(raw, found)
             return

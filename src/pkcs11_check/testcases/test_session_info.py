@@ -153,7 +153,7 @@ class TestSessionInfo:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(128)),
+                attr_ulong(CKA_VALUE_LEN, aes_len(session_key_h)),
                 attr_bool(CKA_TOKEN, True),
             )
             mech = mech_simple(CKM_AES_KEY_GEN)

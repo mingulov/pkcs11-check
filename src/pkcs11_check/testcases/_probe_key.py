@@ -33,7 +33,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
-from pkcs11_check.testcases._usable_sizes import AES, with_usable_size
+from pkcs11_check.testcases._usable_sizes import AES, ML_KEM, sized, with_usable_size
 
 if TYPE_CHECKING:
     from pkcs11_check.testcases._probes.session import ProbeContext
@@ -99,7 +99,7 @@ def probe_ml_kem_keys(ctx: ProbeContext) -> tuple[int, int] | None:
             {CKA_ENCAPSULATE: True, CKA_TOKEN: False},
             {CKA_DECAPSULATE: True, CKA_TOKEN: False, CKA_EXTRACTABLE: False},
         ),
-        (0, 0),
+        sized(ML_KEM, CKP_ML_KEM_768, (0, 0)),  # its caller asks for the length
     )
 
 
