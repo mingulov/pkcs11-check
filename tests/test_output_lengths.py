@@ -277,7 +277,6 @@ _SOURCES = Path(recipes.__file__).parents[1] / "testcases"
 #: Files with such a slice, and why it is no silent cut.
 _CHECKED_ELSEWHERE = {
     "_probes/interface_requests.py": "prints the count, and the parent compares it",
-    "security/test_api_security.py": "not looked at yet: another change has this file",
 }
 
 
