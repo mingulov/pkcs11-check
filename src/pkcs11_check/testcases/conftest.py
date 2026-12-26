@@ -50,6 +50,8 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
     CKK_EC,
     CKK_RSA,
     CKM,
@@ -645,6 +647,22 @@ def skip_if_use_not_offered(rs: Any, exc: BaseException, mechanism: int, flag: i
     """
     if isinstance(exc, CkrAssertionError) and exc.rv in _OPERATION_NOT_OFFERED_RVS:
         skip_unless_mechanism_flag(rs, mechanism, flag)
+
+
+#: The flag by which C_GetMechanismInfo offers what each function starts.
+_FLAG_OF_START = {"C_EncryptInit": CKF_ENCRYPT, "C_DecryptInit": CKF_DECRYPT}
+
+
+def skip_if_start_not_offered(rs: Any, exc: BaseException, mechanism: int) -> None:
+    """`skip_if_use_not_offered` for an ``exc`` of a test that both encrypts and decrypts.
+
+    A mechanism may be there for signatures or for wrapping only. A refusal by any other
+    function is left to the caller.
+    """
+    if isinstance(exc, CkrAssertionError):
+        flag = _FLAG_OF_START.get(exc.called or exc.operation or "")
+        if flag is not None:
+            skip_if_use_not_offered(rs, exc, mechanism, int(flag))
 
 
 def skip_without_dual_operations(raw: Any, slot_id: int, function: str, why: str) -> None:

@@ -54,9 +54,11 @@ from pkcs11_check.raw.types_std import (
     CKA_PUBLIC_EXPONENT,
     CKA_SIGN,
     CKA_VERIFY,
+    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKF_SIGN,
     CKM_RSA_PKCS,
     CKM_SHA256_RSA_PKCS,
     CKR_BUFFER_TOO_SMALL,
@@ -79,7 +81,11 @@ from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import require_rsa_pair
-from pkcs11_check.testcases.conftest import fail_for_a_vendor_code, is_known_error
+from pkcs11_check.testcases.conftest import (
+    fail_for_a_vendor_code,
+    is_known_error,
+    skip_unless_mechanism_flag,
+)
 
 pytestmark = [pytest.mark.access]
 
@@ -314,6 +320,7 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("SHA256_RSA_PKCS not supported")
+        skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
         if _pin_bytes(p11_config) is None:
             pytest.skip("Requires PIN to test context-specific re-auth")
 
@@ -372,6 +379,7 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("SHA256_RSA_PKCS not supported")
+        skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
         pin = _pin_bytes(p11_config)
         if pin is None:
             pytest.skip("Requires PIN to test context-specific re-auth")
@@ -422,6 +430,7 @@ class TestAlwaysAuthenticateEnforcement:
             pytest.skip("RSA keygen not supported")
         if not rs.has_mechanism("SHA256_RSA_PKCS"):
             pytest.skip("SHA256_RSA_PKCS not supported")
+        skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
         pin = _pin_bytes(p11_config)
         if pin is None:
             pytest.skip("Requires PIN to test context-specific re-auth")
@@ -1895,6 +1904,7 @@ def _qc10b_require_sign_gates(rs: Any, p11_config: Any) -> bytes:
         pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not supported")
     if not rs.has_mechanism("SHA256_RSA_PKCS"):
         pytest.skip("CKM_SHA256_RSA_PKCS not supported")
+    skip_unless_mechanism_flag(rs, "SHA256_RSA_PKCS", int(CKF_SIGN))
     pin = _pin_bytes(p11_config)
     if pin is None:
         pytest.skip("Requires PIN to test context-specific re-auth")
@@ -1906,6 +1916,7 @@ def _qc10b_require_decrypt_gates(rs: Any, p11_config: Any) -> bytes:
     pin = _qc10b_require_sign_gates(rs, p11_config)
     if not rs.has_mechanism("RSA_PKCS"):
         pytest.skip("CKM_RSA_PKCS not supported")
+    skip_unless_mechanism_flag(rs, "RSA_PKCS", int(CKF_DECRYPT))
     return pin
 
 

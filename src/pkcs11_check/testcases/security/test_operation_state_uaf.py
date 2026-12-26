@@ -59,6 +59,7 @@ from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core.process_observation import termination_from_returncode
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKF_DECRYPT,
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -79,7 +80,7 @@ from pkcs11_check.testcases._subprocess_result import (
     PROCESS_DISPOSITION_REASONS,
     assert_subprocess_completed,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import classify_negative_rv, skip_unless_mechanism_flag
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash, judge_refused_setup
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess]
@@ -1403,6 +1404,7 @@ class TestDecryptRsaOperationStateUAF:
             pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not supported")
         if not rs.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
+        skip_unless_mechanism_flag(rs, "RSA_PKCS", int(CKF_DECRYPT))
 
         result = run_probe(
             "operation_state_uaf",

@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
     CKM_RSA_PKCS,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
@@ -56,6 +57,7 @@ from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_if_start_not_offered,
     skip_unless_mechanism_flag,
 )
 
@@ -113,6 +115,9 @@ class TestDecryptInitErrors:
                     actual=rv,
                     summary="Should have rejected AES key with RSA mechanism",
                 )
+            if rv == CKR_MECHANISM_INVALID:
+                # Without CKF_DECRYPT, or the mechanism, this says nothing about the key.
+                skip_unless_mechanism_flag(rs, "RSA_PKCS", int(CKF_DECRYPT))
             assert_ckr(CKR_DECRYPT["init_key_type_inconsistent"], rv, ckr_strict)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -278,6 +283,7 @@ class TestDecryptDataErrors:
             try:
                 with_usable_oaep(start, asked="decryption", confirm=False)
             except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                 rv = exc.rv
             if rv != CKR_OK:
                 # RSA_PKCS_OAEP is advertised but C_DecryptInit cleanly errored:

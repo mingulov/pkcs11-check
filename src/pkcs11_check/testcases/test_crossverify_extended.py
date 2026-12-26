@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_SENSITIVE,
     CKA_TOKEN,
+    CKF_ENCRYPT,
     CKG,
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA224,
@@ -81,6 +82,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_rsa_keypair_or_xfail,
     is_known_refusal,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -533,6 +535,7 @@ class TestRSAOAEPCrossVerify:
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("RSA-OAEP not supported")
+        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", int(CKF_ENCRYPT))
 
         pub, priv = _gen_readable_rsa_or_xfail(rs, 2048, label="RSA-OAEP cross-verify keygen")
         try:

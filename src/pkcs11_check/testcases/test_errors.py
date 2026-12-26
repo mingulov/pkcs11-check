@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_PAD,
@@ -439,6 +440,9 @@ class TestInvalidOperations:
             mech = mech_simple(CKM_RSA_PKCS)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), priv)
             if rv != CKR_OK:
+                if rv == CKR_MECHANISM_INVALID:
+                    # Without CKF_DECRYPT this refusal is not about the key or the data.
+                    skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_DECRYPT)
                 # Some modules reject decrypt on default-generated keys -- a
                 # clean rejection at init is acceptable; other clean codes xfail.
                 classify_negative_rv(

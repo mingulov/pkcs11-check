@@ -247,7 +247,7 @@ def _run_structured(
     classification.clear()
     compliance.clear_notes()
     tpo.TestRSAPaddingOracle().test_pkcs1v15_bleichenbacher_structured_oracle(
-        SimpleNamespace(raw=raw, sh=1), math.inf
+        SimpleNamespace(raw=raw, sh=1, has_mechanism_flag=lambda *_a: True), math.inf
     )
 
 

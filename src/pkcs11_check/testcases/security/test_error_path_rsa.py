@@ -13,6 +13,7 @@ from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_MODULUS,
+    CKF_DECRYPT,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_OK,
@@ -20,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
+from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
@@ -1220,6 +1222,7 @@ class TestRsaPkcsDecryptErrorPaths:
     def _run(self, p11_raw_session: Any, p11_config: Any, variant: str) -> None:
         if not p11_raw_session.has_mechanism("RSA_PKCS"):
             pytest.skip("CKM_RSA_PKCS not supported")
+        skip_unless_mechanism_flag(p11_raw_session, "RSA_PKCS", int(CKF_DECRYPT))
         _run_decrypt_probe(p11_config, mech="pkcs", variant=variant, context=variant)
 
     def test_rsa_pkcs_decrypt_random_ciphertext(
@@ -1244,6 +1247,7 @@ class TestRsaOaepDecryptErrorPaths:
     def _run(self, p11_raw_session: Any, p11_config: Any, variant: str) -> None:
         if not p11_raw_session.has_mechanism("RSA_PKCS_OAEP"):
             pytest.skip("CKM_RSA_PKCS_OAEP not supported")
+        skip_unless_mechanism_flag(p11_raw_session, "RSA_PKCS_OAEP", int(CKF_DECRYPT))
         _run_decrypt_probe(p11_config, mech="oaep", variant=variant, context=variant)
 
     def test_rsa_oaep_decrypt_random_ciphertext(

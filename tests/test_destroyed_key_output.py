@@ -205,7 +205,7 @@ def _outcome(
         return SimpleNamespace(returncode=0, stdout=out.getvalue(), stderr="")
 
     monkeypatch.setattr(uaf, "run_probe", run_probe)
-    rs = SimpleNamespace(has_mechanism=lambda _name: True)
+    rs = SimpleNamespace(has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True)
     config = SimpleNamespace(module="/module.so", slot=0)
     test, extra = _TESTS[name]
     C.clear()

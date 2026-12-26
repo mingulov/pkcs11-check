@@ -230,7 +230,9 @@ def _sign_without_login(monkeypatch: pytest.MonkeyPatch, inits: list[int], signs
     raw = SimpleNamespace(
         C_SignInit=lambda *_args: left_inits.pop(0), C_Sign=lambda *_args: left_signs.pop(0)
     )
-    return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+    return SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=lambda *_a: True
+    )
 
 
 @pytest.mark.parametrize(

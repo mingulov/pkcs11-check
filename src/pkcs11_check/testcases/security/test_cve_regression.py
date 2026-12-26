@@ -118,6 +118,7 @@ from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
     is_known_error,
     reject_or_classify,
+    skip_if_start_not_offered,
     skip_unless_create_object_supported,
     skip_unless_mechanism,
     skip_unless_mechanism_flag,
@@ -1289,7 +1290,9 @@ class TestDecryptCrashRegression:
     Must not segfault.
     """
 
-    def test_rsa_encrypt_decrypt_no_crash(self, p11_config: Any) -> None:
+    def test_rsa_encrypt_decrypt_no_crash(
+        self, request: pytest.FixtureRequest, p11_config: Any
+    ) -> None:
         """RSA encrypt/decrypt cycle in subprocess - must not crash."""
         result = run_probe(
             "cve_regression",
@@ -1314,7 +1317,14 @@ class TestDecryptCrashRegression:
             mechanism="CKM_RSA_PKCS",
         ):
             return
-        assert_subprocess_no_crash(rc, out, err, context="RSA encrypt/decrypt roundtrip")
+        try:
+            assert_subprocess_no_crash(rc, out, err, context="RSA encrypt/decrypt roundtrip")
+        except CkrAssertionError as exc:
+            if exc.rv == CKR_MECHANISM_INVALID:
+                # CKM_RSA_PKCS may be there for signatures only: the flags tell.
+                rs = request.getfixturevalue("p11_raw_session")
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS))
+            raise
         assert "OK:" in out, f"the probe did not finish the roundtrip: {out[-300:]}"
 
 

@@ -872,6 +872,7 @@ class TestRSAPaddingOracle:
         test_pkcs1v15_bleichenbacher_structured_oracle.
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -924,6 +925,7 @@ class TestRSAPaddingOracle:
         test_oaep_manger_structured_oracle.
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -1007,6 +1009,7 @@ class TestRSAPaddingOracle:
         Closes Phase 4.5 GAP-P2 (HIGH).
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -1338,6 +1341,7 @@ class TestRSAPaddingOracle:
         Closes Phase 4.5 GAP-P1 (HIGH).
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", CKF_DECRYPT)
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,

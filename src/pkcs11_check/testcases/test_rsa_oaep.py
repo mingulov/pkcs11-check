@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
+    CKF_ENCRYPT,
     CKG_MGF1_SHA384,
     CKG_MGF1_SHA512,
     CKM_RSA_PKCS_OAEP,
@@ -50,6 +51,8 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_refusal,
     gen_rsa_keypair_or_xfail,
+    skip_if_start_not_offered,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -70,7 +73,8 @@ _RSA_OAEP_RUNTIME_REJECT_CKRS = (
 )
 
 
-def _xfail_if_oaep_runtime_reject(exc: AssertionError, label: str) -> None:
+def _xfail_if_oaep_runtime_reject(rs: Any, exc: AssertionError, label: str) -> None:
+    skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
     xfail_if_known_ckr(
         exc,
         _RSA_OAEP_RUNTIME_REJECT_CKRS,
@@ -96,7 +100,7 @@ class TestRSAOAEPRoundtrip:
                 oaep, ct = oaep_encrypt(rs, pub, plaintext)
                 pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 roundtrip")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-1 roundtrip")
             assert_correct(
                 actual=pt,
                 expected=plaintext,
@@ -124,7 +128,7 @@ class TestRSAOAEPRoundtrip:
                 oaep, ct1 = oaep_encrypt(rs, pub, plaintext)
                 _, ct2 = oaep_encrypt(rs, pub, plaintext)
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 randomized")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-1 randomized")
             if ct1 == ct2:
                 classify(
                     "wrong_result",
@@ -168,7 +172,7 @@ class TestRSAOAEPRoundtrip:
                 oaep, ct = oaep_encrypt(rs, pub, b"")
                 pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 empty-plaintext")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-1 empty-plaintext")
             assert_correct(
                 actual=pt,
                 expected=b"",
@@ -199,7 +203,7 @@ class TestRSAOAEPRoundtrip:
                 oaep, ct = oaep_encrypt(rs, pub, plaintext)
                 pt = oaep_decrypt(rs, priv, ct, oaep)
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 max-plaintext")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-1 max-plaintext")
             assert_correct(
                 actual=pt,
                 expected=plaintext,
@@ -227,7 +231,7 @@ class TestRSAOAEPRoundtrip:
                     oaep, ct = oaep_encrypt(rs, pub, b"\x00" * pt_len)
                     assert len(ct) == rsa_len(pub)
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-1 ciphertext-size")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-1 ciphertext-size")
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -258,6 +262,7 @@ class TestRSAOAEPCrossVerify:
             try:
                 oaep, _ = with_usable_oaep(start, asked="decryption", confirm=False)
             except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                 classify(
                     "not_operational",
                     kind="crypto",
@@ -326,6 +331,7 @@ class TestRSAOAEPCrossVerify:
         rejection, which returns random data instead of an error, exists for PKCS#1 v1.5 only.
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "RSA_PKCS_OAEP", int(CKF_ENCRYPT))
         pub1, priv1 = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -420,7 +426,7 @@ class TestRSAOAEPHashCombos:
                     mech_param=mech,
                 )
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-384/MGF1-SHA384")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-384/MGF1-SHA384")
             assert_correct(
                 actual=pt,
                 expected=plaintext,
@@ -464,7 +470,7 @@ class TestRSAOAEPHashCombos:
                     mech_param=mech,
                 )
             except AssertionError as exc:
-                _xfail_if_oaep_runtime_reject(exc, "RSA-OAEP SHA-512/MGF1-SHA512")
+                _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-512/MGF1-SHA512")
             assert_correct(
                 actual=pt,
                 expected=plaintext,

@@ -115,6 +115,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
     reject_or_classify,
+    skip_if_start_not_offered,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
@@ -1368,6 +1369,7 @@ class TestRsaOaepSha1Mgf:
                     mech_param=oaep,
                 )
             except CkrAssertionError as exc:
+                skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
                 reject_or_classify(
                     exc,
                     _WEAK_PARAM_REJECT_RVS,
