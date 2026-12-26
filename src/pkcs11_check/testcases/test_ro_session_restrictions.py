@@ -585,7 +585,6 @@ class TestROTokenObjectMutation:
                         happened=lambda: shows_change(
                             rs, key_h, CKA_LABEL, label, "ro-setattr-changed", seen=seen
                         ),
-                        right_too=True,
                     )
                     if not is_known_error(e, _RO_MUTATION_REJECT_RVS):
                         judge_wrong_refusal(
@@ -635,7 +634,6 @@ class TestROTokenObjectMutation:
                         function="C_CopyObject",
                         label=what,
                         happened=lambda: left_with_label(rs, label, key_h, CKA_TOKEN),
-                        right_too=True,
                     )
                     # CKR_GENERAL_ERROR: the refusal may be right, and only the code is poor.
                     if (

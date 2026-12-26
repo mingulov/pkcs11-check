@@ -416,7 +416,6 @@ class TestSensitivePreservation:
                     function="C_CopyObject",
                     label=what,
                     happened=lambda: copied_from(rs, key, CKA_EXTRACTABLE),
-                    right_too=True,  # the copy would give the value of the key away
                 )
                 reject_or_classify(
                     exc,

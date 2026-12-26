@@ -496,7 +496,6 @@ class TestModifiableAttribute:
                     happened=lambda: shows_change(
                         rs, key_h, CKA_LABEL, own, "mod-false-after", seen=seen
                     ),
-                    right_too=True,
                 )
                 if is_known_error(e, right):
                     return
@@ -857,8 +856,6 @@ class TestCopyObject:
             try:
                 copied_h = copy_object(rs.raw, rs.sh, key_h, {CKA_TOKEN: False})
             except CkrAssertionError as exc:
-                if exc.rv == CKR_ACTION_PROHIBITED:
-                    return
                 fail_if_done(
                     exc,
                     (CKR_ACTION_PROHIBITED,),
@@ -866,6 +863,8 @@ class TestCopyObject:
                     label="CKA_COPYABLE=False enforcement (C_CopyObject)",
                     happened=lambda: copied_from(rs, key_h, CKA_COPYABLE),
                 )
+                if exc.rv == CKR_ACTION_PROHIBITED:
+                    return
                 classify(
                     "nonspec_reject",
                     kind="policy",

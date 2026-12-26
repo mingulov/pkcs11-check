@@ -291,14 +291,16 @@ def _return_if_policy_reject(
     function: str,
     happened: Look,
 ) -> None:
-    """``happened`` looks for the change after a refusal with a code that does not fit."""
+    """``happened`` looks for the change after a refusal, whatever its code."""
+    label = "a change that the policy forbids"
     if is_known_error(exc, allowed_rvs):
+        fail_if_done(exc, allowed_rvs, function=function, label=label, happened=happened)
         return
     judge_wrong_refusal(
         exc,
         allowed_rvs,
         function=function,
-        label="a change that the policy forbids",
+        label=label,
         happened=happened,
     )
     raise exc
