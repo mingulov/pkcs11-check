@@ -251,12 +251,14 @@ def test_state_of_a_single_run(capsys, needs, tmp_path, rows, state, reasons):
         _attempt(REFUSAL),
         _attempt(_receipt("mismatch"), teardown=False),
         _attempt(outcome="failed"),
+        # It ended after another input, before it came to the required one.
+        _attempt(_receipt(fixture="another"), outcome="failed"),
         [
             _phase("setup"),
             {"$report_type": "TimeoutExpired", "nodeid": SINGLE},
         ],
     ],
-    ids=["mismatch", "refusal", "partial-mismatch", "failed", "timeout"],
+    ids=["mismatch", "refusal", "partial-mismatch", "failed", "failed-later", "timeout"],
 )
 def test_a_match_and_a_conflicting_attempt_are_never_green(capsys, needs, tmp_path, second):
     first = _attempt(_receipt())

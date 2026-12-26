@@ -22,6 +22,7 @@ from pkcs11_check.scenario.interpreter import SO, USER
 from pkcs11_check.scenario.plan import Plan, make_plan
 from pkcs11_check.scenario.reader import MAX_FILE, ScenarioError
 from pkcs11_check.scenario.report import KIND, VERSION
+from pkcs11_check.scenario.values import NOT_SHOWN
 from pkcs11_check.scenario.worker import PIN_ENV, SO_PIN_ENV
 
 _WORKER = (sys.executable, "-m", "pkcs11_check.scenario.worker")
@@ -177,7 +178,10 @@ def read_case(path: Path) -> Case:
 def missing_option(plan: Plan, target: Target, destructive: bool) -> str:
     """What the options have to give before this scenario can run, or nothing."""
     if plan.destructive and not destructive:
-        return f"{', '.join(plan.destructive)} changes the token: give --destructive to allow it"
+        return (
+            f"{', '.join(plan.destructive)} would change the token (a new object can take the "
+            "place of another one): give --destructive to allow it"
+        )
     if plan.needs_pin and not target.pin:
         return "needs the user PIN: set P11TEST_PIN or give --pin"
     if plan.needs_so_pin and not target.so_pin:
@@ -216,7 +220,7 @@ def _case_record(case: Case, verdict: str, reason: str) -> dict[str, Any]:
 def _run_case(
     target: Target, slot: Slot, case: Case, refused: set[str], *, exact: bool, destructive: bool
 ) -> dict[str, Any]:
-    """The record of a case. ``refused`` gets the users whose PIN the token refused."""
+    """The record of a case. ``refused`` gets the users whose PIN was not accepted."""
     assert case.plan is not None
     record = _case_record(case, "passed", "")
     request = {
@@ -235,11 +239,54 @@ def _run_case(
     for line in child.lines:
         if (finished := line.get("finished")) is not None:
             record["steps"][finished["step"] - 1] |= finished
-    # Both were written when they happened, so a crash after that does not hide them.
-    refused |= {line["pin_refused"] for line in child.lines if "pin_refused" in line}
-    record["objects_left"] = child.last("token_objects") or []
+    # Written before and after each call with a PIN, so a crash in it leaves the user here.
+    for line in child.lines:
+        if "pin_tried" in line:
+            refused.add(line["pin_tried"])
+        elif "pin_usable" in line:
+            refused.discard(line["pin_usable"])
+    record["objects_left"] = objects_left(child.lines)
     _judge(record, child, target.timeout)
     return record
+
+
+def objects_left(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The token objects that the scenario made and nobody removed."""
+    found: dict[tuple[int, str], dict[str, Any]] = {}
+    for line in lines:
+        if (made := line.get("object_made")) is not None:
+            found[made["step"], made["item"]] = made
+        elif (gone := line.get("object_removed")) is not None:
+            found.pop((gone["step"], gone["item"]), None)
+        elif "token_cleared" in line:
+            found.clear()
+    return list(found.values())
+
+
+def _hide_values(records: Sequence[dict[str, Any]], target: Target) -> bool:
+    """Show no value at all if one of them has a PIN in it.
+
+    A file can try many texts. If only the one with the PIN were hidden, the report would tell its
+    author which it is. The child process knows only the PINs that its file needs, so all of them
+    are looked for here.
+    """
+    steps = [step for record in records for step in record["steps"]]
+    rows = [row for step in steps for row in (*step["differences"], *step["variations"])]
+    made = [each for record in records for each in record["objects_left"]]
+    pins = [pin.decode("utf-8", "backslashreplace") for pin in (target.pin, target.so_pin) if pin]
+    texts = [row[side] for row in rows for side in ("expected", "observed")]
+    texts += [each["label"] for each in made]
+    if not any(
+        text == NOT_SHOWN or (text.startswith("'") and any(pin in text for pin in pins))
+        for text in texts
+    ):
+        return False
+    for row in rows:
+        if row["item"] != "return value":
+            row["expected"] = row["observed"] = NOT_SHOWN
+    for each in made:
+        each["label"] = NOT_SHOWN
+    return True
 
 
 def _judge(record: dict[str, Any], child: _Child, timeout: int) -> None:
@@ -311,7 +358,7 @@ def run(
             case.plan.needs_so_pin and SO in refused
         ):
             # Each more try could lock the token.
-            record = _case_record(case, "incomplete", "an earlier scenario found the PIN refused")
+            record = _case_record(case, "incomplete", "the PIN was not accepted before")
         else:
             assert slot is not None
             record = _run_case(target, slot, case, refused, exact=exact, destructive=destructive)
@@ -327,6 +374,7 @@ def run(
             "interface": slot.interface if slot else None,
             "slot": slot.index if slot else None,
         },
+        "values_hidden": _hide_values(records, target),
         "options": {"exact": exact, "destructive": destructive, "timeout": target.timeout},
         "cases": records,
     }

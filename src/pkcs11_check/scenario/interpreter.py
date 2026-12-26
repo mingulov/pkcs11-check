@@ -7,11 +7,12 @@ not do its part ends the scenario: a later call would test something else than t
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import re
 import sys
 from collections.abc import Callable, Mapping
 from ctypes import byref, sizeof
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pkcs11_check.raw import pack, types_std
@@ -20,8 +21,10 @@ from pkcs11_check.raw.pointer_fields import pointer_fields
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.scenario.calls import (
     CHANGING_OBJECTS,
-    CHECKING_PIN,
     CREATING,
+    FROM_KEY,
+    STORING,
+    WITH_PIN,
     Parameter,
 )
 from pkcs11_check.scenario.plan import (
@@ -37,10 +40,28 @@ from pkcs11_check.scenario.plan import (
     Structure,
     is_officer_call,
     normalized,
+    returned_kind,
     structure_kinds,
+    token_values,
+    values_of,
 )
 from pkcs11_check.scenario.reader import ScenarioError
-from pkcs11_check.scenario.values import UNAVAILABLE, Reference, Value, show
+from pkcs11_check.scenario.values import (
+    NOT_SHOWN,
+    RETURNED,
+    UNAVAILABLE,
+    Reference,
+    Value,
+    is_secret,
+    show,
+)
+
+#: That one scenario can make.
+MAX_TOKEN_OBJECTS = 100
+#: For the bytes that all names hold together.
+MAX_NAMES_MEMORY = 16 * 1024 * 1024
+#: For the input and the buffers of all calls together: a module may keep what it gets.
+MAX_SCENARIO_MEMORY = 256 * 1024 * 1024
 
 OK = int(types_std.CKR_OK)
 _TOO_SMALL = int(types_std.CKR_BUFFER_TOO_SMALL)
@@ -61,6 +82,26 @@ _PIN_REFUSED = frozenset(
         "USER_PIN_NOT_INITIALIZED",
     )
 )
+#: After these the PIN can be used again: it was right, or the call ended before a PIN check. Any
+#: other code, also one of a vendor, could be the answer to a wrong PIN.
+_PIN_USABLE = frozenset(
+    int(getattr(types_std, f"CKR_{name}"))
+    for name in (
+        "OK",
+        "USER_ALREADY_LOGGED_IN",
+        "USER_ANOTHER_ALREADY_LOGGED_IN",
+        "SESSION_HANDLE_INVALID",
+        "CRYPTOKI_NOT_INITIALIZED",
+        "USER_TYPE_INVALID",
+    )
+)
+#: The room for a list whose length the file wrote: section 3.1.2 lets the number of entries vary.
+_LIST_ROOM = 4096
+_CLASS, _TOKEN = int(types_std.CKA_CLASS), int(types_std.CKA_TOKEN)
+_CLASS_OF_KEY = {
+    "PublicKey": int(types_std.CKO_PUBLIC_KEY),
+    "PrivateKey": int(types_std.CKO_PRIVATE_KEY),
+}
 _TOKEN_IN_THE_WAY = frozenset(
     int(getattr(types_std, f"CKR_{name}"))
     for name in ("TOKEN_WRITE_PROTECTED", "TOKEN_NOT_PRESENT", "TOKEN_NOT_RECOGNIZED")
@@ -121,6 +162,10 @@ class _Known:
     value: int | bytes
     #: The function and the output that it came from.
     origin: tuple[str, str]
+    #: If it is one of `RETURNED`.
+    kind: str = ""
+    #: The report shows only its length, wherever it is written.
+    hidden: bool = False
 
 
 @dataclass
@@ -129,8 +174,9 @@ class _Call:
 
     arguments: list[Any] = field(default_factory=list)
     readers: list[Callable[[int], dict[str, Observed]]] = field(default_factory=list)
-    #: Bytes of all output buffers.
+    #: Bytes of the input and of all output buffers.
     memory: int = 0
+    handles: tuple[int, ...] = ()
 
 
 @dataclass
@@ -141,9 +187,9 @@ class Settings:
     pin: bytes | None = None
     so_pin: bytes | None = None
     exact: bool = False
-    #: Objects that the scenario did not make may be changed and destroyed.
+    #: Objects may be stored on the token, and those of others changed and destroyed.
     destructive: bool = False
-    #: The users whose PIN the token refused in an earlier scenario.
+    #: The users whose PIN was tried in an earlier scenario and not accepted.
     refused: frozenset[str] = frozenset()
 
 
@@ -154,15 +200,27 @@ class _Made:
     session: int
     may_be_on_token: bool
     may_be_private: bool
+    #: A template inside this key can put the objects on the token that are made from it.
+    may_store: bool
     #: For the report.
     origin: dict[str, Any]
+    #: What the scenario surely knows of it, see `Interpreter._attributes_of`.
+    attributes: dict[int, int | bytes | None]
+
+
+@dataclass
+class _Search:
+    #: The objects of the scenario that it has to find.
+    fits: list[_Made]
+    found: int = 0
 
 
 class Interpreter:
     """Runs one plan on one loaded module.
 
-    ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running, and
-    ``note`` at once if the token refused a PIN, and which token objects there are now.
+    ``raw`` has the ``C_`` functions. ``progress`` is told before every call what is running,
+    ``note`` before a PIN is used and after it was accepted, and each token object that is made or
+    removed.
     """
 
     def __init__(
@@ -179,9 +237,15 @@ class Interpreter:
         self._progress = progress
         self._note = note
         self._names: dict[str, _Known] = {}
+        #: The bytes in the values of the names, and those of all calls until now.
+        self._held = 0
+        self._used = 0
         #: Why a name has no value although a call should have returned it.
         self._lost: dict[str, str] = {}
-        #: The length that a call gave for the one that the file wrote for an item.
+        #: By the function: the handles of its last call, and the length that this call gave for
+        #: the one that the file wrote for an item.
+        self._measured: dict[str, tuple[tuple[int, ...], dict[tuple[str, int], int]]] = {}
+        #: Those that the call in work can use.
         self._lengths: dict[tuple[str, int], int] = {}
         self._user: str | None = None
         self._created = False
@@ -190,9 +254,17 @@ class Interpreter:
         self._refused = set(settings.refused)
         #: By the handle, as long as the handle surely names this object.
         self._made: dict[int, _Made] = {}
-        #: Token objects whose handle ended before they were destroyed.
+        #: Objects that are surely on the token, but whose handle ended.
         self._left: list[_Made] = []
-        self._noted: list[dict[str, Any]] = []
+        #: The searches by their session, and how many objects the last answer missed.
+        self._searches: dict[int, _Search] = {}
+        self._missed = 0
+        #: The number of token objects that were made, also of those that are gone.
+        self._stored = 0
+        #: A hidden value was written into an object, or was the input of an operation. What the
+        #: module returns after that can be the same bytes under a name that is shown.
+        self._secret_in_objects = False
+        self._secret_in_operations = False
 
     def run(self, finished: Callable[[Step, Outcome], None]) -> None:
         """Run the steps until one ends the scenario, then clean up."""
@@ -218,14 +290,18 @@ class Interpreter:
             return outcome.end("incomplete", str(exc))
         except ScenarioError as exc:
             return outcome.end("error", str(exc))
+        # Whatever the file expects: each more try could lock the token. So the PIN counts as
+        # refused before the call, which may never return.
+        owner = self._pin_owner(step) if step.function in WITH_PIN else None
+        if owner is not None:
+            self._refused.add(owner)
+            self._note({"pin_tried": owner})
         self._progress(step.index, step.function)
         rv = int(function(*call.arguments))
         outcome.rv = rv
-        if step.function in CHECKING_PIN and rv in _PIN_REFUSED:
-            # Whatever the file expects: each more try could lock the token.
-            owner = self._pin_owner(step)
-            self._refused.add(owner)
-            self._note({"pin_refused": owner})
+        if owner is not None and rv in _PIN_USABLE:
+            self._refused.discard(owner)
+            self._note({"pin_usable": owner})
         self._follow(step, rv, call)
         if rv != step.rv:
             return self._other_return_value(step, rv, outcome)
@@ -233,6 +309,7 @@ class Interpreter:
         for read in call.readers:
             observed |= read(rv)
         before = dict(self._names)
+        self._measured[step.function] = (call.handles, {})
         if rv == OK:
             self._assign(step, observed)
         for expected in step.expected:
@@ -250,7 +327,7 @@ class Interpreter:
     def _other_return_value(self, step: Step, rv: int, outcome: Outcome) -> Outcome:
         name = ckr_name(rv)
         if step.rv == OK:
-            if step.function in CHECKING_PIN and rv in _PIN_REFUSED:
+            if step.function in WITH_PIN and rv in _PIN_REFUSED:
                 return outcome.end(
                     "incomplete", f"the token refused the PIN of the options: {name}"
                 )
@@ -291,6 +368,13 @@ class Interpreter:
         if known is None:
             why = self._lost.get(value.name, "no call returned it")
             raise UnresolvedError(f"${{{value.name}}} has no value: {why}")
+        if value.wants and known.kind != value.wants:
+            # `plan` refuses such a file; this is for a name that it would not know.
+            raise ScenarioError(
+                f"${{{value.name}}} is not {RETURNED[value.wants]}: the module could use it as an "
+                "address",
+                value.line,
+            )
         return known.value
 
     def _integer(self, value: Value) -> int:
@@ -328,9 +412,10 @@ class Interpreter:
         return USER
 
     def _check_pin(self, step: Step) -> None:
-        if step.function in CHECKING_PIN and (owner := self._pin_owner(step)) in self._refused:
+        if step.function in WITH_PIN and (owner := self._pin_owner(step)) in self._refused:
             raise UnresolvedError(
-                f"the token refused the PIN of {owner} before; another try could lock it"
+                f"the PIN of {owner} was tried before and not accepted; another try could lock "
+                "the token"
             )
 
     def _check_object(self, step: Step) -> None:
@@ -342,13 +427,98 @@ class Interpreter:
                 "to allow the call"
             )
 
+    def _on_token(self, step: Step) -> list[bool]:
+        """For each template of a call: does it put an object on the token?"""
+        found = []
+        for template in (step.arguments[p.name] for p in step.parameters if p.kind == "template"):
+            values = token_values(template)
+            on_token = any(each is None or self._integer(each) != 0 for each in values)
+            if step.function == "C_CopyObject" and not values:
+                # A copy is where its original is.
+                original = self._made_by(step, "Object")
+                on_token = original is None or original.may_be_on_token
+            elif step.function in FROM_KEY and not values:
+                key = self._made_by(step, FROM_KEY[step.function])
+                on_token = key is None or key.may_store
+            found.append(on_token)
+        return found
+
+    def _made_by(self, step: Step, parameter: str) -> _Made | None:
+        """What is known of the object that a request names, if the scenario made it."""
+        return self._made.get(self._integer(_known(step.arguments[parameter])))
+
+    def _may_store(self, step: Step, template: tuple[Attribute, ...]) -> bool:
+        """Can a template inside of a new key put later objects on the token?"""
+        if any(_stores_later(each) for each in template):
+            return True
+        source = "Object" if step.function == "C_CopyObject" else FROM_KEY.get(step.function)
+        if source is None:
+            return False
+        # The new key can have got its templates from the other one.
+        other = self._made_by(step, source)
+        return other is None or other.may_store
+
+    def _check_storing(self, step: Step) -> None:
+        if step.function not in STORING or not (new := sum(self._on_token(step))):
+            return
+        if not self._settings.destructive:
+            raise UnresolvedError(
+                "the call can put an object on the token, which may take the place of another "
+                "one: give --destructive to allow it, or write CKA_TOKEN false in the template "
+                "of the call"
+            )
+        if self._stored + new > MAX_TOKEN_OBJECTS:
+            raise UnresolvedError(f"a scenario can make {MAX_TOKEN_OBJECTS} token objects at most")
+
+    def _look_at_values(self, step: Step, call: _Call) -> None:
+        """Count the bytes of a request before it is built, and see where hidden values go."""
+        if self._held > MAX_NAMES_MEMORY:
+            raise UnresolvedError("the ${...} names hold more bytes than this command allows")
+        self._secret_in_operations |= step.function == "C_DigestKey"
+        for parameter in step.parameters:
+            for value in values_of(step.arguments.get(parameter.name)):
+                known = self._names.get(value.name) if isinstance(value, Reference) else None
+                data = known.value if known is not None else value
+                call.memory += len(data) if isinstance(data, bytes) else 0
+                if known is not None and known.hidden:
+                    if parameter.kind in ("template", "label"):
+                        self._secret_in_objects = True
+                    else:
+                        self._secret_in_operations = True
+
+        if call.memory > MAX_CALL_MEMORY:
+            raise UnresolvedError("the input of the call is larger than this command allows")
+
+    def _is_hidden(self, item: str, kind: str, name: str, value: int | bytes) -> bool:
+        if not isinstance(value, bytes):
+            return False
+        # An attribute and a field have a dot in their item, the output of an operation has none.
+        is_followed = self._secret_in_objects if "." in item else self._secret_in_operations
+        return is_followed or is_secret(kind, name)
+
+    def _has_pin(self, *values: int | bytes) -> bool:
+        pins = [pin for pin in (self._settings.pin, self._settings.so_pin) if pin]
+        return any(pin in each for each in values if isinstance(each, bytes) for pin in pins)
+
     def _prepare(self, step: Step) -> _Call:
         self._check_pin(step)
         self._check_object(step)
+        self._check_storing(step)
         call = _Call()
+        self._look_at_values(step, call)
+        call.handles = tuple(
+            self._integer(_known(step.arguments[p.name]))
+            for p in step.parameters
+            if p.kind == "handle"
+        )
+        handles, lengths = self._measured.pop(step.function, ((), {}))
+        self._lengths = lengths if handles == call.handles else {}
         for parameter in step.parameters:
             argument = step.arguments.get(parameter.name)
             self._add(step, parameter, argument, call)
+        self._used += call.memory
+        if self._used > MAX_SCENARIO_MEMORY:
+            raise UnresolvedError("all calls together have more bytes than this command allows")
         return call
 
     def _add(self, step: Step, parameter: Parameter, argument: Argument, call: _Call) -> None:
@@ -367,7 +537,7 @@ class Interpreter:
             if len(text) != 32:
                 raise ScenarioError("a token label has at most 32 bytes", step.line)
             add((types_std.CK_UTF8CHAR * 32)(*text))
-        elif kind in ("bytes", "text", "parameter"):
+        elif kind in ("bytes", "text", "state", "parameter"):
             _add_bytes(call, None if argument is None else self._bytes(_known(argument)))
         elif isinstance(argument, Mechanism):
             packed = self._mechanism(argument)
@@ -376,7 +546,7 @@ class Interpreter:
         elif isinstance(argument, tuple):
             self._add_template(name, kind, argument, call)
         elif isinstance(argument, Buffer):
-            self._add_buffer(parameter, argument, call)
+            self._add_buffer(step, parameter, argument, call)
         elif parameter.is_structure:
             structure = getattr(types_std, kind)()
             add(byref(structure))
@@ -506,13 +676,15 @@ class Interpreter:
             packed.add_buffer(str(index), buffer, len(buffer))
         return packed
 
-    def _add_buffer(self, parameter: Parameter, buffer: Buffer, call: _Call) -> None:
+    def _add_buffer(self, step: Step, parameter: Parameter, buffer: Buffer, call: _Call) -> None:
         name, kind = parameter.name, parameter.kind
         is_array = kind in ("list", "find")
         size = sizeof(types_std.CK_ULONG) if is_array else 1
         capacity = None
         if buffer.length is not None:
             capacity = self._length_of(name, buffer.length, call, size)
+            if kind == "list" and isinstance(buffer.length, int) and step.rv == OK:
+                capacity = max(capacity, _LIST_ROOM)
         ctype = types_std.CK_ULONG if is_array else types_std.CK_BYTE
         array = None if capacity is None else (ctype * capacity)()
         if kind == "fill":
@@ -571,12 +743,21 @@ class Interpreter:
             if each.value is None and each.capacity is not None:
                 self._lose(item, step)
             elif each.value is not None:
-                self._names[item] = _Known(each.value, (step.function, item))
+                kind = returned_kind(step, each.kind)
+                hidden = self._is_hidden(item, each.kind, each.name, each.value)
+                self._keep(item, _Known(each.value, (step.function, item), kind, hidden))
             if each.length is not None:
-                self._names[f"{item}.length"] = _Known(each.length, (step.function, item))
+                self._keep(f"{item}.length", _Known(each.length, (step.function, item)))
+
+    def _keep(self, name: str, known: _Known | None) -> None:
+        old = self._names.pop(name, None)
+        self._held -= _size(old)
+        if known is not None:
+            self._names[name] = known
+            self._held += _size(known)
 
     def _lose(self, name: str, step: Step) -> None:
-        self._names.pop(name, None)
+        self._keep(name, None)
         self._lost[name] = f"step {step.index} ({step.function}) did not return it"
 
     def _compare(
@@ -604,6 +785,7 @@ class Interpreter:
                 return
             canonical = f"{item}.length" if about_length else item
             origin = (step.function, item)
+            hidden = self._is_hidden(item, kind, expected.name, actual)
             # A handle is always a new one. Any other value that an earlier call returned as
             # something else is compared with it.
             if (
@@ -613,20 +795,29 @@ class Interpreter:
                 or earlier.origin == origin
                 or _without_index(wanted.name) == _without_index(canonical)
             ):
-                self._names[wanted.name] = _Known(actual, origin)
+                self._keep(wanted.name, _Known(actual, origin, returned_kind(step, kind), hidden))
                 return
             if not _equal(kind, earlier.value, actual):
-                self._differs(expected, kind, earlier.value, actual, outcome, may_vary=False)
+                hidden |= earlier.hidden
+                self._differs(expected, kind, earlier.value, actual, outcome, hidden=hidden)
             return
         if actual is None:
             self._missing(step, expected, outcome)
             return
         if about_length and isinstance(wanted, int):
             key = f"Attribute.{expected.name}" if "Attribute[" in item else item
-            self._lengths[key, wanted] = int(actual)
+            self._measured[step.function][1][key, wanted] = int(actual)
         if _equal(kind, wanted, actual):
             return
-        self._differs(expected, kind, wanted, actual, outcome, self._may_vary(step, expected))
+        self._differs(
+            expected,
+            kind,
+            wanted,
+            actual,
+            outcome,
+            hidden=self._is_hidden(item, kind, expected.name, actual),
+            may_vary=self._may_vary(step, expected),
+        )
 
     def _may_vary(self, step: Step, expected: Expected) -> bool:
         """Section 3.1 of the Profiles. ``exact`` keeps what no file can know: handles and lists."""
@@ -658,15 +849,20 @@ class Interpreter:
         wanted: int | bytes,
         actual: int | bytes,
         outcome: Outcome,
-        may_vary: bool,
+        *,
+        hidden: bool,
+        may_vary: bool = False,
     ) -> None:
         owner = expected.item.split(".")[0]
         row = {
             "item": _label(expected),
-            "expected": show(kind, wanted, expected.name, owner),
-            "observed": show(kind, actual, expected.name, owner),
+            "expected": show(kind, wanted, expected.name, owner, hidden=hidden),
+            "observed": show(kind, actual, expected.name, owner, hidden=hidden),
         }
-        if (
+        if self._has_pin(wanted, actual):
+            # Not only the PIN: the text around it could tell which one it is.
+            row["expected"] = row["observed"] = NOT_SHOWN
+        elif (
             isinstance(wanted, bytes)
             and isinstance(actual, bytes)
             and row["expected"] == row["observed"]
@@ -729,8 +925,7 @@ class Interpreter:
             "expected": str(wanted),
             "observed": str(count),
         }
-        if self._created:
-            # The scenario made objects itself, so the token is as the scenario wants it.
+        if self._missed > 0:
             outcome.differences.append(row)
         elif count:
             outcome.variations.append(row)
@@ -770,6 +965,8 @@ class Interpreter:
 
     def _follow(self, step: Step, rv: int, call: _Call) -> None:
         """Keep up with the sessions, the login and the objects of the scenario."""
+        if step.function == "C_SetAttributeValue":
+            self._change_object(step, call.arguments[1], rv)
         if rv != OK:
             return
         function = step.function
@@ -798,12 +995,24 @@ class Interpreter:
         elif function == "C_InitToken":
             self._made.clear()
             self._left.clear()
+            self._note({"token_cleared": True})
         elif function == "C_DestroyObject":
-            self._made.pop(call.arguments[1], None)
+            self._forget(call.arguments[1])
+        elif function == "C_FindObjectsInit":
+            template = step.arguments["Template"]
+            assert isinstance(template, tuple)
+            wanted = self._attributes_of(template)
+            fits = [each for each in self._objects() if _fits(wanted, each)]
+            self._searches[call.arguments[0]] = _Search(fits)
+        elif function == "C_FindObjects":
+            search = self._searches.setdefault(call.arguments[0], _Search([]))
+            for read in call.readers:
+                search.found += read(rv)["Object"].length or 0
+            there = self._objects()
+            self._missed = sum(each in there for each in search.fits) - search.found
         elif function in CREATING:
             self._created = True
-            self._made |= _made_objects(step, call)
-        self._note_objects()
+            self._add_objects(step, call)
 
     def _end_sessions(self) -> None:
         self._sessions.clear()
@@ -812,19 +1021,95 @@ class Interpreter:
 
     def _end_objects(self, ends: Callable[[_Made], bool]) -> None:
         """Forget handles that end: the module may give their numbers to other objects."""
-        for handle, made in list(self._made.items()):
-            if ends(made):
-                del self._made[handle]
-                if made.may_be_on_token:
-                    self._left.append(made)
+        self._left += [
+            made for made in self._made.values() if ends(made) and made.attributes.get(_TOKEN) == 1
+        ]
+        self._made = {handle: made for handle, made in self._made.items() if not ends(made)}
 
-    def _note_objects(self) -> None:
-        """Tell which token objects there are, if that changed: a crash can come at any time."""
-        there = [each for each in (*self._left, *self._made.values()) if each.may_be_on_token]
-        objects = [each.origin for each in there]
-        if objects != self._noted:
-            self._noted = objects
-            self._note({"token_objects": objects})
+    def _forget(self, handle: int) -> None:
+        """The object is destroyed."""
+        made = self._made.pop(handle, None)
+        if made is None:
+            self._left.clear()  # It can have been one of these.
+        if made is not None and made.may_be_on_token:
+            self._note({"object_removed": made.origin})
+
+    def _objects(self) -> list[_Made]:
+        """The objects of the scenario that a search can see now."""
+        sees_private = self._user == USER
+        left = [each for each in self._left if sees_private or not each.may_be_private]
+        return [*self._made.values(), *left]
+
+    def _attributes_of(self, template: tuple[Attribute, ...]) -> dict[int, int | bytes | None]:
+        """What a template says, with a digest for bytes. None: it is not a single value."""
+        found: dict[int, int | bytes | None] = {}
+        for each in template:
+            value = None if each.value is None else self._resolve(each.value)
+            if isinstance(value, bytes):
+                value = hashlib.sha256(value).digest()
+            found[each.type] = value
+        return found
+
+    def _change_object(self, step: Step, handle: int, rv: int) -> None:
+        """Whatever the call returned: a part of the template can be in the object now."""
+        made, template = self._made.get(handle), step.arguments["Template"]
+        assert isinstance(template, tuple)
+        if made is None:
+            self._left.clear()  # It can have been one of these.
+            return
+        sent = self._attributes_of(template)
+        on_token = made.may_be_on_token or (rv == OK and any(self._on_token(step)))
+        self._made[handle] = replace(
+            made,
+            may_store=made.may_store or any(_stores_later(each) for each in template),
+            may_be_on_token=on_token,
+            may_be_private=made.may_be_private or any(_private_values(template)),
+            attributes=made.attributes | (sent if rv == OK else dict.fromkeys(sent)),
+        )
+        if on_token and not made.may_be_on_token:
+            self._stored += 1
+            self._note({"object_made": made.origin})
+
+    def _add_objects(self, step: Step, call: _Call) -> None:
+        """Keep what the templates say of the new objects. A crash can come at any time."""
+        outputs = [each.name for each in step.parameters if each.kind == "new"]
+        templates = [step.arguments[p.name] for p in step.parameters if p.kind == "template"]
+        # A creating call has one template for each object, in the same order.
+        for name, handle, template, on_token in zip(
+            outputs, _new_handles(step, call), templates, self._on_token(step), strict=True
+        ):
+            assert isinstance(template, tuple)
+            given = {each.type: each.value for each in template}
+            label = given.get(int(types_std.CKA_LABEL))
+            text = show("text", label, "LABEL") if isinstance(label, bytes) else ""
+            origin = {
+                "step": step.index,
+                "call": step.function,
+                "item": name,
+                "label": NOT_SHOWN if isinstance(label, bytes) and self._has_pin(label) else text,
+            }
+            if handle:
+                values = _private_values(template)
+                private = any(values) or not values
+                if step.function == "C_CopyObject" and not values:
+                    source = self._made_by(step, "Object")
+                    private = source is None or source.may_be_private
+                attributes: dict[int, int | bytes | None] = {} if on_token else {_TOKEN: 0}
+                if step.function == "C_CopyObject" and (original := self._made_by(step, "Object")):
+                    attributes = dict(original.attributes)
+                elif step.function == "C_GenerateKeyPair":
+                    attributes[_CLASS] = _CLASS_OF_KEY[name]
+                self._made[handle] = _Made(
+                    session=call.arguments[0],
+                    may_be_on_token=on_token,
+                    may_be_private=private,
+                    may_store=self._may_store(step, template),
+                    origin=origin,
+                    attributes=attributes | self._attributes_of(template),
+                )
+            if handle and on_token:
+                self._stored += 1
+                self._note({"object_made": origin})
 
     def _clean_up(self) -> None:
         """Remove token objects that the scenario made and left, and end the module.
@@ -837,8 +1122,7 @@ class Interpreter:
                 continue
             self._progress(0, "C_DestroyObject")
             if int(self._raw.C_DestroyObject(session, handle)) == OK:
-                del self._made[handle]
-                self._note_objects()
+                self._forget(handle)
         if self._initialized:
             self._progress(0, "C_Finalize")
             self._raw.C_Finalize(None)
@@ -854,6 +1138,10 @@ def _line(value: object) -> int | None:
 def _known(argument: Argument) -> Value:
     assert isinstance(argument, int | bytes | Reference)  # As `plan` made it.
     return argument
+
+
+def _size(known: _Known | None) -> int:
+    return len(known.value) if known is not None and isinstance(known.value, bytes) else 0
 
 
 def _without_index(name: str) -> str:
@@ -946,33 +1234,23 @@ def _makes_bytes(step: Step) -> bool:
     return makes and step.function != "C_GetOperationState"
 
 
+def _fits(wanted: Mapping[int, int | bytes | None], made: _Made) -> bool:
+    """A search for this surely finds the object. What nobody said of it does not count."""
+    return all(
+        value is not None and made.attributes.get(kind) == value for kind, value in wanted.items()
+    )
+
+
+def _private_values(template: tuple[Attribute, ...]) -> list[bool]:
+    """For each CKA_PRIVATE of a template: it is not surely false."""
+    return [each.value != 0 for each in template if each.type == int(types_std.CKA_PRIVATE)]
+
+
+def _stores_later(attribute: Attribute) -> bool:
+    """The attribute is a template that has a CKA_TOKEN which is not surely false."""
+    nested = attribute.nested or ()
+    return any(value != 0 for value in token_values(nested)) or any(map(_stores_later, nested))
+
+
 def _is_context_login(step: Step) -> bool:
     return step.arguments.get("UserType") == int(types_std.CKU_CONTEXT_SPECIFIC)
-
-
-def _made_objects(step: Step, call: _Call) -> dict[int, _Made]:
-    """What is known of the new objects by their templates, by their handles."""
-    outputs = [each.name for each in step.parameters if each.kind == "new"]
-    templates = [step.arguments[each.name] for each in step.parameters if each.kind == "template"]
-    found = {}
-    # A creating call has one template for each object, in the same order.
-    for name, handle, template in zip(outputs, _new_handles(step, call), templates, strict=True):
-        assert isinstance(template, tuple)
-        given = {each.type: each.value for each in template}
-        label = given.get(int(types_std.CKA_LABEL))
-        # A copy is where its original is, unless its template says something else.
-        is_copy = step.function == "C_CopyObject"
-        origin = {
-            "step": step.index,
-            "call": step.function,
-            "item": name,
-            "label": show("text", label, "LABEL") if isinstance(label, bytes) else "",
-        }
-        if handle:
-            found[handle] = _Made(
-                session=call.arguments[0],
-                may_be_on_token=given.get(int(types_std.CKA_TOKEN), int(is_copy)) != 0,
-                may_be_private=given.get(int(types_std.CKA_PRIVATE)) != 0,
-                origin=origin,
-            )
-    return found

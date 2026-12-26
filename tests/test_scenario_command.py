@@ -103,8 +103,12 @@ def test_an_empty_second_search_is_reported_as_a_missing_object(tmp_path: Path) 
 def test_missing_options_are_named_and_nothing_is_loaded(tmp_path: Path) -> None:
     goal = target(tmp_path, "C_Initialize=abort")
     init = pair("C_InitPIN", SESSION + '<Pin value="${Pin}"/>')
-    report = run(goal, document(OPEN, LOGIN), document(OPEN, init))
-    assert [case["verdict"] for case in report["cases"]] == ["incomplete"] * 2
+    template = '<Template><Attribute type="TOKEN" value="true"/></Template>'
+    store = pair("C_CreateObject", SESSION + template)
+    report = run(goal, document(OPEN, LOGIN), document(OPEN, init), document(OPEN, store))
+    assert [case["verdict"] for case in report["cases"]] == ["incomplete"] * 3
+    assert "C_CreateObject" in report["cases"][2]["reason"]
+    assert "--destructive" in report["cases"][2]["reason"]
     assert "P11TEST_PIN" in report["cases"][0]["reason"]
     assert "--destructive" in report["cases"][1]["reason"]
     assert exit_code(report) == 1
@@ -135,6 +139,47 @@ def test_no_pin_and_no_key_bytes_are_in_the_report(tmp_path: Path) -> None:
     assert "TokenInfo.Label" in text
     for secret in (PIN.decode(), PIN.hex(), wanted[:8], SECRET.hex()[:8]):
         assert secret not in text
+
+
+def _values(report: dict[str, Any]) -> list[tuple[str, str]]:
+    steps = [step for case in report["cases"] for step in case["steps"]]
+    rows = [row for step in steps for row in (*step["differences"], *step["variations"])]
+    return [(row["expected"], row["observed"]) for row in rows if row["item"] != "return value"]
+
+
+def test_the_report_does_not_tell_which_of_many_values_has_the_pin(tmp_path: Path) -> None:
+    """One gap among many candidates would name the PIN."""
+    guesses = ("guess-one", PIN.decode(), "guess-two")
+    files = [document(START, OPEN, LOGIN, search("a"), read_label(each), END) for each in guesses]
+    stored = [document(*INFO).replace(b"RW_PUBLIC", b"RO_PUBLIC")]
+    report = run(target(tmp_path, pin=PIN), *files, *stored)
+    assert set(_values(report)) == {("not shown", "not shown")}
+    assert len(_values(report)) >= len(files + stored)
+    assert report["values_hidden"] is True
+    assert "no value is shown, because one of them contains a PIN" in "\n".join(text_lines(report))
+
+
+def test_a_file_without_a_login_hides_the_pin_too(tmp_path: Path) -> None:
+    token = pair(
+        "C_GetTokenInfo", '<SlotID value="7"/>', '<TokenInfo><Label value="other"/></TokenInfo>'
+    )
+    data = document(START, token, END)
+    for pins in ({"pin": PIN}, {"so_pin": PIN}):
+        report = run(target(tmp_path, **pins), data)
+        assert PIN.decode() not in json.dumps(report)
+        assert report["values_hidden"] is True
+    # Nobody gave a PIN: the label is a text like any other one.
+    report = run(target(tmp_path), data)
+    assert report["values_hidden"] is False
+    assert _values(report) == [("'other'", f"'{PIN.decode()}'")]
+
+
+def test_a_refused_call_keeps_its_return_values_when_the_others_are_hidden(tmp_path: Path) -> None:
+    label = document(START, OPEN, LOGIN, search("a"), read_label(PIN.decode()), END)
+    refused = document(START, pair("C_Finalize", rv="GENERAL_ERROR"))
+    case = run(target(tmp_path, pin=PIN), label, refused)["cases"][1]
+    row = case["steps"][1]["differences"][0]
+    assert (row["expected"], row["observed"]) == ("CKR_GENERAL_ERROR", "CKR_OK")
 
 
 def test_a_wrong_file_is_an_error_of_the_file(tmp_path: Path) -> None:
@@ -173,6 +218,24 @@ def test_an_expected_refusal_stops_later_files_even_after_a_crash(tmp_path: Path
     assert three["verdict"] == "passed"
 
 
+@pytest.mark.parametrize("behaviour", ["abort", "exit", "hang", "raise"])
+def test_a_login_without_an_answer_is_not_made_again(tmp_path: Path, behaviour: str) -> None:
+    data = document(START, OPEN, LOGIN, END)
+    officer = document(START, OPEN, LOGIN.replace('"USER"', '"SO"'), END)
+    goal = target(tmp_path, f"C_Login={behaviour}", pin=PIN, so_pin=PIN, timeout=6)
+    one, two, three = run(goal, data, data, officer)["cases"]
+    assert one["verdict"] in ("crashed", "hung", "error")
+    assert two["verdict"] == "incomplete"
+    assert {step["status"] for step in two["steps"]} == {"not_run"}
+    assert three["verdict"] == one["verdict"]  # It has another PIN.
+
+
+def test_a_login_that_worked_is_made_in_the_next_file(tmp_path: Path) -> None:
+    data = document(START, OPEN, LOGIN, END)
+    cases = run(target(tmp_path, pin=PIN), data, data)["cases"]
+    assert [case["verdict"] for case in cases] == ["passed", "passed"]
+
+
 def session_info_of_session() -> str:
     return pair("C_GetSessionInfo", SESSION)
 
@@ -181,7 +244,7 @@ def test_the_report_names_token_objects_after_a_crash(tmp_path: Path) -> None:
     template = '<Template><Attribute type="TOKEN" value="true"/></Template>'
     made = pair("C_CreateObject", SESSION + template, '<Object value="${Object}"/>')
     data = document(START, OPEN, made, session_info_of_session(), END)
-    report = run(target(tmp_path, "C_GetSessionInfo=abort"), data)
+    report = run(target(tmp_path, "C_GetSessionInfo=abort"), data, destructive=True)
     assert report["cases"][0]["objects_left"] == [
         {"step": 3, "call": "C_CreateObject", "item": "Object", "label": ""}
     ]

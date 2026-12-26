@@ -9,14 +9,22 @@ from __future__ import annotations
 import ctypes
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.api import constant_name
+from pkcs11_check.raw.attr_metadata import ATTR_VALUE_TYPES
 from pkcs11_check.raw.pointer_fields import pointer_fields
-from pkcs11_check.scenario.calls import DESTRUCTIVE, NOT_SUPPORTED, Parameter, parameters
+from pkcs11_check.scenario.calls import (
+    DESTRUCTIVE,
+    NOT_SUPPORTED,
+    STORING,
+    Parameter,
+    parameters,
+)
 from pkcs11_check.scenario.reader import Element, RawStep, ScenarioError, quoted, read_steps
 from pkcs11_check.scenario.values import (
+    RETURNED,
     Data,
     Number,
     Reference,
@@ -115,7 +123,7 @@ class Plan:
     steps: list[Step] = field(default_factory=list)
     needs_pin: bool = False
     needs_so_pin: bool = False
-    #: The functions of the scenario that change the token for everybody.
+    #: The functions of the scenario that surely need ``--destructive``.
     destructive: tuple[str, ...] = ()
 
 
@@ -140,6 +148,22 @@ def _value(element: Element, kind: str) -> Value:
     if "value" not in element.attributes:
         raise ScenarioError(f"{quoted(element.name)} has no value", element.line)
     return parse(kind, element.attributes["value"], element.line)
+
+
+def _sent(element: Element, kind: str) -> Value:
+    """A value for the module. A handle or a state has to be one that the module returned."""
+    if kind not in RETURNED:
+        return _value(element, kind)
+    value = _value(element, "bytes" if kind == "state" else kind)
+    if isinstance(value, Reference):
+        return replace(value, wants=kind)
+    if value == 0:
+        return value  # No object.
+    raise ScenarioError(
+        f"{quoted(element.name)} has to be the ${{...}} of a call that returned it: the module "
+        "could use a value of the file as an address",
+        element.line,
+    )
 
 
 def _attribute(element: Element, *, reading: bool) -> Attribute:
@@ -173,6 +197,13 @@ def _attribute(element: Element, *, reading: bool) -> Attribute:
     if kind == "bytes" and kind_of & int(types_std.CKF_ARRAY_ATTRIBUTE):
         # The value would be an array of attributes with addresses in it.
         raise ScenarioError("this array of attributes needs elements inside, not a value", line)
+    is_vendor = kind_of & int(types_std.CKA_VENDOR_DEFINED) != 0
+    if (is_vendor or kind_of not in ATTR_VALUE_TYPES) and not reading:
+        raise ScenarioError(
+            "this attribute cannot be sent with a value: it is not known to this version, and its "
+            "bytes could have addresses in them",
+            line,
+        )
     return Attribute(kind_of, result.name, kind, line, value=value)
 
 
@@ -207,7 +238,8 @@ _STRUCTURES = (
     (r"HASH_(ML|SLH)_DSA", "CK_HASH_SIGN_ADDITIONAL_CONTEXT"),
     (r"(HASH_)?(ML|SLH)_DSA(_\w+)?", "CK_SIGN_ADDITIONAL_CONTEXT"),
 )
-_NUMBER_PARAMETER = re.compile(r"\w+_GENERAL|EXTRACT_KEY_FROM_KEY|CONCATENATE_BASE_AND_KEY")
+_NUMBER_PARAMETER = re.compile(r"\w+_GENERAL|EXTRACT_KEY_FROM_KEY")
+_HANDLE_PARAMETER = "CONCATENATE_BASE_AND_KEY"
 #: The parameter is an initialization vector: bytes, and never a structure with addresses. RC5 and
 #: the PBE mechanisms are left out because theirs is one.
 _VECTOR_PARAMETER = re.compile(
@@ -271,7 +303,11 @@ def _check_raw(name: str, type_name: str | None, line: int) -> None:
     The file may be from somebody else, and an address in it could be any place of the process.
     So only parameters are accepted that are known to have none.
     """
-    if _VECTOR_PARAMETER.fullmatch(name) or _NUMBER_PARAMETER.fullmatch(name):
+    if (
+        _VECTOR_PARAMETER.fullmatch(name)
+        or _NUMBER_PARAMETER.fullmatch(name)
+        or name == _HANDLE_PARAMETER
+    ):
         return
     if type_name is None:
         raise ScenarioError(
@@ -317,11 +353,14 @@ def _mechanism(element: Element) -> Mechanism:
             field_name, field_kind = known[child.name.lower()]
             if field_name in fields:
                 raise ScenarioError(f"{quoted(child.name)} is there twice", child.line)
-            value = fields[field_name] = _value(child, field_kind)
+            value = fields[field_name] = _sent(child, field_kind)
             _check_array(type_name, field_name, value, child)
         return Mechanism(kind, Structure(type_name, fields))
     _check_raw(name, type_name, given.line)
-    value = _value(given, "number" if _NUMBER_PARAMETER.fullmatch(name) else "bytes")
+    is_number = _NUMBER_PARAMETER.fullmatch(name) is not None
+    value = _sent(
+        given, "handle" if name == _HANDLE_PARAMETER else "number" if is_number else "bytes"
+    )
     if isinstance(value, int):
         value = bytes(types_std.CK_ULONG(value))
     return Mechanism(kind, value)
@@ -387,7 +426,7 @@ def _argument(parameter: Parameter, element: Element | None, step: Element) -> A
     if not parameter.is_input_only:
         _only(element, frozenset())  # An output that needs nothing: it may be named.
         return None
-    if kind in ("bytes", "text", "parameter") and not element.attributes:
+    if kind in ("bytes", "text", "state", "parameter") and not element.attributes:
         _only(element, _VALUE)
         return None
     if kind == "parameter":
@@ -410,7 +449,27 @@ def _argument(parameter: Parameter, element: Element | None, step: Element) -> A
         if isinstance(value, bytes) and len(value) > 32:
             raise ScenarioError("a token label has at most 32 bytes", element.line)
         return value
-    return _value(element, kind)
+    return _sent(element, kind)
+
+
+def _check_flags(step: Step) -> None:
+    """Refuse calls that wait for ever, or that write their answer after they returned."""
+    flags = step.arguments.get("Flags")
+    if step.function == "C_WaitForSlotEvent" and not (
+        isinstance(flags, int) and flags & int(types_std.CKF_DONT_BLOCK)
+    ):
+        raise ScenarioError(
+            "C_WaitForSlotEvent needs the flag DONT_BLOCK: without it the call waits for somebody",
+            step.line,
+        )
+    if step.function == "C_OpenSession" and not (
+        isinstance(flags, int) and not flags & int(types_std.CKF_ASYNC_SESSION)
+    ):
+        raise ScenarioError(
+            "the Flags of C_OpenSession have to be written in the file, without ASYNC_SESSION: "
+            "asynchronous functions are not supported by this version",
+            step.line,
+        )
 
 
 def _assigned(
@@ -522,45 +581,56 @@ def _expected(
 # ---- references -------------------------------------------------------------------------------
 
 
-def _returned(step: Step) -> set[str]:
-    """The names that a later request can use after this step; an index is left out."""
-    names = set()
+def _returned(step: Step) -> list[tuple[str, str]]:
+    """The names that a later request can use after this step, without an index.
+
+    With each comes its kind if it is one of `RETURNED`.
+    """
+    names = []
     for each in step.parameters:
         if each.kind in ("out", "fill"):
-            names |= {each.name, f"{each.name}.length"}
+            names += [(each.name, returned_kind(step, "bytes")), (f"{each.name}.length", "")]
         elif each.kind in ("list", "find"):
-            names |= {f"{each.name}.{each.item}", f"{each.name}.length"}
+            kind = "handle" if each.kind == "find" else ""
+            names += [(f"{each.name}.{each.item}", kind), (f"{each.name}.length", "")]
         elif each.kind in ("new", "result"):
-            names.add(each.name)
+            names.append((each.name, "handle" if each.kind == "new" else ""))
         elif each.kind == "read":
-            names.add(f"{each.name}.Attribute")
+            names += [(f"{each.name}.Attribute", ""), (f"{each.name}.Attribute.length", "")]
         elif each.is_structure:
-            names |= {
-                f"{each.name}.{normalized(name)}"
-                for name, kind in structure_kinds(each.kind).values()
-                if kind != "version"
-            }
+            for name, kind in structure_kinds(each.kind).values():
+                item = f"{each.name}.{normalized(name)}"
+                parts = (".major", ".minor") if kind == "version" else ("",)
+                names += [(item + part, "") for part in parts]
     for expected in step.expected:
-        for value in (expected.value, expected.length):
+        for value, kind in ((expected.value, expected.kind), (expected.length, "number")):
             if isinstance(value, Reference):
-                names.add(_INDEX.sub("", value.name))
+                names.append((_INDEX.sub("", value.name), returned_kind(step, kind)))
     return names
 
 
-def _references(argument: object) -> list[Reference]:
-    if isinstance(argument, Reference):
+def returned_kind(step: Step, kind: str) -> str:
+    """The kind of an output if it is one of `RETURNED`."""
+    if step.function == "C_GetOperationState" and kind == "bytes":
+        return "state"
+    return kind if kind in RETURNED else ""
+
+
+def values_of(argument: object) -> list[Value]:
+    """All values in an argument of a request, literal ones and references."""
+    if isinstance(argument, int | bytes | Reference):
         return [argument]
     if isinstance(argument, Buffer):
-        return _references(argument.length)
+        return values_of(argument.length)
     if isinstance(argument, Attribute):
         parts = (argument.value, argument.length, *argument.items, *(argument.nested or ()))
-        return [found for part in parts for found in _references(part)]
+        return [found for part in parts for found in values_of(part)]
     if isinstance(argument, Mechanism):
         parameter = argument.parameter
         fields = parameter.fields.values() if isinstance(parameter, Structure) else (parameter,)
-        return [found for part in (argument.type, *fields) for found in _references(part)]
+        return [found for part in (argument.type, *fields) for found in values_of(part)]
     if isinstance(argument, tuple):
-        return [found for part in argument for found in _references(part)]
+        return [found for part in argument for found in values_of(part)]
     return []
 
 
@@ -601,6 +671,7 @@ def _step(index: int, raw: RawStep) -> Step:
             entries[name] = count
     rv = constant("CKR", response.attributes["rv"], response.line)
     step = Step(index, request.line, function, known, arguments, rv, tuple(expected), entries)
+    _check_flags(step)
     if _memory(step) > MAX_CALL_MEMORY:
         raise ScenarioError(
             f"the buffers of {function} are larger than this command allows", request.line
@@ -613,22 +684,51 @@ def is_officer_call(step: Step) -> bool:
     return step.function == "C_InitToken" or step.arguments.get("UserType") == int(types_std.CKU_SO)
 
 
+def token_values(template: Argument) -> list[Value | None]:
+    """What a template says about CKA_TOKEN. More than one: nobody knows which a module takes."""
+    assert isinstance(template, tuple)
+    return [each.value for each in template if each.type == int(types_std.CKA_TOKEN)]
+
+
+def _stores(step: Step) -> bool:
+    """The file says that the call puts an object on the token. A ``${...}`` is judged later."""
+    return step.function in STORING and any(
+        value != 0 and not isinstance(value, Reference)
+        for each in step.parameters
+        if each.kind == "template"
+        for value in token_values(step.arguments[each.name])
+    )
+
+
 def make_plan(data: bytes) -> Plan:
     """Read and check a scenario. Raises `ScenarioError`."""
     plan = Plan()
-    known: set[str] = set()
+    #: The kinds that a name can have. One of `RETURNED` is only used if there is no other one.
+    known: dict[str, set[str]] = {}
     for index, raw in enumerate(read_steps(data), start=1):
         step = _step(index, raw)
         for argument in step.arguments.values():
-            for found in _references(argument):
-                if _INDEX.sub("", found.name) not in known:
+            for found in values_of(argument):
+                if not isinstance(found, Reference):
+                    continue
+                kinds = known.get(_INDEX.sub("", found.name))
+                if kinds is None:
                     raise ScenarioError(f"no earlier call returns ${{{found.name}}}", found.line)
+                if found.wants and kinds != {found.wants}:
+                    raise ScenarioError(
+                        f"${{{found.name}}} is not always {RETURNED[found.wants]} that a call "
+                        "returned: the module could use another value as an address",
+                        found.line,
+                    )
             if isinstance(argument, Pin):
                 officer = is_officer_call(step)
                 plan.needs_so_pin |= officer
                 plan.needs_pin |= not officer
-        known |= _returned(step)
+        for name, kind in _returned(step):
+            known.setdefault(name, set()).add(kind)
         plan.steps.append(step)
-    used = {step.function for step in plan.steps}
-    plan.destructive = tuple(sorted(used & DESTRUCTIVE))
+    needing = {
+        step.function for step in plan.steps if step.function in DESTRUCTIVE or _stores(step)
+    }
+    plan.destructive = tuple(sorted(needing))
     return plan
