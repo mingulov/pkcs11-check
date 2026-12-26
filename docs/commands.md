@@ -328,8 +328,9 @@ all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CM
 
 Use `--marker` for a pytest marker expression (`-m`). Both `--match` and
 `--category` use pytest keyword matching (`-k`). A nonempty `--match` takes
-precedence over `--category`. For example, a keyword in a file name can
-match even when a test has no marker with that name. Preview the selection
+precedence over `--category`. For example, a keyword in the name of a file or
+of its folder (`security`, `x509`) can match even when a test has no marker
+with that name. Preview the selection
 with `list-tests` using the same module, slot and filters. A preview shows
 what can be collected. Check the report for what actually ran.
 
@@ -557,6 +558,42 @@ Only a move of a whole file is followed, also when the file moves again or back.
 A renamed, split or removed test needs an updated entry. A saved plan or `--resume` state from before the move is
 refused: make a new plan or start a new run. An `--expected-failures` file is not
 translated: an old ID there is reported as `not_observed` until you update it.
+
+#### Check saved policies before the next run
+
+```bash
+pkcs11-check list-tests --check-moves --expected-failures gaps.toml
+```
+
+`--check-moves` lists, instead of node-ids, the saved policies that need a look:
+the entries of the `--expected-failures` file, the isolation promotions of
+`--policy-file` (default: `.pkcs11-check-isolation-policy.json` in the current
+folder) and the entries of the configured disabled-tests file. It collects tests
+only and changes no file. It imports the shipped tests only: an entry for
+another file is `unresolved` and that file is not looked at, unless you name it
+as a target. For example:
+
+```text
+change: expected failures (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+  current: testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+  not observed any more: a run reports not_observed until the entry has the current ID
+```
+
+- `change`: the entry stops working. `current` is the one new ID or path; edit
+  the file yourself. Parameters stay as written.
+- `handled`: a disabled entry that still excludes its test.
+- `unresolved`: no current ID can be given. The reasons include a split, renamed
+  or removed case, a file that is still at the old path, both IDs in one file,
+  a file that only has the same name, and a promotion of another installation.
+- `not selected`: the ID is current, but the selection given to this command
+  (targets, `--match`, `--marker` and so on) does not have it.
+
+Entries that need nothing are not listed. The exit code is 0 whatever is listed,
+and 2 if a policy cannot be read or the tests cannot be collected. Give
+`--module` to include the cases that depend on a module. A promotion applies
+only to the module and settings that saved it, which the short code after
+`isolation promotion` identifies; the command does not check which module that
+is.
 
 A direct `pytest` command does not know about moves. A missing path is an error,
 but an old `--deselect` is ignored without a message, so the test runs. Change

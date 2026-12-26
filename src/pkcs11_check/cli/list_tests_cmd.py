@@ -7,6 +7,8 @@ file); count and diagnostics go to stderr. Collection-only: no provider run.
 from __future__ import annotations
 
 import sys
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import typer
@@ -23,7 +25,20 @@ from pkcs11_check.cli._selection import (
 )
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import load_selection_config
-from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
+from pkcs11_check.core._unit_discovery import (
+    collect_pytest_nodeids_with_files,
+    load_isolation_policy,
+)
+from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from pkcs11_check.core.expected_failures import load_policy
+from pkcs11_check.core.moved_tests import shipped_moved_tests
+from pkcs11_check.core.policy_moves import (
+    Finding,
+    check_policies,
+    files_to_collect,
+    id_items,
+)
+from pkcs11_check.core.test_selection import get_testcases_root
 
 _err = Console(stderr=True)
 
@@ -80,6 +95,93 @@ def enumerate_nodeids(
     return sorted({display for display, _ in pairs})
 
 
+_DEFAULT_POLICY_FILE = Path(".pkcs11-check-isolation-policy.json")
+
+
+def check_moves(
+    targets: list[str],
+    *,
+    match: str | None,
+    marker: str | None,
+    category: str | None,
+    skip_slow: bool,
+    only_slow: bool,
+    module: Path | None,
+    interface: str,
+    slot: int,
+    expected_failures: Path | None,
+    policy_file: Path | None,
+) -> list[Finding]:
+    """Read the saved policies and compare them with the recorded moves. Writes nothing."""
+    disabled_file = load_selection_config().disabled_tests_file
+    disabled, _ = resolve_disabled_nodeids(disabled_tests_file=disabled_file)
+    expected = []
+    if expected_failures is not None:
+        expected = [case["nodeid"] for case in load_policy(expected_failures).cases.values()]
+    if policy_file is not None and not policy_file.is_file():
+        raise FileNotFoundError(f"isolation policy file not found: {policy_file}")
+    policies = load_isolation_policy(policy_file or _DEFAULT_POLICY_FILE)
+    moved = shipped_moved_tests()
+    root = get_testcases_root()
+
+    def collect(paths: list[str], *, narrowed: bool) -> list[tuple[str, str]]:
+        args = _build_list_selection_args(
+            match=match if narrowed else None,
+            marker=marker if narrowed else None,
+            category=category if narrowed else None,
+            skip_slow=narrowed and skip_slow,
+            only_slow=narrowed and only_slow,
+            module=module,
+            interface=interface,
+            slot=slot,
+        )
+        return collect_pytest_nodeids_with_files(paths, args, require_parseable=True)
+
+    named = files_to_collect([*expected, *disabled], moved, root)
+    inventory = id_items(collect(named, narrowed=False)) if named else []
+    selection = None
+    if targets or match or marker or category or skip_slow or only_slow:
+        paths = follow_moved_targets(targets, console=_err) or [_TESTCASES_DIR]
+        selection = id_items(collect(paths, narrowed=True))
+    findings = check_policies(
+        expected=expected,
+        disabled=disabled,
+        promotions={key: policy.promoted_files for key, policy in policies.items()},
+        inventory=inventory,
+        selection=selection,
+        moved=moved,
+        root=root,
+    )
+    sources = {
+        "expected failures": expected_failures,
+        "disabled entry": disabled_file or "disabled-tests.txt of the data directory",
+    }
+    return [
+        replace(finding, policy=f"{finding.policy} ({sources[finding.policy]})")
+        if finding.policy in sources
+        else finding
+        for finding in findings
+    ]
+
+
+def _shown(text: str) -> str:
+    """One line, whatever a saved file holds."""
+    return text if text.isprintable() else ascii(text)
+
+
+def _emit_findings(findings: list[Finding]) -> None:
+    lines = []
+    for finding in findings:
+        lines.append(_shown(f"{finding.status}: {finding.policy}: {finding.original}"))
+        if finding.current is not None:
+            lines.append(_shown(f"  current: {finding.current}"))
+        lines.append(_shown(f"  {finding.effect}"))
+    _emit_nodeids(lines)
+    counts = Counter(finding.status for finding in findings)
+    summary = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+    _err.print(f"[dim]Saved policies: {summary or 'no entry is affected'}[/dim]")
+
+
 def _emit_nodeids(nodeids: list[str]) -> None:
     """Write a redirected listing in the disabled-file reader's UTF-8 format."""
     if not nodeids:
@@ -121,6 +223,20 @@ def list_tests_command(
         "--include-disabled",
         help="Also list node-ids the configured disabled baseline excludes",
     ),
+    moves: bool = typer.Option(
+        False,
+        "--check-moves",
+        help="Instead of node-ids, list the saved policies that a moved test file affects "
+        "(disabled entries, isolation promotions, expected failures). Changes no file",
+    ),
+    expected_failures: Path | None = typer.Option(
+        None, "--expected-failures", help="With --check-moves: the reviewed list to check"
+    ),
+    policy_file: Path | None = typer.Option(
+        None,
+        "--policy-file",
+        help=f"With --check-moves: isolation policy file (default: {_DEFAULT_POLICY_FILE})",
+    ),
 ) -> None:
     """Enumerate pytest node-ids matching a selection, one per line to stdout.
 
@@ -131,6 +247,30 @@ def list_tests_command(
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         _err.print(f"[red]Error:[/red] {conflict}")
         raise typer.Exit(code=2)
+    if not moves and (expected_failures or policy_file):
+        _err.print("[red]Error:[/red] --expected-failures and --policy-file need --check-moves")
+        raise typer.Exit(code=2)
+    if moves:
+        try:
+            findings = check_moves(
+                list(targets or []),
+                match=match,
+                marker=marker,
+                category=category,
+                skip_slow=skip_slow,
+                only_slow=only_slow,
+                module=module,
+                interface=interface,
+                slot=slot,
+                expected_failures=expected_failures,
+                policy_file=policy_file,
+            )
+        except (ValueError, OSError, RecursionError) as exc:
+            _err.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
+            raise typer.Exit(code=2) from None
+        warn_unknown_variables(_err)
+        _emit_findings(findings)
+        return
     try:
         nodeids = enumerate_nodeids(
             list(targets or []),
