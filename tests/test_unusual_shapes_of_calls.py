@@ -8,6 +8,7 @@ with the layer, and everything has to be the same: the answer and all bytes of t
 from __future__ import annotations
 
 import ctypes
+import random
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
@@ -132,6 +133,7 @@ def _points_to_itself(place: int) -> Callable[..., int]:
     def function(*args: Any) -> int:
         address = _address(args[place])
         ctypes.c_void_p.from_address(address).value = address + _POINTER
+        args[place + 1][0] = _POINTER
         return OK
 
     return function
@@ -542,3 +544,85 @@ def test_the_value_of_an_attribute_goes_to_memory_that_nobody_may_touch() -> Non
     rows._buffers = [nothing]
     assert raw.C_GetAttributeValue(SESSION, 1, rows, 1) == ck.CKR_ARGUMENTS_BAD
     assert seen == [4096]
+
+
+@pytest.mark.parametrize("count", [1, 60, 61, 64, 200])
+def test_many_parts_and_one_variable_for_two_keys(count: int) -> None:
+    """There may be more parts than the layer has places for."""
+
+    def lead(structure: Any, name: str, target: Any) -> None:
+        kind = dict(each[:2] for each in structure._fields_)[name]
+        setattr(structure, name, ctypes.cast(ctypes.pointer(target), kind))
+
+    rows = (ck.CK_PRF_DATA_PARAM * count)()
+    for i, row in enumerate(rows):
+        row.type, row.ulValueLen = ck.CK_SP800_108_BYTE_ARRAY, 3
+        lead(row, "pValue", (ctypes.c_ubyte * 3)(i % 256, 1, 2))
+    key, other = CK_ULONG(1), CK_ULONG(1)
+    more = (ck.CK_DERIVED_KEY * 1)()
+    parameter = ck.CK_SP800_108_KDF_PARAMS()
+    lead(parameter, "pDataParams", rows)
+    lead(parameter, "pAdditionalDerivedKeys", more)
+    parameter.ulNumberOfDataParams, parameter.ulAdditionalDerivedKeys = count, 1
+    mechanism = ck.CK_MECHANISM(ck.CKM_SP800_108_COUNTER_KDF)
+    lead(mechanism, "pParameter", parameter)
+    mechanism.ulParameterLen = ctypes.sizeof(parameter)
+    seen: list[bytes] = []
+
+    def derive(_session: int, given: Any, *rest: Any) -> int:
+        there = ck.CK_SP800_108_KDF_PARAMS.from_address(given[0].pParameter)
+        parts = (ck.CK_PRF_DATA_PARAM * count).from_address(_address(there.pDataParams))
+        seen.append(b"".join(ctypes.string_at(row.pValue, row.ulValueLen) for row in parts))
+        rest[-1][0] = 5
+        first = ck.CK_DERIVED_KEY.from_address(_address(there.pAdditionalDerivedKeys))
+        CK_ULONG.from_address(_address(first.phKey)).value += 1
+        return OK
+
+    raw = _module(C_DeriveKey=derive)
+    for second in (key, other):
+        lead(more[0], "phKey", second)
+        args = [SESSION, ctypes.byref(mechanism), 1, None, 0, ctypes.byref(key)]
+        _both(lambda args=args: raw.C_DeriveKey(*args), key, other)
+        assert key.value == (6 if second is key else 5)
+    assert len(set(seen)) == 1 and len(seen) == 4
+
+
+def test_a_value_in_the_middle_of_a_large_buffer() -> None:
+    """Of data of this size only the ends are remembered."""
+    large = (ctypes.c_ubyte * (2 * red_zones.LARGEST))()
+    ctypes.memset(ctypes.addressof(large) + red_zones.LARGEST, 0x77, 50)
+    rows = (CK_ATTRIBUTE * 1)()
+    rows[0].type, rows[0].ulValueLen = ck.CKA_LABEL, 100
+    known = ctypes.cast(large, ctypes.c_void_p)
+    ctypes.c_void_p.from_buffer(known).value = ctypes.addressof(large) + red_zones.LARGEST
+    rows[0].pValue = known
+    seen = []
+
+    def create(_session: int, given: Any, _count: int, _out: Any) -> int:
+        seen.append(ctypes.string_at(given[0].pValue, given[0].ulValueLen))
+        return OK
+
+    raw = _module(C_CreateObject=create)
+    _both(lambda: raw.C_CreateObject(SESSION, rows, 1, ctypes.byref(CK_ULONG())))
+    assert seen == [b"\x77" * 50 + bytes(50)] * 2
+
+
+@pytest.mark.parametrize("name", ["C_Decrypt", "C_DecryptFinal", "C_DecryptMessage"])
+def test_what_a_refused_decryption_gives_away_is_all_there(name: str) -> None:
+    """A test compares it with the plaintext, so not one byte may be missing in any call."""
+    pick = random.Random(name)
+    out, length, leaked = (ctypes.c_ubyte * 48)(), CK_ULONG(), b""
+    place = len(metadata_std.FUNCTION_SIGNATURES[name]) - 2
+
+    def decrypt(*args: Any) -> int:
+        ctypes.memmove(args[place], leaked, len(leaked))
+        return int(ck.CKR_ENCRYPTED_DATA_INVALID)
+
+    raw = _module(**{name: decrypt})
+    args = [None if kind.endswith("_PTR") else 0 for kind in metadata_std.FUNCTION_SIGNATURES[name]]
+    args[0], args[place:] = SESSION, [out, ctypes.byref(length)]
+    for _ in range(3000):
+        leaked, length.value = pick.randbytes(32), 48
+        ctypes.memset(out, 0, 48)
+        getattr(raw, name)(*args)
+        assert bytes(out) == leaked + bytes(16)
