@@ -273,6 +273,7 @@ Helpers for a means:
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
 | Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
 | A generated key | the `_or_xfail` helpers above |
+| A label for an object on the token | `new_object_label()` (`testcases/_object_labels.py`), or `new_label()` as bytes; never a fixed text, see `tests/test_token_object_labels.py` |
 | A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
 | A skip for `CKR_FUNCTION_NOT_SUPPORTED` that came as a plain code or is remembered | `missing_call` when it comes, then `skip_missing` (`testcases/_unjudged_refusal.py`) |
 | A destroyed object, for a check of what follows | `destroy_object` (`raw/recipes.py`); `destroy_quietly` is for cleanups |

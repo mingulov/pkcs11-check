@@ -75,6 +75,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS, NO_ROOM_RVS
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import classify_refusal, skip_refused
 
@@ -94,17 +95,13 @@ _MOST_OBJECTS = 4096
 _MOST_SECONDS = 5.0
 
 
-#: What each label of `new_label` begins with.
-LABEL_PREFIX = b"p11check-"
-
-
 #: The last results of `new_label`, the newest first.
 recent_labels: deque[bytes] = deque(maxlen=8)
 
 
 def new_label() -> bytes:
     """A label that nobody else uses: an object with it is the one that was made with it."""
-    recent_labels.appendleft(LABEL_PREFIX + secrets.token_hex(8).encode())
+    recent_labels.appendleft(new_object_label().encode())
     return recent_labels[0]
 
 

@@ -12,7 +12,6 @@ the object of the request does not exist.
 
 from __future__ import annotations
 
-import secrets
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -40,7 +39,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
 )
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
-from pkcs11_check.testcases._own_objects import LABEL_PREFIX, recent_labels
+from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import recent_labels
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -347,7 +347,7 @@ def _left(rs: Any, want: bytes, known: tuple[int, ...], attribute: int) -> str |
 
 def _search_obeys(rs: Any) -> bool:
     """Whether a search for a label that nobody has finds nothing, so that a find is a proof."""
-    nobodys = LABEL_PREFIX + secrets.token_hex(8).encode()
+    nobodys = new_object_label().encode()
     try:
         return not find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: nobodys}))
     except (CkrAssertionError, AttributeError):  # refused, or there is no search

@@ -129,7 +129,7 @@ def test_data_class_membership(monkeypatch: pytest.MonkeyPatch, case: str) -> No
             return {}
         return {CKA_LABEL: "wanted" if handle in {300, 400} else "other"}
 
-    monkeypatch.setattr(data, "_unique_label", lambda: "wanted")
+    monkeypatch.setattr(data, "new_object_label", lambda: "wanted")
     monkeypatch.setattr(data, "create_object", lambda *_a: 300)
     monkeypatch.setattr(data, "read_attributes", read)
     check = data.TestDataObjectSearch().test_search_by_class_only

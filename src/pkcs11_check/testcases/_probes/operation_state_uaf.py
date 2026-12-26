@@ -65,6 +65,7 @@ from pkcs11_check.raw.types_std import (
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_MODULUS,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
@@ -96,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._further_session import open_in_probe
 from pkcs11_check.testcases._generated_key import probe_generated_instead
 from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
@@ -712,7 +714,8 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     token_true = ctypes.c_ubyte(1)
     sign_true = ctypes.c_ubyte(1)
 
-    tmpl = (CK_ATTRIBUTE * 5)()
+    label = new_object_label().encode()
+    tmpl = (CK_ATTRIBUTE * 6)()
     tmpl[0].type = CKA_CLASS
     tmpl[0].pValue = ctypes.cast(ctypes.pointer(cls_val), ctypes.c_void_p)
     tmpl[0].ulValueLen = ctypes.sizeof(cls_val)
@@ -728,13 +731,16 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     tmpl[4].type = CKA_SIGN
     tmpl[4].pValue = ctypes.cast(ctypes.pointer(sign_true), ctypes.c_void_p)
     tmpl[4].ulValueLen = 1
+    tmpl[5].type = CKA_LABEL
+    tmpl[5].pValue = ctypes.cast(ctypes.c_char_p(label), ctypes.c_void_p)
+    tmpl[5].ulValueLen = len(label)
 
     token_key = CK_OBJECT_HANDLE(0)
     value: Any = key_bytes
     rv = raw.C_CreateObject(
         sh,
         ctypes.cast(tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        5,
+        6,
         ctypes.byref(token_key),
     )
     if rv != CKR_OK:
@@ -745,7 +751,7 @@ def _run_cross_session(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             sh,
             key_type=CKK_GENERIC_SECRET,
             size=32,
-            attrs={CKA_TOKEN: True, CKA_SIGN: True},
+            attrs={CKA_TOKEN: True, CKA_SIGN: True, CKA_LABEL: label},
         )
         if generated is None:
             emit_setup_xfail("C_CreateObject", rv, "TOKEN HMAC key creation not operational")

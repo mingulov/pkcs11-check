@@ -26,6 +26,7 @@ Covered production behavior:
 from __future__ import annotations
 
 import ctypes
+import itertools
 import sys
 from types import SimpleNamespace
 from typing import Any
@@ -850,6 +851,15 @@ def test_no_pin_skips_default_visibility_after_logout() -> None:
 _PRIV_PREFIX = b"qc9b-priv-session-"
 _PUB_PREFIX = b"qc9b-pub-session-"
 _TOK_PREFIX = b"qc9b-priv-token-"
+
+
+@pytest.fixture(autouse=True)
+def _labels_name_the_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The matrix asks for three labels, always in this order. The module here needs to know
+    which object is which, so each label gets its role in front."""
+    roles = itertools.cycle((_PRIV_PREFIX, _PUB_PREFIX, _TOK_PREFIX))
+    real = tssm.new_object_label
+    monkeypatch.setattr(tssm, "new_object_label", lambda: next(roles).decode() + real())
 
 
 def _run_matrix(raw: _FakeRaw, mechanisms: set[str] | None = None) -> None:

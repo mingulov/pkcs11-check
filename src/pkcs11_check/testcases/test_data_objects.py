@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._search_match import check_selects, wanted_and_other
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -64,11 +65,6 @@ def _skip_if_no_data_objects(p11_raw_session: Any) -> None:
     classification is ``skip``, not ``xfail``.
     """
     skip_if_data_objects_unsupported(p11_raw_session)
-
-
-def _unique_label(prefix: str = "data") -> str:
-    """Generate a unique label to avoid test interference."""
-    return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 def _read_str(attrs: dict[int, Any], key: int, *, label: str, strict_delivery: bool = False) -> Any:
@@ -122,7 +118,7 @@ class TestDataObjectCreate:
     def test_create_data_object(self, p11_raw_session: Any) -> None:
         """Can create a CKO_DATA object with label, app, and value."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         h = create_object(
             rs.raw,
             rs.sh,
@@ -142,7 +138,7 @@ class TestDataObjectCreate:
     def test_create_data_object_empty_value(self, p11_raw_session: Any) -> None:
         """CKO_DATA with empty VALUE is valid."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         h = create_object(
             rs.raw,
             rs.sh,
@@ -169,7 +165,7 @@ class TestDataObjectCreate:
                 rs.sh,
                 {
                     CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: _unique_label(),
+                    CKA_LABEL: new_object_label(),
                     CKA_VALUE: big_data[:size],
                     CKA_TOKEN: False,
                 },
@@ -196,7 +192,7 @@ class TestDataObjectSearch:
     def test_search_by_label(self, p11_raw_session: Any) -> None:
         """Find CKO_DATA by CKA_LABEL."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         h = create_object(
             rs.raw,
             rs.sh,
@@ -216,7 +212,7 @@ class TestDataObjectSearch:
     def test_search_by_application(self, p11_raw_session: Any) -> None:
         """A search by CKA_APPLICATION gives the object of this application, and no other one."""
         rs = p11_raw_session
-        names = (_unique_label("app"), _unique_label("app"))
+        names = (new_object_label(), new_object_label())
 
         def make(index: int) -> int:
             return create_object(
@@ -236,7 +232,7 @@ class TestDataObjectSearch:
     def test_search_by_class_only(self, p11_raw_session: Any) -> None:
         """Search for all CKO_DATA objects returns at least the one we created."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         h = create_object(
             rs.raw,
             rs.sh,
@@ -286,7 +282,7 @@ class TestDataObjectReadValue:
     def test_read_value_matches_written(self, p11_raw_session: Any) -> None:
         """CKA_VALUE read matches what was written."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         payload = b"\x00\x01\x02\xff" * 100
         h = create_object(
             rs.raw,
@@ -316,7 +312,7 @@ class TestDataObjectReadValue:
     def test_read_label_and_application(self, p11_raw_session: Any) -> None:
         """CKA_LABEL and CKA_APPLICATION are readable."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         app = "test-app"
         h = create_object(
             rs.raw,
@@ -358,7 +354,7 @@ class TestDataObjectReadValue:
             rs.sh,
             {
                 CKA_CLASS: CKO_DATA,
-                CKA_LABEL: _unique_label(),
+                CKA_LABEL: new_object_label(),
                 CKA_VALUE: b"class-check",
                 CKA_TOKEN: False,
             },
@@ -385,7 +381,7 @@ class TestDataObjectDestroy:
     def test_destroy_removes_object(self, p11_raw_session: Any) -> None:
         """Destroyed CKO_DATA no longer appears in search."""
         rs = p11_raw_session
-        label = _unique_label()
+        label = new_object_label()
         h = create_object(
             rs.raw,
             rs.sh,
@@ -403,7 +399,7 @@ class TestDataObjectDestroy:
     def test_create_destroy_multiple(self, p11_raw_session: Any) -> None:
         """Create several CKO_DATA objects, destroy them all, verify clean."""
         rs = p11_raw_session
-        labels = [_unique_label() for _ in range(5)]
+        labels = [new_object_label() for _ in range(5)]
         handles = []
         for index, lbl in enumerate(labels):
             h = create_object(
@@ -441,7 +437,7 @@ class TestDataObjectToken:
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         pin_bytes = get_pin_bytes(p11_config)
-        label = _unique_label("persist")
+        label = new_object_label()
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
 
         # Session 1: create token object

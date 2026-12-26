@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EC_PARAMS,
     CKA_KEY_TYPE,
+    CKA_LABEL,
     CKA_LOCAL,
     CKA_TOKEN,
     CKK_EC,
@@ -47,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 pytestmark = pytest.mark.object
@@ -106,6 +108,7 @@ def _create_ec_domain_params(rs: Any, on_token: bool = False) -> int | None:
                 CKA_KEY_TYPE: CKK_EC,
                 CKA_EC_PARAMS: curve_oid,
                 CKA_TOKEN: on_token,
+                **({CKA_LABEL: new_object_label()} if on_token else {}),
             },
         )
         return handle

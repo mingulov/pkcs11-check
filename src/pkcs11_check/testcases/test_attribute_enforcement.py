@@ -69,6 +69,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._wrong_refusal import (
@@ -858,7 +859,7 @@ class TestTokenAttributePromotion:
         key = gen_aes_key_or_xfail(
             rs,
             256,
-            attrs={CKA_TOKEN: False, CKA_LABEL: "session-key-promote-test"},
+            attrs={CKA_TOKEN: False, CKA_LABEL: new_object_label()},
             purpose="CKA_TOKEN promotion setup",
         )
 

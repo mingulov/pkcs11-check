@@ -11,7 +11,6 @@ the public key. A wrong CKA_ID there is a deviation and no failure: who stored i
 
 from __future__ import annotations
 
-import secrets
 from typing import Any, NoReturn
 
 import pytest
@@ -27,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKS_RO_PUBLIC_SESSION,
     CKS_RW_PUBLIC_SESSION,
 )
+from pkcs11_check.testcases._object_labels import new_tag
 from pkcs11_check.testcases._own_objects import named
 from pkcs11_check.testcases._probes import public_view as child
 from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
@@ -70,7 +70,7 @@ def public_view(rs: Any, p11_config: Any, *, pair: bool) -> dict[str, Any]:
     The limit is given, because `run_probe` may start a probe without one a second time. With
     the same tag that one could read the certificate of the first.
     """
-    tag = f"p11chk-{secrets.token_hex(6)}"
+    tag = new_tag().rstrip("-")
     result = run_probe(
         "public_view",
         {"module_path": str(p11_config.module), "slot_id": p11_config.slot, "tag": tag}
