@@ -72,7 +72,7 @@ def _run_multipart(monkeypatch: pytest.MonkeyPatch, init_rv: int, final_rv: int)
     tvs.TestVerifySignatureRoundtrip().test_verify_signature_multipart_wrong_sig(
         SimpleNamespace(raw=raw, sh=1)
     )
-    assert given == [b"\x00" + b"\x01" * 255]  # one bit of the genuine signature changed
+    assert given == [b"\x01" * 255 + b"\x00"]  # one bit of the genuine signature changed
 
 
 @pytest.mark.parametrize(

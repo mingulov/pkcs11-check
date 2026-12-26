@@ -8,11 +8,38 @@ with a buffer comes with the exact number.
 
 from __future__ import annotations
 
+import re
+
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 
 #: The length "may somewhat exceed the precise number of bytes needed, but should not exceed it
 #: by a large amount". The standard gives no number; this is ours.
 MAX_QUERY_EXCESS = 1024
+#: The first edition with "at least" for CKR_BUFFER_TOO_SMALL. The ones before ask for "the exact
+#: number of bytes needed".
+_AT_LEAST_SINCE = (3, 1)
+
+
+def note_longer_than_exact(
+    named: int, needed: int, *, version: object, operation: str, mechanism: str
+) -> None:
+    """Note a longer length with CKR_BUFFER_TOO_SMALL if the text of this ``version`` is older.
+
+    ``version`` is that of the interface in use, such as "2.40". Nothing is said if it is not
+    known. It is never a failure, because later editions allow what the module does.
+    """
+    edition = re.fullmatch(r"(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    if edition is None or not needed < named <= needed + MAX_QUERY_EXCESS:
+        return
+    if (int(edition[1]), int(edition[2])) < _AT_LEAST_SINCE:
+        note(
+            f"{operation} with {mechanism}: CKR_BUFFER_TOO_SMALL came with the length {named} for "
+            f"{needed} bytes. PKCS#11 {version} asks for the exact number, 3.1 for at least that",
+            ComplianceLevel.EXTENDED,
+            reference="PKCS#11 section 5.2",
+            test_id=operation,
+        )
 
 
 def judge_named_length(

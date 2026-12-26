@@ -7,8 +7,11 @@ function metadata that the codebase depends on.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
+
+import pytest
 
 from pkcs11_check.raw.types_std import CK_X9_42_MQV_DERIVE_PARAMS
 
@@ -17,48 +20,81 @@ REF_TYPES = TESTS_DIR / "data" / "types_std_reference.py"
 REF_METADATA = TESTS_DIR / "data" / "metadata_std_reference.py"
 
 
-def _extract_names(text: str, pattern: str) -> set[str]:
-    return set(re.findall(pattern, text))
+CUR_TYPES = Path(__file__).parents[1] / "src/pkcs11_check/raw/types_std.py"
+_KINDS = ("constants", "typedefs", "structures")
 
 
-def _extract_constants(text: str) -> set[str]:
-    return _extract_names(
-        text,
-        r"^(CK[A-Z0-9_]+)\s*=",
+def _is_constant(value: ast.expr) -> bool:
+    """A number, or a typed constant such as ``CKA(0x1, 'CKA_X')``; else a type."""
+    if isinstance(value, ast.Call):
+        return isinstance(value.func, ast.Name) and value.func.id.startswith("CK")
+    return all(
+        isinstance(node, (ast.Constant, ast.UnaryOp, ast.BinOp, ast.operator, ast.unaryop))
+        for node in ast.walk(value)
     )
 
 
-def _extract_classes(text: str) -> set[str]:
-    return _extract_names(text, r"^class\s+(CK_\w+)")
+def _declarations(text: str) -> dict[str, set[str]]:
+    """The module's own CK declarations by kind, ``if`` blocks included."""
+    found: dict[str, set[str]] = {kind: set() for kind in _KINDS}
+    pending: list[ast.stmt] = list(ast.parse(text).body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.If):
+            pending.extend([*node.body, *node.orelse])
+        elif isinstance(node, ast.ClassDef):
+            bases = {ast.unparse(base).rsplit(".", 1)[-1] for base in node.bases}
+            if bases & {"Structure", "Union", "_CKStructure"} and node.name.startswith("CK_"):
+                found["structures"].add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            kind = "constants" if _is_constant(node.value) else "typedefs"
+            found[kind].update(
+                t.id for t in targets if isinstance(t, ast.Name) and t.id.startswith("CK")
+            )
+    return found
 
 
-def _extract_function_sigs(text: str) -> set[str]:
-    # Quote-agnostic: ruff-formatted output uses double quotes, reference uses single.
-    return _extract_names(text, r"['\"](C_\w+)['\"]:")
+def _missing(reference: str, current: str) -> dict[str, list[str]]:
+    ref, cur = _declarations(reference), _declarations(current)
+    return {kind: sorted(ref[kind] - cur[kind]) for kind in _KINDS}
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
 
 
 class TestTypesParity:
-    """Every constant and struct from the reference must exist in current output."""
+    """Every constant, typedef and struct from the reference must exist in current output."""
 
-    def test_all_reference_constants_present(self) -> None:
-        ref = _extract_constants(REF_TYPES.read_text(encoding="utf-8"))
-        cur = _extract_constants(
-            (Path(__file__).parents[1] / "src/pkcs11_check/raw/types_std.py").read_text(
-                encoding="utf-8"
-            )
-        )
-        missing = ref - cur
-        assert not missing, f"Missing constants: {sorted(missing)[:20]}"
+    @pytest.mark.parametrize("path", [REF_TYPES, CUR_TYPES], ids=["reference", "current"])
+    def test_the_comparison_sees_declarations(self, path: Path) -> None:
+        found = _declarations(_read(path))
+        assert {"CKA_CLASS", "CKM_SHA256"} <= found["constants"]
+        assert {"CK_ULONG", "CK_LONG", "CK_PARAM_TYPE"} <= found["typedefs"]
+        assert {"CK_VERSION", "CK_MECHANISM"} <= found["structures"]
 
-    def test_all_reference_structs_present(self) -> None:
-        ref = _extract_classes(REF_TYPES.read_text(encoding="utf-8"))
-        cur = _extract_classes(
-            (Path(__file__).parents[1] / "src/pkcs11_check/raw/types_std.py").read_text(
-                encoding="utf-8"
-            )
-        )
-        missing = ref - cur
-        assert not missing, f"Missing structs: {sorted(missing)}"
+    @pytest.mark.parametrize("kind", _KINDS)
+    def test_all_reference_declarations_present(self, kind: str) -> None:
+        missing = _missing(_read(REF_TYPES), _read(CUR_TYPES))[kind]
+        assert not missing, f"Missing {kind}: {missing[:20]}"
+
+    @pytest.mark.parametrize(
+        ("kind", "name", "line"),
+        [
+            ("constants", "CKA_CLASS", r"^CKA_CLASS = .*$"),
+            ("typedefs", "CK_LONG", r"^CK_LONG = .*$"),
+            ("structures", "CK_VERSION", r"^class CK_VERSION\(.*?:\n    pass$"),
+        ],
+    )
+    def test_one_removed_name_is_reported_and_extra_names_are_legal(
+        self, kind: str, name: str, line: str
+    ) -> None:
+        current = _read(CUR_TYPES)
+        removed, count = re.subn(line, "", current, flags=re.MULTILINE)
+        assert count == 1
+        assert _missing(current, removed)[kind] == [name]
+        assert _missing(removed, current) == {k: [] for k in _KINDS}
 
     def test_x942_mqv_field_names_match_oasis_header(self) -> None:
         fields = [field[0] for field in CK_X9_42_MQV_DERIVE_PARAMS._fields_]
@@ -69,6 +105,11 @@ class TestTypesParity:
         assert "OtherInfo" not in fields
         assert "PublicData" not in fields
         assert "PublicData2" not in fields
+
+
+def _extract_function_sigs(text: str) -> set[str]:
+    # Quote-agnostic: ruff-formatted output uses double quotes, reference uses single.
+    return set(re.findall(r"['\"](C_\w+)['\"]:", text))
 
 
 class TestMetadataParity:
@@ -82,6 +123,7 @@ class TestMetadataParity:
             )
         )
         missing = ref - cur
+        assert ref and "C_Initialize" in ref
         assert not missing, f"Missing functions: {sorted(missing)}"
 
     def test_function_count_not_regressed(self) -> None:

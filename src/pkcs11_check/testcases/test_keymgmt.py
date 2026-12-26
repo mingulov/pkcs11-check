@@ -408,7 +408,7 @@ class TestKeyExport:
                 strict_delivery=True,
             )
             if modulus is not MISSING_ATTRIBUTE and (
-                modulus.__class__ is not bytes or modulus.__len__() != rsa_len()
+                modulus.__class__ is not bytes or modulus.__len__() != rsa_len(pub)
             ):
                 first_mismatch = _record_wrong_attribute(
                     label="CKA_MODULUS:RSA-public",
@@ -449,7 +449,7 @@ class TestKeyExport:
             read_ec_public_key_or_xfail(
                 rs,
                 pub,
-                nist_curve().host,
+                nist_curve(pub).host,
                 label="CKA_EC_POINT:EC-public",
             )
         finally:
@@ -620,11 +620,11 @@ class TestKeyDerive:
             _pub_a, priv_a = gen_nist_keypair_or_xfail(
                 rs, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
             )
-            pub_b, _priv_b = gen_nist_keypair_or_xfail(rs)
+            pub_b, _priv_b = gen_nist_keypair_or_xfail(rs, partner=priv_a)
             peer_point = read_conventional_ec_point_or_xfail(
                 rs,
                 pub_b,
-                nist_curve().host,
+                nist_curve(pub_b).host,
                 label="CKA_EC_POINT:ECDH-peer",
             )
             point_b = _select_ecdh_point_for_target(rs, peer_point)

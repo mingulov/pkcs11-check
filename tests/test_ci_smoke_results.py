@@ -173,7 +173,13 @@ def test_functional_smoke_policy_is_gating(job: str) -> None:
         for s in jobs[job]["steps"]
         if "test_encrypt or test_sign or test_digest" in s.get("run", "")
     ]
-    (step,) = steps
+    # The NSS job runs the smoke twice: with the pinned version and the distribution's.
+    assert len(steps) == (2 if job == "smoke-nss-arm64" else 1)
+    for step in steps:
+        _check_smoke_step(jobs, job, step)
+
+
+def _check_smoke_step(jobs: dict[str, Any], job: str, step: dict[str, Any]) -> None:
     if job == "smoke-nss-arm64":
         nss_steps = jobs[job]["steps"]
         (info,) = [
@@ -185,8 +191,8 @@ def test_functional_smoke_policy_is_gating(job: str) -> None:
         assert "pkcs11-check test" not in info["run"]
         assert "check_smoke_results.py" not in info["run"]
     assert not jobs[job].get("continue-on-error") and not step.get("continue-on-error")
-    # The Windows job runs the meta suite in two parts; the smoke runs once, with part 1.
-    if job == "smoke-windows":
+    # These jobs run the meta suite in two parts; the smoke runs once, with part 1.
+    if job in ("smoke-windows", "meta-macos"):
         assert 1 in jobs[job]["strategy"]["matrix"]["part"]
         assert step["if"] == "matrix.part == 1"
     else:

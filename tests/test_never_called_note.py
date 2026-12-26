@@ -24,6 +24,8 @@ from pkcs11_check.cli.test_cmd import (
 from pkcs11_check.core import file_runner, never_called
 from pkcs11_check.core._run_units import IsolatedReportConfig
 
+pytestmark = pytest.mark.independent_tests
+
 _START = "Note: The token lists "
 
 
@@ -148,7 +150,6 @@ def p11_raw_session():
 
 
 @pytest.mark.timeout(300)
-@pytest.mark.independent_tests
 @pytest.mark.parametrize("report", [None, "junit", "json"])
 def test_an_isolated_run_says_it(
     tmp_path: Path, report: str | None, capsys: pytest.CaptureFixture[str]

@@ -97,6 +97,10 @@ _RSA_KEYGEN_REJECT_RVS = KEYPAIR_RUNTIME_REJECT_RVS
 # ---------------------------------------------------------------------------
 
 
+#: The size of a pair from CKM_RSA_X9_31_KEY_PAIR_GEN: no other one is tried.
+_X931_BITS = 2048
+
+
 def _rsa_keypair(
     rs: Any,
     bits: int = 2048,
@@ -257,7 +261,7 @@ class TestRSAX931:
                 xfail_if_known_ckr(exc, _RSA_OP_REJECT_RVS, "CKM_RSA_X9_31 sign not operational")
                 raise
 
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
             n, e = _read_rsa_pubkey_numbers_or_xfail(rs, pub)
             assert_correct(
                 actual=verify_x931_signature(sig, e, n, message, "sha256"),
@@ -396,6 +400,7 @@ class TestRSAX931KeyPairGen:
                 sign=True,
                 encrypt=True,
                 mechanism=CKM_RSA_X9_31_KEY_PAIR_GEN,
+                bits=_X931_BITS,
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -418,7 +423,7 @@ class TestRSAX931KeyPairGen:
             )
             if modulus is not MISSING_ATTRIBUTE:
                 assert isinstance(modulus, bytes)
-                assert len(modulus) == rsa_len()
+                assert len(modulus) == _X931_BITS // 8
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -436,6 +441,7 @@ class TestRSAX931KeyPairGen:
                 rs,
                 sign=True,
                 mechanism=CKM_RSA_X9_31_KEY_PAIR_GEN,
+                bits=_X931_BITS,
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -446,7 +452,7 @@ class TestRSAX931KeyPairGen:
         try:
             data = b"sign with X9.31-generated key"
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            assert len(sig) == rsa_len()
+            assert len(sig) == _X931_BITS // 8
             result = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
             require_verified(result, mechanism=CKM_SHA256_RSA_PKCS)
         finally:
@@ -466,6 +472,7 @@ class TestRSAX931KeyPairGen:
                 rs,
                 encrypt=True,
                 mechanism=CKM_RSA_X9_31_KEY_PAIR_GEN,
+                bits=_X931_BITS,
             )
         except AssertionError as exc:
             xfail_if_known_ckr(
@@ -934,7 +941,7 @@ class TestRSAOAEPTPM:
                 )
                 raise
 
-            assert len(ct) == rsa_len()
+            assert len(ct) == rsa_len(pub)
             if ct == plaintext:
                 classify(
                     "wrong_result",
@@ -1016,7 +1023,7 @@ class TestRSAOAEPTPM:
         pub, priv = _rsa_keypair(rs, encrypt=True)
         try:
             # TPM 1.1 OAEP uses SHA-1 (hLen=20)
-            max_plaintext = os.urandom(rsa_len() - 2 * 20 - 2)
+            max_plaintext = os.urandom(rsa_len(pub) - 2 * 20 - 2)
 
             try:
                 ct = encrypt_single(

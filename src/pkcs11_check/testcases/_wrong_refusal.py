@@ -1,0 +1,192 @@
+"""A forbidden request that is refused with a code that does not fit.
+
+If nothing happened, only the code is wrong, and that is an expected failure like every other
+refusal of this kind. The code alone does not show this: a module can do what it must not do and
+return an error. So each caller looks for the effect, see `Look`. What happened is a failure, and
+so is a request of which nobody can tell.
+
+CKR_GENERAL_ERROR belongs to these codes: modules without a better one give it. Codes about the
+state of the module, the token or the session are no refusal, and neither are those that say that
+the object of the request does not exist.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from pkcs11_check.classification import fail_as
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
+from pkcs11_check.raw.pack import template_from_dict
+from pkcs11_check.raw.recipes import destroy_labeled, find_objects, output_left_by
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
+from pkcs11_check.raw.same_object import read_or_none
+from pkcs11_check.raw.types_std import (
+    CKA_LABEL,
+    CKR_FIPS_SELF_TEST_FAILED,
+    CKR_FUNCTION_CANCELED,
+    CKR_GENERAL_ERROR,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_LIBRARY_LOAD_FAILED,
+    CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
+    CKR_PENDING,
+    CKR_SESSION_COUNT,
+    CKR_TOKEN_NOT_INITIALIZED,
+    CKR_TOKEN_NOT_RECOGNIZED,
+)
+from pkcs11_check.testcases._asked_attributes import told_before_a_failure
+from pkcs11_check.testcases.conftest import (
+    _MODULE_FAULT_RVS,
+    classify_negative_rv,
+)
+
+_NO_REFUSAL = frozenset(int(rv) for rv in _MODULE_FAULT_RVS if rv != CKR_GENERAL_ERROR) | {
+    int(CKR_OK),
+    int(CKR_FIPS_SELF_TEST_FAILED),
+    int(CKR_FUNCTION_CANCELED),
+    int(CKR_KEY_HANDLE_INVALID),
+    int(CKR_LIBRARY_LOAD_FAILED),
+    int(CKR_OBJECT_HANDLE_INVALID),
+    int(CKR_PENDING),
+    int(CKR_SESSION_COUNT),
+    int(CKR_TOKEN_NOT_INITIALIZED),
+    int(CKR_TOKEN_NOT_RECOGNIZED),
+}
+
+#: Looks for the effect of a refused request: what it finds, "" if surely nothing happened, or
+#: None if that is not known. It is only called after a code that does not fit.
+Look = Callable[[], str | None]
+
+
+def leaves_nothing() -> str:
+    """For a call that has no output and changes nothing that a test could look at."""
+    return ""
+
+
+def refuses_the_request(rv: int) -> bool:
+    """Whether ``rv`` refuses what was asked for, with a right code or a wrong one."""
+    return int(rv) not in _NO_REFUSAL and not is_undefined_ckr(rv)
+
+
+def fail_if_it_happened(
+    rv: int, *, function: str, label: str, happened: Look, kind: str | None = "policy"
+) -> None:
+    """Fail if the refused request had its effect all the same, or if nobody can tell."""
+    found = happened()
+    if found == "":
+        return
+    answer = f"{label}: {function} returned {refusal_name(rv)}"
+    fail_as(
+        "probe_incomplete" if found is None else "self_contradiction",
+        kind=kind,
+        label=label,
+        operation=function,
+        inherit_mechanism=False,
+        actual=rv,
+        summary=f"{answer}, and it could not be checked whether it was done all the same"
+        if found is None
+        else f"{answer}, but it was done all the same: {found}",
+    )
+
+
+def judge_wrong_refusal(
+    exc: BaseException,
+    expected: tuple[Any, ...],
+    *,
+    function: str,
+    label: str,
+    happened: Look,
+) -> None:
+    """Judge ``exc`` as the refusal of a forbidden ``function``. Return if it is none."""
+    if not isinstance(exc, CkrAssertionError) or function not in (exc.called, exc.operation):
+        return
+    if refuses_the_request(exc.rv):
+        if exc.rv not in expected:
+            fail_if_it_happened(exc.rv, function=function, label=label, happened=happened)
+        classify_negative_rv(exc.rv, expected, label=label, kind="policy", operation=function)
+    elif is_undefined_ckr(exc.rv):
+        classify_negative_rv(exc.rv, expected, label=label, kind="policy", operation=function)
+
+
+def judge_refused_call(
+    rv: int,
+    expected: tuple[Any, ...],
+    *,
+    function: str,
+    label: str,
+    happened: Look,
+    kind: str | None = None,
+) -> None:
+    """Judge the answer of a call that has to give one of ``expected``."""
+    refused = refuses_the_request(rv)
+    if refused and rv not in expected:
+        fail_if_it_happened(rv, function=function, label=label, happened=happened, kind=kind)
+    if refused or rv == CKR_OK or is_undefined_ckr(rv):
+        classify_negative_rv(
+            rv, expected, label=label, allow_ok=CKR_OK in expected, operation=function, kind=kind
+        )
+        return
+    assert rv in expected, f"{label}: {function} returned {ckr_name(rv)}"
+
+
+def told_as(rs: Any, handle: int, attribute: int, forbidden: bool) -> str | None:
+    """`Look` for a change of ``attribute``. Only a value that was read is a proof."""
+    told = told_before_a_failure(rs, handle, attribute)
+    if not isinstance(told, bool):
+        return None
+    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+    return f"{name} reads as {str(told).upper()} now" if told is forbidden else ""
+
+
+def shows_change(
+    rs: Any, handle: int, attribute: int, before: str, after: str, *, session: int | None = None
+) -> str | None:
+    """`Look` for a change of a text or a value. Only a value that was read is a proof."""
+    try:
+        told = read_or_none(rs.raw, rs.sh if session is None else session, handle, attribute)
+    except (CkrAssertionError, AttributeError):  # refused, or there is no C_GetAttributeValue
+        return None
+    if told == before.encode():
+        return ""
+    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+    return f"{name} reads as {after!r} now" if told == after.encode() else None
+
+
+def left_with_label(rs: Any, label: str, known: int, attribute: int) -> str | None:
+    """`Look` for an object that a refused call made with the ``label`` of the object ``known``.
+
+    ``label`` has to be new for each test. A search that ignores its template gives the objects
+    of the user too, so only an object that shows ``label`` is one of ours: it is destroyed. The
+    search proves that there is none only if it finds ``known`` and nothing with another label.
+    """
+    try:
+        found = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: label}), known=(known,))
+    except (CkrAssertionError, AttributeError):  # refused, or there is no search
+        return None
+    shown = {handle: read_or_none(rs.raw, rs.sh, handle, CKA_LABEL) for handle in found}
+    ours = [handle for handle, told in shown.items() if told == label.encode()]
+    others = [handle for handle in ours if handle != known]
+    if others:
+        told = told_before_a_failure(rs, others[0], attribute)
+        destroy_labeled(rs.raw, rs.sh, others, label)
+        name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+        return f"the object exists, and its {name} is {'not readable' if told is None else told}"
+    return "" if known in ours and len(ours) == len(shown) else None
+
+
+def key_in_output(exc: BaseException) -> str:
+    """`Look` for a protected key in the buffer of the refused C_WrapKey or C_Decrypt."""
+    written = sum(1 for byte in output_left_by(exc) if byte)
+    return f"it wrote {written} bytes into the buffer for the key" if written else ""
+
+
+def fail_if_key_came_out(exc: BaseException, label: str) -> None:
+    """Fail if a refused C_WrapKey or C_Decrypt gave a protected key, whatever its code."""
+    if isinstance(exc, CkrAssertionError) and key_in_output(exc):
+        fail_if_it_happened(
+            exc.rv,
+            function=exc.called or exc.operation or "C_WrapKey",
+            label=label,
+            happened=lambda: key_in_output(exc),
+        )

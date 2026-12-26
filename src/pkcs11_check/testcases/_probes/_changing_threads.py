@@ -9,6 +9,7 @@ alone first, so that only what threads break is judged as a fault of threads.
 from __future__ import annotations
 
 import ctypes
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -20,7 +21,14 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError, open_session
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_bytes, template
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, gen_rsa_keypair, to_ubyte_buf
+from pkcs11_check.raw.recipes import (
+    RSAUsage,
+    destroy_quietly,
+    gen_aes_key,
+    gen_rsa_keypair,
+    get_mechanism_info,
+    to_ubyte_buf,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, is_undefined_ckr
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
@@ -33,18 +41,21 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKF_RW_SESSION,
     CKM_AES_CBC,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_SECRET_KEY,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import named
 
 #: A call that takes at least this long shows whether the module does something else meanwhile.
 _LONG_CALL_SECONDS = 1.0
 #: The longest generation that is worth it, if a larger key needs about this many times as long.
 _LARGER_KEY_FACTOR = 20
 _LONGEST_CALL_SECONDS = 40.0
+_A_SECRET_KEY = attr_ulong(CKA_CLASS, CKO_SECRET_KEY)
 
 
 class RefusedError(Exception):
@@ -140,6 +151,9 @@ class Case:
     #: So many sessions are closed again before the first round, because it opens some itself.
     gives_back = 0
     must_write = False
+    #: The label of each token object begins with it. Then the objects can be found and removed
+    #: also after this process was ended.
+    tag = ""
 
     def __init__(self, raw: RawPKCS11, slot: int, flags: int, main: int, seen: Seen) -> None:
         self.raw, self.slot, self.flags, self.main, self.seen = raw, slot, flags, main, seen
@@ -242,9 +256,15 @@ class DestroyUsed(Case):
         together(
             self.seen, destroy, *(lambda session=session: use(session) for session in sessions[1:])
         )
-        for handle in new:
-            destroy_quietly(self.raw, self.main, handle)
-        if destroyed and destroyed[0] != CKR_OK:
+        ciphertexts = [item for item in found if not isinstance(item, tuple)]
+        allowed = {expected}
+        try:
+            if key in new and any(item != expected for item in ciphertexts):
+                allowed.add(self._expected(key))  # the new key has the old number
+        finally:
+            for handle in new:
+                destroy_quietly(self.raw, self.main, handle)
+        if destroyed and destroyed[0] != CKR_OK and key not in new:
             # It may be in use. Nobody uses it now.
             call(self.raw, "C_DestroyObject", self.main, key)
         for item in found:
@@ -252,9 +272,9 @@ class DestroyUsed(Case):
                 self.seen.errors += 1
                 if is_undefined_ckr(item[1]):
                     self.seen.other_codes.add(item)
-            elif item == expected:
-                self.seen.right += 1
-            elif key not in new:  # the new key may have the old number: then this is its result
+            elif item in allowed:
+                self.seen.right += item == expected
+            else:
                 raise WrongError("C_Encrypt gave a wrong ciphertext for a key that was destroyed")
 
 
@@ -270,7 +290,8 @@ class OpenAndClose(Case):
         self.names = []
 
     def _new_name(self) -> bytes:
-        self.names.append(new_object_label().encode())
+        name = self.tag + secrets.token_hex(6) if self.tag else new_object_label()
+        self.names.append(name.encode())
         return self.names[-1]
 
     def alone(self) -> None:
@@ -285,7 +306,7 @@ class OpenAndClose(Case):
         """
         if self.token:
             for name in self.names:
-                for handle in self.find(self.main, name):
+                for handle in named(self.raw, self.main, name, _A_SECRET_KEY):
                     destroy_quietly(self.raw, self.main, handle)
 
     def find(self, session: int, name: bytes) -> list[int]:
@@ -401,10 +422,12 @@ def run_case(
     threads: int,
     rounds: int,
     seconds: float,
+    tag: str = "",
 ) -> dict[str, Any]:
     """Run the rounds, as many as fit in ``seconds``, and return what happened."""
     seen = Seen()
     case = CASES[name](raw, slot, flags, main, seen)
+    case.tag = tag
     try:
         case.alone()
     except WrongError as error:
@@ -439,6 +462,18 @@ def run_case(
     return found | ({"session_refusal": refusal} if refusal else {})
 
 
+def _rsa_sizes(raw: RawPKCS11, slot: int) -> tuple[int, ...]:
+    """Two sizes to generate, the smaller one first. A token need not have 2048 bits."""
+    try:
+        info = get_mechanism_info(raw, slot, CKM_RSA_PKCS_KEY_PAIR_GEN)
+        least, most = info["min_key_size"], info["max_key_size"]
+    except (AttributeError, CkrAssertionError):
+        least, most = 0, 0
+    # Some modules leave the range at zero, or tell it in bytes.
+    small = [bits for bits in (2048, 3072, 4096) if least <= bits <= most] or [2048]
+    return tuple(dict.fromkeys((small[0], 4096)))
+
+
 def measure_long_call(raw: RawPKCS11, slot: int, flags: int, main: int) -> dict[str, Any]:
     """How long short calls take in one thread while another one generates an RSA key."""
     seen = Seen()
@@ -454,9 +489,28 @@ def measure_long_call(raw: RawPKCS11, slot: int, flags: int, main: int) -> dict[
         call(raw, "C_GetSessionInfo", other, byref(info))
         return time.monotonic() - begun
 
+    def new_pair(bits: int) -> tuple[int, int]:
+        try:
+            # One use only: a correct token may refuse a key for two.
+            return gen_rsa_keypair(raw, main, bits, usage=RSAUsage.SIGN)
+        except CkrAssertionError as error:
+            raise RefusedError("C_GenerateKeyPair", int(error.rv)) from None
+
+    def remove(keys: tuple[int, int]) -> None:
+        for key in keys:
+            destroy_quietly(raw, main, key)
+
+    def refused_alone(bits: int) -> RefusedError | None:
+        try:
+            remove(new_pair(bits))
+        except RefusedError as error:
+            return error
+        return None
+
     alone = sorted(ask() for _ in range(20))
     measured: dict[str, Any] = {}
-    for bits in (2048, 4096):
+    refusal_alone: RefusedError | None = None
+    for bits in _rsa_sizes(raw, slot):
         took: list[float] = []
         waits: list[float] = []
         done = threading.Event()
@@ -464,14 +518,11 @@ def measure_long_call(raw: RawPKCS11, slot: int, flags: int, main: int) -> dict[
         def generate(bits: int = bits, done: threading.Event = done) -> None:
             begun = time.monotonic()
             try:
-                keys = gen_rsa_keypair(raw, main, bits)
+                keys = new_pair(bits)
                 took.append(time.monotonic() - begun)
-            except CkrAssertionError as error:
-                raise RefusedError("C_GenerateKeyPair", int(error.rv)) from None
             finally:
                 done.set()
-            for key in keys:
-                destroy_quietly(raw, main, key)
+            remove(keys)
 
         def ask_again(waits: list[float] = waits, done: threading.Event = done) -> None:
             while not done.is_set():
@@ -479,12 +530,24 @@ def measure_long_call(raw: RawPKCS11, slot: int, flags: int, main: int) -> dict[
                 time.sleep(0.002)
 
         together(seen, generate, ask_again)
+        if seen.refused and {function for function, _ in seen.refused} == {"C_GenerateKeyPair"}:
+            # Only one thread alone can tell whether the other one is the reason.
+            if (error := refused_alone(bits)) is None:
+                break
+            seen.refused.clear()
+            refusal_alone = refusal_alone or error
+            continue
         if not seen.go_on():
             break
-        measured = {"bits": bits, "call": took[0], "longest": max(waits), "asked": len(waits)}
+        measured = {
+            "bits": bits,
+            "call": took[0],
+            "longest": max(waits, default=alone[10]),  # the generation may take no time
+            "asked": len(waits),
+        }
         if took[0] >= _LONG_CALL_SECONDS or took[0] * _LARGER_KEY_FACTOR > _LONGEST_CALL_SECONDS:
             break
-    if measured and seen.refused and all(f == "C_GenerateKeyPair" for f, _ in seen.refused):
-        seen.refused.clear()  # the token has no larger keys; the smaller one is measured
     call(raw, "C_CloseSession", other)
+    if refusal_alone is not None and not measured and seen.go_on():
+        raise refusal_alone
     return seen.result() | {"threads": 2, "alone": None, "usual": alone[10]} | measured | refused

@@ -147,6 +147,8 @@ class TwoTokenModule:
             return int(ck.CKR_SESSION_HANDLE_INVALID)
         slot = self.sessions[sh].slot
         self._end(sh)
+        if self.fault == "closing the tested token ends the other sessions" and slot == SLOTS[0]:
+            self._end(*list(self.sessions))
         if self.fault == "closing one token logs out both" and self.who[slot] is None:
             self.who = dict.fromkeys(SLOTS)
         return 0
@@ -175,6 +177,8 @@ class TwoTokenModule:
             return int(ck.CKR_PIN_INCORRECT)
         if self.who[slot] is not None:
             return int(ck.CKR_USER_ALREADY_LOGGED_IN)
+        if self.fault == "one login at a time" and any(self.who.values()):
+            return int(ck.CKR_USER_ANOTHER_ALREADY_LOGGED_IN)
         self.who[slot] = user
         if self.fault == "one login for both":
             self.who = dict.fromkeys(SLOTS, user)
@@ -184,6 +188,8 @@ class TwoTokenModule:
         slot = self.sessions[sh].slot
         if self.who[slot] is None:
             return int(ck.CKR_USER_NOT_LOGGED_IN)
+        if self.fault.startswith("C_Logout does nothing") and slot == SLOTS[1]:
+            return 0
         both = self.fault in ("one login for both", "one logout for both")
         for each in SLOTS if both else (slot,):
             self.who[each] = None

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from pkcs11_check.raw.extensions import STANDARD_MECHANISM_IDS
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, MechConfig
 
@@ -44,7 +45,7 @@ class MechanismCatalog:
 
         # Build reverse map: name -> int (accept both "CKM_AES_CBC" and "AES_CBC")
         name_to_id: dict[str, int] = {}
-        for mid, mname in MECHANISM_NAMES.items():
+        for mname, mid in STANDARD_MECHANISM_IDS.items():
             name_to_id[mname] = mid
             short = mname.removeprefix("CKM_")
             if short != mname:
@@ -53,6 +54,10 @@ class MechanismCatalog:
         for mname, info in mech_info.items():
             mech_id = name_to_id.get(mname)
             if mech_id is None:
+                continue
+            # Aliases share one entry; the row with the display name wins.
+            display = MECHANISM_NAMES.get(mech_id, "")
+            if mech_id in entries and f"CKM_{mname.removeprefix('CKM_')}" != display:
                 continue
             config = MECHANISM_REGISTRY.get(mech_id)
             # A partial read can still establish flags or either bound.

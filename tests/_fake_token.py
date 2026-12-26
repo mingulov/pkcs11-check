@@ -248,6 +248,8 @@ class FakeToken:
             nested = tmpl[i].type in (CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE)
             if nested and tmpl[i].pValue and "nested_read_refused" in self.bugs:
                 return int(CKR_TEMPLATE_INCONSISTENT)
+            if tmpl[i].type == CKA_ALLOWED_MECHANISMS and "list_read_refused" in self.bugs:
+                return int(CKR_ATTRIBUTE_TYPE_INVALID)
             value = attrs.get(int(tmpl[i].type))
             sealed = attrs[int(CKA_SENSITIVE)] == _TRUE or attrs[int(CKA_EXTRACTABLE)] == _FALSE
             if attrs.get("leaks"):

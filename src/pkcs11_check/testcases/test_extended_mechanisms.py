@@ -78,7 +78,7 @@ from pkcs11_check.testcases._local_verify import (
     require_ml_dsa_signature,
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
-from pkcs11_check.testcases._usable_sizes import ML_DSA, expected_size, gen_aes_key
+from pkcs11_check.testcases._usable_sizes import ML_DSA, gen_aes_key, key_size
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -653,7 +653,7 @@ def _external_mu_sign_verify_roundtrip(rs: Any) -> None:
             )
 
         host_verified = require_ml_dsa_signature(
-            expected_size(ML_DSA, CKP_ML_DSA_65),
+            key_size(ML_DSA, pub_key),
             read_value_if_given(rs, pub_key, label="ML-DSA public key"),
             _EXTERNAL_MU_SAMPLE,
             signature,

@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core._file_replace import replace_when_free
+from pkcs11_check.core._report_records import _report_record_cache_dir
+from pkcs11_check.core._run_state import state_derived_sibling_paths
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.shard_plan import (
     ReconciliationProblem,
@@ -36,6 +38,11 @@ ATTEMPT_ID_ENV = "PKCS11_CHECK_ATTEMPT_ID"
 ALLOWED_NODEIDS_ENV = "PKCS11_CHECK_SHARD_ALLOWED_NODEIDS"
 RECEIPT_FILENAME = "shard-receipt.json"
 RESULTS_FILENAME = "results.json"
+STATE_FILENAME = ".pkcs11-check-isolation-state.json"
+OUTCOMES_FILENAME = "outcomes.jsonl"
+DIAGNOSTICS_FILENAME = "diagnostics.jsonl"
+PREFLIGHT_MANIFEST_FILENAME = "preflight-manifest.json"
+PINNED_INI_FILENAME = "pinned-pytest.ini"
 
 _BOUNDED_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _TERMINAL_REASON_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -735,6 +742,42 @@ def adapt_receipt(
     )
 
 
+#: What a worker writes into its attempt folder besides the receipt, the results and the
+#: state. A new output belongs here: admission on resume and both checks of --output-file
+#: read it. Each of them adds the groups below that it needs; they differ on purpose
+#: (tests/test_shard_output_names.py has the table).
+WORKER_OUTPUT_NAMES = frozenset(
+    {
+        OUTCOMES_FILENAME,
+        DIAGNOSTICS_FILENAME,
+        PREFLIGHT_MANIFEST_FILENAME,
+        PINNED_INI_FILENAME,
+        "report.jsonl",
+        "quality.json",
+        "coverage.json",
+        "provisioning.json",
+        "shard-allowed",
+    }
+)
+
+
+def state_output_names(state_file: Path) -> frozenset[str]:
+    """The fixed files and the folder a run keeps beside its state file, without that file."""
+    siblings = {path.name for path, _label in state_derived_sibling_paths(state_file)}
+    return frozenset(siblings | {_report_record_cache_dir(state_file).name})
+
+
+def writer_temp_names(state_file_name: str | None) -> frozenset[str]:
+    """Where the writers of the merged report and of the state prepare the next file.
+
+    A killed run can leave them; the next one replaces them and never reads them.
+    """
+    names = {"report.jsonl.tmp"}
+    if state_file_name is not None:
+        names.add(state_file_name + ".tmp")
+    return frozenset(names)
+
+
 def _is_owned_counters_name(state_file_name: str | None, candidate_name: str) -> bool:
     """Run-owned counters forms beside the state file.
 
@@ -826,14 +869,9 @@ def admit_attempt_dir(
         # counters directories, the state file, and caller-declared
         # artifact files may exist beside a started receipt.
         _allowed = set(guard_file_names) | {RECEIPT_FILENAME} | set(artifact_file_names)
+        _allowed |= writer_temp_names(state_file_name)
         if state_file_name is not None:
             _allowed.add(state_file_name)
-            # Writer temp residue (tier-2 R12): a kill mid-publish
-            # strands the exact tmp sibling of the state writer and
-            # the merged report writer; both are overwritten via
-            # tmp+replace on resume and never read as evidence.
-            _allowed.add(state_file_name + ".tmp")
-        _allowed.add("report.jsonl.tmp")
         _residue = {
             _entry.name
             for _entry in path.iterdir()
@@ -854,9 +892,7 @@ def admit_attempt_dir(
         return "resume"
     # Kill-9 writer residue: orphaned temp files from atomic publishes
     # are not foreign entries.
-    _fresh_tmp_names = {"report.jsonl.tmp"}
-    if state_file_name is not None:
-        _fresh_tmp_names.add(state_file_name + ".tmp")
+    _fresh_tmp_names = writer_temp_names(state_file_name)
     residue_visible = {
         name
         for name in entries

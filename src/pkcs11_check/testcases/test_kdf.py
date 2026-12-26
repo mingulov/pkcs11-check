@@ -383,7 +383,7 @@ class TestECDHDerive:
         return read_conventional_ec_point_or_xfail(
             rs,
             pub_handle,
-            nist_curve().host,
+            nist_curve(pub_handle).host,
             label="ECDH public key",
         )
 

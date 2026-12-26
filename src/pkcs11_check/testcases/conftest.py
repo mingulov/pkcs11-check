@@ -7,7 +7,6 @@ collection-safe capability manifest before test setup.
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -21,8 +20,7 @@ if TYPE_CHECKING:
 from pkcs11_check import classification as _classification
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
-from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import destroy_quietly, observe_keys
 from pkcs11_check.raw.rv import (
     ANY_OBJECT,
@@ -104,7 +102,11 @@ from pkcs11_check.testcases._error_tuples import (
     NO_ROOM_RVS,
     lists_refusal,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
+from pkcs11_check.testcases._genuine_data import (
+    fail_if_called_invalid,
+    may_be_refused,
+    valid_key_inside,
+)
 
 # Import-negotiation machinery extracted to _import_negotiation.py (god-module split);
 # re-exported (redundant `as` aliases mark intentional re-export) so the public API
@@ -123,6 +125,18 @@ from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
 from pkcs11_check.testcases._key_strength import KeyStrength
+
+# Re-exported, so that `from ...conftest import skip_unless_mechanism` still works; new
+# tests import these from _mechanism_requirements.
+from pkcs11_check.testcases._mechanism_requirements import (
+    needs_mechanism as needs_mechanism,
+)
+from pkcs11_check.testcases._mechanism_requirements import (
+    skip_unless_mechanism as skip_unless_mechanism,
+)
+from pkcs11_check.testcases._mechanism_requirements import (
+    skip_unless_mechanism_flag as skip_unless_mechanism_flag,
+)
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._probes.runner import set_test_timeout
 
@@ -426,55 +440,6 @@ def skip_if_data_objects_unsupported(rs: Any) -> None:
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
-def needs_mechanism(name: str) -> Callable[[Any], Any]:
-    """Decorator that skips the test if the mechanism is not supported."""
-
-    def decorator(func: Any) -> Any:
-        @functools.wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            rs = kwargs.get("p11_raw_session")
-            if rs is not None and not rs.has_mechanism(name):
-                pytest.skip(f"{name} not supported")
-            return func(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
-
-
-def skip_unless_mechanism(rs: Any, name: str) -> None:
-    if not rs.has_mechanism(name):
-        pytest.skip(f"{name} not supported")
-
-
-def skip_unless_mechanism_flag(
-    rs: Any,
-    mechanism: str | int,
-    flag: int,
-    *,
-    on_missing_flag: Callable[[str, int, int], None] | None = None,
-) -> None:
-    """Skip the test unless *mechanism* advertises *flag* in C_GetMechanismInfo.
-
-    A missing operation flag is the module declaring it does not expose that
-    operation for that mechanism -- a genuine capability absence, the one
-    sanctioned skip category. The metadata deviation itself is recorded once by
-    test_mech_flags.py::test_expected_flags_present.
-    """
-    if rs.has_mechanism_flag(mechanism, flag):
-        return
-    from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-
-    name = (
-        MECHANISM_NAMES.get(int(mechanism), str(mechanism))
-        if isinstance(mechanism, int)
-        else mechanism
-    )
-    if on_missing_flag is not None and isinstance(mechanism, int):
-        on_missing_flag(name, int(mechanism), flag)
-    pytest.skip(f"Mechanism {name} lacks required capability {mechanism_flag_name(flag)}")
-
-
 def resolve_mechanism_or_skip(name: str) -> CKM:
     """Resolve *name* to its declared mechanism code point, or skip.
 
@@ -484,13 +449,12 @@ def resolve_mechanism_or_skip(name: str) -> CKM:
     extension registry. With no unambiguous mapping the caller declines
     via skip rather than guessing another mechanism's ID.
     """
-    from pkcs11_check.raw.extensions import lookup_mechanism_id
-    from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+    from pkcs11_check.raw.extensions import lookup_mechanism_id, standard_mechanism_id
 
     ckm_name = name if name.startswith("CKM_") else f"CKM_{name}"
-    for mechanism_id, mechanism_name in MECHANISM_NAMES.items():
-        if mechanism_name == ckm_name:
-            return CKM(mechanism_id, ckm_name)
+    standard_id = standard_mechanism_id(ckm_name)
+    if standard_id is not None:
+        return CKM(standard_id, ckm_name)
     vendor_id = lookup_mechanism_id(ckm_name)
     if vendor_id is not None:
         return CKM(vendor_id, ckm_name)
@@ -790,18 +754,17 @@ def gen_aes_key_or_xfail(
         with remembered_request(session, int(mech), size, templates=(attrs,)):
             return gen_aes_key(rs.raw, session, size, **kwargs)
 
+    asked = describe_request(attrs)
     try:
         if mech != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
             return generate(bits)
         if exact:
-            key = generate(bits)
-            remember_size(AES, bits)
-            return key
+            return remember_size(AES, bits, generate(bits), asked)
         return with_usable_size(
             AES,
             bits,
             generate,
-            asked=describe_request(attrs),
+            asked=asked,
             discard=lambda key: destroy_quietly(rs.raw, session, key),
         )[1]
     except CkrAssertionError as exc:
@@ -1199,14 +1162,12 @@ def gen_rsa_keypair_or_xfail(
                 exact=True,
             )
 
+    asked = (use, asked_usage.value, describe_request(public_attrs, private_attrs))
     try:
         if bits not in SIZES[RSA]:
             return generate(bits)
         if exact:
-            pair = generate(bits)
-            remember_size(RSA, bits)
-            return pair
-        asked = (use, asked_usage.value, describe_request(public_attrs, private_attrs))
+            return remember_size(RSA, bits, generate(bits), asked)
         return with_usable_size(
             RSA, bits, generate, asked=asked, discard=discard_with(rs.raw, rs.sh)
         )[1]
@@ -1267,26 +1228,29 @@ def gen_nist_keypair_or_xfail(
     private_attrs: Mapping[Any, Any] | None = None,
     *,
     needs: KeyUse | None = None,
+    partner: int = 0,
 ) -> tuple[int, int]:
     """`gen_ec_keypair_or_xfail` on P-256, or else on P-384 or P-521: see ``_usable_sizes``.
 
     ``_ec_export.nist_curve`` tells the curve, for lengths and for an own calculation.
+    ``partner`` is a key of another pair, whose curve this one needs: see ``with_usable_curve``.
     """
     from pkcs11_check.raw.recipes import describe_request
     from pkcs11_check.testcases._key_pairs import with_usable_curve
-    from pkcs11_check.testcases._usable_sizes import EC, SIZES, expected_size
 
     _skip_without_ec_generation(rs)
 
+    tried: list[bytes] = []
+
     def generate(oid: bytes) -> tuple[int, int]:
+        tried.append(oid)
         return _gen_ec_keypair(rs, oid, public_attrs, private_attrs, needs)
 
     asked = (needs and needs.name, describe_request(public_attrs, private_attrs))
     try:
-        return with_usable_curve(rs.raw, rs.sh, generate, asked)
+        return with_usable_curve(rs.raw, rs.sh, generate, asked, partner=partner)
     except AssertionError as exc:
-        curve = expected_size(EC, SIZES[EC][0])
-        _judge_refused_ec_keypair(rs, exc, encode_named_curve_parameters(curve))
+        _judge_refused_ec_keypair(rs, exc, tried[0])  # the first refusal is raised
 
 
 def _skip_without_ec_generation(rs: Any) -> None:
@@ -1573,7 +1537,9 @@ def xfail_if_known_ckr(
         known_ckrs: Iterable of CKR integer values to match against.
         msg: Message for pytest.xfail if a known CKR is matched.
         genuine: Whether the data of the request is right, as it is in a valid request. A
-            code that calls it invalid is then a wrong result, in ``known_ckrs`` or not.
+            code that calls it invalid is then a wrong result, in ``known_ckrs`` or not. False
+            is for a request that the module may refuse, or has to: what worked before with
+            other data says nothing about it, see `_genuine_data.may_be_refused`.
         holds_valid_key: See `_genuine_data.calls_data_invalid`.
     """
     if genuine:
@@ -1582,6 +1548,8 @@ def xfail_if_known_ckr(
     if matched is not None:
         from pkcs11_check import classification as C
 
+        if not genuine:
+            may_be_refused(exc)
         rv = getattr(exc, "rv", None)
         C.classify(
             "not_operational",
@@ -1929,11 +1897,15 @@ def skip_refused(
     pytest.skip(reason)
 
 
-def assert_no_module_fault(rv: int, label: str) -> None:
-    """An error that is not about the request is no answer to an invalid one: fail.
+def assert_no_module_fault(rv: int, label: str, *, of_bad_request: bool = False) -> None:
+    """An error that is not about the request is no answer to it: fail.
 
-    CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these.
+    CKR_FUNCTION_FAILED is a clean refusal that gives no reason, so it is none of these. The
+    same is true of CKR_GENERAL_ERROR ``of_bad_request``, a request that the module has to
+    refuse: the refusal is right and only the code is poor. The caller judges it afterwards.
     """
+    if of_bad_request and rv == CKR_GENERAL_ERROR:
+        return
     assert rv not in _MODULE_FAULT_RVS, (
         f"{label}: the module reports a fault of its own: {ckr_name(rv)}"
     )

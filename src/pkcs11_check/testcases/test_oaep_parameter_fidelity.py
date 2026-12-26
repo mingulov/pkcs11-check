@@ -27,14 +27,17 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack_mechanisms import mech_oaep, mech_oaep_source_contradiction
 from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
+    CKG,
     CKG_MGF1_SHA1,
     CKG_MGF1_SHA256,
+    CKG_MGF1_SHA384,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
@@ -44,7 +47,9 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._param_fidelity import (
     FidelityResult,
@@ -125,11 +130,12 @@ class TestOaepParameterFidelity:
                     "RSA_PKCS_OAEP advertised but RSA keypair import is not operational",
                 )
                 raise
-            mech_param = mech_oaep(
-                CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA1, source_data=_LABEL
-            )
-            try:
-                ct = encrypt_single(
+
+            def encrypt(mgf: CKG) -> bytes:
+                mech_param = mech_oaep(
+                    CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=mgf, source_data=_LABEL
+                )
+                return encrypt_single(
                     rs.raw,
                     rs.sh,
                     pub_h,
@@ -138,6 +144,20 @@ class TestOaepParameterFidelity:
                     mech_param=mech_param,
                     output_overhead=256,
                 )
+
+            asked_mgf = "sha1"
+            try:
+                try:
+                    ct = encrypt(CKG_MGF1_SHA1)
+                except CkrAssertionError as exc:
+                    if exc.rv != CKR_OPERATION_NOT_VALIDATED or exc.contradicts:
+                        raise
+                    # A policy without SHA-1. The test needs a second hash, not this one.
+                    note(
+                        "MGF1 with SHA-1 is refused: the test used SHA-384 for it",
+                        ComplianceLevel.STANDARD,
+                    )
+                    asked_mgf, ct = "sha384", encrypt(CKG_MGF1_SHA384)
             except CkrAssertionError as exc:
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
@@ -157,7 +177,7 @@ class TestOaepParameterFidelity:
                     valid=False,
                     conforms=False,
                     interpretable=False,
-                    requested={"hash": "sha256", "mgf": "sha1", "label": _LABEL.hex()},
+                    requested={"hash": "sha256", "mgf": asked_mgf, "label": _LABEL.hex()},
                     actual={"hash": None, "mgf": None, "label": None},
                     detail="OAEP params not recoverable from candidate set",
                 )
@@ -165,9 +185,9 @@ class TestOaepParameterFidelity:
                 alg, mgf, lab = recovered
                 result = FidelityResult(
                     valid=True,
-                    conforms=(alg.name == "sha256" and mgf.name == "sha1" and lab == _LABEL),
+                    conforms=(alg.name == "sha256" and mgf.name == asked_mgf and lab == _LABEL),
                     interpretable=True,
-                    requested={"hash": "sha256", "mgf": "sha1", "label": _LABEL.hex()},
+                    requested={"hash": "sha256", "mgf": asked_mgf, "label": _LABEL.hex()},
                     actual={
                         "hash": alg.name,
                         "mgf": mgf.name,
@@ -311,6 +331,7 @@ class TestOaepParamMismatch:
             except CkrAssertionError as exc:
                 if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
                     return
+                xfail_poor_code(exc, label=label, mechanism="CKM_RSA_PKCS_OAEP")
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
                         "not_operational",

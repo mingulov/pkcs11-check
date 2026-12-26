@@ -412,7 +412,7 @@ class TestRSAKeypairConsistency:
             if read_result is not None:
                 records.append(read_result)
             if modulus is not MISSING_ATTRIBUTE and (
-                type(modulus) is not bytes or len(modulus) != rsa_len()
+                type(modulus) is not bytes or len(modulus) != rsa_len(pub)
             ):
                 records.append(
                     _record_wrong_attribute(

@@ -31,7 +31,7 @@ from pkcs11_check.core.target_binding import TokenRead, read_token, without_targ
 from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
 from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.types_std import CKF_TOKEN_INITIALIZED
+from pkcs11_check.raw.types_std import CKF_INTERFACE_FORK_SAFE, CKF_TOKEN_INITIALIZED
 
 
 def _local_text(value: str) -> str:
@@ -105,6 +105,9 @@ class ModuleInfo:
     interfaces: tuple[str, ...]
     slots: tuple[SlotInfo, ...]
     interface_discovery: InterfaceDiscovery | None = None
+    # What was asked for, and the function that returned the table in use.
+    requested_interface: str | None = None
+    table_source: str | None = None
 
 
 # Only armed inside this command's spawned helper. Local labels stay on the
@@ -202,9 +205,18 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
     discovery = p11.inspect_interfaces() if isinstance(p11, P11Module) else None
     ifaces = discovery.entries if discovery is not None else p11.get_interface_list()
     iface_strs = tuple(f"{n} v{maj}.{min}" for n, maj, min in ifaces)
-    _progress(
-        "header", ModuleInfo(str(p11.path), str(p11.interface_version), iface_strs, (), discovery)
+    requested = getattr(p11, "requested_interface", None)
+    table_source = getattr(getattr(p11, "raw", None), "function_table_source", None)
+    header = ModuleInfo(
+        str(p11.path),
+        str(p11.interface_version),
+        iface_strs,
+        (),
+        discovery,
+        requested,
+        table_source,
     )
+    _progress("header", header)
     slots: list[SlotInfo] = []
     reads: list[TokenRead | None] = []
     for i, slot in enumerate(positioned_slots(p11, token_present=True)):
@@ -328,13 +340,7 @@ def _collect_module_info(module: str, interface: str, show_uri: bool = False) ->
         )
     if show_uri:
         slots = _with_selectors(slots, reads)
-    return ModuleInfo(
-        path=str(p11.path),
-        interface_version=str(p11.interface_version),
-        interfaces=iface_strs,
-        slots=tuple(slots),
-        interface_discovery=discovery,
-    )
+    return dataclasses.replace(header, slots=tuple(slots))
 
 
 def _incomplete_info(observed: MechanismInfoEvidence) -> str:
@@ -429,19 +435,46 @@ def _run_isolated(fn: Callable[..., Any], *args: Any, timeout: float = 120.0) ->
                     proc.join(10)
 
 
+def _interface_flags(value: int | None) -> str:
+    if value is None:
+        return "unknown"
+    fork_safe = " (CKF_INTERFACE_FORK_SAFE)" if value & int(CKF_INTERFACE_FORK_SAFE) else ""
+    return f"0x{value:x}{fork_safe}"
+
+
+def _render_interfaces(info: ModuleInfo) -> None:
+    """One line per listed interface; entries of one version are not one interface."""
+    if info.requested_interface is not None:
+        console.print(f"[bold]Requested interface:[/bold] {_local_text(info.requested_interface)}")
+    if info.table_source is not None:
+        console.print(
+            f"[bold]Function table:[/bold] v{info.interface_version} from {info.table_source}"
+        )
+    seen = info.interface_discovery
+    if info.interfaces:
+        console.print("[bold]Available interfaces:[/bold]")
+        flags = () if seen is None else seen.flags
+        for number, item in enumerate(info.interfaces, start=1):
+            text = f"    {number}. {_local_text(item)}"
+            if number <= len(flags):
+                text += f", flags {_interface_flags(flags[number - 1])}"
+            console.print(text, highlight=False, soft_wrap=True)
+        if info.table_source is not None:
+            console.print("    Which listed entry that table is was not observed.")
+
+    if seen is not None:
+        returns = ", ".join(ckr_name(rv) for rv in seen.ckrs) or "not called"
+        console.print(f"    Interface enumeration: {seen.status} ({returns})")
+        if seen.status == "partial":
+            console.print(f"    {len(seen.entries)} of {seen.announced} entries confirmed")
+
+
 def _render_module_info(info: ModuleInfo, *, partial: bool = False) -> None:
     """Render collected module data as rich tables (parent side)."""
     console.print(f"[bold]Module:[/bold] {escape(info.path)}")
     console.print(f"[bold]Interface:[/bold] v{info.interface_version}")
 
-    if info.interfaces:
-        names = ", ".join(_local_text(item) for item in info.interfaces)
-        console.print(f"[bold]Available interfaces:[/bold] {names}")
-
-    if info.interface_discovery is not None:
-        seen = info.interface_discovery
-        returns = ", ".join(ckr_name(rv) for rv in seen.ckrs) or "not called"
-        console.print(f"    Interface enumeration: {seen.status} ({returns})")
+    _render_interfaces(info)
 
     initialized = sum(1 for slot in info.slots if slot.initialized)
     scope = "Slot positions observed before interruption" if partial else "Slots with tokens"

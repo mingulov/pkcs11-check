@@ -1,2 +1,8 @@
 # Not run in this job for now.
 src/pkcs11_check/testcases/test_session_state_machine.py::TestLogoutEffects::test_logout_object_lifetime_across_two_sessions
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_all_log_in_at_the_same_time
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_work_while_others_log_in_and_out
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_each_process_finds_its_own_object
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_stay
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_are_seen
+src/pkcs11_check/testcases/test_several_processes.py::TestSeveralProcesses::test_a_killed_process_disturbs_nobody

@@ -119,6 +119,7 @@ def test_the_expected_code_passes(capsys: pytest.CaptureFixture[str]) -> None:
     [
         (ck.CKR_FUNCTION_NOT_SUPPORTED, pytest.xfail.Exception),
         (ck.CKR_KEY_TYPE_INCONSISTENT, pytest.xfail.Exception),
+        (ck.CKR_GENERAL_ERROR, pytest.xfail.Exception),  # a poor code for a right refusal
         (ck.CKR_OK, pytest.fail.Exception),
     ],
 )
@@ -133,7 +134,7 @@ def test_another_code_is_judged_and_named(
     assert record.operation == "C_WrapKey"
 
 
-@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, *NO_ROOM_RVS])
+@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, *NO_ROOM_RVS])
 def test_a_fault_of_the_module_is_no_answer(code: int, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(AssertionError, match="fault of its own"):
         _judge(int(code), capsys)

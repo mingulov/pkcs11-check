@@ -134,7 +134,7 @@ def _rsa_complete_decrypt_output(*, case: str = "decrypt:pkcs:random", rv: int =
                 (
                     f'{{"schema":1,"case":"{case}","operation":"C_GetAttributeValue",'
                     '"attribute":{"name":"CKA_MODULUS","id":288},'
-                    '"state":"present","value_len":256,"modulus_bits":2048}'
+                    '"state":"present","value_len":256,"modulus_bits":2048,"expected_bits":2048}'
                 ),
             ),
             _rsa_marker(
@@ -212,7 +212,7 @@ def test_rsa_protocol_parses_independent_rv_after_malformed_attribute() -> None:
                 "RSA_ATTRIBUTE",
                 '{"schema":1,"case":"decrypt:pkcs:random","operation":"C_GetAttributeValue",'
                 '"attribute":{"name":"CKA_MODULUS","id":288},'
-                '"state":"present","value_len":256,"modulus_bits":2048,}',
+                '"state":"present","value_len":256,"modulus_bits":2048,"expected_bits":2048,}',
             ),
             _rsa_marker(
                 "RSA_RV",
@@ -1184,7 +1184,7 @@ def test_rsa_protocol_missing_downstream_stage_is_harness_error() -> None:
                 "RSA_ATTRIBUTE",
                 f'{{"schema":1,"case":"{case}","operation":"C_GetAttributeValue",'
                 '"attribute":{"name":"CKA_MODULUS","id":288},'
-                '"state":"present","value_len":256,"modulus_bits":2048}',
+                '"state":"present","value_len":256,"modulus_bits":2048,"expected_bits":2048}',
             ),
             _rsa_marker(
                 "RSA_RV",

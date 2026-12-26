@@ -1759,3 +1759,77 @@ def test_a_plan_that_cannot_use_the_so_pin_does_not_check_it(
     result, attempt_dir = _invoke(tmp_path, tiny_root, qe3_so, extra=given)
     assert result.exit_code == 0 and tried == [], result.output
     assert _receipt(attempt_dir).state == "completed"
+
+
+def _interrupted_before_the_receipt(tmp_path, root, module, monkeypatch) -> Path:
+    """A run with all its results that ended just before its last receipt."""
+    from pkcs11_check.core import shard_execution
+
+    write = shard_execution.write_shard_receipt
+
+    def killed(path, receipt):
+        if receipt.state != "started":
+            raise OSError("killed")
+        write(path, receipt)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shard_execution, "write_shard_receipt", killed)
+        _, attempt_dir = _invoke(tmp_path, root, module)
+    assert _receipt(attempt_dir).state == "started"
+    return attempt_dir
+
+
+def _resume(tmp_path, root, module, name):
+    output = str(tmp_path / "attempt" / name)
+    return _invoke(tmp_path, root, module, extra=("--resume", "--output-file", output))[0]
+
+
+@pytest.mark.timeout(180)
+def test_a_resume_of_another_run_leaves_no_lock_for_a_new_name(
+    tmp_path, tiny_root, qe3_so, monkeypatch
+) -> None:
+    _build_plan(tmp_path, qe3_so, tiny_root)
+    attempt_dir = _interrupted_before_the_receipt(tmp_path, tiny_root, qe3_so, monkeypatch)
+    state_file = attempt_dir / ".pkcs11-check-isolation-state.json"
+    saved = state_file.read_bytes()
+    state_file.write_text(json.dumps({**json.loads(saved), "fingerprint": HEX_C}), encoding="utf-8")
+    refused = _resume(tmp_path, tiny_root, qe3_so, "mine.json")
+    assert refused.exit_code == 2, refused.output
+    assert "belongs to a different isolated run" in " ".join(refused.output.split())
+    assert not (attempt_dir / "mine.json.lock").exists()
+    state_file.write_bytes(saved)
+    result = _resume(tmp_path, tiny_root, qe3_so, "results.json")
+    assert result.exit_code == 0, result.output
+    assert _receipt(attempt_dir).state == "completed"
+
+
+@pytest.mark.timeout(180)
+def test_a_resume_can_choose_a_new_name_that_nobody_else_writes(
+    tmp_path, tiny_root, qe3_so, monkeypatch
+) -> None:
+    from pkcs11_check.cli import test_cmd as command
+
+    _build_plan(tmp_path, qe3_so, tiny_root)
+    attempt_dir = _interrupted_before_the_receipt(tmp_path, tiny_root, qe3_so, monkeypatch)
+    lock = command.run_artifact_guard
+
+    def taken(*paths):
+        if [path.name for path in paths] == ["mine.json"]:
+            raise command.RunArtifactsLockedError(attempt_dir / "mine.json.lock", paths[0])
+        return lock(*paths)
+
+    # Another run takes the name after this one was admitted.
+    with monkeypatch.context() as patch:
+        patch.setattr(command, "run_artifact_guard", taken)
+        refused = _resume(tmp_path, tiny_root, qe3_so, "mine.json")
+    assert refused.exit_code == 2, refused.output
+    assert "another run holds the artifact guard" in " ".join(refused.output.split())
+    assert _receipt(attempt_dir).state == "started"
+
+    result = _resume(tmp_path, tiny_root, qe3_so, "mine.json")
+    assert result.exit_code == 0, result.output
+    assert _receipt(attempt_dir).state == "completed"
+    results = (attempt_dir / "mine.json").read_bytes()
+    assert results == (attempt_dir / "results.json").read_bytes()
+    # No call is lost: the check of the module ran three times, nine calls each.
+    assert json.loads(results)["call_counters"]["total_calls"] == 27

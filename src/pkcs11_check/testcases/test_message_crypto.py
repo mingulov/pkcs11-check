@@ -751,7 +751,7 @@ class TestMessageSignVerify:
         try:
             sig = _message_sign(rs, priv, CKM_SHA256_RSA_PKCS, data)
             assert len(sig) > 0
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -822,7 +822,7 @@ class TestMessageSignVerify:
             sig = _message_sign_multipart(
                 rs, priv, CKM_SHA256_RSA_PKCS, [b"part one ", b"part two ", b"part three"]
             )
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
             _assert_signature_verifies(
                 verify_single(
                     rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"part one part two part three", sig
@@ -854,7 +854,7 @@ class TestMessageSignVerify:
                 pub,
                 CKM_SHA256_RSA_PKCS,
                 data,
-                bytes(rsa_len()),
+                bytes(rsa_len(pub)),
                 expect_valid=False,
             )
             _assert_signature_rejected(result, operation="C_VerifyMessage")
@@ -912,7 +912,7 @@ class TestMessageSignVerify:
         parts = [b"correct data ", b"with multiple parts"]
         try:
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
-            bad_signature = bytes([signature[0] ^ 0x01]) + signature[1:]
+            bad_signature = signature[:-1] + bytes([signature[-1] ^ 0x01])
             result = _message_verify_multipart(
                 rs, pub, CKM_SHA256_RSA_PKCS, parts, bad_signature, expect_valid=False
             )

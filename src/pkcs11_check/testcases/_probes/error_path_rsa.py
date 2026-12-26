@@ -14,11 +14,14 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 # isort: split
-from pkcs11_check.raw.recipes import RSAUsage, destroy_quietly, sign_single
+from pkcs11_check.raw.recipes import RSAUsage, cut_short, destroy_quietly, sign_single, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
@@ -38,6 +41,8 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 
 _SCHEMA = 1
 _RSA_KEY_BITS = 2048
+#: What the ciphertext of the ``truncated`` variant holds.
+_PLAINTEXT = b"genuine"
 
 
 def _case_id(extra: dict[str, Any]) -> str:
@@ -77,6 +82,7 @@ def _emit_rv(
     mechanism: str,
     rv: int,
     value_len: int | None = None,
+    opened: bool = False,
 ) -> None:
     payload: dict[str, Any] = {
         "schema": _SCHEMA,
@@ -88,6 +94,8 @@ def _emit_rv(
     }
     if value_len is not None:
         payload["value_len"] = value_len
+    if opened:  # the plaintext of the whole ciphertext came out, though only half was given
+        payload["opened"] = True
     _emit("RSA_RV", payload)
 
 
@@ -125,7 +133,7 @@ def _read_modulus_or_emit_missing(raw: Any, sh: int, pub: int, case: str) -> tup
     return True, value
 
 
-def _make_bad_ct(variant: str, modulus: bytes, mod_len: int) -> bytes:
+def _make_bad_ct(variant: str, modulus: bytes, mod_len: int, mech: str = "pkcs") -> bytes:
     """Build malformed ciphertext; ``random`` is a guaranteed ``c >= n`` case."""
     modulus_int = int.from_bytes(modulus, "big")
     if variant == "random":
@@ -133,7 +141,14 @@ def _make_bad_ct(variant: str, modulus: bytes, mod_len: int) -> bytes:
         # while retaining the exact modulus length.
         return modulus_int.to_bytes(mod_len, "big")
     if variant == "truncated":
-        return os.urandom(max(1, mod_len // 2))
+        # A genuine ciphertext, of which only the first half is declared.
+        public = RSAPublicNumbers(65537, modulus_int).public_key()
+        scheme = (
+            padding.PKCS1v15()
+            if mech == "pkcs"
+            else padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None)
+        )
+        return cut_short(public.encrypt(_PLAINTEXT, scheme), mod_len // 2)
     if variant == "extended":
         return os.urandom(mod_len + 16)
     if variant == "all_zeros":
@@ -166,7 +181,7 @@ def _pkcs_decrypt(raw: Any, sh: int, priv: int, bad_ct: bytes, mod_len: int, cas
         mechanism="CKM_RSA_PKCS",
         rv=0,
     )
-    ct_buf = (ctypes.c_ubyte * len(bad_ct))(*bad_ct)
+    ct_buf = to_ubyte_buf(bad_ct)
     out_buf = (ctypes.c_ubyte * (mod_len + 16))()
     out_len = CK_ULONG(mod_len + 16)
     rv = raw.C_Decrypt(sh, ct_buf, len(bad_ct), out_buf, ctypes.byref(out_len))
@@ -176,6 +191,9 @@ def _pkcs_decrypt(raw: Any, sh: int, priv: int, bad_ct: bytes, mod_len: int, cas
         operation="C_Decrypt",
         mechanism="CKM_RSA_PKCS",
         rv=int(rv),
+        opened=rv == 0
+        and case.endswith(":truncated")
+        and bytes(out_buf[: min(out_len.value, len(out_buf))]) == _PLAINTEXT,
     )
 
 
@@ -210,7 +228,7 @@ def _oaep_decrypt(raw: Any, sh: int, priv: int, bad_ct: bytes, mod_len: int, cas
         mechanism="CKM_RSA_PKCS_OAEP",
         rv=0,
     )
-    ct_buf = (ctypes.c_ubyte * len(bad_ct))(*bad_ct)
+    ct_buf = to_ubyte_buf(bad_ct)
     out_buf = (ctypes.c_ubyte * (mod_len + 16))()
     out_len = CK_ULONG(mod_len + 16)
     rv = raw.C_Decrypt(sh, ct_buf, len(bad_ct), out_buf, ctypes.byref(out_len))
@@ -287,13 +305,13 @@ def _run_decrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             )
             _emit_done(case, "malformed")
             return
-        if len(mod_bytes) != rsa_len() or modulus_bits != 8 * rsa_len():
+        if len(mod_bytes) != rsa_len(pub) or modulus_bits != 8 * rsa_len(pub):
             _emit_attribute(
                 case,
                 state="inconsistent",
                 value_len=len(mod_bytes),
                 modulus_bits=modulus_bits,
-                expected_bits=8 * rsa_len(),
+                expected_bits=8 * rsa_len(pub),
             )
             _emit_done(case, "malformed")
             return
@@ -303,10 +321,11 @@ def _run_decrypt(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             state="present",
             value_len=len(mod_bytes),
             modulus_bits=modulus_bits,
+            expected_bits=8 * rsa_len(pub),
         )
 
         modulus_len = (modulus_bits + 7) // 8
-        bad_ct = _make_bad_ct(extra["variant"], mod_bytes, modulus_len)
+        bad_ct = _make_bad_ct(extra["variant"], mod_bytes, modulus_len, extra["mech"])
         if extra["mech"] == "pkcs":
             _pkcs_decrypt(raw, sh, priv, bad_ct, modulus_len, case)
         else:
@@ -371,7 +390,7 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             return
 
         bad_sig = bytearray(sig)
-        bad_sig[0] ^= 0x01
+        bad_sig[-1] ^= 0x01  # the first byte could lift it above the modulus
         data = b"test data for verification"
         mech = CK_MECHANISM()
         mech.mechanism = CKM_SHA256_RSA_PKCS

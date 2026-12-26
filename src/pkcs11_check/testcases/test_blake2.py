@@ -19,6 +19,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.pack import attr_bool, mech_bytes, mech_simple, template
 from pkcs11_check.raw.recipes import (
+    cut_short,
     derive_key,
     destroy_quietly,
     digest_single,
@@ -709,7 +710,7 @@ class TestBlake2bKeyed:
                 )
             assert len(mac) == case.digest_len
 
-            for bad_mac in (mac + b"\x00", mac[:-1]):
+            for bad_mac in (mac + b"\x00", cut_short(mac, len(mac) - 1)):
                 try:
                     with vendor_code_xfails(
                         "a MAC of the wrong length", mechanism=f"CKM_{case.hmac_name}"
@@ -938,7 +939,7 @@ class TestBlake2bKeyed:
 
             wrong_macs = (
                 ("extended", mac + b"\x00"),
-                ("truncated", mac[:-1]),
+                ("truncated", cut_short(mac, len(mac) - 1)),
             )
             for variant, wrong_mac in wrong_macs:
                 try:

@@ -71,6 +71,7 @@ from pkcs11_check.testcases._signature_policy import (
     signature_rejected_or_xfail,
 )
 from pkcs11_check.testcases._typed_key import typed_key_fault
+from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_ec_public_key_negotiated,
@@ -276,6 +277,7 @@ class TestAESGCMWycheproof:
                     if "ZeroLengthIv" in vec.get("flags", [])
                     else _AES_GCM_NEGATIVE_REJECT_CKRS
                 )
+                note_unverified_plaintext(exc, msg, mechanism="CKM_AES_GCM", function="C_Decrypt")
                 _classify_negative_reject(
                     exc,
                     expected_rvs,

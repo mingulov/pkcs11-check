@@ -173,15 +173,14 @@ def test_decrypt_only_key_missing_decrypt_does_not_mask_encrypt_check(
     destroyed: list[int] = []
     monkeypatch.setattr(api_sec, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(pytest.fail.Exception, match="CKA_ENCRYPT=TRUE"):
         api_sec.TestKeyUsageRestrictions().test_decrypt_only_key(_session())
 
-    # Cleanup still ran despite the AssertionError raised by the independent
+    # Cleanup still ran despite the failure of the independent
     # CKA_ENCRYPT check.
     assert destroyed == [502]
     records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "not_operational"
+    assert [record.reason for record in records] == ["not_operational", "self_contradiction"]
     assert records[0].operation == "C_GetAttributeValue"
     assert records[0].mechanism is None
     assert records[0].spec_ref == _SPEC_REF

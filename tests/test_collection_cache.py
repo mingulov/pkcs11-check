@@ -269,7 +269,8 @@ def test_cached_dynamic_collection_never_reuses_different_mechanism_catalog(
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
     monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
     monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
-    target = tmp_path / "test_mech_probe.py"
+    target = tmp_path / "testcases" / "test_mech_probe.py"
+    _declare_suite(target.parent)
     target.write_text("def test_probe(mech_digest_entry):\n    pass\n", encoding="utf-8")
     manifest_a = _write_manifest(
         tmp_path,
@@ -584,6 +585,17 @@ def test_unusable_revalidation_skips_cache_publication(
 # (live probe, capability none). The tests below pin each leg.
 
 
+def _declare_suite(folder: Path) -> None:
+    """Make ``folder`` the suite of a child: only its tests are parametrized."""
+    folder.mkdir(exist_ok=True)
+    (folder / "conftest.py").write_text(
+        "from pathlib import Path\n\n"
+        "from pkcs11_check import _plugin_state\n\n"
+        "_plugin_state.get_testcases_root = lambda: Path(__file__).parent\n",
+        encoding="utf-8",
+    )
+
+
 def _w2_mech_manifest(mechs: list[str]) -> dict[str, Any]:
     """Manifest payload driving mech_any_entry parametrization (no provider)."""
     return {
@@ -646,7 +658,10 @@ def test_w2_config_manifest_serves_fresh_plan(
     monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
     monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "test_mech.py").write_text("def test_x(mech_any_entry): pass\n", encoding="utf-8")
+    _declare_suite(tmp_path / "testcases")
+    (tmp_path / "testcases" / "test_mech.py").write_text(
+        "def test_x(mech_any_entry): pass\n", encoding="utf-8"
+    )
     manifest = tmp_path / "m.json"
     manifest.write_text(
         json.dumps(_w2_mech_manifest(["CKM_AES_CBC", "CKM_AES_GCM"])), encoding="utf-8"
@@ -824,8 +839,9 @@ def test_w2_relative_config_manifest_resolves_from_cwd(
     the two spellings prove which file each leg read.
     """
     case = tmp_path / "case"
-    sub = case / "a"
+    sub = case / "testcases"
     sub.mkdir(parents=True)
+    _declare_suite(sub)
     (sub / "test_mech.py").write_text("def test_x(mech_any_entry): pass\n", encoding="utf-8")
     (sub / "pytest.ini").write_text("[pytest]\naddopts = --p11-manifest m.json\n", encoding="utf-8")
     root_manifest = case / "m.json"
@@ -833,17 +849,17 @@ def test_w2_relative_config_manifest_resolves_from_cwd(
     sub_manifest = sub / "m.json"
     sub_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
     monkeypatch.chdir(case)
-    before = _collection_inputs_digest(["a/test_mech.py"], _ARGS)
+    before = _collection_inputs_digest(["testcases/test_mech.py"], _ARGS)
     assert before is not None
     # The CWD spelling drives the digest; the config-dir spelling is inert.
     root_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
-    assert _collection_inputs_digest(["a/test_mech.py"], _ARGS) != before
+    assert _collection_inputs_digest(["testcases/test_mech.py"], _ARGS) != before
     root_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
-    assert _collection_inputs_digest(["a/test_mech.py"], _ARGS) == before
+    assert _collection_inputs_digest(["testcases/test_mech.py"], _ARGS) == before
     sub_manifest.write_text(
         json.dumps(_w2_mech_manifest(["CKM_AES_GCM", "CKM_AES_CBC"])), encoding="utf-8"
     )
-    assert _collection_inputs_digest(["a/test_mech.py"], _ARGS) == before
+    assert _collection_inputs_digest(["testcases/test_mech.py"], _ARGS) == before
     # The child reads the same CWD spelling: GCM tails, never CBC-only.
     cache_home = tmp_path / "cache-home"
     cache_home.mkdir()
@@ -853,7 +869,7 @@ def test_w2_relative_config_manifest_resolves_from_cwd(
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
     items = collect_pytest_item_metadata(
-        ["a/test_mech.py"], [*_ARGS, "--p11-module", "/nonexistent.so"], env=env
+        ["testcases/test_mech.py"], [*_ARGS, "--p11-module", "/nonexistent.so"], env=env
     )
     assert sorted(item.nodeid.partition("::")[2] for item in items) == ["test_x[CKM_AES_GCM]"]
 

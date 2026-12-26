@@ -170,6 +170,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._usable_sizes import ML_KEM, SizedKey
 from pkcs11_check.testcases.ckr import test_ckr_kem as tkem
 from pkcs11_check.testcases.ckr import test_ckr_object as tobj
 from pkcs11_check.testcases.ckr import test_ckr_wrong_key_type_hardening as twrong
@@ -1970,7 +1971,7 @@ def test_no_secret_bytes_accepts_lengths_names_and_rvs() -> None:
 
 
 def test_table_pins_constrained_key_per_function_with_citations() -> None:
-    """Each of the five functions names its PRIMARY constrained key + citation."""
+    """Each function names its PRIMARY constrained key + citation."""
     mod = _policy_module()
     rows = {row.key: row for row in mod.POLICY_FUNCTION_TABLE}
     assert set(rows) == {
@@ -1978,9 +1979,13 @@ def test_table_pins_constrained_key_per_function_with_citations() -> None:
         "derive_aux",
         "wrap",
         "unwrap",
+        "encrypt",
+        "sign",
         "encapsulate",
         "decapsulate",
     }
+    assert rows["encrypt"].operation == "C_EncryptInit"
+    assert rows["sign"].operation == "C_SignInit"
     assert rows["derive"].operation == "C_DeriveKey"
     assert rows["derive"].constrained_role == "base key"
     assert rows["derive_aux"].operation == "C_DeriveKey"
@@ -2066,7 +2071,7 @@ def test_malformed_cell_inventory_is_pinned() -> None:
         "missing_modulus",
         "missing_exponent",
     )
-    assert mod.ml_kem_ciphertext_len() == 1088
+    assert mod.ml_kem_ciphertext_len(SizedKey(1, ML_KEM, CKP_ML_KEM_768)) == 1088
     assert mod.ML_KEM_768_SECRET_LEN == 32
 
 

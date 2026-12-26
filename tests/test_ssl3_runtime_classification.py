@@ -24,7 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases import test_ssl3
+from pkcs11_check.testcases import _left_keys, test_ssl3
 
 
 def test_ssl3_premaster_attribute_value_invalid_is_xfail(
@@ -145,7 +145,8 @@ def test_ssl3_key_material_rejects_template_protection_conflict(
         classifier_calls.append((exc, expected_rvs, label))
 
     monkeypatch.setattr(test_ssl3, "_derive_key_material_to_params", _rejecting_key_material)
-    monkeypatch.setattr(test_ssl3, "reject_or_classify", _reject_or_classify, raising=False)
+    monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
+    monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 
     rs = SimpleNamespace(
         raw=object(),

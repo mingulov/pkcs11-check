@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
-from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.compliance import clear_notes
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -216,13 +216,13 @@ NULL_TESTS = [
 
 @pytest.mark.parametrize("test", NULL_TESTS)
 @pytest.mark.parametrize(
-    ("rv", "verdict", "notes"),
+    ("rv", "verdict"),
     [
-        (int(CKR_ARGUMENTS_BAD), "pass", 0),
-        (int(CKR_OK), "pass", 1),
-        (int(CKR_GENERAL_ERROR), "xfail", 0),
-        (VENDOR, "xfail", 0),
-        (UNDEFINED, "fail", 0),
+        (int(CKR_ARGUMENTS_BAD), "pass"),
+        (int(CKR_OK), "fail"),
+        (int(CKR_GENERAL_ERROR), "xfail"),
+        (VENDOR, "xfail"),
+        (UNDEFINED, "fail"),
     ],
 )
 def test_null_argument(
@@ -230,12 +230,10 @@ def test_null_argument(
     test: Callable[[Any], None],
     rv: int,
     verdict: str,
-    notes: int,
 ) -> None:
     _prints(monkeypatch, test_ckr_null_params, f"CKR:0x{rv:08x}\n")
 
     assert _verdict(lambda: test(CONFIG)) == verdict
-    assert len(get_notes()) == notes
 
 
 @pytest.mark.parametrize(
@@ -243,6 +241,7 @@ def test_null_argument(
     [
         (int(CKR_RANDOM_NO_RNG), False, "skip"),
         (int(CKR_RANDOM_NO_RNG), True, "xfail"),
+        (int(CKR_OK), True, "fail"),
         (UNDEFINED, False, "fail"),
     ],
 )

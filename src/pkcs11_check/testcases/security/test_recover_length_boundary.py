@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -19,7 +20,6 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     fail_for_a_vendor_code,
@@ -185,19 +185,20 @@ class TestRecoverOutputLengthBoundary:
             interface=getattr(p11_config, "interface", "auto"),
         )
         _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
+        # The probe prints what it sent, 2^32 more than the length of its modulus.
+        sent = re.search(r"^INFLATED_LEN:(0x[0-9a-f]+)$", result.stdout, re.MULTILINE)
+        inflated = sent[1] if sent else "2^32 and more"
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
             result.stderr,
-            context=f"C_VerifyRecover(*pulDataLen={(1 << 32) + rsa_len():#x})",
+            context=f"C_VerifyRecover(*pulDataLen={inflated})",
         )
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
             (CKR_BUFFER_TOO_SMALL,),
-            label=(
-                f"C_VerifyRecover with *pulDataLen={(1 << 32) + rsa_len():#x} (high 32 bits set)"
-            ),
+            label=(f"C_VerifyRecover with *pulDataLen={inflated} (high 32 bits set)"),
             allow_ok=True,
         )
 

@@ -168,6 +168,8 @@ if not rs.has_mechanism("MECHANISM_NAME"):
     pytest.skip("CKM_MECHANISM_NAME not supported")
 ```
 
+The same check, and the one for an operation flag, are in `testcases/_mechanism_requirements.py`: `skip_unless_mechanism`, `skip_unless_mechanism_flag` and the decorator `needs_mechanism`. Import them from there in new tests; the older import from `testcases/conftest.py` still works.
+
 Always destroy objects in `finally`:
 ```python
 key = gen_aes_key(rs.raw, rs.sh, 256)

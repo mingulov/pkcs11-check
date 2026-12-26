@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NoReturn
 
 import pytest
@@ -99,6 +100,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import (
     fail_if_made_differently,
+    must_be_as_asked,
     told_before_a_failure,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -133,10 +135,12 @@ from pkcs11_check.testcases._copy_mutability import (
     xfail_qc3_setup_refusal,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._many_objects import many_objects
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
-from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._usable_sizes import rsa_len, sized_like
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
     AES_CBC_WRAP,
@@ -144,6 +148,14 @@ from pkcs11_check.testcases._wrap_choice import (
     AES_KEY_WRAP_KWP,
     WrapMechanism,
     wrap_mechanism_or_skip,
+)
+from pkcs11_check.testcases._wrong_refusal import (
+    Look,
+    fail_if_key_came_out,
+    judge_wrong_refusal,
+    key_in_output,
+    left_with_label,
+    told_as,
 )
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -265,16 +277,23 @@ def _readback_repr(raw: Any) -> str:
     return repr(raw)
 
 
-def _return_if_policy_reject(exc: AssertionError, allowed_rvs: tuple[Any, ...]) -> None:
+def _return_if_policy_reject(
+    exc: AssertionError,
+    allowed_rvs: tuple[Any, ...],
+    *,
+    function: str,
+    happened: Look,
+) -> None:
+    """``happened`` looks for the change after a refusal with a code that does not fit."""
     if is_known_error(exc, allowed_rvs):
         return
-    if isinstance(exc, CkrAssertionError):
-        classify_rv_validity_or_none(
-            exc.rv,
-            label="a change that the policy forbids",
-            operation=exc.operation or "C_SetAttributeValue",
-            kind="policy",
-        )
+    judge_wrong_refusal(
+        exc,
+        allowed_rvs,
+        function=function,
+        label="a change that the policy forbids",
+        happened=happened,
+    )
     raise exc
 
 
@@ -479,6 +498,8 @@ class TestWrapDecryptOracle:
                         "(one key may both wrap it and decrypt the wrapped bytes)",
                     )
                 except AssertionError as exc:
+                    fail_if_key_came_out(exc, "C_Decrypt of a wrapped, protected key")
+                    xfail_poor_code(exc, label="decryption of a wrapped, protected key")
                     _return_if_policy_reject_or_xfail_runtime(
                         exc,
                         policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -486,10 +507,19 @@ class TestWrapDecryptOracle:
                         msg="API security wrap-decrypt operation is not operational",
                     )
             except AssertionError as exc:
+                fail_if_key_came_out(exc, "C_WrapKey of a key that is not extractable")
                 if wrap is not _ORACLE_ECB and is_known_error(exc, _WRAP_DECRYPT_POLICY_BLOCK_RVS):
                     _prove_wrap_route(rs, wrap)
                 if isinstance(exc, CkrAssertionError) and exc.operation == "C_WrapKey":
                     skip_if_use_not_offered(rs, exc, wrap.mechanism, CKF_WRAP)
+                if not is_known_error(exc, _WRAP_DECRYPT_RUNTIME_REJECT_RVS):
+                    judge_wrong_refusal(
+                        exc,
+                        _WRAP_DECRYPT_POLICY_BLOCK_RVS,
+                        function="C_WrapKey",
+                        label="C_WrapKey of a key that is not extractable",
+                        happened=partial(key_in_output, exc),
+                    )
                 _return_if_policy_reject_or_xfail_runtime(
                     exc,
                     policy_rvs=_WRAP_DECRYPT_POLICY_BLOCK_RVS,
@@ -733,7 +763,12 @@ class TestAttributeEscalation:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_EXTRACTABLE: True})
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    function="C_SetAttributeValue",
+                    happened=lambda: told_as(rs, key_h, CKA_EXTRACTABLE, True),
+                )
                 return
             _judge_accepted_change(rs, key_h, CKA_EXTRACTABLE, True)
         finally:
@@ -750,7 +785,12 @@ class TestAttributeEscalation:
             try:
                 set_attributes(rs.raw, rs.sh, key_h, {CKA_SENSITIVE: False})
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    function="C_SetAttributeValue",
+                    happened=lambda: told_as(rs, key_h, CKA_SENSITIVE, False),
+                )
                 return
             _judge_accepted_change(rs, key_h, CKA_SENSITIVE, False)
         finally:
@@ -767,9 +807,10 @@ class TestAttributeLaunderingViaCopy:
     def test_copy_cannot_escalate_extractable(self, p11_raw_session: Any) -> None:
         """Copying a non-extractable key with CKA_EXTRACTABLE=True must fail."""
         rs = p11_raw_session
+        label = new_label().decode()  # a copy gets it too
         key_h = _gen_api_security_aes_key(
             rs,
-            attrs={CKA_EXTRACTABLE: False, CKA_COPYABLE: True},
+            attrs={CKA_EXTRACTABLE: False, CKA_COPYABLE: True, CKA_LABEL: label},
         )
         try:
             # policy claim/effect-check. claimed = the original key reads back
@@ -807,16 +848,22 @@ class TestAttributeLaunderingViaCopy:
                 finally:
                     destroy_quietly(rs.raw, rs.sh, copy_h)
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    function="C_CopyObject",
+                    happened=lambda: left_with_label(rs, label, key_h, CKA_EXTRACTABLE),
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
     def test_copy_cannot_downgrade_sensitive(self, p11_raw_session: Any) -> None:
         """Copying with CKA_SENSITIVE=False when original is True must fail."""
         rs = p11_raw_session
+        label = new_label().decode()  # a copy gets it too
         key_h = _gen_api_security_aes_key(
             rs,
-            attrs={CKA_SENSITIVE: True, CKA_COPYABLE: True},
+            attrs={CKA_SENSITIVE: True, CKA_COPYABLE: True, CKA_LABEL: label},
         )
         try:
             try:
@@ -839,7 +886,12 @@ class TestAttributeLaunderingViaCopy:
                 finally:
                     destroy_quietly(rs.raw, rs.sh, copy_h)
             except AssertionError as exc:
-                _return_if_policy_reject(exc, _ATTR_POLICY_REJECT_RVS)
+                _return_if_policy_reject(
+                    exc,
+                    _ATTR_POLICY_REJECT_RVS,
+                    function="C_CopyObject",
+                    happened=lambda: left_with_label(rs, label, key_h, CKA_SENSITIVE),
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -866,7 +918,7 @@ class TestKeyUsageRestrictions:
             )
             if encrypt_value is MISSING_ATTRIBUTE:
                 return
-            assert encrypt_value is False
+            must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -930,7 +982,7 @@ class TestKeyUsageRestrictions:
             # Each attribute is an independent check on the same key: a missing
             # CKA_DECRYPT readback must not suppress the CKA_ENCRYPT check below.
             if decrypt_value is not MISSING_ATTRIBUTE:
-                assert decrypt_value is True
+                must_be_as_asked(decrypt_value, CKA_DECRYPT, True)
             encrypt_value = attr_or_record(
                 attrs,
                 CKA_ENCRYPT,
@@ -941,7 +993,7 @@ class TestKeyUsageRestrictions:
                 strict_delivery=True,
             )
             if encrypt_value is not MISSING_ATTRIBUTE:
-                assert encrypt_value is False
+                must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -1178,7 +1230,7 @@ def _reauth_sign_attempt(rs: Any, priv: int) -> tuple[int, bytes]:
     rv_init = _reauth_sign_init(rs, priv)
     if rv_init != int(CKR_OK):
         return rv_init, b""
-    return _reauth_sign_complete(rs)
+    return _reauth_sign_complete(rs, priv)
 
 
 def _reauth_sign_init(rs: Any, priv: int) -> int:
@@ -1187,11 +1239,11 @@ def _reauth_sign_init(rs: Any, priv: int) -> int:
     return int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
 
 
-def _reauth_sign_complete(rs: Any) -> tuple[int, bytes]:
+def _reauth_sign_complete(rs: Any, priv: int) -> tuple[int, bytes]:
     """C_Sign for the re-auth probe (F1 control: Sign after login, no re-Init)."""
     msg_buf = (ctypes.c_ubyte * len(_QC3B_REAUTH_SIGN_MSG))(*_QC3B_REAUTH_SIGN_MSG)
-    sig_buf = (ctypes.c_ubyte * rsa_len())()
-    sig_len = CK_ULONG(rsa_len())
+    sig_buf = (ctypes.c_ubyte * rsa_len(priv))()
+    sig_len = CK_ULONG(rsa_len(priv))
     rv_sign = int(
         rs.raw.C_Sign(rs.sh, msg_buf, len(_QC3B_REAUTH_SIGN_MSG), sig_buf, byref(sig_len))
     )
@@ -1322,7 +1374,7 @@ def _check_reauth_premise(
                 "this check is not possible"
             ),
         )
-    rv_sign, sig = _reauth_sign_complete(rs)
+    rv_sign, sig = _reauth_sign_complete(rs, priv)
     if rv_sign != int(CKR_OK):
         classify_rv_validity_or_none(
             rv_sign,
@@ -1391,7 +1443,7 @@ def _check_reauth_premise(
         _n = int.from_bytes(modulus, "big")
         if _n > 0:
             _modulus_bits = _n.bit_length()
-            _modulus_ok = -48 <= _modulus_bits - 8 * rsa_len() <= 16
+            _modulus_ok = -48 <= _modulus_bits - 8 * rsa_len(pub) <= 16
     if not _modulus_ok or not isinstance(exponent, bytes) or not exponent:
         xfail_as(
             "not_operational",
@@ -1851,6 +1903,51 @@ def _table_baseline_or_xfail(
     return baseline
 
 
+def _fail_if_list_excludes(
+    rs: Any, key: int, cipher: BlockCipher, excluded: BlockCipher, *, label: str
+) -> None:
+    """Fail a key that names ``cipher`` as its only mechanism and has just used ``excluded``.
+
+    A module that does not give the list back as it got it made no promise.
+    """
+    attrs = read_qc3_attributes(rs, key, [CKA_ALLOWED_MECHANISMS], label=label, premise=True)
+    claimed = attr_or_record(
+        attrs,
+        CKA_ALLOWED_MECHANISMS,
+        label=f"{label}: list readback",
+        reason="not_operational",
+        kind="policy",
+        inherit_mechanism=False,
+    )
+    if claimed is not MISSING_ATTRIBUTE and claimed == [cipher.mechanism]:
+        _fail_excluded_use(cipher, excluded, label=label)
+
+
+def _fail_excluded_use(
+    cipher: BlockCipher,
+    excluded: BlockCipher,
+    *,
+    label: str,
+    spec_ref: str | None = None,
+    detail: dict[str, Any] | None = None,
+) -> NoReturn:
+    fail_as(
+        "self_contradiction",
+        kind="policy",
+        label=label,
+        operation="C_EncryptInit",
+        mechanism=f"CKM_{excluded.name}",
+        inherit_mechanism=False,
+        actual=int(CKR_OK),
+        spec_ref=spec_ref,
+        summary=(
+            f"{label}: CKA_ALLOWED_MECHANISMS of the key names only CKM_{cipher.name}, but "
+            f"CKM_{excluded.name} completed (policy bypass)"
+        ),
+        detail=detail,
+    )
+
+
 def _check_table_premise(
     rs: Any, src: int, probe: str, *, label: str, route: _TableRoute = _ECB_ROUTE
 ) -> None:
@@ -1931,6 +2028,7 @@ def _check_table_premise(
         # G4: a completion the oracle rejects proves a mechanism defect
         # (wrong_result FAIL), not a genuine already-effective widening.
         _check_cipher_output_or_fail(excluded_ct, excluded, label=f"{label}: before the change")
+        _fail_if_list_excludes(rs, src, cipher, excluded, label=f"{label}: before the change")
         xfail_as(
             "not_operational",
             kind="policy",
@@ -2489,8 +2587,9 @@ def _verify_narrow_accept(
 
     A narrowing FAIL requires a narrowed [ECB] list PLUS a policy-shaped CBC
     refusal. ignored-input holds ONLY for an unchanged [ECB,CBC] list with a
-    still-completing CBC; a narrowed list with a completing CBC, a refusal
-    without the narrowed list, and any transient refusal are unproved-effect.
+    still-completing CBC. A narrowed list with a completing CBC is a key that
+    does not keep its own list, so that is a FAIL too. A refusal
+    without the narrowed list and any transient refusal are unproved-effect.
     G4: "completing" counts only for oracle-matching output; a dispatched
     completion is crypto wrong_result, never ignored-input.
     """
@@ -2603,6 +2702,8 @@ def _verify_narrow_accept(
             mutated_summary="",
             detail={"disposition": "ignored-input", **evidence},
         )
+    if narrowed and not refused:
+        _fail_excluded_use(cipher, excluded, label=label, spec_ref=spec_ref, detail=evidence)
     xfail_as(
         "honest_deviation",
         kind="policy",
@@ -2709,7 +2810,7 @@ def _verify_always_auth_accept(
         _mod_ok = False
         if isinstance(modulus, bytes) and modulus:
             _n = int.from_bytes(modulus, "big")
-            if _n > 0 and -48 <= _n.bit_length() - 8 * rsa_len() <= 16:
+            if _n > 0 and -48 <= _n.bit_length() - 8 * rsa_len(target) <= 16:
                 _mod_ok = True
         if not _mod_ok or not isinstance(exponent, bytes) or not exponent:
             xfail_as(
@@ -3738,6 +3839,8 @@ def _run_copy_table_probe(rs: Any, probe: str, p11_config: Any) -> None:
             baseline = None
         try:
             copy = copy_object(rs.raw, rs.sh, src, _table_template(probe, route))
+            if probe == "always_authenticate":
+                copy = sized_like(src, copy)  # its signature is as long as one of the source
         except CkrAssertionError as exc:
             if probe == "label_control":
                 _classify_control_refusal(exc, label=label, operation="C_CopyObject")

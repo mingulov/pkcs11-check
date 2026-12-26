@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _ec_export, test_kdf
 from pkcs11_check.testcases._ec_export import ConventionalECPoint
+from pkcs11_check.testcases._usable_sizes import EC, SizedKey
 from tests._attribute_access_guard import analyze_file
 
 
@@ -977,10 +978,10 @@ def test_ecdh_extract_delegates_to_curve_aware_export_helper(
         lambda *_a, **_k: {CKA_EC_POINT: b"\x04\x41" + expected},
     )
 
-    point = test_kdf.TestECDHDerive()._extract_ec_point(_session(), 41)
+    point = test_kdf.TestECDHDerive()._extract_ec_point(_session(), SizedKey(41, EC, "secp256r1"))
 
     assert point.sec1_bytes == expected
-    assert calls == [(41, "secp256r1:ECDH P-256 public key")]
+    assert calls == [(41, "secp256r1:ECDH public key")]
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["raw", "wrapped"])
@@ -1005,7 +1006,12 @@ def test_ecdh_extract_accepts_raw_and_wrapped_p256_points(
     monkeypatch.setattr(test_kdf, "read_attributes", _read)
     monkeypatch.setattr(_ec_export, "read_attributes", _read)
 
-    assert test_kdf.TestECDHDerive()._extract_ec_point(_session(), 42).sec1_bytes == raw
+    assert (
+        test_kdf.TestECDHDerive()
+        ._extract_ec_point(_session(), SizedKey(42, EC, "secp256r1"))
+        .sec1_bytes
+        == raw
+    )
 
 
 def test_ecdh_extract_malformed_point_is_structured_xfail(
@@ -1018,7 +1024,7 @@ def test_ecdh_extract_malformed_point_is_structured_xfail(
     monkeypatch.setattr(_ec_export, "read_attributes", _read)
 
     with pytest.raises(pytest.xfail.Exception, match="canonical DER"):
-        test_kdf.TestECDHDerive()._extract_ec_point(_session(), 43)
+        test_kdf.TestECDHDerive()._extract_ec_point(_session(), SizedKey(43, EC, "secp256r1"))
 
     assert [record.reason for record in C.get_records()] == ["not_operational"]
 
@@ -1044,7 +1050,7 @@ def test_ecdh_extract_off_curve_point_is_hard_failure(
     monkeypatch.setattr(_ec_export, "read_attributes", _read)
 
     with pytest.raises(pytest.fail.Exception, match="off-curve"):
-        test_kdf.TestECDHDerive()._extract_ec_point(_session(), 44)
+        test_kdf.TestECDHDerive()._extract_ec_point(_session(), SizedKey(44, EC, "secp256r1"))
 
     assert [record.reason for record in C.get_records()] == ["wrong_result"]
 

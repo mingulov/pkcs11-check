@@ -1063,6 +1063,7 @@ def _record_handle_on_rejection(
 
 
 def _record_kem_length(
+    key: int,
     *,
     phase: str,
     operation: str,
@@ -1072,9 +1073,9 @@ def _record_kem_length(
 ) -> classification.Classification | None:
     """Record a malformed ML-KEM ciphertext length without consuming it."""
     if rv == CKR_BUFFER_TOO_SMALL:
-        valid = length in (0, ml_kem_ciphertext_len())
+        valid = length in (0, ml_kem_ciphertext_len(key))
     else:
-        valid = length == ml_kem_ciphertext_len()
+        valid = length == ml_kem_ciphertext_len(key)
     if valid and length <= capacity:
         return None
     return classification.record_as(
@@ -1087,7 +1088,7 @@ def _record_kem_length(
         actual=rv,
         detail={
             "phase": phase,
-            "expected_length": ml_kem_ciphertext_len(),
+            "expected_length": ml_kem_ciphertext_len(key),
             "actual_length": length,
             "capacity": capacity,
             "return_value": rv,
@@ -1236,11 +1237,12 @@ class TestKEMKeyUsagePolicy:
 
             reported_query_len = int(query_len.value)
             query_capacity = min(
-                max(reported_query_len, ml_kem_ciphertext_len()),
+                max(reported_query_len, ml_kem_ciphertext_len(pub)),
                 _ML_KEM_MAX_CIPHERTEXT_BYTES,
             )
             query_length_record = (
                 _record_kem_length(
+                    pub,
                     phase="size-query",
                     operation="C_EncapsulateKey",
                     rv=size_rv,
@@ -1309,6 +1311,7 @@ class TestKEMKeyUsagePolicy:
                 )
             full_length_record = (
                 _record_kem_length(
+                    pub,
                     phase="full-call",
                     operation="C_EncapsulateKey",
                     rv=rv,
@@ -1489,11 +1492,12 @@ class TestKEMKeyUsagePolicy:
             if query_handle_record is not None:
                 deferred_records.append(query_handle_record)
             query_capacity = min(
-                max(int(query_len.value), ml_kem_ciphertext_len()),
+                max(int(query_len.value), ml_kem_ciphertext_len(restr_pub)),
                 _ML_KEM_MAX_CIPHERTEXT_BYTES,
             )
             query_length_record = (
                 _record_kem_length(
+                    restr_pub,
                     phase="size-query",
                     operation="C_EncapsulateKey",
                     rv=size_rv,
@@ -1541,6 +1545,7 @@ class TestKEMKeyUsagePolicy:
                 classification.raise_strongest(deferred_records)
             full_length_record = (
                 _record_kem_length(
+                    restr_pub,
                     phase="full-call",
                     operation="C_EncapsulateKey",
                     rv=full_rv,

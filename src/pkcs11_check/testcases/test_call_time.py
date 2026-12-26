@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from ctypes import byref
+from math import ceil
 from statistics import median
 from time import perf_counter, sleep
 from typing import Any
@@ -28,26 +29,31 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_OK,
 )
-from pkcs11_check.testcases._probes.runner import time_limit_of_the_test
+from pkcs11_check.testcases._probes.runner import time_for_probes, time_limit_of_the_test
 
 _CALLS = 100
-#: What the calls before and after the wait may take.
-_SPARE_SECONDS = 30
+#: A module may need seconds for each call. Fewer calls are measured then.
+_MOST_SECONDS = 30.0
+#: What the calls before and after the wait may take: at least the seconds, and the time of so
+#: many calls.
+_SPARE_SECONDS, _SPARE_CALLS = 30, 20
 _PARTS = (b"before the wait ", b"after the wait")
 
 
 def test_time_of_a_short_call(p11_public_raw_session: Any) -> None:
     """The median and the slowest of 100 calls of C_GetSessionInfo, to compare two runs."""
     rs = p11_public_raw_session
-    times = []
-    for _ in range(_CALLS):
+    times: list[float] = []
+    left = time_for_probes()
+    most = 1000 * (_MOST_SECONDS if left is None else min(_MOST_SECONDS, left / 4))
+    while len(times) < _CALLS and (not times or sum(times) + times[-1] <= most):
         info = CK_SESSION_INFO()
         begun = perf_counter()
         rv = rs.raw.C_GetSessionInfo(rs.sh, byref(info))
         times.append((perf_counter() - begun) * 1000)
         expect_rv(rv, CKR_OK)
     note(
-        f"{_CALLS} calls of C_GetSessionInfo: median {median(times):.2f} ms, "
+        f"{len(times)} calls of C_GetSessionInfo: median {median(times):.2f} ms, "
         f"slowest {max(times):.2f} ms",
         ComplianceLevel.EXTENDED,
     )
@@ -74,12 +80,18 @@ def test_nothing_is_lost_while_the_application_waits(p11_raw_session: Any, p11_c
     if not seconds:
         pytest.skip("waits only with the setting idle_seconds (P11TEST_IDLE_SECONDS)")
     limit = time_limit_of_the_test()
-    if limit is not None and seconds + _SPARE_SECONDS > limit:
-        pytest.skip(f"idle_seconds={seconds} needs --timeout {seconds + _SPARE_SECONDS} or more")
+
+    def skip_without_time(spare: int) -> None:
+        if limit is not None and seconds + spare > limit:
+            pytest.skip(f"idle_seconds={seconds} needs --timeout {seconds + spare} or more")
+
+    skip_without_time(_SPARE_SECONDS)
     rs = p11_raw_session
     raw, session = rs.raw, rs.sh
     before = CK_SESSION_INFO()
+    begun = perf_counter()
     expect_rv(raw.C_GetSessionInfo(session, byref(before)), CKR_OK)
+    skip_without_time(max(_SPARE_SECONDS, ceil(_SPARE_CALLS * (perf_counter() - begun))))
     key = gen_aes_key(raw, session, 128) if rs.has_mechanism("AES_KEY_GEN") else None
     wanted = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(CKA_CLASS, None, 0))
     try:

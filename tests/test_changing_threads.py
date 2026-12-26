@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import itertools
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +18,7 @@ from pkcs11_check import classification
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
+    CKA_MODULUS_BITS,
     CKA_TOKEN,
     CKA_VALUE,
     CKF_RW_SESSION,
@@ -27,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
     CKR_SESSION_COUNT,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases import test_threading
 from pkcs11_check.testcases._probes import _changing_threads, runner
@@ -41,6 +45,8 @@ class _Token(ObjectStore):
 
     ``fault`` switches one wrong behaviour on, but only while the threads run (``armed``).
     """
+
+    gives_old_number = False
 
     def __init__(self, fault: str = "", *, room: int = 100, may_write: int = 100) -> None:
         super().__init__(fault)
@@ -57,6 +63,9 @@ class _Token(ObjectStore):
         self.armed = False
         self.changed = threading.Condition(self.lock)
         self.closed = 0
+        self.sizes = (1024, 4096)
+        self.asked_bits: list[int] = []
+        self.threads_before = threading.active_count()
 
     def _has(self, fault: str) -> bool:
         return self.fault == fault and self.armed
@@ -96,7 +105,7 @@ class _Token(ObjectStore):
 
     def C_GenerateKey(self, session: int, *args: Any) -> int:  # noqa: N802
         with self.lock:
-            if self._has("old number for a new key") and self.destroyed:
+            if self.gives_old_number and self.armed and self.destroyed:
                 self._next_handle = next(iter(self.destroyed)) - 1
             rv = super().C_GenerateKey(session, *args)
             # The class comes from the mechanism.
@@ -110,7 +119,25 @@ class _Token(ObjectStore):
                 self._wait(session, lambda: self.closed > closed)
             return rv
 
+    def C_GetMechanismInfo(self, _slot: int, _mechanism: int, info: Any) -> int:  # noqa: N802
+        info._obj.ulMinKeySize, info._obj.ulMaxKeySize = self.sizes
+        return int(CKR_OK)
+
     def C_GenerateKeyPair(self, session: int, *args: Any) -> int:  # noqa: N802
+        alone = threading.active_count() == self.threads_before
+        bits = next(
+            int.from_bytes(ctypes.string_at(each.pValue, each.ulValueLen), sys.byteorder)
+            for each in args[1][: args[2]]
+            if each.type == CKA_MODULUS_BITS
+        )
+        self.asked_bits.append(bits)
+        if self.fault == "no key pair" or self.fault == "no key pair beside a thread" and not alone:
+            return int(CKR_TEMPLATE_INCONSISTENT)
+        if self.fault == "no 2048 bits" and bits < 3072:
+            return int(CKR_KEY_SIZE_RANGE)
+        if self.fault == "at once":
+            args[5]._obj.value, args[6]._obj.value = 1001, 1002
+            return int(CKR_OK)
         if self.fault == "only small keys" and self.objects.setdefault(0, {}):
             return int(CKR_KEY_SIZE_RANGE)
         self.objects[0] = {int(CKA_VALUE): b"generated"}
@@ -152,6 +179,10 @@ class _Token(ObjectStore):
             key = self.objects.get(self.operation.pop(session))
             if key is None:
                 return int(CKR_KEY_HANDLE_INVALID)
+            if self.fault == "garbage after a change of the key" and session != _MAIN:
+                self._wait(session, lambda: key not in list(self.objects.values()))
+                if key not in list(self.objects.values()):
+                    key = {int(CKA_VALUE): b"neither the old nor the new key"}
             result = hashlib.sha256(key[int(CKA_VALUE)] + bytes(data[:size])).digest()
             out[: len(result)] = result
             room._obj.value = len(result)
@@ -274,8 +305,18 @@ def test_what_a_failed_round_left_is_removed_and_nothing_of_others() -> None:
 
 
 def test_a_new_key_may_get_the_number_of_a_destroyed_one() -> None:
-    result = _run("destroy-used", _Token("old number for a new key"))
+    token = _Token()
+    token.gives_old_number = True
+    result = _run("destroy-used", token)
     assert _verdict("destroy-used", result) == ""
+
+
+def test_the_result_of_neither_key_is_wrong_also_with_the_old_number() -> None:
+    token = _Token("garbage after a change of the key")
+    token.gives_old_number = True
+    result = _run("destroy-used", token)
+    assert _verdict("destroy-used", result) == "wrong_result", result
+    assert not token.objects
 
 
 def test_what_fails_for_one_thread_is_no_fault_of_threads() -> None:
@@ -299,12 +340,71 @@ def test_the_wait_for_a_long_call_is_measured_and_never_a_fault(fault: str) -> N
         assert result["longest"] > 0.05
 
 
+@pytest.mark.parametrize(
+    ("sizes", "asked"),
+    [((3072, 8192), [3072, 4096]), ((2048, 2048), [2048, 4096]), ((0, 0), [2048, 4096])],
+)
+def test_the_size_of_the_long_call_is_one_that_the_token_offers(
+    sizes: tuple[int, int], asked: list[int]
+) -> None:
+    token = _Token()
+    token.sizes = sizes
+    result = _changing_threads.measure_long_call(through_the_call_layer(token), 0, _FLAGS, _MAIN)
+    assert token.asked_bits == asked and result["bits"] == 4096
+
+
+def test_a_size_that_is_refused_to_one_thread_too_is_left_out() -> None:
+    raw = through_the_call_layer(_Token("no 2048 bits"))
+    result = _changing_threads.measure_long_call(raw, 0, _FLAGS, _MAIN)
+    assert result["bits"] == 4096 and _verdict("long-call", result) == ""
+
+
+def test_a_key_pair_that_one_thread_alone_does_not_get_is_no_fault_of_threads() -> None:
+    raw = through_the_call_layer(_Token("no key pair"))
+    with pytest.raises(_changing_threads.RefusedError) as refused:
+        _changing_threads.measure_long_call(raw, 0, _FLAGS, _MAIN)
+    assert refused.value.function == "C_GenerateKeyPair"
+
+
+def test_a_key_pair_that_only_one_thread_alone_gets_is_a_fault() -> None:
+    raw = through_the_call_layer(_Token("no key pair beside a thread"))
+    result = _changing_threads.measure_long_call(raw, 0, _FLAGS, _MAIN)
+    assert _verdict("long-call", result) == "self_contradiction"
+
+
+def test_a_generation_without_a_call_beside_it_is_measured() -> None:
+    raw = through_the_call_layer(_Token("at once"))
+    for _ in range(20):
+        result = _changing_threads.measure_long_call(raw, 0, _FLAGS, _MAIN)
+        assert _verdict("long-call", result) == "" and result["longest"] >= 0
+
+
 def test_a_longer_run_leaves_time_for_the_last_round(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, "_test_timeout", None)
     assert runner.stress_time(60) == (60.0, 150)
     monkeypatch.setattr(runner, "_test_timeout", 100.0)
     assert runner.stress_time(60) == (50.0, 90)
     assert runner.stress_time(10) == (10.0, 90)
+
+
+def test_time_is_left_to_remove_the_objects_of_a_probe_that_was_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limits: list[int] = []
+
+    def run_probe(*_: Any, timeout: int, **__: Any) -> Any:
+        limits.append(timeout)
+        raise InterruptedError
+
+    monkeypatch.setattr(test_threading, "run_probe", run_probe)
+    monkeypatch.setattr(runner, "_test_started", None)
+    config = SimpleNamespace(module="m", slot=0, pin=None)
+    for limit in (None, 60.0, 600.0):
+        monkeypatch.setattr(runner, "_test_timeout", limit)
+        for tag in ("", "p11chk-tag-"):
+            with pytest.raises(InterruptedError):
+                test_threading._run(config, "token-objects", 3, tag)
+    assert limits == [120, 84, 48, 33, 120, 84]
 
 
 @pytest.mark.parametrize("asked", [0, 7])

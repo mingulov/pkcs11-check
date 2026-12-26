@@ -350,7 +350,7 @@ class TestMultipartSign:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "SHA256_RSA_PKCS", "sign")
-            assert len(sig) == rsa_len()
+            assert len(sig) == rsa_len(pub)
             try:
                 verified = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
             except AssertionError as exc:
