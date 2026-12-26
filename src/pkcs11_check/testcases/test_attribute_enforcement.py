@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SIGN,
     CKK_AES,
     CKM_AES_KEY_GEN,
+    CKM_DES3_KEY_GEN,
     CKM_RSA_PKCS,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_RSA_PKCS,
@@ -68,8 +69,15 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import rsa_len
-from pkcs11_check.testcases._wrong_refusal import judge_wrong_refusal, told_as
+from pkcs11_check.testcases._wrong_refusal import (
+    fail_if_done,
+    is_gone,
+    judge_wrong_refusal,
+    told_as,
+    told_as_number,
+)
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -512,6 +520,13 @@ class TestCopyableOneWay:
             try:
                 set_attributes(rs.raw, rs.sh, key, {CKA_COPYABLE: True})
             except CkrAssertionError as e:
+                fail_if_done(
+                    e,
+                    _SET_ATTR_ERROR_RVS,
+                    function="C_SetAttributeValue",
+                    label="CKA_COPYABLE:one-way-escalation",
+                    happened=lambda: told_as(rs, key, CKA_COPYABLE, True),
+                )
                 reject_or_classify(
                     e,
                     tuple(_SET_ATTR_ERROR_RVS),
@@ -718,10 +733,11 @@ class TestDestroyable:
     def test_destroyable_false_blocks_destroy(self, p11_raw_session: Any) -> None:
         """C_DestroyObject must fail when CKA_DESTROYABLE=False."""
         rs = p11_raw_session
+        own = new_label()
         key = gen_aes_key_or_xfail(
             rs,
             256,
-            attrs={CKA_DESTROYABLE: False, CKA_TOKEN: False},
+            attrs={CKA_DESTROYABLE: False, CKA_TOKEN: False, CKA_LABEL: own},
             purpose="CKA_DESTROYABLE=False setup",
         )
 
@@ -763,6 +779,13 @@ class TestDestroyable:
 
             rv = rs.raw.C_DestroyObject(rs.sh, key)
             gone = rv == CKR_OK
+            fail_if_done(
+                rv,
+                (CKR_ACTION_PROHIBITED,),
+                function="C_DestroyObject",
+                label="C_DestroyObject on CKA_DESTROYABLE=False key",
+                happened=lambda: is_gone(rs, key, own),
+            )
             classify_negative_rv(
                 rv,
                 (CKR_ACTION_PROHIBITED,),
@@ -1134,7 +1157,7 @@ class TestKeyGenMechanism:
                     rs.raw,
                     rs.sh,
                     key,
-                    {CKA_KEY_GEN_MECHANISM: CKM_AES_KEY_GEN},
+                    {CKA_KEY_GEN_MECHANISM: CKM_DES3_KEY_GEN},  # another one: a change shows
                 )
                 fail_as(
                     "accepted_invalid",
@@ -1144,6 +1167,15 @@ class TestKeyGenMechanism:
                     summary="Module accepted C_SetAttributeValue on CKA_KEY_GEN_MECHANISM",
                 )
             except CkrAssertionError as exc:
+                fail_if_done(
+                    exc,
+                    (CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_VALUE_INVALID),
+                    function="C_SetAttributeValue",
+                    label="CKA_KEY_GEN_MECHANISM:read-only-write",
+                    happened=lambda: told_as_number(
+                        rs, key, CKA_KEY_GEN_MECHANISM, CKM_AES_KEY_GEN, CKM_DES3_KEY_GEN
+                    ),
+                )
                 reject_or_classify(
                     exc,
                     (CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_VALUE_INVALID),

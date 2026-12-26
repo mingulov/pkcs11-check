@@ -26,7 +26,9 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._so_login import so_session
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     TRUSTED_USER_SET_REJECT_RVS,
     assert_correct,
@@ -232,7 +234,7 @@ class TestCertificateAttributes:
                 der,
                 interface_version=p11_interface_version,
                 extra_attrs={
-                    CKA_LABEL: "trusted-test-fail",
+                    CKA_LABEL: (own := new_label()),
                     CKA_TRUSTED: True,
                 },
             )
@@ -253,6 +255,13 @@ class TestCertificateAttributes:
             finally:
                 destroy_quietly(rs.raw, rs.sh, h)
         except CkrAssertionError as exc:
+            fail_if_done(
+                exc,
+                _TRUSTED_CREATE_REJECT_RVS,
+                function="C_CreateObject",
+                label="C_CreateObject CKA_TRUSTED=True certificate from a USER session",
+                happened=lambda: made_with_label(rs, own, CKA_TRUSTED),
+            )
             reject_or_classify(
                 exc,
                 _TRUSTED_CREATE_REJECT_RVS,

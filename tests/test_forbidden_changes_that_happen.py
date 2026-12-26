@@ -1,0 +1,396 @@
+# ruff: noqa: N802 - the functions of a module
+"""A forbidden change, copy or creation that is refused, but happens all the same, is a failure.
+
+The module here refuses each such request with a poor code. Without an effect that is an
+expected failure; its faulty twin has the effect too. Both do everything else right.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.raw import known_state, rv
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import _copy_mutability as mutability
+from pkcs11_check.testcases import _wrong_refusal as wrong_refusal
+from pkcs11_check.testcases import test_access_control as access_control
+from pkcs11_check.testcases import test_access_levels as access_levels
+from pkcs11_check.testcases import test_attribute_enforcement as enforcement
+from pkcs11_check.testcases import test_ro_session_restrictions as read_only
+from pkcs11_check.testcases import test_session_info as session_info
+from pkcs11_check.testcases import test_session_state_machine as state_machine
+from pkcs11_check.testcases import test_set_attribute as set_attribute
+from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object
+from pkcs11_check.testcases.security import test_cve_regression as cve_regression
+from pkcs11_check.testcases.security import test_handle_reuse as handle_reuse
+from pkcs11_check.testcases.security import test_public_session_private_creation as public_session
+from pkcs11_check.testcases.security import test_tookan as tookan
+from tests._scripted_objects import ObjectStore, parse, through_the_call_layer, ulong
+from tests.test_unnamed_refusals import VENDOR, outcome
+
+NO_SKIP_OR_XFAIL = True
+ERROR = int(ck.CKR_GENERAL_ERROR)
+READ_ONLY = 7
+NO, YES = b"\0", b"\1"
+
+#: What a new object has without being asked. The order of the numbers does not matter.
+_DEFAULTS = {
+    int(ck.CKA_CLASS): ulong(ck.CKO_SECRET_KEY),
+    int(ck.CKA_KEY_TYPE): ulong(ck.CKK_AES),
+    int(ck.CKA_KEY_GEN_MECHANISM): ulong(ck.CKM_AES_KEY_GEN),
+    int(ck.CKA_VALUE): bytes(range(16)),
+    int(ck.CKA_TOKEN): NO,
+    int(ck.CKA_PRIVATE): NO,
+    int(ck.CKA_TRUSTED): NO,
+    int(ck.CKA_WRAP_WITH_TRUSTED): NO,
+    int(ck.CKA_SENSITIVE): NO,
+    int(ck.CKA_EXTRACTABLE): YES,
+    int(ck.CKA_COPYABLE): YES,
+    int(ck.CKA_MODIFIABLE): YES,
+    int(ck.CKA_DESTROYABLE): YES,
+}
+
+
+class Module(ObjectStore):
+    """It refuses with ``code``. ``done``: and does it. ``gone``: destroyed keys go on living."""
+
+    def __init__(self, code: int, *, done: bool = False) -> None:
+        super().__init__()
+        self.code, self.done, self.gone = code, done, {}  # type: ignore[var-annotated]
+        self.sessions = READ_ONLY - 1
+        self.user = True
+        self.searches = 0
+
+    def _answer(self, forbidden: bool, call: Callable[[], int]) -> int:
+        if not forbidden:
+            return call()
+        if self.done:
+            assert call() == 0
+        return self.code
+
+    def add(self, attributes: dict[int, bytes], out: Any, operation: str) -> int:
+        made = SimpleNamespace(_obj=SimpleNamespace(value=0))
+        given = _DEFAULTS | attributes
+        rejected = given[int(ck.CKA_TRUSTED)] == YES or operation == "refused"
+        rejected |= given[int(ck.CKA_PRIVATE)] == YES and not self.user
+        answer = self._answer(rejected, lambda: ObjectStore.add(self, given, made, operation))
+        if answer == 0:
+            out._obj.value = made._obj.value
+        return answer
+
+    def _operation(self, session: int, template: Any, count: int, name: str) -> str:
+        items = {int(template[i].type): template[i] for i in range(count)}
+        token = items.get(int(ck.CKA_TOKEN))
+        writes = session == READ_ONLY and token is not None and _one(token)
+        return "refused" if writes else name
+
+    def C_CreateObject(self, session: int, template: Any, count: int, out: Any) -> int:
+        name = self._operation(session, template, count, "C_CreateObject")
+        return self.add(parse(template, count), out, name)
+
+    def C_GenerateKey(
+        self, session: int, mechanism: Any, template: Any, count: int, out: Any
+    ) -> int:
+        name = self._operation(session, template, count, "C_GenerateKey")
+        return self.add(parse(template, count), out, name)
+
+    def C_GenerateKeyPair(self, session: int, _mechanism: Any, *args: Any) -> int:
+        for template, count, out in ((*args[:2], args[4]), (*args[2:4], args[5])):
+            answer = self.C_GenerateKey(session, None, template, count, out)
+        return answer
+
+    def C_CopyObject(self, session: int, handle: int, template: Any, count: int, out: Any) -> int:
+        source = self.objects.get(handle, self.gone.get(handle))
+        assert source is not None
+        return self.add(source | parse(template, count), out, "refused")
+
+    def C_SetAttributeValue(self, session: int, handle: int, template: Any, count: int) -> int:
+        if handle in self.gone and self.done:
+            self.objects[handle] = dict(self.gone[handle])
+        change = ObjectStore.C_SetAttributeValue
+        return self._answer(True, lambda: change(self, session, handle, template, count))
+
+    def C_DestroyObject(self, session: int, handle: int) -> int:
+        kept = self.objects.get(handle)
+        if kept is None:
+            return int(ck.CKR_OBJECT_HANDLE_INVALID)
+        self.gone[handle] = kept
+        forbidden = session == READ_ONLY or kept[int(ck.CKA_DESTROYABLE)] == NO
+        return self._answer(forbidden, lambda: ObjectStore.C_DestroyObject(self, session, handle))
+
+    def C_GetAttributeValue(self, session: int, handle: int, template: Any, count: int) -> int:
+        if handle not in self.objects:
+            return int(ck.CKR_OBJECT_HANDLE_INVALID)
+        return super().C_GetAttributeValue(session, handle, template, count)
+
+    def matches(self, wanted: dict[int, bytes]) -> list[int]:
+        self.searches += 1
+        shown = super().matches(wanted)
+        return [h for h in shown if self.user or self.objects[h][int(ck.CKA_PRIVATE)] == NO]
+
+    def C_OpenSession(self, _slot: int, flags: int, _app: Any, _notify: Any, out: Any) -> int:
+        self.sessions += 2
+        out._obj.value = self.sessions if flags & ck.CKF_RW_SESSION else READ_ONLY
+        return 0
+
+    def C_CloseSession(self, _session: int) -> int:
+        return 0
+
+    def C_Login(self, *_args: Any) -> int:
+        self.user = True
+        return 0
+
+    def C_Logout(self, _session: int) -> int:
+        self.user = False
+        return 0
+
+    def C_GetMechanismInfo(self, _slot: int, _mechanism: int, info: Any) -> int:
+        info._obj.ulMinKeySize, info._obj.ulMaxKeySize = 16, 32
+        return 0
+
+    def C_GetSessionInfo(self, _session: int, info: Any) -> int:
+        info._obj.state = ck.CKS_RW_USER_FUNCTIONS if self.user else ck.CKS_RW_PUBLIC_SESSION
+        return 0
+
+
+def _one(attribute: Any) -> bool:
+    return ctypes.string_at(attribute.pValue, 1) == YES
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> Iterator[None]:
+    def forget() -> None:
+        C.clear()
+        rv.ever_accepted.clear()
+        known_state.forget_everything()
+
+    forget()
+    yield
+    forget()
+
+
+def _session(module: Module) -> Any:
+    yes = lambda *_args: True  # noqa: E731
+    return SimpleNamespace(
+        raw=through_the_call_layer(module),
+        sh=1,
+        slot_id=0,
+        has_mechanism=yes,
+        has_mechanism_flag=yes,
+        mech_info=lambda *_args: None,
+    )
+
+
+_CONFIG = SimpleNamespace(module="/module.so", slot=0, pin="1234", so_pin=None)
+_RO_NEW, _RO_OLD = read_only.TestROTokenObjectCreation(), read_only.TestROTokenObjectMutation()
+_RO_CODE, _TRUSTED = read_only.TestROExactCKR(), access_levels.TestTrustedAttribute()
+_PUBLIC = access_levels.TestPublicSessionRestrictions()
+_REUSE = handle_reuse.TestHandleReuseAfterDestroy()
+_SITES: list[tuple[Any, tuple[Any, ...]]] = [
+    (tookan.TestSensitivePreservation().test_extractable_cannot_escalate_on_copy, ()),
+    (_TRUSTED.test_user_cannot_set_trusted, ()),
+    (_TRUSTED.test_user_cannot_setattr_trusted, ()),
+    (_TRUSTED.test_user_cannot_make_trusted_key, ("create",)),
+    (_TRUSTED.test_wrap_with_trusted_cannot_be_cleared_once_true, ()),
+    (_PUBLIC.test_public_cannot_create_private_token_object, (_CONFIG,)),
+    (_PUBLIC.test_public_create_private_session_object_rejected, (_CONFIG,)),
+    (enforcement.TestCopyableOneWay().test_copyable_false_cannot_be_set_true, ()),
+    (enforcement.TestDestroyable().test_destroyable_false_blocks_destroy, ()),
+    (enforcement.TestKeyGenMechanism().test_key_gen_mechanism_read_only, ()),
+    (access_control.TestCopyObject().test_non_copyable_key_rejected, ()),
+    (_RO_NEW.test_create_token_object_in_ro_fails, (_CONFIG,)),
+    (_RO_NEW.test_generate_key_token_true_in_ro_fails, (_CONFIG,)),
+    (_RO_NEW.test_generate_keypair_token_true_in_ro_fails, (_CONFIG,)),
+    (_RO_OLD.test_destroy_token_object_in_ro_fails, ()),
+    (_RO_CODE.test_create_token_object_returns_session_read_only, (_CONFIG,)),
+    (_RO_CODE.test_destroy_token_object_returns_session_read_only, ()),
+    (_RO_CODE.test_generate_key_token_returns_session_read_only, (_CONFIG,)),
+    (session_info.TestSessionInfo().test_ro_session_cannot_generate_token_objects, (_CONFIG,)),
+    (
+        state_machine.TestROvsRWSessionState().test_ro_session_cannot_create_token_objects,
+        (_CONFIG,),
+    ),
+    (set_attribute.TestSetAttributeNegative().test_cannot_change_class, ()),
+    (set_attribute.TestSetAttributeNegative().test_cannot_change_key_type, ()),
+    (ckr_object.TestSetAttributeErrors().test_set_readonly_class, ()),
+    (ckr_object.TestCopyObjectErrors().test_copy_destroyed_handle, ()),
+    (_REUSE.test_set_attribute_after_destroy, ()),
+    (_REUSE.test_copy_after_destroy, ()),
+    (cve_regression.TestCKATrusted().test_create_trusted_data_object, ()),
+    (
+        public_session.TestPublicSessionPrivateCreation().test_public_cannot_copy_to_private_object,
+        (_CONFIG,),
+    ),
+]
+_NAMES = [
+    f"{check.__name__}{list(more) if more and more[0] != _CONFIG else ''}" for check, more in _SITES
+]
+
+
+@pytest.mark.parametrize("code", [ERROR, VENDOR], ids=["general error", "vendor code"])
+@pytest.mark.parametrize(("check", "more"), _SITES, ids=_NAMES)
+def test_what_happened_counts_and_not_the_code(
+    check: Any, more: tuple[Any, ...], code: int
+) -> None:
+    for done, wanted in ((False, "xfail"), (True, "fail")):
+        C.clear()
+        module = Module(code, done=done)
+        assert outcome(lambda module=module: check(_session(module), *more)) == wanted
+        if done:
+            strongest = [each for each in C.get_records() if each.outcome == "fail"]
+            assert strongest[0].reason == "self_contradiction"
+
+
+_RIGHT = int(ck.CKR_ATTRIBUTE_READ_ONLY)
+_RIGHT_CODE_SITES = [
+    (tookan.TestSensitivePreservation().test_extractable_cannot_escalate_on_copy, _RIGHT),
+    (access_control.TestModifiableAttribute().test_modifiable_false_blocks_set_attribute, _RIGHT),
+    (_RO_OLD.test_set_attribute_token_object_in_ro_fails, int(ck.CKR_SESSION_READ_ONLY)),
+    (_RO_OLD.test_copy_token_object_in_ro_as_token_fails, int(ck.CKR_SESSION_READ_ONLY)),
+]
+
+
+@pytest.mark.parametrize(("check", "right"), _RIGHT_CODE_SITES, ids=lambda each: str(each)[-60:-20])
+def test_a_right_code_does_not_hide_the_change(check: Any, right: int) -> None:
+    assert outcome(lambda: check(_session(Module(right)))) == "pass"
+    assert outcome(lambda: check(_session(Module(right, done=True)))) == "fail"
+    (record,) = C.get_records()
+    assert (record.reason, record.severity) == ("self_contradiction", "CRITICAL")
+
+
+@pytest.mark.parametrize(("check", "right"), _RIGHT_CODE_SITES, ids=lambda each: str(each)[-60:-20])
+def test_a_right_code_and_nothing_to_read_pass(check: Any, right: int) -> None:
+    """Only a proof turns a right refusal into a failure."""
+
+    class Blind(Module):
+        refused = False
+
+        def _answer(self, forbidden: bool, call: Callable[[], int]) -> int:
+            self.refused |= forbidden
+            return super()._answer(forbidden, call)
+
+        def C_GetAttributeValue(self, *args: Any) -> int:
+            return ERROR if self.refused else super().C_GetAttributeValue(*args)
+
+        def C_FindObjectsInit(self, *args: Any) -> int:
+            return ERROR if self.refused else super().C_FindObjectsInit(*args)
+
+    assert outcome(lambda: check(_session(Blind(right)))) == "pass"
+
+
+def _judged(code: int, found: str | None, *, right_too: bool = False) -> tuple[str, int]:
+    looks: list[int] = []
+
+    def happened() -> str | None:
+        looks.append(1)
+        return found
+
+    def check() -> None:
+        wrong_refusal.fail_if_done(
+            code, (_RIGHT,), function="C_X", label="x", happened=happened, right_too=right_too
+        )
+
+    return outcome(check), len(looks)
+
+
+@pytest.mark.parametrize(
+    ("code", "nobody_knows"),
+    [
+        (ERROR, "fail"),
+        (VENDOR, "fail"),
+        (int(ck.CKR_ARGUMENTS_BAD), "fail"),
+        (int(ck.CKR_FUNCTION_NOT_SUPPORTED), "pass"),
+        (int(ck.CKR_ATTRIBUTE_TYPE_INVALID), "pass"),
+        (int(ck.CKR_DEVICE_ERROR), "pass"),
+        (int(ck.CKR_OBJECT_HANDLE_INVALID), "pass"),
+    ],
+)
+def test_only_the_effect_decides(code: int, nobody_knows: str) -> None:
+    assert _judged(code, "") == ("pass", 1)
+    assert _judged(code, "it exists") == ("fail", 1)
+    assert _judged(code, None) == (nobody_knows, 1)
+
+
+def test_when_nobody_looks() -> None:
+    """After CKR_OK and an undefined code the test itself fails; a right code is no question."""
+    for code in (_RIGHT, 0, 0x1234):
+        assert _judged(code, "it exists") == ("pass", 0)
+    assert _judged(_RIGHT, "it exists", right_too=True) == ("fail", 1)
+    assert _judged(_RIGHT, None, right_too=True) == ("pass", 1)
+
+
+def _key(module: Module, label: bytes) -> int:
+    made = SimpleNamespace(_obj=SimpleNamespace(value=0))
+    module.add({int(ck.CKA_LABEL): label}, made, "C_GenerateKey")
+    return int(made._obj.value)
+
+
+def test_a_copy_counts_only_with_a_label_of_our_own() -> None:
+    module = Module(ERROR)
+    rs, label = _session(module), new_label()
+    source, other = _key(module, label), _key(module, b"fixed label")
+    look = wrong_refusal.copied_from
+    assert look(rs, source, ck.CKA_CLASS) == ""
+    copy = _key(module, label)
+    assert look(rs, source, ck.CKA_CLASS, copy) == ""
+    assert look(rs, source, ck.CKA_VALUE) == "the object exists"  # and never the value
+    assert set(module.objects) == {source, other}, "only the copy is destroyed"
+    _key(module, b"fixed label")
+    assert look(rs, other, ck.CKA_CLASS) is None, "that may be a key of the user"
+    assert len(module.objects) == 3
+
+
+def test_an_object_that_nothing_proves_absent() -> None:
+    module = Module(ERROR)
+    rs, label = _session(module), new_label()
+    assert wrong_refusal.made_with_label(rs, label) == ""
+    made = _key(module, label)
+    assert "CKA_COPYABLE is True" in str(wrong_refusal.made_with_label(rs, label, ck.CKA_COPYABLE))
+    assert made not in module.objects
+
+
+def test_a_destroyed_object() -> None:
+    module = Module(ERROR)
+    rs, label = _session(module), new_label()
+    key = _key(module, label)
+    assert wrong_refusal.is_gone(rs, key, label) == ""
+    assert wrong_refusal.is_gone(rs, key, b"another") is None
+    del module.objects[key]
+    assert "not exist" in str(wrong_refusal.is_gone(rs, key, label))
+
+
+def test_a_number_and_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    told: list[Any] = [4, 5, None, 6, [2, 1], [1]]
+    monkeypatch.setattr(wrong_refusal, "told_before_a_failure", lambda *_args: told.pop(0))
+
+    def look(before: Any, after: Any) -> str | None:
+        return wrong_refusal.told_as_number(None, 1, ck.CKA_CLASS, before, after)
+
+    assert [look(4, 5) for _ in range(4)] == ["", "CKA_CLASS reads as 5 now", None, None]
+    assert look([1, 2], [1]) == ""
+    assert look([1, 2], [1]) == "CKA_CLASS reads as [1] now"
+
+
+@pytest.mark.parametrize("code", [ERROR, VENDOR, int(ck.CKR_FUNCTION_NOT_SUPPORTED), _RIGHT])
+def test_the_table_of_changes_asks_what_happened(code: int) -> None:
+    def judge(found: str | None) -> str:
+        return outcome(
+            lambda: mutability.classify_forbidden_change_refusal(
+                rv.CkrAssertionError("C_CopyObject", code, operation="C_CopyObject"),
+                (_RIGHT,),
+                label="x",
+                operation="C_CopyObject",
+                happened=lambda: found,
+            )
+        )
+
+    right, unsupported = code == _RIGHT, code == ck.CKR_FUNCTION_NOT_SUPPORTED
+    assert judge("") == ("pass" if right else "skip" if unsupported else "xfail")
+    assert judge("the object exists") == ("pass" if right else "fail")

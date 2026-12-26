@@ -12,19 +12,21 @@ the object of the request does not exist.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import template_from_dict
-from pkcs11_check.raw.recipes import destroy_labeled, find_objects, output_left_by
+from pkcs11_check.raw.recipes import destroy_labeled, find_objects, output_left_by, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_FIPS_SELF_TEST_FAILED,
     CKR_FUNCTION_CANCELED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_LIBRARY_LOAD_FAILED,
@@ -36,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TOKEN_NOT_RECOGNIZED,
 )
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
+from pkcs11_check.testcases._own_objects import LABEL_PREFIX
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -53,6 +56,9 @@ _NO_REFUSAL = frozenset(int(rv) for rv in _MODULE_FAULT_RVS if rv != CKR_GENERAL
     int(CKR_TOKEN_NOT_INITIALIZED),
     int(CKR_TOKEN_NOT_RECOGNIZED),
 }
+
+#: The module does not know the function or the attribute, so it may have nothing to show.
+_UNKNOWN_HERE = (int(CKR_FUNCTION_NOT_SUPPORTED), int(CKR_ATTRIBUTE_TYPE_INVALID))
 
 #: Looks for the effect of a refused request: what it finds, "" if surely nothing happened, or
 #: None if that is not known. It is only called after a code that does not fit.
@@ -88,6 +94,34 @@ def fail_if_it_happened(
         if found is None
         else f"{answer}, but it was done all the same: {found}",
     )
+
+
+def fail_if_done(
+    refusal: BaseException | int,
+    expected: Iterable[Any],
+    *,
+    function: str,
+    label: str,
+    happened: Look,
+    right_too: bool = False,
+) -> None:
+    """Fail if a forbidden request was refused, but was done all the same.
+
+    For a test that judges the code itself: the call goes before that. A right code needs no
+    look, or only one that finds something (``right_too``). The same goes for a code that says
+    that the module has no such function or attribute, or that is about its state: there the
+    test decides what it means that nobody can tell.
+    """
+    rv = refusal.rv if isinstance(refusal, CkrAssertionError) else refusal
+    if not isinstance(rv, int) or rv == CKR_OK or is_undefined_ckr(rv):
+        return
+    right = rv in tuple(expected)
+    if right and not right_too:
+        return
+    found = happened()
+    silent = right or rv in _UNKNOWN_HERE or not refuses_the_request(rv)
+    if found or (found is None and not silent):
+        fail_if_it_happened(rv, function=function, label=label, happened=lambda: found)
 
 
 def judge_wrong_refusal(
@@ -135,8 +169,23 @@ def told_as(rs: Any, handle: int, attribute: int, forbidden: bool) -> str | None
     told = told_before_a_failure(rs, handle, attribute)
     if not isinstance(told, bool):
         return None
-    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
-    return f"{name} reads as {str(told).upper()} now" if told is forbidden else ""
+    return f"{_name(attribute)} reads as {str(told).upper()} now" if told is forbidden else ""
+
+
+def _name(attribute: int) -> str:
+    return ATTR_NAMES.get(int(attribute), hex(int(attribute)))
+
+
+def told_as_number(
+    rs: Any, handle: int, attribute: int, before: int | list[int], forbidden: int | list[int]
+) -> str | None:
+    """`Look` for a change of a number or a list. Only a value that was read is a proof."""
+    told = told_before_a_failure(rs, handle, attribute)
+    if isinstance(told, list):
+        told, before, forbidden = sorted(told), sorted(before), sorted(forbidden)  # type: ignore[arg-type]
+    if told == before:
+        return ""
+    return f"{_name(attribute)} reads as {told} now" if told == forbidden else None
 
 
 def shows_change(
@@ -149,30 +198,74 @@ def shows_change(
         return None
     if told == before.encode():
         return ""
-    name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
-    return f"{name} reads as {after!r} now" if told == after.encode() else None
+    return f"{_name(attribute)} reads as {after!r} now" if told == after.encode() else None
 
 
-def left_with_label(rs: Any, label: str, known: int, attribute: int) -> str | None:
+def left_with_label(rs: Any, label: str | bytes, known: int, attribute: int) -> str | None:
     """`Look` for an object that a refused call made with the ``label`` of the object ``known``.
 
     ``label`` has to be new for each test. A search that ignores its template gives the objects
     of the user too, so only an object that shows ``label`` is one of ours: it is destroyed. The
     search proves that there is none only if it finds ``known`` and nothing with another label.
     """
+    return _left(rs, label, (known,), attribute)
+
+
+def made_with_label(rs: Any, label: str | bytes, attribute: int = CKA_LABEL) -> str | None:
+    """`Look` for an object with a ``label`` that only the refused call was given.
+
+    As `left_with_label`, but no other object has the label, so nothing shows that the search
+    works: that it finds none is taken for a proof, and only a refused search is not.
+    """
+    return _left(rs, label, (), attribute)
+
+
+def copied_from(rs: Any, source: int, attribute: int, *others: int) -> str | None:
+    """`Look` for a copy of ``source``, whose label is one of `new_label` and not in the request.
+
+    A copy inherits the label. ``others`` are further objects of the test that may have it.
+    """
     try:
-        found = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: label}), known=(known,))
+        label = read_or_none(rs.raw, rs.sh, source, CKA_LABEL)
+    except AttributeError:  # there is no C_GetAttributeValue
+        return None
+    if label is None or not label.startswith(LABEL_PREFIX):
+        return None
+    return _left(rs, label, (source, *others), attribute)
+
+
+def _left(rs: Any, label: str | bytes, known: tuple[int, ...], attribute: int) -> str | None:
+    want = label.encode() if isinstance(label, str) else label
+    try:
+        found = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: want}), known=known)
     except (CkrAssertionError, AttributeError):  # refused, or there is no search
         return None
     shown = {handle: read_or_none(rs.raw, rs.sh, handle, CKA_LABEL) for handle in found}
-    ours = [handle for handle, told in shown.items() if told == label.encode()]
-    others = [handle for handle in ours if handle != known]
+    ours = [handle for handle, told in shown.items() if told == want]
+    others = [handle for handle in ours if handle not in known]
     if others:
         told = told_before_a_failure(rs, others[0], attribute)
-        destroy_labeled(rs.raw, rs.sh, others, label)
-        name = ATTR_NAMES.get(int(attribute), hex(int(attribute)))
-        return f"the object exists, and its {name} is {'not readable' if told is None else told}"
-    return "" if known in ours and len(ours) == len(shown) else None
+        destroy_labeled(rs.raw, rs.sh, others, want)
+        if attribute == CKA_LABEL or isinstance(told, (bytes, str)):  # may be the key itself
+            return "the object exists"
+        value = "not readable" if told is None else told
+        return f"the object exists, and its {_name(attribute)} is {value}"
+    if not known:
+        return ""
+    return "" if known[0] in ours and len(ours) == len(shown) else None
+
+
+def is_gone(rs: Any, handle: int, label: str | bytes) -> str | None:
+    """`Look` for the effect of a refused C_DestroyObject on the object with ``label``."""
+    want = label.encode() if isinstance(label, str) else label
+    try:
+        read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL])
+        told = read_or_none(rs.raw, rs.sh, handle, CKA_LABEL)
+    except CkrAssertionError as exc:
+        return "the object does not exist any more" if exc.rv == CKR_OBJECT_HANDLE_INVALID else None
+    except AttributeError:  # there is no C_GetAttributeValue
+        return None
+    return "" if told == want else None
 
 
 def key_in_output(exc: BaseException) -> str:

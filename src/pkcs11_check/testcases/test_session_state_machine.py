@@ -38,7 +38,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
-from pkcs11_check.raw.pack import mech_simple, template_from_dict
+from pkcs11_check.raw.pack import attr_bytes, mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import (
     create_object as _raw_create_object,
 )
@@ -132,6 +132,7 @@ from pkcs11_check.testcases._login_state import (
     require_state,
     skip_if_random_wants_a_login,
 )
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import (
@@ -144,6 +145,7 @@ from pkcs11_check.testcases._so_login import (
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import token_has_no_generator
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     classify_lifecycle_effect,
@@ -1792,12 +1794,20 @@ class TestROvsRWSessionState:
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
                 attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
                 attr_bool(CKA_TOKEN, True),
+                attr_bytes(CKA_LABEL, own := new_label()),
             )
             from pkcs11_check.raw.pack import mech_simple
 
             mech = mech_simple(CKM_AES_KEY_GEN)
             key_h = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_GenerateKey(test_sh, mech.byref(), tmpl.ptr, tmpl.count, byref(key_h))
+            fail_if_done(
+                rv,
+                (CKR_SESSION_READ_ONLY,),
+                function="C_GenerateKey",
+                label="C_GenerateKey with CKA_TOKEN=True on a read-only session",
+                happened=lambda: made_with_label(rs, own, CKA_TOKEN),
+            )
             _xfail_if_aes_setup_rv(
                 rv,
                 "AES_KEY_GEN advertised but RO token-object setup is not operational",
