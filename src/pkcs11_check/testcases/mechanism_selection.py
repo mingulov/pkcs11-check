@@ -23,6 +23,7 @@ ScenarioName = Literal[
     "wrap_roundtrip",
     "encrypt_roundtrip",
     "encrypt_kat",
+    "aead_roundtrip",
     "sign_verify_roundtrip",
     "multipart_encrypt_roundtrip",
     "multipart_sign_verify_roundtrip",
@@ -32,6 +33,7 @@ ScenarioName = Literal[
 WRAP_ROUNDTRIP: ScenarioName = "wrap_roundtrip"
 ENCRYPT_ROUNDTRIP: ScenarioName = "encrypt_roundtrip"
 ENCRYPT_KAT: ScenarioName = "encrypt_kat"
+AEAD_ROUNDTRIP: ScenarioName = "aead_roundtrip"
 SIGN_VERIFY_ROUNDTRIP: ScenarioName = "sign_verify_roundtrip"
 MULTIPART_ENCRYPT_ROUNDTRIP: ScenarioName = "multipart_encrypt_roundtrip"
 MULTIPART_SIGN_VERIFY_ROUNDTRIP: ScenarioName = "multipart_sign_verify_roundtrip"
@@ -222,6 +224,20 @@ def encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
         )
 
     return _select_required_flags(entry, ENCRYPT_ROUNDTRIP, int(CKF_ENCRYPT) | int(CKF_DECRYPT))
+
+
+def aead_roundtrip(entry: _EntryLike) -> SelectionDecision:
+    """Select mechanisms for encryption whose ciphertext ends with an authentication tag."""
+    decision = _retag_decision(encrypt_roundtrip(entry), AEAD_ROUNDTRIP)
+    config = entry.config
+    if _info_unavailable(decision) or (config is not None and config.auth_tag_included):
+        return decision
+    reason = SelectionReason(
+        code="no_authentication_tag", field="auth_tag_included", expected=True, actual=False
+    )
+    return SelectionDecision(
+        scenario=decision.scenario, selected=False, reasons=(*decision.reasons, reason)
+    )
 
 
 def encrypt_kat(entry: _EntryLike) -> SelectionDecision:
@@ -421,6 +437,8 @@ def select_for_scenario(
         return encrypt_roundtrip(entry)
     if scenario == ENCRYPT_KAT:
         return encrypt_kat(entry)
+    if scenario == AEAD_ROUNDTRIP:
+        return aead_roundtrip(entry)
     if scenario == SIGN_VERIFY_ROUNDTRIP:
         return sign_verify_roundtrip(entry)
     if scenario == MULTIPART_ENCRYPT_ROUNDTRIP:

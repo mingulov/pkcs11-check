@@ -45,6 +45,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_WRAP,
+    CKF_WRAP,
     CKG_MGF1_SHA1,
     CKK_AES,
     CKK_DES,
@@ -53,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKK_RSA,
     CKM,
     CKM_AES_KEY_WRAP,
+    CKM_AES_KEY_WRAP_KWP,
     CKM_GOSTR3410_KEY_WRAP,
     CKM_KEY_WRAP_SET_OAEP,
     CKM_KIP_WRAP,
@@ -85,6 +87,8 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
+from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -871,3 +875,57 @@ class TestMechWrapRoundtrip:
             for handle in (target_key, unwrapped_key, control_key, wrap_handle):
                 if handle != 0:
                     destroy_quietly(rs.raw, rs.sh, handle)
+
+
+class TestKwpLengthQuery:
+    """C_WrapKey with NULL_PTR names a length that has room for the padding (section 5.2).
+
+    The round trip gives the room for it and never asks. It asks for every other mechanism.
+    """
+
+    def test_query_names_enough(self, p11_module_session: RawSession) -> None:
+        """Wrap with enough room, then ask for the length and give exactly that much."""
+        rs = p11_module_session
+        if not rs.has_mechanism("AES_KEY_WRAP_KWP"):
+            pytest.skip("CKM_AES_KEY_WRAP_KWP not supported")
+        skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP_KWP, int(CKF_WRAP))
+        config = get_config(int(CKM_AES_KEY_WRAP_KWP))
+        assert config is not None
+        entry = MechEntry(
+            mech_id=int(CKM_AES_KEY_WRAP_KWP),
+            mech_name="AES_KEY_WRAP_KWP",
+            flags=0,
+            min_key_size=0,
+            max_key_size=0,
+            config=config,
+        )
+        wrapping_key = _build_aes_wrap_key(rs, entry, config)
+        target = 0
+        try:
+            target = _build_target_aes_key(rs, entry)
+
+            def wrap(room: int) -> bytes:
+                return wrap_key(
+                    rs.raw,
+                    rs.sh,
+                    wrapping_key,
+                    target,
+                    CKM_AES_KEY_WRAP_KWP,
+                    output_size_hint=room,
+                )
+
+            try:
+                needed = len(wrap(_wrap_output_size_hint(entry)))
+            except AssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key="AES_KEY_WRAP_KWP:wrap"):
+                    return
+            output_after_a_query(
+                lambda: wrap(0),
+                needed,
+                operation="C_WrapKey",
+                mechanism="CKM_AES_KEY_WRAP_KWP",
+            )
+        finally:
+            if target:
+                destroy_quietly(rs.raw, rs.sh, target)
+            destroy_quietly(rs.raw, rs.sh, wrapping_key)
