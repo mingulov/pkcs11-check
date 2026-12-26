@@ -206,6 +206,48 @@ def test_a_refused_preparation_is_not_taken_for_the_answer(
     assert outcome(module, cls, name, given, stdout) == wanted
 
 
+@pytest.mark.parametrize(
+    ("operation", "offered", "used"),
+    [
+        ("RSA_PKCS", ("RSA_PKCS", "SHA256_RSA_PKCS"), "CKM_SHA256_RSA_PKCS"),
+        ("RSA_PKCS", ("RSA_PKCS",), "CKM_RSA_PKCS"),
+        ("RSA_PKCS", (), None),
+        ("ECDSA", ("ECDSA", "ECDSA_SHA256"), "CKM_ECDSA_SHA256"),
+        ("ECDSA", ("ECDSA",), "CKM_ECDSA"),
+        ("ECDSA", ("ECDSA_SHA256",), "CKM_ECDSA_SHA256"),
+        ("ECDSA", (), None),
+    ],
+)
+def test_an_empty_message_is_signed_with_what_the_token_offers(
+    monkeypatch: pytest.MonkeyPatch, operation: str, offered: tuple[str, ...], used: str | None
+) -> None:
+    asked: list[Any] = []
+
+    def probe(_name: str, given: dict[str, Any], **_kwargs: Any) -> Any:
+        asked.append(given.get("mech_name"))
+        return SimpleNamespace(returncode=0, stdout="init_rv=0\nrv=0\n", stderr="")
+
+    monkeypatch.setattr(boundary, "run_probe", probe)
+    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_a: None)
+    monkeypatch.setattr(boundary, "pin_from_config", lambda _config: None)
+    for step in ("gen_rsa_keypair_or_xfail", "gen_nist_keypair_or_xfail"):
+        monkeypatch.setattr(boundary, step, lambda *_a, **_k: (1, 2))
+    rs = SimpleNamespace(raw=None, slot_id=0, has_mechanism=lambda name: name in offered)
+    (case,) = (
+        each.values for each in boundary._ZERO_LENGTH_CASES if each.id == f"sign-{operation}"
+    )
+
+    def check() -> None:
+        test = boundary.TestZeroLengthData().test_zero_length_data
+        test(rs, SimpleNamespace(module="module", slot=0), *case)
+
+    if used is None:
+        assert_skips(check)
+    else:
+        assert_runs(check)
+    assert asked == ([] if used is None else [used])
+
+
 @pytest.mark.parametrize("direction", ["encrypt", "decrypt"])
 def test_a_message_init_may_need_a_parameter(outcome: Any, direction: str) -> None:
     """The probe gives none, and the standard does not say that this must work."""
