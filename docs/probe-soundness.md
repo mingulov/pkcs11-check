@@ -154,29 +154,46 @@ pattern stands in front of the copy and another one behind it. After the call bo
 compared, and so are the bytes that the caller has behind the length that it declared. A write
 there fails the test that made the call, as `self_contradiction`, whatever its own result is. What
 only goes to the module (data, PINs, templates, mechanism parameters) must be the same after the
-call; if not, the test fails as `wrong_result`. Data and output may be the same memory. The
-locations in a mechanism parameter that the standard calls an output are in a table there.
+call; if not, the test fails as `wrong_result`. The locations in a mechanism parameter that the
+standard calls an output are in a table there.
 
 Tests need nothing for this, and it works in probe processes too. It makes no further call to the
 module, takes a few microseconds for each call, and has no switch: without it the module would write
 into the memory of the test process, and a later test would pay for that.
 
-Not looked at, and counted by `red_zones.left_out()`: a buffer that is smaller than the length that
-the test declares, memory that Python did not allocate (a honeypot, a bad pointer on purpose),
-memory of unknown size (a cast of a part of a structure keeps no reference to the whole), and
-buffers that overlap in part. An output of more than 1 MiB is not copied: only the bytes that the
-caller has behind it are compared. Of data of more than 1 MiB only the two ends are compared. The
-parameter of a vendor-defined mechanism is left alone, because only the vendor knows what is output.
+A copy must never change what the module gets or what the test sees. So only plain shapes are
+copied: numbers, lists of numbers, structures and buffers without pointers, and the values of
+attributes. If anything about a call is not known for certain, the module gets the arguments of the
+test as they are, and nothing about this call is checked. `red_zones.left_out()` counts these calls
+and says why:
+
+- The output can have pointers in it: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`,
+  `C_AsyncComplete`, and an attribute that is a template or belongs to a vendor.
+- The mechanism is not in the standard, or its output is a one-time password, which is a structure
+  that points to itself. That goes for the whole operation, also for all operations of a session
+  after `C_SetOperationState`, until the next one starts.
+- Two arguments lead to the same memory: data that is encrypted in place, a tag behind its
+  ciphertext, a length in the buffer that it is for. What the module writes through one pointer it
+  must find through the other.
+- The parameter of a message function that is not one of those in the standard: it may be an output.
+- A pointer in a parameter or template leads to memory that is not known, so there could be another
+  pointer to an output.
+- The session has `CKF_ASYNC_SESSION`: the module keeps the pointers until `C_AsyncComplete`. The
+  same if a function has answered `CKR_PENDING` many times in a session without that flag.
+
+Counted there as well are single buffers that are not looked at, while the rest of the call is: a
+buffer that is smaller than the length that the test declares, and memory that Python did not
+allocate (a honeypot, a bad pointer on purpose). An output of more than 1 MiB is not copied: only
+the bytes that the caller has behind it are compared. Of data of more than 1 MiB only the two ends
+are compared.
 
 What it cannot see:
 
 - Reading behind a buffer.
 - A write that is farther away than a zone. A write farther behind may hit the memory of the
   process, as before.
-- A write behind an output inside a mechanism parameter (an IV, a tag, key material), or behind a
-  value in an inner template. The module gets the caller's own memory there.
-- Sessions with `CKF_ASYNC_SESSION`. The module keeps the pointers until `C_AsyncComplete`, so it
-  gets the caller's own memory.
+- A write behind an output inside a mechanism parameter (an IV, a tag, key material). The module
+  gets the caller's own memory there.
 - Probes that call the module with plain `ctypes` (`_probes/raw_session.py`).
 
 ## Checklist before writing "unsound"

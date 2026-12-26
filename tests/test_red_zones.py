@@ -139,7 +139,6 @@ def test_what_is_left_out_is_little() -> None:
         if isinstance(role, red_zones.LeftOut)
     }
     assert left_out == {
-        ("C_AsyncJoin", 3),
         ("C_Finalize", 0),
         ("C_OpenSession", 2),
         ("C_WaitForSlotEvent", 2),
@@ -422,9 +421,11 @@ def test_a_changed_pin_is_found() -> None:
         _write(pin, 1)
         return OK
 
-    pin = (ctypes.c_ubyte * 4)(*b"1234")
-    assert _module(C_Login=login).C_Login(SESSION, 1, pin, 4) == OK
-    assert "1 of 4 bytes, the first at offset 1" in _found().text
+    pin = (ctypes.c_ubyte * 14)(*b"12345678901234")
+    assert _module(C_Login=login).C_Login(SESSION, 1, pin, 14) == OK
+    text = _found().text
+    assert "C_Login changed argument 3 (CK_UTF8CHAR_PTR), which is no output" in text
+    assert "14" not in text and "offset" not in text  # its length is a secret as well
 
 
 def test_the_end_of_large_data_is_compared() -> None:
@@ -435,7 +436,7 @@ def test_the_end_of_large_data_is_compared() -> None:
 
 
 def test_an_inner_template_reaches_the_caller() -> None:
-    """Its own values have no zones, and that is counted."""
+    """It has pointers, so the whole call is left alone, and that is counted."""
     value = Buffer()
     inner = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(0, ctypes.cast(value, ctypes.c_void_p), 32))
     rows = (CK_ATTRIBUTE * 1)(
@@ -458,7 +459,7 @@ def test_an_inner_template_reaches_the_caller() -> None:
         b"\xff\xff\xff\0",
     )
     assert not red_zones.take_findings()
-    assert list(red_zones.left_out()) == [("C_GetAttributeValue", "values in an inner template")]
+    assert list(red_zones.left_out()) == [("C_GetAttributeValue", "a value that can have pointers")]
 
 
 @pytest.mark.parametrize("what", ["type", "value", "inner"])
@@ -823,8 +824,25 @@ def test_an_asynchronous_session_gets_the_memory_of_the_caller() -> None:
     assert not red_zones.take_findings()
     assert red_zones.left_out() == {
         ("C_Digest", "asynchronous session"): 1,
-        ("C_AsyncComplete", "asynchronous session"): 1,
+        ("C_AsyncComplete", "an output with pointers"): 1,
     }
+
+
+def test_a_module_that_always_answers_pending_does_not_use_up_the_memory() -> None:
+    """The session is not asynchronous, so nobody asks for the result, and the copies are kept."""
+    seen = []
+
+    def digest(_session: int, _data: Any, _size: int, out: Any, _length: Any) -> int:
+        seen.append(_address(out))
+        return int(ck.CKR_PENDING)
+
+    raw, out, length = _module(C_Digest=digest), Buffer(), CK_ULONG(32)
+    before = len(red_zones._given_away)
+    for _ in range(red_zones._MOST_PENDING + 5):
+        raw.C_Digest(SESSION, None, 0, out, ctypes.byref(length))
+    assert len(red_zones._given_away) == before + red_zones._MOST_PENDING
+    assert seen[-5:] == [ctypes.addressof(out)] * 5 and ctypes.addressof(out) not in seen[:-5]
+    assert red_zones.left_out() == {("C_Digest", "too many answers of CKR_PENDING"): 5}
 
 
 def test_the_callback_of_a_session_gets_the_address_of_the_application() -> None:
