@@ -90,14 +90,16 @@ from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases._wrong_refusal import (
+    LabelBefore,
     fail_if_done,
     is_gone,
     judge_wrong_refusal,
-    label_of,
+    label_before,
     leaves_nothing,
     left_with_label,
     made_with_label,
     shows_change,
+    texts_of_label,
 )
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -273,7 +275,7 @@ def _fail_if_made(rs: Any, rv: int, label: bytes, function: str) -> None:
     )
 
 
-def _fail_if_destroyed(rs: Any, rv: int, key: int, label: str, seen: bytes | None) -> None:
+def _fail_if_destroyed(rs: Any, rv: int, key: int, label: str, seen: LabelBefore) -> None:
     fail_if_done(
         rv,
         (CKR_SESSION_READ_ONLY,),
@@ -500,11 +502,18 @@ class TestROSessionObjectsAllowed:
 
 
 def _find_ours(rs: Any, sh: int, label: str, key: int) -> list[int]:
-    """``key``, or else the found objects that show ``label``: no other one is put at risk."""
-    found = find_objects(rs.raw, sh, template_from_dict({CKA_LABEL: label}), known=(key,))
+    """``key``, or else the found objects that show ``label``: no other one is put at risk.
+
+    A module that stores blanks behind the label finds the key only with them.
+    """
+    text = label.encode()
+    found = find_objects(rs.raw, sh, template_from_dict({CKA_LABEL: text}), known=(key,))
+    if not found:
+        text = texts_of_label(text, read_or_none(rs.raw, sh, key, CKA_LABEL))[-1]
+        found = find_objects(rs.raw, sh, template_from_dict({CKA_LABEL: text}), known=(key,))
     if key in found:
         return [key]
-    return [h for h in found if read_or_none(rs.raw, sh, h, CKA_LABEL) == label.encode()]
+    return [h for h in found if read_or_none(rs.raw, sh, h, CKA_LABEL) == text]
 
 
 class TestROTokenObjectMutation:
@@ -527,7 +536,7 @@ class TestROTokenObjectMutation:
             try:
                 found = _find_ours(rs, ro_sh, label, key_h)
                 assert len(found) >= 1, "Token object not found in RO session"
-                seen = label_of(rs, key_h)
+                seen = label_before(rs, key_h, label)
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 _fail_if_destroyed(rs, rv, key_h, label, seen)
                 classify_negative_rv(
@@ -559,7 +568,7 @@ class TestROTokenObjectMutation:
             try:
                 found = _find_ours(rs, ro_sh, label, key_h)
                 assert len(found) >= 1, "Token object not found in RO session"
-                seen = label_of(rs, key_h)
+                seen = label_before(rs, key_h, label)
                 try:
                     set_attributes(rs.raw, ro_sh, found[0], {CKA_LABEL: "ro-setattr-changed"})
                     # Should not succeed
@@ -824,7 +833,7 @@ class TestROExactCKR:
             try:
                 found = _find_ours(rs, ro_sh, label, key_h)
                 assert len(found) >= 1, "Token object not found in RO session"
-                seen = label_of(rs, key_h)
+                seen = label_before(rs, key_h, label)
                 rv = rs.raw.C_DestroyObject(ro_sh, found[0])
                 _fail_if_destroyed(rs, rv, key_h, label, seen)
                 classify_negative_rv(
