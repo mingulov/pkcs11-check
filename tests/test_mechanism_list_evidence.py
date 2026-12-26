@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from ctypes import sizeof
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from pkcs11_check.core.loader import RawSlot
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CK_ULONG, CKR_DEVICE_ERROR, CKR_OK
 
 
@@ -107,3 +109,38 @@ def test_count_refusal_cannot_be_a_successful_empty_list() -> None:
     assert observed.status == "count_refused"
     assert observed.announced_count is None
     assert observed.ckrs == (CKR_DEVICE_ERROR,)
+
+
+# A client that passes the calls on leaves out what it cannot pass on, but only from the list
+# itself: it announces the number of the module behind it.
+_SHORTER = ((2, (5, 7), CKR_OK), (2, (7, 5), CKR_OK))
+
+
+def test_the_same_shorter_list_twice_is_a_delivered_list() -> None:
+    observed = _read(RawInventory(4, *_SHORTER))
+    assert observed.status == "partial" and observed.announced_count == 4
+    assert observed.is_delivered
+    assert RawSlot(7, cast(Any, RawInventory(4, *_SHORTER))).get_mechanisms() == [5, 7]
+
+
+@pytest.mark.parametrize(
+    "fills",
+    [
+        ((2, (5, 7), CKR_OK), (1, (5,), CKR_OK)),
+        ((2, (5, 7), CKR_OK), (2, (5, 8), CKR_OK)),
+        ((2, (5, None), CKR_OK), (2, (5, None), CKR_OK)),
+        ((0, (), CKR_OK), (0, (), CKR_OK)),
+        ((5, (1, 2, 3, 4), CKR_OK), (5, (1, 2, 3, 4), CKR_OK)),
+        ((2, (5, 7), CKR_OK), (None, (), CKR_DEVICE_ERROR)),
+    ],
+    ids=["another-count", "another-entry", "not-written", "nothing", "too-many", "refused"],
+)
+def test_any_other_answer_is_no_delivered_list(fills: Any) -> None:
+    assert not _read(RawInventory(4, *fills)).is_delivered
+    with pytest.raises((ValueError, CkrAssertionError)):
+        RawSlot(7, cast(Any, RawInventory(4, *fills))).get_mechanisms()
+
+
+def test_a_list_as_announced_is_delivered() -> None:
+    assert _read(RawInventory(2, *_SHORTER)).is_delivered
+    assert _read(RawInventory(0, (0, (), CKR_OK), (0, (), CKR_OK))).is_delivered

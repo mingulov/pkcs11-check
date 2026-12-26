@@ -280,7 +280,7 @@ class Interpreter:
             return False
         self._progress(step.index, "C_GetMechanismList")
         seen = observe_mechanism_list(self._raw, self._settings.slot_id)
-        return seen.status == "returned" and wanted not in seen.entries
+        return seen.is_delivered and wanted not in seen.entries
 
     # ---- arguments ----------------------------------------------------------------------------
 

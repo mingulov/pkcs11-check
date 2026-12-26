@@ -196,7 +196,7 @@ class RawSlot:
             context=f"C_GetMechanismList {observation.status}",
             operation="C_GetMechanismList",
         )
-        if observation.status != "returned":
+        if not observation.is_delivered:
             raise ValueError("C_GetMechanismList returned incomplete or changing output")
         return [MechValue(n) for n in observation.entries if n is not None]
 
