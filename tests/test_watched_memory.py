@@ -1270,7 +1270,8 @@ class _TimeLimitError(Exception):
 
 
 @watched
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+# Python drops an exception in a finalizer, and then the time limit of a test would be lost.
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
 def test_an_exception_at_any_moment_blames_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
     """The time limit of a test can end a call between any two steps of the call layer.
 

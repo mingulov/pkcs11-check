@@ -37,6 +37,7 @@ from contextlib import suppress
 from functools import cache
 from itertools import chain, groupby
 from typing import Any, Literal, NamedTuple
+from weakref import ref
 
 PAGE = mmap.PAGESIZE
 _PAGEMAP = "/proc/self/pagemap"
@@ -260,43 +261,48 @@ class Pools:
 
 
 class Lent:
-    """Regions that one call has.
+    """Regions that one call has."""
 
-    An exception can end a call between any two steps, for example the time limit of a test. Then
-    nobody gives them back, and they are here for the next call when this object goes.
-    """
-
-    is_back = True
+    __slots__ = ("__weakref__", "pools")
 
     def __init__(self, pools: Pools) -> None:
         self.pools = pools
-        self.is_back = False
-
-    def __del__(self) -> None:
-        if not self.is_back and _idle is not None:  # None: at the end of the interpreter
-            _idle.append(self.pools)
 
 
 #: Not in use now. Their memory is never freed, so there are only as many as there were calls at
 #: the same time.
 _idle: list[Pools] = []
+#: In use now, and by whom. An exception can end a call between any two steps, for example the
+#: time limit of a test, and then nobody gives them back. A finalizer could do it, but Python drops
+#: an exception that comes there, and the test would go on without a limit.
+_lent: dict[Pools, ref[Lent]] = {}
+
+
+def _left_behind() -> Pools | None:
+    """Regions of a call that an exception has ended."""
+    for pools, lent in list(_lent.items()):
+        if lent() is None and _lent.pop(pools, None) is not None:
+            return pools
+    return None
 
 
 def take(place: int = -1) -> Lent:
     """Regions that no other call uses until `put_back`."""
     try:
-        lent = Lent(_idle.pop(place))
+        pools = _idle.pop(place)
     except IndexError:
-        lent = Lent(Pools())
-    if lent.pools.is_unknown:
-        lent.pools.start_again()
-    lent.pools.is_unknown = True
+        pools = _left_behind() or Pools()
+    lent = Lent(pools)
+    _lent[pools] = ref(lent)
+    if pools.is_unknown:
+        pools.start_again()
+    pools.is_unknown = True
     return lent
 
 
 def put_back(lent: Lent) -> None:
     lent.pools.is_unknown = False
-    lent.is_back = True
+    del _lent[lent.pools]
     _idle.append(lent.pools)
 
 

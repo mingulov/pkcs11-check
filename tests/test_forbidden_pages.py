@@ -239,15 +239,18 @@ def test_without_proc_nothing_is_said_about_reads(
 
 
 @linux
-def test_regions_of_a_call_that_was_ended_are_used_again(libc: Any) -> None:
+def test_regions_of_a_call_that_was_ended_are_used_again(
+    libc: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     lent = forbidden_pages.take()
     pools = lent.pools
     region = pools.place(b"secret", "ended", "end")
     assert region is not None
     libc.memset(region.address + 6, 1, 1)
     del lent
-    assert forbidden_pages._idle[-1] is pools
+    assert pools not in forbidden_pages._idle
     assert forbidden_pages.take_late_hits() == []  # not of a call that nobody can judge
+    monkeypatch.setattr(forbidden_pages, "_idle", [])
     lent = forbidden_pages.take()
     assert lent.pools is pools and pools.give_back([]) == []
     assert ctypes.string_at(region.address, 6) == bytes(6)
@@ -259,15 +262,13 @@ def test_regions_of_a_call_that_was_ended_are_used_again(libc: Any) -> None:
 
 
 @linux
-def test_regions_at_the_end_of_the_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Python sets the names of a module to None, and frees what they had, in any order."""
-    failed: list[object] = []
-    lent = forbidden_pages.take()
-    monkeypatch.setattr(sys, "unraisablehook", failed.append)
-    with monkeypatch.context() as end:
-        end.setattr(forbidden_pages, "_idle", None)
-        del lent
-    assert not failed
+def test_regions_of_a_call_that_runs_are_not_used_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(forbidden_pages, "_idle", [])
+    first = forbidden_pages.take()
+    second = forbidden_pages.take()
+    assert first.pools is not second.pools
+    forbidden_pages.put_back(second)
+    assert forbidden_pages.take().pools is second.pools
 
 
 @linux
