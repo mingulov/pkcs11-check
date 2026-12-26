@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.bootstrap import get_slot_ids, resolve_slot_id
+from pkcs11_check.raw.bootstrap import get_slot_ids
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
 from pkcs11_check.scenario.interpreter import Interpreter, Outcome, Settings
@@ -57,15 +58,10 @@ def _resolve(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]]
     write({"call": "C_GetSlotList"})
     try:
         slots = get_slot_ids(raw, token_present=True)
-        if request["uri"] is not None:
-            from pkcs11_check.core.target_binding import select_by_uri
-
-            index, _ = select_by_uri(raw, slots, request["uri"])
-        else:
-            index = request["slot"]
-        write({"slot_id": resolve_slot_id(slots, index), "slot": index, "token_slots": slots})
-    except (CkrAssertionError, ValueError, IndexError) as exc:
-        write({"problem": str(exc), "is_selection": True})
+        index, slot_id = choose_slot(raw, slots, request["slot"], request["uri"])
+        write({"slot_id": slot_id, "slot": index, "token_slots": slots})
+    except (CkrAssertionError, ValueError) as exc:
+        write({"problem": str(exc), "is_selection": isinstance(exc, WrongSlotError)})
     write({"call": "C_Finalize"})
     raw.C_Finalize(None)
     write({"call": None})

@@ -259,7 +259,10 @@ pkcs11-check-report profile --requirements app.json \
 ```
 
 The export knows two cases, SHA-256 of `abc` in one call and in two updates. It
-writes a new file only. Each entry of `requirements` has these seven fields:
+writes a new file only. The example is for a session without a login. A run with a
+PIN measures the same call after a login, which is another input. If your runs have a
+PIN, set `"fixture": "user_ro_serial_session"` and `"user_authenticated": true` in each
+`context`. Each entry of `requirements` has these seven fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -280,7 +283,7 @@ sha256-abc-multipart: C_DigestFinal CKM_SHA256, rfc6234-sha256-abc
     "testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2" (line 12): match, checked by known answer, CKR=0x0, stage C_DigestFinal, collection passed
   B: insufficient evidence
     the case was not selected in this run
-    case that measures this (not run): --target testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2
+    case that measures this: --target testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2
 ```
 
 | Result | When |

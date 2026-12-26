@@ -15,7 +15,7 @@ from ctypes import byref, sizeof
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from pkcs11_check.raw import pack, types_std
+from pkcs11_check.raw import pack, red_zones, types_std
 from pkcs11_check.raw.mechanism_evidence import observe_mechanism_list
 from pkcs11_check.raw.pointer_fields import pointer_fields
 from pkcs11_check.raw.rv import ckr_name
@@ -210,6 +210,8 @@ class _Made:
 
 @dataclass
 class _Search:
+    #: What the template asks for.
+    wanted: dict[int, int | bytes | None]
     #: The objects of the scenario that it has to find.
     fits: list[_Made]
     found: int = 0
@@ -256,6 +258,8 @@ class Interpreter:
         self._made: dict[int, _Made] = {}
         #: Objects that are surely on the token, but whose handle ended.
         self._left: list[_Made] = []
+        #: Objects that the scenario destroyed, by the handle they had.
+        self._gone: dict[int, _Made] = {}
         #: The searches by their session, and how many objects the last answer missed.
         self._searches: dict[int, _Search] = {}
         self._missed = 0
@@ -270,12 +274,23 @@ class Interpreter:
         """Run the steps until one ends the scenario, then clean up."""
         for step in self._plan.steps:
             outcome = self._step(step)
+            self._judge_memory(outcome)
             finished(step, outcome)
             if outcome.status in ("incomplete", "skipped", "error"):
                 break
             if outcome.rv != step.rv:
                 break
         self._clean_up()
+
+    def _judge_memory(self, outcome: Outcome) -> None:
+        """A write outside the output of a call is a fault, whatever the call returned."""
+        found = red_zones.take_findings()
+        outcome.differences += [
+            {"item": "memory", "expected": "only the output is written", "observed": each.text}
+            for each in found
+        ]
+        if found and outcome.status != "failed":
+            outcome.end("failed", "the module wrote to memory that was not for it")
 
     # ---- one step -----------------------------------------------------------------------------
 
@@ -918,19 +933,54 @@ class Interpreter:
         if parameter.kind == "list":
             self._check_common_entry(step, parameter, observed, outcome)
             return
-        if count >= wanted:
+        if count == wanted or parameter.name not in step.entries:
             return
         row = {
             "item": f"number of {parameter.name} elements",
             "expected": str(wanted),
             "observed": str(count),
         }
-        if self._missed > 0:
+        if count > wanted:
+            if self._is_destroyed_object(step, parameter, observed):
+                row["observed"] += "; the scenario destroyed this object before"
+                outcome.differences.append(row)
+            else:
+                (outcome.differences if self._settings.exact else outcome.variations).append(row)
+        elif self._missed > 0 or (count and self._settings.exact):
             outcome.differences.append(row)
         elif count:
             outcome.variations.append(row)
         else:
             outcome.end("incomplete", "the token has no object that the search asks for")
+
+    def _is_destroyed_object(
+        self, step: Step, parameter: Parameter, observed: Mapping[str, Observed]
+    ) -> bool:
+        """A search surely gave an object that the scenario destroyed.
+
+        The number alone does not say it: a module may give it to another object, also to one
+        that an earlier run left on the token. But this process has no session objects other
+        than those that the scenario made.
+        """
+        session = self._integer(_known(step.arguments["Session"]))
+        search = self._searches[session]
+        wanted = search.wanted | {_TOKEN: 0}
+        start = f"{parameter.name}.{parameter.item}["
+        found = [int(each.value or 0) for item, each in observed.items() if item.startswith(start)]
+        gone = [each for each in found if each in self._gone and _fits(wanted, self._gone[each])]
+        if not gone or any(_may_fit(wanted, each) for each in self._made.values()):
+            return False
+        self._progress(step.index, "C_GetAttributeValue")
+        return any(self._is_session_object(session, handle) for handle in gone)
+
+    def _is_session_object(self, session: int, handle: int) -> bool:
+        value = types_std.CK_BBOOL(1)
+        array = (types_std.CK_ATTRIBUTE * 1)()
+        array[0].type = _TOKEN
+        array[0].pValue = ctypes.cast(byref(value), ctypes.c_void_p)
+        array[0].ulValueLen = sizeof(value)
+        rv = int(self._raw.C_GetAttributeValue(session, handle, array, 1))
+        return rv == OK and int(array[0].ulValueLen) == sizeof(value) and value.value == 0
 
     def _check_common_entry(
         self,
@@ -1003,9 +1053,9 @@ class Interpreter:
             assert isinstance(template, tuple)
             wanted = self._attributes_of(template)
             fits = [each for each in self._objects() if _fits(wanted, each)]
-            self._searches[call.arguments[0]] = _Search(fits)
+            self._searches[call.arguments[0]] = _Search(wanted, fits)
         elif function == "C_FindObjects":
-            search = self._searches.setdefault(call.arguments[0], _Search([]))
+            search = self._searches.setdefault(call.arguments[0], _Search({}, []))
             for read in call.readers:
                 search.found += read(rv)["Object"].length or 0
             there = self._objects()
@@ -1031,6 +1081,8 @@ class Interpreter:
         made = self._made.pop(handle, None)
         if made is None:
             self._left.clear()  # It can have been one of these.
+        else:
+            self._gone[handle] = made
         if made is not None and made.may_be_on_token:
             self._note({"object_removed": made.origin})
 
@@ -1089,6 +1141,7 @@ class Interpreter:
                 "label": NOT_SHOWN if isinstance(label, bytes) and self._has_pin(label) else text,
             }
             if handle:
+                self._gone.pop(handle, None)
                 values = _private_values(template)
                 private = any(values) or not values
                 if step.function == "C_CopyObject" and not values:
@@ -1238,6 +1291,14 @@ def _fits(wanted: Mapping[int, int | bytes | None], made: _Made) -> bool:
     """A search for this surely finds the object. What nobody said of it does not count."""
     return all(
         value is not None and made.attributes.get(kind) == value for kind, value in wanted.items()
+    )
+
+
+def _may_fit(wanted: Mapping[int, int | bytes | None], made: _Made) -> bool:
+    """A search for this can find the object: nothing that is known of it says otherwise."""
+    return all(
+        value is None or made.attributes.get(kind) in (None, value)
+        for kind, value in wanted.items()
     )
 
 

@@ -57,6 +57,7 @@ class ScenarioModule:
             self.log.append((name, arguments))
             if (what := self.behaviour.get(name)) is not None:
                 _misbehave(what)
+                return int(std.CKR_GENERAL_ERROR)
             if name in self.returns:
                 return self.returns[name]
             return int(getattr(self, f"_{name[2:]}", lambda *_: OK)(*arguments))

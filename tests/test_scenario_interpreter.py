@@ -6,7 +6,9 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw import red_zones
 from pkcs11_check.raw import types_std as std
+from pkcs11_check.raw.api import _FUNCTION_TYPES
 from pkcs11_check.scenario import interpreter
 from pkcs11_check.scenario.interpreter import (
     MAX_TOKEN_OBJECTS,
@@ -173,6 +175,101 @@ def test_a_stored_object_has_to_be_found_after_its_session() -> None:
         module.searches = [[1001], []] if "C_FindObjects" in str(steps) else [[]]
         done = run(module, OPEN, *steps, search("made here"), destructive=True)
         assert last_search(done) == status
+
+
+def made_and_destroyed(token: str = "false", answer: str = "") -> tuple[str, ...]:
+    return OPEN, create(token=token), destroy("${Key}"), search("made here", answer)
+
+
+def still_found(is_token: bytes = b"\0") -> ScenarioModule:
+    """A module that says the object is destroyed, and finds it after that."""
+    module = ScenarioModule()
+    module.searches = [[5001]]
+    module.attributes = {int(std.CKA_TOKEN): is_token}
+    return module
+
+
+def test_an_object_that_is_found_after_it_was_destroyed_is_a_failure() -> None:
+    last = run(still_found(), *made_and_destroyed())
+    found = dict(last)["C_FindObjects"]
+    assert found.status == "failed"
+    assert found.differences == [
+        {
+            "item": "number of Object elements",
+            "expected": "0",
+            "observed": "1; the scenario destroyed this object before",
+        }
+    ]
+
+
+def test_a_search_that_finds_more_than_the_file_says_shows_it() -> None:
+    # A token object with these attributes can be one that an earlier run left there.
+    stored = still_found(is_token=b"\1")
+    others = ScenarioModule()
+    others.searches = [[1001]]
+    for module, steps in (
+        (stored, made_and_destroyed(token="true")),
+        (still_found(is_token=b"\1"), made_and_destroyed()),
+        (others, (OPEN, search("x", ""))),
+    ):
+        found = dict(run(module, *steps, destructive=True))["C_FindObjects"]
+        assert (found.status, len(found.variations)) == ("passed", 1)
+    assert len(others.calls("C_GetAttributeValue")) == 0
+
+
+def test_an_exact_comparison_counts_the_objects_of_a_search() -> None:
+    for found, answer, status in (
+        ([1001], "", "failed"),
+        ([1001], FIRST, "passed"),
+        ([1001, 1002], FIRST, "failed"),
+    ):
+        module = ScenarioModule()
+        module.searches = [found]
+        done = run(module, OPEN, search("x", answer, length=2), exact=True)
+        assert (found, last_search(done)) == (found, status)
+
+
+def test_another_object_of_the_scenario_can_be_the_one_that_is_found() -> None:
+    first, second = create(), create("Other")
+    module = still_found()
+    module.searches = [[5002]]
+    done = run(module, OPEN, first, second, destroy("${Key}"), search("made here", ""))
+    assert last_search(done) == "passed"
+    # Nobody knows the label of this one.
+    copied = copy("<Template/>", "${Key}").replace("made here", "x")
+    done = run(still_found(), OPEN, first, copied, destroy("${Key}"), search("made here", ""))
+    assert last_search(done) == "passed"
+
+
+def test_a_response_without_the_list_says_nothing_about_it() -> None:
+    steps = search("x").replace(f"<Object>{FIRST}</Object>", "")
+    module = ScenarioModule()
+    module.searches = [[1001]]
+    assert dict(run(module, OPEN, steps, exact=True))["C_FindObjects"].variations == []
+
+
+@pytest.mark.parametrize("rv", ["OK", "FUNCTION_NOT_SUPPORTED"])
+def test_a_write_next_to_the_buffer_is_a_failure_whatever_the_module_answers(rv: str) -> None:
+    code = int(getattr(std, f"CKR_{rv}"))
+
+    def generate(_: int, out: Any, length: int) -> int:
+        for place in range(length + 2):
+            out[place] = 0x5A
+        return code
+
+    native = _FUNCTION_TYPES["C_GenerateRandom"](generate)
+
+    class Beside(ScenarioModule):
+        def _GenerateRandom(self, *arguments: Any) -> int:  # noqa: N802
+            return red_zones.call("C_GenerateRandom", native, arguments, None)
+
+    red_zones.forget_everything()
+    ask = pair("C_GenerateRandom", f'{SESSION}<RandomData length="16"/>')
+    last = run(Beside(), OPEN, ask)[-1][1]
+    assert last.status == "failed"
+    assert "memory" in last.reason
+    assert "2 bytes" in last.differences[-1]["observed"]
+    assert red_zones.take_findings() == []
 
 
 def test_the_rest_of_a_search_does_not_miss_what_was_found_before() -> None:

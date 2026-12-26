@@ -436,6 +436,28 @@ def test_a_name_that_a_later_call_writes_is_no_handle(name: str, between: str) -
     assert "address" in refused(document(OPEN, CREATE, bound, between, use))
 
 
+def _read_attributes(asked: list[str], answered: list[str]) -> Step:
+    request = "".join(f'<Attribute type="{each}" length="8"/>' for each in asked)
+    response = "".join(f'<Attribute type="{each}" length="1"/>' for each in answered)
+    step = pair(
+        "C_GetAttributeValue",
+        f'{SESSION}<Object value="${{H}}"/><Template>{request}</Template>',
+        f"<Template>{response}</Template>",
+    )
+    return make_plan(document(OPEN, CREATE, step)).steps[-1]
+
+
+def test_an_answer_belongs_to_the_attribute_of_its_type_in_the_request() -> None:
+    step = _read_attributes(["LABEL", "ID", "LABEL"], ["ID", "LABEL", "LABEL"])
+    assert [(each.item, each.name) for each in step.expected] == [
+        ("Template.Attribute[1]", "ID"),
+        ("Template.Attribute[0]", "LABEL"),
+        ("Template.Attribute[2]", "LABEL"),
+    ]
+    with pytest.raises(ScenarioError, match="does not ask for"):
+        _read_attributes(["LABEL"], ["LABEL", "LABEL"])
+
+
 #: One argument for each kind of parameter. Every output gets a buffer, so that it has a value.
 ARGUMENTS: dict[str, Argument] = {
     **dict.fromkeys(("out", "fill", "list", "find"), Buffer(2, 1)),

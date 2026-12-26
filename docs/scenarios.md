@@ -98,7 +98,7 @@ Not supported: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`, the 
 | Verdict | Meaning |
 |---|---|
 | `passed` | Every call was made and answered as expected |
-| `failed` | Another return value, another value, or an output that no caller could use |
+| `failed` | Another return value, another value, an output that no caller could use, or a write to memory next to the output |
 | `crashed`, `hung` | The process ended, or gave no answer within `--timeout` seconds, in the named step |
 | `incomplete` | Something is missing: the PIN, an object that a search asks for, `--destructive`, a token in the right state; or the scenario needs more than the limits below |
 | `skipped` | The module does not have the function, or the token does not list the mechanism |
@@ -108,9 +108,13 @@ After another return value the rest is not run. After another value the scenario
 
 A search that finds nothing is `failed` only if it asks for an object that the scenario made and still has, by attributes that the scenario gave it. Otherwise the object is missing on the token, and the scenario is `incomplete`.
 
-Section 3.1 of the Profiles lets some items differ, for example the label and the serial number of a token, random and encrypted data, or the number of slots. The report shows them as `may vary`, and they do not fail. `--exact` compares them too, except handles, slots and the order of lists: use it for known answers in your own files.
+A search that finds more objects than the file says shows the number as `may vary`: the token can have others that fit, also from an earlier run. It is `failed` if one of them is surely an object that the scenario destroyed, and with `--exact`. Surely means a session object, because nobody else makes one in this process. For a token object that the module only claims to destroy, use `--exact`.
+
+Section 3.1 of the Profiles lets some items differ, for example the label and the serial number of a token, random and encrypted data, or the number of slots. The report shows them as `may vary`, and they do not fail. `--exact` compares them too, and the number of objects that a search finds, but not handles, slots and the order of lists: use it for known answers in your own files.
 
 If a value differs on an object that was on the token before, the report says so: it may be another object than the one the file was written for.
+
+A write outside the output of a call is found next to the buffers of the call, as in a test run. The other checks of `P11TEST_WATCH_MEMORY`, for reads next to data and for output that is not written, are not made here.
 
 The exit code is 0 if every scenario passed, 1 if one did not (also `incomplete` and `skipped`), 2 for wrong options or if the only problem is a wrong file, and 3 if the module cannot be used.
 

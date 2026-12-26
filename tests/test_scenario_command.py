@@ -112,6 +112,18 @@ def test_a_crash_while_the_slot_is_looked_for_runs_no_scenario(tmp_path: Path) -
         run(target(tmp_path, "C_GetSlotList=abort"), document(*INFO))
 
 
+def test_only_a_wrong_choice_of_the_slot_is_a_mistake_in_the_options(tmp_path: Path) -> None:
+    for behaviour, options, is_selection in (
+        ("", {"slot": 7}, True),
+        ("", {"uri": "pkcs11:token=no-such-token"}, True),
+        ("C_GetSlotList=refuse", {}, False),
+        ("C_GetSlotList=refuse", {"uri": "pkcs11:token=no-such-token"}, False),
+    ):
+        with pytest.raises(TargetError) as caught:
+            run(target(tmp_path, behaviour, **options), document(*INFO))
+        assert (behaviour, options, caught.value.is_selection) == (behaviour, options, is_selection)
+
+
 def test_a_fault_of_the_command_is_no_verdict_about_the_module(tmp_path: Path) -> None:
     report = run(target(tmp_path, "C_GetSessionInfo=raise"), document(*INFO))
     assert report["cases"][0]["verdict"] == "error"
@@ -290,7 +302,14 @@ def test_a_found_object_is_destroyed_only_with_the_option(
 
 
 @pytest.mark.parametrize(
-    "change", [{"version": VERSION + 1}, {"kind": "other"}, {"cases": [{}]}, {"target": None}]
+    "change",
+    [
+        {"version": VERSION + 1},
+        {"kind": "other"},
+        {"cases": [{}]},
+        {"cases": []},
+        {"target": None},
+    ],
 )
 def test_another_version_or_a_damaged_report_is_refused(
     tmp_path: Path, change: dict[str, Any]

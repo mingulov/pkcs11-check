@@ -963,6 +963,27 @@ def _name_missing_function(report: Any, call: pytest.CallInfo[Any]) -> None:
         report.longrepr = (path, line, f"{reason} {name}")
 
 
+def _skip_for_want_of_a_function(report: Any, call: pytest.CallInfo[Any]) -> None:
+    """The same for a test that reads the code itself, and calls it an expected failure.
+
+    Also if it expected another refusal: a module without the function did not look at the
+    request. Anything else that the test recorded still decides its outcome.
+    """
+    if getattr(report, "when", None) not in ("setup", "call") or not hasattr(report, "wasxfail"):
+        return
+    from pkcs11_check import classification
+    from pkcs11_check.testcases._unjudged_refusal import refused_without_function
+
+    ended_by = getattr(getattr(call, "excinfo", None), "value", None)
+    own = getattr(ended_by, "_pkcs11_check_classification", None)
+    text = refused_without_function(own)
+    if text is None:
+        return
+    others = [rec for rec in classification.get_records() if rec is not own]
+    classification.drop_records([rec for rec in others if refused_without_function(rec)])
+    _skip_instead(report, ended_by, text)
+
+
 def _expect_function_that_works(report: Any, call: pytest.CallInfo[Any]) -> None:
     """Make an expected failure of a skip for want of a function that works for other requests.
 

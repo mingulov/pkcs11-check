@@ -28,7 +28,12 @@ from pkcs11_check.core.loader import (
     positioned_slots,
 )
 from pkcs11_check.core.pkcs11_uri import format_pkcs11_uri
-from pkcs11_check.core.target_binding import TokenRead, read_token, without_target_binding
+from pkcs11_check.core.target_binding import (
+    TokenRead,
+    WrongSlotError,
+    read_token,
+    without_target_binding,
+)
 from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
 from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -376,6 +381,8 @@ def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> 
     _sender = send
     try:
         out.send((True, fn(*args)))
+    except WrongSlotError as exc:
+        out.send((False, exc))
     except BaseException as exc:  # Child must answer, never hang the parent.
         out.send((False, f"{type(exc).__name__}: {exc}"))
     finally:
@@ -395,7 +402,8 @@ def _run_isolated(
     F-019: native module code must not be able to take down the parent.
     ``fn`` must be a top-level (picklable) callable; its return value must
     be picklable. Raises :class:`InfoQueryCrashError` when the child dies
-    without answering, :class:`InfoQueryError` on child errors/timeouts.
+    without answering, :class:`InfoQueryError` on child errors/timeouts, and
+    :class:`WrongSlotError` as it is: that is a mistake in the options.
     """
     ctx = multiprocessing.get_context("spawn")
     # Send progress synchronously. A queue feeder can lose an accepted row
@@ -436,6 +444,8 @@ def _run_isolated(
                     "module query ended without a final result", progress.snapshot()
                 )
             ok, payload = answer
+            if isinstance(payload, WrongSlotError):
+                raise payload
             if not ok:
                 raise InfoQueryError(str(payload), progress.snapshot())
             return payload

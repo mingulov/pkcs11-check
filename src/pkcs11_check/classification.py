@@ -38,8 +38,9 @@ from pkcs11_check.raw.rv import (
     refusal_name,
     refused_mechanisms,
     refused_uses,
+    unsupported_functions,
 )
-from pkcs11_check.raw.types_std import CKR_MECHANISM_INVALID
+from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID
 
 Outcome = Literal["pass", "xfail", "fail"]
 Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
@@ -134,6 +135,8 @@ class Classification:
 #: Attribute of a record about CKR_MECHANISM_INVALID: the calls that it may be about. It is not
 #: reported.
 REFUSED_USES = "_pkcs11_check_refused_uses"
+#: The same for CKR_FUNCTION_NOT_SUPPORTED: the functions that it may be about.
+MISSING_FUNCTIONS = "_pkcs11_check_missing_functions"
 
 # Global collector for the current test run.
 _records: list[Classification] = []
@@ -268,6 +271,8 @@ def record(rec: Classification) -> None:
     if rec.outcome == "xfail" and not hasattr(rec, REFUSED_USES) and _is_about_a_mechanism(rec):
         # The clean-up of the test may make more calls, so they are noted now.
         setattr(rec, REFUSED_USES, refused_uses(sys.exc_info()[1]))
+    if rec.outcome == "xfail" and not hasattr(rec, MISSING_FUNCTIONS):
+        setattr(rec, MISSING_FUNCTIONS, _missing_functions(rec))
     _records.append(rec)
 
 
@@ -284,6 +289,25 @@ def _is_about_a_mechanism(rec: Classification) -> bool:
     return (code is not None and code[0] == CKR_MECHANISM_INVALID) or rec.summary.endswith(
         ": CKR_MECHANISM_INVALID"
     )
+
+
+def _missing_functions(rec: Classification) -> tuple[str, ...]:
+    """The functions of this test that ``rec`` may be about, if it is about their absence.
+
+    A record without a code tells it in its text.
+    """
+    code, name = _code_of(sys.exc_info()[1], None), ckr_name(CKR_FUNCTION_NOT_SUPPORTED)
+    if rec.actual_ckr is not None:
+        is_about_it = rec.actual_ckr == name
+    else:
+        is_about_it = name in rec.summary or (
+            code is not None and code[0] == CKR_FUNCTION_NOT_SUPPORTED
+        )
+    if not is_about_it:
+        return ()
+    if rec.operation in unsupported_functions:
+        return (rec.operation,)
+    return tuple(sorted(unsupported_functions))
 
 
 def raise_for_record(rec: Classification) -> NoReturn:
@@ -384,6 +408,7 @@ def clear() -> None:
     global _active_mechanism, _active_operation, _active_expect_success
     _records.clear()
     refused_mechanisms.clear()
+    unsupported_functions.clear()
     _active_params = None
     _active_source = None
     _active_vector_id = None

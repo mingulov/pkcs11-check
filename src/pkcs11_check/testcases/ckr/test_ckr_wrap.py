@@ -420,8 +420,6 @@ class TestWrapKeyErrors:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("AES_KEY_WRAP not supported")
-        if not rs.has_mechanism("SHA256"):
-            pytest.skip("CKM_SHA256 not supported")
 
         wrap_key = gen_aes_key_or_xfail(
             rs,
