@@ -833,11 +833,12 @@ class TestAESMACGeneral:
             destroy_quietly(rs.raw, rs.sh, key)
 
 
-_XCBC_VERIFY_XFAIL_MSG = (
-    "Module returns CKR_KEY_TYPE_INCONSISTENT for CKM_AES_XCBC_MAC C_VerifyInit; "
-    "the advertised XCBC-MAC verify path rejects CKK_AES keys even when CKA_VERIFY=True "
-    "(sign works but verify is broken)"
-)
+def _xcbc_verify_refused(mechanism: str) -> str:
+    return (
+        f"Module returns CKR_KEY_TYPE_INCONSISTENT for {mechanism} C_VerifyInit; "
+        "the advertised XCBC-MAC verify path rejects CKK_AES keys even when CKA_VERIFY=True "
+        "(sign works but verify is broken)"
+    )
 
 
 class TestAESMAC:
@@ -935,7 +936,7 @@ class TestAESXCBCMAC:
                         label="CKM_AES_XCBC_MAC:verify",
                         operation="C_Verify",
                         mechanism="CKM_AES_XCBC_MAC",
-                        summary=_XCBC_VERIFY_XFAIL_MSG,
+                        summary=_xcbc_verify_refused("CKM_AES_XCBC_MAC"),
                     )
                 raise
         finally:
@@ -972,7 +973,7 @@ class TestAESXCBCMAC:
                         label="CKM_AES_XCBC_MAC_96:verify",
                         operation="C_Verify",
                         mechanism="CKM_AES_XCBC_MAC_96",
-                        summary=_XCBC_VERIFY_XFAIL_MSG,
+                        summary=_xcbc_verify_refused("CKM_AES_XCBC_MAC_96"),
                     )
                 raise
         finally:
