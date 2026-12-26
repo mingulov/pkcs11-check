@@ -9,6 +9,7 @@ import pytest
 from _pytest.outcomes import Failed
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import get_notes
@@ -21,7 +22,10 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
+    CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._ec_export import parse_provider_ec_point
@@ -433,64 +437,110 @@ def test_hardening_probe_non_ckr_fault_propagates(
 
 class _Xts:
     """A module with AES-XTS that answers per step: ``import_rv`` and ``encrypt_rv`` are for a
-    key with identical halves, ``other_rv`` is what it says to a key with different ones."""
+    key with identical halves, ``other_rv`` is what it says to a key with different ones.
 
-    def __init__(self, import_rv: int = 0, encrypt_rv: int = 0, other_rv: int = 0) -> None:
-        self.answers = {"C_CreateObject": import_rv, "C_Encrypt": encrypt_rv}
+    It takes keys of ``sizes`` bytes; ``wrong`` changes the ciphertext."""
+
+    def __init__(
+        self,
+        import_rv: int = 0,
+        encrypt_rv: int = 0,
+        other_rv: int = 0,
+        *,
+        sizes: tuple[int, ...] = (32, 64),
+        wrong: bool = False,
+    ) -> None:
+        self.answers = {"C_CreateObject": import_rv, "C_EncryptInit": encrypt_rv}
         self.other_rv = other_rv
+        self.sizes, self.wrong = sizes, wrong
         self.keys: list[bytes] = []
         self.tweak_lengths: list[int] = []
 
     def _answer(self, function: str) -> None:
-        same = self.keys[-1][:16] == self.keys[-1][16:]
+        half = len(self.keys[-1]) // 2
+        same = self.keys[-1][:half] == self.keys[-1][half:]
         rv = self.answers[function] if same else self.other_rv
+        if len(self.keys[-1]) not in self.sizes:
+            rv = int(CKR_KEY_SIZE_RANGE)
         if rv:
             raise CkrAssertionError(f"rv={rv}", rv, function)
 
     def import_key(self, _rs: Any, key_type: int, value: bytes, **_k: Any) -> int:
         assert key_type == CKK_AES_XTS, "CKM_AES_XTS takes no other type"
-        assert len(value) == 32
         self.keys.append(value)
         self._answer("C_CreateObject")
         return 1
 
-    def encrypt(self, *_args: Any, mech_param: Any) -> bytes:
+    def encrypt(self, *args: Any, mech_param: Any) -> bytes:
         self.tweak_lengths.append(mech_param.byref()._obj.ulParameterLen)
-        self._answer("C_Encrypt")
-        return b"x" * 32
+        self._answer("C_EncryptInit")
+        half = len(self.keys[-1]) // 2
+        made = pv._xts_encrypt(self.keys[-1][:half], self.keys[-1][half:], bytes(16), args[-1])
+        return bytes(len(made)) if self.wrong else made
 
 
-def _run_xts(monkeypatch: pytest.MonkeyPatch, module: _Xts, *, encrypts: bool = True) -> None:
+def _run_xts(
+    monkeypatch: pytest.MonkeyPatch, module: _Xts, *, encrypts: bool | None = True
+) -> None:
+    """Run the test; ``encrypts`` is the flag for encryption, None if it cannot be read."""
+
+    def has_flag(_mechanism: Any, _flag: int) -> bool:
+        if encrypts is None:
+            raise CkrAssertionError("no info", _OTHER, "C_GetMechanismInfo")
+        return encrypts
+
     monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(pv, "import_secret_key_negotiated", module.import_key)
     monkeypatch.setattr(pv, "encrypt_single", module.encrypt)
     rs = _session()
-    rs.has_mechanism_flag = lambda _mechanism, _flag: encrypts
+    rs.has_mechanism_flag = has_flag
     pv.TestXtsKeyValidation().test_xts_identical_keys(rs)
 
 
-def test_xts_identical_halves_accepted_is_a_note(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_expected_xts_ciphertext_is_right() -> None:
+    """Vector 1 of IEEE 1619 has two identical halves; other keys are compared with OpenSSL."""
+    known = "917cf69ebd68b2ec9b9fe9a3eadda692cd43d2f59598ed858c02c2652fbf922e"
+    assert pv._xts_encrypt(bytes(16), bytes(16), bytes(16), bytes(32)).hex() == known
+    text, unit = bytes(range(96)), bytes(range(16))
+    for size in (16, 32):
+        one, two = pv._XTS_HALF[:size], pv._XTS_OTHER_HALF[:size]
+        cipher = Cipher(algorithms.AES(one + two), modes.XTS(unit)).encryptor()
+        assert pv._xts_encrypt(one, two, unit, text) == cipher.update(text)
+
+
+@pytest.mark.parametrize("sizes", [(32, 64), (32,), (64,)])
+def test_xts_identical_halves_accepted_is_a_note(
+    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, ...]
+) -> None:
     """PKCS#11 has no rule against such a key, so taking it is no failure of the module."""
-    module, before = _Xts(), len(get_notes())
+    module, before = _Xts(sizes=sizes), len(get_notes())
     assert_runs(_run_xts, monkeypatch, module)
     (told,) = get_notes()[before:]
     assert "two identical halves" in str(told)
     assert classification.get_records() == []
     assert module.tweak_lengths == [16]
-    assert len(module.keys) == 1  # no more calls than before
+    assert len(module.keys) == (1 if 32 in sizes else 3)  # no more calls for a usual module
+
+
+@pytest.mark.parametrize("refuses_same", [False, True])
+def test_a_wrong_xts_ciphertext_fails(monkeypatch: pytest.MonkeyPatch, refuses_same: bool) -> None:
+    refusal = int(CKR_ATTRIBUTE_VALUE_INVALID) if refuses_same else 0
+    with pytest.raises(Failed):
+        _run_xts(monkeypatch, _Xts(import_rv=refusal, wrong=True))
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("wrong_result", "crypto")
 
 
 @pytest.mark.parametrize("step", ["import_rv", "encrypt_rv"])
-@pytest.mark.parametrize(
-    "rv", [CKR_ATTRIBUTE_VALUE_INVALID, CKR_KEY_TYPE_INCONSISTENT, CKR_FUNCTION_FAILED]
-)
+@pytest.mark.parametrize("sizes", [(32, 64), (64,)])
+@pytest.mark.parametrize("rv", [CKR_ATTRIBUTE_VALUE_INVALID, CKR_KEY_TYPE_INCONSISTENT])
 def test_xts_identical_halves_refused_passes(
-    monkeypatch: pytest.MonkeyPatch, step: str, rv: int
+    monkeypatch: pytest.MonkeyPatch, step: str, rv: int, sizes: tuple[int, ...]
 ) -> None:
-    module = _Xts(**{step: int(rv)})
+    module = _Xts(**{step: int(rv)}, sizes=sizes)
     assert_runs(_run_xts, monkeypatch, module)
     assert classification.get_records() == []
-    assert len(module.keys) == 2  # and one with different halves was taken
+    assert len(module.keys) == (2 if 32 in sizes else 4)  # one with different halves was taken
 
 
 @pytest.mark.parametrize("step", ["import_rv", "encrypt_rv"])
@@ -501,17 +551,33 @@ def test_xts_refusal_of_every_key_shows_nothing(monkeypatch: pytest.MonkeyPatch,
     assert "two different halves" in str(classification.get_records()[-1].summary)
 
 
-def test_xts_error_of_the_module_is_no_refusal_of_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(pytest.xfail.Exception):
-        _run_xts(monkeypatch, _Xts(encrypt_rv=_OTHER))
+@pytest.mark.parametrize("step", ["import_rv", "encrypt_rv"])
+@pytest.mark.parametrize("rv", [CKR_DEVICE_ERROR, CKR_GENERAL_ERROR, CKR_FUNCTION_FAILED, 0x1234])
+def test_xts_error_of_the_module_is_no_refusal_of_the_key(
+    monkeypatch: pytest.MonkeyPatch, step: str, rv: int
+) -> None:
     with pytest.raises(Failed):
-        _run_xts(monkeypatch, _Xts(encrypt_rv=0x1234))
+        _run_xts(monkeypatch, _Xts(**{step: int(rv)}))
+    assert classification.get_records()[-1].outcome == "fail"  # an XFailed is a Failed too
 
 
-def test_xts_without_encryption_is_a_skip(monkeypatch: pytest.MonkeyPatch) -> None:
-    module = _Xts()
-    assert_skips(_run_xts, monkeypatch, module, encrypts=False, match="CKF_ENCRYPT")
-    assert module.keys == []
+def test_xts_without_the_flag_is_a_skip_only_after_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    never = _Xts()
+    monkeypatch.setattr(never, "_answer", _refuse_encryption)
+    assert_skips(_run_xts, monkeypatch, never, encrypts=False, match="CKF_ENCRYPT")
+    assert len(never.keys) == 2
+    with pytest.raises(pytest.xfail.Exception):
+        _run_xts(monkeypatch, never, encrypts=None)  # not known, so nothing is excused
+    with pytest.raises(Failed):
+        _run_xts(monkeypatch, _Xts(wrong=True), encrypts=False)
+    assert classification.get_records()[-1].reason == "wrong_result"
+
+
+def _refuse_encryption(function: str) -> None:
+    if function == "C_EncryptInit":
+        raise CkrAssertionError("refused", int(CKR_MECHANISM_INVALID), function)
 
 
 # --- RSA weak exponent ----------------------------------------------------
