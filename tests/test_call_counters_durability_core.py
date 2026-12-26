@@ -1058,9 +1058,7 @@ class TestRunSpecificCountersDir:
         texts = [str(found.message) for found in seen]
         assert not any("no allocated form" in text for text in texts), texts
 
-    @pytest.mark.parametrize(
-        "name", ["state.json.counters.json", "state.json.counters-of-monday"]
-    )
+    @pytest.mark.parametrize("name", ["state.json.counters.json", "state.json.counters-of-monday"])
     def test_reset_says_nothing_about_an_output_named_like_counters(
         self, tmp_path: Path, name: str
     ) -> None:
@@ -1068,11 +1066,11 @@ class TestRunSpecificCountersDir:
         import warnings
 
         from pkcs11_check.core._run_guard import run_artifact_guard
+        from pkcs11_check.core._run_units import IsolatedReportConfig
         from pkcs11_check.core.file_runner import (
             _reset_fresh_run_artifacts,
             _run_artifact_guard_paths,
         )
-        from pkcs11_check.core._run_units import IsolatedReportConfig
 
         state_file = tmp_path / "state.json"
         output = tmp_path / name
