@@ -16,6 +16,7 @@ import sys
 import textwrap
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.provider_workers import WORKER_ENV, RunWorker
+from pkcs11_check.core.report_log import iter_report_log_records
 from pkcs11_check.raw import known_state, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from tests._child_crash import CRASH
@@ -402,6 +404,98 @@ def test_so_it_is_with_merged_shards(tmp_path: Path, logins: list[str], backward
     merge_shard_dirs(outs[:: -1 if backwards else 1], tmp_path / "merged")
     _says_so(tmp_path / "merged", "later")
     assert "(in shard shard1, this test was in shard shard0)" in _shown(tmp_path / "merged")
+
+
+def _respell(log: Path, compact: Callable[[str], bool]) -> None:
+    """Write ``log`` again as another JSON tool would, with the same records in the same order."""
+    records = list(iter_report_log_records(log))
+    lines = [
+        json.dumps(each, separators=(",", ":") if compact(each["$report_type"]) else None)
+        for each in records
+    ]
+    log.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    assert list(iter_report_log_records(log)) == records
+
+
+_LAYOUTS: dict[str, Callable[[str], bool]] = {
+    "requests": lambda kind: kind == rv.REQUEST_REPORT,
+    "tests": lambda kind: kind == "TestReport",
+    "borders": lambda kind: kind in ("SessionStart", "IsolatedUnitReport"),
+    "all": lambda _kind: True,
+}
+
+
+@pytest.mark.parametrize("layout", _LAYOUTS)
+@pytest.mark.parametrize("plain", [False, True], ids=["isolated", "one-process"])
+def test_the_spelling_of_the_report_does_not_matter(
+    tmp_path: Path, logins: list[str], layout: str, plain: bool
+) -> None:
+    outs = [tmp_path / "shard0", tmp_path / "shard1"]
+    for out, unit in zip(outs, logins, strict=True):
+        if plain:
+            _run_plain(out, unit)
+        else:
+            assert _run(out, [unit])[0] == 0
+        _respell(out / "report.jsonl", _LAYOUTS[layout])
+    files = [out / name for out in outs for name in ("report.jsonl", "results.json")]
+    before = [path.read_bytes() for path in files]
+    for name, order in (("one", outs), ("other", outs[::-1])):
+        merged = tmp_path / name
+        merge_shard_dirs(order, merged)
+        _says_so(merged, "later")
+        kept = set((merged / "report.jsonl").read_bytes().splitlines())
+        for path in files[::2]:
+            for line in path.read_bytes().splitlines():
+                record = json.loads(line)
+                if record["$report_type"] == "TestReport" and "test_other" in record["nodeid"]:
+                    assert line in kept, "what does not change stays as it was written"
+        # The same once more, from the merged report in the same spelling.
+        _respell(merged / "report.jsonl", _LAYOUTS[layout])
+        merge_shard_dirs([merged], tmp_path / f"{name}-again")
+        _says_so(tmp_path / f"{name}-again", "later")
+    assert [path.read_bytes() for path in files] == before, "the shards stay as they are"
+
+
+@pytest.mark.parametrize("layout", _LAYOUTS)
+def test_a_settled_log_in_another_spelling_is_not_written_again(
+    tmp_path: Path, logins: list[str], layout: str
+) -> None:
+    out = tmp_path / "out"
+    _run_plain(out, *logins)
+    log = out / "report.jsonl"
+    _respell(log, _LAYOUTS[layout])
+    assert [change.fails for change in history.settle_log(log)] == [True]
+    _respell(log, _LAYOUTS[layout])
+    before = log.read_bytes()
+    assert [change.fails for change in history.settle_log(log)] == [True]
+    assert log.read_bytes() == before
+
+
+@pytest.mark.parametrize("escaped", [False, True], ids=["plain", "escaped"])
+def test_only_the_type_of_the_record_itself_counts(tmp_path: Path, escaped: bool) -> None:
+    """Text and data of a test can look like a record, and a name can be written with escapes."""
+
+    def write(record: dict[str, Any]) -> bytes:
+        line = json.dumps(record)
+        if escaped:
+            line = line.replace("$report_type", "\\u0024report_type")
+            line = line.replace("RequestReport", "\\u0052equestReport")
+            line = line.replace("SessionStart", "\\u0053essionStart")
+        assert json.loads(line) == record
+        return line.encode() + b"\n"
+
+    start = {"$report_type": "SessionStart"}
+    unit = {"$report_type": "IsolatedUnitReport", "target": "real.py"}
+    note = {"$report_type": rv.REQUEST_REPORT, "nodeid": "t", rv.ASSUMED_NEVER: "kind"}
+    accepted = {"$report_type": rv.REQUEST_REPORT, "nodeid": "u", rv.ACCEPTED: "kind"}
+    alike = [start, unit | {"target": "false.py"}, note | {rv.ACCEPTED: "other"}]
+    false = _record("passed", user_properties=[["data", alike]], sections=[["out", str(alike)]])
+    log = tmp_path / "report.jsonl"
+    log.write_bytes(b"".join(map(write, [start, false, unit, note, false, start, accepted])))
+    before, first, second = history._processes(log)
+    assert (before.number, first.number, second.number) == (0, 1, 2)
+    assert first.target == "real.py" and not first.first and len(first.never) == 1
+    assert list(second.first) == [(rv.ACCEPTED, "kind")]
 
 
 _ONLY_SIMILAR = """

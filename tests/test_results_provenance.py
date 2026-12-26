@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import provenance as provenance_mod
+from pkcs11_check.cli.app import app
 from pkcs11_check.core._run_state import load_run_state, save_run_state
 from pkcs11_check.core._run_units import FileRunState
 from pkcs11_check.core.file_runner import (
@@ -29,6 +30,7 @@ from pkcs11_check.core.file_runner import (
     postprocess_jsonl_to_unified,
 )
 from pkcs11_check.core.merge import merge_results_payloads
+from tests._plain_cli_runner import PlainCliRunner
 
 
 def _empty_state() -> FileRunState:
@@ -60,7 +62,6 @@ def test_postprocess_stamps_contract_version(tmp_path: Path) -> None:
 
 def test_check_contract_versions_all_legacy_returns_none() -> None:
     assert provenance_mod.check_contract_versions([{}, {"summary": {}}]) is None
-    assert provenance_mod.check_contract_versions([{"contract_version": None}, {}]) is None
 
 
 def test_check_contract_versions_unanimous() -> None:
@@ -79,6 +80,25 @@ def test_check_contract_versions_mixed_refuses() -> None:
         provenance_mod.check_contract_versions(
             [{"contract_version": "1"}, {"contract_version": "2"}]
         )
+
+
+@pytest.mark.parametrize("version", ["2", "", None, 1, "legacy", ["1"]])
+def test_an_unknown_contract_version_is_not_merged(tmp_path: Path, version: object) -> None:
+    """Also if all shards have the same one: nobody here knows what their fields mean."""
+    shards = []
+    for name in ("a", "b"):
+        shards.append(tmp_path / name)
+        shards[-1].mkdir()
+        payload = {"summary": {"passed": 0}, "units": [], "contract_version": version}
+        (shards[-1] / "results.json").write_text(json.dumps(payload), encoding="utf-8")
+        (shards[-1] / "report.jsonl").write_text("", encoding="utf-8")
+    merged = tmp_path / "merged"
+    result = PlainCliRunner().invoke(
+        app, ["merge-shards", *map(str, shards), "--output", str(merged)]
+    )
+    assert result.exit_code == 2, result.output
+    assert f"contract_version {version!r}" in " ".join(result.output.split())
+    assert not merged.exists()
 
 
 def test_merge_stamps_agreed_contract_version() -> None:

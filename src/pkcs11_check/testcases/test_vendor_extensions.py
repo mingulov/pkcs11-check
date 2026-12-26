@@ -1,24 +1,22 @@
 """Vendor extension detection tests.
 
 Probes for vendor-defined mechanisms (CKM_VENDOR_DEFINED range)
-and reports any found. Also checks for FIPS mode flags.
+and reports any found. Also reads the token flags, which name no FIPS mode.
 """
 
 from __future__ import annotations
 
-from ctypes import byref
 from typing import Any
 
 import pytest
 
 from pkcs11_check import compliance
-from pkcs11_check.raw.recipes import get_mechanism_info, get_mechanism_list
+from pkcs11_check.raw.recipes import get_mechanism_info, get_mechanism_list, get_token_flags
 from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_VENDOR_DEFINED,
-    CKR_OK,
 )
 
 pytestmark = pytest.mark.smoke
@@ -107,13 +105,13 @@ class TestVendorMechanismEnumeration:
 
 
 class TestFIPSMode:
-    """Detect FIPS mode flags on the token."""
+    """Smoke test of C_GetTokenInfo.
+
+    It looks for no FIPS mode: CK_TOKEN_INFO has no flag for one. The class keeps its name
+    for saved node IDs. The tests about validations have the marker ``fips``.
+    """
 
     def test_token_flags_readable(self, p11_raw_session: Any) -> None:
-        """Token flags are accessible."""
-        from pkcs11_check.raw.types_std import CK_TOKEN_INFO
-
+        """C_GetTokenInfo returns CKR_OK and writes the token flags. Their value is not judged."""
         rs = p11_raw_session
-        info = CK_TOKEN_INFO()
-        rv = rs.raw.C_GetTokenInfo(rs.slot_id, byref(info))
-        assert rv == CKR_OK
+        get_token_flags(rs.raw, rs.slot_id)

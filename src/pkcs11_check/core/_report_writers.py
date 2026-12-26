@@ -350,7 +350,7 @@ from pkcs11_check.core.run_metrics import (
     compute_child_subprocess_counts,
     run_is_incomplete,
 )
-from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION, with_data_used
+from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION, with_data_used, with_versions_used
 
 
 def write_isolated_json_report(
@@ -373,6 +373,7 @@ def write_isolated_json_report(
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
     provenance = with_data_used(provenance, state.data_used)
+    provenance = with_versions_used(provenance, state.versions_used)
     payload = _build_isolated_json_payload(
         state,
         per_unit_details=per_unit_details,
@@ -790,6 +791,11 @@ def _build_isolated_json_payload(
         payload["call_counters"] = call_counters
     if provenance:
         payload["provenance"] = provenance
+    # A run that ended before its first test has only the counters of its preflight.
+    counted = [each for each in (call_counters or {}).get("by_round", ()) if each]
+    # Of several runs, the log may not name one whose process died. Then nothing is certain.
+    if run_ids := state.run_ids or (counted if len(counted) == 1 else []):
+        payload["run_ids"] = list(run_ids)
     if run:
         payload["run"] = run
     if state.attempt_history:

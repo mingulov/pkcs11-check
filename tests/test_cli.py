@@ -2979,7 +2979,9 @@ class TestTestCommand:
         assert [record["$report_type"] for record in records] == [
             "IsolatedUnitReport",
             "CollectReport",
+            "ProvenanceReport",
         ]
+        assert records[-1]["framework"] == payload["provenance"]["framework"]
         collects = [record for record in records if record["$report_type"] == "CollectReport"]
         assert len(collects) == 1
         assert diagnostic in collects[0]["longrepr"]

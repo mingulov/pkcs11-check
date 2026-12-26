@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from pkcs11_check.core._file_replace import output_problem
 from pkcs11_check.core._report_records import (
     extract_quality_report_evidence_from_jsonl,
     extract_quality_report_records_from_jsonl,
@@ -704,6 +705,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = _build_parser().parse_args(argv)
     try:
+        if args.output is not None and args.artifact_dir.is_dir():
+            if (problem := output_problem([args.output], [args.artifact_dir])) is not None:
+                raise ArtifactAuditError(f"nothing is written, because {problem}")
         payload = audit_artifacts(
             args.artifact_dir,
             producer_stopped=args.producer_stopped,

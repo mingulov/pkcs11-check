@@ -59,6 +59,8 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
         return None
     framework = provenance.get("framework")
     test_data = provenance.get("test_data")
+    if isinstance(framework, Mapping) and "used_versions" in framework:
+        return None  # a resumed run: several versions, or one that is not recorded
     if not isinstance(framework, Mapping) or not isinstance(test_data, list) or not test_data:
         return None
     version = framework.get("version")
