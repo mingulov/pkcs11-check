@@ -112,6 +112,11 @@ def test_an_unlisted_mechanism_refused_with_another_code_is_recorded() -> None:
 def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: int) -> None:
     exc = _error(code, function)
     report = _judge(exc, _session(ECB))
+    if code == ck.CKR_PARAMETER_SET_NOT_SUPPORTED and function in _MAKES_KEY:
+        # The token does not have this one set: a missing capability.
+        assert report.outcome == "skipped" and not hasattr(report, "wasxfail")
+        assert "parameter set" in report.longrepr[2] and not C.get_records()
+        return
     assert report.outcome == "skipped" and function in report.wasxfail
     (record,) = C.get_records()
     assert record.operation == function and record.actual_ckr is not None
