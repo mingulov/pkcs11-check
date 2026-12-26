@@ -540,8 +540,8 @@ _AEAD_TEXT = bytes(range(32))
 class TestAeadLengthsOutOfRange:
     """The lengths next to the allowed ones, and the operation after the refusal.
 
-    PKCS#11 v3.2, section 6.13.3: ulTagBits is "any value between 0 and 128". Section 6.13.4: the
-    nonce of CCM has 7 to 13 bytes, and its MAC 4, 6, 8, 10, 12, 14 or 16.
+    PKCS#11 v3.2, section 6.13.7: ulTagBits is "any value between 0 and 128", the nonce of CCM
+    has 7 to 13 bytes, and its MAC 4, 6, 8, 10, 12, 14 or 16.
     """
 
     @pytest.mark.parametrize(
