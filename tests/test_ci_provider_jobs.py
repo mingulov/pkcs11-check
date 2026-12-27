@@ -48,10 +48,11 @@ def test_provider_job_is_pinned_and_cannot_forgive_a_failure(name: str) -> None:
         assert scope.get("continue-on-error", False) is False
     keys = [s["with"]["key"] for s in job["steps"] if "cache" in s.get("uses", "")]
     assert any(f"env.{variable}" in key for key in keys)
-    # Neither the module nor a report leaves the runner.
+    # The module is not published, and a report only gets into the cache of this repository.
     assert not any("upload" in s.get("uses", "") for s in job["steps"])
-    run = job["steps"][-1]["run"]
-    assert "if" not in job["steps"][-1]
+    *_, gate, compare = job["steps"]
+    assert "if" not in gate and compare["uses"] == "./.github/compare-with-main"
+    run = gate["run"]
     assert f'--marker "{marker}"' in run
     listed = f"--expected-failures .github/{folder}/expected-failures.toml"
     assert run.count("--expected-failures") == 1 and listed in run
@@ -103,7 +104,7 @@ def test_every_list_of_tests_that_do_not_run_is_known_here() -> None:
     assert {x for x in lists if "left-out" in x or "deselected" in x} == set(_LEFT_OUT)
     # A job that leaves a test out prints the reason.
     for name in ("provider-freehsm", "provider-released"):
-        step = _job(name)["steps"][-1]
+        step = _job(name)["steps"][-2]
         assert step["env"]["P11TEST_DISABLED_TESTS_FILE"].removeprefix(".github/") in _LEFT_OUT
         assert 'cat "$P11TEST_DISABLED_TESTS_FILE"' in step["run"]
 
@@ -141,7 +142,8 @@ def test_released_modules_are_pinned() -> None:
 @pytest.mark.parametrize("module", _RELEASED)
 def test_a_failed_test_of_a_released_module_is_red(module: str) -> None:
     job = _job("provider-released")
-    step = job["steps"][_RELEASED.index(module) - len(_RELEASED)]
+    # The last step compares with main.
+    step = job["steps"][_RELEASED.index(module) - len(_RELEASED) - 1]
     # The second module also runs when the first one failed.
     assert step.get("if", "${{ !cancelled() }}") == "${{ !cancelled() }}"
     run = step["run"]

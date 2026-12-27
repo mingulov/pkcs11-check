@@ -503,6 +503,14 @@ jobs:
             --expected-failures .github/tessera/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7200 --min-passed 2850
+      - name: Show what changed since the last green run of main
+        # The gate does not see a pass that became an xfail. This shows it and stays green.
+        if: ${{ !cancelled() }}
+        uses: ./.github/compare-with-main
+        with:
+          name: tessera
+          folders: tessera
+          keep: ${{ github.ref == 'refs/heads/main' && job.status == 'success' }}
 
   provider-freehsm:
     # A software token with many mechanisms: FreeHSM (the C variant). The three
@@ -608,6 +616,14 @@ jobs:
             --output json --output-file "$results" "${known[@]}" || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
+      - name: Show what changed since the last green run of main
+        # The gate does not see a pass that became an xfail. This shows it and stays green.
+        if: ${{ !cancelled() }}
+        uses: ./.github/compare-with-main
+        with:
+          name: freehsm-${{ matrix.part }}
+          folders: freehsm
+          keep: ${{ github.ref == 'refs/heads/main' && job.status == 'success' }}
 
   provider-released:
     # Two modules that their projects publish ready to run, each on four tokens at once.
@@ -688,6 +704,14 @@ jobs:
             --expected-failures .github/bouncyhsm/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 3900 --min-passed 1480
+      - name: Show what changed since the last green run of main
+        # The gate does not see a pass that became an xfail. This shows it and stays green.
+        if: ${{ !cancelled() }}
+        uses: ./.github/compare-with-main
+        with:
+          name: released
+          folders: haskoki bouncyhsm
+          keep: ${{ github.ref == 'refs/heads/main' && job.status == 'success' }}
 
   windows-arm64:
     # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type
