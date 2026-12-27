@@ -36,7 +36,6 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_UNWRAP,
     CKA_VALUE,
-    CKA_VALUE_LEN,
     CKA_WRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
@@ -64,7 +63,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
-from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases._well_formed import require_import
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
@@ -895,7 +894,6 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, 16),
             )
             new_key = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_UnwrapKey(
@@ -971,10 +969,9 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(target)),
                 attr_bool(CKA_TOKEN, False),
             )
-            _storage = make_bool_attr_overlong(tmpl, 3)
+            _storage = make_bool_attr_overlong(tmpl, 2)
             new_key = CK_OBJECT_HANDLE(0)
             rv = rs.raw.C_UnwrapKey(
                 rs.sh,
@@ -1065,7 +1062,6 @@ class TestUnwrapKeyErrors:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(target_handle)),
                 attr_bool(CKA_TOKEN, False),
             )
             new_key = CK_OBJECT_HANDLE(_HANDLE_SENTINEL)

@@ -65,7 +65,7 @@ from pkcs11_check.testcases import test_misc_kdf as tmisc
 
 _OK = int(CKR_OK)
 _UNDEFINED = 0x12345678
-_DES_TYPES = {int(CKK_DES), int(CKK_DES2), int(CKK_DES3), int(CKK_CDMF)}
+_DES_TYPES = {int(CKK_DES): 8, int(CKK_DES2): 16, int(CKK_DES3): 24, int(CKK_CDMF): 8}
 _BAK = int(CKM_CONCATENATE_BASE_AND_KEY)
 _BAD = int(CKM_CONCATENATE_BASE_AND_DATA)
 _DAB = int(CKM_CONCATENATE_DATA_AND_BASE)
@@ -209,7 +209,8 @@ class _Fake:
         mech_id, param, data = _mech_parts(mech)
         attrs = _decode_template(tmpl, int(count))
         key_type = _ulong(attrs[int(CKA_KEY_TYPE)])
-        length = _ulong(attrs[int(CKA_VALUE_LEN)])
+        # The type of a DES key fixes its length, so the template has none.
+        length = _DES_TYPES.get(key_type) or _ulong(attrs[int(CKA_VALUE_LEN)])
         self.derive_calls.append({"mech": mech_id, "key_type": key_type, "len": length})
         if self.derive_rv is not None:
             _fill(out, 0, CK_OBJECT_HANDLE)

@@ -4442,16 +4442,19 @@ def _assert_generic_child_value(
 
 
 def _des_child_attrs(key_type: int, out_len: int) -> dict[int, Any]:
-    return {
+    attrs: dict[int, Any] = {
         CKA_CLASS: CKO_SECRET_KEY,
         CKA_KEY_TYPE: key_type,
-        CKA_VALUE_LEN: out_len,
         CKA_TOKEN: False,
         CKA_SENSITIVE: False,
         CKA_EXTRACTABLE: True,
         CKA_ENCRYPT: True,
         CKA_DECRYPT: True,
     }
+    # The type of a DES key fixes its length, and such a key has no CKA_VALUE_LEN.
+    if key_type in {des for des, _length in _DES_PARITY_TYPES.values()}:
+        return attrs
+    return {**attrs, CKA_VALUE_LEN: out_len}
 
 
 def _generic_child_attrs(out_len: int) -> dict[int, Any]:

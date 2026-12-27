@@ -108,7 +108,7 @@ from pkcs11_check.testcases._so_login import (
     resolve_so_pin,
     skip_if_so_pin_rejected,
 )
-from pkcs11_check.testcases._usable_sizes import AES, aes_len, gen_aes_key, normal_size
+from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, normal_size
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -439,7 +439,6 @@ class TestPublicSessionPrivateCreation:
                             CKA_KEY_TYPE: CKK_AES,
                             CKA_TOKEN: False,
                             CKA_PRIVATE: True,
-                            CKA_VALUE_LEN: aes_len(target),
                             CKA_LABEL: own,
                         },
                     )
@@ -2729,7 +2728,6 @@ class TestSOPrivateCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                     CKA_PRIVATE: False,
-                    CKA_VALUE_LEN: aes_len(target),
                     CKA_LABEL: control_label,
                 }
                 _qc10a_run_positive_leg(
@@ -2748,7 +2746,6 @@ class TestSOPrivateCreation:
                     CKA_KEY_TYPE: CKK_AES,
                     CKA_TOKEN: False,
                     CKA_PRIVATE: True,
-                    CKA_VALUE_LEN: aes_len(target),
                     CKA_LABEL: negative_label,
                 }
                 _qc10a_run_negative_leg(
@@ -3019,7 +3016,6 @@ class TestUserPrivateCreationControls:
                 CKA_KEY_TYPE: CKK_AES,
                 CKA_TOKEN: False,
                 CKA_PRIVATE: True,
-                CKA_VALUE_LEN: aes_len(target),
                 CKA_LABEL: _qc10a_unique_label("uunwrap-priv"),
             }
             _qc10a_run_positive_leg(
