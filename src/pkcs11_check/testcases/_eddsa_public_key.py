@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
@@ -54,6 +55,7 @@ _PROFILE_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,  # a module that reads one form of the point takes the other for no key
     CKR_TEMPLATE_INCONSISTENT,
 )
 

@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_DSA_65,
     CKP_ML_DSA_87,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -120,6 +121,8 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
     pk_bytes = bytes.fromhex(pk_hex)
 
     param_set = _PARAM_MAP.get(vec["_param_set"])
+    # Anybody can sign for a key of zeros, so a module may refuse it, also for a valid signature.
+    key_is_good = not _has_flag(vec, _MLDSA_INVALID_PUBLIC_KEY_FLAGS)
 
     try:
         if param_set is not None:
@@ -145,10 +148,8 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
             )
     except CkrAssertionError as exc:
         exc_msg = str(exc)
-        if (
-            result == "invalid"
-            and _has_flag(vec, _MLDSA_INVALID_PUBLIC_KEY_FLAGS)
-            and is_known_error(exc, (*_MLDSA_PUBLIC_IMPORT_REJECT_CKRS, *REFUSED_PUBLIC_KEY_RVS))
+        if not key_is_good and is_known_error(
+            exc, (*_MLDSA_PUBLIC_IMPORT_REJECT_CKRS, *REFUSED_PUBLIC_KEY_RVS)
         ):
             return  # Module correctly rejected invalid key - pass
         if is_known_error(exc, _MLDSA_PUBLIC_IMPORT_REJECT_CKRS):
@@ -191,6 +192,8 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
                 vector_id=vec.get("_vector_id"),
             )
     except CkrAssertionError as exc:
+        if not key_is_good and is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
+            return  # the start of the verification may look at the key too (v3.2, 5.1.6)
         if result == "valid":
             judge_refused_genuine(
                 exc,
@@ -199,7 +202,7 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
             )
-        signature_rejected_or_xfail(exc, vec_id)
+        signature_rejected_or_xfail(exc, vec_id, key_is_good=key_is_good)
         return
     finally:
         destroy_quietly(rs.raw, rs.sh, pub_key)
