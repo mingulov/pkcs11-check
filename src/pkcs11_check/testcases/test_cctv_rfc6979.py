@@ -6,9 +6,9 @@ derivation.  With P-256 the first k candidate has a 2^-32 chance of landing
 in the rejection zone; this vector was constructed to trigger exactly that.
 
 Most PKCS#11 modules use hardware or OS RNG nonces rather than RFC 6979, so
-the sign output is non-deterministic.  Another signature is an xfail if it verifies
-with the public key, and a wrong result if not.  The PUBLIC KEY IMPORT + VERIFY path IS tested
-unconditionally and must succeed when ECDSA_SHA256 is available.
+the sign output is non-deterministic.  PKCS#11 allows that: another signature passes with a note
+if it verifies with the public key, and it is a wrong result if not.  The PUBLIC KEY IMPORT +
+VERIFY path IS tested unconditionally and must succeed when ECDSA_SHA256 is available.
 
 Vector source: src/pkcs11_check/testcases/data/cctv/RFC6979/README.md
 Verified against: OpenSSL 3.2.0, python-ecdsa, github.com/codahale/rfc6979
@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import fail_as, set_params, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -219,7 +220,7 @@ def test_rfc6979_ecdsa_verify(p11_raw_session: Any) -> None:
             destroy_quietly(rs.raw, rs.sh, pub_key)
 
 
-def _classify_other_signature(sig: bytes) -> NoReturn:
+def _judge_other_signature(sig: bytes) -> None:
     """A random nonce is allowed, and a signature that does not verify is not."""
     label = "ECDSA_SHA256:sign (RFC6979 deterministic k)"
     public_key = ec.EllipticCurvePublicNumbers(
@@ -242,9 +243,13 @@ def _classify_other_signature(sig: bytes) -> NoReturn:
             summary=f"{label}: the signature does not verify with the public key of the vector",
         )
     if raw:
-        summary = "Module does not use RFC 6979 deterministic k"
-    else:
-        summary = "Module returns the signature in DER, and not as the raw r || s of PKCS#11"
+        note(
+            "CKM_ECDSA_SHA256 signs with a random nonce, and not with the one of RFC 6979.",
+            ComplianceLevel.STANDARD,
+            reference="PKCS#11 v3.2, 6.3.13",
+        )
+        return
+    summary = "Module returns the signature in DER, and not as the raw r || s of PKCS#11"
     xfail_as(
         "honest_deviation",
         kind="crypto",
@@ -261,7 +266,7 @@ def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any)
     The CCTV vector exercises the P-256 rejection-sampling path (first k
     candidate is in the rejection zone).  Only RFC 6979 implementations will
     produce the expected r||s bytes.  All others will produce a different but
-    mathematically valid signature - those runs are marked xfail.  A signature that
+    mathematically valid signature, which PKCS#11 allows.  A signature that
     does not verify with the public key of the vector is a wrong result.
     """
     rs = p11_raw_session
@@ -298,7 +303,7 @@ def test_rfc6979_ecdsa_sign_deterministic(p11_raw_session: Any, p11_config: Any)
             )
             raise
         if sig != _EXPECTED_SIG:
-            _classify_other_signature(sig)
+            _judge_other_signature(sig)
     finally:
         if priv_key:
             destroy_quietly(rs.raw, rs.sh, priv_key)
