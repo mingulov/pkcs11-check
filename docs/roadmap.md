@@ -6,6 +6,31 @@ behavior is documented in the README and the rest of `docs/`.
 
 ## Planned / under consideration
 
+- *Easier scoping-out of unsupported curves and mechanisms.* PKCS#11 has no
+  per-curve or per-key-size capability flag, so the suite finds an unsupported
+  EC curve only by trying it; a clean rejection is recorded as a
+  `not_operational` deviation, and across a whole vector file one capability gap
+  becomes thousands of `not_operational` xfails (see
+  [interpreting-results.md](interpreting-results.md)). Today
+  `--expected-failures` compares such results with a reviewed list (see
+  [commands.md](commands.md)), but the cases still run. A simpler way to
+  tell a run which curves / key sizes / mechanisms a module implements would
+  skip those families up front. This is run scoping (what to exercise), supplied
+  per run by the user - not a shipped per-provider allowlist - so result
+  classification stays provider-neutral.
+
+- *Exact coverage of return-code conditions.* The compliance report estimates
+  how many conditions of the return-code tables a run checked. Recording each
+  condition where a test evaluates it would replace the estimate with a count.
+
+- *More call statistics.* The call counters already count calls, return values
+  and mechanisms. Under consideration: key types and sizes, output lengths,
+  sessions, threads and timing (issue #87). No secrets, handles or labels would
+  be recorded.
+
+- *The token in `results.json`.* The file names the module, its version and the
+  test data. The model and the firmware version of the token are still missing.
+
 - *Rate-limit-aware results.* Tell a documented throttle signal apart from a
   generic error: `CKR_DEVICE_ERROR` by itself does not prove rate limiting.
   [Bootstrap recovery](architecture.md#key-design-decisions) is not a
@@ -17,36 +42,18 @@ behavior is documented in the README and the rest of `docs/`.
   Leave the default verdict and coverage untouched, and infer no
   service-request counts from test or session counts.
 
-- *Easier scoping-out of unsupported curves and mechanisms.* PKCS#11 has no
-  per-curve or per-key-size capability flag, so the suite finds an unsupported
-  EC curve only by trying it; a clean rejection is recorded as a
-  `not_operational` deviation, and across a whole vector file one capability gap
-  becomes thousands of `not_operational` xfails (see
-  [interpreting-results.md](interpreting-results.md)). A simpler way to tell a
-  run which curves / key sizes / mechanisms a module actually implements would
-  let those families be skipped up front instead of attempted, cutting the
-  noise. This is run scoping (what to exercise), supplied per run by the user -
-  not a shipped per-provider allowlist - so result classification stays
-  provider-neutral.
+- *PKCS#11 v3.3.* The suite follows the published v3.2. Identifiers from
+  drafts are not built in; `--vendor-mechanism` accepts the number that a module
+  uses (see [configuration.md](configuration.md)). Support for v3.3 is
+  considered once the standard is published.
 
-- *Windows / cross-platform support.* The PKCS#11 ctypes ABI now supports Windows
-  (issue #3). The subprocess output reader no longer uses `select()` over pipes
-  (POSIX-only); the cryptoki structures pack 1-byte on Windows via a
-  platform-conditional `_CKStructure` base; the function-list version offset is
-  computed from the packed layout instead of assuming pointer-size padding;
-  `CK_ULONG` is 32-bit on Win64 (LLP64), handled by `ctypes.c_ulong` plus a
-  width gate that skips the 64-bit oversized-length probes (unrepresentable in a
-  32-bit `CK_ULONG`, gated on the type width not the OS name) rather than silently
-  truncating them; the runner classifies Windows NTSTATUS crash codes; and a
-  module's dependent DLLs resolve via `os.add_dll_directory`. Validated under Wine
-  (a pywine + SoftHSM2-for-Windows target), which faithfully reproduces the Win64
-  layout/width ABI. CI `windows-latest` legs (`smoke-windows`,
-  `windows-contracts`) cover smoke and contracts; a full real-Windows
-  provider round remains future work. Wine is an ABI reproducer, not a
-  conformance gate.
+- *A full provider round on Windows.* The Windows ABI is supported and CI runs
+  smoke and contract tests there (see
+  [platform-support.md](platform-support.md)). Running the full suite against
+  more modules on real Windows remains future work.
 
-SO login and destructive `CKA_TRUSTED` import coverage require the distinct
-SO PIN through `P11TEST_SO_PIN`; these token-mutating tests still require `--destructive`.
+- *Removable tokens.* Slot events are covered with stand-ins; a trial with a
+  physical reader is still open (issue #471).
 
 - *Wider interop simulators.* Provider-generated in-band IV profiles,
   proxy/loader mutable-parameter preservation checks, and broader
