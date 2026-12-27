@@ -81,6 +81,22 @@ def test_normal_reordering_and_duplicate_ids_retain_first_samples_order() -> Non
     assert observed.samples == ((5, 0, 5), (5, 5, 0))
 
 
+def test_another_order_with_a_byte_equal_to_the_filling_is_the_same_list() -> None:
+    """The second filling is the complement of the first list, so 5 is put where 0xfa.. comes."""
+    mask = (1 << 8 * sizeof(CK_ULONG)) - 1
+    ids = (5, 0x250, ~5 & mask, 0x1081)
+    other = (~5 & mask, 0x1081, 5, 0x250)
+    observed = _read(RawInventory(4, (4, ids, CKR_OK), (4, other, CKR_OK)))
+    assert observed.status == "returned" and observed.entries == ids
+    fills = ((4, ids, CKR_OK), (4, other, CKR_OK))
+    assert RawSlot(7, cast(Any, RawInventory(4, *fills))).get_mechanisms() == list(ids)
+
+
+def test_another_order_does_not_hide_an_entry_that_was_not_written() -> None:
+    observed = _read(RawInventory(3, (3, (5, 7, None), CKR_OK), (3, (7, 5, None), CKR_OK)))
+    assert observed.status == "partial"
+
+
 def test_one_complete_fill_confirms_a_legitimate_prefill_collision() -> None:
     collision = int.from_bytes(b"\xa5" * sizeof(CK_ULONG), "little")
     observed = _read(RawInventory(1, (1, (collision,), CKR_OK), (1, (collision,), CKR_OK)))

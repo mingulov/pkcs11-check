@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
+from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases.x509 import test_attribute_parity as tap
 
 
@@ -102,3 +103,33 @@ def test_ctypes_access_violation_preserves_crash_identity(
             request,
             SimpleNamespace(interface="auto"),
         )
+
+
+def test_a_slow_module_compares_fewer_certificates(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    """Two seconds for each certificate would run into the limit of 180 seconds."""
+    now = [0.0]
+    monkeypatch.setattr(runner, "_clock", lambda: now[0])
+    monkeypatch.setattr(runner, "_test_started", 0.0)
+    monkeypatch.setattr(runner, "_test_timeout", 180)
+    compared: list[int] = []
+
+    def compare(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        now[0] += 2
+        compared.append(1)
+        return {}
+
+    _patch_common(monkeypatch, {})
+    monkeypatch.setattr(tap, "verify_attribute_parity", compare)
+    case = {"peer_certificate": "pem", "expected_result": "SUCCESS"}
+    tap.test_limbo_attribute_parity(
+        _RawSession(),
+        True,
+        [{"id": f"tc{number}", **case} for number in range(100)],
+        lambda cases, limit: cases,
+        "3.0",
+        request,
+        SimpleNamespace(interface="auto"),
+    )
+    assert len(compared) == 46

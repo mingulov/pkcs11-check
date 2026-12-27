@@ -117,7 +117,7 @@ class TestMechanismInfo:
                 kind="metadata",
                 label="C_GetMechanismInfo:key-sizes",
                 operation="C_GetMechanismInfo",
-                summary=f"invalid key sizes: {'; '.join(offenders)}",
+                summary=f"wrong or missing key sizes: {'; '.join(offenders)}",
                 detail={"offenders": offenders, "refused": refused},
             )
         if refused:
