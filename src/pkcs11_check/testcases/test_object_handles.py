@@ -13,7 +13,6 @@ object or somebody else's.
 from __future__ import annotations
 
 import ctypes
-import json
 import secrets
 from collections.abc import Callable, Iterator
 from ctypes import byref
@@ -72,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKU_USER,
 )
+from pkcs11_check.testcases._another_process import result_of
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS, NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import READ_WRITE
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
@@ -97,7 +97,6 @@ from pkcs11_check.testcases._own_objects import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
-from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     get_pin_bytes,
@@ -512,31 +511,7 @@ class TestObjectReplacedByAnotherProcess:
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
         )
-        context = "another process replaces a token object"
-        lines = [each for each in child.stdout.splitlines() if each.startswith("RESULT:")]
-        assert_subprocess_completed(
-            child.returncode,
-            child.stdout,
-            child.stderr,
-            context=context,
-            observation=child.observation,
-        )
-        if not lines:
-            fail_as(
-                "probe_incomplete",
-                label=context,
-                inherit_mechanism=False,
-                summary=f"{context}: the process ended without a result",
-            )
-        done = json.loads(lines[-1].removeprefix("RESULT:"))
-        if "rv" in done:
-            skip_refused(
-                int(done["rv"]),
-                f"another process cannot use the token at the same time: {done['function']} "
-                f"returned {ckr_name(int(done['rv']))}",
-                label=context,
-                operation=str(done["function"]),
-            )
+        done = result_of(child, "another process replaces a token object")
         if done["found"] == 0:
             pytest.skip("another process does not see the token objects of this one")
         if done["found"] != 1 or not done["made"]:
