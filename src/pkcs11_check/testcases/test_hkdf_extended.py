@@ -1010,7 +1010,9 @@ def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
             )
             return
         attrs = read_attributes(rs.raw, rs.sh, derived, [CKA_VALUE])
-        value = attr_or_record(attrs, CKA_VALUE, label=label, reason="not_operational")
+        value = attr_or_record(
+            attrs, CKA_VALUE, label=label, reason="not_operational", inherit_mechanism=False
+        )
         if value is not MISSING_ATTRIBUTE:
             assert_correct(
                 actual=value,
