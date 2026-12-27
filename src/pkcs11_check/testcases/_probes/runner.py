@@ -82,6 +82,7 @@ from pkcs11_check.core.cleanup_evidence import (
 from pkcs11_check.core.counters_schema import is_lost_key, is_worker_uuid, mint_filename_nonce
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.loader import SUPPORTED_INTERFACES
+from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
@@ -1391,6 +1392,7 @@ def _launch_probe(
                 proc.wait()
                 raise
 
+        note_end_of(proc)
         # A non-negative exit code alone cannot tell "the module called exit() from inside
         # the PKCS#11 call" apart from "Python raised and died normally" -- both arrive
         # as rc>=0 (a C exit(0) looks exactly like a pass). The discriminator is the

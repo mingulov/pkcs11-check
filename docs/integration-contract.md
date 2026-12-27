@@ -180,8 +180,8 @@ the evidence through resume and merge, which exit `1` the same way.
   failed, crashed, timed-out, unverified, escalated, and crash-limited results are preserved, not
   retried or revalidated. A fresh run without `--resume` is the reset/revalidation boundary and
   clears the state-specific report-record shards, known `report.jsonl`, configured output,
-  `quality.json` beside the output, and `coverage.json`/`provisioning.json` beside `report.jsonl`
-  before execution. Existing higher infrastructure codes are preserved only when no durable
+  `quality.json` and `processes.jsonl` beside the output, and `coverage.json`/`provisioning.json`
+  beside `report.jsonl` before execution. Existing higher infrastructure codes are preserved only when no durable
   provider finding exists; on `--resume`, cached or inline provider evidence takes precedence
   and returns public code `1`.
 - `--isolation none --resume` is a usage error: the combination exits `2` naming
@@ -310,6 +310,51 @@ called. `quality.json` then gives such a mechanism the status `unknown` instead 
 `not_invoked`, and has a warning. `compare-coverage --output json` has a key
 `incomplete` that maps `baseline` or `candidate` to the reason; it does not change
 `has_loss` or the exit code. Without a lost process none of these keys exist.
+
+### `processes.jsonl`
+One line for each process that called the module, for debugging and for comparison with a
+program that watches the module from outside. It covers every process that this program
+starts: test processes, probes and the processes that a probe starts, the checks before the
+tests, and the checks of a worker's token. Only JSON output has it. No verdict uses it, and it
+has no PIN, label, serial number, handle or data. All fields can grow.
+
+Each process keeps its numbers in a file that is part of its memory, so the line is also there
+after a crash or a kill.
+
+| Field | Meaning |
+|---|---|
+| `pid`, `parent_pid` | process numbers; a system can give a number again later in the run. In a virtual environment on Windows, a small launcher stands between the two; it is `parent_pid` only if `end` is null |
+| `program` | the Python module that the process runs, for example `pytest` |
+| `unit`, `worker`, `run_id` | the test target or part of the run, the worker with `--workers`, and the run; or `null` |
+| `test` | for a probe and its processes: the test that started them |
+| `modules` | paths of the modules it loaded |
+| `first_call`, `last_call` | when the first call began and the last one returned, in UTC |
+| `first_call_monotonic_ns`, `last_call_monotonic_ns` | the same by the clock of `time.perf_counter_ns()`, on Linux `CLOCK_MONOTONIC` |
+| `end` | `{"exit_code": N}` or `{"signal": N, "name": "SIGSEGV"}`; `null` if the process still ran or nobody waited for it |
+| `finished` | whether Python reached its end; `false` after a crash, a kill or an exit inside the module |
+| `running` | calls that had not returned: `function`, `mechanism` (or `null`) and `since_monotonic_ns`. After a crash this is the call that crashed |
+| `calls` | number of calls |
+| `threads` | `count`, and the `calls` of each of the first 64 |
+| `sessions` | `opened`, `closed`, `ended_by_finalize`, `most_open` at a time, `open_at_the_end` |
+| `logins` | how often each `function`, `user_type` and return value `rv` occurred |
+| `slots` | calls for each slot ID, directly or through a session |
+| `functions` | for each function: `calls`, `returned`, `total_us`, `longest_us`, `length_queries` (calls without a buffer), `buffer_too_small`, and `histogram_us` |
+
+`histogram_us` counts calls by time: the key `"8"` is for 4 to less than 8 microseconds. The times
+are those of the module and of the call from Python. The numbers of sessions, slots and logins
+are for calls that the program made; a session handle that the module gives twice counts as
+one open session.
+
+A call into the module takes 2 to 3 microseconds longer because of this. If the file of a
+process cannot be made, the run goes on without its line, with a warning. After a kill of the
+whole run the lines of the last test file are missing. `--resume` adds lines. `merge-shards`
+does not read the file: each shard keeps its own.
+
+This lists the calls in which a process ended:
+
+```bash
+jq -c 'select(.running != []) | {pid, test, end, running}' processes.jsonl
+```
 
 ### `quality.json`
 A conservative quality audit (summary counts, per-finding details, warnings)

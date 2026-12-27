@@ -20,6 +20,11 @@ A tool that attaches by PID therefore only sees the runner. Use the
 tool's follow-children or system-wide mode instead (`strace -f`,
 `perf record -a`, eBPF system scope).
 
+With JSON output the run itself writes a line for each process that called
+the module, with its number, the start and end of its calls and the number of
+calls to each function. Compare it with what the tool saw:
+[`processes.jsonl`](integration-contract.md#processesjsonl).
+
 ## Do not switch to `--isolation none` for this
 
 `--isolation none` runs all tests in one process, which looks

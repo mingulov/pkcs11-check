@@ -34,8 +34,8 @@ PKCS11_CHECK_REQUIRE_GIT_GUARDS=1 "$python" -m pytest $files \
 "$python" scripts/check_run_floor.py "$meta" 8000
 
 # Functional tests with SoftHSM2, without test vectors: each file in a process of its own, and
-# many of them start further ones. SoftHSM2 passes all of them, except for the test that is left
-# out: it answers it with errors, on other systems too.
+# many of them start further ones. SoftHSM2 passes all of them, except for the two tests that are
+# left out: it does not pass them on other systems either.
 module=/usr/lib/softhsm/libsofthsm2.so
 work="$(mktemp -d)"
 printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$work" > "$work.conf"
@@ -44,8 +44,10 @@ softhsm2-util --init-token --slot 0 --label pkcs11-check --so-pin 87654321 --pin
 smoke="$(mktemp -d)/results.json"
 tests=src/pkcs11_check/testcases
 export P11TEST_DISABLED_TESTS_FILE="$work.left-out"
-echo "$tests/test_threading.py::TestConcurrentUnderOSLocking::test_objects_and_sessions_change_meanwhile[token-objects]" \
-    > "$P11TEST_DISABLED_TESTS_FILE"
+cat > "$P11TEST_DISABLED_TESTS_FILE" << LEFT_OUT
+$tests/test_threading.py::TestConcurrentUnderOSLocking::test_objects_and_sessions_change_meanwhile[token-objects]
+$tests/test_attribute_enforcement.py::TestCheckValue::test_check_value_by_function[derive]
+LEFT_OUT
 "$python" -m pkcs11_check test \
     $tests/test_{attribute_defaults,attribute_enforcement,buffers,digest,encrypt,sign}.py \
     $tests/test_{object,object_handles,session_info,slot,access_control}.py \

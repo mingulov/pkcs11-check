@@ -47,6 +47,7 @@ TABLE = {
     "quality.json": _OUTPUT,
     "coverage.json": _OUTPUT,
     "provisioning.json": _OUTPUT,
+    "processes.jsonl": _OUTPUT,
     "shard-allowed": _OUTPUT,
     STATE: _OUTPUT,
     f"{STATE}.recovery.jsonl": _OUTPUT,

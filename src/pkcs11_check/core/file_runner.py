@@ -28,7 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.core import changed_pins, never_called
+from pkcs11_check.core import changed_pins, never_called, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -2078,6 +2078,8 @@ def _run_subprocess_tee(
     if lane is not None:
         lane.detach()
     returncode = proc.returncode
+    process_log.note_end_of(proc)
+    process_log.collect()
     stdout = stdout_buf.getvalue().decode("utf-8", errors="replace")
     stderr = stderr_buf.getvalue().decode("utf-8", errors="replace")
     observation = build_process_observation(
@@ -2555,7 +2557,13 @@ def _recovery_attempts_path(state_file: Path) -> Path:
 # XML, JX2) and guarded for every format. The jsonl parent omits
 # report.jsonl/quality.json (quality lives with the output; the jsonl itself
 # is named explicitly) -- mirrored exactly by the guard set.
-_OUTPUT_SIDECAR_NAMES = ("report.jsonl", "quality.json", "coverage.json", "provisioning.json")
+_OUTPUT_SIDECAR_NAMES = (
+    "report.jsonl",
+    "quality.json",
+    "coverage.json",
+    "provisioning.json",
+    process_log.FILE_NAME,
+)
 _JSONL_SIDECAR_NAMES = ("coverage.json", "provisioning.json")
 
 

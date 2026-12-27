@@ -159,16 +159,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # private objects, second concatenation key) add their own sites, no unsafe state.
 # The refused curve of a loaded key, the second IV and the call after C_SignInit add three sites,
 # each with its own operation. No unsafe state.
+# Two calls through a function pointer go through process_log.call, so they are no sites now.
 _PINNED = CensusDigest(
-    total=3375,
-    candidate_total=2716,
+    total=3373,
+    candidate_total=2714,
     file_total=406,
     statuses=(
         ("explicit_mechanism_grouping", 850),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 659),
         ("safe_mechanism_free_readback", 343),
-        ("unresolved", 1467),
+        ("unresolved", 1465),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -176,12 +177,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 383),
         ("non_readback", 2528),
         ("safe_mechanism_free_readback", 4242),
-        ("unresolved", 5479),
+        ("unresolved", 5477),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="95fd6aa57080842a082d4df2cbd9026efdd3509dcb42d92e7f81adfe976dcb1b",
-    candidate_digest="80e559d42e6537b19bab1e2d997f0d3cf5685f354b7fa2e0996499cfbae83f5f",
+    digest="dcaa905b1e993237f07670b1bdb15b425dfd617153e1ea667a9e8b6c1f9ec92b",
+    candidate_digest="9e389401020905916c8f08a8a1177160469ea7920124ef3378825ee22cd674f7",
     direct_emitter_census=(
         ("assert_correct", 372),
         ("classify", 624),

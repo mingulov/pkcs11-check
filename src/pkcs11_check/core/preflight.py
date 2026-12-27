@@ -70,6 +70,7 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
+from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
@@ -1178,6 +1179,7 @@ def run_preflight_subprocess(
     def _retain(
         status: str, reason: str | None, *, returncode: int | None, timed_out: bool
     ) -> None:
+        note_end_of(process)
         if counters is None:
             return
         retain_child_snapshot(

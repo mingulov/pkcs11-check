@@ -48,6 +48,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core.call_counters import (
     current_bucket,
     current_receipts,
@@ -145,7 +146,8 @@ def _get_function_list(lib: ctypes.CDLL, module: str = "") -> tuple[ctypes.c_voi
     # captured once so a mid-call switch cannot split the pair.
     bucket = current_bucket()
     record_call("C_GetFunctionList", bucket=bucket, module=module)
-    rv = get_fn_list(ctypes.byref(funclist_ptr))
+    process_log.note_module(module)
+    rv = process_log.call("C_GetFunctionList", get_fn_list, (ctypes.byref(funclist_ptr),))
     record_return("C_GetFunctionList", int(rv), bucket=bucket, module=module)
     if rv != 0:  # CKR_OK = 0
         return None, int(rv)
@@ -208,7 +210,7 @@ class _CountingFuncPtr:
         record_call(self._name, bucket=target, module=self._module)
         note_call_begins(self._name)
         try:
-            result = self._func(*args)
+            result = process_log.call(self._name, self._func, args)
         finally:
             note_call_returned()
         try:

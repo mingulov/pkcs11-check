@@ -178,9 +178,12 @@ def framework_version(
     if pinned:
         return _version_dict(pinned, "env")
     if repo_root is not None and (repo_root / ".git").exists():
-        described = run_git(["describe", "--tags", "--always", "--dirty"], repo_root)
-        if described:
-            return _version_dict(described, "git-describe")
+        described = run_git(["describe", "--tags", "--always"], repo_root)
+        # Not ``describe --dirty``: it locks the index, and if it is ended then, the lock stays.
+        status = ["--no-optional-locks", "status", "--porcelain", "--branch", "-uno"]
+        if described and (state := run_git(status, repo_root)):
+            dirty = "-dirty" if len(state.splitlines()) > 1 else ""  # the first is the branch
+            return _version_dict(described + dirty, "git-describe")
     return _version_dict(__version__, "package")
 
 

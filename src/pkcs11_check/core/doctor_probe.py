@@ -35,6 +35,7 @@ from pkcs11_check.core.preflight import (
     collect_preflight_counters,
     preflight_child_env,
 )
+from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
 from pkcs11_check.raw.rv import ckr_name, gives_no_reason, is_standard_ckr
 from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
@@ -475,6 +476,7 @@ def run_login_probe_subprocess(
             process.kill()
             process.wait()
             raise
+    note_end_of(process)
     # Bytes: stderr is scrubbed as raw bytes first (decoding
     # would mangle exotic PINs past exact-match); stdout parses intact
     # (scrubbing it would rewrite JSON structure, including the verdict

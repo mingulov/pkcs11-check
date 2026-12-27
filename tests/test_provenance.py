@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 from pkcs11_check import provenance as P
@@ -56,7 +58,7 @@ def test_framework_version_uses_git_describe_when_repo(tmp_path: Path) -> None:
 
     got = P.framework_version(env={}, repo_root=tmp_path, run_git=fake_git)
     assert got == {"version": "v0.1.6-5-gdeadbee", "dirty": False, "source": "git-describe"}
-    assert calls == [["describe", "--tags", "--always", "--dirty"]]
+    assert [args[-1] for args in calls] == ["--always", "-uno"]  # the version, then the changes
 
 
 def test_framework_version_falls_back_to_package_version() -> None:
@@ -160,3 +162,21 @@ def test_assemble_omits_absent_sources(  # type: ignore[no-untyped-def]
         environment=None,
     )
     assert set(got) == {"framework"}  # only framework present; no fabricated keys
+
+
+def test_a_look_at_the_version_leaves_the_index_of_git_alone(tmp_path: Path) -> None:
+    """git would lock it; if it is ended then, the lock stays and blocks the next commit."""
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=a", "-c", "user.email=a@example.com"]
+    file = tmp_path / "file"
+    file.write_text("x", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "file"], ["commit", "-qm", "one", "--no-gpg-sign"]):
+        subprocess.run([*git, *args], check=True)
+    (tmp_path / "untracked").touch()
+    os.utime(file, (1_000_000_000, 1_000_000_000))  # git wants to note this time
+    index = (tmp_path / ".git" / "index").read_bytes()
+    clean = P.framework_version(env={}, repo_root=tmp_path)
+    file.write_text("other", encoding="utf-8")
+    changed = P.framework_version(env={}, repo_root=tmp_path)
+    assert (tmp_path / ".git" / "index").read_bytes() == index
+    assert (clean["source"], clean["dirty"]) == ("git-describe", False)
+    assert changed == {**clean, "version": clean["version"] + "-dirty", "dirty": True}

@@ -20,6 +20,7 @@ import ctypes
 from collections.abc import Callable
 from typing import Any, cast
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core.call_counters import current_bucket, record_call, record_return
 from pkcs11_check.raw.api import function_list_header_size
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
@@ -104,7 +105,7 @@ def make_caller(
         # The bucket is captured once so a mid-call switch cannot split the pair.
         target = bucket if bucket is not None else current_bucket()
         record_call(name, bucket=target, module=module)
-        rv = int(func(*args))
+        rv = int(process_log.call(name, func, args))
         record_return(name, rv, bucket=target, module=module)
         return rv
 

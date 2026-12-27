@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._report_records import _report_record_cache_dir
 from pkcs11_check.core._run_state import state_derived_sibling_paths
@@ -756,6 +757,7 @@ WORKER_OUTPUT_NAMES = frozenset(
         "quality.json",
         "coverage.json",
         "provisioning.json",
+        process_log.FILE_NAME,
         "shard-allowed",
     }
 )

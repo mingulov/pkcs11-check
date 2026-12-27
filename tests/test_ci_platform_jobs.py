@@ -169,10 +169,6 @@ def test_linux_musl_checks_the_c_library_the_findings_and_the_counts() -> None:
         'check_run_floor.py "$smoke"',
     ):
         assert required in script
-    (left_out,) = re.findall(r'^echo "\$tests/(\S+)::\w+::(\w+)\[', script, flags=re.MULTILINE)
-    file, test = left_out
-    text = (_ROOT / "src/pkcs11_check/testcases" / file).read_text(encoding="utf-8")
-    assert f"def {test}(" in text
 
 
 @pytest.mark.parametrize("system", ["s390x", "musl"])
@@ -186,3 +182,11 @@ def test_the_container_jobs_name_files_that_exist(system: str) -> None:
     # A name that no longer exists would leave nothing out, without a word.
     for file, test in re.findall(r"--deselect (\S+)::(\w+)", script):
         assert f"def {test}(" in (_ROOT / file).read_text(encoding="utf-8")
+    listed = script.partition("<< LEFT_OUT\n")[2].partition("LEFT_OUT\n")[0].splitlines()
+    assert len(listed) == {"s390x": 1, "musl": 2}[system]
+    for line in listed:
+        file, _, test = line.split("::")
+        text = (_ROOT / file.replace("$tests", "src/pkcs11_check/testcases")).read_text(
+            encoding="utf-8"
+        )
+        assert f"def {test.partition('[')[0]}(" in text

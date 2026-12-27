@@ -23,6 +23,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core.call_counters import current_bucket, record_call, record_return
 from pkcs11_check.core.loader import (
     InterfaceDiscovery,
@@ -172,7 +173,8 @@ class Exports:
         function.restype, function.argtypes = CK_RV, list(types)
         bucket = current_bucket()
         record_call(name, bucket=bucket, module=self._path)
-        rv = int(function(*arguments))
+        process_log.note_module(self._path)
+        rv = int(process_log.call(name, function, arguments))
         record_return(name, rv, bucket=bucket, module=self._path)
         return rv
 

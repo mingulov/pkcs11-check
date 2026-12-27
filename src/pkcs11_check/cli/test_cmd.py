@@ -72,7 +72,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import changed_pins, device_gone, metadata_probe
+from pkcs11_check.core import changed_pins, device_gone, metadata_probe, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -1130,7 +1130,9 @@ def _refuse_output_sibling_collision(
         # No owning helper exists for the quality path (four inline
         # writers), so the name is pinned here with the writers cited
         # (EX1 precedent); the journals come from their owning helper.
-        quality: list[tuple[Path, str]] = [(results_path.parent / "quality.json", "quality.json")]
+        quality: list[tuple[Path, str]] = [
+            (results_path.parent / name, name) for name in ("quality.json", process_log.FILE_NAME)
+        ]
     elif output == "junit":
         # GX1 precedent: the JUnit default name, not the JSON one.
         results_path = Path(output_file or "pkcs11-check-results.xml")
@@ -1172,6 +1174,7 @@ def _refuse_output_sibling_collision(
             "provisioning.json",
             "selection.json",
             "report.jsonl",
+            process_log.FILE_NAME,
         ):
             derived = results_path.parent / derived_name
             for protected, label in (
@@ -2998,6 +3001,7 @@ def _finish_cut_off_run(
         if facts.get("tests")
         else "the remaining tests did not run"
     )
+    process_log.take_over(facts.get("processes", {}), returncode)
     if evidence := facts.get("preflight_evidence"):
         with suppress(OSError):
             splice_preflight_evidence(log, Path(evidence))
@@ -3813,6 +3817,7 @@ def _run_planned_shard(
                 counters_root = counters_run_dir_for_state(state_file, mint_filename_nonce())
             ensure_layout(counters_root)
             os.environ[COUNTERS_DIR_ENV] = str(counters_root)
+            process_log.start_run(results_path.parent / process_log.FILE_NAME, resume=resume)
             os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
             os.environ["PKCS11_CHECK_DATA_DIR"] = str(data_dir)
             os.environ[ISOLATION_ENV] = selection.isolation
@@ -5587,6 +5592,7 @@ def _run_planned_shard(
             own_result_guard.close()
             guard_cm.__exit__(None, None, None)
     finally:
+        process_log.finish_run()
         for _key, _value in saved_env.items():
             if _value is None:
                 os.environ.pop(_key, None)
@@ -6566,6 +6572,7 @@ def test_command(
         )
 
     def restore_caller_environment() -> None:
+        process_log.finish_run()
         if had_original_pin:
             os.environ["P11TEST_PIN"] = original_pin or ""
         else:
@@ -6785,6 +6792,9 @@ def test_command(
             setup_exit_code = _resume_exit_code(state_file, 2) if resume else 2
             raise typer.Exit(code=setup_exit_code) from exc
         os.environ[COUNTERS_DIR_ENV] = str(counters_root)
+        if output == "json":
+            json_folder = Path(output_file or "pkcs11-check-results.json").parent
+            process_log.start_run(json_folder / process_log.FILE_NAME, resume=resume)
 
         # C2: the durability barrier runs NOW, before any provider traffic.
         # Resume seals, collects, and fences old producers (the plan threads
@@ -8170,6 +8180,7 @@ def test_command(
             "preflight_evidence": preflight_evidence_path,
             "selection": canonical_selection_path,
             "earlier": earlier_reports.pairs,
+            "processes": process_log.hand_off(),
             "temporary": [
                 path
                 for path in (
