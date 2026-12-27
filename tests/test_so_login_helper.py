@@ -142,9 +142,10 @@ class TestGuardSoLockout:
     def test_clean_flags_proceed(self) -> None:
         _so_login.guard_so_lockout(_FakeRaw(token_flags=0), 0, explicit=False)  # no skip
 
-    def test_token_info_error_does_not_gate(self) -> None:
-        raw = _FakeRaw(token_flags=int(CKF_SO_PIN_LOCKED), info_rv=int(CKR_GENERAL_ERROR))
-        _so_login.guard_so_lockout(raw, 0, explicit=False)  # gate is a safety net only
+    def test_token_info_error_ends_the_test_before_a_pin(self) -> None:
+        raw = _FakeRaw(token_flags=0, info_rv=int(CKR_GENERAL_ERROR))
+        with pytest.raises(pytest.xfail.Exception, match="C_GetTokenInfo"):
+            _so_login.guard_so_lockout(raw, 0, explicit=False)
 
     def test_undefined_token_info_code_fails(self) -> None:
         with pytest.raises(pytest.fail.Exception, match="C_GetTokenInfo") as caught:

@@ -10,6 +10,7 @@ Lockout policy (two-tier):
 - ANY SO login attempt is refused (skip) when CKF_SO_PIN_FINAL_TRY or
   CKF_SO_PIN_LOCKED is set in CK_TOKEN_INFO.flags, or
   CKF_PROTECTED_AUTHENTICATION_PATH: somebody would have to enter the PIN at the token.
+  It is also refused if C_GetTokenInfo does not give the flags.
 - ``require_pristine=True`` (deliberate wrong-PIN probes) also refuses on
   CKF_SO_PIN_COUNT_LOW.
 - After one CKR_PIN_INCORRECT the failure is cached for the rest of this
@@ -45,11 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKF_USER_PIN_COUNT_LOW,
     CKF_USER_PIN_FINAL_TRY,
     CKF_USER_PIN_LOCKED,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
-    CKR_DEVICE_REMOVED,
-    CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_PIN_INCORRECT,
     CKR_PIN_LOCKED,
@@ -69,14 +66,6 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 _SO_PIN_REJECTED = False
 
 #: Errors of the device or the library: they are no answer to the question.
-_FAULTS = (
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
-    CKR_DEVICE_REMOVED,
-    CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
-)
-
 NO_SO_PIN = (
     "No SO PIN configured (P11TEST_SO_PIN or --so-pin); the user PIN is not tried as SO PIN, "
     "a wrong try can lock the SO PIN"
@@ -112,6 +101,32 @@ def _judge_token_info(rv: int) -> None:
         )
 
 
+def flags_before_a_pin(raw: Any, slot_id: int) -> int:
+    """The flags of the token, which show the tries left for a PIN.
+
+    If they cannot be read, a wrong PIN could be the last try. So the test ends here, before it
+    sends one, and a failure of C_GetTokenInfo is recorded.
+    """
+    info = CK_TOKEN_INFO()
+    rv = raw.C_GetTokenInfo(slot_id, byref(info))
+    _judge_token_info(rv)
+    if rv == CKR_OK:
+        return int(info.flags)
+    unknown = "the tries left are not known, so no PIN is sent"
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip(f"C_GetTokenInfo is not supported: {unknown}")
+    xfail_as(
+        "not_operational",
+        label="C_GetTokenInfo before a PIN",
+        operation="C_GetTokenInfo",
+        mechanism=None,
+        inherit_mechanism=False,
+        expected=CKR_OK,
+        actual=rv,
+        summary=f"C_GetTokenInfo returned {ckr_name(rv)}: {unknown}",
+    )
+
+
 def guard_so_lockout(
     raw: Any, slot_id: int, *, explicit: bool, require_pristine: bool = False
 ) -> None:
@@ -121,12 +136,7 @@ def guard_so_lockout(
             "SO PIN already rejected once in this process (CKR_PIN_INCORRECT); "
             "not retrying (lockout safety)"
         )
-    token_info = CK_TOKEN_INFO()
-    info_rv = raw.C_GetTokenInfo(slot_id, byref(token_info))
-    _judge_token_info(info_rv)
-    if info_rv != CKR_OK:
-        return  # the gate is a safety net, not a new failure surface
-    flags = int(token_info.flags)
+    flags = flags_before_a_pin(raw, slot_id)
     if flags & CKF_PROTECTED_AUTHENTICATION_PATH:
         pytest.skip("the token takes the SO PIN at its own reader")
     if flags & CKF_SO_PIN_LOCKED:
@@ -149,30 +159,10 @@ def guard_user_lockout(rs: Any, p11_config: Any, *, require_pristine: bool = Fal
     A locked PIN is proven with the right one, which costs no try: if that logs in, the
     token claims something that is not true, and this must not hide what a wrong PIN does.
 
-    If the flags cannot be read because of a fault, that is recorded and no try is spent.
+    If the flags cannot be read, no try is spent.
     """
 
-    def flags() -> int:
-        info = CK_TOKEN_INFO()
-        rv = rs.raw.C_GetTokenInfo(rs.slot_id, byref(info))
-        _judge_token_info(rv)
-        if rv in _FAULTS:
-            xfail_as(
-                "not_operational",
-                label="C_GetTokenInfo before a wrong PIN",
-                operation="C_GetTokenInfo",
-                mechanism=None,
-                inherit_mechanism=False,
-                expected=CKR_OK,
-                actual=rv,
-                summary=f"C_GetTokenInfo returned {ckr_name(rv)}: the tries left are not known, "
-                "so none is spent on a wrong PIN",
-            )
-        if rv != CKR_OK:
-            return 0  # the gate is a safety net, not a new failure surface
-        return int(info.flags)
-
-    before = flags()
+    before = flags_before_a_pin(rs.raw, rs.slot_id)
     if before & CKF_USER_PIN_LOCKED:
         pin = pin_from_config(p11_config)
         if pin is None:
@@ -184,7 +174,7 @@ def guard_user_lockout(rs: Any, p11_config: Any, *, require_pristine: bool = Fal
             if exc.rv not in (CKR_PIN_LOCKED, CKR_USER_ALREADY_LOGGED_IN):
                 raise
             pytest.skip(f"the user PIN is locked: the right one gets {ckr_name(exc.rv)}")
-        before = flags()
+        before = flags_before_a_pin(rs.raw, rs.slot_id)
         if before & CKF_USER_PIN_LOCKED:
             fail_as(
                 "self_contradiction",

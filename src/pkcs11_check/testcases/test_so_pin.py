@@ -17,7 +17,6 @@ unexercised-lifecycle outcome, never a green journey).
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -46,7 +45,6 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
-    CK_TOKEN_INFO,
     CK_UTF8CHAR,
     CKF_TOKEN_INITIALIZED,
     CKF_USER_PIN_INITIALIZED,
@@ -74,7 +72,12 @@ from pkcs11_check.testcases._login_state import (
     skip_at_pin_reader,
 )
 from pkcs11_check.testcases._probes import token_admin
-from pkcs11_check.testcases._so_login import NO_SO_PIN, guard_so_lockout, resolve_so_pin
+from pkcs11_check.testcases._so_login import (
+    NO_SO_PIN,
+    flags_before_a_pin,
+    guard_so_lockout,
+    resolve_so_pin,
+)
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -168,14 +171,11 @@ class TestSOLogin:
         # this probe can never reach C_Login on a real, counter-bearing token.
 
         # Safety gate: read token flags (read-only, no state mutation).
-        token_info = CK_TOKEN_INFO()
-        info_rv = rs.raw.C_GetTokenInfo(rs.slot_id, byref(token_info))
-        if info_rv == CKR_OK:
-            flags = token_info.flags
-            if (flags & CKF_TOKEN_INITIALIZED) or (flags & CKF_USER_PIN_INITIALIZED):
-                pytest.skip(
-                    "token already provisioned — empty-SO-PIN fail-open probe not applicable"
-                )
+        # Without them the token may well have an SO PIN, and an empty one costs a try.
+        if flags_before_a_pin(rs.raw, rs.slot_id) & (
+            CKF_TOKEN_INITIALIZED | CKF_USER_PIN_INITIALIZED
+        ):
+            pytest.skip("token already provisioned — empty-SO-PIN fail-open probe not applicable")
 
         # Probe: open a RW session and attempt SO login with an empty PIN.
         # Only read-only C_GetTokenInfo has run so far; nothing has mutated token state.

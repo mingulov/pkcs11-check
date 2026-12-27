@@ -248,10 +248,14 @@ run looks at the files that are left. A wrong, locked or expired SO PIN ends the
 way. Without `--destructive` the SO PIN is not checked, and a locked one does not stop the run.
 
 The check sends nothing to a token that is write-protected, has a PIN reader
-(`CKF_PROTECTED_AUTHENTICATION_PATH`) or says that one try is left (`CKF_SO_PIN_FINAL_TRY`), nor
-after a refused user PIN. Destructive tests can then still send the SO PIN, except on a token
+(`CKF_PROTECTED_AUTHENTICATION_PATH`), says that one try is left (`CKF_SO_PIN_FINAL_TRY`) or does
+not say it because `C_GetTokenInfo` fails, nor after a refused user PIN. Destructive tests can then still send the SO PIN, except on a token
 with a PIN reader, where they skip. If the token answers with something that is not about the
 PIN, such as `CKR_USER_TYPE_INVALID`, the run goes on and the tests judge it.
+
+A test that sends a wrong user PIN, or the SO PIN, to the token of the run first reads the token
+flags with `C_GetTokenInfo`. If that fails, the tries left are not known: the test ends without
+sending a PIN, and the failure is recorded.
 
 The numbers below are the most that one `pkcs11-check test` run of one token sends on purpose.
 They assume that the configured PINs are right.
@@ -366,7 +370,8 @@ these three variables. If one is missing, they skip.
 In the command, `{token_dir}` is a new empty folder and `{conf_path}` the path of the
 configuration file, which the command must write. The token must be the first one that the module
 shows, and it must be initialized with the SO PIN `87654321` and the user PIN `1234`. The folder is
-removed after the test. If the command fails, the skip text says why. An example for SoftHSM2:
+removed after the test. The command gets none of the PINs that you configured. If it fails, the skip
+text says why. An example for SoftHSM2:
 
 ```sh
 export PKCS11_CHECK_THROWAWAY_MODULE=/usr/lib/softhsm/libsofthsm2.so
@@ -811,7 +816,7 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 ```
 
 - **`wait` (recommended)** executes nothing: it waits (`~60s` by default) and re-probes for the supervisor to bring the daemon back. Use `wait` whenever anything else restarts the daemon; a framework-invoked restart is not idempotent and would race the supervisor.
-- **`cmd`** runs `--recover-cmd` (given alone, it implies `--recover-mode cmd`). The command is an **argv list, never a shell** (`shell=False`, tokenized with `shlex`), so provider output can never inject; no provider-derived data is interpolated. Only use `cmd` when nothing else restarts the daemon.
+- **`cmd`** runs `--recover-cmd` (given alone, it implies `--recover-mode cmd`). The command is an **argv list, never a shell** (`shell=False`, tokenized with `shlex`), so provider output can never inject; no provider-derived data is interpolated. It gets no PIN and no key from the environment. Only use `cmd` when nothing else restarts the daemon.
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
 

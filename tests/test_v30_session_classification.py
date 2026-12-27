@@ -15,6 +15,7 @@ from _pytest.outcomes import XFailed
 
 from pkcs11_check import classification
 from pkcs11_check.raw.types_std import (
+    CKF_LOGIN_REQUIRED,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
@@ -32,11 +33,16 @@ class _Cfg:
     pin = SimpleNamespace(get_secret_value=lambda: b"1234")
 
 
+def _needs_a_login(_slot: int, info: Any) -> int:
+    info._obj.flags = CKF_LOGIN_REQUIRED
+    return int(CKR_OK)
+
+
 def _session_with_login_user() -> SimpleNamespace:
     raw = SimpleNamespace(
         available_function_names=lambda: ["C_LoginUser", "C_Login"],
         C_Logout=lambda _sh: int(CKR_OK),
-        C_GetTokenInfo=lambda *_a: int(CKR_FUNCTION_NOT_SUPPORTED),
+        C_GetTokenInfo=_needs_a_login,
     )
     return SimpleNamespace(raw=raw, sh=1, slot_id=0)
 
