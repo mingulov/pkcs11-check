@@ -1292,7 +1292,8 @@ class TestKeyOfARestoredState:
     def test_digest_state_with_a_key(self, p11_raw_session: Any) -> None:
         """A digest has no key: "If an irrelevant key is supplied", CKR_KEY_NOT_NEEDED."""
         rs = p11_raw_session
-        _skip_missing_mechanisms(rs, ("SHA256",))
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         _skip_missing_functions(rs, ("C_GetOperationState", "C_SetOperationState"))
         key = gen_aes_key_or_xfail(rs, 128, purpose="a key that the state does not need")
         part = to_ubyte_buf(_SAME_SESSION_PART1)

@@ -16,7 +16,7 @@ from pkcs11_check.testcases.ckr import test_ckr_wrap as subject
 from tests._scripted_objects import ObjectStore, parse, session
 
 _RSA = rsa.generate_private_key(65537, 2048)
-_SHA1 = hashes.SHA1()
+_SHA1 = hashes.SHA1()  # nosec B303
 _PADDING = padding.OAEP(mgf=padding.MGF1(_SHA1), algorithm=_SHA1, label=None)
 
 

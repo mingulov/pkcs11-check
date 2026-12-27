@@ -62,7 +62,7 @@ from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
-from pkcs11_check.testcases.conftest import assert_no_module_fault, get_pin_bytes
+from pkcs11_check.testcases.conftest import assert_no_module_fault, get_pin_bytes, skip_refused
 
 
 def _session_for_call(rs: Any) -> AbstractContextManager[int]:
@@ -1025,8 +1025,13 @@ def _judge_unlocked_by_init_pin(trace: token_admin.AdminTrace) -> None:
     if not _qc11a_pre_lockout_evidence(trace, "user"):
         pytest.skip(f"the user PIN was not locked after {_QC11A_LOCKOUT_ATTEMPTS} wrong PINs")
     answers = {step.name: step.rv for step in trace.steps}
-    if answers.get("login:so:correct") != CKR_OK:
-        pytest.skip("the SO could not log in after the lockout of the user")
+    if answers["login:so:correct"] != CKR_OK:
+        skip_refused(
+            answers["login:so:correct"],
+            "the SO could not log in after the lockout of the user",
+            label=label,
+            operation="C_Login",
+        )
     for step, function in (("init_pin", "C_InitPIN"), ("logout:so", "C_Logout")):
         if answers[step] != CKR_OK:
             classify_rv_validity_or_none(answers[step], label=label, operation=function)

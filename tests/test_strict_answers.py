@@ -175,7 +175,7 @@ def _capacity(monkeypatch: pytest.MonkeyPatch, code: int, opens: int) -> None:
             return handle
         raise CkrAssertionError("C_OpenSession", code, "C_OpenSession")
 
-    policy = SimpleNamespace(ambient_total=1)
+    policy = SimpleNamespace(ambient_total=1, max_total=None, max_rw=None)
     replace(
         monkeypatch,
         exhaustion,
