@@ -479,6 +479,31 @@ def test_one_entry_has_the_output_of_both_runs(died: str) -> None:
     assert "B" in entry["longrepr"] and "in file" in entry["longrepr"]
 
 
+@pytest.mark.parametrize("outcome", ["passed", "failed"])
+@pytest.mark.parametrize(("died", "verb"), [("crashed", "crashed"), ("timeout", "timed out")])
+def test_a_death_after_the_test_is_no_death_of_the_test(died: str, verb: str, outcome: str) -> None:
+    """It ran alone and had its result, and then its process died, for example in C_Finalize."""
+    codes = {"crashed": (-6, -11), "timeout": (124, 124)}[died]
+    (entry,) = culprit_entries(
+        "a.py::t",
+        died,
+        "in file",
+        alone=died,
+        closing="in C_Finalize",
+        detail={"counts": {}, "tests": [], _LOGICAL_TEST_OUTCOMES: {"a.py::t": outcome}},
+        verified=died == "crashed",
+        died_with=codes[0],
+        returncode=codes[1],
+        stdout="",
+        stderr="B",
+    )
+    assert (entry["outcome"], entry["returncode"]) == (died, codes[0])
+    assert entry["isolation_outcome"] == f"{outcome}-in-isolation"
+    text = entry["longrepr"]
+    assert f"the test {outcome} in isolation, and then its process {verb} in C_Finalize." in text
+    assert "again" not in text and "in file" in text and entry["stderr"] == "B"
+
+
 def test_a_test_that_passed_alone_before_its_process_failed_has_passed() -> None:
     """The process can fail after the test, for example in the last C_Finalize."""
 

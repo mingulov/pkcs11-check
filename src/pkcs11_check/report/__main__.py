@@ -145,9 +145,11 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     # says so was killed, unless the unit has nothing else.
     codes = [test.get("returncode") for test in dead]
     only_killed = bool(dead) and all(type(c) is int and is_external_kill(c) for c in codes)
-    observation = _outer_execution(
-        unit.get("executions"), status=kind, killed=only_killed and not unnamed
-    )
+    executions = unit.get("executions")
+    if isinstance(executions, list) and any(test.get("isolation_outcome") for test in dead):
+        # The run alone can die after its test, which is not what the entry of the test tells.
+        executions = [each for each in executions if not _died_after_its_test_alone(each)]
+    observation = _outer_execution(executions, status=kind, killed=only_killed and not unnamed)
     unit_code = unit.get("returncode")
     if status == kind and not dead and not unnamed:
         if not (in_log and unit_code == 1 and observation is None):
@@ -165,7 +167,7 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
             returncode = -abs(unit_code)
 
     # But the entries about the file are those of the processes that died at their end.
-    at_the_end = _died_at_the_end(unit.get("executions"), kind)
+    at_the_end = _died_at_the_end(executions, kind)
     of_the_file = [test for test in dead if "::" not in str(test.get("nodeid", ""))]
     process_of = (
         {id(test): process for test, process in zip(of_the_file, at_the_end, strict=True)}
@@ -204,6 +206,14 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
             one["summary"] = f"{one['summary']} ({str(process['target']).partition('::')[2]})"
         found.append(one)
     return found + [finding(target, returncode) for _ in range(unnamed)]
+
+
+def _died_after_its_test_alone(execution: Any) -> bool:
+    return (
+        isinstance(execution, dict)
+        and execution.get("role") == "confirmation"
+        and bool(execution.get("closing"))
+    )
 
 
 def _died_at_the_end(value: Any, kind: str) -> list[dict[str, Any]]:

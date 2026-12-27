@@ -685,6 +685,27 @@ def _unit(*codes: int, tests: list[dict[str, Any]] | None = None) -> dict[str, A
     }
 
 
+def test_the_run_alone_does_not_lend_its_step_to_another_crash() -> None:
+    """The test crashed in the file. Alone it passed, and then its process died too."""
+    test = {
+        "nodeid": "a.py::t",
+        "outcome": "crashed",
+        "returncode": -6,
+        "isolation_outcome": "passed-in-isolation",
+    }
+    of_the_file = {"nodeid": "a.py", "outcome": "crashed", "returncode": -11}
+    unit = {**_unit(-6, -11, -11, tests=[test, of_the_file]), "counts": {"crashed": 2}}
+    file, alone, rest = unit["executions"]
+    alone |= {"role": "confirmation", "closing": "exit"}
+    rest |= {"role": "retry", "closing": "C_Finalize"}
+    first, second = (each["summary"] for each in _unit_deaths(unit, "crashed"))
+    assert "SIGABRT" in first and "while" not in first and "C_Finalize" not in first
+    assert "SIGSEGV" in second and "in C_Finalize" in second
+    unit |= {"tests": [test], "counts": {"crashed": 1}, "executions": [file, alone]}
+    (only,) = _unit_deaths(unit, "crashed")
+    assert "SIGABRT" in only["summary"] and "while the process ended" not in only["summary"]
+
+
 @posix
 def test_a_crash_that_no_test_has_is_not_lost_next_to_a_kill() -> None:
     reasons = [record["reason"] for record in _unit_deaths(_unit(-11, -9), "crashed")]
