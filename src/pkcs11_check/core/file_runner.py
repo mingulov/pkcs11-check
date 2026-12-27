@@ -28,7 +28,6 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.config_layers import read_toml_settings
 from pkcs11_check.core import changed_pins, never_called, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
@@ -395,7 +394,6 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
-from pkcs11_check.core._secrets import hide_pins, secret_values
 from pkcs11_check.core._unit_details import (
     _augment_mechanism_coverage_from_unit_outcomes as _augment_mechanism_coverage_from_unit_outcomes,  # noqa: E501
 )
@@ -1986,8 +1984,6 @@ def _run_subprocess_tee(
     # platforms and drain concurrently with the child, so output larger than the
     # pipe buffer cannot deadlock the child.
     console_lock = threading.Lock()
-    secrets = secret_values(env, read_toml_settings())
-    in_bytes = [secret.encode("utf-8", "surrogateescape") for secret in secrets]
 
     def _pump(stream: IO[bytes], buf: BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
@@ -2002,8 +1998,6 @@ def _run_subprocess_tee(
                     continue
                 target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
                 shown = chunk if display_filter is None else display_filter.feed(chunk)
-                if any(secret in shown for secret in in_bytes):
-                    shown = hide_pins(shown.decode("utf-8", errors="replace"), secrets).encode()
                 try:
                     with console_lock:
                         if shown:
@@ -2091,8 +2085,8 @@ def _run_subprocess_tee(
     running = process_log.running_calls(proc.pid)
     process_log.note_end_of(proc)
     process_log.collect()
-    stdout = hide_pins(stdout_buf.getvalue().decode("utf-8", errors="replace"), secrets)
-    stderr = hide_pins(stderr_buf.getvalue().decode("utf-8", errors="replace"), secrets)
+    stdout = stdout_buf.getvalue().decode("utf-8", errors="replace")
+    stderr = stderr_buf.getvalue().decode("utf-8", errors="replace")
     observation = build_process_observation(
         target="",
         role="unit",
