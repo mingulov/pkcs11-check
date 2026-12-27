@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -258,6 +259,10 @@ def _has_invalid_public_key_flags(flags: list[str]) -> bool:
 
 def _invalid_public_key_rejected_cleanly(exc: AssertionError, flags: list[str]) -> bool:
     """Return true for expected CCTV invalid-key import rejects."""
+    if is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
+        if _REFUSABLE_PUBLIC_KEY_FLAGS.isdisjoint(flags):
+            raise exc  # the key is good
+        return True
     if not _has_invalid_public_key_flags(flags):
         # Valid vector: the import should succeed. A clean reject means the module
         # advertises Ed25519 but cannot import an external public key (e.g. a KMS

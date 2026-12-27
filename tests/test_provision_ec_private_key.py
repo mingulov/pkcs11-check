@@ -23,8 +23,10 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec as _crypto_ec
 
 import pkcs11_check.testcases._provisioning as _prov
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.key_encoding import ec_pkcs8_from_private
 from pkcs11_check.raw.pack import PackedMechanism
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EC_PARAMS,
@@ -34,9 +36,13 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKK_EC,
     CKO_PRIVATE_KEY,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+    CKR_WRAPPED_KEY_INVALID,
 )
 from tests._provision_fakes import install_force_unwrap_fakes
 from tests._skip_assert import assert_skips
+from tests.test_unnamed_refusals import outcome
 
 # ---------------------------------------------------------------------------
 # P-256 test key (generated once; used across all tests for payload checks)
@@ -424,3 +430,37 @@ def test_unsupported_key_type_on_unwrap_path_skips(monkeypatch: pytest.MonkeyPat
     assert "PKCS#8" in skip_msg or "encoding" in skip_msg, (
         "skip message must mention PKCS#8 encoding"
     )
+
+
+@pytest.mark.parametrize(
+    ("curve", "code", "expected"),
+    [
+        ("secp224r1", CKR_WRAPPED_KEY_INVALID, "xfail"),
+        ("secp224r1", CKR_FUNCTION_FAILED, "xfail"),
+        ("secp224r1", CKR_DEVICE_ERROR, "fail"),
+        ("secp256r1", CKR_WRAPPED_KEY_INVALID, "fail"),
+    ],
+)
+def test_unwrap_of_a_key_on_a_curve_that_the_module_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, curve: str, code: int, expected: str
+) -> None:
+    """C_UnwrapKey has no code for that. A key on P-256 is no such case."""
+    install_force_unwrap_fakes(monkeypatch)
+    _reset_cache()
+
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise CkrAssertionError("refused", int(code), "C_UnwrapKey")
+
+    monkeypatch.setattr("pkcs11_check.raw.recipes.unwrap_key", refuse)
+    result = outcome(
+        lambda: _prov.provision_ec_private_key(
+            _make_rs(sh=402),
+            _make_cfg("force-unwrap"),
+            ec_params=encode_named_curve_parameters(curve),
+            value=EC_SCALAR if curve == "secp256r1" else EC_SCALAR[:28],
+            key_type=EC_KEY_TYPE,
+            attrs=_EC_ATTRS,
+            label="t",
+        )
+    )
+    assert result == expected

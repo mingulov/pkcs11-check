@@ -29,6 +29,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import _provisioning
 from pkcs11_check.testcases._provisioning import (
     ProvisioningEvent,
     clear_provisioning_events,
@@ -74,6 +75,7 @@ def _make_cfg(
 @pytest.fixture(autouse=True)
 def _found_objects_show_their_label(monkeypatch: pytest.MonkeyPatch) -> None:
     """Object 7 belongs to someone else."""
+    monkeypatch.setattr(_provisioning, "new_object_label", lambda: "mykey")
     monkeypatch.setattr(
         "pkcs11_check.raw.same_object.read_or_none",
         lambda _raw, _sh, handle, _attribute: b"payroll" if handle == 7 else b"mykey",
@@ -95,6 +97,66 @@ def test_an_object_with_another_label_is_not_the_loaded_key(
             obj_class="secret",
         )
         assert found == expected
+
+
+def test_a_key_that_an_earlier_test_left_is_not_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All tests of a file load their keys under the same name."""
+    monkeypatch.undo()
+    token: dict[int, bytes] = {}
+
+    def load(args: list[str], **_kwargs: Any) -> Any:
+        assert len(args) == 5, "the label is one word, so the user needs no quotes"
+        token[len(token) + 1] = args[2].encode()
+        return MagicMock(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", load)
+    monkeypatch.setattr("pkcs11_check.raw.recipes.find_objects", lambda *_a: list(token))
+    monkeypatch.setattr(
+        "pkcs11_check.raw.same_object.read_or_none", lambda _r, _s, handle, _a: token[handle]
+    )
+    for expected in (1, 2):
+        loaded = external_provision(
+            _make_rs(),
+            _make_cfg(),
+            material=_MATERIAL,
+            label="RSA key with a known answer",
+            key_type=0,
+            obj_class="private",
+        )
+        assert loaded == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "result", "text"),
+    [
+        ("load {keyfile}", MagicMock(returncode=3), "ended with exit code 3"),
+        ("load {keyfile}", MagicMock(returncode=0), "loaded no object with the label"),
+        ("load {keyfile}", subprocess.TimeoutExpired("load", 1), "did not end within"),
+        ("load {keyfile}", FileNotFoundError("load"), "could not be started (FileNotFoundError)"),
+        ("load {keyfiel}", MagicMock(returncode=0), "has a placeholder that does not exist"),
+    ],
+)
+def test_the_skip_says_why_the_command_did_not_help(
+    monkeypatch: pytest.MonkeyPatch, command: str, result: Any, text: str
+) -> None:
+    def run(*_args: Any, **_kwargs: Any) -> Any:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("pkcs11_check.raw.recipes.find_objects", lambda *_a: [])
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        _provisioning._external_or_skip(
+            _make_rs(),
+            _make_cfg(cmd=command),
+            material=_MATERIAL,
+            label="known answer",
+            key_type=0,
+            obj_class="private",
+            skip_msg="no other way",
+        )
+    assert text in str(skipped.value) and "external_provision_cmd" in str(skipped.value)
 
 
 # ---------------------------------------------------------------------------

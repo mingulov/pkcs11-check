@@ -161,8 +161,10 @@ class P11TestConfig(BaseSettings):
     wrap_key_label: str | None = None
     wrap_key_handle: int | None = Field(default=None, ge=1)  # 0 is CK_INVALID_HANDLE
     wrap_key_value: SecretStr | None = None  # hex; only for a symmetric configured KEK
-    # override auto-selected unwrap mechanism (e.g. "CKM_RSA_AES_KEY_WRAP")
-    wrap_mech: str | None = None
+    # The only unwrap mechanism to try. Without it all three are tried in this order.
+    wrap_mech: (
+        Literal["CKM_RSA_AES_KEY_WRAP", "CKM_RSA_PKCS_OAEP", "CKM_AES_KEY_WRAP_KWP"] | None
+    ) = None
     # An OAEP block of less than 1024 bits has no room for a 256-bit key.
     wrap_rsa_bits: int = Field(default=2048, ge=1024, le=16384)
     wrap_oaep_hash: Literal["auto", "sha1", "sha256"] = "auto"  # auto: probe
@@ -177,7 +179,7 @@ class P11TestConfig(BaseSettings):
     @model_validator(mode="after")
     def _configured_key_is_named(self) -> Self:
         """Nothing could find the wrapping key otherwise, and every import would skip."""
-        named = self.wrap_key_label is not None or self.wrap_key_handle is not None
+        named = bool(self.wrap_key_label) or self.wrap_key_handle is not None
         if self.key_inject != "off" and self.wrap_key_source == "configured" and not named:
             raise ValueError("wrap_key_source = configured needs wrap_key_label or wrap_key_handle")
         return self

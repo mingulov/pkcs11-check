@@ -65,8 +65,10 @@ def test_a_thread_that_ends_after_the_unload_calls_into_the_module(
 def test_a_thread_of_the_module_itself_that_goes_on(
     contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch, idle: bool
 ) -> None:
+    """The thread can hit the missing memory before the unload returns, or later."""
     found = _failure(contract_fixture_so, monkeypatch, "random-own-thread", idle=idle)
-    assert found.reason == "crash" and "after the module was unloaded" in found.summary
+    assert found.reason == "crash"
+    assert re.search("(while|after) the module was unloaded", found.summary), found.summary
 
 
 @pytest.mark.parametrize("idle", [False, True])

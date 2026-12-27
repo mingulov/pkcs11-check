@@ -121,6 +121,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
     CKR_USER_TYPE_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
@@ -129,6 +131,7 @@ from pkcs11_check.testcases._import_negotiation import (
     RefusedImportError,
     create_object_negotiated,
 )
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._unjudged_refusal import (
     MissingCall,
     missing_call,
@@ -555,6 +558,8 @@ class ProvisioningProfile:
 
     rs: Any
     rsa_pub_der_probe: bytes | None = None
+    #: Why the wrapping key of the user cannot be used.
+    wrap_problem: str | None = None
     _verdicts: dict[str, str] = field(default_factory=dict)
     #: By kind and use of the key. A refusal of one certain key has its digest in the name too.
     _refusals: dict[tuple[object, ...], Refusal] = field(default_factory=dict)
@@ -879,6 +884,18 @@ def wrap_context_for(rs: Any, cfg: Any) -> WrapContext | None:
     return _WRAP_CONTEXT_CACHE[sh]
 
 
+def _no_wrapping_path(rs: Any) -> str:
+    known = _PROFILE_CACHE.get(rs.sh)
+    problem = None if known is None else known.wrap_problem
+    return "no wrapping path" + (f": {problem}" if problem else "")
+
+
+def _wanted_strategies(cfg: Any) -> list[WrapStrategy]:
+    """The ways to wrap a key: all of them, or the one that ``wrap_mech`` names."""
+    chosen = getattr(cfg, "wrap_mech", None)
+    return [each for each in DEFAULT_STRATEGIES if chosen in (None, ckm_name(each.unwrap_mech))]
+
+
 def skip_unless_can_create(rs: Any, obj_class: str) -> None:
     """Skip if C_CreateObject does not take the usual object of ``obj_class``.
 
@@ -1087,7 +1104,9 @@ def _build_configured_wrap_context(rs: Any, cfg: Any) -> WrapContext | None:
     from pkcs11_check.raw.recipes import find_objects, read_attributes
 
     def _fail(reason: str) -> None:
-        note(f"configured wrap key unusable: {reason}", ComplianceLevel.STANDARD)
+        problem = f"configured wrap key unusable: {reason}"
+        note(problem, ComplianceLevel.STANDARD)
+        profile_for(rs).wrap_problem = problem
 
     cfg_handle = getattr(cfg, "wrap_key_handle", None)
     label = getattr(cfg, "wrap_key_label", None)
@@ -1263,7 +1282,7 @@ def _configured_strategy_trial(
     _fail: Any,
 ) -> WrapContext | None:
     oaep_hash_cfg: str = getattr(cfg, "wrap_oaep_hash", "auto")
-    for strategy in DEFAULT_STRATEGIES:
+    for strategy in _wanted_strategies(cfg):
         if not strategy.usable(profile_for(rs)):
             continue
         if strategy.name in ("rsa_aes_key_wrap", "rsa_oaep"):
@@ -1405,7 +1424,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
     trial_refusals: list[tuple[str, int, str, int]] = []
     bootstrap_refusals: list[_BootstrapRefusal] = []
 
-    for strategy in DEFAULT_STRATEGIES:
+    for strategy in _wanted_strategies(cfg):
         if not strategy.usable(profile_for(rs)):
             continue
 
@@ -1756,7 +1775,7 @@ def provision_secret_key(
             label=label,
             key_type=key_type,
             obj_class="secret",
-            skip_msg="no wrapping path",
+            skip_msg=_no_wrapping_path(rs),
             refusal=refusal,
         )
 
@@ -1995,7 +2014,7 @@ def provision_rsa_private_key(
             label=label,
             key_type=CKK_RSA,
             obj_class="private",
-            skip_msg="no wrapping path",
+            skip_msg=_no_wrapping_path(rs),
             refusal=refusal,
         )
 
@@ -2183,7 +2202,7 @@ def provision_ec_private_key(
             label=label,
             key_type=key_type,
             obj_class="private",
-            skip_msg="no wrapping path",
+            skip_msg=_no_wrapping_path(rs),
             refusal=refusal,
         )
 
@@ -2230,15 +2249,19 @@ def provision_ec_private_key(
     unwrap_template: dict[Any, Any] = {CKA_CLASS: CKO_PRIVATE_KEY, CKA_KEY_TYPE: key_type}
     unwrap_template.update({k: v for k, v in attrs.items() if k not in _EC_UNWRAP_STRIP})
 
-    handle = unwrap_key(
-        rs.raw,
-        rs.sh,
-        unwrap_handle,
-        blob,
-        strategy.unwrap_mech,
-        attrs=unwrap_template,
-        mech_param=strategy.unwrap_mech_param(ctx),
-    )
+    try:
+        handle = unwrap_key(
+            rs.raw,
+            rs.sh,
+            unwrap_handle,
+            blob,
+            strategy.unwrap_mech,
+            attrs=unwrap_template,
+            mech_param=strategy.unwrap_mech_param(ctx),
+        )
+    except CkrAssertionError as exc:
+        _judge_refused_curve(exc, label, ec_params)
+        raise
 
     from pkcs11_check.compliance import ComplianceLevel, note
 
@@ -2266,6 +2289,7 @@ def external_provision(
     label: str,
     key_type: int,
     obj_class: str,
+    problems: list[str] | None = None,
 ) -> int | None:
     """Provision an object via the operator's external command. Returns a handle, or None.
 
@@ -2275,7 +2299,11 @@ def external_provision(
     command; runs it with a timeout; resolves the loaded object by CKA_LABEL via
     C_FindObjects. On success records a provisioning event + compliance.note and
     returns the handle. Command-side failure (timeout / non-zero exit) or no matching
-    object returns None; provider lookup and harness errors propagate.
+    object returns None and adds the reason to ``problems``; provider lookup and harness
+    errors propagate.
+
+    {label} is a new one for each load: a key that an earlier test or run left on the token
+    must not be taken for this one. ``label`` only names the key in the report.
     """
     import contextlib
     import os
@@ -2289,11 +2317,14 @@ def external_provision(
         return None
 
     template: str = cfg.external_provision_cmd
+    problems = [] if problems is None else problems
+    new_label = new_object_label()
 
     # Create the temp file. If mkstemp itself fails, no file exists — nothing to clean up.
     try:
         fd, path = tempfile.mkstemp()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"got no key file ({type(exc).__name__})")
         return None
 
     # From here the file exists on disk; the finally below ALWAYS unlinks it, so a failure
@@ -2310,7 +2341,8 @@ def external_provision(
                 # Either way its uselessness must not disable the tier, hence best-effort.
                 os.fchmod(fd, 0o600)
             os.write(fd, material)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"got no key file ({type(exc).__name__})")
             return None
         finally:
             # Close on EVERY path, including the failure one. Windows refuses to unlink a
@@ -2325,12 +2357,16 @@ def external_provision(
         try:
             cmd_str = template.format(
                 keyfile=path,
-                label=label,
+                label=new_label,
                 key_type=str(key_type),
                 key_class=obj_class,
             )
             args = _split_provision_cmd(cmd_str)
-        except Exception:  # noqa: BLE001
+        except (KeyError, IndexError):
+            problems.append("has a placeholder that does not exist")
+            return None
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"is no command line ({type(exc).__name__})")
             return None
 
         try:
@@ -2340,11 +2376,14 @@ def external_provision(
                 timeout=_EXTERNAL_CMD_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
+            problems.append(f"did not end within {_EXTERNAL_CMD_TIMEOUT} s")
             return None
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"could not be started ({type(exc).__name__})")
             return None
 
         if proc.returncode != 0:
+            problems.append(f"ended with exit code {proc.returncode}")
             return None
 
         # Resolve the loaded object by CKA_LABEL.
@@ -2352,7 +2391,7 @@ def external_provision(
         from pkcs11_check.raw.recipes import find_objects
         from pkcs11_check.raw.same_object import read_or_none
 
-        lbl_bytes: bytes = label.encode() if isinstance(label, str) else label
+        lbl_bytes = new_label.encode()
         tmpl = template_from_dict({CKA_LABEL: lbl_bytes})
         # A test may destroy this object, so a search that ignores its template is not enough.
         handles = [
@@ -2362,6 +2401,7 @@ def external_provision(
         ]
 
         if not handles:
+            problems.append("loaded no object with the label it was given")
             return None
 
         handle = handles[0]
@@ -2450,16 +2490,31 @@ def _external_or_skip(
 
     ``refusal`` is the answer of C_CreateObject for this object, if it was asked.
     """
+    problems: list[str] = []
     handle = external_provision(
-        rs, cfg, material=material, label=label, key_type=key_type, obj_class=obj_class
+        rs,
+        cfg,
+        material=material,
+        label=label,
+        key_type=key_type,
+        obj_class=obj_class,
+        problems=problems,
     )
     if handle is not None:
         return handle
-    _stop_without(rs, refusal, label, skip_msg, obj_class=obj_class)
+    # The value of the setting may hold a PIN, so only its name is told.
+    more = "".join(f"; external_provision_cmd {problem}" for problem in problems)
+    _stop_without(rs, refusal, label, skip_msg, obj_class=obj_class, more=more)
 
 
 def _stop_without(
-    rs: Any, refusal: Refusal | None, label: str, why: str, *, obj_class: str = "private"
+    rs: Any,
+    refusal: Refusal | None,
+    label: str,
+    why: str,
+    *,
+    obj_class: str = "private",
+    more: str = "",
 ) -> NoReturn:
     """End a test that has no way to its key.
 
@@ -2483,6 +2538,7 @@ def _stop_without(
         what = "Module prohibits plaintext key import via" if several else "Key refused by"
         way = "" if why == _NO_CREATE else f"{why}; "
         reason = f"{way}{what} C_CreateObject [{', '.join(answers)}; create_prohibited]"
+    reason += more
     record_provisioning_event(obj_class, "skipped_no_path")
     if refusal is not None and refusal.missing is not None:
         skip_missing(f"{label}: {reason}", refusal.missing)
@@ -2492,6 +2548,29 @@ def _stop_without(
 # ---------------------------------------------------------------------------
 # provision_public_key — create → external → skip (no unwrap path)
 # ---------------------------------------------------------------------------
+
+
+def _judge_refused_curve(exc: CkrAssertionError, label: str, curve: Any) -> None:
+    """An expected failure if C_UnwrapKey refused a key on a curve that a module may not have.
+
+    C_UnwrapKey has no code for that, so modules call the data invalid or give no reason.
+    """
+    if curve == _P256 or exc.accepted_before or not lists_refusal(exc.rv, _UNWRAPS_NO_SUCH_CURVE):
+        return
+    xfail_as(
+        "not_operational",
+        label="object import refused",
+        operation="C_UnwrapKey",
+        inherit_mechanism=False,
+        actual=exc.rv,
+        summary=f"{label}: C_UnwrapKey answered {refusal_name(exc.rv)} for the wrapped private "
+        "key; the test could not start",
+    )
+
+
+_UNWRAPS_NO_SUCH_CURVE = frozenset(
+    {CKR_FUNCTION_FAILED, CKR_WRAPPED_KEY_INVALID, CKR_WRAPPED_KEY_LEN_RANGE}
+)
 
 
 def _ec_public_spki_or_none(ec_params: bytes, ec_point: bytes) -> bytes | None:

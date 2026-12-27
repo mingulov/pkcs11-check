@@ -1012,6 +1012,7 @@ def test_force_unwrap_no_ctx_external_configured_returns_handle(
         label: str,
         key_type: Any,
         obj_class: str,
+        **_more: Any,
     ) -> int:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 
@@ -1053,6 +1054,7 @@ def test_force_unwrap_no_ctx_external_not_configured_skips(
         label: str,
         key_type: Any,
         obj_class: str,
+        **_more: Any,
     ) -> None:
         return None  # external returns None (not configured)
 

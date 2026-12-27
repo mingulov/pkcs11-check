@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -106,10 +107,10 @@ _XDH_RUNTIME_REJECT_CKRS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-# C_DeriveKey receives the peer XDH bytes in CK_ECDH1_DERIVE_PARAMS.public_data;
-# malformed peer data is therefore a mechanism-parameter error. Keep this
+# C_DeriveKey receives the peer XDH bytes in CK_ECDH1_DERIVE_PARAMS.public_data. PKCS#11 names a
+# code of its own for a bad peer key, "in preference to CKR_MECHANISM_PARAM_INVALID". Keep this
 # spec-grounded set narrow so unrelated provider CKRs remain visible xfails.
-_XDH_NEGATIVE_REJECT_CKRS = (CKR_MECHANISM_PARAM_INVALID,)
+_XDH_NEGATIVE_REJECT_CKRS = (CKR_PUBLIC_KEY_INVALID, CKR_MECHANISM_PARAM_INVALID)
 
 _XDH_DECODE_ERRORS = (
     BinasciiError,
