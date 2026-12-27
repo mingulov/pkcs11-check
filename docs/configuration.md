@@ -48,7 +48,7 @@ key_inject = "unwrap"
 | `other_so_pin` | `P11TEST_OTHER_SO_PIN` | none | env > TOML | SO PIN of the second token, for the destructive test that initializes it. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
-PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. If the module itself prints the user PIN, the SO PIN, one of the second token or `wrap_key_value` as text, the console output and the reports have `<redacted>` in its place. One with less than four characters stays, because it is a part of nearly every text. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).
+PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. If the module itself prints the user PIN, the SO PIN, one of the second token or `wrap_key_value` as text or as hexadecimal bytes, the console output and the reports have `<redacted>` in its place. One with less than four characters stays, because it is a part of nearly every text. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).
 
 ## Selecting what runs
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import suppress
 from typing import Any
 
 #: pytest flags whose values are secrets (framework- or user-supplied).
@@ -48,18 +49,30 @@ def redact_secret_args(args: Sequence[str]) -> list[str]:
     return redacted
 
 
+def _in_hexadecimal(data: bytes) -> list[str]:
+    """How a dump shows ``data``: with or without spaces, in small or capital letters."""
+    return [form for text in (data.hex(), data.hex(" ")) for form in (text, text.upper())]
+
+
 def secret_values(env: Mapping[str, str], toml: Mapping[str, Any] | None = None) -> set[str]:
-    """The PINs and keys of the user in the variables and in the settings file.
+    """The PINs and keys of the user in the variables and in the settings file, also as a dump.
 
     One with less than four characters does not count: it is a part of nearly every text.
     """
     variables = {name.upper(): value for name, value in env.items()}
-    values = [variables.get(f"P11TEST_{name.upper()}") for name in SECRET_SETTINGS]
-    values += [(toml or {}).get(name) for name in SECRET_SETTINGS]
-    for key in (variables.get("P11TEST_WRAP_KEY_VALUE"), (toml or {}).get("wrap_key_value")):
-        if isinstance(key, str):  # hexadecimal digits
-            values += [key.lower(), key.upper()]
-    return {value for value in values if isinstance(value, str) and len(value) >= 4}
+    found: set[str] = set()
+    for name in SECRET_SETTINGS:
+        for value in (variables.get(f"P11TEST_{name.upper()}"), (toml or {}).get(name)):
+            if not isinstance(value, str) or len(value) < 4:
+                continue
+            found.add(value)
+            if name != "wrap_key_value":
+                found.update(_in_hexadecimal(value.encode("utf-8", "surrogateescape")))
+                continue
+            found.update((value.lower(), value.upper()))
+            with suppress(ValueError):  # it should be hexadecimal digits
+                found.update(_in_hexadecimal(bytes.fromhex(value)))
+    return found
 
 
 def hide_pins(text: str, secrets: Collection[str]) -> str:

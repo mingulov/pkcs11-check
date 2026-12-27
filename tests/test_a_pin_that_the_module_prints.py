@@ -111,15 +111,36 @@ def test_a_longer_pin_goes_first() -> None:
 
 @pytest.mark.parametrize("name", ["PIN", "SO_PIN", "OTHER_PIN", "OTHER_SO_PIN"])
 def test_each_pin_counts(name: str) -> None:
-    assert secret_values({f"P11TEST_{name}": "5678"}) == {"5678"}
-    assert secret_values({}, {name.lower(): "5678"}) == {"5678"}
+    for secrets in (
+        secret_values({f"P11TEST_{name}": "5678"}),
+        secret_values({}, {name.lower(): "5678"}),
+    ):
+        assert hide_pins("for 5678.", secrets) == "for <redacted>."
+
+
+@pytest.mark.parametrize("name", ["PIN", "SO_PIN", "OTHER_PIN", "OTHER_SO_PIN"])
+@pytest.mark.parametrize("pin", ["1234", "Zo-é/horse"])
+def test_a_pin_in_a_dump_counts(name: str, pin: str) -> None:
+    """A log of the calls can show the bytes of a PIN."""
+    secrets = secret_values({f"P11TEST_{name}": pin})
+    data = pin.encode()
+    for dump in (data.hex(), data.hex().upper(), data.hex(" "), data.hex(" ").upper()):
+        assert hide_pins(f"pPin = 0x{dump} / {len(pin)}", secrets) == (
+            f"pPin = 0x<redacted> / {len(pin)}"
+        )
 
 
 def test_a_wrap_key_counts_in_capital_letters_too() -> None:
     key = "00aAbBcCdDeEfF99"
     secrets = secret_values({"P11TEST_WRAP_KEY_VALUE": key})
-    for text in (key, key.lower(), key.upper()):
+    spaced = bytes.fromhex(key).hex(" ")
+    for text in (key, key.lower(), key.upper(), spaced, spaced.upper()):
         assert hide_pins(f"kek={text};", secrets) == "kek=<redacted>;"
+
+
+def test_a_wrap_key_that_is_no_hexadecimal_text_counts_as_it_is() -> None:
+    """The settings refuse it later, with an error of their own."""
+    assert secret_values({"P11TEST_WRAP_KEY_VALUE": "not-a-key"}) == {"not-a-key", "NOT-A-KEY"}
 
 
 @pytest.mark.parametrize("size", [1, 2, 3, 5, 7, 11, 64])
