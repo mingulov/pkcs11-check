@@ -106,6 +106,7 @@ from pkcs11_check.testcases._dh_fixture import (
 )
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._usable_sizes import DH_PARAMETERS, with_usable_size
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -1658,6 +1659,14 @@ _QC9A_PEER_SUFFIX = _QC9A_PEER_FULL[1:]
 # malformed leg must exceed the modulus itself, not just its width.
 _QC9A_OVERLONG = (int.from_bytes(DH_PRIME_2048, "big") + 1).to_bytes(257, "big")
 _QC9A_EMPTY = b""
+_OUT_OF_RANGE_PEERS = {
+    name: value.to_bytes(len(DH_PRIME_2048), "big")
+    for name, value in (
+        ("zero", 0),
+        ("p_minus_1", int.from_bytes(DH_PRIME_2048, "big") - 1),
+        ("p", int.from_bytes(DH_PRIME_2048, "big")),
+    )
+}
 
 _QC9A_MALFORMED_CANONICAL_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _QC9A_DERIVED_IDENTITY = (CKO_SECRET_KEY, CKK_GENERIC_SECRET)
@@ -2286,6 +2295,30 @@ class TestDHPeerEncoding:
         finally:
             if priv:
                 destroy_quietly(rs.raw, rs.sh, priv)
+
+    @pytest.mark.parametrize("peer", _OUT_OF_RANGE_PEERS.values(), ids=list(_OUT_OF_RANGE_PEERS))
+    def test_dh_peer_out_of_range(self, p11_raw_session: Any, peer: bytes) -> None:
+        """A public value outside of 2 to p - 2 must be refused (RFC 7919 section 5.1).
+
+        SP 800-56A section 5.6.2.3 says the same. Anybody can compute the secret that such a
+        value gives: 0, 1 or p - 1.
+        """
+        rs = p11_raw_session
+        if not rs.has_mechanism("DH_PKCS_DERIVE"):
+            pytest.skip("CKM_DH_PKCS_DERIVE not supported")
+        label = "CKM_DH_PKCS_DERIVE:out-of-range peer value"
+        priv = _dh_setup_or_xfail(
+            lambda: _import_dh_private_key(rs.raw, rs.sh, _DH_RFC3526_GROUP14_ALICE_PRIVATE), label
+        )
+        try:
+            attempt = _qc9a_derive_template("dh-peer-control")
+            rv, derived = _qc9a_derive_raw(rs, priv, _QC9A_PEER_ORDINARY, attempt)
+            if rv == CKR_OK:
+                destroy_quietly(rs.raw, rs.sh, derived)
+            judge_valid_start(rs, rv, "C_DeriveKey", CKM_DH_PKCS_DERIVE)
+            _qc9a_run_malformed_leg(rs, priv, peer=peer, leg="out-of-range", label=label)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, priv)
 
 
 _DH_PUBLIC_VALUE_COPY_CITATION = (

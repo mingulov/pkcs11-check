@@ -33,6 +33,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_DERIVE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_SENSITIVE,
@@ -77,13 +78,14 @@ _OVER_CAP_REJECT_RVS = (
 )
 
 
-def _import_ikm(rs: Any) -> int:
-    """Import a 32-byte generic-secret key usable for HKDF derivation."""
+def _import_ikm(rs: Any, size: int) -> int:
+    """Import a generic secret to derive from, as long as the hash (PKCS#11 v3.2, 6.62.3)."""
     return import_secret_key_negotiated(
         rs,
         CKK_GENERIC_SECRET,
-        bytes(range(32)),
+        bytes(range(size)),
         attrs={
+            CKA_DERIVE: True,
             CKA_TOKEN: False,
             CKA_SENSITIVE: False,
             CKA_EXTRACTABLE: True,
@@ -130,7 +132,7 @@ class TestHKDFOutputCap:
             pytest.skip(f"CKM_{mech_name} not advertised — HKDF output-cap check skipped")
 
         over_len = hkdf_max_output(hlen) + 1
-        base_key = _import_ikm(rs)
+        base_key = _import_ikm(rs, hlen)
         derived = 0
         try:
             derived = derive_key(

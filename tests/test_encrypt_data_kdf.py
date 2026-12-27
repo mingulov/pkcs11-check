@@ -107,3 +107,49 @@ def test_the_cases_are_all_that_no_other_file_compares() -> None:
         if name.startswith("CKM_") and name.endswith(("ECB_ENCRYPT_DATA", "CBC_ENCRYPT_DATA"))
     }
     assert known == set(kdf._CASES) | {f"{name}_ENCRYPT_DATA" for name in elsewhere}
+
+
+class _Checks(ObjectStore):
+    """Derives as many bytes as the data gives, unless a fault says otherwise."""
+
+    refusal = int(ck.CKR_DATA_LEN_RANGE)
+
+    def C_DeriveKey(  # noqa: N802
+        self, session: int, _mech: Any, base: int, template: Any, count: int, out: Any
+    ) -> int:
+        wanted = parse(template, count)
+        if self.fault == "refuses":
+            return int(ck.CKR_MECHANISM_PARAM_INVALID)
+        if wanted[int(ck.CKA_VALUE_LEN)] != ulong(16) and self.fault != "takes all":
+            return self.refusal
+        return self.add(wanted | {VALUE: bytes(16)}, out, "C_DeriveKey")
+
+
+def _too_short(name: str, fault: str = "", refusal: int = int(ck.CKR_DATA_LEN_RANGE)) -> None:
+    module = _Checks(fault)
+    module.refusal = refusal
+    try:
+        kdf.test_data_too_short_for_the_key(session(module), name)
+    finally:
+        assert not module.objects
+
+
+@pytest.mark.parametrize("name", kdf._TOO_SHORT)
+def test_too_little_data_must_be_refused(name: str) -> None:
+    _too_short(name)
+    assert not C.get_records()
+    with pytest.raises(pytest.fail.Exception, match="32 bytes"):
+        _too_short(name, "takes all")
+    assert C.get_records()[-1].reason == "accepted_invalid"
+
+
+def test_another_code_for_too_little_data_is_a_deviation() -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _too_short("AES_ECB_ENCRYPT_DATA", refusal=int(ck.CKR_TEMPLATE_INCONSISTENT))
+    assert C.get_records()[-1].reason == "nonspec_reject"
+
+
+def test_a_module_that_derives_nothing_is_not_right() -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _too_short("AES_ECB_ENCRYPT_DATA", "refuses")
+    assert C.get_records()[-1].reason == "not_operational"

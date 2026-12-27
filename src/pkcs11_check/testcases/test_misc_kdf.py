@@ -17,6 +17,8 @@ from typing import Any, NamedTuple, NoReturn
 
 import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import (
     Classification,
@@ -39,6 +41,7 @@ from pkcs11_check.raw.pack import (
     template,
     template_ptr_count,
 )
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
@@ -71,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_WRAP,
+    CKD_NULL,
     CKK_AES,
     CKK_CDMF,
     CKK_DES,
@@ -87,6 +91,7 @@ from pkcs11_check.raw.types_std import (
     CKM_CONCATENATE_DATA_AND_BASE,
     CKM_DES3_ECB,
     CKM_DES_ECB,
+    CKM_ECDH1_DERIVE,
     CKM_EXTRACT_KEY_FROM_KEY,
     CKM_HKDF_DERIVE,
     CKM_MD5_KEY_DERIVATION,
@@ -131,7 +136,9 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
     require_ulong_attr,
 )
+from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -142,12 +149,14 @@ from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
+    gen_nist_keypair_or_xfail,
     import_secret_key_negotiated,
     is_refusal_without_a_reason,
     skip_refused,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_helpers import gen_generic_secret
+from pkcs11_check.testcases.test_sp800_108_kdf import _build_counter_kdf_mech
 
 pytestmark = pytest.mark.keymgmt
 
@@ -1011,6 +1020,9 @@ _MISSING_LENGTH_RVS = (CKR_TEMPLATE_INCOMPLETE, CKR_TEMPLATE_INCONSISTENT)
 #: HKDF expansion output length (S2): the scope-control expansion asks
 #: for 32 bytes of SHA-256 output, stated explicitly like every other row.
 _HKDF_CHILD_LEN = 32
+
+#: Derivations with a rule for the history that is their own and not one of section 6.43.
+_HISTORY_MECHANISMS = ("ECDH1_DERIVE", "SP800_108_COUNTER_KDF")
 
 _DERIVE_SPEC = "PKCS#11 v3.2 · C_DeriveKey"
 _READ_SPEC = "PKCS#11 v3.2 · C_GetAttributeValue"
@@ -4040,6 +4052,65 @@ class TestHkdfInheritanceScope:
             hkdf=True,
             derive=lambda sources, attrs: _derive_hkdf_child(rs, sources, attrs),
         )
+
+
+class TestHistoryOfADerivedKey:
+    """CKA_ALWAYS_SENSITIVE and CKA_NEVER_EXTRACTABLE follow the base key and the template.
+
+    PKCS#11 v3.2 sections 6.3.17 and 6.42.7: a history that the base key does not have is not
+    there for the derived key either; otherwise the flags of the template decide.
+    """
+
+    @pytest.mark.parametrize("base_seal", ["both", "unsealed"])
+    @pytest.mark.parametrize("mech_name", _HISTORY_MECHANISMS)
+    def test_history_follows_the_base_key(
+        self, p11_raw_session: Any, mech_name: str, base_seal: str
+    ) -> None:
+        """A sensitive and unextractable key from a base key that is that too, or is not."""
+        rs = p11_raw_session
+        if not rs.has_mechanism(mech_name):
+            pytest.skip(f"CKM_{mech_name} not supported")
+        mechanism, label = f"CKM_{mech_name}", f"history-{mech_name}-{base_seal}"
+        attrs = {CKA_TOKEN: False, CKA_DERIVE: True, **_seal_attrs(base_seal)}
+        keys: list[int] = []
+        try:
+            if mech_name == "ECDH1_DERIVE":
+                keys += gen_nist_keypair_or_xfail(rs, private_attrs=attrs, needs=KeyUse.DERIVE)
+                peer = ec.generate_private_key(nist_curve(keys[1]).host).public_key()
+                point = peer.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+                param = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
+            else:
+                keys.append(gen_generic_secret(rs, _SOURCE_BITS, extra_attrs=attrs))
+                param = _build_counter_kdf_mech()
+            premise = _read_source_premise(
+                rs, keys[-1], seal=base_seal, label=label, mechanism=mechanism
+            )
+            asked = {
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                CKA_VALUE_LEN: 32,
+                CKA_TOKEN: False,
+                CKA_LABEL: label,
+                **_seal_attrs("both"),
+            }
+            rv, child = _derive_raw(rs, 0, keys[-1], asked, mech_param=param)
+            if rv != CKR_OK:
+                _handle_refused_permitted_derive(rs, rv, child, label=label, mechanism=mechanism)
+            keys.append(child)
+            _run_success_checks(
+                rs,
+                child,
+                label=label,
+                mechanism=mechanism,
+                premises=[premise],
+                expected=_SEAL_FLAG_PAIRS["both"],
+                exact=True,
+                fallback_accepted_invalid=False,
+                check_wrap=False,
+            )
+        finally:
+            for key in keys:
+                destroy_quietly(rs.raw, rs.sh, key)
 
 
 # ---------------------------------------------------------------------------
