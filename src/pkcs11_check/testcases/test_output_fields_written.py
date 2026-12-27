@@ -69,12 +69,17 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_CLOCK_ON_TOKEN,
+    CKF_ENCRYPT,
     CKF_TOKEN_INITIALIZED,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
+    CKM_AES_CFB8,
+    CKM_AES_CFB64,
+    CKM_AES_CFB128,
     CKM_AES_CMAC,
     CKM_AES_ECB,
     CKM_AES_KEY_GEN,
+    CKM_AES_OFB,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDSA,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
@@ -92,12 +97,14 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._usable_sizes import AES, EC, RSA, normal_size
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_refusal,
     gen_aes_key_or_xfail,
     gen_nist_keypair_or_xfail,
     skip_unless_generate_random_supported,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -700,6 +707,13 @@ def _cipher(rs: Any, candidates: Sequence[tuple[str, int]]) -> Any:
 
 _CIPHERS = (("AES_ECB", CKM_AES_ECB), ("AES_CBC", CKM_AES_CBC), ("AES_CBC_PAD", CKM_AES_CBC_PAD))
 
+_STREAM_MODES = {
+    "AES_OFB": CKM_AES_OFB,
+    "AES_CFB8": CKM_AES_CFB8,
+    "AES_CFB64": CKM_AES_CFB64,
+    "AES_CFB128": CKM_AES_CFB128,
+}
+
 
 @contextmanager
 def _signing_key(rs: Any) -> Iterator[tuple[int, int, bool]]:
@@ -773,6 +787,46 @@ class TestLengthOutputsWritten:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("name", list(_STREAM_MODES))
+    def test_encrypt_lengths_of_a_stream_mode(self, p11_raw_session: Any, name: str) -> None:
+        """OFB and CFB take data of any length and return as much, also for a part of a block."""
+        rs = p11_raw_session
+        mechanism = _STREAM_MODES[name]
+        skip_unless_mechanism_flag(rs, mechanism, int(CKF_ENCRYPT))
+        mech = mech_bytes(mechanism, bytes(16))
+        key = gen_aes_key_or_xfail(rs, 128)
+        data = (c_ubyte * 20)()
+        written: list[int] = []
+
+        def encrypt(out: Any, length: Any) -> int:
+            rv = int(rs.raw.C_Encrypt(rs.sh, data, len(data), out, length))
+            if rv == CKR_OK and out is not None:
+                written.append(int(length._obj.value))
+            return rv
+
+        try:
+            _check_lengths(
+                "C_Encrypt",
+                lambda: judge_valid_start(
+                    rs,
+                    rs.raw.C_EncryptInit(rs.sh, mech.byref(), key),
+                    "C_EncryptInit",
+                    mechanism,
+                ),
+                encrypt,
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        if set(written) != {len(data)}:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=f"C_Encrypt(CKM_{name}): length of the output",
+                operation="C_Encrypt",
+                mechanism=f"CKM_{name}",
+                summary=f"CKM_{name} made {written} bytes from {len(data)}, not as many",
+            )
 
     def test_sign_lengths(self, p11_raw_session: Any) -> None:
         """C_Sign sets the output length for a size query and a real call."""
