@@ -35,7 +35,7 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, decode_dss_signature
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -47,6 +47,8 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
     CKA_VERIFY,
+    CKF_VERIFY,
+    CKM_EDDSA,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
@@ -58,19 +60,25 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._eddsa_public_key import (
+    import_eddsa_public_key_with_supported_encoding,
+    select_eddsa_public_key_profile,
+    verify_eddsa_signature_with_supported_params,
+)
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_on_no_curve import (
     ECDSA_DIGEST,
     use_key_on_no_curve,
     verify_ecdsa,
 )
-from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, require_import
+from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, judge_valid_start, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     ec_public_key_binding_defect,
     gen_ec_keypair_or_xfail,
     import_ec_public_key_negotiated,
     skip_unless_create_object_supported,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.security
@@ -440,3 +448,89 @@ class TestMalformedECPoint:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
+
+    def test_ed25519_point_that_does_not_exist(self, p11_raw_session: Any) -> None:
+        """An Ed25519 public key with y = 2: no x fits, so it does not decode (RFC 8032, 5.1.3).
+
+        As above, taking it at import is only a deviation, unless it verifies a signature. The
+        genuine key is used first, and its signature is what the bad key gets.
+        """
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_EDDSA, int(CKF_VERIFY))
+        skip_unless_create_object_supported(rs)
+        private = ed25519.Ed25519PrivateKey.generate()
+        genuine = private.public_key().public_bytes_raw()
+        curve = encode_named_curve_parameters("ed25519")
+        signed = {"message": b"message", "signature": private.sign(b"message")}
+        label = "Ed25519 public key with a y that has no x"
+
+        def verify(public_key: bytes) -> bool:
+            handle = import_eddsa_public_key_with_supported_encoding(
+                rs.raw, rs.sh, ec_params=curve, public_key=public_key, attrs={CKA_VERIFY: True}
+            )
+            try:
+                return verify_eddsa_signature_with_supported_params(
+                    rs.raw, rs.sh, public_key_handle=handle, ec_params=curve, **signed
+                )
+            finally:
+                destroy_quietly(rs.raw, rs.sh, handle)
+
+        try:
+            select_eddsa_public_key_profile(
+                rs.raw, rs.sh, ec_params=curve, public_key=genuine, **signed
+            )
+            works = verify(genuine)
+        except CkrAssertionError as exc:
+            if exc.rv in (CKR_CURVE_NOT_SUPPORTED, CKR_DOMAIN_PARAMS_INVALID):
+                pytest.skip(f"Ed25519 not supported: {ckr_name(exc.rv)}")
+            if exc.operation == "C_VerifyInit":
+                judge_valid_start(rs, exc.rv, "C_VerifyInit", CKM_EDDSA)
+            classify_rv_validity_or_none(
+                exc.rv, label=f"{label}: genuine key", operation=str(exc.operation)
+            )
+            works = False
+        if not works:
+            xfail_as(
+                "not_operational",
+                label=f"{label}: the genuine key does not verify its signature",
+                operation="C_Verify",
+                mechanism="CKM_EDDSA",
+            )
+
+        answer = "CKR_SIGNATURE_INVALID"
+        try:
+            verified = verify((2).to_bytes(32, "little"))
+        except CkrAssertionError as exc:
+            if exc.operation == "C_CreateObject":
+                classify_negative_rv(
+                    exc.rv, _BAD_POINT_RVS, label=label, kind="crypto", operation="C_CreateObject"
+                )
+                return
+            if exc.rv == CKR_PUBLIC_KEY_INVALID:
+                compliance.note(
+                    f"{label}: accepted, then refused at {exc.operation} with "
+                    "CKR_PUBLIC_KEY_INVALID",
+                    compliance.ComplianceLevel.STANDARD,
+                )
+                return
+            classify_rv_validity_or_none(
+                exc.rv, label=f"{label}: verify", operation=str(exc.operation)
+            )
+            verified, answer = False, ckr_name(exc.rv)
+        if verified:
+            fail_as(
+                "accepted_invalid",
+                kind="crypto",
+                label=f"{label}: the imported object verified a signature",
+                operation="C_Verify",
+                mechanism="CKM_EDDSA",
+                actual=CKR_OK,
+            )
+        xfail_as(
+            "honest_deviation",
+            kind="crypto",
+            label=f"{label}: accepted at import",
+            operation="C_CreateObject",
+            actual=CKR_OK,
+            summary=f"{label}: accepted at import; verify then gave {answer}",
+        )

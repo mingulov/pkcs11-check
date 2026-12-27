@@ -15,7 +15,12 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
-from pkcs11_check.raw.recipes import destroy_quietly, import_secret_key
+from pkcs11_check.raw.recipes import (
+    cut_short,
+    destroy_quietly,
+    import_secret_key,
+    unwrap_key,
+)
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -37,9 +42,11 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKA_VALUE,
     CKA_WRAP,
+    CKF_UNWRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM_AES_KEY_WRAP,
+    CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -63,8 +70,11 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
+from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._oaep import Oaep, with_usable_oaep
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
-from pkcs11_check.testcases._well_formed import require_import
+from pkcs11_check.testcases._well_formed import judge_valid_start, require_import
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_WRAP, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import make_bool_attr_overlong
 from pkcs11_check.testcases.ckr._object_policy import _find_all
@@ -74,6 +84,8 @@ from pkcs11_check.testcases.conftest import (
     classify_policy_enforcement,
     classify_refusal,
     gen_aes_key_or_xfail,
+    gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.access
@@ -924,6 +936,55 @@ class TestUnwrapKeyErrors:
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, unwrap_key)
+
+    @pytest.mark.parametrize("change", [-1, 1])
+    def test_oaep_blob_of_a_wrong_length(self, p11_raw_session: Any, change: int) -> None:
+        """An OAEP blob is as long as the modulus (RFC 8017, 7.1.2): one byte less or more is not.
+
+        The host wraps, and the genuine blob is unwrapped first.
+        """
+        rs = p11_raw_session
+        mechanism = int(CKM_RSA_PKCS_OAEP)
+        skip_unless_mechanism_flag(rs, mechanism, CKF_UNWRAP)
+        public, private = gen_rsa_keypair_or_xfail(
+            rs, 2048, KeyUse.WRAP, public_attrs={CKA_WRAP: True}, private_attrs={CKA_UNWRAP: True}
+        )
+        attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
+
+        def unwrap(blob: bytes, oaep: Oaep) -> None:
+            key = unwrap_key(rs.raw, rs.sh, private, blob, mechanism, attrs, mech_param=oaep.packed)
+            destroy_quietly(rs.raw, rs.sh, key)
+
+        try:
+            host_key = read_rsa_public_key_or_xfail(rs, public, label="public key to wrap with")
+
+            def wrapped(oaep: Oaep) -> bytes:
+                return host_key.encrypt(bytes(range(16)), oaep.padding)
+
+            try:
+                oaep, _ = with_usable_oaep(
+                    lambda each: unwrap(wrapped(each), each), asked="unwrapping an AES key"
+                )
+            except CkrAssertionError as exc:
+                judge_valid_start(rs, exc.rv, "C_UnwrapKey", mechanism)
+                raise
+            blob = wrapped(oaep)
+            rv = int(CKR_OK)
+            try:
+                unwrap(cut_short(blob, len(blob) - 1) if change < 0 else blob + b"\x00", oaep)
+            except CkrAssertionError as exc:
+                rv = exc.rv
+            classify_negative_rv(
+                rv,
+                (CKR_WRAPPED_KEY_LEN_RANGE, CKR_WRAPPED_KEY_INVALID),
+                label=f"C_UnwrapKey(CKM_RSA_PKCS_OAEP) of a blob with {change:+d} byte",
+                kind="crypto",
+                operation="C_UnwrapKey",
+                mechanism="CKM_RSA_PKCS_OAEP",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, public)
+            destroy_quietly(rs.raw, rs.sh, private)
 
     def test_unwrap_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
         """C_UnwrapKey must reject CK_ULONG-sized CKA_TOKEN template value."""

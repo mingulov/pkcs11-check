@@ -700,6 +700,28 @@ class TestWrongKeyType:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
 
+    def test_aes_cmac_with_rsa_key_rejected(self, p11_raw_session: RawSession) -> None:
+        """CKM_AES_CMAC takes only CKK_AES. An AES key is tried too, so that a refusal counts."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, "AES_CMAC", int(CKF_SIGN))
+        handles = [*gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)]
+        try:
+            handles.append(gen_aes_key_or_xfail(rs, attrs={CKA_SIGN: True}))
+            rv = _sign_with(rs, handles[1], CKM_AES_CMAC)
+            classify_refusal(
+                rv,
+                (CKR_KEY_TYPE_INCONSISTENT,),
+                label="C_SignInit(CKM_AES_CMAC, RSA_priv)",
+                kind="crypto",
+                operation="C_SignInit",
+                mechanism="CKM_AES_CMAC",
+            )
+            rv = _sign_with(rs, handles[2], CKM_AES_CMAC)
+            judge_valid_start(rs, rv, "C_SignInit", CKM_AES_CMAC)
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
+
     def test_aes_ecb_with_ec_key_rejected(self, p11_raw_session: RawSession) -> None:
         """CKM_AES_ECB with an EC private key must fail EncryptInit."""
         rs = p11_raw_session

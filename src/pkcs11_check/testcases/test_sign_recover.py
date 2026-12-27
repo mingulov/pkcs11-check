@@ -62,6 +62,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -77,6 +78,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
     classify_policy_enforcement,
+    classify_refusal,
     has_function,
     skip_if_not_implemented,
     skip_unless_mechanism_flag,
@@ -735,3 +737,32 @@ def test_key_without_the_recover_permission(p11_raw_session: Any, function: str)
     finally:
         for handle in handles:
             destroy_quietly(rs.raw, rs.sh, handle)
+
+
+@pytest.mark.parametrize("function", ["C_SignRecoverInit", "C_VerifyRecoverInit"])
+def test_recover_with_the_other_half_of_the_pair(p11_raw_session: Any, function: str) -> None:
+    """A public key signs nothing, and a private key has no CKA_VERIFY_RECOVER."""
+    rs = p11_raw_session
+    signs = function == "C_SignRecoverInit"
+    flag = CKF_SIGN_RECOVER if signs else CKF_VERIFY_RECOVER
+    skip_unless_mechanism_flag(rs, "RSA_X_509", flag)
+    if not has_function(rs, function):
+        skip_without_function(rs, function, CKM_RSA_X_509, flag)
+    public, private = gen_rsa_keypair(rs.raw, rs.sh, 2048, usage=RSAUsage.RECOVER)
+    right, wrong = (private, public) if signs else (public, private)
+    mech = mech_simple(CKM_RSA_X_509)
+    try:
+        rv = int(getattr(rs.raw, function)(rs.sh, mech.byref(), wrong))
+        classify_refusal(
+            rv,
+            (CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_KEY_TYPE_INCONSISTENT),
+            label=f"{function} with a {'public' if signs else 'private'} key",
+            kind="policy",
+            operation=function,
+            mechanism="CKM_RSA_X_509",
+        )
+        rv = int(getattr(rs.raw, function)(rs.sh, mech.byref(), right))
+        judge_valid_start(rs, rv, function, CKM_RSA_X_509)
+    finally:
+        destroy_quietly(rs.raw, rs.sh, public)
+        destroy_quietly(rs.raw, rs.sh, private)
