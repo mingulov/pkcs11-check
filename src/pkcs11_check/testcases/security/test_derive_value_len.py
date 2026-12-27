@@ -1,9 +1,10 @@
-"""``C_DeriveKey`` with a huge ``CKA_VALUE_LEN``.
+"""``C_DeriveKey`` with a ``CKA_VALUE_LEN`` that the derivation cannot give.
 
 PKCS#11 v3.2 gives every derivation here a bounded output: a hash derivation and a
 concatenation return an error when the requested key needs more bytes than they can give
-(sections 6.20.5 and 6.43), ECDH takes the key from the shared secret (6.3.18), and HKDF
-stops at 255 hash lengths (RFC 5869 section 2.3). So a huge length must be refused.
+(sections 6.20.5 and 6.43), ECDH only truncates the shared secret (6.3.17), and HKDF stops at
+255 hash lengths (RFC 5869 section 2.3). So a huge length must be refused, and by all but HKDF
+also one that is just longer than their longest result.
 
 A refusal with a code that fits passes, another standard code is a deviation (xfail) and
 an undefined code fails. ``CKR_OK`` means the module made a key of some other length
@@ -47,6 +48,18 @@ _MECHANISMS = (
     "CONCATENATE_BASE_AND_DATA",
     "HKDF_DERIVE",
 )
+#: One byte more than the shared secret of P-521, the longest result of the bounded ones.
+_TOO_LONG = 67
+_CASES = [
+    pytest.param(mechanism, length, id=f"{mechanism}-{name}")
+    for mechanism in _MECHANISMS
+    for name, length in (
+        ("ulong_max", int(_CK_ULONG_MAX)),
+        ("2gib", 1 << 31),
+        ("67_bytes", _TOO_LONG),
+    )
+    if (mechanism, length) != ("HKDF_DERIVE", _TOO_LONG)
+]
 # The codes security/test_secret_key_value_len.py takes for an oversized length.
 _REFUSALS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -60,11 +73,7 @@ _REFUSALS = (
 )
 
 
-@pytest.mark.parametrize(
-    "value_len",
-    [pytest.param(int(_CK_ULONG_MAX), id="ulong_max"), pytest.param(1 << 31, id="2gib")],
-)
-@pytest.mark.parametrize("mechanism", _MECHANISMS)
+@pytest.mark.parametrize(("mechanism", "value_len"), _CASES)
 def test_derive_with_huge_value_len(
     p11_raw_session: Any, p11_config: Any, mechanism: str, value_len: int
 ) -> None:

@@ -77,7 +77,7 @@ def test_wrap_template_missing_readback_still_fails_on_successful_wrap(
     monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(gaps_case, "gen_aes_key_or_xfail", lambda *_a, **_k: next(_targets))
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
-    _targets = iter([901, 902])
+    _targets = iter([901, 902, 903])
 
     with pytest.raises(Failed) as excinfo:
         gaps_case.TestTemplateConstraintAttributes().test_wrap_template_enforces_target_attributes(
@@ -88,7 +88,29 @@ def test_wrap_template_missing_readback_still_fails_on_successful_wrap(
     records = C.get_records()
     assert records[0].reason == "honest_deviation"
     assert records[-1].reason == "self_contradiction"
-    assert raw.wrap_calls == 3  # the accepted length query is followed by the wrap
+    assert raw.wrap_calls == 5  # the accepted length query of both targets is followed by the wrap
+
+
+class _WrapsAnEmptyLabel(_WrapTemplateRaw):
+    """Compares the label with the template only if there is one to compare."""
+
+    def C_WrapKey(self, sh: int, mech: Any, wrapping: int, target: int, out: Any, n: Any) -> int:  # noqa: N802
+        if target == 902:
+            return int(CKR_TEMPLATE_INCONSISTENT)
+        return super().C_WrapKey(sh, mech, wrapping, target, out, n)
+
+
+def test_a_key_with_an_empty_label_does_not_match_the_wrap_template(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rs = _session(mechanisms={"AES_KEY_GEN", "AES_KEY_WRAP"}, raw=_WrapsAnEmptyLabel())
+    targets = iter([901, 902, 903])
+    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {})
+    monkeypatch.setattr(gaps_case, "gen_aes_key_or_xfail", lambda *_a, **_k: next(targets))
+    monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
+    test = gaps_case.TestTemplateConstraintAttributes()
+    with pytest.raises(Failed, match="an empty label"):
+        test.test_wrap_template_enforces_target_attributes(rs)
 
 
 class _UnwrapTemplateRaw:

@@ -124,6 +124,7 @@ FIRST = Text(bytes(range(0x10, 0x1C)), b"first header", b"the first message of a
 SECOND = Text(
     bytes(range(0x40, 0x4C)), b"another, longer header", b"the second one, with 39 bytes of text.."
 )
+EMPTY = Text(bytes(range(0x70, 0x7C)), b"a header alone", b"")
 
 
 class Message(NamedTuple):
@@ -419,6 +420,20 @@ def test_second_message_of_an_operation(
             operation.must_be_right(answer, first, f"first {way.name}ed message")
             answer = operation.one(second)
             operation.must_be_right(answer, second, f"second {way.name}ed message of one operation")
+
+
+@_CASES
+@_WAYS
+def test_an_empty_message(
+    p11_module_session: RawSession, case: generated_iv.AeadCase, way: Way
+) -> None:
+    """A message without text still has a tag, which protects its associated data."""
+    with _ready(p11_module_session, case, way, FIRST, EMPTY) as (operation, (first, empty)):
+        with operation.started():
+            answer = operation.one(first)
+            operation.must_be_right(answer, first, f"{way.name}ed message")
+            answer = operation.one(empty)
+            operation.must_be_right(answer, empty, f"{way.name}ed message without text")
 
 
 @_CASES

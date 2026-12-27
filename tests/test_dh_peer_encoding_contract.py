@@ -693,6 +693,64 @@ def test_malformed_leg_skips_without_mechanism(method: str, _peer_attr: str) -> 
     assert fake.create_calls == []
 
 
+# --- values outside of 2 to p - 2 ---------------------------------------------
+
+
+class _RangeRaw(_PeerEncodingRaw):
+    """Refuses the values outside of the range, with ``refusal``."""
+
+    refusal = _PARAM_INVALID
+
+    def C_DeriveKey(self, _sh: int, mech: Any, *args: Any) -> int:  # noqa: N802
+        value = int.from_bytes(_decode_mech_param(mech)[1], "big")
+        if not 2 <= value <= int.from_bytes(dh_case.DH_PRIME_2048, "big") - 2:
+            self.derive_rv = None if self.refusal == _OK else self.refusal
+        return super().C_DeriveKey(_sh, mech, *args)
+
+
+_PEERS = dh_case._OUT_OF_RANGE_PEERS
+
+
+def _run_out_of_range(fake: _PeerEncodingRaw, name: str, **kwargs: Any) -> None:
+    session = _rs(fake, **kwargs)
+    session.has_mechanism_flag = lambda *_args: True
+    dh_case.TestDHPeerEncoding().test_dh_peer_out_of_range(session, _PEERS[name])
+
+
+@pytest.mark.parametrize("name", _PEERS)
+def test_a_value_out_of_range_is_judged(name: str) -> None:
+    fake = _RangeRaw()
+    _run_out_of_range(fake, name)
+    assert C.get_records() == [] and fake.objects == {}
+    assert [call["peer"] for call in fake.derive_calls][1:] == [_PEERS[name]]
+
+    fake = _RangeRaw()
+    fake.refusal = _OK
+    _assert_fails(_run_out_of_range, fake, name)
+    _assert_fail_record("accepted_invalid", None)
+    assert fake.objects == {}
+
+
+def test_a_value_out_of_range_with_another_code_is_a_deviation() -> None:
+    fake = _RangeRaw()
+    fake.refusal = _CLEAN_REFUSAL
+    assert_xfails(_run_out_of_range, fake, "zero")
+    _assert_xfail_record("nonspec_reject")
+
+
+def test_a_module_that_refuses_every_value_is_not_right() -> None:
+    fake = _RangeRaw()
+    fake.derive_rv = _PARAM_INVALID
+    assert_xfails(_run_out_of_range, fake, "p")
+    _assert_xfail_record("not_operational")
+
+
+def test_no_dh_no_out_of_range_value() -> None:
+    fake = _RangeRaw()
+    assert_skips(_run_out_of_range, fake, "p", mechanisms=False)
+    assert fake.create_calls == []
+
+
 # --- evidence hygiene --------------------------------------------------------
 
 

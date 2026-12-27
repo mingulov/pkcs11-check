@@ -37,6 +37,8 @@ _WAYS = {
     "create": "C_CreateObject",
     "unwrap": "C_UnwrapKey",
     "derive": "C_DeriveKey",
+    "encapsulate": "C_EncapsulateKey",
+    "decapsulate": "C_DecapsulateKey",
 }
 _TRUSTED = int(CKA_TRUSTED)
 
@@ -91,6 +93,20 @@ class _Module(ObjectStore):
         self.derived_from = self.objects[args[2]]
         return self.add(parse(args[3], args[4]), args[5], "C_DeriveKey")
 
+    def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
+        for template, handle in ((args[2:4], args[6]), (args[4:6], args[7])):
+            self.add(parse(*template), handle, "C_GenerateKeyPair")
+        return int(CKR_OK)
+
+    def C_EncapsulateKey(self, *args: Any) -> int:  # noqa: N802
+        if args[5] is None:
+            args[6]._obj.value = 1088
+            return int(CKR_OK)
+        return self.add(parse(args[3], args[4]), args[7], "C_EncapsulateKey")
+
+    def C_DecapsulateKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(args[3], args[4]), args[7], "C_DecapsulateKey")
+
 
 def _run(fault: str, way: str, module: _Module | None = None, **changes: Any) -> None:
     C.clear()
@@ -114,7 +130,7 @@ def test_correct_module_passes(way: str) -> None:
     assert not C.get_records()
 
 
-@pytest.mark.parametrize("way", ["copy", "unwrap", "derive"])
+@pytest.mark.parametrize("way", ["copy", "unwrap", "derive", "encapsulate", "decapsulate"])
 def test_missing_function_is_skipped(way: str) -> None:
     assert_skips(_run, "not_supported", way, match="CKA_TRUSTED was not tested .* not supported")
 
@@ -149,7 +165,7 @@ def test_refused_wrapping_is_no_verdict_on_unwrapping() -> None:
         _run("wrap_refused", "unwrap")
     (record,) = C.get_records()
     assert record.operation == "C_WrapKey"
-    assert "CKA_TRUSTED was not tested for C_UnwrapKey" in str(record.summary)
+    assert "C_UnwrapKey was not tested" in str(record.summary)
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_ENCRYPTED_DATA_INVALID
+from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL, CKR_ENCRYPTED_DATA_INVALID
 from pkcs11_check.testcases._operability import Operability, OperabilityResult
 from pkcs11_check.testcases.wycheproof import test_wycheproof_chacha as chacha
 
@@ -143,3 +143,36 @@ def test_chacha_plain_decrypt_error_propagates(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(TypeError, match="binding bug"):
         chacha.test_chacha20_poly1305(_ChaChaSession(), vec_id, vec)
+
+
+def _asks_for_the_size_of_the_ciphertext(vec: dict[str, Any]) -> Any:
+    """PKCS#11 v3.2, 5.2: a module may refuse a buffer that only the plaintext fits exactly."""
+
+    def decrypt(*args: Any, output_size_hint: int = 0, **_kwargs: Any) -> bytes:
+        if 0 < output_size_hint < len(args[4]):
+            raise CkrAssertionError("small", int(CKR_BUFFER_TOO_SMALL), "C_Decrypt")
+        return bytes.fromhex(vec["msg"])
+
+    return decrypt
+
+
+def test_the_buffer_is_as_long_as_the_ciphertext(monkeypatch: pytest.MonkeyPatch) -> None:
+    vec_id, vec = _first("valid")
+    monkeypatch.setattr(chacha, "import_secret_key_negotiated", _handle)
+    monkeypatch.setattr(chacha, "decrypt_single", _asks_for_the_size_of_the_ciphertext(vec))
+    monkeypatch.setattr(chacha, "destroy_quietly", lambda *_a: None)
+
+    chacha.test_chacha20_poly1305(_ChaChaSession(), vec_id, vec)
+
+
+def test_the_operability_check_gives_such_a_buffer_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    vec = chacha._CHACHA_CANONICAL_VECTOR
+    if vec is None:
+        pytest.skip("no vectors")
+    monkeypatch.setattr(chacha, "import_secret_key_negotiated", _handle)
+    monkeypatch.setattr(chacha, "decrypt_single", _asks_for_the_size_of_the_ciphertext(vec))
+    monkeypatch.setattr(chacha, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(chacha, "probe_operability", lambda _key, probe: probe())
+
+    result = chacha._chacha_decrypt_operability(_ChaChaSession())
+    assert result.status is Operability.OPERATIONAL, result.detail

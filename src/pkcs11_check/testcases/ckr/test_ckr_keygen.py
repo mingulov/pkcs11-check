@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_bytes,
@@ -20,10 +21,12 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKA_ALWAYS_SENSITIVE,
     CKA_CLASS,
     CKA_DECAPSULATE,
     CKA_DECRYPT,
@@ -33,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_MODULUS_BITS,
+    CKA_NEVER_EXTRACTABLE,
     CKA_PARAMETER_SET,
     CKA_PRIVATE,
     CKA_PUBLIC_EXPONENT,
@@ -57,18 +61,25 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKP_ML_DSA_65,
     CKP_ML_KEM_768,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
-from pkcs11_check.testcases._usable_sizes import AES, EC, normal_size
+from pkcs11_check.testcases._usable_sizes import AES, EC, gen_aes_key, normal_size
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_KEYGEN, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_bool_attr_overlong,
     make_ulong_attr_with_length,
 )
-from pkcs11_check.testcases.conftest import assert_correct, classify_negative_rv
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    classify_negative_rv,
+    classify_refusal,
+    gen_aes_key_or_xfail,
+    skip_unless_mechanism,
+)
 
 pytestmark = pytest.mark.access
 
@@ -84,6 +95,13 @@ def _rsa_public(bits: int) -> Any:
     return template(
         attr_ulong(CKA_MODULUS_BITS, bits), attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01")
     )
+
+
+# In the private template the standard forbids the attribute whatever its length is.
+_PARAMETER_SET_REFUSALS = {
+    "public": TEMPLATE_ERRORS,
+    "private": (*TEMPLATE_ERRORS, CKR_ATTRIBUTE_READ_ONLY),
+}
 
 
 class TestGenerateKeyErrors:
@@ -265,6 +283,53 @@ class TestGenerateKeyErrors:
             # Some modules accept this - it's a spec grey area
         else:
             assert_ckr(exp, rv, ckr_strict)
+
+    @pytest.mark.parametrize(
+        ("history", "now", "value"),
+        [
+            pytest.param(CKA_ALWAYS_SENSITIVE, CKA_SENSITIVE, False, id="always-sensitive"),
+            pytest.param(CKA_NEVER_EXTRACTABLE, CKA_EXTRACTABLE, True, id="never-extractable"),
+        ],
+    )
+    def test_history_attribute_in_template(
+        self, p11_raw_session: Any, history: int, now: int, value: bool
+    ) -> None:
+        """The template claims a history that the new key does not have.
+
+        Table 13, footnote 4: "MUST not be specified when object is generated". A module that
+        ignores the claim deviates, and one that repeats it makes a key that contradicts itself.
+        """
+        rs = p11_raw_session
+        skip_unless_mechanism(rs, "AES_KEY_GEN")
+        plain = {CKA_TOKEN: False, now: value}
+        # The same request without the claim: a refusal of this one would prove nothing.
+        destroy_quietly(rs.raw, rs.sh, gen_aes_key_or_xfail(rs, 128, attrs=plain))
+        name = ATTR_NAMES[int(history)]
+        label = f"C_GenerateKey with {name}=TRUE in the template"
+        try:
+            key = gen_aes_key(rs.raw, rs.sh, 128, attrs={**plain, history: True})
+        except CkrAssertionError as exc:
+            classify_refusal(exc.rv, label=label, operation="C_GenerateKey")
+            return
+        try:
+            claimed = read_or_none(rs.raw, rs.sh, key, history)
+            true_now = read_or_none(rs.raw, rs.sh, key, now)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        contradicts = claimed == b"\x01" and true_now == bytes([value])
+        classify(
+            "self_contradiction" if contradicts else "honest_deviation",
+            kind="metadata",
+            label=label,
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+            expected=CKR_ATTRIBUTE_READ_ONLY,
+            actual=CKR_OK,
+            summary=f"{label} returned CKR_OK, and the key says {name}=TRUE although it has "
+            f"{ATTR_NAMES[int(now)]}={str(value).upper()}"
+            if contradicts
+            else f"{label} returned CKR_OK, but the template must not have this attribute",
+        )
 
     def test_token_bool_overlong_length(self, p11_raw_session: Any) -> None:
         """C_GenerateKey must reject CK_ULONG-sized CKA_TOKEN template value."""
@@ -739,9 +804,9 @@ class TestGenerateKeyPairErrors:
         # NOTE (fw#117): no CKA_SENSITIVE request -- the keys are only
         # destroyed, never read, so the token chooses sensitivity. Asking
         # FALSE fails on always-sensitive modules (cf. fe177ee8).
+        # The standard forbids CKA_PARAMETER_SET in the private template (footnote 4).
         control_priv_tmpl = template(
             attr_bool(CKA_DECAPSULATE, True),
-            attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_EXTRACTABLE, False),
         )
@@ -774,16 +839,17 @@ class TestGenerateKeyPairErrors:
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             attr_bool(CKA_TOKEN, False),
         )
-        priv_tmpl = template(
+        private = [
             attr_bool(CKA_DECAPSULATE, True),
-            attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_EXTRACTABLE, False),
-        )
+        ]
         if malformed_template == "public":
+            priv_tmpl = template(*private)
             _storage = make_ulong_attr_with_length(pub_tmpl, 1, CKP_ML_KEM_768, attr_len)
         else:
-            _storage = make_ulong_attr_with_length(priv_tmpl, 1, CKP_ML_KEM_768, attr_len)
+            priv_tmpl = template(attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768), *private)
+            _storage = make_ulong_attr_with_length(priv_tmpl, 0, CKP_ML_KEM_768, attr_len)
 
         pub = CK_OBJECT_HANDLE(0)
         priv = CK_OBJECT_HANDLE(0)
@@ -802,7 +868,7 @@ class TestGenerateKeyPairErrors:
             destroy_quietly(rs.raw, rs.sh, priv.value)
         classify_negative_rv(
             rv,
-            TEMPLATE_ERRORS,
+            _PARAMETER_SET_REFUSALS[malformed_template],
             label=(
                 f"ML-KEM C_GenerateKeyPair with {case_name} {malformed_template} "
                 "CKA_PARAMETER_SET CK_ULONG attribute"
@@ -840,9 +906,9 @@ class TestGenerateKeyPairErrors:
         # NOTE (fw#117): no CKA_SENSITIVE request -- the keys are only
         # destroyed, never read, so the token chooses sensitivity. Asking
         # FALSE fails on always-sensitive modules (cf. fe177ee8).
+        # The standard forbids CKA_PARAMETER_SET in the private template (footnote 4).
         control_priv_tmpl = template(
             attr_bool(CKA_SIGN, True),
-            attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_EXTRACTABLE, False),
         )
@@ -875,16 +941,17 @@ class TestGenerateKeyPairErrors:
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
             attr_bool(CKA_TOKEN, False),
         )
-        priv_tmpl = template(
+        private = [
             attr_bool(CKA_SIGN, True),
-            attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_EXTRACTABLE, False),
-        )
+        ]
         if malformed_template == "public":
+            priv_tmpl = template(*private)
             _storage = make_ulong_attr_with_length(pub_tmpl, 1, CKP_ML_DSA_65, attr_len)
         else:
-            _storage = make_ulong_attr_with_length(priv_tmpl, 1, CKP_ML_DSA_65, attr_len)
+            priv_tmpl = template(attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65), *private)
+            _storage = make_ulong_attr_with_length(priv_tmpl, 0, CKP_ML_DSA_65, attr_len)
 
         pub = CK_OBJECT_HANDLE(0)
         priv = CK_OBJECT_HANDLE(0)
@@ -903,7 +970,7 @@ class TestGenerateKeyPairErrors:
             destroy_quietly(rs.raw, rs.sh, priv.value)
         classify_negative_rv(
             rv,
-            TEMPLATE_ERRORS,
+            _PARAMETER_SET_REFUSALS[malformed_template],
             label=(
                 f"ML-DSA C_GenerateKeyPair with {case_name} {malformed_template} "
                 "CKA_PARAMETER_SET CK_ULONG attribute"

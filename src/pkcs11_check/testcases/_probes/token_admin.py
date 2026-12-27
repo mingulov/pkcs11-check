@@ -256,6 +256,7 @@ _PROVISIONING_STEP_OPERATIONS = {
     "setup:so_login": "C_Login",
     "setup:login": "C_Login",
     "setup:init_pin": "C_InitPIN",
+    "init_pin": "C_InitPIN",
 }
 
 _ASSUMPTION_OPERATIONS = {
@@ -731,6 +732,17 @@ def _burn_attempts(
             break
 
 
+def _init_pin_and_login(ctx: ProbeContext, slot: int, sh: int) -> None:
+    """The SO, who is logged in, sets the user PIN again; then the flags and a user login."""
+    rv = int(ctx.raw.C_InitPIN(sh, _buf(TEST_USER_PIN_2), len(TEST_USER_PIN_2)))
+    _step("init_pin", rv)
+    if rv != int(CKR_OK):
+        return
+    _step("logout:so", int(ctx.raw.C_Logout(sh)))
+    _snapshot(ctx, slot, "init-pin")
+    _step("login:user:new", _login(ctx, sh, "user", TEST_USER_PIN_2))
+
+
 def _qc11a_burn(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     role = str(extra["role"])
     attempts = int(extra["attempts"])
@@ -767,6 +779,8 @@ def _qc11a_burn(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         other = "so" if role == "user" else "user"
         orv = _login(ctx, sh, other, TEST_SO_PIN if other == "so" else TEST_USER_PIN)
         _step(f"login:{other}:correct", orv)
+        if extra.get("then_unlock") and orv == int(CKR_OK):
+            _init_pin_and_login(ctx, slot, sh)
     _info_rv, flags_end, _, _, _, _ = _token_info(ctx, slot)
     if _info_rv != int(CKR_OK):
         _step("snapshot:final", _info_rv)

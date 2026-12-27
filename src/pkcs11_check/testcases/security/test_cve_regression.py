@@ -95,6 +95,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid, valid_key_inside
+from pkcs11_check.testcases._key_on_no_curve import use_key_on_no_curve
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair, with_usable_curve
 from pkcs11_check.testcases._login_state import judge_logout, skip_if_open_to_all
 from pkcs11_check.testcases._own_objects import new_label
@@ -1208,9 +1209,13 @@ class TestInvalidECCurve:
                     CKA_TOKEN: False,
                 },
             )
-            destroy_quietly(rs.raw, rs.sh, obj)
         except CkrAssertionError as exc:
             reject_exc = exc
+        else:
+            try:  # a module that did not look at the curve may crash only here
+                use_key_on_no_curve(rs, obj, label="EC public key with invalid curve OID")
+            finally:
+                destroy_quietly(rs.raw, rs.sh, obj)
 
         reject_or_classify(
             reject_exc,

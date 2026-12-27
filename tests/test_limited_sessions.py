@@ -273,6 +273,59 @@ def test_unlimited_token_out_of_memory_is_not_a_contradiction(
     assert [record.reason for record in classification.get_records()] == ["nonspec_reject"]
 
 
+@pytest.mark.parametrize("most", [100, 256, 1000])
+def test_the_limit_is_reached_where_the_token_announces_it(
+    monkeypatch: pytest.MonkeyPatch, most: int
+) -> None:
+    token = LimitedToken(most)
+    _pass(monkeypatch, token, "test_session_limit_matches_advertised_maxima")
+    assert token.opens == most
+    assert _only_the_fixture_session_is_open(token)
+
+
+@pytest.mark.parametrize("says", [(20, 20), (300, 300), (300, 0)])
+def test_more_sessions_than_announced_are_a_deviation(
+    monkeypatch: pytest.MonkeyPatch, says: tuple[int, int]
+) -> None:
+    token = LimitedToken(None, says=says)
+    with pytest.raises(pytest.xfail.Exception, match="more sessions than advertised"):
+        _run(monkeypatch, token, "test_session_limit_matches_advertised_maxima")
+    assert _only_the_fixture_session_is_open(token)
+
+
+@pytest.mark.parametrize("says", [(5000, 5000), (0, 0)])
+def test_a_limit_out_of_reach_is_not_tried(
+    monkeypatch: pytest.MonkeyPatch, says: tuple[int, int]
+) -> None:
+    token = LimitedToken(None, says=says)
+    with pytest.raises(pytest.skip.Exception, match="no refusal"):
+        _run(monkeypatch, token, "test_session_limit_matches_advertised_maxima")
+    assert token.opens == 100
+
+
+def test_a_wrong_count_shows_no_early_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = LimitedToken(127, says=(128, 128), refusal=int(CKR_FUNCTION_FAILED))
+    known = token.C_GetTokenInfo
+
+    def counts_nothing(slot: int, info: Any) -> int:
+        rv = known(slot, info)
+        ctypes.cast(info, ctypes.POINTER(CK_TOKEN_INFO)).contents.ulSessionCount = 0
+        ctypes.cast(info, ctypes.POINTER(CK_TOKEN_INFO)).contents.ulRwSessionCount = 0
+        return rv
+
+    monkeypatch.setattr(token, "C_GetTokenInfo", counts_nothing)
+    with pytest.raises(pytest.xfail.Exception, match="does not report correctly"):
+        _run(monkeypatch, token, "test_session_limit_matches_advertised_maxima")
+
+
+def test_a_slow_module_is_not_kept_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tse, "_BEYOND_THE_CAP_SECONDS", -1.0)
+    token = LimitedToken(500)
+    with pytest.raises(pytest.skip.Exception, match="no refusal"):
+        _run(monkeypatch, token, "test_session_limit_matches_advertised_maxima")
+    assert token.opens == 100
+
+
 def test_closed_sessions_that_still_count_fail(monkeypatch: pytest.MonkeyPatch) -> None:
     token = LimitedToken(5, leaks=True)
     with pytest.raises(pytest.fail.Exception, match="closed"):

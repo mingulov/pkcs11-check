@@ -146,6 +146,7 @@ _REASONS = {
         (
             "test_user_countdown_consistent",
             "test_user_lockout_enforced",
+            "test_user_pin_set_after_lockout",
         ),
     ),
     "test_pin.py::TestWrongPIN": (

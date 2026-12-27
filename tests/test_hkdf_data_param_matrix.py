@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Callable, Generator
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,8 +27,10 @@ from pkcs11_check.raw.types_std import (
     CKF_HKDF_SALT_NULL,
     CKK_GENERIC_SECRET,
     CKM_SHA256,
+    CKM_SHA256_HMAC,
     CKM_SHA512,
     CKR_ATTRIBUTE_SENSITIVE,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases import test_hkdf_extended as hkdf
@@ -192,36 +195,6 @@ def test_matrix_prf_sha512(monkeypatch: pytest.MonkeyPatch) -> None:
     assert shape["prf"] == int(CKM_SHA512)
     assert shape["salt"] == b"salt-value"
     assert shape["info"] == b"info-value"
-
-
-def test_hmac_prf_rejected_on_clean_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An HMAC prf mechanism must be cleanly rejected (pass)."""
-
-    def _refuse(*args: Any, **kwargs: Any) -> int:
-        raise CkrAssertionError("rejected", int(CKR_MECHANISM_PARAM_INVALID))
-
-    captured = _stub_harness(monkeypatch, _refuse)
-    hkdf.TestHKDFData().test_hkdf_data_hmac_prf_rejected(_rs())
-
-    assert [rec for rec in C.get_records() if rec.outcome == "fail"] == []
-    assert len(captured) == 1
-    assert captured[0]["prf"] != int(CKM_SHA256)
-    assert captured[0]["prf"] != int(CKM_SHA512)
-
-
-def test_hmac_prf_acceptance_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A module that accepts an HMAC prf fails accepted_invalid."""
-
-    def _accept(*args: Any, **kwargs: Any) -> int:
-        return 33
-
-    _stub_harness(monkeypatch, _accept)
-    with pytest.raises(pytest.fail.Exception):
-        hkdf.TestHKDFData().test_hkdf_data_hmac_prf_rejected(_rs())
-
-    (rec,) = C.get_records()
-    assert rec.reason == "accepted_invalid"
-    assert rec.outcome == "fail"
 
 
 def test_sha512_row_provisions_hash_sized_base_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,3 +405,59 @@ def test_matrix_parameter_refusal_skips_only_the_unsupported_salt_key(
         assert_skips(test, _rs(), case, match="does not support a salt key")
     else:
         assert_xfails(test, _rs(), case)
+
+
+_NO_HMAC = int(CKR_MECHANISM_PARAM_INVALID)
+_TRUE_VALUE = hkdf._hkdf_oracle(
+    hash_mech=CKM_SHA256, ikm=bytes(range(32)), salt=b"salt-value", info=b"info-value", length=32
+)
+
+
+@pytest.mark.parametrize(
+    ("answers", "value", "reason"),
+    [
+        ({CKM_SHA256_HMAC: _NO_HMAC}, _TRUE_VALUE, None),
+        ({CKM_SHA256_HMAC: int(CKR_MECHANISM_INVALID)}, _TRUE_VALUE, "nonspec_reject"),
+        ({}, _TRUE_VALUE, "honest_deviation"),
+        ({}, bytes(32), "wrong_result"),
+        ({CKM_SHA256: _NO_HMAC, CKM_SHA256_HMAC: _NO_HMAC}, _TRUE_VALUE, "not_operational"),
+    ],
+    ids=["right", "other code", "takes the hash", "other value", "refuses all"],
+)
+@pytest.mark.parametrize("name", ["HKDF_DERIVE", "HKDF_DATA"])
+def test_an_hmac_in_the_place_of_the_hash(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    answers: dict[int, int],
+    value: bytes,
+    reason: str | None,
+) -> None:
+    """Both mechanisms have the same parameter, so both get the same verdict."""
+    made: list[int] = [5]
+
+    def derive(*args: Any, mech_param: Any, **_kwargs: Any) -> int:
+        assert args[3] == getattr(hkdf, f"CKM_{name}")
+        hash_mech = _decode_hkdf(mech_param)["prf"]
+        if hash_mech in answers:
+            raise CkrAssertionError("refused", answers[hash_mech], "C_DeriveKey")
+        made.append(len(made) + 10)
+        return made[-1]
+
+    destroyed: list[int] = []
+    monkeypatch.setattr(hkdf, "_create_base_key", lambda _rs, **_: 5)
+    monkeypatch.setattr(hkdf, "derive_key", derive)
+    monkeypatch.setattr(hkdf, "read_attributes", lambda *_args: {CKA_VALUE: value})
+    monkeypatch.setattr(hkdf, "destroy_quietly", lambda _raw, _sh, key: destroyed.append(key))
+    outcome: Any = nullcontext()
+    if reason:
+        fails = reason == "wrong_result"
+        outcome = pytest.raises(pytest.fail.Exception if fails else pytest.xfail.Exception)
+    rs = _rs()
+    rs.has_mechanism_flag = lambda *_args: True
+    with outcome:
+        if name == "HKDF_DATA":
+            hkdf.TestHKDFData().test_hkdf_data_hmac_prf_rejected(rs)
+        else:
+            hkdf.test_hkdf_derive_hmac_prf_rejected(rs)
+    assert [record.reason for record in C.get_records()] == ([reason] if reason else [])
+    assert sorted(destroyed) == sorted(made)

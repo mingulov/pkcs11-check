@@ -27,6 +27,7 @@ from pkcs11_check.raw.pack import (
     PackedMechanism,
     attr_bytes,
     attr_ulong,
+    mech_bytes,
     mech_simple,
     template,
     template_ptr_count,
@@ -97,6 +98,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -2050,6 +2052,52 @@ class TestMLKEMNegative:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
         C.raise_strongest(hard_results)
+
+    def test_mechanism_with_a_parameter(self, p11_module_session: Any) -> None:
+        """v3.2, 6.68.5: CKM_ML_KEM "has no parameters". One that is given belongs to no key.
+
+        No sentence demands the refusal, so a module that ignores the parameter only deviates.
+        """
+        rs = p11_module_session
+        _skip_if_no_ml_kem(rs)
+        pub, priv = _generate_ml_kem_keypair(rs)
+        made = [pub, priv]
+        try:
+            made.append(_encapsulate_ml_kem_or_xfail(rs, pub, _encap_attrs(), "no parameter")[0])
+            refusal = None
+            try:
+                key, _ = encapsulate_key(
+                    rs.raw,
+                    rs.sh,
+                    pub,
+                    CKM_ML_KEM,
+                    _encap_attrs(),
+                    mech_param=mech_bytes(CKM_ML_KEM, bytes(16)),
+                )
+                made.append(key)
+            except CkrAssertionError as exc:
+                refusal = exc
+            label = "CKM_ML_KEM with a parameter of 16 bytes"
+            if refusal is None:
+                C.classify(
+                    "honest_deviation",
+                    kind="policy",
+                    label=label,
+                    operation="C_EncapsulateKey",
+                    mechanism="CKM_ML_KEM",
+                    summary=f"{label} was accepted: the mechanism has no parameters",
+                )
+            reject_or_classify(
+                refusal,
+                (CKR_MECHANISM_PARAM_INVALID,),
+                label=label,
+                kind="policy",
+                operation="C_EncapsulateKey",
+                mechanism="CKM_ML_KEM",
+            )
+        finally:
+            for handle in made:
+                destroy_quietly(rs.raw, rs.sh, handle)
 
     def test_kem_mechanisms_with_wrong_key_type(self, p11_module_session: Any) -> None:
         """ML-KEM mechanisms should reject RSA/other keys."""

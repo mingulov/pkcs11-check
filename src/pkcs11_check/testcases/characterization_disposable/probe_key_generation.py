@@ -358,7 +358,7 @@ def _cipher(objects: OwnedObjects, parent: CryptoObservation, key: int, mechanis
             mechanism,
             ciphertext,
             mech_param=_cipher_params(mechanism),
-            output_size_hint=len(_MESSAGE),
+            output_size_hint=len(ciphertext),
         )
     except CkrAssertionError as exc:
         if not dec.refusal_if_measured(int(exc.rv), exc.operation or "C_Decrypt"):

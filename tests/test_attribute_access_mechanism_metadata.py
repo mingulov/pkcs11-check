@@ -273,7 +273,7 @@ def test_wrap_template_enforcement_missing_readback_stays_claimed_true(
     must NOT downgrade the creation-time claim -- ``claimed`` stays True, and the
     real enforcement check (C_WrapKey) still drives its own, separate
     classify_policy_enforcement() call as a proven self-contradiction."""
-    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", _sequential_handles([601, 602]))
+    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", _sequential_handles([601, 602, 603]))
     replace_read(monkeypatch, rg, lambda *_a, **_k: {})
     monkeypatch.setattr(rg, "destroy_quietly", lambda *_a, **_k: None)
     calls: list[dict[str, Any]] = []
@@ -287,9 +287,7 @@ def test_wrap_template_enforcement_missing_readback_stays_claimed_true(
 
     rg.TestTemplateConstraintAttributes().test_wrap_template_enforces_target_attributes(rs)
 
-    assert len(calls) == 1
-    assert calls[0]["claimed"] is True
-    assert calls[0]["violated"] is True
+    assert [(call["claimed"], call["violated"]) for call in calls] == [(True, True)] * 2
     records = C.get_records()
     assert len(records) == 1
     assert records[0].reason == "honest_deviation"

@@ -93,7 +93,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._own_objects import new_label
-from pkcs11_check.testcases._usable_sizes import AES, RSA, aes_len, gen_aes_key, normal_size
+from pkcs11_check.testcases._usable_sizes import AES, RSA, gen_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     DATA_OBJECT,
@@ -523,10 +523,9 @@ class TestBoolOverlongInUnwrapCopy:
         key_tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_ulong(CKA_VALUE_LEN, aes_len(target)),
             attr_bool(CKA_ENCRYPT, False),
         )
-        _storage = make_bool_attr_overlong(key_tmpl, 3)
+        _storage = make_bool_attr_overlong(key_tmpl, 2)
         out_h = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_UnwrapKey(
             rs.sh,

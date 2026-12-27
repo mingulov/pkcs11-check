@@ -77,6 +77,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
+from pkcs11_check.testcases._asked_attributes import told_before_a_failure
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import (
@@ -604,9 +605,18 @@ class TestROTokenObjectMutation:
 
     def test_copy_token_object_in_ro_as_token_fails(self, p11_raw_session: Any) -> None:
         """C_CopyObject of token object to another token object in RO fails."""
+        self._copy_token_object_in_ro(p11_raw_session, {CKA_TOKEN: True})
+
+    def test_copy_token_object_in_ro_without_token_fails(self, p11_raw_session: Any) -> None:
+        """A copy has the attributes of its source, so without CKA_TOKEN it is a token object too.
+
+        Section 5.7.2: "Only session objects can be created during a read-only session".
+        """
+        self._copy_token_object_in_ro(p11_raw_session, {})
+
+    def _copy_token_object_in_ro(self, rs: Any, wanted: dict[Any, Any]) -> None:
         from pkcs11_check.raw.recipes import copy_object
 
-        rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         label = new_label().decode()  # a copy gets it too
         key_h = _gen_ro_setup_aes_key(
@@ -618,18 +628,15 @@ class TestROTokenObjectMutation:
                 CKA_LABEL: label,
             },
         )
+        what = "copy of a token object to the token in a read-only session"
         try:
             ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
             try:
                 found = _find_ours(rs, ro_sh, label, key_h)
                 assert len(found) >= 1, "Token object not found in RO session"
                 try:
-                    copy_object(rs.raw, ro_sh, found[0], {CKA_TOKEN: True})
-                    assert False, "C_CopyObject succeeded on token object in RO session"
-                except AssertionError as e:
-                    if not isinstance(e, CkrAssertionError):
-                        raise
-                    what = "copy of a token object to the token in a read-only session"
+                    copied = copy_object(rs.raw, ro_sh, found[0], wanted)
+                except CkrAssertionError as e:
                     fail_if_done(
                         e,
                         _RO_MUTATION_REJECT_RVS,
@@ -651,6 +658,21 @@ class TestROTokenObjectMutation:
                         label=what,
                         happened=leaves_nothing,  # looked above
                     )
+                    return
+                on_token = told_before_a_failure(rs, copied, CKA_TOKEN, session=ro_sh)
+                destroy_quietly(rs.raw, rs.sh, copied)
+                # A session object is allowed here, but it is not what the copy has to be.
+                classify(
+                    "honest_deviation" if on_token is False else "accepted_invalid",
+                    kind="policy",
+                    label=what,
+                    operation="C_CopyObject",
+                    inherit_mechanism=False,
+                    expected=CKR_SESSION_READ_ONLY,
+                    actual=CKR_OK,
+                    summary="C_CopyObject succeeded on token object in RO session, and CKA_TOKEN "
+                    f"of the copy reads as {on_token}",
+                )
             finally:
                 close_session_quietly(rs.raw, ro_sh)
         finally:

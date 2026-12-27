@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from ctypes import byref, c_ubyte
+from functools import partial
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     mech_bytes,
@@ -34,14 +36,17 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
+    decapsulate_key,
     decrypt_single,
     derive_key,
     destroy_labeled,
     destroy_quietly,
     digest_single,
+    encapsulate_key,
     encrypt_single,
     find_objects,
     find_objects_if_offered,
+    gen_ec_keypair,
     generate_random,
     read_attributes,
     set_attributes,
@@ -63,8 +68,10 @@ from pkcs11_check.raw.types_std import (
     CK_UTF8CHAR,
     CKA_ALWAYS_AUTHENTICATE,
     CKA_CLASS,
+    CKA_DECAPSULATE,
     CKA_DECRYPT,
     CKA_DERIVE,
+    CKA_ENCAPSULATE,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -78,7 +85,9 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_WRAP,
     CKA_WRAP_WITH_TRUSTED,
+    CKF_DECAPSULATE,
     CKF_DERIVE,
+    CKF_ENCAPSULATE,
     CKF_LOGIN_REQUIRED,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
@@ -90,10 +99,13 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB_ENCRYPT_DATA,
     CKM_AES_KEY_WRAP,
     CKM_HKDF_DERIVE,
+    CKM_ML_KEM,
+    CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKP_ML_KEM_768,
     CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -118,16 +130,24 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
-from pkcs11_check.testcases._asked_attributes import fail_if_public
+from pkcs11_check.testcases._asked_attributes import (
+    fail_if_made_differently,
+    fail_if_public,
+    told_before_a_failure,
+)
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
+from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._further_session import (
     further_or_own_session,
     open_in_place,
 )
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
-from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import (
+    gen_pqc_keypair,
+    gen_rsa_keypair,
+)
 from pkcs11_check.testcases._login_state import (
     fail_if_private_without_login,
     log_out,
@@ -147,18 +167,26 @@ from pkcs11_check.testcases._so_login import (
     so_session,
 )
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
-from pkcs11_check.testcases._well_formed import require_rsa_pair
-from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label, told_as
+from pkcs11_check.testcases._well_formed import RSA_PUBLIC_KEY, require_rsa_pair
+from pkcs11_check.testcases._wrong_refusal import (
+    fail_if_done,
+    made_with_label,
+    refuses_the_request,
+    told_as,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     TRUSTED_USER_SET_REJECT_RVS,
+    gen_nist_keypair_or_xfail,
     get_pin_bytes,
     import_secret_key_negotiated,
     is_known_error,
     require_operational_aes_keygen,
+    skip_refused,
     skip_unless_create_object_supported,
     skip_unless_generate_random_supported,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -1023,6 +1051,13 @@ def _key_maker(
             skip_unless_create_object_supported(rs)
             attrs[CKA_VALUE] = bytes(range(16))
             yield lambda extra: create_object(rs.raw, rs.sh, attrs | extra), "C_CreateObject", None
+        elif way == "generate":
+            own = {CKA_TOKEN: False}
+            yield (
+                lambda extra: _gen_access_aes_key(rs, rs.sh, attrs=own | extra),
+                "C_GenerateKey",
+                "CKM_AES_KEY_GEN",
+            )
         elif way == "copy":
             source = setup_key(CKA_WRAP)
             yield (
@@ -1046,7 +1081,7 @@ def _key_maker(
             except CkrAssertionError as exc:
                 _classify_operation_unavailable(
                     exc,
-                    label="CKA_TRUSTED was not tested for C_UnwrapKey: wrapping of the key",
+                    label="C_UnwrapKey was not tested: wrapping of the key",
                     operation="C_WrapKey",
                     mechanism=f"CKM_{name}",
                 )
@@ -1057,6 +1092,34 @@ def _key_maker(
                 ),
                 "C_UnwrapKey",
                 f"CKM_{name}",
+            )
+        elif way in ("encapsulate", "decapsulate"):
+            skip_unless_mechanism_flag(rs, CKM_ML_KEM, CKF_ENCAPSULATE | CKF_DECAPSULATE)
+            pair = gen_pqc_keypair(
+                rs.raw,
+                rs.sh,
+                CKM_ML_KEM_KEY_PAIR_GEN,
+                CKP_ML_KEM_768,
+                {CKA_TOKEN: False, CKA_ENCAPSULATE: True},
+                {CKA_TOKEN: False, CKA_DECAPSULATE: True},
+            )
+            for handle in pair:
+                cleanup.callback(destroy_quietly, rs.raw, rs.sh, handle)
+
+            def encapsulated(extra: dict[Any, Any]) -> tuple[int, bytes]:
+                return encapsulate_key(rs.raw, rs.sh, pair[0], CKM_ML_KEM, attrs | extra)
+
+            if way == "encapsulate":
+                yield lambda extra: encapsulated(extra)[0], "C_EncapsulateKey", "CKM_ML_KEM"
+                return
+            other, ciphertext = encapsulated({})
+            cleanup.callback(destroy_quietly, rs.raw, rs.sh, other)
+            yield (
+                lambda extra: decapsulate_key(
+                    rs.raw, rs.sh, pair[1], CKM_ML_KEM, ciphertext, attrs | extra
+                ),
+                "C_DecapsulateKey",
+                "CKM_ML_KEM",
             )
         else:
             name, mechanism = _first_mechanism(
@@ -1077,7 +1140,7 @@ def _key_maker(
                         CKK_GENERIC_SECRET,
                         bytes(range(32)),
                         attrs=derive_attrs,
-                        purpose="CKA_TRUSTED was not tested for C_DeriveKey: HKDF base key import",
+                        purpose="C_DeriveKey was not tested: HKDF base key import",
                     ),
                     key_type=CKK_GENERIC_SECRET,
                     size=32,
@@ -1468,7 +1531,9 @@ class TestTrustedAttribute:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
     @pytest.mark.usefixtures("user_login")
-    @pytest.mark.parametrize("way", ["copy", "create", "unwrap", "derive"])
+    @pytest.mark.parametrize(
+        "way", ["copy", "create", "unwrap", "derive", "encapsulate", "decapsulate"]
+    )
     def test_user_cannot_make_trusted_key(self, p11_raw_session: Any, way: str) -> None:
         """No function that makes a key lets a user set CKA_TRUSTED to CK_TRUE.
 
@@ -2821,3 +2886,115 @@ class TestPublicSessionRestrictions:
             if created is not None:
                 destroy_quietly(rs.raw, s1, created)
             close_session_quietly(rs.raw, s1)
+
+    def test_public_cannot_generate_private_key_of_a_pair(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        """C_GenerateKeyPair with CKA_PRIVATE=True for the private key, without a login.
+
+        "A private object cannot be created on a token unless the session attempting to create it
+        is logged in as the normal user" (CKR_USER_NOT_LOGGED_IN).
+        """
+        rs = p11_raw_session
+        pin = get_pin_bytes(p11_config)
+        if pin is None:
+            pytest.skip("No PIN configured; cannot establish an unauthenticated session")
+        private = {CKA_TOKEN: False, CKA_PRIVATE: True, CKA_LABEL: (label := new_label())}
+        generate = _ec_pair_maker(rs, {CKA_TOKEN: False, CKA_PRIVATE: False}, private)
+        what = "C_GenerateKeyPair with CKA_PRIVATE=True for the private key, without a login"
+        pair: tuple[int, ...] = ()
+        refusal, told = None, None
+        with logged_out(rs, pin):
+            try:
+                pair = generate()
+                told = told_before_a_failure(rs, pair[1], CKA_PRIVATE)
+            except CkrAssertionError as exc:
+                refusal = exc
+        for handle in pair:
+            destroy_quietly(rs.raw, rs.sh, handle)
+        if refusal is not None:
+            fail_if_done(
+                refusal,
+                (CKR_USER_NOT_LOGGED_IN,),
+                function="C_GenerateKeyPair",
+                label=what,
+                happened=lambda: made_with_label(rs, label, CKA_PRIVATE),
+            )
+            _classify_operation_rejection(
+                refusal,
+                expected_rvs=(CKR_USER_NOT_LOGGED_IN,),
+                label=what,
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_EC_KEY_PAIR_GEN",
+            )
+            return
+        skip_if_open_to_all(rs, "a session without a login made a private key")
+        classification.classify(
+            "honest_deviation" if told is False else "self_contradiction",
+            kind="policy",
+            label=what,
+            operation="C_GenerateKeyPair",
+            mechanism="CKM_EC_KEY_PAIR_GEN",
+            expected=CKR_USER_NOT_LOGGED_IN,
+            actual=CKR_OK,
+            summary=f"{what}: accepted, and CKA_PRIVATE of the key reads as {told}",
+        )
+
+    @pytest.mark.parametrize("way", ["import", "pair"])
+    def test_public_can_make_public_keys(
+        self, p11_raw_session: Any, p11_config: Any, way: str
+    ) -> None:
+        """Keys with CKA_PRIVATE=False are public objects, and those need no login (5.7.1).
+
+        A token may still want one for the function, see `used_without_login`.
+        """
+        rs = p11_raw_session
+        attrs = {CKA_TOKEN: False, CKA_PRIVATE: False}
+        function = {"import": "C_CreateObject", "pair": "C_GenerateKeyPair"}[way]
+        make: Callable[[], tuple[int, ...]] = partial(_import_public_key, rs, attrs)
+        if way == "pair":
+            make = _ec_pair_maker(rs, attrs, attrs)
+        what = f"{function} of keys with CKA_PRIVATE=False"
+        try:
+            made = make()
+        except CkrAssertionError as exc:
+            reason = f"the user cannot make such keys either: {ckr_name(exc.rv)}"
+            skip_refused(exc.rv, reason, label=what, operation=function)
+        for handle in made:
+            destroy_quietly(rs.raw, rs.sh, handle)
+        try:
+            with used_without_login(rs, get_pin_bytes(p11_config)):
+                made = make()
+                for handle in made:
+                    fail_if_made_differently(rs, handle, CKA_PRIVATE, False, function)
+        except CkrAssertionError as exc:
+            if not refuses_the_request(exc.rv):
+                raise
+            xfail_as(
+                "not_operational",
+                label=f"{what}, without a login",
+                operation=function,
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=exc.rv,
+                summary=f"{what} works for the user, but returns {ckr_name(exc.rv)} without a "
+                "login, and public objects need none",
+            )
+        finally:
+            for handle in made:
+                destroy_quietly(rs.raw, rs.sh, handle)
+
+
+def _import_public_key(rs: Any, attrs: dict[Any, Any]) -> tuple[int, ...]:
+    return (create_object(rs.raw, rs.sh, {**RSA_PUBLIC_KEY, **attrs}),)
+
+
+def _ec_pair_maker(
+    rs: Any, public: dict[Any, Any], private: dict[Any, Any]
+) -> Callable[[], tuple[int, ...]]:
+    """Generates pairs on a curve that the token has: the user made one, so it can."""
+    pair = gen_nist_keypair_or_xfail(rs, {CKA_TOKEN: False}, {CKA_TOKEN: False})
+    curve = encode_named_curve_parameters(nist_curve(pair[0]).host.name)
+    for handle in pair:
+        destroy_quietly(rs.raw, rs.sh, handle)
+    return partial(gen_ec_keypair, rs.raw, rs.sh, curve, public_attrs=public, private_attrs=private)

@@ -834,10 +834,10 @@ class TestCopyObject:
                 inherit_mechanism=False,
                 label="CKA_COPYABLE:non-copyable-key",
             )
-            if copyable is MISSING_ATTRIBUTE:
-                return
-            copyable_value = _require_access_bool(copyable, "CKA_COPYABLE:non-copyable-key")
-            if copyable_value is not False:
+            # A module that made the key supports "the precise template" (5.18.1), so the copy
+            # is forbidden even if the module does not show the attribute.
+            unread = copyable is MISSING_ATTRIBUTE
+            if not unread and _require_access_bool(copyable, "CKA_COPYABLE:non-copyable-key"):
                 classify(
                     "self_contradiction",
                     kind="policy",
@@ -861,6 +861,8 @@ class TestCopyObject:
                 )
                 if exc.rv == CKR_ACTION_PROHIBITED:
                     return
+                if unread and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                    return  # nothing can be copied, and the missing attribute is recorded
                 classify(
                     "nonspec_reject",
                     kind="policy",

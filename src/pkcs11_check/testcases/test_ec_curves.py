@@ -19,21 +19,35 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.der import decode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.pack import attr_bytes
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_ec_keypair,
+    gen_keypair,
     read_attributes,
     sign_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+)
 from pkcs11_check.raw.types_std import (
+    CKA_EC_PARAMS,
     CKA_EC_POINT,
     CKA_KEY_TYPE,
+    CKA_TOKEN,
+    CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
     CKK_EC,
+    CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
     CKM_ECDSA,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
 )
@@ -48,8 +62,11 @@ from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
     is_known_error,
+    reject_or_classify,
     route_in_range_not_operational,
+    skip_refused,
     skip_unless_capability,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -489,7 +506,75 @@ def _read_subgroup_point_or_xfail(
     return (x, y)
 
 
+#: The generation mechanism of each family, and the curve that shows it.
+_OWN_CURVES = {
+    "EC_KEY_PAIR_GEN": "secp256r1",
+    "EC_EDWARDS_KEY_PAIR_GEN": "ed25519",
+    "EC_MONTGOMERY_KEY_PAIR_GEN": "x25519",
+}
+_GENERATORS = {
+    "EC_KEY_PAIR_GEN": CKM_EC_KEY_PAIR_GEN,
+    "EC_EDWARDS_KEY_PAIR_GEN": CKM_EC_EDWARDS_KEY_PAIR_GEN,
+    "EC_MONTGOMERY_KEY_PAIR_GEN": CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+}
+OTHER_FAMILIES = [
+    (name, curve)
+    for name in _OWN_CURVES
+    for curve in _OWN_CURVES.values()
+    if curve != _OWN_CURVES[name]
+]
+
+
 class TestECKeygen:
+    @pytest.mark.parametrize(("name", "curve"), OTHER_FAMILIES)
+    def test_curve_of_another_family(self, p11_raw_session: Any, name: str, curve: str) -> None:
+        """v3.2, 6.3.7 and 6.3.8: with any other mechanism the generation "will fail".
+
+        The code is CKR_CURVE_NOT_SUPPORTED. For the curves of CKM_EC_KEY_PAIR_GEN the standard
+        says only that the other two mechanisms cannot generate keys over them.
+        """
+        rs = p11_raw_session
+        mechanism = _GENERATORS[name]
+        skip_unless_mechanism_flag(rs, mechanism, CKF_GENERATE_KEY_PAIR)
+
+        def refusal(parameters: str) -> CkrAssertionError | None:
+            try:
+                pair = gen_keypair(
+                    rs.raw,
+                    rs.sh,
+                    mechanism,
+                    [attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters(parameters))],
+                    [],
+                    public_attrs={CKA_TOKEN: False},
+                    private_attrs={CKA_TOKEN: False},
+                )
+            except CkrAssertionError as exc:
+                return exc
+            for key in pair:
+                destroy_quietly(rs.raw, rs.sh, key)
+            return None
+
+        own = _OWN_CURVES[name]
+        if refused := refusal(own):
+            skip_refused(
+                refused.rv,
+                f"CKM_{name} makes no key on {own}: {ckr_name(refused.rv)}",
+                label=f"CKM_{name} on {own}",
+                operation="C_GenerateKeyPair",
+                mechanism=f"CKM_{name}",
+            )
+        codes: tuple[int, ...] = (CKR_CURVE_NOT_SUPPORTED,)
+        if curve == "secp256r1":
+            codes += CKR_DOMAIN_PARAMS_INVALID, CKR_ATTRIBUTE_VALUE_INVALID
+        reject_or_classify(
+            refusal(curve),
+            codes,
+            label=f"CKM_{name} on {curve}",
+            kind="policy",
+            operation="C_GenerateKeyPair",
+            mechanism=f"CKM_{name}",
+        )
+
     @pytest.mark.parametrize(
         "curve_name,_,__,___",
         _EC_CURVES,
