@@ -17,6 +17,7 @@ import pytest
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
+    create_object,
     destroy_quietly,
     read_attributes,
 )
@@ -39,6 +40,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
+from pkcs11_check.testcases._well_formed import DATA_OBJECT
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_done,
     fail_if_it_happened,
@@ -50,6 +52,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     is_known_error,
+    skip_if_data_objects_unsupported,
     skip_unless_mechanism,
 )
 
@@ -60,16 +63,24 @@ def _aes_handle_reuse_key(rs: Any, *, attrs: dict[Any, Any] | None = None) -> in
     return gen_aes_key_or_xfail(rs, 128, attrs=attrs, purpose="handle-reuse setup")
 
 
+def _object_to_destroy(rs: Any, label: str | bytes) -> int:
+    """A key, or a data object if the token generates no AES keys."""
+    if rs.has_mechanism("AES_KEY_GEN"):
+        return _aes_handle_reuse_key(rs, attrs={CKA_LABEL: label})
+    skip_if_data_objects_unsupported(rs)
+    return create_object(rs.raw, rs.sh, {**DATA_OBJECT, CKA_LABEL: label})
+
+
 def _destroy_object(raw: Any, sh: int, handle: int) -> None:
     expect_rv(raw.C_DestroyObject(sh, handle), CKR_OK)
 
 
 def _destroyed_key_to_change(rs: Any) -> int | None:
-    """The handle of a destroyed key, or None if somebody else's object has the number now."""
+    """The handle of a destroyed object, or None if somebody else's object has the number now."""
     label = new_label()
-    key = _aes_handle_reuse_key(rs, attrs={CKA_LABEL: label})
+    key = _object_to_destroy(rs, label)
     _destroy_object(rs.raw, rs.sh, key)
-    return key if is_free_or_ours(rs.raw, rs.sh, key, (label,), "a destroyed key") else None
+    return key if is_free_or_ours(rs.raw, rs.sh, key, (label,), "a destroyed object") else None
 
 
 def _assert_destroyed_handle_error(
@@ -139,7 +150,7 @@ class TestHandleReuseAfterDestroy:
     def test_get_attribute_after_destroy(self, p11_raw_session: Any) -> None:
         """Reading attribute from destroyed key must fail cleanly."""
         rs = p11_raw_session
-        key = _aes_handle_reuse_key(rs, attrs={CKA_LABEL: "handle-reuse-1"})
+        key = _object_to_destroy(rs, "handle-reuse-1")
         _destroy_object(rs.raw, rs.sh, key)
         _assert_read_destroyed_handle_fails(rs, key)
 

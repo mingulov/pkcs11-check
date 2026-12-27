@@ -2,7 +2,9 @@
 
 PKCS#11 v3.2, sections 5.7.1, 5.7.2, 5.18.1, 5.18.2, 5.18.4, 5.18.5, 5.18.8 and 5.18.9 say the same
 of each function that makes an object: if the call cannot support the precise template, "it will
-fail and return without creating any" object. A pair of keys is never made by half.
+fail and return without creating any" object. A pair of keys is never made by half. With a class
+or type that does not fit the mechanism, a generation "fails and returns" an error (5.18.1, 5.18.2),
+and no AES key has 17 bytes or none.
 
 The object that a wrong module leaves is hard to see for a client: it got an error and no handle. So
 each request has a label that nothing else has, and a search looks for it afterwards. The same
@@ -19,7 +21,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from pkcs11_check.classification import xfail_as
+from pkcs11_check.classification import Classification, raise_strongest, record_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_ecdh
 from pkcs11_check.raw.recipes import (
@@ -55,6 +57,8 @@ from pkcs11_check.raw.types_std import (
     CKF_UNWRAP,
     CKF_WRAP,
     CKK_AES,
+    CKK_GENERIC_SECRET,
+    CKK_RSA,
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_EC_KEY_PAIR_GEN,
@@ -93,6 +97,16 @@ type _Request = Callable[..., int | tuple[int, ...]]
 _AES: dict[int, Any] = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
 #: No AES key has this length.
 _NO_AES_LENGTH = 17
+#: A module may ignore the first one, and other tests judge what an accepted other one does.
+_ONLY_NOTED = {
+    "a value for the new key",
+    "CKA_EXTRACTABLE from FALSE to TRUE",
+    "another CKA_CLASS",
+    "changed blob",
+    "class of the new key",
+    "public point cut short",
+    "ciphertext cut short",
+}
 
 
 def _handles(made: int | tuple[int, ...]) -> tuple[int, ...]:
@@ -117,40 +131,50 @@ def _must_leave_nothing(
     *,
     objects: int = 1,
 ) -> int:
-    """Send ``requests`` up to the first refused one, and look for what that one left.
+    """Send ``requests``, judge each one, and look for what a refused one left.
 
     Each has a defect of its own, named by its key, and gets new labels for its ``objects``.
-    Whether the module has to notice a certain one is for other tests: here one refusal is
-    needed. Returns the code of the last request.
+    One that is accepted is a failure, unless it is in `_ONLY_NOTED`. Returns the code of the
+    last request.
     """
-    rv, what = int(CKR_OK), ""
-    labels: list[bytes] = []
+    rv = int(CKR_OK)
+    accepted: list[Classification] = []
+    refused: dict[str, int] = {}
+    searched = True
     for what, request in requests.items():
         labels = [new_label() for _ in range(objects)]
         rv = _send(rs, partial(request, *labels))
-        if rv != CKR_OK:
-            break
-    label = f"{function}: {what}"
-    if rv == CKR_OK:
-        xfail_as(
-            "honest_deviation",
-            kind="lifecycle",
-            label=label,
-            operation=function,
-            inherit_mechanism=False,
-            actual=rv,
-            summary=f"{function} accepted each bad request ({', '.join(requests)}), so the test "
-            "could not look at what a refused one leaves",
-        )
-    found = [made_with_label(rs, each) for each in labels]
-    left = next((each for each in found if each), "")
-    if left:
-        fail_if_it_happened(
-            rv, function=function, label=label, happened=lambda: left, kind="lifecycle"
-        )
-    if None in found:
+        label = f"{function}: {what}"
+        if rv == CKR_OK:
+            accepted.append(
+                record_as(
+                    "honest_deviation" if what in _ONLY_NOTED else "accepted_invalid",
+                    kind="metadata",
+                    label=label,
+                    operation=function,
+                    inherit_mechanism=False,
+                    actual=rv,
+                    summary=f"{function} accepted a bad request: {what}",
+                )
+            )
+            continue
+        refused[label] = rv
+        found = [made_with_label(rs, each) for each in labels]
+        left = next((each for each in found if each), "")
+        if left:
+            fail_if_it_happened(
+                rv,
+                function=function,
+                label=label,
+                happened=partial(str, left),
+                kind="lifecycle",
+            )
+        searched = searched and None not in found
+    raise_strongest(accepted)
+    if not searched:
         pytest.skip("the module has no search that shows whether an object was left")
-    classify_refusal(rv, label=label, operation=function)
+    for label, code in refused.items():
+        classify_refusal(code, label=label, operation=function)
     return rv
 
 
@@ -200,7 +224,7 @@ def test_copy_object(p11_raw_session: Any) -> None:
 
 
 def test_generate_key(p11_raw_session: Any) -> None:
-    """An AES key of 17 bytes, or one that shall be a data object."""
+    """An AES key of 17 bytes, or one that shall be a data object or a key of another type."""
     rs = p11_raw_session
     skip_unless_mechanism(rs, "AES_KEY_GEN")
 
@@ -208,7 +232,12 @@ def test_generate_key(p11_raw_session: Any) -> None:
         wanted = {CKA_TOKEN: False, CKA_LABEL: label, CKA_VALUE_LEN: 16, **attrs}
         return gen_secret_key(rs.raw, rs.sh, CKM_AES_KEY_GEN, wanted)
 
-    _must_leave_nothing(rs, "C_GenerateKey", _bad_keys(generate))
+    other_type = partial(generate, {CKA_KEY_TYPE: CKK_GENERIC_SECRET})
+    _must_leave_nothing(
+        rs,
+        "C_GenerateKey",
+        {**_bad_keys(generate), "CKK_GENERIC_SECRET as the type of the new key": other_type},
+    )
     destroy_quietly(rs.raw, rs.sh, gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}))
 
 
@@ -258,6 +287,9 @@ def test_generate_key_pair(p11_raw_session: Any, bad_half: str) -> None:
             ),
             f"CKK_AES as the type of the {bad_half} key": partial(
                 generate, {CKA_KEY_TYPE: CKK_AES}
+            ),
+            f"CKK_RSA as the type of the {bad_half} key": partial(
+                generate, {CKA_KEY_TYPE: CKK_RSA}
             ),
         },
         objects=2,

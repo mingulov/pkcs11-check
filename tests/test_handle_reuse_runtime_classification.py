@@ -13,6 +13,7 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.bootstrap import login_user, open_session
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
@@ -22,6 +23,7 @@ from pkcs11_check.testcases import test_resource
 from pkcs11_check.testcases.ckr import test_ckr_object
 from pkcs11_check.testcases.security import test_handle_reuse
 from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule
+from tests._scripted_objects import ObjectStore
 from tests._skip_assert import assert_skips
 
 
@@ -73,20 +75,28 @@ def test_get_attribute_after_destroy_python_bug_propagates(
         )
 
 
-def test_missing_aes_keygen_is_skip_not_setup_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        test_handle_reuse,
-        "gen_aes_key",
-        lambda *_a, **_k: pytest.fail("AES setup should have been skipped"),
-        raising=False,
+@pytest.mark.parametrize(
+    "use", ["get_attribute_after_destroy", "double_destroy", "set_attribute_after_destroy"]
+)
+def test_a_token_without_aes_keys_destroys_a_data_object(use: str) -> None:
+    test = getattr(test_handle_reuse.TestHandleReuseAfterDestroy(), f"test_{use}")
+    correct = ObjectStore()
+    get, change = correct.C_GetAttributeValue, correct.C_SetAttributeValue
+    gone = int(CKR_OBJECT_HANDLE_INVALID)
+    correct.C_GetAttributeValue = lambda sh, handle, *more: (  # type: ignore[method-assign]
+        get(sh, handle, *more) if handle in correct.objects else gone
     )
+    correct.C_SetAttributeValue = lambda sh, handle, *more: (  # type: ignore[method-assign]
+        change(sh, handle, *more) if handle in correct.objects else gone
+    )
+    test(_session(raw=correct))
+    assert classification.get_records() == []
 
+
+def test_a_token_that_makes_neither_is_skipped() -> None:
+    raw = SimpleNamespace(C_CreateObject=lambda *_a: CKR_FUNCTION_NOT_SUPPORTED)
     assert_skips(
-        test_handle_reuse.TestHandleReuseAfterDestroy().test_double_destroy,
-        _session(),
-        match="AES_KEY_GEN not supported",
+        test_handle_reuse.TestHandleReuseAfterDestroy().test_double_destroy, _session(raw=raw)
     )
 
 

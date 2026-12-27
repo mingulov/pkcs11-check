@@ -20,14 +20,16 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from ctypes import byref
+from functools import partial
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.pack import attr_bytes, mech_string_data, template
+from pkcs11_check.raw.pack import attr_bytes, mech_simple, mech_string_data, template
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
@@ -51,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECAPSULATE,
     CKA_DERIVE,
+    CKA_EC_PARAMS,
     CKA_ENCAPSULATE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -66,12 +69,15 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKK_AES,
+    CKK_EC,
     CKK_RSA,
     CKM_AES_ECB_ENCRYPT_DATA,
     CKM_AES_KEY_WRAP,
+    CKM_EC_KEY_PAIR_GEN,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKO_DATA,
+    CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKP_ML_KEM_512,
@@ -89,13 +95,16 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._adoption import OwnershipUnprovedError, adopt_correlated_output
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._genuine_data import calls_data_invalid, verdict_text
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_pqc_keypair
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
     gen_aes_key_or_xfail,
+    gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
+    negative_rv_record,
     skip_unless_create_object_supported,
     xfail_if_known_ckr,
 )
@@ -1580,4 +1589,95 @@ class TestUniqueIdOverride:
             _destroy_all(rs, leaked)
             if source:
                 destroy_quietly(rs.raw, rs.sh, source)
+        C.raise_strongest(records)
+
+    @pytest.mark.parametrize("half", ["public", "private"])
+    def test_unique_id_override_rejected_on_generate_pair(
+        self, p11_raw_session: Any, half: str
+    ) -> None:
+        """Raw C_GenerateKeyPair with CKA_UNIQUE_ID in one template: READ_ONLY, no key."""
+        rs = p11_raw_session
+        _require_unique_id_applicable(rs)
+        pair = gen_nist_keypair_or_xfail(rs, {CKA_TOKEN: False}, {CKA_TOKEN: False})
+        curve = encode_named_curve_parameters(nist_curve(pair[0]).host.name)
+        _destroy_all(rs, list(pair))
+        label_text = f"qc7c-override-pair-{half}"
+        attrs: dict[Any, Any] = {CKA_TOKEN: False, CKA_LABEL: label_text}
+        attempt = {**attrs, CKA_UNIQUE_ID: _CALLER_UNIQUE_ID}
+        public = {**(attempt if half == "public" else attrs), CKA_EC_PARAMS: curve}
+        private = attempt if half == "private" else attrs
+        pub_tmpl, priv_tmpl = template(*pack_attrs(public)), template(*pack_attrs(private))
+        handles = CK_OBJECT_HANDLE(_HANDLE_SENTINEL), CK_OBJECT_HANDLE(_HANDLE_SENTINEL)
+        inventory_before = _inventory(rs)
+        rv = int(
+            rs.raw.C_GenerateKeyPair(
+                rs.sh,
+                mech_simple(int(CKM_EC_KEY_PAIR_GEN)).byref(),
+                pub_tmpl.ptr,
+                pub_tmpl.count,
+                priv_tmpl.ptr,
+                priv_tmpl.count,
+                byref(handles[0]),
+                byref(handles[1]),
+            )
+        )
+        leaked: list[int] = []
+        try:
+            records = _judge_override(
+                rs,
+                rv=rv,
+                handle_value=int(handles[half == "private"].value),
+                label=f"CKA_UNIQUE_ID override on C_GenerateKeyPair ({half} key)",
+                producer_operation="C_GenerateKeyPair",
+                label_text=label_text,
+                leaked=leaked,
+                inventory_before=inventory_before,
+                attempt_attrs=attempt,
+                identities=(
+                    (int(CKO_PUBLIC_KEY), int(CKK_EC)),
+                    (int(CKO_PRIVATE_KEY), int(CKK_EC)),
+                ),
+            )
+        finally:
+            _destroy_all(rs, leaked)
+        C.raise_strongest(records)
+
+    def test_unique_id_cannot_be_set(self, p11_raw_session: Any) -> None:
+        """C_SetAttributeValue with CKA_UNIQUE_ID: READ_ONLY, and the ID stays."""
+        rs = p11_raw_session
+        _require_unique_id_applicable(rs)
+        key = gen_aes_key_or_xfail(rs, bits=128, attrs={CKA_TOKEN: False}, purpose="key with an ID")
+        label = "CKA_UNIQUE_ID in C_SetAttributeValue"
+        read = partial(_read_unique_id, rs, key, label=label, producer_operation="C_GenerateKey")
+        try:
+            before, records = read()
+            tmpl = template(attr_bytes(CKA_UNIQUE_ID, _CALLER_UNIQUE_ID))
+            rv = int(rs.raw.C_SetAttributeValue(rs.sh, key, tmpl.ptr, tmpl.count))
+            after = read()[0]
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        changed = after is not None and (after == _CALLER_UNIQUE_ID or before not in (None, after))
+        if changed or rv == CKR_OK:
+            told = "the ID is another one now" if changed else "no change of the ID was seen"
+            records.append(
+                C.record_as(
+                    "self_contradiction" if changed else "honest_deviation",
+                    kind="metadata",
+                    label=label,
+                    operation="C_SetAttributeValue",
+                    inherit_mechanism=False,
+                    expected=CKR_ATTRIBUTE_READ_ONLY,
+                    actual=rv,
+                    summary=f"{label}: returned {ckr_name(rv)}, and {told}",
+                )
+            )
+        else:
+            refusal = negative_rv_record(
+                rv,
+                (CKR_ATTRIBUTE_READ_ONLY,),
+                label=label,
+                kind="metadata",
+                operation="C_SetAttributeValue",
+            )
+            records.extend([refusal] if refusal else [])
         C.raise_strongest(records)

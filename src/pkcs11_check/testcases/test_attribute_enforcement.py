@@ -19,6 +19,7 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
+    create_object,
     destroy_quietly,
     read_attributes,
     set_attributes,
@@ -32,6 +33,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ALWAYS_AUTHENTICATE,
@@ -72,6 +74,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._well_formed import AES_KEY, judge_valid_request
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_done,
     is_gone,
@@ -1323,6 +1326,45 @@ class TestCheckValue:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+    def test_supplied_check_value_must_match(self, p11_raw_session: Any) -> None:
+        """An import takes the right CKA_CHECK_VALUE and refuses a wrong one.
+
+        Section 4.11: a supplied value "MUST match what the library calculates it to be or the
+        library returns a CKR_ATTRIBUTE_VALUE_INVALID". A module without the attribute ignores it.
+        """
+        rs = p11_raw_session
+
+        def import_with(attrs: dict[int, Any], what: str) -> int:
+            try:
+                return create_object(rs.raw, rs.sh, {**AES_KEY, **attrs})
+            except CkrAssertionError as exc:
+                judge_valid_request(exc.rv, what, "C_CreateObject")
+                raise
+
+        key = import_with({}, "import of an AES key")
+        try:
+            right = read_or_none(rs.raw, rs.sh, key, CKA_CHECK_VALUE)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        if not right:
+            pytest.skip("CKA_CHECK_VALUE is not supported")
+        key = import_with({CKA_CHECK_VALUE: right}, "import with the right CKA_CHECK_VALUE")
+        destroy_quietly(rs.raw, rs.sh, key)
+        wrong = bytes([right[0] ^ 1]) + right[1:]
+        refusal = None
+        try:
+            key = create_object(rs.raw, rs.sh, {**AES_KEY, CKA_CHECK_VALUE: wrong})
+            destroy_quietly(rs.raw, rs.sh, key)
+        except CkrAssertionError as exc:
+            refusal = exc
+        reject_or_classify(
+            refusal,
+            (CKR_ATTRIBUTE_VALUE_INVALID,),
+            label="import with a wrong CKA_CHECK_VALUE",
+            kind="metadata",
+            operation="C_CreateObject",
+        )
 
     def test_check_value_present_when_encrypt_false(self, p11_raw_session: Any) -> None:
         """A supported KCV is supplied even when CKA_ENCRYPT is false."""

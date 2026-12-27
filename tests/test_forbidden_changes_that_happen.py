@@ -262,6 +262,7 @@ _RIGHT_CODE_SITES = [
     (access_control.TestModifiableAttribute().test_modifiable_false_blocks_set_attribute, _RIGHT),
     (_RO_OLD.test_set_attribute_token_object_in_ro_fails, int(ck.CKR_SESSION_READ_ONLY)),
     (_RO_OLD.test_copy_token_object_in_ro_as_token_fails, int(ck.CKR_SESSION_READ_ONLY)),
+    (_RO_OLD.test_copy_token_object_in_ro_without_token_fails, int(ck.CKR_SESSION_READ_ONLY)),
 ]
 
 
@@ -537,6 +538,7 @@ _LABELLED_SITES = [
     (_RO_OLD.test_destroy_token_object_in_ro_fails, ()),
     (_RO_OLD.test_set_attribute_token_object_in_ro_fails, ()),
     (_RO_OLD.test_copy_token_object_in_ro_as_token_fails, ()),
+    (_RO_OLD.test_copy_token_object_in_ro_without_token_fails, ()),
     (_RO_CODE.test_destroy_token_object_returns_session_read_only, ()),
 ]
 

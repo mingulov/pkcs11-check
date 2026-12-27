@@ -354,8 +354,13 @@ class TestKeyPairAttributes:
 
     def test_rsa_public_exponent(self, p11_raw_session: Any) -> None:
         """The reported RSA public exponent is the one that was requested."""
-        rs = p11_raw_session
-        requested = 65537
+        self._check_public_exponent(p11_raw_session, 65537)
+
+    def test_rsa_public_exponent_other_than_default(self, p11_raw_session: Any) -> None:
+        """65537 is also what a module takes unasked. 65539 is valid everywhere, FIPS too."""
+        self._check_public_exponent(p11_raw_session, 65539)
+
+    def _check_public_exponent(self, rs: Any, requested: int) -> None:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
