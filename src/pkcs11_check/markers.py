@@ -24,9 +24,7 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("boundary", "Boundary-condition test"),
     MarkerDef("cctv", "CCTV (C2SP) edge-case test vector"),
     MarkerDef("crossverify", "Cross-verification test against an independent implementation"),
-    MarkerDef(
-        "destructive", "Test changes PINs or stored token state (requires --destructive)"
-    ),
+    MarkerDef("destructive", "Test changes PINs or stored token state (requires --destructive)"),
     MarkerDef("differential", "Cross-backend differential test"),
     MarkerDef("encrypt", "Encryption and decryption mechanism test"),
     MarkerDef("fault", "Fault-injection or crash-survival test"),

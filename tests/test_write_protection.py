@@ -378,6 +378,28 @@ def test_a_probe_may_pass_a_pointer_and_a_wrong_count(wants_token: bool) -> None
     assert _skipped(_run(body)) is wants_token
 
 
+@pytest.mark.parametrize("wishes", [(True, False), (False, True)])
+@pytest.mark.parametrize("answer", [OK, PROTECTED])
+def test_two_different_wishes_for_the_token_say_nothing(
+    wishes: tuple[bool, bool], answer: int
+) -> None:
+    """The module may follow either: a session object is no write, and a refusal is right."""
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    flags = [ctypes.c_ubyte(each) for each in wishes]
+    template = (ck.CK_ATTRIBUTE * 2)(
+        *(ck.CK_ATTRIBUTE(ck.CKA_TOKEN, ctypes.addressof(each), 1) for each in flags)
+    )
+    token.raw._funcs["C_CreateObject"] = lambda *_args: answer
+
+    def body() -> None:
+        expect_rv(token.raw.C_CreateObject(sh, template, 2, None), ck.CKR_OK)
+
+    report = _run(body)
+    assert report.outcome == "passed" if answer == OK else _skipped(report)
+    assert not C.get_records()
+
+
 def test_a_malformed_wish_for_a_token_object_may_be_refused_as_a_write() -> None:
     token = Token()
     sh = open_session(token.raw, SLOT, READ_WRITE)

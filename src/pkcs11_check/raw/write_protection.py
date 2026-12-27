@@ -147,8 +147,8 @@ def watch(raw: RawPKCS11) -> None:
 
 def _codes_for_a_write(name: str, args: tuple[Any, ...]) -> frozenset[int]:
     """The codes that say "no write here", if this call needs a writable token."""
-    wishes = [_wish_for_the_token(args[i : i + 2]) for i in _TEMPLATES.get(name, ())]
-    if any(wishes):
+    wishes = _wishes_for_the_token(name, args)
+    if True in wishes:
         return _NO_WRITE
     if name == "C_CopyObject" and False in wishes:
         return _NOT_A_WRITE  # any object may be copied into the session
@@ -173,16 +173,33 @@ def _number(value: Any) -> int:
     return value if isinstance(value, int) else -1
 
 
-def _wish_for_the_token(template: tuple[Any, ...]) -> bool | None:
-    """``CKA_TOKEN`` in a template that was packed here, or None if it is not there."""
+def _wishes_for_the_token(name: str, args: tuple[Any, ...]) -> set[bool]:
+    """All values of ``CKA_TOKEN`` in the templates of a call, if they were packed here."""
+    wishes = (_wishes_in(args[i : i + 2]) for i in _TEMPLATES.get(name, ()))
+    return {each for some in wishes for each in some}
+
+
+def _wishes_in(template: tuple[Any, ...]) -> set[bool]:
     if len(template) != 2 or getattr(template[0], "_type_", None) is not CK_ATTRIBUTE:
-        return None
+        return set()
     attributes, count = template
-    for each in _array_of(attributes)[: max(_number(count), 0)]:
+    return {
+        ctypes.string_at(each.pValue, 1) != b"\0"
+        for each in _array_of(attributes)[: max(_number(count), 0)]
         # Some tests give the flag a wrong length; the write protection may still come first.
-        if each.type == int(CKA_TOKEN) and 0 < each.ulValueLen <= 8 and each.pValue:
-            return ctypes.string_at(each.pValue, 1) != b"\0"
-    return None
+        if each.type == int(CKA_TOKEN) and 0 < each.ulValueLen <= 8 and each.pValue
+    }
+
+
+def _surely_writes(name: str, args: tuple[Any, ...]) -> bool:
+    """Whether a call that `_codes_for_a_write` knows wrote to the token if it returned CKR_OK.
+
+    One template may say both, for a test of just that. The module may then follow the wish for
+    a session object. Two templates are two objects.
+    """
+    return not any(len(_wishes_in(args[i : i + 2])) > 1 for i in _TEMPLATES.get(name, ())) or any(
+        _wishes_in(args[i : i + 2]) == {True} for i in _TEMPLATES.get(name, ())
+    )
 
 
 def _array_of(attributes: Any) -> Any:
@@ -216,7 +233,7 @@ def _note(name: str, args: tuple[Any, ...], rv: int, codes: frozenset[int]) -> N
             _accepted(name, contradicts=True)
     elif codes and name not in ("C_Login", "C_LoginUser"):
         session = known_state.sessions.get(_number(args[0]))
-        if session is not None and not session[1]:
+        if session is not None and not session[1] and _surely_writes(name, args):
             _accepted(name, contradicts=False)
 
 
