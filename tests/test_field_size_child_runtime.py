@@ -193,8 +193,30 @@ class _FindRaw:
         self.max_count_seen: list[int] = []
         self.buffer_seen: list[int] = []
         self.final_calls: int = 0
+        self.calls: list[str] = []
+        self.refused: set[str] = set()
+
+    def _makes(self, name: str, handle: Any) -> int:
+        self.calls.append(name)
+        if name in self.refused:
+            return int(CKR_GENERAL_ERROR)
+        ctypes.cast(handle, ctypes.POINTER(CK_ULONG)).contents.value = 7
+        return int(CKR_OK)
+
+    def C_CreateObject(self, _session: int, _tmpl: object, _count: int, handle: Any) -> int:  # noqa: N802
+        return self._makes("C_CreateObject", handle)
+
+    def C_GenerateKey(  # noqa: N802
+        self, _session: int, _mech: object, _tmpl: object, _count: int, handle: Any
+    ) -> int:
+        return self._makes("C_GenerateKey", handle)
+
+    def C_DestroyObject(self, _session: int, handle: int) -> int:  # noqa: N802
+        self.calls.append(f"C_DestroyObject({handle})")
+        return int(CKR_OK)
 
     def C_FindObjectsInit(self, _session: int, _tmpl: object, _count: int) -> int:  # noqa: N802
+        self.calls.append("C_FindObjectsInit")
         return int(CKR_OK)
 
     def C_FindObjects(  # noqa: N802
@@ -239,6 +261,24 @@ def test_find_objects_child_requests_backing_for_declared_capacity(
         assert out.count(marker) == 1, marker
     assert "COUNT_OUT:3" in out
     assert "GUARD_OVERWRITE:0" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="demand-zero honeypot needs POSIX mmap")
+@pytest.mark.parametrize(
+    ("refused", "made"),
+    [
+        (set(), ["C_CreateObject"]),
+        ({"C_CreateObject"}, ["C_CreateObject", "C_GenerateKey"]),
+        ({"C_CreateObject", "C_GenerateKey"}, ["C_CreateObject", "C_GenerateKey"]),
+    ],
+)
+def test_find_objects_child_has_something_to_find(refused: set[str], made: list[str]) -> None:
+    """Without any object the module writes nothing, and cannot write behind the array."""
+    raw = _FindRaw(target_rv=int(CKR_OK), final_rv=int(CKR_OK))
+    raw.refused = refused
+    field_size_probe._run_find_objects_count(_ctx(raw), {"max_count": 64})
+    removed = [] if len(refused) == 2 else ["C_DestroyObject(7)"]
+    assert raw.calls == [*made, "C_FindObjectsInit", *removed]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="demand-zero honeypot needs POSIX mmap")

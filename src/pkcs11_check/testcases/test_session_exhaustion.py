@@ -114,6 +114,26 @@ def _record_lifecycle_refusal(
     )
 
 
+def _record_shared_handle(handle: int, opened: int) -> classification.Classification:
+    """Two open sessions with one handle: a call cannot say which it means.
+
+    The handle is closed only once, for the session that got it first.
+    """
+    return classification.record_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label="handle of a new session",
+        operation="C_OpenSession",
+        mechanism=None,
+        inherit_mechanism=False,
+        actual=CKR_OK,
+        summary=(
+            f"C_OpenSession returned CKR_OK and handle {handle:#x} after {opened} other sessions, "
+            "which is the handle of a session that is still open"
+        ),
+    )
+
+
 def _close_owned_sessions(
     raw: Any,
     owned: list[tuple[int, str]],
@@ -263,6 +283,9 @@ class TestSessionExhaustion:
                             pending = exc
                             break
                         else:
+                            if sh == rs.sh or any(sh == each for each, _phase in owned):
+                                deferred.append(_record_shared_handle(sh, len(owned)))
+                                break
                             owned.append((sh, "saturation"))
                     else:
                         recovery_allowed = True

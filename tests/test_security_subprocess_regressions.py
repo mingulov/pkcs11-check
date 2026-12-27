@@ -5,8 +5,10 @@ from __future__ import annotations
 import inspect
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -2411,6 +2413,36 @@ def test_recover_output_length_child_marks_setup_reject(
     probe_name, params = calls[0]
     assert probe_name == "recover_length"
     assert params.get("which") == "verify_inflated_out_len"
+
+
+@pytest.mark.parametrize(
+    ("rv", "told", "outcome"),
+    [
+        (0x0, 256, None),
+        (0x0, 20, None),
+        (0x0, (1 << 32) + 256, pytest.fail.Exception),
+        (0x0, (1 << 32) + 20, pytest.fail.Exception),
+        (0x0, 257, pytest.fail.Exception),
+        (0x150, (1 << 32) + 256, None),
+    ],
+)
+def test_recover_output_length_that_is_too_large_for_the_key_fails(
+    monkeypatch: pytest.MonkeyPatch, rv: int, told: int, outcome: Any
+) -> None:
+    """A module that wrote only the low half of the length leaves the high half of the caller."""
+    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), slot=0)
+    stdout = (
+        "TARGET:C_VerifyRecover\nMODULUS_LEN:256\nINFLATED_LEN:0x100000100\n"
+        f"CKR:0x{rv:08x}\nOUT_LEN:{told}\n"
+    )
+    monkeypatch.setattr(
+        test_recover_length_boundary,
+        "run_probe",
+        lambda *_a, **_k: ProbeResult(returncode=0, stdout=stdout, stderr=""),
+    )
+    test = test_recover_length_boundary.TestRecoverOutputLengthBoundary()
+    with nullcontext() if outcome is None else pytest.raises(outcome, match="more than"):
+        test.test_verify_recover_inflated_pul_data_len_does_not_crash(_RawSession(), cfg)
 
 
 def test_recover_input_length_child_skips_on_function_level_fns(

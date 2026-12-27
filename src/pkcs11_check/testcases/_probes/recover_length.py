@@ -251,6 +251,7 @@ def _run_verify_inflated_out_len(ctx: ProbeContext, _extra: dict[str, Any]) -> N
         out_buf = (ctypes.c_ubyte * rsa_len(pub))()
         out_len = CK_ULONG(_R6_HIGH_BITS + rsa_len(pub))
         print("TARGET:C_VerifyRecover")
+        print(f"MODULUS_LEN:{rsa_len(pub)}")
         print(f"INFLATED_LEN:{out_len.value:#x}")
         rv = raw.C_VerifyRecover(
             sh,

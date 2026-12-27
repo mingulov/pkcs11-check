@@ -16,6 +16,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_X_509,
     CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
+    CKR_OK,
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -201,6 +202,21 @@ class TestRecoverOutputLengthBoundary:
             label=(f"C_VerifyRecover with *pulDataLen={inflated} (high 32 bits set)"),
             allow_ok=True,
         )
+        if rv != CKR_OK:
+            return
+        modulus_len = _parse_output_value(result.stdout, "MODULUS_LEN:")
+        out_len = _parse_output_value(result.stdout, "OUT_LEN:")
+        if out_len > modulus_len:
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label="C_VerifyRecover length of the recovered data",
+                operation="C_VerifyRecover",
+                mechanism="CKM_RSA_X_509",
+                actual=f"{out_len} bytes",
+                summary=f"C_VerifyRecover returned CKR_OK and says that it recovered {out_len} "
+                f"bytes, more than the {modulus_len} bytes of the modulus (sent: {inflated})",
+            )
 
     def test_verify_recover_one_byte_output_preserves_guard(
         self,
