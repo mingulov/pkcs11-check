@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.core import merge, vector_receipts
+from pkcs11_check.core import merge, vector_coverage, vector_receipts
 from pkcs11_check.core.case_junit import CaseReport
 from pkcs11_check.core.request_history import Change
 from tests.test_request_history import _ASK, _load
@@ -208,8 +208,8 @@ def test_a_worse_or_missing_state_stays(names: tuple[str, ...]) -> None:
     cases.accept({name: name for name in (*soft, *_KEPT)}, completed=True)
     cases.correct(dict.fromkeys((*soft, *_KEPT, "not run"), phases))
     assert cases.outcomes == dict.fromkeys(soft, after) | {name: name for name in _KEPT}
-    for missing in (True, False):
-        row = vector_receipts._unknown("test_v.py::t[v0]", missing)
+    for state in ("missing", "unfinished"):
+        row = vector_coverage.without_evidence("test_v.py::t[v0]", state)
         assert vector_receipts._corrected(row, phases) == row
     for verdict in _KEPT:
         row |= {"state": verdict, "verdict": verdict, "phase_outcomes": ["passed", "failed", None]}
@@ -235,7 +235,7 @@ def test_a_skip_that_another_shard_makes_an_expected_failure(phase: str) -> None
     cases.accept(before, completed=True)
     cases.correct(dict.fromkeys(before, {phase: "xfailed"}))
     assert cases.outcomes == before | {"skipped": "xfailed"}
-    row = vector_receipts._unknown("test_v.py::t[v0]", False)
+    row = vector_coverage.without_evidence("test_v.py::t[v0]", "unfinished")
     row |= {"state": "unsupported", "verdict": "skipped"}
     row["phase_outcomes"] = ["passed", "skipped", "passed"]
     now = vector_receipts._corrected(row, {"call": "xfailed"})
