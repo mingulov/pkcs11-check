@@ -15,16 +15,22 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as shared
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKK_SHA256_HMAC,
     CKM_SHA256,
     CKM_SHA256_HMAC,
+    CKR_DATA_INVALID,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
     CKR_OK,
+    CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import test_digest
 from pkcs11_check.testcases.acvp import acvp_loader
+from pkcs11_check.testcases.acvp.aes import base_runner_aead
 from pkcs11_check.testcases.wycheproof import test_wycheproof_hmac
 
 _RS: Any = SimpleNamespace(
@@ -50,23 +56,30 @@ def _acvp(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:
     return module
 
 
-def _refuse(function: str) -> Callable[..., Any]:
+def _refuse(function: str, code: int = CKR_DATA_LEN_RANGE) -> Callable[..., Any]:
     def call(*_args: Any, **_kwargs: Any) -> Any:
-        raise CkrAssertionError("CKR_DATA_LEN_RANGE", int(CKR_DATA_LEN_RANGE), function)
+        raise CkrAssertionError(ckr_name(code), int(code), function)
 
     return call
 
 
-def _digest(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(test_digest, "digest_single", _refuse("C_Digest"))
+def _digest(monkeypatch: pytest.MonkeyPatch, code: int = CKR_DATA_LEN_RANGE) -> None:
+    monkeypatch.setattr(test_digest, "digest_single", _refuse("C_Digest", code))
     test_digest._digest_or_xfail(_RS, CKM_SHA256, b"")
 
 
-def _acvp_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+def _acvp_hash(monkeypatch: pytest.MonkeyPatch, code: int = CKR_DATA_LEN_RANGE) -> None:
     hashes = _acvp(monkeypatch, "test_acvp_hash")
-    monkeypatch.setattr(hashes, "digest_single", _refuse("C_Digest"))
+    monkeypatch.setattr(hashes, "digest_single", _refuse("C_Digest", code))
     vector = {"mech_name": "SHA256", "mech": CKM_SHA256, "msg": b"", "expected_md": bytes(32)}
     hashes.test_acvp_hash(_RS, "tc1", vector)
+
+
+def _acvp_sha3(monkeypatch: pytest.MonkeyPatch, code: int = CKR_DATA_LEN_RANGE) -> None:
+    hashes = _acvp(monkeypatch, "test_acvp_sha3")
+    monkeypatch.setattr(hashes, "digest_single", _refuse("C_Digest", code))
+    vector = {"alg_name": "SHA3-256-2.0", "msg": b"", "expected_md": bytes(32)}
+    hashes.test_acvp_sha3(_RS, "tc1", vector)
 
 
 def _acvp_shake(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,7 +106,9 @@ def _wycheproof_hmac(monkeypatch: pytest.MonkeyPatch) -> None:
         test_wycheproof_hmac._xfail_if_hmac_runtime_reject(refused, "tc1")
 
 
-@pytest.mark.parametrize("run", [_digest, _acvp_hash, _acvp_shake, _acvp_hmac, _wycheproof_hmac])
+@pytest.mark.parametrize(
+    "run", [_digest, _acvp_hash, _acvp_sha3, _acvp_shake, _acvp_hmac, _wycheproof_hmac]
+)
 def test_a_limit_on_the_length_is_an_expected_failure(
     monkeypatch: pytest.MonkeyPatch, run: Callable[[pytest.MonkeyPatch], None]
 ) -> None:
@@ -105,3 +120,44 @@ def test_a_limit_on_the_length_is_an_expected_failure(
         assert record.reason == "not_operational"
     finally:
         shared.clear()
+
+
+_DIGESTS = [_digest, _acvp_hash, _acvp_sha3]
+
+
+@pytest.mark.parametrize("run", _DIGESTS)
+@pytest.mark.parametrize("code", [CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_HOST_MEMORY])
+def test_a_digest_that_does_not_work_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch, run: Callable[..., None], code: int
+) -> None:
+    try:
+        with pytest.raises(pytest.xfail.Exception, match=ckr_name(code)):
+            run(monkeypatch, code)
+    finally:
+        shared.clear()
+
+
+@pytest.mark.parametrize("run", _DIGESTS)
+@pytest.mark.parametrize("code", [CKR_DATA_INVALID, CKR_SESSION_HANDLE_INVALID])
+def test_a_digest_test_does_not_excuse_every_code(
+    monkeypatch: pytest.MonkeyPatch, run: Callable[..., None], code: int
+) -> None:
+    """No message is invalid for a digest, and a session has to live on."""
+    with pytest.raises(CkrAssertionError, match=ckr_name(code)):
+        run(monkeypatch, code)
+    assert not shared.get_records()
+
+
+@pytest.mark.parametrize("mode", ["gcm", "ccm"])
+def test_a_mistake_of_ours_in_the_parameters_is_not_blamed_on_the_module(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    def broken(*_args: Any, **_kwargs: Any) -> Any:
+        raise TypeError("a mistake of ours")
+
+    monkeypatch.setattr(base_runner_aead, f"mech_{mode}", broken)
+    vector = {"key": bytes(16), "iv": bytes(12), "nonce": bytes(12), "pt": b"", "aad": b""}
+    vector |= {"tag_len_bits": 128, "tag_len": 16}
+    with pytest.raises(TypeError, match="a mistake of ours"):
+        getattr(base_runner_aead, f"run_{mode}_encrypt_test")(_RS, "tc1", vector)
+    assert not shared.get_records()

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as, set_mechanism, xfail_as
+from pkcs11_check.classification import fail_as, set_mechanism
 from pkcs11_check.raw.pack_mechanisms import mech_ccm, mech_gcm
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -214,17 +214,7 @@ def run_gcm_encrypt_test(
     iv = vec.get("extended_nonce", vec["iv"])
     aad = vec.get("aad") or None
 
-    try:
-        gcm_param = mech_gcm(CKM_AES_GCM, iv, aad=aad, tag_bits=vec["tag_len_bits"])
-    except (AssertionError, ValueError, TypeError):
-        xfail_as(
-            "not_operational",
-            kind="crypto",
-            label="AES_GCM:encrypt",
-            summary=f"Binding rejects GCM params iv={len(iv)}B tag={tag_bytes}B",
-            source=vec.get("_source"),
-            vector_id=vec.get("_vector_id"),
-        )
+    gcm_param = mech_gcm(CKM_AES_GCM, iv, aad=aad, tag_bits=vec["tag_len_bits"])
 
     key = 0
     try:
@@ -385,23 +375,13 @@ def run_ccm_encrypt_test(
     nonce = vec["nonce"]
     aad = vec.get("aad") or None
 
-    try:
-        ccm_param = mech_ccm(
-            CKM_AES_CCM,
-            nonce,
-            data_len=len(vec["pt"]),
-            aad=aad,
-            mac_len=vec["tag_len"],
-        )
-    except (AssertionError, ValueError, TypeError) as exc:
-        xfail_as(
-            "not_operational",
-            kind="crypto",
-            label="AES_CCM:encrypt",
-            summary=f"Binding rejects CCM params: {exc}",
-            source=vec.get("_source"),
-            vector_id=vec.get("_vector_id"),
-        )
+    ccm_param = mech_ccm(
+        CKM_AES_CCM,
+        nonce,
+        data_len=len(vec["pt"]),
+        aad=aad,
+        mac_len=vec["tag_len"],
+    )
 
     key = 0
     try:
