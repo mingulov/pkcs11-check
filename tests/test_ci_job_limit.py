@@ -75,3 +75,16 @@ def test_a_run_has_few_jobs_at_a_time(name: str) -> None:
     assert all(set(jobs[job]["needs"]) == first for job in second)
     for stage in (first, second):
         assert sum(_width(jobs[job]) for job in stage) <= _MOST_JOBS, sorted(stage)
+
+
+def test_a_failure_does_not_hide_the_result_of_the_job_that_follows() -> None:
+    """A job that only waits for its turn runs after a failure too.
+
+    It does not run after a cancel, or if the first stage failed and the other job never began.
+    """
+    jobs = _workflow(_WORKFLOWS / "ci.yml")["jobs"]
+    waiting = {job: body for job, body in jobs.items() if isinstance(body.get("needs"), str)}
+    assert waiting
+    for job, body in waiting.items():
+        began = f"needs.{body['needs']}.result != 'skipped'"
+        assert body.get("if") == f"${{{{ !cancelled() && {began} }}}}", job

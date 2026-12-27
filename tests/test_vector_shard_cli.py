@@ -19,6 +19,7 @@ from pkcs11_check.cli import shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import preflight
 from pkcs11_check.core.shard_plan import load_shard_plan
+from tests._child_crash import CRASH
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_planner import (
     HEX_RUNTIME,
@@ -499,7 +500,7 @@ def test_a_crash_is_confirmed_and_the_other_cases_still_run(
         "once": f"vec_id=='v3' and not {once}.exists()",
         "limit": "vec_id!='v00'",
     }[crash]
-    code = f"if {condition}:\n        {once}.touch()\n        import os; os.abort()"
+    code = f"if {condition}:\n        {once}.touch()\n        {CRASH}"
     source = SOURCE.replace("# Attempt", code)
     source = source.replace('["v0","v1","v2","v3","v4","v5","v6"]', repr(names))
     (arithmetic["tree"] / FILE).write_text(source, encoding="utf-8")
