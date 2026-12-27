@@ -63,6 +63,7 @@ from pkcs11_check.core.merge import (
     merge_shard_dirs,
 )
 from pkcs11_check.core.preflight import (
+    CapabilityManifest,
     capability_identity_v1,
     run_preflight_subprocess,
 )
@@ -539,6 +540,17 @@ def merge_shards_command(
 def _planner_fail(message: str) -> NoReturn:
     _err.print(f"[red]plan-shards:[/red] {escape(message)}")
     raise typer.Exit(code=2)
+
+
+def _require_admission(manifest: CapabilityManifest) -> None:
+    """Stop if the first look at the module failed, and say why."""
+    if manifest.status == "ok":
+        return
+    why = manifest.error or manifest.reason
+    _planner_fail(
+        f"planner preflight refused admission (status={manifest.status})"
+        + (f": {why}" if why else "")
+    )
 
 
 def _check_plan_folder(out: Path) -> None:
@@ -1058,8 +1070,7 @@ def _plan_shards_inner(
                 timeout=120,
                 output_path=manifest_path,
             )
-        if manifest.status != "ok":
-            _planner_fail(f"planner preflight refused admission (status={manifest.status})")
+        _require_admission(manifest)
         preflight_raw = manifest_path.read_bytes()
         capability = capability_identity_v1(manifest)
         if manifest.error:

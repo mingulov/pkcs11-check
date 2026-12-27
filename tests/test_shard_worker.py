@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -1404,6 +1405,35 @@ def test_an_exit_in_a_call_reads_like_a_crash_in_it(tmp_path, qe3_so, monkeypatc
     assert (summary["crashed"], summary["failed"], summary["incomplete"]) == (1, 1, False)
     receipt = _receipt(attempt_dir)
     assert (receipt.state, receipt.terminal_reason) == ("incomplete", "cleanup_unknown")
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.skipif(sys.platform == "win32", reason="the fault is built for POSIX")
+def test_a_crash_of_the_unload_leaves_the_results_of_the_merge(tmp_path, qe3_so, monkeypatch):
+    """The crash is a finding of its own; each test keeps the result that it had before."""
+    from pkcs11_check.cli.app import app
+    from tests._plain_cli_runner import PlainCliRunner
+
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    root = _plan_a_session_and_a_failure(tmp_path, qe3_so)
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="random-own-thread")
+    assert result.exit_code == 1, result.output
+    assert _receipt(attempt_dir).every_test_has_a_result
+    out = tmp_path / "merged"
+    argv = ["merge-shards", "--plan", str(tmp_path / "plan"), str(attempt_dir)]
+    merged = PlainCliRunner().invoke(app, [*argv, "-o", str(out), "--case-junit"])
+    assert merged.exit_code == 1, merged.output
+    summary = json.loads((out / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert (summary["passed"], summary["failed"], summary["incomplete"]) == (1, 1, False)
+    suite = ET.parse(out / "junit.xml").getroot()
+    found = {
+        str(case.get("name")): [each.tag for each in case]
+        for case in suite.iter("testcase")
+        if case.get("classname") != "pkcs11-check.plan"
+    }
+    assert found == {"test_sess.py::test_sess": [], "test_fail.py::test_fails": ["failure"]}
+    # The plan itself says that something else is wrong.
+    assert suite.find("./testcase[@classname='pkcs11-check.plan']/error") is not None
 
 
 @pytest.mark.timeout(180)

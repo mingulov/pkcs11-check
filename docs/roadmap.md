@@ -43,9 +43,10 @@ behavior is documented in the README and the rest of `docs/`.
   service-request counts from test or session counts.
 
 - *PKCS#11 v3.3.* The suite follows the published v3.2. Identifiers from
-  drafts are not built in; `--vendor-mechanism` accepts the number that a module
-  uses (see [configuration.md](configuration.md)). Support for v3.3 is
-  considered once the standard is published.
+  drafts are not built in, except for the two ML-DSA mechanisms with an external
+  mu. For others, `--vendor-mechanism` accepts the number that a module uses (see
+  [configuration.md](configuration.md)). Support for v3.3 is considered once the
+  standard is published.
 
 - *A full provider round on Windows.* The Windows ABI is supported and CI runs
   smoke and contract tests there (see

@@ -353,12 +353,39 @@ def remember_dead_tests(
     state.dead_tests[unit] = kept
 
 
+def death_without_test(unit: str, died: str, returncode: int, output: str) -> dict[str, Any]:
+    """The report entry of a file whose process died while no test was running."""
+    verb, _, cause = death_words(died, returncode)
+    return {
+        "nodeid": unit,
+        "outcome": died,
+        "evidence_type": "provider",
+        "returncode": returncode,
+        "longrepr": (
+            f"The test process {verb} while no test was running, for example in the final "
+            f"C_Finalize{cause}. Detail: {output}"
+        ),
+    }
+
+
 def name_dead_test(
-    state: FileRunState, unit: str, log: Path | None, died: str, returncode: int, output: str
+    state: FileRunState,
+    unit: str,
+    log: Path | None,
+    died: str,
+    returncode: int,
+    output: str,
+    *,
+    closing: bool,
 ) -> None:
-    """Name the test that was running when the process of a file died and does not run again."""
+    """Name the test that was running when the process of a file died and does not run again.
+
+    ``closing``: it died after its last test, so the entry is about the file, and a single
+    test that ran alone keeps its result.
+    """
     nodeid = running_test(iter_report_log_records(log)) if log is not None else None
-    if nodeid is None or "::" in unit:
+    file, selected, _ = unit.partition("::")
+    if (nodeid is None and not closing) or (nodeid is not None and selected):
         return
     verb, _, cause = death_words(died, returncode)
     entry = {
@@ -368,6 +395,8 @@ def name_dead_test(
         "returncode": returncode,
         "longrepr": f"The process of the file {verb} while this test was active{cause}.\n{output}",
     }
+    if nodeid is None:
+        entry = death_without_test(file, died, returncode, output)
     remember_dead_tests(state, unit, _merge_special_entries_into_detail(None, [entry]))
 
 

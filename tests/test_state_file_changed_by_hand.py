@@ -1,0 +1,36 @@
+"""``--resume`` says that a state file is damaged, and does not end with a traceback."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.cli import test_cmd
+
+
+@pytest.mark.parametrize(
+    ("changed", "usable"),
+    [
+        ({}, True),
+        ({"choice": None}, True),
+        ({"choice": {"files": ["tests/test_a.py"]}}, True),
+        ({"units": ["tests/test_a.py", 7]}, False),
+        ({"units": "tests/test_a.py"}, False),
+        ({"choice": {"files": 7}}, False),
+        ({"choice": {"files": ["tests/test_a.py", 7]}}, False),
+    ],
+)
+def test_names_that_are_no_names(tmp_path: Path, changed: dict[str, Any], usable: bool) -> None:
+    state = {"units": ["tests/test_a.py"], "fingerprint": "f", "results": []}
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({**state, **changed}), encoding="utf-8")
+    assert (test_cmd._unusable_state_reason(path) is None) == usable
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(5, 10), (180, 180), (900, 900)])
+def test_the_first_look_has_the_time_of_a_test(limit: int, expected: int) -> None:
+    """A slow module with many mechanisms needs more than a fixed minute."""
+    assert test_cmd._preflight_timeout_seconds(limit) == expected

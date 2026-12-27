@@ -506,8 +506,12 @@ def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | Non
                 and wall >= 0
             ):
                 run_segments.append(dict(segment))
+    units, chosen = raw.get("units", []), (raw.get("choice") or {}).get("files") or []
+    for name, value in (("units", units), ("choice.files", chosen)):
+        if not isinstance(value, list) or not all(isinstance(each, str) for each in value):
+            raise ValueError(f"{name} is no list of names")
     state = FileRunState(
-        units=list(raw.get("units", [])),
+        units=list(units),
         fingerprint=str(raw.get("fingerprint", "")),
         results=results,
         report_records_by_unit=report_records_by_unit,

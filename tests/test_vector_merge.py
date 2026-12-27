@@ -96,6 +96,29 @@ def test_silent_workers_never_count_as_attempts(tmp_path: Path, kind: str) -> No
             assert row["state"] == ("missing" if kind == "missing" else "unfinished")
 
 
+@pytest.mark.parametrize("torn", [False, True])
+def test_a_crash_after_the_last_test_keeps_the_attempts(tmp_path: Path, torn: bool) -> None:
+    """Every test of the shard has a result; a report that is cut off proves none of them."""
+    plan = vector_plan(tmp_path / "plan", 2, 4)
+    last = _planned_shard(
+        tmp_path,
+        plan,
+        1,
+        state="incomplete",
+        report_rows=reports(plan, 1),
+        report_tail_bytes=b'{"$report_type": "Test' if torn else b"",
+        worker_exit_code=1,
+        terminal_reason="cleanup_unknown",
+        cleanup_evidence="unknown",
+        completion_evidence="complete",
+        public_exit_class="finding_or_incomplete",
+    )
+    first = _planned_shard(tmp_path, plan, 0, report_rows=reports(plan, 0))
+    summary = merge(tmp_path, first, last, code=1)["shards"]["plan"]["vector_coverage"]
+    assert summary["attempted"] == summary["checked"] == (2 if torn else 4)
+    assert summary["accounting_complete"] is not torn
+
+
 @pytest.mark.parametrize(
     "problem",
     [

@@ -322,6 +322,7 @@ of their own with the reason. A resumed run does run them.
 
 - `--sessions` is ignored in isolated modes.
 - The normal `--timeout` value is still passed through to pytest as per-test timeout.
+  The first look at the module, which asks about every mechanism before the tests, has the same limit.
 - The file runner also has an outer subprocess timeout so a dead file runner does not hang forever.
   A test with a time limit of its own (`pytest.mark.timeout`), such as the search for a DH prime,
   gets that time and 60 seconds more in every isolated mode, whatever `--timeout` says.
@@ -388,13 +389,15 @@ opened it.
 If the process dies there, the results of its tests stay. The report gets one crash for the file, with
 the text "while the module was unloaded" or "after the module was unloaded", and the run fails. The
 other test processes of the run then do not unload the module, so the same fault is not reported for
-every file.
+every file. Processes that run at the same moment do not know that yet, so a run with several workers
+can report it more than once, and each planned shard reports it once.
 
 - A module may keep itself in memory, and the musl C library (Alpine Linux) never takes one out. Then
   this step does nothing.
 - With `--isolation none`, or when you start pytest yourself, the module stays loaded.
 - If `C_Finalize` failed, the module stays loaded too. That failure has a finding of its own.
-- `P11TEST_UNLOAD_MODULE=false`, or `unload_module = false` in `pkcs11_check.toml`, switches it off.
+- `P11TEST_UNLOAD_MODULE=false`, or `unload_module = false` in `pkcs11_check.toml`, switches it off,
+  in planned shards too.
 
 `test_finalize_live_threads.py` has two tests of the same step in every mode: one loads the module
 again and uses it, the other one ends a thread that had used the module after the unload. They are
