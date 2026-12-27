@@ -315,6 +315,7 @@ from pkcs11_check.core.crash_codes import (
 from pkcs11_check.core.crash_codes import (
     is_windows_crash_code as _is_windows_crash_code,
 )
+from pkcs11_check.core.process_log import calls_text
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
 )
@@ -431,7 +432,10 @@ def _termination_summary(
             f"{target}: process timed out while it closed, after its last test had ended "
             f"({where or 'C_Finalize, library unload or process exit did not return'})"
         )
-    closing = f" {where}, after its last test had ended" if where else ""
+    calls = calls_text((observation or {}).get("running"))
+    closing = f" in {calls}" if calls else ""
+    if where:
+        closing = f" {where}, after its last test had ended"
     if kind == "timeout":
         return (
             f"{target}: process timed out without completing -- completion and "

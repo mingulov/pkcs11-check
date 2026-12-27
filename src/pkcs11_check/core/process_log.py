@@ -430,6 +430,50 @@ def _file_of(folder: Path, pid: int) -> tuple[Path | None, bool]:
     return max(files, key=lambda path: int(path.stem.partition("-")[2]), default=None), behind
 
 
+def _running(page: Any) -> list[dict[str, Any]]:
+    """The calls that have not returned, one for each thread at most."""
+    return [
+        {
+            "function": row.function.decode(),
+            "mechanism": None if row.mechanism == _NOT_GIVEN else f"0x{row.mechanism:08x}",
+            "since_monotonic_ns": row.since,
+        }
+        for row in page.threads[: page.threads_seen]
+        if row.since
+    ]
+
+
+def running_calls(pid: int | None) -> list[dict[str, Any]]:
+    """The calls of the process ``pid`` that have not returned. Ask before its end is noted."""
+    folder = os.environ.get(FOLDER_ENV)
+    if not folder or pid is None:
+        return []
+    try:
+        path, _ = _file_of(Path(folder), pid)
+        return [] if path is None else _running(_Page.from_buffer_copy(path.read_bytes()))
+    except (OSError, ValueError) as error:
+        _warn(f"the calls of process {pid} cannot be read", error)
+        return []
+
+
+def calls_text(calls: object) -> str:
+    """``running_calls`` for a reader, such as ``C_Sign (CKM_RSA_PKCS)``."""
+    from pkcs11_check.raw.api import ckm_name
+
+    names = []
+    for call in calls if isinstance(calls, list) else []:
+        mechanism = call.get("mechanism")
+        kind = f" ({ckm_name(int(mechanism, 16))})" if mechanism else ""
+        names.append(f"{call.get('function')}{kind}")
+    return " and ".join(dict.fromkeys(names))
+
+
+def not_returned(calls: object) -> str:
+    """The line about ``running_calls`` for the text of a process that died, or nothing."""
+    text = calls_text(calls)
+    return f"This call of the module had not returned: {text}\n" if text else ""
+
+
 def note_end_of(process: subprocess.Popen[Any]) -> None:
     """Note how a process ended that this one has started and waited for."""
     note_end(getattr(process, "pid", None), getattr(process, "returncode", None))
@@ -490,15 +534,6 @@ def _function_row(row: Any) -> dict[str, Any]:
 def _line(page: Any) -> dict[str, Any]:
     functions = {row.name.decode(): _function_row(row) for row in page.functions if row.name}
     threads = page.threads[: page.threads_seen]
-    running = [
-        {
-            "function": row.function.decode(),
-            "mechanism": None if row.mechanism == _NOT_GIVEN else f"0x{row.mechanism:08x}",
-            "since_monotonic_ns": row.since,
-        }
-        for row in threads
-        if row.since
-    ]
     logins = [
         {
             "function": row.function.decode(),
@@ -520,7 +555,7 @@ def _line(page: Any) -> dict[str, Any]:
         "last_call_monotonic_ns": page.last_ns,
         "end": _end(page),
         "finished": bool(page.finished),
-        "running": running,
+        "running": _running(page),
         "calls": sum(row["calls"] for row in functions.values()),
         "threads": {"count": page.threads_seen, "calls": [row.calls for row in threads]},
         "sessions": {

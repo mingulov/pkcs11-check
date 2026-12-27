@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core.process_log import FILE_NAME
+from pkcs11_check.report.__main__ import crashes_from_results
 
 _SITE = """
 from pkcs11_check.core import preflight
@@ -35,7 +36,7 @@ def test_one():
 """
 _CRASH = """
 def test_two():
-    process_log.call("C_Sign", lambda *_: os.kill(os.getpid(), signal.SIGSEGV), (5,))
+    process_log.run("C_Sign", lambda *_: os.kill(os.getpid(), signal.SIGSEGV), (5,), 1)
 """
 
 
@@ -97,6 +98,14 @@ def test_a_crash_leaves_the_line_with_the_call(tmp_path: Path, isolation: str) -
     first = _rows(path)[0]
     assert first["end"] == {"signal": int(signal.SIGSEGV), "name": "SIGSEGV"}
     assert [each["function"] for each in first["running"]] == ["C_Sign"]
+    if isolation == "file":  # without isolation the process of the run died too
+        results = json.loads(path.with_name("results.json").read_text(encoding="utf-8"))
+        (unit,) = results["units"]
+        said = "This call of the module had not returned: C_Sign (CKM_RSA_PKCS)"
+        assert said in unit["stderr"] and said in unit["tests"][-1]["longrepr"]
+        assert said in done.stdout + done.stderr
+        (found,) = crashes_from_results(path.with_name("results.json"))
+        assert found["summary"].endswith("crashed with SIGSEGV in C_Sign (CKM_RSA_PKCS)")
     assert not list((tmp_path / "temporary").glob("pkcs11-check-processes-*"))
 
 
