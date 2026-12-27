@@ -212,6 +212,7 @@ from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.never_called import announce_never_called, set_whole_suite
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.preflight import (
+    FIRST_LOOK_SECONDS,
     PREFLIGHT_EVIDENCE_ENV,
     PREFLIGHT_UNIT,
     CapabilityManifest,
@@ -3850,7 +3851,7 @@ def _run_planned_shard(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=plan.slot_selector_value,
-                        timeout=120,
+                        timeout=FIRST_LOOK_SECONDS,
                         output_path=manifest_path,
                         counters=census_counters,
                         **identify,
@@ -3902,7 +3903,7 @@ def _run_planned_shard(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=target.slot or 0,
-                        timeout=120,
+                        timeout=FIRST_LOOK_SECONDS,
                         output_path=path,
                         counters=_dataclass_replace(census_counters, attempt=position),
                         identify=True,

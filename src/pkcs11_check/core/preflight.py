@@ -1092,6 +1092,11 @@ def asking_for_token_flags(wanted: bool) -> Iterator[None]:
         _token_flags_wanted.reset(token)
 
 
+#: Seconds for the first look at a module where no ``--timeout`` can be given: a planned shard,
+#: its plan, and plain pytest. It asks about every mechanism, so a slow module needs long.
+FIRST_LOOK_SECONDS = 180
+
+
 def run_preflight_subprocess(
     module: Path,
     *,

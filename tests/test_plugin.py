@@ -11,7 +11,7 @@ import pytest
 
 import pkcs11_check.plugin as plugin_mod
 from pkcs11_check import _plugin_selection as selection_mod
-from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.core.preflight import FIRST_LOOK_SECONDS, CapabilityManifest
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.fixtures import p11_config
 from pkcs11_check.raw.types_std import (
@@ -154,7 +154,8 @@ def test_ensure_manifest_defaults_unset_interface_and_slot(
         timeout: int,
         output_path: Path,
     ) -> CapabilityManifest:
-        del timeout, output_path
+        del output_path
+        assert timeout == FIRST_LOOK_SECONDS
         calls.append((interface, slot))
         return CapabilityManifest(
             status="ok",
@@ -196,7 +197,8 @@ def _manifest_probe_harness(
         timeout: int,
         output_path: Path,
     ) -> CapabilityManifest:
-        del timeout, output_path
+        del output_path
+        assert timeout == FIRST_LOOK_SECONDS
         calls.append((interface, slot))
         return CapabilityManifest(
             status="ok",

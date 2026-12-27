@@ -28,6 +28,7 @@ from pkcs11_check._plugin_state import (
 )
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.core.preflight import (
+    FIRST_LOOK_SECONDS,
     CapabilityManifest,
     load_manifest,
     run_preflight_subprocess,
@@ -81,7 +82,7 @@ def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
                 Path(module_path),
                 interface=interface,
                 slot=slot,
-                timeout=30,
+                timeout=FIRST_LOOK_SECONDS,
                 output_path=manifest_path,
             )
         finally:

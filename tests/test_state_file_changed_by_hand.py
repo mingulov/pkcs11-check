@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import test_cmd
+from pkcs11_check.core.preflight import FIRST_LOOK_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -34,3 +36,9 @@ def test_names_that_are_no_names(tmp_path: Path, changed: dict[str, Any], usable
 def test_the_first_look_has_the_time_of_a_test(limit: int, expected: int) -> None:
     """A slow module with many mechanisms needs more than a fixed minute."""
     assert test_cmd._preflight_timeout_seconds(limit) == expected
+
+
+def test_without_the_option_the_first_look_has_its_default() -> None:
+    """A plan, a planned shard and plain pytest have no --timeout to follow."""
+    option = inspect.signature(test_cmd.test_command).parameters["timeout"].default
+    assert option.default == FIRST_LOOK_SECONDS

@@ -63,6 +63,7 @@ from pkcs11_check.core.merge import (
     merge_shard_dirs,
 )
 from pkcs11_check.core.preflight import (
+    FIRST_LOOK_SECONDS,
     CapabilityManifest,
     capability_identity_v1,
     run_preflight_subprocess,
@@ -1067,7 +1068,7 @@ def _plan_shards_inner(
                 module,
                 interface=interface,
                 slot=slot,
-                timeout=120,
+                timeout=FIRST_LOOK_SECONDS,
                 output_path=manifest_path,
             )
         _require_admission(manifest)
