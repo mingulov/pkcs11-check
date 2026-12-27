@@ -25,7 +25,7 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("cctv", "CCTV (C2SP) edge-case test vector"),
     MarkerDef("crossverify", "Cross-verification test against an independent implementation"),
     MarkerDef(
-        "destructive", "Test changes PINs or stored token state (requires --p11-destructive)"
+        "destructive", "Test changes PINs or stored token state (requires --destructive)"
     ),
     MarkerDef("differential", "Cross-backend differential test"),
     MarkerDef("encrypt", "Encryption and decryption mechanism test"),
@@ -85,7 +85,7 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("subprocess", "Test always runs in isolated subprocess (crash-prone operations)"),
     MarkerDef("subprocess_per_test", "Each test in file runs in its own subprocess"),
     MarkerDef("surface_audit", "API surface audit or hidden-capability probe"),
-    MarkerDef("thread_safe", "Test requires --p11-thread-safe (concurrent same-session ops)"),
+    MarkerDef("thread_safe", "Test requires --thread-safe (concurrent same-session ops)"),
     MarkerDef("timing", "Timing side-channel or timing-behavior test"),
     MarkerDef("v30", "PKCS#11 v3.0-specific test"),
     MarkerDef("v32", "PKCS#11 v3.2-specific test"),

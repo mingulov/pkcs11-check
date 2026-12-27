@@ -14,7 +14,7 @@ Two calls overlap if neither returned before the other one was made. That is mea
 the caller. If it never happens, the test says so and does not pass.
 
 The threads are announced with ``CKF_OS_LOCKING_OK``: without it, an application promises
-not to call from several threads. The tests are opt-in (``--p11-thread-safe``).
+not to call from several threads. The tests are opt-in (``--thread-safe``).
 """
 
 from __future__ import annotations

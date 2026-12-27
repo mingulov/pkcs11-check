@@ -967,10 +967,14 @@ class TestTestCommand:
         assert "--p11-so-pin" not in called["pytest_args"]
         assert "--p11-manifest" in called["pytest_args"]
 
-    def test_test_forwards_ckr_strict_to_pytest_args(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("option", "passed_on"),
+        [("--ckr-strict", "--ckr-strict"), ("--thread-safe", "--p11-thread-safe")],
+    )
+    def test_test_forwards_an_option_to_pytest_args(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, passed_on: str
     ) -> None:
-        """Q2-M2: dropping the --ckr-strict forwarding must fail loudly here."""
+        """Q2-M2: dropping the forwarding of an option must fail loudly here."""
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         seen: list[list[str]] = []
@@ -989,10 +993,10 @@ class TestTestCommand:
             ],
         )
         base = ["test", "--module", str(module), "--isolation", "file"]
-        assert runner.invoke(app, [*base, "--ckr-strict"]).exit_code == 0
+        assert runner.invoke(app, [*base, option]).exit_code == 0
         assert runner.invoke(app, base).exit_code == 0
-        assert seen[0].count("--ckr-strict") == 1
-        assert "--ckr-strict" not in seen[1]
+        assert seen[0].count(passed_on) == 1
+        assert passed_on not in seen[1]
 
     @pytest.mark.parametrize(
         ("args", "env", "told"),

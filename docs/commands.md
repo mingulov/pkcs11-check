@@ -511,6 +511,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 | Option | Meaning |
 |---|---|
 | `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
+| `--thread-safe` | Also run the tests in which two threads use one session at the same time. The standard leaves that undefined, so only a crash, a hang and a wrong result fail. Not possible with `--shard-plan` |
 | `--junit-file PATH` | Also write JUnit XML, with a case for each test; needs `--output json`. With `--output junit`, an isolated run has one case for each file or test that had a process of its own |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 

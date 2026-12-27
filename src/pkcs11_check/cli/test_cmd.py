@@ -5722,6 +5722,12 @@ def test_command(
         help="Return codes that the CKR tables allow but do not prefer fail instead of xfail",
         rich_help_panel="Advanced",
     ),
+    thread_safe: bool = typer.Option(
+        False,
+        "--thread-safe",
+        help="Also let two threads use one session at the same time (may crash the module)",
+        rich_help_panel="Advanced",
+    ),
     output: ReportChoice = typer.Option(
         "rich", "--output", "-o", "--format", help="Output: rich, json, junit"
     ),
@@ -6239,6 +6245,8 @@ def test_command(
             _shard_refuse("--max-crashes-per-file must hold its planned-mode default (10)")
         if junit_file is not None:
             _shard_refuse("--junit-file is rejected in planned shard mode")
+        if thread_safe:
+            _shard_refuse("--thread-safe is rejected in planned shard mode")
         try:
             # Mirror the planner: digest of the resolved disabled set,
             # present only when the set is non-empty.
@@ -7656,6 +7664,8 @@ def test_command(
         pytest_args.extend(native_profile_pytest_root_args())
         if profile_user:
             pytest_args.append(PROFILE_USER_PYTEST_OPTION)
+        if thread_safe:
+            pytest_args.append("--p11-thread-safe")
         pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))
 
         # C2: report_config, the artifact guard, the counters dir, the

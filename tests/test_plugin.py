@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import pytest
 
 import pkcs11_check.plugin as plugin_mod
 from pkcs11_check import _plugin_selection as selection_mod
+from pkcs11_check.cli.test_cmd import test_command
 from pkcs11_check.core.preflight import FIRST_LOOK_SECONDS, CapabilityManifest
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.fixtures import p11_config
@@ -859,6 +861,7 @@ def test_collection_modifyitems_applies_only_static_skips() -> None:
         Path("/tmp/testcases/test_demo.py"),
         {
             "destructive": SimpleNamespace(args=()),
+            "thread_safe": SimpleNamespace(args=()),
             "requires_v32": SimpleNamespace(args=()),
         },
     )
@@ -873,7 +876,16 @@ def test_collection_modifyitems_applies_only_static_skips() -> None:
     plugin_mod.pytest_collection_modifyitems(config, [item])
 
     reasons = [getattr(marker, "kwargs", {}).get("reason") for marker in item.added]
-    assert "Destructive test (use --p11-destructive to enable)" in reasons
+    # The reader has the options of the command, which pytest knows under a longer name.
+    offered = {
+        name
+        for each in inspect.signature(test_command).parameters.values()
+        for name in getattr(each.default, "param_decls", None) or ()
+    }
+    options = {"destructive", "thread-safe"}
+    for reason, option in zip(reasons, sorted(options), strict=True):
+        assert reason.endswith(f"(use --{option} to enable, or --p11-{option} with pytest)")
+        assert f"--{option}" in offered
     assert not any(reason and "Requires v" in reason for reason in reasons)
 
 

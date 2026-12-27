@@ -268,8 +268,6 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "no --p11-module specified",
             "destructive test",
             "concurrent same-session test",
-            "use --p11-destructive",
-            "use --p11-thread-safe",
             "no mechanism catalog",
             "no registry config",
             "p11-kit not installed",

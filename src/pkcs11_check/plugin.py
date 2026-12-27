@@ -1116,13 +1116,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
         if item.get_closest_marker("destructive") and not destructive_enabled:
             item.add_marker(
-                pytest.mark.skip(reason="Destructive test (use --p11-destructive to enable)")
+                pytest.mark.skip(
+                    reason="Destructive test "
+                    "(use --destructive to enable, or --p11-destructive with pytest)"
+                )
             )
 
         if item.get_closest_marker("thread_safe") and not thread_safe_enabled:
             item.add_marker(
                 pytest.mark.skip(
-                    reason="Concurrent same-session test (use --p11-thread-safe to enable)"
+                    reason="Concurrent same-session test "
+                    "(use --thread-safe to enable, or --p11-thread-safe with pytest)"
                 )
             )
     select_by_keyword(config, items)
