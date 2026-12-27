@@ -21,10 +21,17 @@ _JOBS = {
 }
 
 
-#: jobs with a list of known findings
-_LISTED = ["provider-tessera"]
-#: job: how many tests it does not run for now
-_LEFT_OUT = {"provider-tessera": 7, "provider-freehsm": 66}
+#: lists of known findings: they run, and the job names them
+_LISTED = ("tessera", "freehsm", "bouncyhsm")
+#: list of tests that do not run: how many there are. The other lists are for NSS.
+_LEFT_OUT = {
+    "freehsm/left-out-tests.txt": 1,
+    "bouncyhsm/left-out-tests.txt": 4,
+    "nss-smoke/arm64-deselected.txt": 16,
+    "nss-smoke/eddsa-deselected.txt": 3,
+    "nss-smoke/nss-3.120-deselected.txt": 7,
+    "nss-smoke/slot0-deselected.txt": 4,
+}
 
 
 def _job(name: str) -> dict[str, Any]:
@@ -47,8 +54,7 @@ def test_provider_job_is_pinned_and_cannot_forgive_a_failure(name: str) -> None:
     assert "if" not in job["steps"][-1]
     assert f'--marker "{marker}"' in run
     listed = f"--expected-failures .github/{folder}/expected-failures.toml"
-    # A job without a list of known findings takes none: any failed test is red.
-    assert (listed in run) if name in _LISTED else ("--expected-failures" not in run)
+    assert run.count("--expected-failures") == 1 and listed in run
     assert "scripts/check_gate_results.py" in run
     floor = r'(\d{4,}|"\$\{\{ matrix\.min-%s \}\}")'
     assert re.search(
@@ -58,10 +64,9 @@ def test_provider_job_is_pinned_and_cannot_forgive_a_failure(name: str) -> None:
     )
 
 
-@pytest.mark.parametrize("name", _LISTED)
-def test_known_findings_name_existing_tests(name: str) -> None:
-    folder = _ROOT / ".github" / _JOBS[name][0]
-    nodes = list(load_policy(folder / "expected-failures.toml").cases)
+@pytest.mark.parametrize("folder", _LISTED)
+def test_known_findings_name_existing_tests(folder: str) -> None:
+    nodes = list(load_policy(_ROOT / ".github" / folder / "expected-failures.toml").cases)
     assert len(nodes) == len(set(nodes))
     for node in nodes:
         path, *parts = node.split("[")[0].split("::")
@@ -73,8 +78,13 @@ def test_known_findings_name_existing_tests(name: str) -> None:
             scope = getattr(found[0], "body", [])
 
 
-def _check_left_out(listing: str, count: int) -> None:
-    lines = (_ROOT / listing).read_text(encoding="utf-8").splitlines()
+@pytest.mark.parametrize("listing", _LEFT_OUT)
+def test_a_test_that_does_not_run_has_an_open_reason(listing: str) -> None:
+    text = (_ROOT / ".github" / listing).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    # "Not run for now" says nothing. A known failure that can run is in expected-failures.toml.
+    assert lines[0].startswith("# ") and "for now" not in text
+    count = _LEFT_OUT[listing]
     nodes = [line for line in lines if line and not line.startswith("#")]
     # Adding one more is a decision, not an edit of the list.
     assert len(nodes) == len(set(nodes)) == count
@@ -87,12 +97,15 @@ def _check_left_out(listing: str, count: int) -> None:
             scope = getattr(found[0], "body", [])
 
 
-@pytest.mark.parametrize("name", list(_JOBS))
-def test_the_left_out_tests_are_counted_and_the_job_says_so(name: str) -> None:
-    step = _job(name)["steps"][-1]
-    _check_left_out(step["env"]["P11TEST_DISABLED_TESTS_FILE"], _LEFT_OUT[name])
-    assert "Not run in this job for now" in step["run"]
-    assert "grep -v '^#' \"$P11TEST_DISABLED_TESTS_FILE\"" in step["run"]
+def test_every_list_of_tests_that_do_not_run_is_known_here() -> None:
+    folder = _ROOT / ".github"
+    lists = {p.relative_to(folder).as_posix() for p in folder.glob("*/*.txt")}
+    assert {x for x in lists if "left-out" in x or "deselected" in x} == set(_LEFT_OUT)
+    # A job that leaves a test out prints the reason.
+    for name in ("provider-freehsm", "provider-released"):
+        step = _job(name)["steps"][-1]
+        assert step["env"]["P11TEST_DISABLED_TESTS_FILE"].removeprefix(".github/") in _LEFT_OUT
+        assert 'cat "$P11TEST_DISABLED_TESTS_FILE"' in step["run"]
 
 
 def test_the_freehsm_parts_together_select_every_test() -> None:
@@ -133,7 +146,8 @@ def test_a_failed_test_of_a_released_module_is_red(module: str) -> None:
     assert step.get("if", "${{ !cancelled() }}") == "${{ !cancelled() }}"
     run = step["run"]
     assert f'bash .github/{module}/with-tokens.sh "$HOME/{module}" 4 ' in run
-    assert "--expected-failures" not in run
+    listed = f"--expected-failures .github/{module}/expected-failures.toml"
+    assert (listed in run) if module in _LISTED else ("--expected-failures" not in run)
     floors = re.search(r'--exit-code "\$status" --min-total (\d+) --min-passed (\d+)', run)
     assert floors and int(floors[1]) >= 3900 and int(floors[2]) >= 1400
     names = f"{job['env']['SHARED_TESTS']} {step['env']['MORE_TESTS']}".split()

@@ -21,6 +21,8 @@ src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verif
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-256]
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-384]
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
-# Not run in these jobs for now.
+# NSS compares only as many bytes of an HMAC as the caller gives, and ignores further ones. PKCS#11 asks for
+# CKR_SIGNATURE_LEN_RANGE. On purpose since NSS bug 2054695; still so in NSS master of 2026-12-24.
 src/pkcs11_check/testcases/test_signature_families.py::TestVerifySignature::test_wrong_length_is_refused
+# C_SignRecoverInit takes a key with CKA_SIGN_RECOVER false.
 src/pkcs11_check/testcases/test_sign_recover.py::test_key_without_the_recover_permission[C_SignRecoverInit]
