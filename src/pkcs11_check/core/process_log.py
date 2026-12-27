@@ -28,7 +28,7 @@ import tempfile
 import threading
 import time
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -163,17 +163,21 @@ def _program() -> str:
     return str(name).removesuffix(".__main__")
 
 
+#: The test that this process belongs to. A process that runs tests itself changes the variable
+#: later, and what it says at the first call is only the first of many tests.
+_TEST_ENV = "PYTEST_CURRENT_TEST"
+_started_by = os.environ.get(_TEST_ENV, "")
+
+
 def _about() -> dict[str, Any]:
     """What the environment says about this process at its first call."""
     env = os.environ
-    test = env.get("PYTEST_CURRENT_TEST", "").rpartition(" (")[0]
+    test = _started_by.rpartition(" (")[0] if env.get(_TEST_ENV) == _started_by else ""
     unit = env.get(COUNTERS_UNIT_ENV) or env.get(PROBE_UNIT_ENV) or ""
-    program = _program()
     return {
-        "program": program,
+        "program": _program(),
         "unit": unit[:_LONGEST_NAME] or None,
-        # In the process of pytest it is only the first of many tests.
-        "test": None if program == "pytest" else test[:_LONGEST_NAME] or None,
+        "test": test[:_LONGEST_NAME] or None,
         "worker": env.get("PKCS11_CHECK_WORKER") or None,
         "run_id": env.get("PKCS11_CHECK_RUN_ID") or None,
     }
@@ -401,22 +405,27 @@ def _python_is_a_launcher() -> bool:
     return os.name == "nt" and os.path.normcase(real) != os.path.normcase(sys.executable)
 
 
-def _parent_in(path: Path) -> int | None:
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return None  # another thread has just made a line of it
-    complete = len(data) == ctypes.sizeof(_Page)
-    return _Page.from_buffer_copy(data).parent_pid if complete else None
+def _without_end(files: Iterable[Path]) -> Iterator[tuple[Path, Any]]:
+    """The files, with what is in them, whose processes ran when somebody looked last."""
+    for path in files:
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue  # another thread has just made a line of it
+        if len(data) == ctypes.sizeof(_Page):
+            page: Any = _Page.from_buffer_copy(data)
+            if not page.end_is_known:
+                yield path, page
 
 
 def _file_of(folder: Path, pid: int) -> tuple[Path | None, bool]:
     """The file of the process ``pid``, and whether ``pid`` is only the launcher of it."""
-    files = list(folder.glob(f"{pid}-*{_SUFFIX}"))
+    # An earlier process can have had the same number.
+    files = [path for path, _ in _without_end(folder.glob(f"{pid}-*{_SUFFIX}"))]
     behind = not files and _python_is_a_launcher()
     if behind:
-        files = [path for path in folder.glob(f"*{_SUFFIX}") if _parent_in(path) == pid]
-    # An earlier process can have had the same number.
+        others = _without_end(folder.glob(f"*{_SUFFIX}"))
+        files = [path for path, page in others if page.parent_pid == pid]
     return max(files, key=lambda path: int(path.stem.partition("-")[2]), default=None), behind
 
 

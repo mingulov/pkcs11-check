@@ -2055,6 +2055,7 @@ def _run_subprocess_tee(
         _kill_process_tree(proc)
         proc.wait()
         _join_readers_bounded(threads, grace=_POST_EXIT_DRAIN_GRACE_S)
+        process_log.note_end_of(proc)
         raise
     else:
         # The child exited on its own -- cleanly OR via a crash signal (negative
