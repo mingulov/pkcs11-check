@@ -16,6 +16,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
     CK_CCM_MESSAGE_PARAMS,
     CK_GCM_MESSAGE_PARAMS,
+    CK_ULONG,
     CKA_CLASS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -187,6 +188,8 @@ class _WrapToken(FakeToken):
         try:
             value = cipher.decrypt(iv, bytes(wrapped)[:length] + tag, used_aad)
         except InvalidTag:
+            if "leaves_the_key" in self.bugs:
+                self._store({**attrs, int(CKA_VALUE): bytes(length)}, ctypes.byref(CK_ULONG()))
             if "accepts_any_tag" not in self.bugs:
                 return int(CKR_AEAD_DECRYPT_FAILED)
             value = bytes(length)
@@ -303,6 +306,13 @@ _ANOTHER = "another implementation cannot open"
         (
             "accepts_any_tag",
             dict.fromkeys(("wrong GCM tag", "wrong CCM tag"), "accepted_invalid: "),
+        ),
+        (
+            "leaves_the_key",
+            dict.fromkeys(
+                ("wrong GCM tag", "wrong CCM tag"),
+                "self_contradiction: C_UnwrapKeyAuthenticated with a wrong",
+            ),
         ),
         ("ignores_the_template", {"template": "self_contradiction: C_UnwrapKeyAuthenticated"}),
         (
