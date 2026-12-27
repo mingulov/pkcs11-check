@@ -7,7 +7,7 @@ from typing import Any
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import to_ubyte_buf
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import CKM_ECDSA, CKR_OK
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 
@@ -28,7 +28,8 @@ def use_key_on_no_curve(rs: Any, key: int, *, label: str) -> str:
     """Verify a made-up signature with *key* and tell what happened.
 
     A module that stores the key without a look at the curve has no group for it, and may
-    crash in its first C_VerifyInit. That is found only by using the key.
+    crash in its first C_VerifyInit. That is found only by using the key. A refusal, with a code
+    of the vendor too, ends in the text: that the module took the key is still to be judged.
     """
     if not rs.has_mechanism("ECDSA"):
         return "not used: no CKM_ECDSA"
@@ -43,5 +44,6 @@ def use_key_on_no_curve(rs: Any, key: int, *, label: str) -> str:
             mechanism="CKM_ECDSA",
             actual=verified,
         )
-    classify_rv_validity_or_none(verified, label=f"{label}: first use", operation=function)
+    if is_undefined_ckr(verified):
+        classify_rv_validity_or_none(verified, label=f"{label}: first use", operation=function)
     return f"{function} then gave {ckr_name(verified)}"
