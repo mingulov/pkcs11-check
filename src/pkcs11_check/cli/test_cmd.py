@@ -5522,12 +5522,13 @@ def _run_planned_shard(
             evidence_name = "prefix" if accounted else "none"
             if (
                 results_complete
-                and cleanup_evidence == "unknown"
+                and cleanup_evidence != "verified"
                 and (findings or _published_problems)
             ):
-                # The module ended the last process of a target, so nobody saw its cleanup.
-                # Every test has its result all the same, and the merge needs to know that.
-                reason, evidence_name = "cleanup_unknown", "complete"
+                # The last C_Finalize of a process failed, or the module ended the process, so
+                # nobody saw its cleanup. Every test has its result all the same, and the merge
+                # needs to know that.
+                reason, evidence_name = f"cleanup_{cleanup_evidence}", "complete"
             code = 1
             return _terminal(
                 reason=reason,
