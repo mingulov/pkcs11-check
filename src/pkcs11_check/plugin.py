@@ -21,16 +21,10 @@ from pkcs11_check._blocked_case import (
     pytest_pyfunc_call_vectors as pytest_pyfunc_call_vectors,
 )
 from pkcs11_check._plugin_finalize import (
-    _TEARDOWN_FINALIZE_TIMEOUT_S as _TEARDOWN_FINALIZE_TIMEOUT_S,
-)
-from pkcs11_check._plugin_finalize import (
     _build_provisioning_report as _build_provisioning_report,
 )
 from pkcs11_check._plugin_finalize import (
     _finalize_on_teardown as _finalize_on_teardown,
-)
-from pkcs11_check._plugin_finalize import (
-    _TeardownFinalizeTimeoutError as _TeardownFinalizeTimeoutError,
 )
 from pkcs11_check._plugin_finalize import (
     unload_at_exit as unload_at_exit,

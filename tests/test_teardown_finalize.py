@@ -10,7 +10,7 @@ SRK transient object per file).
 The fix adds a ``C_Finalize`` step to ``pytest_sessionfinish`` -- the unique
 seam that fires once per process, after every test outcome is recorded, on both
 pass and fail paths, in both isolation modes. It runs AFTER the coverage
-emission and is fully guarded (non-OK rv / exception / hang) so a misbehaving
+emission and is fully guarded (non-OK rv / exception) so a misbehaving
 ``C_Finalize`` never rewrites an already-recorded test verdict. A teardown
 failure does make the process non-green and is recorded via an additive
 ``TeardownFinalize`` report-log record, never via an invented test result.
@@ -24,7 +24,7 @@ loaded.
 from __future__ import annotations
 
 import signal
-import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -47,8 +47,7 @@ class _SpyRaw:
     """Counting spy raw: records C_Finalize calls + serves the coverage reads.
 
     ``finalize_rv`` is the rv ``C_Finalize`` returns; ``raises`` (if set) is
-    raised instead; ``block`` (if set) is an Event the call waits on, standing
-    in for a hung module so the watchdog can abandon it.
+    raised instead; ``during`` (if set) is called while the call runs.
     """
 
     def __init__(
@@ -56,14 +55,14 @@ class _SpyRaw:
         *,
         finalize_rv: int = CKR_OK,
         raises: BaseException | None = None,
-        block: threading.Event | None = None,
+        during: Callable[[], object] | None = None,
     ) -> None:
         self.calls: list[str] = []
         self.finalize_args: list[Any] = []
         self.finalized = False
         self._finalize_rv = finalize_rv
         self._raises = raises
-        self._block = block
+        self._during = during
         # Coverage-block reads (pytest_sessionfinish touches these before
         # finalize); kept inert so the test isolates the finalize behavior.
         self.call_log: dict[str, int] = {}
@@ -77,10 +76,8 @@ class _SpyRaw:
     def C_Finalize(self, arg: Any) -> int:  # noqa: N802
         self.calls.append("C_Finalize")
         self.finalize_args.append(arg)
-        if self._block is not None:
-            # Wait to be interrupted by the watchdog (or, as a safety net,
-            # released by the test). A real hang never returns.
-            self._block.wait(timeout=30.0)
+        if self._during is not None:
+            self._during()
         if self._raises is not None:
             raise self._raises
         self.finalized = True
@@ -265,31 +262,26 @@ def test_ctypes_access_violation_is_recorded_as_crash() -> None:
 
 
 # --------------------------------------------------------------------------
-# 4. Guard: a hang is bounded by the watchdog (recorded timeout, no escape).
+# 4. A slow module keeps its answer: no alarm runs beside the call.
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not _HAS_SIGALRM, reason="SIGALRM watchdog is POSIX-only")
-def test_hang_is_bounded_and_recorded_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    block = threading.Event()
-    raw = _SpyRaw(block=block)
+@pytest.mark.skipif(not _HAS_SIGALRM, reason="SIGALRM is POSIX-only")
+def test_the_answer_of_a_slow_module_counts() -> None:
+    """An alarm cannot end a call inside a module; it only took its answer away.
+
+    The parent process ends a call that never returns, with the time limit of the file.
+    """
+    before = signal.getsignal(signal.SIGALRM)  # pytest may have an alarm of its own
+    during: list[Any] = []
+    raw = _SpyRaw(during=lambda: during.append(signal.getsignal(signal.SIGALRM)))
     report_log = _FakeReportLogPlugin()
-    config = _make_config(raw, report_log)
-    # Tiny budget so the watchdog fires quickly. The helper reads its own
-    # module global in _plugin_finalize; rebinding the plugin facade's
-    # imported copy would leave the real 5s budget in effect.
-    monkeypatch.setattr("pkcs11_check._plugin_finalize._TEARDOWN_FINALIZE_TIMEOUT_S", 1)
 
-    try:
-        session = _run(config)  # must not hang past the budget, must not raise
-    finally:
-        block.set()  # safety net: never leave a stuck thread
+    session = _run(_make_config(raw, report_log))
 
-    records = _teardown_records(report_log)
-    assert len(records) == 1
-    assert records[0]["outcome"] == "timeout"
-    assert raw.finalized is False  # finalize was abandoned, not completed
-    assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
+    assert during == [before]
+    assert [record["outcome"] for record in _teardown_records(report_log)] == ["ok"]
+    assert session.exitstatus == pytest.ExitCode.OK
 
 
 # --------------------------------------------------------------------------
