@@ -46,13 +46,18 @@ meta="$(mktemp -d)/meta.xml"
     --junitxml="$meta"
 "$python" scripts/check_run_floor.py "$meta" 1000
 
-# Functional tests with SoftHSM2, without test vectors.
+# Functional tests with SoftHSM2, without test vectors. SoftHSM2 passes all of them, except for the
+# test that is left out: it does not pass it on other systems either.
 work="$(mktemp -d)"
 printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$work" > "$work.conf"
 export SOFTHSM2_CONF="$work.conf"
 softhsm2-util --init-token --slot 0 --label pkcs11-check --so-pin 87654321 --pin 1234
 smoke="$(mktemp -d)/results.json"
 tests=src/pkcs11_check/testcases
+export P11TEST_DISABLED_TESTS_FILE="$work.left-out"
+cat > "$P11TEST_DISABLED_TESTS_FILE" << LEFT_OUT
+$tests/test_attribute_enforcement.py::TestCheckValue::test_check_value_by_function[derive]
+LEFT_OUT
 "$python" -m pkcs11_check test \
     $tests/test_{attribute_defaults,attribute_enforcement,buffers,digest,encrypt,sign}.py \
     $tests/test_{object,output_fields_written,session_info,slot}.py \
