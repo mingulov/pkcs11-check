@@ -218,12 +218,14 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
     stopped_by: list[int] = []
     interrupts: list[float] = []
     killed: list[bool] = []
+    below: list[int] = []
 
     def pass_on(number: int, _frame: Any) -> None:
         if number == signal.SIGINT:
             now = time.monotonic()
             if interrupts and now - interrupts[0] >= _ONE_INTERRUPT_S:
                 killed.append(True)
+                below.extend(_started_by(process.pid))
                 process.kill()
                 return
             if not interrupts:
@@ -232,6 +234,7 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
             interrupts.append(now)
         else:
             stopped_by.append(number)
+            below.extend(_started_by(process.pid))
         if sys.platform != "win32":  # Windows gives Ctrl-C to both processes
             process.send_signal(number)
 
@@ -253,7 +256,32 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
             signal.signal(number, handler)
     # A run that still reached its end was not stopped by the signal.
     ended = bool(stopped_by) and process.returncode == -stopped_by[0]
+    if sys.platform != "win32" and (ended or killed):
+        # A probe that hangs in the module would keep its session on the token.
+        for pid in below:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
     return stopped_by[0] if ended else None, bool(interrupts), bool(killed)
+
+
+def _started_by(pid: int) -> list[int]:
+    """The processes that ``pid`` started, and those that they started."""
+    if sys.platform == "win32":
+        return []
+    parents: dict[int, int] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError, ValueError, IndexError):  # it ended just now
+            parents[int(stat.parent.name)] = int(stat.read_bytes().rpartition(b")")[2].split()[1])
+    if not parents:  # macOS
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            command = ["ps", "-A", "-o", "pid=,ppid="]
+            done = subprocess.run(command, capture_output=True, timeout=5, check=False)
+            numbers = [int(each) for each in done.stdout.split()]
+            parents = dict(zip(numbers[::2], numbers[1::2], strict=True))
+    found = [pid]
+    for each in found:  # it grows
+        found += [child for child, parent in parents.items() if parent == each]
+    return found[1:]
 
 
 #: Two interrupts in this time are one Ctrl-C that arrived twice.

@@ -463,3 +463,16 @@ def test_a_process_that_is_just_starting_is_left_alone(log: Path) -> None:
         assert process_log.collect() == 0
         assert starting.exists() and _rows(log) == []
     assert seen == []
+
+
+@pytest.mark.parametrize(
+    "calls", [None, "x", [1], [{}], [{"function": 5}], [{"function": None, "mechanism": "0x1"}]]
+)
+def test_calls_from_a_damaged_file_are_no_error(calls: object) -> None:
+    assert process_log.calls_text(calls) == ""
+
+
+@pytest.mark.parametrize("mechanism", ["zz", 5, None, [1]])
+def test_a_damaged_mechanism_leaves_the_name_of_the_call(mechanism: object) -> None:
+    calls = [{"function": "C_Sign", "mechanism": mechanism}]
+    assert process_log.calls_text(calls) == "C_Sign"

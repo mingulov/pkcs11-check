@@ -462,9 +462,13 @@ def calls_text(calls: object) -> str:
 
     names = []
     for call in calls if isinstance(calls, list) else []:
-        mechanism = call.get("mechanism")
-        kind = f" ({ckm_name(int(mechanism, 16))})" if mechanism else ""
-        names.append(f"{call.get('function')}{kind}")
+        function = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(function, str):
+            continue  # a file that somebody changed
+        kind = ""
+        with contextlib.suppress(TypeError, ValueError):
+            kind = f" ({ckm_name(int(call['mechanism'], 16))})" if call.get("mechanism") else ""
+        names.append(function + kind)
     return " and ".join(dict.fromkeys(names))
 
 

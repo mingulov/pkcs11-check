@@ -530,6 +530,40 @@ def test_a_stopped_run_is_incomplete_and_leaves_no_process(tmp_path: Path) -> No
 
 
 @posix
+def test_a_stopped_run_leaves_no_probe(tmp_path: Path) -> None:
+    """A probe that hangs would keep its session. Its lock on a file shows that it is there."""
+    import fcntl
+
+    probe = (
+        "import fcntl, time; held = open('held', 'w'); fcntl.flock(held, fcntl.LOCK_EX); "
+        "open('ready', 'w').close(); time.sleep(200)"
+    )
+    body = (
+        "def test_second():\n    import subprocess, sys\n"
+        f"    subprocess.run([sys.executable, '-c', {probe!r}])\n"
+    )
+    command, env = _command(tmp_path, body)
+    process = subprocess.Popen(command, cwd=tmp_path, env=env)
+    try:
+        deadline = time.monotonic() + 200
+        while not (tmp_path / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.terminate()
+        assert process.wait(timeout=100) == -signal.SIGTERM
+    finally:
+        process.kill()
+    with open(tmp_path / "held", "a", encoding="utf-8") as held:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                assert time.monotonic() < deadline, "the probe still runs"
+                time.sleep(0.05)
+
+
+@posix
 @pytest.mark.parametrize("answer", ["", "signal.signal(signal.SIGINT, lambda *_: os._exit(3))"])
 def test_ctrl_c_is_an_interruption_and_no_crash(tmp_path: Path, answer: str) -> None:
     body = (
