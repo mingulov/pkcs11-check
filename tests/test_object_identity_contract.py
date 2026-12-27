@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import sys
 from collections.abc import Iterator
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -280,11 +281,22 @@ class _IdentityRaw:
             _write_handle(pub_ptr, self.ok_keypair_handles[0])
             _write_handle(priv_ptr, self.ok_keypair_handles[1])
             return _OK
-        pub = self._alloc(_decode_template(pub_tmpl, int(pub_count)))
-        priv = self._alloc(_decode_template(priv_tmpl, int(priv_count)))
+        halves = _decode_template(pub_tmpl, pub_count), _decode_template(priv_tmpl, priv_count)
+        for attrs, out in zip(halves, (pub_ptr, priv_ptr), strict=True):
+            refusal = self._apply_override_refusal("pair", attrs, out)
+            if refusal is not None:
+                return refusal
+        pub, priv = (self._alloc_with_override(attrs) for attrs in halves)
         _write_handle(pub_ptr, pub)
         _write_handle(priv_ptr, priv)
         return _OK
+
+    def C_SetAttributeValue(self, _sh: int, handle: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        attrs = _decode_template(tmpl, count)
+        refusal = self._override_outcome(attrs)
+        if refusal is None and self.override_mode == "honor":
+            self.objects[handle].update(attrs)
+        return _OK if refusal is None else refusal
 
     def C_CopyObject(  # noqa: N802
         self, _sh: int, handle: int, tmpl: Any, count: int, handle_ptr: Any
@@ -674,6 +686,33 @@ def test_unique_id_override_unreadable_stored_id_xfails_unproved() -> None:
     assert len(matches) == 1, [(rec.reason, rec.summary) for rec in C.get_records()]
     assert matches[0].detail is not None and matches[0].detail.get("outcome") == "unproved"
     _assert_cleanup(fake)
+
+
+_OVERRIDE = identity_case.TestUniqueIdOverride()
+_MORE_WAYS = {
+    "public": partial(_OVERRIDE.test_unique_id_override_rejected_on_generate_pair, half="public"),
+    "private": partial(_OVERRIDE.test_unique_id_override_rejected_on_generate_pair, half="private"),
+    "set": _OVERRIDE.test_unique_id_cannot_be_set,
+}
+
+
+@pytest.mark.parametrize("way", _MORE_WAYS.values(), ids=_MORE_WAYS)
+@pytest.mark.parametrize(
+    ("mode", "outcome"),
+    [("read_only", None), ("general", "xfail"), ("ignore", "xfail"), ("honor", "fail")],
+)
+def test_unique_id_in_a_pair_and_in_a_change(way: Any, mode: str, outcome: str | None) -> None:
+    fake = _IdentityRaw()
+    fake.override_mode = mode
+    if outcome is None:
+        way(_rs(fake))
+        assert C.get_records() == []
+    else:
+        with pytest.raises(getattr(pytest, outcome).Exception) as caught:
+            way(_rs(fake))
+        assert isinstance(caught.value, pytest.xfail.Exception) == (outcome == "xfail")
+    assert fake.objects == {}
+    _assert_no_uid_bytes_in_records()
 
 
 def test_unique_id_override_other_clean_refusal_xfails() -> None:

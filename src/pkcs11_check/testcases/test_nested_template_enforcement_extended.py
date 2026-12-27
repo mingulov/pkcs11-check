@@ -125,7 +125,7 @@ from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unjudged_refusal import probe_session
-from pkcs11_check.testcases._usable_sizes import EC, RSA, aes_len, ask_for_aes_key, normal_size
+from pkcs11_check.testcases._usable_sizes import EC, RSA, ask_for_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     judge_valid_request,
@@ -437,7 +437,6 @@ class TestOaepUnwrapTemplateEnforcement:
             matching_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -478,7 +477,6 @@ class TestOaepUnwrapTemplateEnforcement:
             violating_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),

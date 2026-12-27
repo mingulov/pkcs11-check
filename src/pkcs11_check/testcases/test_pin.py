@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _throwaway_token as throwaway
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._login_state import (
     judge_wrong_pin,
@@ -61,7 +62,7 @@ from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config, wrong_pin_like
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
-from pkcs11_check.testcases.conftest import assert_no_module_fault, get_pin_bytes
+from pkcs11_check.testcases.conftest import assert_no_module_fault, get_pin_bytes, skip_refused
 
 
 def _session_for_call(rs: Any) -> AbstractContextManager[int]:
@@ -1013,6 +1014,88 @@ def _run_qc11a_independence_node(
         _judge_independence(trace, burned_role=burned_role)
 
 
+def _judge_unlocked_by_init_pin(trace: token_admin.AdminTrace) -> None:
+    """CKF_USER_PIN_LOCKED: "User login to the token is not possible." So it must not work then.
+
+    The standard does not say that C_InitPIN ends the lock. A user who stays locked, with the
+    flag set, is no fault.
+    """
+    label = "user PIN set by the SO after a lockout"
+    token_admin.fail_on_undefined_snapshots(trace, label=label, detail={})
+    if not _qc11a_pre_lockout_evidence(trace, "user"):
+        pytest.skip(f"the user PIN was not locked after {_QC11A_LOCKOUT_ATTEMPTS} wrong PINs")
+    answers = {step.name: step.rv for step in trace.steps}
+    if answers["login:so:correct"] != CKR_OK:
+        skip_refused(
+            answers["login:so:correct"],
+            "the SO could not log in after the lockout of the user",
+            label=label,
+            operation="C_Login",
+        )
+    for step, function in (("init_pin", "C_InitPIN"), ("logout:so", "C_Logout")):
+        if answers[step] != CKR_OK:
+            classify_rv_validity_or_none(answers[step], label=label, operation=function)
+            xfail_as(
+                "not_operational",
+                label=f"{label}: {function}",
+                operation=function,
+                mechanism=None,
+                inherit_mechanism=False,
+                expected=CKR_OK,
+                actual=answers[step],
+            )
+    rv = answers["login:user:new"]
+    flags = dict(trace.flags)["init-pin"]
+    locked = flags is not None and bool(flags & int(CKF_USER_PIN_LOCKED))
+    if rv == CKR_OK and locked:
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=label,
+            operation="C_GetTokenInfo",
+            mechanism=None,
+            inherit_mechanism=False,
+            actual=rv,
+            summary=f"{label}: the token reports CKF_USER_PIN_LOCKED, but the user can log in",
+        )
+    if rv != CKR_OK and not (locked and rv == CKR_PIN_LOCKED):
+        classify_rv_validity_or_none(rv, label=label, operation="C_Login")
+        xfail_as(
+            "not_operational",
+            label=f"{label}: C_Login",
+            operation="C_Login",
+            mechanism=None,
+            inherit_mechanism=False,
+            expected=CKR_OK,
+            actual=rv,
+        )
+
+
+def _run_init_pin_after_lockout(
+    cap: throwaway.ThrowawayCapability,
+    p11_config: Any,
+    *,
+    _session_factory: throwaway.SessionFactory = throwaway.admin_session,
+    _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
+) -> None:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+        rc, out, err = _launch(
+            minted,
+            "qc11a_burn",
+            {
+                "role": "user",
+                "attempts": _QC11A_LOCKOUT_ATTEMPTS,
+                "then_correct": False,
+                "then_other_role_correct": True,
+                "then_unlock": True,
+                "post_success_wrongs": 0,
+            },
+            p11_config=p11_config,
+        )
+        trace = token_admin.check_child_output(rc, out, err, label="C_InitPIN after a lockout")
+        _judge_unlocked_by_init_pin(trace)
+
+
 def _run_qc11a_reset_node(
     cap: throwaway.ThrowawayCapability,
     p11_config: Any,
@@ -1156,6 +1239,10 @@ class TestUserLockoutCountdown:
     def test_user_lockout_enforced(self, p11_config: Any) -> None:
         cap = throwaway.require_throwaway_capability()
         _run_qc11a_burn_node(cap, p11_config, role="user", mode="lockout")
+
+    def test_user_pin_set_after_lockout(self, p11_config: Any) -> None:
+        cap = throwaway.require_throwaway_capability()
+        _run_init_pin_after_lockout(cap, p11_config)
 
 
 class TestSOLockoutCountdown:

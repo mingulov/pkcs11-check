@@ -19,6 +19,7 @@ from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     cut_short,
+    decrypt_single,
     destroy_quietly,
     encrypt_single,
     to_ubyte_buf,
@@ -37,6 +38,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -55,6 +58,7 @@ from pkcs11_check.testcases._well_formed import fail_if_start_contradicts, judge
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_DECRYPT, assert_ckr
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
+    classify_refusal,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     skip_if_start_not_offered,
@@ -248,6 +252,36 @@ class TestDecryptDataErrors:
             if rv != CKR_OK:
                 assert_ckr(CKR_DECRYPT["encrypted_data_cbc_wrong_padding"], rv, ckr_strict)
             # Some modules may "decrypt" garbage without checking padding
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    def test_cbc_pad_nothing(self, p11_raw_session: Any) -> None:
+        """No ciphertext at all: PKCS padding always adds a byte, so there is at least one block."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_AES_CBC_PAD, int(CKF_DECRYPT))
+        key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-CBC-PAD decrypt setup")
+        iv = mech_bytes(CKM_AES_CBC_PAD, bytes(range(16)))
+        try:
+            rv = rs.raw.C_DecryptInit(rs.sh, iv.byref(), key)
+            judge_valid_start(rs, rv, "C_DecryptInit", CKM_AES_CBC_PAD)
+            out_buf = (ctypes.c_ubyte * 16)()
+            out_len = CK_ULONG(16)
+            rv = rs.raw.C_Decrypt(rs.sh, to_ubyte_buf(b""), 0, out_buf, byref(out_len))
+            classify_refusal(
+                rv,
+                (CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID),
+                label="C_Decrypt(CKM_AES_CBC_PAD) of no ciphertext",
+                kind="crypto",
+                operation="C_Decrypt",
+                mechanism="CKM_AES_CBC_PAD",
+            )
+            # The refusal counts only if the module decrypts the padding of an empty message.
+            try:
+                block = encrypt_single(rs.raw, rs.sh, key, CKM_AES_CBC_PAD, b"", mech_param=iv)
+                decrypt_single(rs.raw, rs.sh, key, CKM_AES_CBC_PAD, block, mech_param=iv)
+            except CkrAssertionError as exc:
+                function = "C_EncryptInit" if "Encrypt" in str(exc.operation) else "C_DecryptInit"
+                judge_valid_start(rs, exc.rv, function, CKM_AES_CBC_PAD)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

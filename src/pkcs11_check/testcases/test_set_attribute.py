@@ -27,7 +27,9 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_MODIFIABLE,
     CKA_MODULUS,
+    CKA_TOKEN,
     CKA_VALUE,
     CKK_AES,
     CKK_RSA,
@@ -65,6 +67,7 @@ def _attribute_name(attr: int) -> str:
         int(CKA_KEY_TYPE): "CKA_KEY_TYPE",
         int(CKA_LABEL): "CKA_LABEL",
         int(CKA_ID): "CKA_ID",
+        int(CKA_MODIFIABLE): "CKA_MODIFIABLE",
         int(CKA_MODULUS): "CKA_MODULUS",
         int(CKA_VALUE): "CKA_VALUE",
     }
@@ -1336,6 +1339,27 @@ class TestSetAttributeNegative:
                 CKA_KEY_TYPE,
                 CKK_RSA,
                 label="write read-only CKA_KEY_TYPE (PKCS#11 Base v3.0 Table 15)",
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("before", [True, False], ids=["true-to-false", "false-to-true"])
+    def test_cannot_change_modifiable(self, p11_raw_session: Any, before: bool) -> None:
+        """CKA_MODIFIABLE "can be changed in the process of copying an object", and not here."""
+        rs = p11_raw_session
+        key = gen_aes_key_or_xfail(
+            rs,
+            128,
+            attrs={CKA_TOKEN: False, CKA_MODIFIABLE: before},
+            purpose="set-attribute CKA_MODIFIABLE rejection",
+        )
+        try:
+            _classify_readonly_write(
+                rs,
+                key,
+                CKA_MODIFIABLE,
+                not before,
+                label=f"write CKA_MODIFIABLE={not before} (PKCS#11 v3.2, section 4.4)",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

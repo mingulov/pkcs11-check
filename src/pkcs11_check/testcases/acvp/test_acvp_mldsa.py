@@ -189,7 +189,7 @@ class TestMlDsaKeyGen:
                 rs.sh,
                 mechanism=CKM_ML_DSA_KEY_PAIR_GEN,
                 pub_base=[attr_ulong(CKA_PARAMETER_SET, vec["parameter_set"])],
-                priv_base=[attr_ulong(CKA_PARAMETER_SET, vec["parameter_set"])],
+                priv_base=[],
                 public_attrs={CKA_VERIFY: True},
                 private_attrs={CKA_SIGN: True},
                 pub_skip={CKA_PARAMETER_SET},

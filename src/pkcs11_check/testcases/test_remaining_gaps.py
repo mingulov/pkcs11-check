@@ -114,7 +114,7 @@ from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases._usable_sizes import aes_len, ask_for_aes_key
+from pkcs11_check.testcases._usable_sizes import ask_for_aes_key
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.ckr._subprocess import refused_start
@@ -801,7 +801,6 @@ class TestTemplateConstraintAttributes:
             matching_template = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),
@@ -835,7 +834,6 @@ class TestTemplateConstraintAttributes:
             violating_template = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(source_key)),
                 attr_bool(CKA_ENCRYPT, True),
                 attr_bool(CKA_DECRYPT, True),
                 attr_bool(CKA_TOKEN, False),

@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 from cryptography.hazmat.primitives.kdf.concatkdf import ConcatKDFHash
 from cryptography.hazmat.primitives.kdf.x963kdf import X963KDF
 
-from pkcs11_check.classification import fail_as
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.der import encode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
@@ -35,6 +35,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -77,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKM_PUB_KEY_FROM_PRIV_KEY,
     CKO_PUBLIC_KEY,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -94,7 +96,8 @@ from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
 )
-from pkcs11_check.testcases.conftest import assert_correct
+from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases.conftest import assert_correct, classify_refusal
 
 pytestmark = pytest.mark.kat
 
@@ -318,6 +321,61 @@ def test_ecdh_with_a_key_derivation_function(
         kdf=kdf,
         info=info,
     )
+
+
+def test_shared_data_without_a_key_derivation_function(
+    p11_module_session: Any, p11_config: Any
+) -> None:
+    """With CKD_NULL the shared data must be NULL (PKCS#11 v3.2, CK_ECDH1_DERIVE_PARAMS).
+
+    That is a rule for the caller, so a module that ignores the data only deviates. A key that
+    is not the shared secret is wrong.
+    """
+    rs = p11_module_session
+    if not rs.has_mechanism("ECDH1_DERIVE"):
+        pytest.skip("CKM_ECDH1_DERIVE not supported")
+    own, peer, secret = RFC5903["secp256r1"]
+    parameters = encode_named_curve_parameters("secp256r1")
+    key = _import_private(rs, p11_config, parameters, bytes.fromhex(own))
+    label = "ECDH with CKD_NULL and shared data"
+
+    def derive(info: bytes | None) -> int:
+        """Derive, compare the value and return the code."""
+        param = mech_ecdh(
+            CKM_ECDH1_DERIVE,
+            kdf=CKD_NULL,
+            public_data=public_point("secp256r1", peer),
+            shared_data=info,
+        )
+        attrs = derived_key_attrs(32)
+        try:
+            made = derive_key(rs.raw, rs.sh, key, CKM_ECDH1_DERIVE, attrs, mech_param=param)
+        except CkrAssertionError as exc:
+            return exc.rv
+        check_derivation(
+            rs,
+            lambda: made,
+            bytes.fromhex(secret),
+            mechanism="CKM_ECDH1_DERIVE",
+            source=RFC,
+            vector_id="secp256r1" if info is None else label,
+        )
+        return int(CKR_OK)
+
+    try:
+        judge_valid_start(rs, derive(None), "C_DeriveKey", CKM_ECDH1_DERIVE)
+        rv = derive(b"shared information")
+        if rv == CKR_OK:
+            xfail_as(
+                "honest_deviation",
+                label=label,
+                operation="C_DeriveKey",
+                mechanism="CKM_ECDH1_DERIVE",
+                summary=f"{label}: accepted, and the data ignored",
+            )
+        classify_refusal(rv, label=label, operation="C_DeriveKey", mechanism="CKM_ECDH1_DERIVE")
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
 
 
 @pytest.mark.parametrize("curve", LOOKS_LIKE_DER)

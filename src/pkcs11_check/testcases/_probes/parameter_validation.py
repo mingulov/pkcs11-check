@@ -1,21 +1,21 @@
 """Probe: AEAD NULL-pointer / non-zero-length mismatch parameter validation.
 
-Ports the two subprocess child bodies from
-``security/test_parameter_validation.py`` (CCM NULL nonce and GCM NULL AAD) into
-dispatchable probe functions.  Each builds a ``CK_*_PARAMS`` struct with a NULL
-pointer field but a non-zero *matching* length and calls ``C_EncryptInit``.  A
-conformant module must return a clean CKR (or initialise) without dereferencing
-the NULL pointer -- a crash is the finding.
+The child bodies of ``security/test_parameter_validation.py`` (CCM NULL nonce, GCM and
+CCM NULL AAD).  Each builds a ``CK_*_PARAMS`` struct with a NULL pointer field but a
+non-zero *matching* length and calls ``C_EncryptInit``.  A conformant module must return
+a clean CKR (or initialise) without dereferencing the NULL pointer -- a crash is the
+finding.
 
-The single protocol line ``rv=<int>`` is byte-identical to the original f-string
-child so the parent (``assert_subprocess_no_crash``) needs no changes.
+The protocol line is ``rv=<int>``.  The NULL AAD probes go on with ``C_Encrypt`` if the
+module initialises, because it may look at the AAD only there, and print its code.
 
-Both probes run at Level.LOGIN; the parent forwards the PIN via
+All probes run at Level.LOGIN; the parent forwards the PIN via
 ``run_probe(pin=pin_from_config(...))`` -> ``_P11CHECK_PIN`` (Invariant I3).
 
 Dispatch on ``params.extra["probe"]``:
   ``"ccm_null_nonce"`` -- CK_CCM_PARAMS with ``pNonce=NULL`` and ``ulNonceLen=13``.
   ``"gcm_null_aad"``   -- CK_AES_GCM_PARAMS with ``pAAD=NULL`` and ``ulAADLen=16``.
+  ``"ccm_null_aad"``   -- CK_AES_CCM_PARAMS with ``pAAD=NULL`` and ``ulAADLen=16``.
 """
 
 from __future__ import annotations
@@ -26,11 +26,14 @@ from typing import Any
 
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.types_std import (
+    CK_AES_CCM_PARAMS,
     CK_AES_GCM_PARAMS,
     CK_CCM_PARAMS,
     CK_MECHANISM,
+    CK_ULONG,
     CKM_AES_CCM,
     CKM_AES_GCM,
+    CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
@@ -89,29 +92,56 @@ def _run_ccm_null_nonce(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         destroy_quietly(raw, sh, key)
 
 
-def _run_gcm_null_aad(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
-    """C_EncryptInit(CKM_AES_GCM) with a NULL AAD pointer + non-zero ulAADLen."""
+def build_ccm_null_aad_params() -> tuple[CK_AES_CCM_PARAMS, Any]:
+    """The same for CK_AES_CCM_PARAMS, for 16 bytes of data; keep the nonce buffer alive."""
+    params = CK_AES_CCM_PARAMS()
+    nonce = (ctypes.c_ubyte * 12)(*range(12))
+    params.ulDataLen = 16
+    params.pNonce = ctypes.cast(nonce, ctypes.c_void_p)
+    params.ulNonceLen = 12
+    params.pAAD = None
+    params.ulAADLen = 16
+    params.ulMACLen = 16
+    return params, nonce
+
+
+def _encrypt_with_null_aad(ctx: ProbeContext, mechanism: int, params: Any) -> None:
+    """Print the code of C_EncryptInit, or that of C_Encrypt if the module initialised."""
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh = ctx.sh
 
     key = gen_aes_key(raw, sh, 256)
-    # Hold the IV buffer alive until after C_EncryptInit (params.pIv points into it).
-    params, _iv_keepalive = build_gcm_null_aad_params()
     mech = CK_MECHANISM()
-    mech.mechanism = CKM_AES_GCM
+    mech.mechanism = mechanism
     mech.pParameter = ctypes.cast(ctypes.pointer(params), ctypes.c_void_p)
     mech.ulParameterLen = ctypes.sizeof(params)
     try:
         rv = raw.C_EncryptInit(sh, ctypes.byref(mech), key)
-        print(f"rv={rv}")
+        if rv == CKR_OK:
+            data, out = (ctypes.c_ubyte * 16)(), (ctypes.c_ubyte * 64)()
+            rv = raw.C_Encrypt(sh, data, 16, out, ctypes.byref(CK_ULONG(64)))
+        print(f"rv={int(rv)}")
     finally:
         destroy_quietly(raw, sh, key)
+
+
+def _run_gcm_null_aad(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """CKM_AES_GCM with a NULL AAD pointer + non-zero ulAADLen."""
+    params, _iv = build_gcm_null_aad_params()  # params.pIv points into _iv
+    _encrypt_with_null_aad(ctx, int(CKM_AES_GCM), params)
+
+
+def _run_ccm_null_aad(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
+    """CKM_AES_CCM with a NULL AAD pointer + non-zero ulAADLen."""
+    params, _nonce = build_ccm_null_aad_params()
+    _encrypt_with_null_aad(ctx, int(CKM_AES_CCM), params)
 
 
 _DISPATCH: dict[str, Callable[[ProbeContext, dict[str, Any]], None]] = {
     "ccm_null_nonce": _run_ccm_null_nonce,
     "gcm_null_aad": _run_gcm_null_aad,
+    "ccm_null_aad": _run_ccm_null_aad,
 }
 
 
