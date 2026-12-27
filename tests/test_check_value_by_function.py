@@ -23,7 +23,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_attribute_enforcement as subject
 
 _KEY = bytes(range(16))
-_RIGHT = Cipher(algorithms.AES(_KEY), modes.ECB()).encryptor().update(bytes(16))[:3]
+_RIGHT = Cipher(algorithms.AES(_KEY), modes.ECB()).encryptor().update(bytes(16))[:3]  # nosec B305
 _WAYS = ["generate", "unwrap", "derive", "encapsulate", "decapsulate"]
 
 
@@ -58,7 +58,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., list[tuple[st
         ) -> bytes:
             assert key == 7 and data == bytes(16)
             assert mechanism == (CKM_AES_ECB if "AES_ECB" in offers else CKM_AES_CBC)
-            mode = modes.ECB() if mechanism == CKM_AES_ECB else modes.CBC(bytes(16))
+            mode = modes.ECB() if mechanism == CKM_AES_ECB else modes.CBC(bytes(16))  # nosec B305
             assert ("mech_param" in more) == (mechanism == CKM_AES_CBC)
             return Cipher(algorithms.AES(_KEY), mode).encryptor().update(data)
 

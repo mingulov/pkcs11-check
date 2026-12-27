@@ -160,34 +160,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The refused curve of a loaded key, the second IV and the call after C_SignInit add three sites,
 # each with its own operation. No unsafe state.
 _PINNED = CensusDigest(
-    total=3373,
-    candidate_total=2714,
+    total=3375,
+    candidate_total=2716,
     file_total=406,
     statuses=(
         ("explicit_mechanism_grouping", 850),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 659),
         ("safe_mechanism_free_readback", 343),
-        ("unresolved", 1465),
+        ("unresolved", 1467),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 6475),
         ("explicit_mechanism_readback", 383),
         ("non_readback", 2528),
-        ("safe_mechanism_free_readback", 4234),
-        ("unresolved", 5476),
+        ("safe_mechanism_free_readback", 4242),
+        ("unresolved", 5479),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="f7bac63bfd2e0bbe2232017ee55efdcfb79ffd04643f9b960fe3e8393256b9dd",
-    candidate_digest="ae65292e43341020724df94c5814a7a5c513f9ee58cff1a5a5ac447893281140",
+    digest="95fd6aa57080842a082d4df2cbd9026efdd3509dcb42d92e7f81adfe976dcb1b",
+    candidate_digest="80e559d42e6537b19bab1e2d997f0d3cf5685f354b7fa2e0996499cfbae83f5f",
     direct_emitter_census=(
         ("assert_correct", 372),
         ("classify", 624),
-        ("fail_as", 747),
+        ("fail_as", 748),
         ("record_as", 569),
-        ("xfail_as", 520),
+        ("xfail_as", 521),
     ),
 )
 
