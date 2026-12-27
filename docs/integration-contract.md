@@ -147,7 +147,10 @@ the evidence through resume and merge, which exit `1` the same way.
   upgrade the exit; startup-check and collection failures preserve their evidence, but
   interrupted units are not covered yet. The non-isolated path consults its captured
   (possibly partial) report instead, so an interrupted report that already contains a
-  provider failure still exits `1`. Translation covers every blocking wait (preflight,
+  provider failure still exits `1`. A planned shard (`--shard-plan`) that is interrupted always
+  exits `2`, also with such evidence: its receipt then says that the shard did not finish, its own
+  output and `results.json` keep the findings, and `merge-shards` names the shard and never exits
+  `0`. Translation covers every blocking wait (preflight,
   probes, unit runs, `pytest.main`); a signal landing in a non-blocking setup/assembly
   micro-window outside those waits surfaces the runtime default instead.
 - Non-isolated output applies the same completion rule to its one captured report-log stream:

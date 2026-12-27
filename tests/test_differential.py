@@ -1078,6 +1078,16 @@ def test_differential_rejects_empty_report_log(tmp_path) -> None:
     assert "report log is empty" in result.output
 
 
+def test_differential_rejects_a_line_that_is_nested_too_deep(tmp_path) -> None:
+    """Exit 1 would say that the modules disagree."""
+    a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
+    b = tmp_path / "deep.jsonl"
+    b.write_text("[" * 200_000 + "\n", encoding="utf-8")
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}"])
+    assert result.exit_code == 2, result.output
+    assert "malformed report log" in result.output
+
+
 def test_differential_rejects_malformed_report_log(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
     b = tmp_path / "malformed.jsonl"

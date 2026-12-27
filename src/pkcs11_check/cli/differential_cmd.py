@@ -79,6 +79,10 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                     raise ValueError(
                         f"malformed report log {path}:{line_number}: {exc.msg}"
                     ) from exc
+                except RecursionError:
+                    raise ValueError(
+                        f"malformed report log {path}:{line_number}: nested too deep"
+                    ) from None
                 if not isinstance(record, dict):
                     raise ValueError(
                         f"malformed report log {path}:{line_number}: expected JSON object"
