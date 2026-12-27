@@ -80,7 +80,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
-from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
+from pkcs11_check.testcases._ec_export import (
+    nist_curve,
+    read_ec_public_key_or_xfail,
+    split_made_ecdsa,
+)
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._known_keys import given_key, known_wrapping_key, readable_value
 from pkcs11_check.testcases._provisioning import (
@@ -528,8 +532,8 @@ class TestWrappedEcPrivateKey:
             signature = sign_single(
                 rs.raw, rs.sh, key, CKM_ECDSA, digest, mech_param=mech_simple(CKM_ECDSA)
             )
-            half = len(signature) // 2
-            r, s = (int.from_bytes(part, "big") for part in (signature[:half], signature[half:]))
+            label = "signature with the unwrapped EC key"
+            r, s = split_made_ecdsa(signature, 32, label=label, mechanism="CKM_ECDSA")
             try:
                 _EC_KEY.public_key().verify(
                     encode_dss_signature(r, s), digest, ec.ECDSA(Prehashed(hashes.SHA256()))

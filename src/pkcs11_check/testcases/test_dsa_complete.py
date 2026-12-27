@@ -736,7 +736,9 @@ def _dsa_invalid_verify_rejected_or_xfail(
 
 def _is_dsa_signature(p: int, q: int, g: int, y: int, digest: bytes, sig: bytes) -> bool:
     """Verify r || s as in FIPS 186-4, section 4.7."""
-    half = len(sig) // 2
+    half = (q.bit_length() + 7) // 8
+    if len(sig) != 2 * half:
+        return False
     r, s = int.from_bytes(sig[:half], "big"), int.from_bytes(sig[half:], "big")
     if not (0 < r < q and 0 < s < q):
         return False

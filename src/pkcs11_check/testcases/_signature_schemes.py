@@ -20,7 +20,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.der import decode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
@@ -76,7 +76,7 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHAKE_128F,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
-from pkcs11_check.testcases._ec_export import NistCurve, nist_curve
+from pkcs11_check.testcases._ec_export import NistCurve, judge_wrong_width, nist_curve
 from pkcs11_check.testcases._generated_key import generated_instead, secret_key_for_mechanism
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._local_verify import (
@@ -518,13 +518,12 @@ class Signer:
         try:
             return self.key(scheme).check(scheme, data, signature)
         except MalformedSignature as exc:
-            xfail_as(
-                "nonspec_reject",
-                kind="metadata",
+            judge_wrong_width(
+                exc,
+                signature,
                 label=f"{scheme.name}: {what}",
                 operation=operation,
                 mechanism=scheme.name,
-                summary=f"{scheme.name}: {operation} gave {what} of a wrong size: {exc}",
             )
 
     def _wrong(

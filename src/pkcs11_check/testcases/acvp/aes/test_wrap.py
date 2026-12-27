@@ -296,6 +296,7 @@ def test_acvp_aes_kw_unwrap(p11_module_session: Any, vec_id: str, vec: dict[str,
                 exc,
                 result=_wrap_operability(rs, "AES_KEY_WRAP", "decrypt"),
                 label="AES_KEY_WRAP C_Decrypt",
+                genuine=test_passed,
             )
 
         if test_passed:
@@ -465,6 +466,7 @@ def test_acvp_aes_kwp_unwrap(p11_module_session: Any, vec_id: str, vec: dict[str
                 exc,
                 result=_wrap_operability(rs, "AES_KEY_WRAP_KWP", "decrypt"),
                 label="AES_KEY_WRAP_KWP C_Decrypt",
+                genuine=test_passed,
             )
 
         if test_passed:

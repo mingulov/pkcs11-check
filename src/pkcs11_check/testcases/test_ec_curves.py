@@ -56,6 +56,7 @@ from pkcs11_check.testcases._ec_export import (
     assert_exact_dss_width_or_classify,
     parse_raw_dss_or_classify,
     read_ec_public_key_or_xfail,
+    split_made_ecdsa,
 )
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
@@ -706,9 +707,9 @@ class TestECDSACrossVerify:
                 label=f"ECDSA {curve_name} public key",
             )
 
-            half = len(sig) // 2
-            r = int.from_bytes(sig[:half], "big")
-            s = int.from_bytes(sig[half:], "big")
+            r, s = split_made_ecdsa(
+                sig, coord_size, label=f"ECDSA {curve_name}", mechanism="CKM_ECDSA"
+            )
             der_sig = encode_dss_signature(r, s)
 
             pub_crypto.verify(der_sig, data, ec.ECDSA(hash_algo))

@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa, utils
 
 from pkcs11_check import compliance
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import read_attributes, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
@@ -28,7 +28,7 @@ from pkcs11_check.raw.types_std import CKA_VALUE, CKM, CKP_ML_DSA_44, CKP_ML_DSA
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
 from pkcs11_check.testcases._ec_export import MalformedSignature as MalformedSignature  # re-export
-from pkcs11_check.testcases._ec_export import split_raw_ecdsa
+from pkcs11_check.testcases._ec_export import judge_wrong_width, split_raw_ecdsa
 from pkcs11_check.testcases._signature_policy import (
     MODULE_VERIFY_UNUSABLE_RVS as _MODULE_VERIFY_UNUSABLE_RVS,
 )
@@ -443,8 +443,8 @@ def verify_roundtrip(
 
     Outcomes:
 
-    1. *local* raises :class:`MalformedSignature` -> xfail ``nonspec_reject`` (a
-       malformed signature WIDTH is never a crypto fail).
+    1. *local* raises :class:`MalformedSignature` -> :func:`judge_wrong_width`: fail
+       ``wrong_result``, or xfail for the DER form of a signature.
     2. *local* returns False -> fail ``wrong_result`` (kind=crypto): the module's
        OWN signature is invalid by cross-verify -- a real crypto break.
     3. module C_Verify raises :class:`CkrAssertionError`:
@@ -461,12 +461,7 @@ def verify_roundtrip(
     try:
         local_ok = local()
     except MalformedSignature as exc:
-        xfail_as(
-            "nonspec_reject",
-            kind="metadata",
-            label=label,
-            summary=f"{label}: module signature has non-spec width: {exc}",
-        )
+        judge_wrong_width(exc, signature, label=label, operation="C_Sign")
 
     if not local_ok:
         fail_as(

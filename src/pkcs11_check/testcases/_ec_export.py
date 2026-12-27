@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -214,6 +214,44 @@ def split_raw_ecdsa(sig: bytes, coord_len: int) -> tuple[int, int]:
     r = int.from_bytes(sig[:coord_len], "big")
     s = int.from_bytes(sig[coord_len:], "big")
     return r, s
+
+
+def judge_wrong_width(
+    exc: MalformedSignature, sig: bytes, *, label: str, operation: str, mechanism: str | None = None
+) -> NoReturn:
+    """Judge a signature that the token made and that has no ``2 * nLen`` bytes.
+
+    "For signatures created by a token, the resulting signature is always of length 2 nLen"
+    (PKCS#11 v3.2, 6.3.1), so its output is wrong. As in :func:`parse_raw_dss_or_classify`, the
+    DER form of a signature is a deviation. The width tests alone also call that a failure.
+    """
+    try:
+        ecdsa_sig_from_der(sig)
+    except ValueError:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation=operation,
+            mechanism=mechanism,
+            summary=f"{label}: {operation} gave a signature of a wrong size: {exc}",
+        )
+    xfail_as(
+        "honest_deviation",
+        kind="metadata",
+        label=label,
+        operation=operation,
+        mechanism=mechanism,
+        summary=f"{label}: {operation} gave a signature in DER, and not r and s alone: {exc}",
+    )
+
+
+def split_made_ecdsa(sig: bytes, coord_len: int, *, label: str, mechanism: str) -> tuple[int, int]:
+    """Split a signature that ``C_Sign`` made, and judge another length than the standard has."""
+    try:
+        return split_raw_ecdsa(sig, coord_len)
+    except MalformedSignature as exc:
+        judge_wrong_width(exc, sig, label=label, operation="C_Sign", mechanism=mechanism)
 
 
 # secp256r1 (P-256) group order n -- public curve constant (NIST FIPS 186-5, SEC 2).

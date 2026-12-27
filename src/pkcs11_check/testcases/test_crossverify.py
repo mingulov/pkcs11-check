@@ -54,7 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail
+from pkcs11_check.testcases._ec_export import read_ec_public_key_or_xfail, split_made_ecdsa
 from pkcs11_check.testcases._generated_key import (
     HMAC_SHA256_FORMS,
     readable_instead,
@@ -275,8 +275,7 @@ class TestECDSACrossVerify:
 
             pub_crypto = self._export_ec_pubkey(rs, pub, ec.SECP256R1())
 
-            r = int.from_bytes(signature[:32], "big")
-            s = int.from_bytes(signature[32:], "big")
+            r, s = split_made_ecdsa(signature, 32, label="ECDSA P-256", mechanism="CKM_ECDSA")
             der_sig = encode_dss_signature(r, s)
 
             pub_crypto.verify(der_sig, data, ec.ECDSA(hashes.SHA256()))
@@ -298,9 +297,7 @@ class TestECDSACrossVerify:
 
             pub_crypto = self._export_ec_pubkey(rs, pub, ec.SECP384R1())
 
-            half = len(signature) // 2
-            r = int.from_bytes(signature[:half], "big")
-            s = int.from_bytes(signature[half:], "big")
+            r, s = split_made_ecdsa(signature, 48, label="ECDSA P-384", mechanism="CKM_ECDSA")
             der_sig = encode_dss_signature(r, s)
 
             pub_crypto.verify(der_sig, data, ec.ECDSA(hashes.SHA384()))
