@@ -253,9 +253,9 @@ not say it because `C_GetTokenInfo` fails, nor after a refused user PIN. Destruc
 with a PIN reader, where they skip. If the token answers with something that is not about the
 PIN, such as `CKR_USER_TYPE_INVALID`, the run goes on and the tests judge it.
 
-A test that sends a wrong user PIN, or the SO PIN, to the token of the run first reads the token
-flags with `C_GetTokenInfo`. If that fails, the tries left are not known: the test ends without
-sending a PIN, and the failure is recorded.
+A test that sends a wrong or missing user PIN, or the SO PIN, to the token of the run first reads
+the token flags with `C_GetTokenInfo`. If that fails, the tries left are not known: the test ends
+without sending a PIN, and the failure is recorded.
 
 The numbers below are the most that one `pkcs11-check test` run of one token sends on purpose.
 They assume that the configured PINs are right.

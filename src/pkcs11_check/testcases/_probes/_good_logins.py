@@ -14,6 +14,12 @@ from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CKF_PROTECTED_AUTHENTICATION_PATH,
+    CKF_SO_PIN_COUNT_LOW,
+    CKF_SO_PIN_FINAL_TRY,
+    CKF_SO_PIN_LOCKED,
+    CKF_USER_PIN_COUNT_LOW,
+    CKF_USER_PIN_FINAL_TRY,
+    CKF_USER_PIN_LOCKED,
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
@@ -33,6 +39,9 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
+
+_FEW_OF_THE_USER = CKF_USER_PIN_COUNT_LOW | CKF_USER_PIN_FINAL_TRY | CKF_USER_PIN_LOCKED
+_FEW_OF_THE_OFFICER = CKF_SO_PIN_COUNT_LOW | CKF_SO_PIN_FINAL_TRY | CKF_SO_PIN_LOCKED
 
 OWN_PIN_ENV = "_P11CHECK_OWN_PIN"
 OWN_SO_PIN_ENV = "_P11CHECK_OWN_SO_PIN"
@@ -80,6 +89,21 @@ def has_pin_reader(ctx: ProbeContext) -> bool:
     )
 
 
+def has_tries(ctx: ProbeContext, *, officer: bool) -> bool:
+    """Whether the user, or the security officer, has all tries left for the PIN.
+
+    Asked before a call that a module can count as a wrong try. If not, or if the token does not
+    say it, the parent gets the answer of C_GetTokenInfo, and the probe must end here.
+    """
+    info = CK_TOKEN_INFO()
+    rv = int(ctx.raw.C_GetTokenInfo(ctx.slot_id, ctypes.byref(info)))
+    if rv == CKR_OK and not info.flags & (_FEW_OF_THE_OFFICER if officer else _FEW_OF_THE_USER):
+        return True
+    print(f"flags_rv={rv}")
+    print("logins_done=1", flush=True)
+    return False
+
+
 def _login(ctx: ProbeContext, role: int, pin: bytes) -> int:
     return int(ctx.raw.C_Login(ctx.sh, role, (ctypes.c_ubyte * len(pin))(*pin), len(pin)))
 
@@ -87,18 +111,13 @@ def _login(ctx: ProbeContext, role: int, pin: bytes) -> int:
 def log_in_officer(ctx: ProbeContext) -> int | None:
     """Log in with the configured SO PIN, for a call that needs it, and return the answer.
 
-    None at a token that takes PINs at its own reader. If the flags of the token cannot be read,
-    no PIN is sent: it could be the last try. The parent is told why there is no login:
+    None at a token that takes PINs at its own reader. The parent is told why there is no login:
     that, a refused PIN, which must not be sent again, or a token without a security officer.
     Another refusal is raised, and the common rule judges it.
     """
     pin = configured_pin(OWN_SO_PIN_ENV)
     assert pin is not None, "the parent needs a configured SO PIN"
-    info = CK_TOKEN_INFO()
-    expect_rv(
-        ctx.raw.C_GetTokenInfo(ctx.slot_id, ctypes.byref(info)), CKR_OK, operation="C_GetTokenInfo"
-    )
-    if info.flags & CKF_PROTECTED_AUTHENTICATION_PATH:
+    if has_pin_reader(ctx):
         print("pin_reader=1", flush=True)
         return None
     rv = _login(ctx, CKU_SO, pin)
@@ -156,5 +175,6 @@ __all__ = [
     "give_user_pin_back",
     "good_logins",
     "has_pin_reader",
+    "has_tries",
     "log_in_officer",
 ]

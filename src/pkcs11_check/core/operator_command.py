@@ -22,15 +22,15 @@ def limit_seconds() -> int:
 def without_secrets(env: Mapping[str, str], *, keep: str = "") -> dict[str, str]:
     """The environment without PINs and keys, and without the variables of a probe process.
 
-    ``keep`` is the one secret that a command needs.
+    ``keep`` is the one secret that a command needs. The settings accept each name in lower
+    case too.
     """
-    return {
-        name: value
-        for name, value in env.items()
-        if name == keep
-        or not name.startswith("_P11CHECK_")
-        and not (name.startswith("P11TEST_") and name.endswith(("PIN", "KEY_VALUE")))
-    }
+
+    def goes_on(name: str) -> bool:
+        secret = name.startswith("P11TEST_") and name.endswith(("PIN", "KEY_VALUE"))
+        return name == keep or not (secret or name.startswith("_P11CHECK_"))
+
+    return {name: value for name, value in env.items() if goes_on(name.upper())}
 
 
 def run_operator_command(argv: Sequence[str], *, seconds: float | None = None) -> str | None:

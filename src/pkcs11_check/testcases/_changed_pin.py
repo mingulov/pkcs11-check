@@ -52,6 +52,7 @@ from pkcs11_check.testcases._probes._good_logins import (
 )
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._so_login import (
+    end_without_flags,
     note_so_pin_refused,
     resolve_so_pin,
     so_session,
@@ -366,6 +367,7 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
 
     A module can count such a call as a wrong try, or accept it and change a PIN. The logins
     reset the counter, and show the second. ``so``: the call is one of the security officer.
+    Nothing is sent to a token that has few tries left, or does not say it.
     If the probe could not log in as that one and the module did not come to the NULL argument,
     it is a skip, or an expected failure for a token without a security officer.
     """
@@ -414,6 +416,14 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
         )
     else:
         changed_pins.clear()
+    if (flags_rv := printed_number(result.stdout, "flags_rv")) is not None:
+        if flags_rv != CKR_OK:
+            end_without_flags(flags_rv)
+        role = "SO" if so else "user"
+        pytest.skip(
+            f"the token shows few tries left for the {role} PIN, and a module can count this "
+            "call as a wrong one"
+        )
     if result.returncode == 0 and rv in (None, CKR_USER_NOT_LOGGED_IN, CKR_PIN_INCORRECT):
         if printed_number(result.stdout, "pin_reader") == 1:
             pytest.skip("the token takes the SO PIN at its own reader")

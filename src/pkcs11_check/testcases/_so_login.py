@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import byref
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -112,6 +112,11 @@ def flags_before_a_pin(raw: Any, slot_id: int) -> int:
     _judge_token_info(rv)
     if rv == CKR_OK:
         return int(info.flags)
+    end_without_flags(rv)
+
+
+def end_without_flags(rv: int) -> NoReturn:
+    """C_GetTokenInfo returned ``rv`` before a PIN, so the test sends none and ends."""
     unknown = "the tries left are not known, so no PIN is sent"
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip(f"C_GetTokenInfo is not supported: {unknown}")

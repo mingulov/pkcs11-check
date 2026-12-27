@@ -43,6 +43,14 @@ def _seen(path: Path) -> tuple[set[str], str | None]:
     return {name for name in _SECRETS if name in env}, env.get("NOT_A_SECRET")
 
 
+def test_names_in_lower_case_are_the_same_settings() -> None:
+    """The settings are read without a look at the case, so a PIN can have such a name too."""
+    env = {name.lower(): value for name, value in _SECRETS.items()}
+    kept = {"_p11check_x": "1", "path": "stays"}
+    assert operator_command.without_secrets(env | kept) == {"path": "stays"}
+    assert set(operator_command.without_secrets(env, keep="P11TEST_PIN")) == {"p11test_pin"}
+
+
 def test_the_commands_for_a_lost_connection(script: Path, tmp_path: Path) -> None:
     out = tmp_path / "out.json"
     assert operator_command.run_operator_command([sys.executable, str(script), str(out)]) is None
