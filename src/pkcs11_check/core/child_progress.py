@@ -144,6 +144,12 @@ def closing_step(path: Path) -> ClosingStep | None:
     return step if step in get_args(ClosingStep) else None
 
 
+def ended_in_the_unload(path: Path) -> bool:
+    """Parent side, after the process has ended: whether it did not come back from the unload."""
+    state = read_progress(path)
+    return state.get("closing") == "unload" and state.get("ended") is not True
+
+
 def end() -> None:
     """Remove the file: pytest has ended normally.
 

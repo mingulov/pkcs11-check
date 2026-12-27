@@ -526,6 +526,8 @@ def profile_command(
         else:
             typer.echo("No native report was recorded; behavior remains unknown.")
         raise typer.Exit(code=rc or (0 if selection_bound and results.is_file() else 2))
+    except BrokenPipeError:
+        raise  # The reader of the output went away, as ``| head`` does: the command ends quietly.
     except (OSError, ValueError) as exc:
         typer.echo(f"Profiling stopped: {exc}", err=True)
         raise typer.Exit(code=2) from exc

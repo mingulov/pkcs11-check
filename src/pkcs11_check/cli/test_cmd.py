@@ -264,7 +264,8 @@ console.soft_wrap = not console.file.isatty()
 
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
-    return max(10, min(test_timeout, 60))
+    """The first look asks about every mechanism, so a slow module needs a long limit here too."""
+    return max(10, test_timeout)
 
 
 def _print_none_baseline_actual(fingerprint: str, disabled_nodeids: set[str]) -> None:

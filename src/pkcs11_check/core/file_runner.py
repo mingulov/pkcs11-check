@@ -477,7 +477,7 @@ from pkcs11_check.core._unit_tests import (
     WithoutResult,
     crash_returncode,
     culprit_entries,
-    death_words,
+    death_without_test,
     how_it_died,
     kill_note,
     name_dead_test,
@@ -499,6 +499,7 @@ from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
     after_tests,
     closing_step,
+    ended_in_the_unload,
     progress_file_for,
     read_progress,
     running_test,
@@ -2089,6 +2090,8 @@ def _run_subprocess_tee(
             observation["after_tests"] = True
         if step := closing_step(Path(progress)):
             observation["closing"] = step
+            if ended_in_the_unload(Path(progress)) and not is_crash_returncode(returncode):
+                observation["termination"] = {**_termination(observation), "kind": "abrupt_exit"}
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
         stdout,
@@ -4207,7 +4210,8 @@ def _run_isolated_pytest_units_impl(
         retrying: str | None = None
         # A confirmation reports a hang as a timeout, as the process of a unit does. Without
         # the mark, its hang looks like a failure of the report log.
-        confirmation_env = {**env, _UNIT_CHILD_ENV: "1"}
+        # It says something about one test, and nothing about the unload of the module.
+        confirmation_env = {**env, _UNIT_CHILD_ENV: "1", _UNLOAD_ENV: "false"}
 
         def settle_retry() -> None:
             """The retried unit is finished: its result is no longer provisional."""
@@ -4600,7 +4604,15 @@ def _run_isolated_pytest_units_impl(
                     )
                     if retrying is None:
                         output = captured_stderr.strip() or captured_stdout.strip()
-                        name_dead_test(state, unit, unit_jsonl_path, status, returncode, output)
+                        name_dead_test(
+                            state,
+                            unit,
+                            unit_jsonl_path,
+                            status,
+                            returncode,
+                            output,
+                            closing=_died_while_closing(state, unit),
+                        )
                     _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
                     save_run_state(state_file, state)
@@ -4829,20 +4841,12 @@ def _run_isolated_pytest_units_impl(
                                     confirmed_crash_returncode = crash_returncode(
                                         iter_returncode, confirmed_crash_returncode
                                     )
-                                    verb, _, cause = death_words(iter_status, iter_returncode)
                                     to_accum_detail = _merge_special_entries_into_detail(
                                         to_accum_detail,
                                         [
-                                            {
-                                                "nodeid": unit,
-                                                "outcome": "crashed",
-                                                "evidence_type": "provider",
-                                                "returncode": iter_returncode,
-                                                "longrepr": (
-                                                    f"The test process {verb} while no test was "
-                                                    f"running{cause}. Detail: {to_crash_output}"
-                                                ),
-                                            }
+                                            death_without_test(
+                                                unit, "crashed", iter_returncode, to_crash_output
+                                            )
                                         ],
                                     )
                                 elif completed:
@@ -4851,16 +4855,9 @@ def _run_isolated_pytest_units_impl(
                                     to_accum_detail = _merge_special_entries_into_detail(
                                         to_accum_detail,
                                         [
-                                            {
-                                                "nodeid": unit,
-                                                "outcome": "timeout",
-                                                "evidence_type": "provider",
-                                                "returncode": iter_returncode,
-                                                "longrepr": (
-                                                    "The test process timed out while no test was "
-                                                    f"running. Detail: {to_crash_output}"
-                                                ),
-                                            }
+                                            death_without_test(
+                                                unit, "timeout", iter_returncode, to_crash_output
+                                            )
                                         ],
                                     )
                                 if iter_status == "crashed" and to_crash_count.reached(
@@ -5218,9 +5215,11 @@ def _run_isolated_pytest_units_impl(
                 keep_output = (
                     status not in ("passed",) or has_notable_tests or not completion_verified
                 )
+                closing = _died_while_closing(state, unit)
                 if (
                     status == "crashed"
                     and completion_verified
+                    and not closing
                     and granularity == "mixed"
                     and unit_granularity == "file"
                     and not stop_profile_user
@@ -5240,7 +5239,15 @@ def _run_isolated_pytest_units_impl(
                 )
                 if status in {"crashed", "timeout"} and retrying is None:
                     output = captured_stderr.strip() or captured_stdout.strip()
-                    name_dead_test(state, unit, crash_jsonl_path, status, returncode, output)
+                    name_dead_test(
+                        state,
+                        unit,
+                        crash_jsonl_path,
+                        status,
+                        returncode,
+                        output,
+                        closing=closing,
+                    )
                 _record_result(state, result)
                 save_run_state(state_file, state)
                 if detail is not None:
@@ -5274,7 +5281,6 @@ def _run_isolated_pytest_units_impl(
                 died = how_it_died(status, returncode)
                 if status == "crashed":
                     # A kill from outside says nothing about how this file runs next time.
-                    closing = _died_while_closing(state, unit)
                     _promote_crashing_unit(
                         policy_file if died == "crashed" and not closing else None,
                         pytest_args,
@@ -5537,22 +5543,15 @@ def _run_isolated_pytest_units_impl(
                                     # C_Finalize. The retry leaves out every
                                     # finished test and can pass, so record
                                     # the crash or hang for the file itself.
-                                    verb, _, cause = death_words(iter_status, iter_returncode)
                                     accumulated_detail = _merge_special_entries_into_detail(
                                         accumulated_detail,
                                         [
-                                            {
-                                                "nodeid": unit,
-                                                "outcome": iter_status,
-                                                "evidence_type": "provider",
-                                                "returncode": iter_returncode,
-                                                "longrepr": (
-                                                    f"The test process {verb} "
-                                                    "while no test was running, for example in "
-                                                    f"the final C_Finalize{cause}. "
-                                                    f"Detail: {iter_crash_output}"
-                                                ),
-                                            }
+                                            death_without_test(
+                                                unit,
+                                                iter_status,
+                                                iter_returncode,
+                                                iter_crash_output,
+                                            )
                                         ],
                                     )
 

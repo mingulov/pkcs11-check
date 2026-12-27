@@ -2358,7 +2358,8 @@ def _recompute_planned_shard(
                 "exit 0/clean while failures are present"
             )
     if cases is not None:
-        cases.accept(_ledger_outcome_by_node, completed=receipt.state == "completed")
+        full = receipt.state == "completed" or receipt.every_test_has_a_result
+        cases.accept(_ledger_outcome_by_node, completed=full)
     return payload
 
 

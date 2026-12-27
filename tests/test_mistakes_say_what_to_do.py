@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 import typer
 
-from pkcs11_check.cli import doctor_cmd, profile_cmd
+from pkcs11_check.cli import doctor_cmd, profile_cmd, shard_cmd
 from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli.app import app
 from pkcs11_check.core._run_units import FileRunState
@@ -165,3 +165,35 @@ def test_a_report_into_a_closed_pipe_ends_quietly(tmp_path: Path) -> None:
         os.close(writer)
     assert "Traceback" not in ended.stderr and "BrokenPipe" not in ended.stderr, ended.stderr
     assert ended.returncode == 141
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such pipe")
+def test_a_reader_that_stops_ends_the_profile_list_quietly() -> None:
+    """As ``pkcs11-check profile --list | head`` does."""
+    command = [sys.executable, "-m", "pkcs11_check", "profile", "--list"]
+    reading, writing = os.pipe()
+    os.close(reading)
+    try:
+        ended = subprocess.run(
+            command, stdout=writing, stderr=subprocess.PIPE, encoding="utf-8", timeout=120
+        )
+    finally:
+        os.close(writing)
+    assert ended.stderr == "", ended.stderr
+
+
+def test_the_planner_says_why_it_cannot_use_the_module(capsys: pytest.CaptureFixture[str]) -> None:
+    refused = CapabilityManifest(
+        status="error",
+        module_path="module.so",
+        requested_interface="auto",
+        interface_version=None,
+        slot_index=9,
+        slot_count=2,
+        mechanisms=[],
+        error="slot 9 not found",
+    )
+    with pytest.raises(typer.Exit) as ended:
+        shard_cmd._require_admission(refused)
+    assert ended.value.exit_code == 2
+    assert "(status=error): slot 9 not found" in " ".join(capsys.readouterr().err.split())

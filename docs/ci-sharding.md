@@ -352,7 +352,10 @@ a defect:
 * A module that crashes loses less. The crash is reported for the same
   case, but only the cases of that shard are affected, and the limit of
   crashes per file counts for each shard. Cases that an unsplit run
-  never reached can run, so a split run may report more crashes.
+  never reached can run, so a split run may report more crashes. A
+  module that crashes when it is unloaded gets one crash for each shard;
+  set `P11TEST_UNLOAD_MODULE=false` for all shards to do without
+  [this step](file-isolation.md#the-module-leaves-the-memory).
 * A module that leaves a verification active after it rejects a
   signature blocks the next operation with `CKR_OPERATION_ACTIVE`. When
   the module also cannot cancel the operation, the blocked case fails
