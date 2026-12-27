@@ -64,6 +64,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     reject_or_classify,
     route_in_range_not_operational,
+    skip_if_use_not_offered,
     skip_refused,
     skip_unless_capability,
     skip_unless_mechanism_flag,
@@ -101,6 +102,7 @@ def _try_gen_ec(rs: Any, curve_name: str) -> tuple[int, int]:
     except CkrAssertionError as exc:
         if is_known_error(exc, EC_CURVE_UNSUPPORTED_RVS):
             pytest.skip(f"Curve {curve_name} not supported by module")
+        skip_if_use_not_offered(rs, exc, CKM_EC_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
         xfail_if_known_ckr(
             exc,
             KEYPAIR_RUNTIME_REJECT_RVS,

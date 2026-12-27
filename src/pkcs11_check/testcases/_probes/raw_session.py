@@ -67,6 +67,7 @@ from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.recipes import OutputLengthOverrunError
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases._probes._emit import (
+    NO_FUNCTION_LIST_MARKER,
     emit_harness_error,
     emit_output_overrun,
     emit_rv_trace,
@@ -350,9 +351,15 @@ def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -
         emit_harness_error(exc, phase=f"CDLL load {params.module_path!r}")
         return
 
-    func_list, get_function_list_rv = _get_function_list(lib, module=params.module_path)
+    try:
+        func_list, get_function_list_rv = _get_function_list(lib, module=params.module_path)
+    except AttributeError:
+        if hasattr(lib, "C_GetFunctionList"):
+            raise
+        print(f"{NO_FUNCTION_LIST_MARKER}is not exported by the module")
+        return
     if func_list is None:
-        print(f"SETUP_XFAIL:C_GetFunctionList rejected with {ckr_name(get_function_list_rv)}")
+        print(f"{NO_FUNCTION_LIST_MARKER}rejected with {ckr_name(get_function_list_rv)}")
         return
 
     _done: list[bool] = [False]

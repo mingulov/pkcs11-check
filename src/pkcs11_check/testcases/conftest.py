@@ -312,8 +312,8 @@ HMAC_OP_RUNTIME_REJECT_RVS = (
 
 # CKO_DATA C_CreateObject rejection codes returned by modules that do not
 # implement free-form data-object storage (architectural absence — network/HSM
-# tokens accept only key/certificate objects). PKCS#11 v3.2 §6.4 permits a
-# token to decline support for an object class. A setup site hitting one of
+# tokens accept only key/certificate objects). PKCS#11 asks no token to store
+# objects of every class. A setup site hitting one of
 # these -> xfail (advertised-but-not-operational class); a test whose purpose
 # is to assert CKO_DATA semantics should skip instead (genuine capability
 # absence) via skip_if_data_objects_unsupported.
@@ -419,7 +419,7 @@ def skip_if_data_objects_unsupported(rs: Any) -> None:
     Use at the top of tests that exercise CKO_DATA semantics: a module that
     does not implement the data-object storage class rejects every create
     (several modules);
-    this is a genuine capability absence (PKCS#11 v3.2 §6.4) and the right
+    this is a genuine capability absence and the right
     harness classification is ``skip``, not ``xfail``. Probe-style: tries a
     minimal CKO_DATA create and skips if it sees a CKO_DATA_NOT_SUPPORTED_RVS
     code; otherwise destroys the probe object and continues.

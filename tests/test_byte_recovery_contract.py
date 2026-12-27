@@ -639,10 +639,19 @@ def test_recovery_child_label_vendor_rv_xfails_loud() -> None:
         kdf._run_byte_recovery_case(rs, shape="extract", label="t")
 
 
-def test_digest_query_length_defect_fails_loud() -> None:
-    """R3F5: a non-32 size query on SHA-256 fails (never sizes the buffer)."""
+def test_a_length_query_may_name_more_than_the_digest_needs() -> None:
+    """PKCS#11 v3.2 section 5.2: a query may somewhat exceed the need."""
     rs = _kdf_rs()
+    rs.raw.objects[99] = b"s"
     rs.raw.digest_query_len = 64
+    assert kdf._recover_byte_via_digest(rs, 99) == b"s"
+
+
+@pytest.mark.parametrize("named", [0, 31, 2**62])
+def test_digest_query_length_defect_fails_loud(named: int) -> None:
+    """R3F5: a size query that cannot be right for SHA-256 fails (never sizes the buffer)."""
+    rs = _kdf_rs()
+    rs.raw.digest_query_len = named
     with pytest.raises(Failed, match="length"):
         kdf._run_byte_recovery_case(rs, shape="extract", label="t")
 

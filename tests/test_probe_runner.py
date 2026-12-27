@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.core import process_observation
 from pkcs11_check.core.process_observation import drain_process_observations
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
@@ -509,3 +510,37 @@ def test_run_probe_zero_exit_with_traceback_is_not_abrupt(
     assert result.returncode == 0
     assert process_observation.SUBPROCESS_ABRUPT_EXIT_MARKER not in result.stderr
     _assert_probe_observation(result, returncode=0, kind="exit")
+
+
+@pytest.mark.parametrize(
+    "why", ["rejected with CKR_GENERAL_ERROR", "is not exported by the module"]
+)
+def test_a_probe_without_a_function_list_ends_the_test_alike_in_every_file(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Nothing was tested then. Some files took the line for a broken probe, which is HIGH."""
+    monkeypatch.setattr(
+        "pkcs11_check.testcases._probes.runner.subprocess.Popen",
+        _fake_popen_factory(stdout=f"SETUP_XFAIL:C_GetFunctionList {why}\n"),
+    )
+    classification.clear()
+    with pytest.raises(pytest.xfail.Exception, match=f"C_GetFunctionList {why}"):
+        run_probe("_echo", {"module_path": "/x.so"}, coverage="raw")
+    (record,) = classification.get_records()
+    assert (record.reason, record.severity) == ("not_operational", "LOW")
+    classification.clear()
+
+
+def test_the_text_of_a_crash_names_the_call_that_was_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "pkcs11_check.testcases._probes.runner.subprocess.Popen",
+        _fake_popen_factory(stderr="Fatal Python error: Segmentation fault\n", returncode=-11),
+    )
+    running = [{"function": "C_Digest", "mechanism": "0x00000250", "since_monotonic_ns": 1}]
+    monkeypatch.setattr("pkcs11_check.testcases._probes.runner.running_calls", lambda _pid: running)
+    result = run_probe("_echo", {"module_path": "/x.so"})
+    assert result.stderr.startswith(
+        "This call of the module had not returned: C_Digest (CKM_SHA256)\nFatal Python error"
+    )

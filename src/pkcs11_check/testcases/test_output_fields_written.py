@@ -70,6 +70,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKF_CLOCK_ON_TOKEN,
     CKF_ENCRYPT,
+    CKF_GENERATE_KEY_PAIR,
     CKF_TOKEN_INITIALIZED,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
@@ -103,6 +104,7 @@ from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
     gen_nist_keypair_or_xfail,
+    skip_if_use_not_offered,
     skip_unless_generate_random_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
@@ -738,6 +740,7 @@ def _signing_key(rs: Any) -> Iterator[tuple[int, int, bool]]:
                 else:
                     pair = list(gen_rsa_keypair(rs.raw, rs.sh, 2048))
             except CkrAssertionError as exc:
+                skip_if_use_not_offered(rs, exc, CKM_RSA_PKCS_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
                 xfail_if_known_ckr(
                     exc, KEYPAIR_RUNTIME_REJECT_RVS, f"{name}: key pair setup is not operational"
                 )

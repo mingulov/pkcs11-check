@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.recipes import generate_random
 from pkcs11_check.testcases._size_limit import large_request, random_data
+from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 
 pytestmark = pytest.mark.security
@@ -46,11 +47,11 @@ class TestRNGBasic:
 
     def test_non_repeating(self, p11_session: Any) -> None:
         """1000 x 32-byte generations should all be unique."""
-        samples = set()
-        for _ in range(1000):
-            data = p11_session.generate_random(256)  # 32 bytes
-            samples.add(data)
-        assert len(samples) == 1000, "RNG produced duplicate 32-byte values"
+        samples = [
+            p11_session.generate_random(256)  # 32 bytes
+            for _ in timed_rounds(1000, "C_GenerateRandom without a repeated value")
+        ]
+        assert len(set(samples)) == len(samples), "RNG produced duplicate 32-byte values"
 
     def test_different_lengths(self, p11_session: Any) -> None:
         """Generate random at various sizes - all must succeed."""

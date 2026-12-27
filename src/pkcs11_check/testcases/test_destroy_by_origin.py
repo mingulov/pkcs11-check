@@ -243,6 +243,23 @@ def _read_destroyable(rs: Any, handle: int, label: str) -> bool | None:
     return require_bool_attr(value, label)
 
 
+def _judge_gone(rs: Any, handle: int, what: str) -> None:
+    """After CKR_OK of C_DestroyObject the handle must not name an object any more."""
+    try:
+        read_attributes(rs.raw, rs.sh, handle, [CKA_CLASS])
+    except CkrAssertionError:
+        return
+    record_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=f"C_DestroyObject for {what}",
+        operation="C_DestroyObject",
+        inherit_mechanism=False,
+        summary=f"C_DestroyObject returned CKR_OK for {what}, but C_GetAttributeValue still "
+        "finds the object",
+    )
+
+
 def _judge(destroyable: bool | None, rv: int, origin: str, what: str) -> None:
     answer = f"C_DestroyObject returned {ckr_name(rv)}"
     if destroyable is False:
@@ -285,7 +302,11 @@ def test_an_object_can_be_destroyed(p11_raw_session: Any, origin: str) -> None:
         for name in names:
             what = f"{name} from {origin}"
             destroyable = _read_destroyable(rs, left[0], f"CKA_DESTROYABLE of {what}")
-            _judge(destroyable, int(rs.raw.C_DestroyObject(rs.sh, left.pop(0))), origin, what)
+            handle = left.pop(0)
+            rv = int(rs.raw.C_DestroyObject(rs.sh, handle))
+            _judge(destroyable, rv, origin, what)
+            if rv == CKR_OK:
+                _judge_gone(rs, handle, what)
     finally:
         for handle in left:
             destroy_quietly(rs.raw, rs.sh, handle)

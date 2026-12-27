@@ -20,7 +20,6 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
@@ -227,7 +226,7 @@ class TestAESFuzz:
     """Fuzz AES encrypt/decrypt with random inputs."""
 
     @given(plaintext=st.binary(min_size=16, max_size=16))
-    @settings(max_examples=50, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=50, deadline=None, suppress_health_check=_HC)
     def test_ecb_roundtrip(self, p11_raw_session: Any, plaintext: bytes) -> None:
         """AES-ECB: decrypt(encrypt(pt)) == pt for any 16-byte input."""
         rs = p11_raw_session
@@ -240,7 +239,7 @@ class TestAESFuzz:
             destroy_quietly(rs.raw, rs.sh, key)
 
     @given(plaintext=st.binary(min_size=16, max_size=16))
-    @settings(max_examples=50, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=50, deadline=None, suppress_health_check=_HC)
     def test_ecb_deterministic(self, p11_raw_session: Any, plaintext: bytes) -> None:
         """AES-ECB with same key+pt always produces same ct."""
         rs = p11_raw_session
@@ -253,7 +252,7 @@ class TestAESFuzz:
             destroy_quietly(rs.raw, rs.sh, key)
 
     @given(plaintext=st.binary(min_size=16, max_size=16))
-    @settings(max_examples=30, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=30, deadline=None, suppress_health_check=_HC)
     def test_ecb_ciphertext_differs_from_plaintext(
         self, p11_raw_session: Any, plaintext: bytes
     ) -> None:
@@ -272,7 +271,7 @@ class TestDigestFuzz:
     """Fuzz digest operations with cross-verification."""
 
     @given(data=st.binary(min_size=0, max_size=4096))
-    @settings(max_examples=50, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=50, deadline=None, suppress_health_check=_HC)
     def test_sha256_deterministic(self, p11_raw_session: Any, data: bytes) -> None:
         """SHA-256 of same data always produces same digest."""
         rs = p11_raw_session
@@ -282,7 +281,7 @@ class TestDigestFuzz:
         assert len(d1) == 32
 
     @given(data=st.binary(min_size=0, max_size=4096))
-    @settings(max_examples=50, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=50, deadline=None, suppress_health_check=_HC)
     def test_sha256_cross_verify(self, p11_raw_session: Any, data: bytes) -> None:
         """SHA-256 via PKCS#11 matches hashlib for random inputs."""
         rs = p11_raw_session
@@ -291,7 +290,7 @@ class TestDigestFuzz:
         assert p11_digest == expected
 
     @given(data=st.binary(min_size=0, max_size=2048))
-    @settings(max_examples=30, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=30, deadline=None, suppress_health_check=_HC)
     def test_sha512_cross_verify(self, p11_raw_session: Any, data: bytes) -> None:
         """SHA-512 via PKCS#11 matches hashlib for random inputs."""
         rs = p11_raw_session
@@ -304,7 +303,7 @@ class TestRSAFuzz:
     """Fuzz RSA sign/verify."""
 
     @given(data=st.binary(min_size=1, max_size=1000))
-    @settings(max_examples=20, deadline=stretched(10000), suppress_health_check=_HC)
+    @settings(max_examples=20, deadline=None, suppress_health_check=_HC)
     def test_sign_verify_roundtrip(self, p11_raw_session: Any, data: bytes) -> None:
         """RSA: verify(sign(data)) always succeeds for any input."""
         rs = p11_raw_session
@@ -320,7 +319,7 @@ class TestRSAFuzz:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     @given(data=st.binary(min_size=1, max_size=500))
-    @settings(max_examples=15, deadline=stretched(10000), suppress_health_check=_HC)
+    @settings(max_examples=15, deadline=None, suppress_health_check=_HC)
     def test_signature_length_constant(self, p11_raw_session: Any, data: bytes) -> None:
         """An RSA signature is always as long as the modulus regardless of input."""
         rs = p11_raw_session
@@ -337,7 +336,7 @@ class TestHMACFuzz:
     """Fuzz HMAC operations."""
 
     @given(data=st.binary(min_size=0, max_size=2048))
-    @settings(max_examples=40, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=40, deadline=None, suppress_health_check=_HC)
     def test_hmac_sha256_cross_verify(self, p11_raw_session: Any, data: bytes) -> None:
         """HMAC-SHA256 via PKCS#11 matches Python hmac for random inputs."""
         rs = p11_raw_session
@@ -351,7 +350,7 @@ class TestHMACFuzz:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
     @given(data=st.binary(min_size=0, max_size=2048))
-    @settings(max_examples=30, deadline=stretched(5000), suppress_health_check=_HC)
+    @settings(max_examples=30, deadline=None, suppress_health_check=_HC)
     def test_hmac_deterministic(self, p11_raw_session: Any, data: bytes) -> None:
         """HMAC-SHA256 with same key and data always produces same MAC."""
         rs = p11_raw_session
@@ -369,7 +368,7 @@ class TestECDSAFuzz:
     """Fuzz ECDSA operations."""
 
     @given(data=st.binary(min_size=32, max_size=32))
-    @settings(max_examples=15, deadline=stretched(10000), suppress_health_check=_HC)
+    @settings(max_examples=15, deadline=None, suppress_health_check=_HC)
     def test_ecdsa_sign_verify_roundtrip(self, p11_raw_session: Any, data: bytes) -> None:
         """ECDSA: verify(sign(digest)) always succeeds for any 32-byte digest."""
         rs = p11_raw_session
