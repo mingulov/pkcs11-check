@@ -372,10 +372,8 @@ class TestOaepParamMismatch:
     Classification:
     - Module rejects with one of these two codes -> pass; with another clean CKR ->
       xfail(not_operational).
-    - Module encrypts: recover_oaep_params tries all (hash, mgf) combinations
-      against the ciphertext.  conforms=False by construction (accepting a
-      self-contradictory param struct is a spec violation regardless of output).
-    - No candidate recovers the plaintext -> not_operational (interpretable=False).
+    - Module encrypts -> fail(accepted_invalid), as for a NULL AAD with a length. The report
+      names what the ciphertext contains, if recover_oaep_params finds it.
     """
 
     def test_oaep_source_param_self_contradiction(
@@ -437,32 +435,25 @@ class TestOaepParamMismatch:
                         ),
                     )
                 raise
-            # Module encrypted despite the self-contradictory param struct.
-            # Recover what params it actually used (if any standard combo matches).
             recovered = recover_oaep_params(k, ct, _PLAINTEXT, _OAEP_HASHES, _OAEP_HASHES, (None,))
             if recovered is None:
-                result = FidelityResult(
-                    valid=False,
-                    conforms=False,
-                    interpretable=False,
-                    requested={"source": "CKZ_DATA_SPECIFIED", "pSourceData": "NULL", "len": 4},
-                    actual={"hash": None, "mgf": None},
-                    detail="OAEP source-contradiction: output not recoverable from candidate set",
-                )
+                made = "nothing that this test can read"
             else:
-                alg, mgf, _lab = recovered
-                # conforms=False by construction: accepting a self-contradictory param
-                # struct (NULL pointer with nonzero length) is a spec violation.
-                result = FidelityResult(
-                    valid=True,
-                    conforms=False,
-                    interpretable=True,
-                    requested={"source": "CKZ_DATA_SPECIFIED", "pSourceData": "NULL", "len": 4},
-                    actual={"hash": alg.name, "mgf": mgf.name},
-                    detail="OAEP source self-contradiction accepted by module",
+                made = (
+                    f"a ciphertext with an empty label ({recovered[0].name}, {recovered[1].name})"
                 )
-            classify_fidelity(
-                result, label=label, operation="C_Encrypt", mechanism="CKM_RSA_PKCS_OAEP"
+            fail_as(
+                "accepted_invalid",
+                kind="policy",
+                label=label,
+                operation="C_Encrypt",
+                mechanism="CKM_RSA_PKCS_OAEP",
+                expected=(CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD),
+                actual=CKR_OK,
+                summary=(
+                    "RSA-OAEP accepted pSourceData=NULL with ulSourceDataLen=4 and made "
+                    f"{made}: the label that the caller asked for is missing without a word"
+                ),
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, priv_h)

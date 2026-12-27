@@ -345,10 +345,8 @@ def test_oaep_mismatch_refused_parameters_pass(monkeypatch: pytest.MonkeyPatch) 
     assert not get_records()
 
 
-def test_oaep_mismatch_accept_recoverable_is_honest_deviation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A module accepting the self-contradictory struct with recoverable output -> honest_deviation."""  # noqa: E501
+def test_oaep_mismatch_accepted_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The label that the caller names is dropped without a word, as a NULL AAD would be."""
     real_key = rsa.generate_private_key(65537, 2048)
     plaintext = oaep_mod._PLAINTEXT
 
@@ -369,17 +367,17 @@ def test_oaep_mismatch_accept_recoverable_is_honest_deviation(
         encrypt=_encrypt_sha1,
     )
     clear()
-    with pytest.raises(XFailed):
+    with pytest.raises(Failed, match="empty label"):
         oaep_mod.TestOaepParamMismatch().test_oaep_source_param_self_contradiction(_rs(), None)
     rec = get_records()[-1]
-    assert rec.reason == "honest_deviation"
-    assert rec.kind == "metadata"
+    assert rec.reason == "accepted_invalid"
+    assert rec.operation == "C_Encrypt"
 
 
-def test_oaep_mismatch_accept_unrecoverable_is_not_operational(
+def test_oaep_mismatch_accepted_with_an_unknown_output_is_a_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """If module encrypts but recover_oaep_params fails -> not_operational (interpretable=False)."""
+    """What the module made of the parameter does not matter: it had to refuse it."""
     real_key = rsa.generate_private_key(65537, 2048)
 
     def _encrypt_bad(*_a: Any, **_kw: Any) -> bytes:
@@ -391,10 +389,10 @@ def test_oaep_mismatch_accept_unrecoverable_is_not_operational(
         encrypt=_encrypt_bad,
     )
     clear()
-    with pytest.raises(XFailed):
+    with pytest.raises(Failed, match="nothing that this test can read"):
         oaep_mod.TestOaepParamMismatch().test_oaep_source_param_self_contradiction(_rs(), None)
     rec = get_records()[-1]
-    assert rec.reason == "not_operational"
+    assert rec.reason == "accepted_invalid"
 
 
 def test_oaep_mismatch_skipped_when_mechanism_absent(monkeypatch: pytest.MonkeyPatch) -> None:
