@@ -46,10 +46,12 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.types_std import (
+    CKA_DERIVE_TEMPLATE,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
     CKA_LOCAL,
     CKA_SIGN,
+    CKA_UNWRAP_TEMPLATE,
     CKA_VALUE,
     CKA_WRAP_TEMPLATE,
 )
@@ -453,7 +455,7 @@ def test_wrap_template_readable_present_passes_without_recording(
 ) -> None:
     destroyed: list[int] = []
     monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
-    replace_read(monkeypatch, rg, lambda *_a, **_k: {CKA_WRAP_TEMPLATE: b"template-bytes"})
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {CKA_WRAP_TEMPLATE: bytes(48)})
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
@@ -461,6 +463,31 @@ def test_wrap_template_readable_present_passes_without_recording(
 
     assert destroyed == [555]
     assert C.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("name", "attribute"),
+    [
+        ("test_wrap_template_attribute_readable", CKA_WRAP_TEMPLATE),
+        ("test_unwrap_template_attribute_readable", CKA_UNWRAP_TEMPLATE),
+        ("test_derive_template_attribute_readable", CKA_DERIVE_TEMPLATE),
+    ],
+)
+@pytest.mark.parametrize(("size", "right"), [(0, True), (24, True), (14, False)])
+def test_a_template_attribute_has_to_be_an_array_of_attributes(
+    monkeypatch: pytest.MonkeyPatch, name: str, attribute: int, size: int, right: bool
+) -> None:
+    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
+    replace_read(monkeypatch, rg, lambda *_a, **_k: {attribute: bytes(size)})
+    monkeypatch.setattr(rg, "destroy_quietly", lambda *_a: None)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
+    test = getattr(rg.TestTemplateConstraintAttributes(), name)
+    if right:
+        test(rs)
+        assert C.get_records() == []
+        return
+    with pytest.raises(pytest.fail.Exception, match="no array of CK_ATTRIBUTE"):
+        test(rs)
 
 
 def test_unwrap_template_readable_missing_is_recorded_and_key_destroyed(

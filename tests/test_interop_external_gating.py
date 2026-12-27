@@ -73,6 +73,13 @@ def test_list_modules_skipped_without_opt_in(
 import pytest
 
 
+@pytest.fixture
+def p11_config():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(module="/m.so", interface="auto")
+
+
 @pytest.fixture(autouse=True)
 def _stub_external_tools(monkeypatch):
     import subprocess
@@ -131,7 +138,7 @@ def _boom(*args, **kwargs):
 def p11_config():
     from types import SimpleNamespace
 
-    return SimpleNamespace(interface="auto")
+    return SimpleNamespace(module="/m.so", interface="auto")
 
 
 @pytest.fixture(autouse=True)
@@ -172,7 +179,7 @@ def test_proxy_load_runs_with_opt_in(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(OPT_IN_ENV, "1")
-    # Hermetic child: the stubbed probe reports OK exactly once, proving the
+    # Hermetic child: the stubbed probe answers exactly once, proving the
     # opt-in path still reaches the probe (the no-crash signal is preserved).
     pytester.makepyfile(
         stub_proxy_env_opt_in="""
@@ -186,7 +193,7 @@ def _stub_run_probe(*args, **kwargs):
     if len(_stub_run_probe.calls) > 1:
         raise AssertionError("run_probe called twice")
     return SimpleNamespace(
-        returncode=0, stdout="OK: p11-kit proxy loaded and initialized", stderr=""
+        returncode=0, stdout="INITIALIZE:0x00000000\\nSLOTS:0x00000000:1", stderr=""
     )
 
 
@@ -197,7 +204,7 @@ _stub_run_probe.calls = []
 def p11_config():
     from types import SimpleNamespace
 
-    return SimpleNamespace(interface="auto")
+    return SimpleNamespace(module="/m.so", interface="auto")
 
 
 @pytest.fixture(autouse=True)
@@ -208,6 +215,7 @@ def _stub_proxy_env(monkeypatch):
 
     monkeypatch.setattr(mod, "_find_lib", lambda candidates: Path("/nonexistent-proxy.so"))
     monkeypatch.setattr(mod, "run_probe", _stub_run_probe)
+    monkeypatch.setattr(mod, "_list_through_p11kit", lambda module: None)
 """
     )
     import pkcs11_check

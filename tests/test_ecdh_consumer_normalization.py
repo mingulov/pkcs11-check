@@ -914,6 +914,7 @@ def test_public_private_readback_is_strict_and_policy_is_reached(
     )
     if type(reported) is bool:
         public_case._classify_private_policy(
+            rs,
             claimed=claimed,
             read_record=read_record,
             label="public-session policy after CKA_PRIVATE readback",
@@ -921,6 +922,7 @@ def test_public_private_readback_is_strict_and_policy_is_reached(
     else:
         with pytest.raises(pytest.fail.Exception, match="malformed CK_BBOOL"):
             public_case._classify_private_policy(
+                rs,
                 claimed=claimed,
                 read_record=read_record,
                 label="public-session policy after CKA_PRIVATE readback",
@@ -1008,6 +1010,7 @@ def test_public_private_missing_is_not_operational_before_policy(
     )
     with pytest.raises(pytest.fail.Exception, match="self-contradiction") as excinfo:
         public_case._classify_private_policy(
+            rs,
             claimed=claimed,
             read_record=read_record,
             label="public-session policy after missing CKA_PRIVATE",

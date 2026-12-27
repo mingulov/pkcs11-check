@@ -91,18 +91,18 @@ def _words(data: bytes) -> list[int]:
 def test_chacha20_at_the_end_of_the_counter(case: CipherCase) -> None:
     constants = _words(b"expand 32-byte k")
     parameter = case.parameter().params
-    bits, nonce = parameter.blockCounterBits, bytes(parameter.ulNonceBits // 8)
+    bits = parameter.blockCounterBits
+    nonce = ctypes.string_at(parameter.pNonce, parameter.ulNonceBits // 8)
     size = bits // 8
     start = int.from_bytes(ctypes.string_at(parameter.pBlockCounter, size), "little")
-    key = case.key
-    if len(nonce) == 24:
-        key = _chacha20_block(constants + _words(key + nonce[:16]), for_a_key=True)
-        nonce = nonce[16:]
     stream = b"".join(
-        _chacha20_block(constants + _words(key + (start + number).to_bytes(size, "little") + nonce))
+        _chacha20_block(
+            constants + _words(case.key + (start + number).to_bytes(size, "little") + nonce)
+        )
         for number in range(len(case.plaintext) // 64)
     )
-    assert stream == case.ciphertext
+    text = bytes(a ^ b for a, b in zip(stream, case.plaintext, strict=True))
+    assert text == case.ciphertext
 
 
 def test_a_counter_of_few_bits_leaves_the_nonce_alone() -> None:

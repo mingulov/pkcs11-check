@@ -16,6 +16,7 @@ Source: PKCS#11 v3.0 Sec.5.5  C_Login / C_LoginUser
 from __future__ import annotations
 
 import hashlib
+from ctypes import byref, c_ubyte
 from typing import Any
 
 import pytest
@@ -30,17 +31,21 @@ from pkcs11_check.raw.bootstrap import (
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
 )
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
+    to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
+    expect_rv,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CK_UTF8CHAR,
     CKF_DIGEST,
     CKF_RW_SESSION,
@@ -813,6 +818,19 @@ class TestLoginLogoutCycle:
 # ---------------------------------------------------------------------------
 
 
+def _end_digest(rs: Any) -> None:
+    out = (c_ubyte * 32)()
+    rs.raw.C_DigestFinal(rs.sh, out, byref(CK_ULONG(len(out))))
+
+
+def _skip_if_not_cancellable(cancel_rv: int) -> None:
+    """The code that a module must return for an operation that it cannot cancel: no fault."""
+    if cancel_rv == CKR_OPERATION_CANCEL_FAILED:
+        pytest.skip(
+            "Module reports it cannot cancel the active digest (CKR_OPERATION_CANCEL_FAILED)"
+        )
+
+
 def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tuple[int, str, str]:
     """Run the ``v30_session`` cancel-after-digest probe and return (rc, stdout, stderr).
 
@@ -970,29 +988,46 @@ class TestSessionCancel:
     def test_cancel_leaves_session_usable(self, p11_raw_session: Any) -> None:
         """After C_SessionCancel the session can be used for a new operation.
 
-        Verify that calling cancel() does not corrupt session state.  A digest
-        started after cancel() must complete successfully.
+        A digest that has got data is cancelled, and the next one is the hash of its own data.
+        Without SHA-256 only a cancel on an idle session is left.
         """
         rs = p11_raw_session
         if "C_SessionCancel" not in rs.raw.available_function_names():
             pytest.skip(
                 "C_SessionCancel not in module function list - not available on this module"
             )
-        rv = rs.raw.C_SessionCancel(rs.sh, 0)
+        if not rs.has_mechanism("SHA256"):
+            _handle_cancel_rv(rs.raw.C_SessionCancel(rs.sh, 0), "C_SessionCancel")
+            return
+        dropped, data = to_ubyte_buf(b"dropped"), b"pkcs11-cancel-test"
+        rv = rs.raw.C_DigestInit(rs.sh, mech_simple(CKM_SHA256).byref())
+        expect_rv(rv, CKR_OK, operation="C_DigestInit")
+        rv = rs.raw.C_DigestUpdate(rs.sh, dropped, len(dropped))
+        expect_rv(rv, CKR_OK, operation="C_DigestUpdate")
+        rv = rs.raw.C_SessionCancel(rs.sh, int(CKF_DIGEST))
+        if rv != CKR_OK:  # the digest may go on, so it is ended for the tests that follow
+            _end_digest(rs)
+        _skip_if_not_cancellable(rv)
         _handle_cancel_rv(rv, "C_SessionCancel")
-
-        # Cancellation is judged above; the usability leg needs
-        # SHA-256. Conditional leg (stateful pattern): a judged cancel
-        # pass is kept, not converted to a skip, when SHA-256 is absent.
-        if rs.has_mechanism("SHA256"):
-            data = b"pkcs11-cancel-test"
-            assert_correct(
-                actual=digest_single(rs.raw, rs.sh, CKM_SHA256, data),
-                expected=hashlib.sha256(data).digest(),
-                label="C_SessionCancel: digest after it",
-                operation="C_Digest",
-                mechanism="CKM_SHA256",
+        try:
+            digest = digest_single(rs.raw, rs.sh, CKM_SHA256, data)
+        except CkrAssertionError as exc:
+            if exc.rv != CKR_OPERATION_ACTIVE:
+                raise
+            _end_digest(rs)
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=True,
+                label="C_SessionCancel(CKF_DIGEST) returned CKR_OK but the digest is still active",
             )
+            raise
+        assert_correct(
+            actual=digest,
+            expected=hashlib.sha256(data).digest(),
+            label="C_SessionCancel: digest after it",
+            operation="C_Digest",
+            mechanism="CKM_SHA256",
+        )
 
     def test_cancel_with_flags_zero(self, p11_raw_session: Any) -> None:
         """C_SessionCancel(flags=0) on an idle session returns CKR_OK (fw#125).
@@ -1027,13 +1062,7 @@ class TestSessionCancel:
         label = "C_SessionCancel(CKF_DIGEST)"
         markers = _cancel_probe_markers(p11_config, cancel_flags=int(CKF_DIGEST))
         cancel_rv = markers["CANCEL"]
-        if cancel_rv == CKR_OPERATION_CANCEL_FAILED:
-            # Conformant inability to cancel (spec: "must be returned" when an
-            # indicated operation cannot be cancelled) -- capability absence,
-            # skip, not xfail. The probe ends there.
-            pytest.skip(
-                "Module reports it cannot cancel the active digest (CKR_OPERATION_CANCEL_FAILED)"
-            )
+        _skip_if_not_cancellable(cancel_rv)  # the probe ends there
         if cancel_rv != CKR_OK:
             _handle_cancel_rv(cancel_rv, "C_SessionCancel:digest-flag")
         assert "UPDATE" in markers, f"Expected an UPDATE marker, got: {markers!r}"

@@ -422,6 +422,23 @@ def _classify_dual_ckr(
 # ---------------------------------------------------------------------------
 
 
+def _must_be_attributes(value: Any, name: str) -> None:
+    """The value of a template attribute is an array of CK_ATTRIBUTE, and may be empty."""
+    if isinstance(value, bytes) and len(value) % sizeof(CK_ATTRIBUTE) == 0:
+        return
+    size = len(value) if isinstance(value, bytes) else None
+    fail_as(
+        "wrong_result",
+        kind="metadata",
+        label=f"{name} readback",
+        operation="C_GetAttributeValue",
+        inherit_mechanism=False,
+        expected=f"a multiple of {sizeof(CK_ATTRIBUTE)} bytes",
+        actual=repr(value) if size is None else f"{size} bytes",
+        summary=f"{name}: the value is no array of CK_ATTRIBUTE",
+    )
+
+
 class TestTemplateConstraintAttributes:
     """CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE, CKA_DERIVE_TEMPLATE."""
 
@@ -458,7 +475,7 @@ class TestTemplateConstraintAttributes:
             )
             if wt is MISSING_ATTRIBUTE:
                 return
-            assert wt is not None or wt == b""
+            _must_be_attributes(wt, "CKA_WRAP_TEMPLATE")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -495,7 +512,7 @@ class TestTemplateConstraintAttributes:
             )
             if ut is MISSING_ATTRIBUTE:
                 return
-            assert ut is not None or ut == b""
+            _must_be_attributes(ut, "CKA_UNWRAP_TEMPLATE")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -531,7 +548,7 @@ class TestTemplateConstraintAttributes:
             )
             if dt is MISSING_ATTRIBUTE:
                 return
-            assert dt is not None or dt == b""
+            _must_be_attributes(dt, "CKA_DERIVE_TEMPLATE")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

@@ -44,7 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import further_or_own_session
-from pkcs11_check.testcases._login_state import skip_at_pin_reader
+from pkcs11_check.testcases._login_state import log_out, skip_at_pin_reader
 from pkcs11_check.testcases._probes._good_logins import (
     PIN_NOT_CHANGED,
     PIN_POLICY,
@@ -245,6 +245,7 @@ class ChangedPin:
     def login(self, sh: int) -> int:
         """The answer to a login with the new PIN, which the module has accepted before."""
         assert self._accepted
+        log_out(self._rs, sh)  # a login that is still there would answer for the new PIN
         rv = _login(self._rs, sh, self.new)
         self._new_works = rv not in (CKR_PIN_INCORRECT, CKR_PIN_LOCKED)
         return rv

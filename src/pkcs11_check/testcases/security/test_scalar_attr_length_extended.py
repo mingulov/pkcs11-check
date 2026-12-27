@@ -92,6 +92,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import AES, RSA, aes_len, gen_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
@@ -100,6 +101,7 @@ from pkcs11_check.testcases._well_formed import (
     judge_valid_request,
     require_import,
 )
+from pkcs11_check.testcases._wrong_refusal import fail_if_left_over
 from pkcs11_check.testcases.ckr._malformed_attrs import (
     make_bool_attr_overlong,
     make_ulong_attr_with_length,
@@ -159,7 +161,7 @@ class TestOperationPermissionBoolOverlong:
         rs = p11_raw_session
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_DATA),
-            attr_bytes(CKA_LABEL, b"op-bool-overlong"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(CKA_VALUE, b"value"),
             attr_bool(attr_type, False),
         )
@@ -168,6 +170,7 @@ class TestOperationPermissionBoolOverlong:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -209,7 +212,7 @@ class TestSensitivityBoolOverlong:
         rs = p11_raw_session
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_DATA),
-            attr_bytes(CKA_LABEL, b"sens-bool-overlong"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(CKA_VALUE, b"value"),
             attr_bool(attr_type, False),
         )
@@ -218,6 +221,7 @@ class TestSensitivityBoolOverlong:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -316,7 +320,7 @@ class TestRsaPublicKeyAttrOverlong:
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_RSA),
-            attr_bytes(CKA_LABEL, b"rsa-pub-wild"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(
                 attr_type,
                 b"\x01\x00\x01",
@@ -327,6 +331,7 @@ class TestRsaPublicKeyAttrOverlong:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -415,7 +420,7 @@ class TestWildOversizedAttrInCreate:
         rs = p11_raw_session
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_DATA),
-            attr_bytes(CKA_LABEL, b"wild-bool"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(CKA_VALUE, b"value"),
             attr_bool(
                 CKA_ENCRYPT,
@@ -427,6 +432,7 @@ class TestWildOversizedAttrInCreate:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -448,11 +454,13 @@ class TestWildOversizedAttrInCreate:
                 16,
                 length=LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH),
             ),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -831,11 +839,13 @@ class TestRsaPrivatePartOversize:
             _bytes(CKA_EXPONENT_1, k["dmp1"], corrupt=(target_attr == CKA_EXPONENT_1)),
             _bytes(CKA_EXPONENT_2, k["dmq1"]),
             _bytes(CKA_COEFFICIENT, k["iqmp"]),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
+        fail_if_left_over(rs, rv, own)
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,

@@ -116,6 +116,14 @@ def _usual(
     return modes[0]
 
 
+def usual_block_cipher(rs: Any) -> BlockCipher | None:
+    """As `block_cipher_or_skip`, but None for a test that also says something without one."""
+    try:
+        return block_cipher_or_skip(rs)
+    except pytest.skip.Exception:
+        return None
+
+
 def block_cipher_or_skip(rs: Any, *flags: int) -> BlockCipher:
     """The AES mode to use, or a skip that names every mode the token does not offer.
 

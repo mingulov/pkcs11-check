@@ -66,6 +66,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
@@ -73,6 +74,7 @@ from pkcs11_check.testcases._well_formed import (
     require_import,
     skip_if_not_offered,
 )
+from pkcs11_check.testcases._wrong_refusal import fail_if_left_over
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -104,7 +106,7 @@ class TestCKRTemplateCompliance:
         """Missing CKA_CLASS -> CKR_TEMPLATE_INCOMPLETE (spec)."""
         rs = p11_raw_session
         tmpl = template(
-            attr_bytes(CKA_LABEL, b"no-class"),
+            attr_bytes(CKA_LABEL, own := new_label()),
             attr_bool(CKA_TOKEN, False),
         )
         handle = CK_OBJECT_HANDLE(0)
@@ -119,6 +121,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for missing CKA_CLASS",
             )
+        fail_if_left_over(rs, rv, own)
         _check_ckr("C_CreateObject(missing CLASS)", CKR_TEMPLATE_INCOMPLETE, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -128,6 +131,7 @@ class TestCKRTemplateCompliance:
         tmpl = template(
             attr_ulong(CKA_CLASS, 0xDEADBEEF),
             attr_bool(CKA_TOKEN, False),
+            attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
@@ -141,6 +145,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for invalid CLASS",
             )
+        fail_if_left_over(rs, rv, own)
         _check_ckr("C_CreateObject(bad CLASS)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 

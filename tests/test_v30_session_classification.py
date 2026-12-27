@@ -59,7 +59,7 @@ def test_login_user_undefined_ckr_is_hard_failure(monkeypatch: pytest.MonkeyPatc
         )
 
 
-def test_login_user_already_logged_in_after_logout_xfails(
+def test_a_logout_that_does_not_take_is_blamed_and_not_the_login(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(tv, "_pin_bytes", lambda _cfg: b"1234")
@@ -71,7 +71,7 @@ def test_login_user_already_logged_in_after_logout_xfails(
         return int(CKR_OK)
 
     rs.raw.C_GetSessionInfo = reads_logged_in
-    with pytest.raises(XFailed):
+    with pytest.raises(pytest.fail.Exception, match="C_Logout returned CKR_OK and the login"):
         tv.TestCLoginUser().test_c_login_user_empty_username_user_type(rs, _Cfg())
 
 

@@ -106,7 +106,12 @@ from pkcs11_check.testcases._asked_attributes import (
     told_before_a_failure,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._block_cipher import (
+    AES_ECB,
+    BlockCipher,
+    block_cipher_or_skip,
+    usual_block_cipher,
+)
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._copy_mutability import (
     AUTH_SHAPED_REFUSE_RV,
@@ -168,6 +173,7 @@ from pkcs11_check.testcases._wrong_refusal import (
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    classify_negative_rv,
     classify_policy_enforcement,
     get_pin_bytes,
     is_known_error,
@@ -906,11 +912,29 @@ class TestAttributeLaunderingViaCopy:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
 
+def _must_not_encrypt(rs: Any, key: int) -> None:
+    """The key was made with CKA_ENCRYPT=False. Without a block cipher the attribute has to do."""
+    cipher = usual_block_cipher(rs)
+    if cipher is None:
+        return
+    rv = rs.raw.C_EncryptInit(rs.sh, cipher.packed().byref(), key)
+    if rv == CKR_OK:
+        fail_if_made_differently(rs, key, CKA_ENCRYPT, False, "C_GenerateKey")
+    classify_negative_rv(
+        rv,
+        (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+        label="C_EncryptInit with a key made with CKA_ENCRYPT=False",
+        kind="policy",
+        operation="C_EncryptInit",
+        mechanism=f"CKM_{cipher.name}",
+    )
+
+
 class TestKeyUsageRestrictions:
     """Verify key usage attributes are enforced."""
 
     def test_encrypt_disabled_removes_capability(self, p11_raw_session: Any) -> None:
-        """Key with CKA_ENCRYPT=False should not have encrypt capability."""
+        """A key with CKA_ENCRYPT=False cannot encrypt."""
         rs = p11_raw_session
         key_h = _gen_api_security_aes_key(
             rs,
@@ -926,9 +950,9 @@ class TestKeyUsageRestrictions:
                 kind="policy",
                 inherit_mechanism=False,
             )
-            if encrypt_value is MISSING_ATTRIBUTE:
-                return
-            must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
+            if encrypt_value is not MISSING_ATTRIBUTE:
+                must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
+            _must_not_encrypt(rs, key_h)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
@@ -967,7 +991,7 @@ class TestKeyUsageRestrictions:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
     def test_decrypt_only_key(self, p11_raw_session: Any) -> None:
-        """Key created for decrypt-only should have correct attributes."""
+        """A key made only for decryption decrypts and cannot encrypt."""
         rs = p11_raw_session
         key_h = _gen_api_security_aes_key(
             rs,
@@ -1004,6 +1028,12 @@ class TestKeyUsageRestrictions:
             )
             if encrypt_value is not MISSING_ATTRIBUTE:
                 must_be_as_asked(encrypt_value, CKA_ENCRYPT, False)
+            if (cipher := usual_block_cipher(rs)) is not None:
+                block = bytes(16)
+                decrypt_single(
+                    rs.raw, rs.sh, key_h, cipher.mechanism, block, mech_param=cipher.packed()
+                )
+            _must_not_encrypt(rs, key_h)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 

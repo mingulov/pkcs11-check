@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._login_state import log_out
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 
 # Per-subprocess cache: once the resolved SO PIN was rejected with
@@ -281,10 +282,12 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
             raise
         check_session_count_refusal(rs.raw, rs.slot_id, flags=flags)
         own, sh = True, _session_of_the_test(rs, rw=rw)
-        rs.raw.C_Logout(sh)
+        log_out(rs, sh)
     else:
-        rs.raw.C_Logout(pre_sh)
-        close_session_quietly(rs.raw, pre_sh)
+        try:
+            log_out(rs, pre_sh)
+        finally:
+            close_session_quietly(rs.raw, pre_sh)
         sh = raw_open_session(rs.raw, rs.slot_id, flags)
     try:
         pin_buf = (CK_UTF8CHAR * len(pin_bytes))(*pin_bytes)

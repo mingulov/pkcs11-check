@@ -61,11 +61,13 @@ from pkcs11_check.raw.types_std import (
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKU_USER,
 )
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
 )
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
+from pkcs11_check.testcases._size_limit import signs_no_such_length
 
 #: Calls that make a key or start an operation with it. Sessions, logins, searches
 #: and attribute reads are not here: every module must serve them. Only a module that has no
@@ -141,13 +143,19 @@ def refuses_import(rv: int) -> bool:
 
 def _says_no(exc: BaseException) -> bool:
     """Whether ``exc`` is a refusal of a valid request with a code that means just that."""
-    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok or exc.accepted_before:
+    if not isinstance(exc, CkrAssertionError) or not exc.wanted_ok:
+        return False
+    if signs_no_such_length(exc) and exc.is_more_than_worked():
+        return True  # the same with less data is no contradiction
+    if exc.accepted_before:
         return False
     function = exc.called or exc.operation
     if function in ABOUT_OBJECTS and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
         return True
     if exc.operation == "C_CreateObject":
         return refuses_import(exc.rv)
+    if signs_no_such_length(exc):
+        return True
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
     if function in _POLICY_REFUSALS and exc.rv in _POLICY_REFUSALS[function]:
@@ -281,6 +289,8 @@ def judge(
     """
     if not isinstance(exc, CkrAssertionError) or not is_clean_refusal(exc):
         return None
+    if (absent := _parameter_sets.skip_reason(exc)) is not None:
+        return "skip", absent
     if exc.operation == "C_CreateObject" and exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
         return _refused_import(exc)
     function, code = exc.called or exc.operation, int(exc.rv)

@@ -20,6 +20,7 @@ from pkcs11_check.classification import Classification, classify, raise_for_reco
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     create_object,
+    decrypt_single,
     destroy_object,
     destroy_quietly,
     digest_single,
@@ -31,6 +32,7 @@ from pkcs11_check.raw.recipes import (
     verify_single,
 )
 from pkcs11_check.raw.rv import (
+    CkrAssertionError,
     ckr_name,
     is_standard_ckr,
     is_vendor_defined_ckr,
@@ -44,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_TOKEN,
     CKA_VALUE,
+    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CBC_PAD,
@@ -74,6 +77,7 @@ from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._many_objects import many_objects
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS, judge_named_length
 from pkcs11_check.testcases._rsa_rejection import (
     V15Attempt,
     assess_v15_samples,
@@ -86,6 +90,7 @@ from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    assert_correct,
     classify_negative_rv,
     skip_if_start_refused,
     skip_unless_generate_random_supported,
@@ -253,7 +258,7 @@ def _xfail_on_empty_input_reject(rv: int, *, label: str, operation: str, mechani
 
 class TestInvalidOperations:
     def test_invalid_mechanism_param(self, p11_raw_session: Any) -> None:
-        """Using wrong mechanism parameters should raise or produce garbage."""
+        """An IV of 5 bytes for AES-CBC-PAD must be refused, by C_EncryptInit or C_Encrypt."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "AES_CBC_PAD")
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="invalid-parameter check")
@@ -285,14 +290,13 @@ class TestInvalidOperations:
                         out_buf,
                         byref(out_len),
                     )
-                    # If we got OK both times, the module accepted a short IV
-                    assert isinstance(output_bytes("C_Encrypt", out_buf, out_len.value), bytes)
-                else:
-                    classify_negative_rv(
-                        rv,
-                        (CKR_MECHANISM_PARAM_INVALID,),
-                        label="C_Encrypt with an undersized AES-CBC-PAD IV",
-                    )
+                    if rv == CKR_OK:  # to notice a length beyond the buffer first
+                        output_bytes("C_Encrypt", out_buf, out_len.value)
+                classify_negative_rv(
+                    rv,
+                    (CKR_MECHANISM_PARAM_INVALID,),
+                    label="C_Encrypt with an undersized AES-CBC-PAD IV",
+                )
             else:
                 classify_negative_rv(
                     rv,
@@ -629,6 +633,31 @@ class TestInvalidOperations:
             destroy_quietly(rs.raw, rs.sh, priv)
 
 
+def _judge_padding_block(rs: Any, key: int, iv: bytes, block: bytes) -> None:
+    """The ciphertext of empty data must decrypt to empty data again."""
+    if not rs.has_mechanism_flag("AES_CBC_PAD", int(CKF_DECRYPT)):
+        return
+    try:
+        plaintext = decrypt_single(
+            rs.raw, rs.sh, key, CKM_AES_CBC_PAD, block, mech_param=mech_bytes(CKM_AES_CBC_PAD, iv)
+        )
+    except CkrAssertionError as exc:
+        # A module that calls its own ciphertext invalid is a failure of its own there.
+        xfail_if_known_ckr(
+            exc,
+            AES_KEYGEN_RUNTIME_REJECT_RVS,
+            "AES_CBC_PAD: C_Decrypt of the ciphertext of empty data",
+        )
+        raise
+    assert_correct(
+        actual=plaintext,
+        expected=b"",
+        label="AES-CBC-PAD: decryption of the ciphertext of empty data",
+        operation="C_Decrypt",
+        mechanism="AES_CBC_PAD",
+    )
+
+
 class TestEmptyInputs:
     def test_encrypt_empty_data(self, p11_raw_session: Any) -> None:
         """Encrypting empty data under AES-CBC-PAD must yield one padding block.
@@ -661,10 +690,13 @@ class TestEmptyInputs:
                 None,
                 byref(out_len),
             )
-            # A length query may somewhat exceed the need (PKCS#11 5.2). One
-            # block more is allowed; the call that writes must give 16 bytes.
-            if rv == CKR_OK and 16 <= out_len.value <= 32:
-                out_buf = (ctypes.c_ubyte * out_len.value)()
+            # A length query may somewhat exceed the need (PKCS#11 5.2); the call that writes
+            # must give 16 bytes.
+            if rv == CKR_OK and out_len.value >= 16:
+                named = out_len.value
+                room = min(named, 16 + MAX_QUERY_EXCESS)
+                out_buf = (ctypes.c_ubyte * room)()
+                out_len.value = room
                 rv = rs.raw.C_Encrypt(
                     rs.sh,
                     None,
@@ -684,7 +716,14 @@ class TestEmptyInputs:
                             summary="CBC_PAD encryption of empty input must yield one "
                             f"16-byte block, got {out_len.value} bytes",
                         )
-                    assert isinstance(bytes(out_buf[: out_len.value]), bytes)
+                    _judge_padding_block(rs, key, iv, bytes(out_buf[:16]))
+                    judge_named_length(
+                        named,
+                        16,
+                        after="for a query",
+                        operation="C_Encrypt",
+                        mechanism="AES_CBC_PAD",
+                    )
                 else:
                     _xfail_on_empty_input_reject(
                         rv,

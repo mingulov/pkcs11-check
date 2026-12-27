@@ -16,6 +16,7 @@ import pytest
 
 from pkcs11_check.classification import clear, get_records
 from pkcs11_check.testcases import test_mech_flags as _mech_flags_mod
+from pkcs11_check.testcases import test_mechanism
 from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog, MechEntry
 from tests._skip_assert import assert_runs, assert_xfails
 
@@ -123,6 +124,43 @@ def test_two_measured_inverted_bounds_remain_a_contradiction(high: int) -> None:
         _mech_flags_mod.TestMechFlags().test_min_le_max_key_size(None, entry)
     (record,) = get_records()
     assert record.reason == "self_contradiction" and record.kind == "metadata"
+
+
+class _Answer(dict[str, int]):
+    unwritten: frozenset[str] = frozenset()
+
+
+@pytest.mark.parametrize(
+    ("name", "wanted"),
+    [
+        ("CKM_SHA256", "pass"),
+        ("CKM_SHA3_512", "pass"),
+        ("CKM_GOSTR3411", "pass"),
+        ("CKM_SHA256_HMAC", "fail"),
+        ("CKM_AES_CBC", "fail"),
+    ],
+)
+def test_the_key_sizes_of_a_digest_mean_nothing(
+    monkeypatch: pytest.MonkeyPatch, name: str, wanted: str
+) -> None:
+    """Both tests that compare the two sizes follow the same rule."""
+    info = {"flags": 0, "min_key_size": 16, "max_key_size": 8}
+    answer = _Answer(info)
+    (entry,) = _catalog({name: info})._entries.values()
+    monkeypatch.setattr(test_mechanism, "get_mechanism_list", lambda *_a: [entry.mech_id])
+    monkeypatch.setattr(test_mechanism, "get_mechanism_info", lambda *_a, **_k: answer)
+    session = SimpleNamespace(raw=None, slot_id=0)
+    for test, *arguments in (
+        (_mech_flags_mod.TestMechFlags().test_min_le_max_key_size, None, entry),
+        (test_mechanism.TestMechanismInfo().test_mechanism_info_has_key_sizes, session),
+    ):
+        clear()
+        if wanted == "pass":
+            assert_runs(test, *arguments)
+            continue
+        with pytest.raises(pytest.fail.Exception):
+            test(*arguments)
+        assert [record.reason for record in get_records()] == ["self_contradiction"]
 
 
 def test_refused_confirmation_keeps_the_return_codes() -> None:

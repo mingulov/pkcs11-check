@@ -79,7 +79,7 @@ def test_other_reject_session_read_only_xfails(monkeypatch: pytest.MonkeyPatch) 
 
 def _run_open_is_public(monkeypatch: pytest.MonkeyPatch, *, state: int, found: list[int]) -> None:
     monkeypatch.setattr(tsm, "raw_open_session", lambda *_a, **_k: 7)
-    monkeypatch.setattr(tsm, "_logout_safe", lambda *_a, **_k: None)
+    monkeypatch.setattr(tsm, "log_out", lambda *_a, **_k: None)
     monkeypatch.setattr(tsm, "get_session_info", lambda *_a, **_k: {"state": int(state)})
     monkeypatch.setattr(tsm, "find_objects", lambda *_a, **_k: list(found))
     monkeypatch.setattr(tsm, "close_session_quietly", lambda *_a, **_k: None)

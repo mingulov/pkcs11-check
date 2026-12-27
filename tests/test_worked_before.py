@@ -879,7 +879,7 @@ def test_only_private_keys_are_a_finding_without_a_login(
         int(ck.CKA_PRIVATE): bytes([private]),
     }
     monkeypatch.setattr(state_machine, "open_in_place", lambda *_a, **_k: 7)
-    monkeypatch.setattr(state_machine, "_logout_safe", lambda *_a: None)
+    monkeypatch.setattr(state_machine, "log_out", lambda *_a: None)
     public = {"state": int(ck.CKS_RW_PUBLIC_SESSION)}
     monkeypatch.setattr(state_machine, "get_session_info", lambda *_a: public)
     monkeypatch.setattr(state_machine, "close_session_quietly", lambda *_a: None)

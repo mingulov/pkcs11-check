@@ -18,8 +18,10 @@ from pkcs11_check import classification as C  # noqa: N812 - existing classifica
 from pkcs11_check.raw import known_state, recipes, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.known_state import ObjectFacts
+from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases import test_access_control as access_control
 from pkcs11_check.testcases._unjudged_refusal import judge
+from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 from tests.test_run_memory import _accepted_before, _another_process, _raw
 from tests.test_unnamed_refusals import outcome
 
@@ -150,7 +152,6 @@ def test_the_policy_code_is_none_of_other_functions(function: str) -> None:
 SIZES = [
     ck.CKR_KEY_SIZE_RANGE,
     ck.CKR_CURVE_NOT_SUPPORTED,
-    ck.CKR_PARAMETER_SET_NOT_SUPPORTED,
     ck.CKR_OPERATION_NOT_VALIDATED,
 ]
 
@@ -161,7 +162,7 @@ def _import(code: int, value: bytes = b"\x01" * 24) -> Any:
 
 
 @pytest.mark.parametrize("code", SIZES)
-def test_an_import_refused_for_size_curve_or_parameter_set_is_an_expected_failure(
+def test_an_import_refused_for_size_or_curve_is_an_expected_failure(
     code: int,
 ) -> None:
     assert _verdict(_import(code)) == "xfail"
@@ -170,13 +171,38 @@ def test_an_import_refused_for_size_curve_or_parameter_set_is_an_expected_failur
     assert _verdict(_import(code)) == "fail"
 
 
+@pytest.mark.parametrize("judged", ["by the run", "by the test"])
 @pytest.mark.parametrize(
-    "function", ["C_GenerateKeyPair", "C_UnwrapKey", "C_EncapsulateKey", "C_DecapsulateKey"]
+    ("function", "state", "wanted"),
+    [
+        ("C_GenerateKeyPair", "", "skip"),
+        ("C_CreateObject", "", "skip"),
+        ("C_UnwrapKey", "", "skip"),
+        ("C_GenerateKeyPair", "no set works", "xfail"),
+        ("C_EncapsulateKey", "", "xfail"),
+        ("C_DecapsulateKey", "", "xfail"),
+        ("C_GenerateKeyPair", "worked before", "fail"),
+    ],
 )
-def test_a_parameter_set_the_token_lacks_is_an_expected_failure(function: str) -> None:
-    exc = rv.CkrAssertionError("refused", int(ck.CKR_PARAMETER_SET_NOT_SUPPORTED), function)
+def test_a_parameter_set_that_the_token_lacks(
+    function: str, state: str, wanted: str, judged: str
+) -> None:
+    """Skipped, unless the token has none of the sets, or finds out only after it made the key."""
+    code = int(ck.CKR_PARAMETER_SET_NOT_SUPPORTED)
+    exc = rv.CkrAssertionError("refused", code, function)
     exc.wanted_ok = True
-    assert _verdict(exc) == "xfail"
+    exc.accepted_before = state == "worked before"
+    if state == "no set works":
+        _parameter_sets.note_none_works(exc)
+    if judged == "by the run":
+        assert _verdict(exc) == wanted
+        return
+    outcome = pytest.skip.Exception if wanted == "skip" else pytest.xfail.Exception
+    with pytest.raises(outcome):
+        try:
+            raise exc
+        except rv.CkrAssertionError as refused:
+            xfail_if_known_ckr(refused, (code,), "key of a set")
 
 
 @pytest.mark.parametrize("function", ["C_GenerateKey", "C_SignInit", "C_EncryptInit", "C_WrapKey"])

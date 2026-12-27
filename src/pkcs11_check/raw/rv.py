@@ -22,6 +22,7 @@ from .types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
+    CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
@@ -124,6 +125,8 @@ class CkrAssertionError(AssertionError):
     unless_worked: Work | None = None
     #: The call opened or checked data that nobody has shown to be good, see `raw.operations`.
     may_be_wrong: bool = False
+    #: The operation of a call that disliked the length of its data, see `is_more_than_worked`.
+    of_length: Work | None = None
     #: The output buffer had the size that the module had just asked for.
     own_size: int | None = None
     #: What the module did before, if `contradicts`.
@@ -186,6 +189,21 @@ class CkrAssertionError(AssertionError):
         self.did_before = DID_AS_MUCH
         self._contradicts = did_as_much(work)
         self.unless_worked = None if self._contradicts else work
+
+    def is_more_than_worked(self) -> bool:
+        """The module refused a length, and it did the same with less data only, or not at all.
+
+        False if the operation is not known. To read True is to rely on it.
+        """
+        if self.of_length is None:
+            return False
+        name, _asks, *rest = self.of_length.kind
+        # To ask for the length of the output proves nothing, so compare with the call itself.
+        work = Work((name, False, *rest), self.of_length.size)
+        if did_as_much(work):
+            return False
+        note_assumed_limit(work)
+        return True
 
     def only_the_size_was_wrong(self, works_with: int) -> None:
         """The same request worked with a buffer of ``works_with`` bytes."""
@@ -704,6 +722,8 @@ def expect_rv(
     if seen is not None and seen[1] == int(rv):
         if work is not None and error.wanted_ok and int(rv) in NO_REASON_RVS:
             error.set_worked(work, may_be_wrong=last_call.may_be_wrong)
+        if work is not None and int(rv) == int(CKR_DATA_LEN_RANGE):
+            error.of_length = work
         error.called, error.mechanism = seen[0][:2]
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):

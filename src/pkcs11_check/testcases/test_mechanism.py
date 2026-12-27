@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Literal, NoReturn
 
 import pytest
@@ -16,28 +15,9 @@ from pkcs11_check.raw.types_std import (
     CKF_DIGEST,
     CKF_ENCRYPT,
     CKM_AES_CBC,
-    CKM_DES3_CMAC,
-    CKM_DES3_CMAC_GENERAL,
-    CKM_GOST28147,
-    CKM_GOST28147_ECB,
-    CKM_GOST28147_KEY_GEN,
-    CKM_GOST28147_KEY_WRAP,
-    CKM_GOST28147_MAC,
-    CKM_GOSTR3410,
-    CKM_GOSTR3410_KEY_PAIR_GEN,
-    CKM_GOSTR3410_KEY_WRAP,
-    CKM_GOSTR3410_WITH_GOSTR3411,
-    CKM_GOSTR3411,
-    CKM_GOSTR3411_HMAC,
-    CKM_HSS,
-    CKM_HSS_KEY_PAIR_GEN,
     CKM_RSA_PKCS,
-    CKM_VENDOR_DEFINED,
-    CKM_XMSS,
-    CKM_XMSS_KEY_PAIR_GEN,
-    CKM_XMSSMT,
-    CKM_XMSSMT_KEY_PAIR_GEN,
 )
+from pkcs11_check.testcases._key_size_limits import uses_key_sizes
 from pkcs11_check.testcases.mechanism_registry import get_config
 
 pytestmark = pytest.mark.mechflags
@@ -97,41 +77,6 @@ def _no_witness_message(axis: _Category, mechanisms: list[int]) -> str:
     )
 
 
-# PKCS #11 says these mechanisms do not use ulMinKeySize and ulMaxKeySize, so no
-# relation between the two is required. They are still outputs to be written.
-_KEY_SIZES_UNUSED = frozenset(
-    int(mech)
-    for mech in (
-        CKM_DES3_CMAC,
-        CKM_DES3_CMAC_GENERAL,
-        CKM_GOST28147_KEY_GEN,
-        CKM_GOST28147_ECB,
-        CKM_GOST28147,
-        CKM_GOST28147_MAC,
-        CKM_GOST28147_KEY_WRAP,
-        CKM_GOSTR3410_KEY_PAIR_GEN,
-        CKM_GOSTR3410,
-        CKM_GOSTR3410_WITH_GOSTR3411,
-        CKM_GOSTR3410_KEY_WRAP,
-        CKM_GOSTR3411,
-        CKM_GOSTR3411_HMAC,
-        CKM_HSS_KEY_PAIR_GEN,
-        CKM_HSS,
-        CKM_XMSS_KEY_PAIR_GEN,
-        CKM_XMSSMT_KEY_PAIR_GEN,
-        CKM_XMSS,
-        CKM_XMSSMT,
-    )
-)
-
-
-def _uses_key_sizes(mech: int, info: Mapping[str, int]) -> bool:
-    """Whether the two sizes mean anything. A vendor mechanism with maximum 0 has none."""
-    if mech >= CKM_VENDOR_DEFINED:
-        return info["max_key_size"] != 0
-    return mech not in _KEY_SIZES_UNUSED
-
-
 def _bad_limits(name: str, low: int, high: int, why: str) -> NoReturn:
     fail_as(
         "self_contradiction",
@@ -162,8 +107,10 @@ class TestMechanismInfo:
             lost = sorted(info.unwritten & {"min_key_size", "max_key_size"})
             if lost:
                 offenders.append(f"{name}: {', '.join(lost)} not written")
-            elif _uses_key_sizes(mech, info) and info["min_key_size"] > info["max_key_size"]:
-                offenders.append(f"{name}: min {info['min_key_size']} > max {info['max_key_size']}")
+                continue
+            low, high = info["min_key_size"], info["max_key_size"]
+            if low > high and uses_key_sizes(mech, high):
+                offenders.append(f"{name}: min {low} > max {high}")
         if offenders:
             fail_as(
                 "self_contradiction",
