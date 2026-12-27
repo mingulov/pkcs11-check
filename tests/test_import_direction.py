@@ -28,6 +28,7 @@ _ALLOWLIST = {
         "pkcs11_check.core.call_counters",  # :14 current_bucket/record_call/record_return
         "pkcs11_check.core.counters_schema",  # :15 MAX_MECH_ID
         "pkcs11_check.core.crash_codes",  # :16 ctypes_access_violation_code
+        "pkcs11_check.core.process_log",  # the calls of the loader
     },
     # bootstrap.py: crash-code helper (top level) + token-field decode
     # (function-local at :42, explicit cycle-avoidance comment: core/loader.py
@@ -42,6 +43,10 @@ _ALLOWLIST = {
     # recipes.py: crash-code helper.
     "recipes.py": {
         "pkcs11_check.core.crash_codes",  # :20 ctypes_access_violation_code
+    },
+    # red_zones.py: the record of the process measures the call itself.
+    "red_zones.py": {
+        "pkcs11_check.core.process_log",
     },
 }
 
