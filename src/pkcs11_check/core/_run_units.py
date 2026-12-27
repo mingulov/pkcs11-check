@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
-from pkcs11_check.core.time_factor import slow_module_advice
+from pkcs11_check.core.time_factor import IN_PLANNED_SHARDS, MEMORY_NOTE, slow_module_advice
 from pkcs11_check.refused_cleanups import end_of_run_lines
 
 IsolationGranularity = Literal["file", "test"]
@@ -284,12 +284,19 @@ def _failed_test_lines(payload: Mapping[str, Any], report: Path | None) -> list[
     return lines
 
 
-def time_limit_lines(summary: Mapping[str, Any]) -> list[str]:
+def time_limit_lines(payload: Mapping[str, Any], *, planned: bool = False) -> list[str]:
     """What to do about tests and probes that did not end in time, if the module is only slow."""
+    summary = payload.get("summary", {})
     count = sum(int(summary.get(key) or 0) for key in ("timeout", "child_timeout"))
-    if not count:
+    count -= sum(
+        test.get("outcome") == "failed" and MEMORY_NOTE in str(test.get("longrepr") or "")
+        for unit in payload.get("units", ())
+        for test in unit.get("tests", ())
+    )
+    if count <= 0:
         return []
-    return [f"{count} test{'s' if count != 1 else ''} reached a time limit; {slow_module_advice()}"]
+    advice = IN_PLANNED_SHARDS if planned else slow_module_advice()
+    return [f"{count} test{'s' if count != 1 else ''} reached a time limit; {advice}"]
 
 
 def _incomplete_lines(payload: Mapping[str, Any], gaps: Sequence[str]) -> list[str]:

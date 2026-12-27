@@ -155,7 +155,8 @@ time_factor = 10
 - `--timeout` alone raises only the limit of each test. A probe, which is a process of its own inside a test, still gets 60 seconds then, with few exceptions.
 - A healthy test ends as soon as it is done, so a large factor costs time mainly where the module really hangs. Tests that deliberately wait or work for a certain time take longer too.
 - Not multiplied are `stress_seconds` and `idle_seconds`, which you choose yourself, short pauses between two looks at something, and downloads.
-- `info`, `slot-events` and `plan-shards` take it from the variable `P11TEST_TIME_FACTOR` only. A planned shard refuses a factor, see [CI sharding](ci-sharding.md).
+- `info` and `slot-events` take it from the variable `P11TEST_TIME_FACTOR` only.
+- `plan-shards` and `test --shard-plan` refuse a factor. Test a slow module with [file jobs](ci-sharding.md#legacy-file-jobs) instead.
 - If you start `pytest` yourself, the factor from the variable or the file applies too, but not to the `--timeout` of pytest: give that one in full.
 
 A run in which a test or a probe reached a limit says so at its end and names this option. If the same test still reaches the limit with a much larger factor, the module hangs.

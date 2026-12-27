@@ -3403,7 +3403,7 @@ def _print_end_of_run(
     lines = _failed_test_lines(payload, config.output_path if config else None)
     lines += _report_counter_lines(state, details, payload["summary"])
     lines += _incomplete_lines(payload, gaps)
-    lines += time_limit_lines(payload["summary"])
+    lines += time_limit_lines(payload, planned=_SHARD_BINDING_CTX.get() is not None)
     if state.results:
         lines.append(_unit_totals_line(state))
     if config is None:

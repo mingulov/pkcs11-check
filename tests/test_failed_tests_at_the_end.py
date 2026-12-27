@@ -99,7 +99,22 @@ def test_a_time_limit_names_the_option_for_slow_modules(
     monkeypatch: pytest.MonkeyPatch, summary: dict[str, int], factor: str, line: str
 ) -> None:
     monkeypatch.setenv(TIME_FACTOR_ENV, factor)
-    lines = time_limit_lines(summary)
+    lines = time_limit_lines({"summary": summary})
     assert len(lines) == bool(line)
     if line:
         assert line in lines[0] and "--time-factor" in lines[0]
+
+
+def test_a_probe_that_took_too_much_memory_reached_no_time_limit() -> None:
+    text = "it was ended after 7 s of 60 s, because its process had taken 2070 MiB of memory"
+    tests = [{"nodeid": "a.py::x", "outcome": "failed", "longrepr": text}]
+    payload = {"summary": {"child_timeout": 1}, "units": [{"target": "a.py", "tests": tests}]}
+    assert time_limit_lines(payload) == []
+    tests.append({"nodeid": "a.py::y", "outcome": "failed", "longrepr": "no answer after 60 s"})
+    payload["summary"] = {"child_timeout": 2}
+    assert time_limit_lines(payload)[0].startswith("1 test reached a time limit")
+
+
+def test_a_planned_shard_gets_an_advice_that_works_there() -> None:
+    (line,) = time_limit_lines({"summary": {"timeout": 1}}, planned=True)
+    assert "file jobs" in line and TIME_FACTOR_ENV not in line

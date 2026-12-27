@@ -89,7 +89,7 @@ from pkcs11_check.core.process_observation import (
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
-from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.time_factor import MEMORY_NOTE, stretched
 from pkcs11_check.raw import red_zones, without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
@@ -1364,8 +1364,8 @@ def _launch_probe(
                 if isinstance(exc, _TookTooMuchMemoryError):
                     out, err = files.decoded((None, None))
                     limit_note = (
-                        f"it was ended after {exc.seconds} s of {timeout} s, because its process "
-                        f"had taken {exc.memory >> 20} MiB of memory"
+                        f"it was ended after {exc.seconds} s of {timeout} s, {MEMORY_NOTE} "
+                        f"{exc.memory >> 20} MiB of memory"
                     )
                     timeout = exc.seconds
                 else:

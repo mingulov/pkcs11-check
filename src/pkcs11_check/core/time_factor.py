@@ -42,6 +42,16 @@ def stretched[T: (int, float)](seconds: T) -> T:
     return math.ceil(seconds * factor) if isinstance(seconds, int) else seconds * factor
 
 
+#: A probe that was ended for its memory has this in its text. The summary counts it as a timeout.
+MEMORY_NOTE = "because its process had taken"
+
+#: What to do for a slow module in planned shards. They refuse the factor and another ``--timeout``.
+IN_PLANNED_SHARDS = (
+    "planned shards have fixed time limits, because all of them must judge alike; "
+    "test a slow module with file jobs and --time-factor (see docs/ci-sharding.md)"
+)
+
+
 def slow_module_advice() -> str:
     """What to do about a limit that was reached, for the end of a text about it."""
     return (

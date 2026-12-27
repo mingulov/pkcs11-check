@@ -250,8 +250,8 @@ from pkcs11_check.core.test_selection import (
     load_disabled_baseline,
     write_deselect_file,
 )
+from pkcs11_check.core.time_factor import IN_PLANNED_SHARDS, stretched, use_time_factor
 from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
-from pkcs11_check.core.time_factor import stretched, use_time_factor
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw import forbidden_pages, red_zones
@@ -3089,7 +3089,7 @@ def _finish_cut_off_run(
         if payload:
             lines.append(_counters_line(payload["summary"], partial=True))
         lines.append(f"INCOMPLETE {end}")
-        lines += time_limit_lines(payload.get("summary", {}))
+        lines += time_limit_lines(payload)
         if written:
             lines.append(_reports_line(*reports))
         _print_lines(console, lines)
@@ -6258,7 +6258,9 @@ def test_command(
         if recover_mode != "off" or recover_cmd is not None:
             _shard_refuse("--recover-mode/--recover-cmd is rejected in planned shard mode")
         if timeout != 180:
-            _shard_refuse("--timeout must hold its planned-mode default (180)")
+            _shard_refuse(
+                f"--timeout must hold its planned-mode default (180): {IN_PLANNED_SHARDS}"
+            )
         if max_crashes_per_file != 10:
             _shard_refuse("--max-crashes-per-file must hold its planned-mode default (10)")
         if junit_file is not None:
@@ -8459,7 +8461,7 @@ def test_command(
         elif detail:
             end += end_of_run_lines([detail])
         if assembled_payload is not None:
-            end += time_limit_lines(assembled_payload.get("summary", {}))
+            end += time_limit_lines(assembled_payload)
         reports = _none_reports(output, output_file, junit_file)
         if reports or output == "rich":
             end.append(_reports_line(*reports))
