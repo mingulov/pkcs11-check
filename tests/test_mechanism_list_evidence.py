@@ -9,7 +9,12 @@ import pytest
 
 from pkcs11_check.core.loader import RawSlot
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CK_ULONG, CKR_DEVICE_ERROR, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
+    CKR_DEVICE_ERROR,
+    CKR_OK,
+)
 
 
 class RawInventory:
@@ -82,10 +87,10 @@ def test_normal_reordering_and_duplicate_ids_retain_first_samples_order() -> Non
 
 
 def test_another_order_with_a_byte_equal_to_the_filling_is_the_same_list() -> None:
-    """The second filling is the complement of the first list, so 5 is put where 0xfa.. comes."""
-    mask = (1 << 8 * sizeof(CK_ULONG)) - 1
-    ids = (5, 0x250, ~5 & mask, 0x1081)
-    other = (~5 & mask, 0x1081, 5, 0x250)
+    """The second filling is the complement of the first list, so 5 stands where a 5 comes."""
+    not_five = 5 ^ int(CK_UNAVAILABLE_INFORMATION)
+    ids = (5, 0x250, not_five, 0x1081)
+    other = (not_five, 0x1081, 5, 0x250)
     observed = _read(RawInventory(4, (4, ids, CKR_OK), (4, other, CKR_OK)))
     assert observed.status == "returned" and observed.entries == ids
     fills = ((4, ids, CKR_OK), (4, other, CKR_OK))
