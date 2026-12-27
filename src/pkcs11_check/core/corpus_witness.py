@@ -414,7 +414,8 @@ def missing_corpus_witnesses(
                     missing_witnesses.append(f"{relpath} ({file_rel} consumes it)")
         if "WYCHEPROOF_DIR" in text:
             wp_dir = data_dir / "wycheproof" / "testvectors_v1"
-            literals = sorted(set(re.findall(r"([A-Za-z0-9_]+_test\.json)", text)))
+            # What follows a placeholder ("mlkem_{bits}_encaps_test.json") or a star is no name.
+            literals = sorted(set(re.findall(r"(?<![A-Za-z0-9_}*])[A-Za-z0-9_]+_test\.json", text)))
             if basename == "test_wycheproof_hmac.py":
                 # The HMAC loader explicitly skips its sha256 entry
                 # (key_type/mechanism None); demanding that file
