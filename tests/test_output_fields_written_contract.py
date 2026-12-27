@@ -810,7 +810,7 @@ def test_signature_length_may_vary_only_for_ecdsa(mechanism: str, verdict: str |
             return self._output("C_Sign", size, out, length)
 
     classification.clear()
-    names = {"AES_KEY_GEN", mechanism}
+    names = {"AES_KEY_GEN", "EC_KEY_PAIR_GEN", mechanism}
     session = SimpleNamespace(raw=Module(), sh=1, slot_id=0, has_mechanism=names.__contains__)
     if verdict is None:
         _L.test_sign_lengths(session)

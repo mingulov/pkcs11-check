@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from _pytest.skipping import xfailed_key
 
+from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.testcases.acvp import acvp_loader
 from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
 from tests._ci_parts import (  # noqa: F401 -- pytest finds these hooks by name
@@ -328,6 +329,7 @@ _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
 _VECTOR_REASON_PREFIX = "vector data not fetched: "
 _VECTOR_REASON_SUFFIX = " (run fetch-data)"
 _TESTS_DIR = Path(__file__).resolve().parent
+_TESTCASES = get_testcases_root().resolve()
 
 
 @functools.cache
@@ -458,9 +460,17 @@ def pytest_terminal_summary(
     )
 
 
+def _is_about_vectors(reason: str) -> bool:
+    return reason.removeprefix("Skipped: ").startswith(_VECTOR_REASON_PREFIX)
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
-    """Fail a meta-test that ends as "xfailed" without an xfail marker: it has checked nothing."""
+    """Fail a meta-test that ended early by mistake: it has checked nothing.
+
+    That is an "xfailed" without an xfail marker, or a skip that comes from the code under test.
+    Without the downloaded vectors that code may skip.
+    """
     report = yield
     marked = item.stash.get(xfailed_key, None)  # only a marker whose condition holds
     called = call.excinfo is not None and call.excinfo.errisinstance(pytest.xfail.Exception)
@@ -469,6 +479,11 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
         report.outcome = "failed"
         report.longrepr = f"unexpected xfail, catch and compare it: {report.wasxfail}"
         del report.wasxfail
+    elif report.skipped and report.when == "call" and isinstance(report.longrepr, tuple):
+        path, _line, reason = report.longrepr
+        if Path(path).is_relative_to(_TESTCASES) and not _is_about_vectors(reason):
+            report.outcome = "failed"
+            report.longrepr = f"unexpected skip in {Path(path).name}, check it or repair: {reason}"
     return report
 
 

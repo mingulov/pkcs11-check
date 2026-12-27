@@ -44,7 +44,8 @@ def _session() -> SimpleNamespace:
     return SimpleNamespace(
         raw=object(),
         sh=1,
-        has_mechanism=lambda name: name in {"DH_PKCS_KEY_PAIR_GEN", "DH_PKCS_DERIVE"},
+        has_mechanism=lambda name: name in {"DH_PKCS_KEY_PAIR_GEN", "DH_PKCS_DERIVE", "AES_ECB"},
+        has_mechanism_flag=lambda name, _flag: name == "AES_ECB",
     )
 
 
@@ -365,8 +366,8 @@ def test_encrypt_path_keeps_alice_derive_and_encrypt_when_alice_public_missing(
 
     monkeypatch.setattr(dh, "_dh_derive_or_xfail", _derive)
 
-    def _encrypt(_raw: object, _sh: int, key: int, _mechanism: int, _plaintext: bytes) -> bytes:
-        encrypt_calls.append(key)
+    def _encrypt(*args: Any, **_kwargs: Any) -> bytes:
+        encrypt_calls.append(args[2])
         return b"cipher"
 
     monkeypatch.setattr(_block_cipher, "encrypt_single", _encrypt)
@@ -395,7 +396,7 @@ def test_encrypt_noop_remains_hard_failure_after_missing_public_metadata(
     monkeypatch.setattr(
         _block_cipher,
         "encrypt_single",
-        lambda _raw, _sh, _key, _mechanism, plaintext: plaintext,
+        lambda _raw, _sh, _key, _mechanism, plaintext, **_kwargs: plaintext,
     )
     monkeypatch.setattr(dh, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
@@ -983,6 +984,7 @@ def _install_encrypt_public_case(
         key: int,
         _mechanism: int,
         _plaintext: bytes,
+        **_kwargs: Any,
     ) -> bytes:
         encrypt_calls.append(key)
         return b"cipher"

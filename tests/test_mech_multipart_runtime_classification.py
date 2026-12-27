@@ -236,7 +236,7 @@ def _run_ciphertext_check(
     monkeypatch.setattr(mech_multipart, "decrypt_single", decrypt)
     monkeypatch.setattr(mech_multipart, "destroy_quietly", lambda *_: None)
     mech_multipart.TestMultipartEncrypt().test_multipart_ciphertext_decrypts(
-        _session(), _encrypt_entry(auth_tag_included=True)
+        _session(), _encrypt_entry(deterministic=False, auth_tag_included=True)
     )
 
 
