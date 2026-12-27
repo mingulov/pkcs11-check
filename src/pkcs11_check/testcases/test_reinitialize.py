@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
-from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
@@ -67,7 +66,7 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = [pytest.mark.access]
 
 #: Half of the usual limit of a test, so that a slow module does not look like one that hangs.
-_MOST_SECONDS = stretched(90.0)
+_MOST_SECONDS = 90.0
 
 
 def _ensure_initialized(raw: Any) -> None:

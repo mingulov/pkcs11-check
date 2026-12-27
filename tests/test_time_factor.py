@@ -281,6 +281,7 @@ _NOT_MULTIPLIED = {
     "core/test_selection.py": {"_HEAVY_WEIGHT_SECONDS": "a weight"},
     "scenario/runner.py": {"timeout": "the command multiplies it"},
     "testcases/test_cipher_known_answers.py": {"min(left, 3)": "blocks of a text"},
+    "testcases/test_reinitialize.py": {"_MOST_SECONDS": "a slow module only gets fewer repeats"},
     "testcases/ckr/test_ckr_verify.py": {"_QC5A_S": "a part of a signature"},
 }
 
