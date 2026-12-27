@@ -12,6 +12,7 @@ import ctypes
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pkcs11_check.raw.types_std import CK_GCM_PARAMS, CKM_AES_GMAC
 from pkcs11_check.testcases.acvp.aes import test_gcm as gcm
@@ -99,9 +100,15 @@ def test_a_module_of_version_2_40_always_gives_16_bytes(monkeypatch: pytest.Monk
     short = [row for row in gcm._GMAC_VECTORS if len(row[1]["tag_expected"]) < 16]
     assert short
     for vec_id, vec in short:
-        right = vec["tag_expected"].ljust(16, b"\x5a")
+        right = AESGCM(vec["key"]).encrypt(vec["iv"], b"", vec.get("aad") or b"")
+        assert right.startswith(vec["tag_expected"])
         monkeypatch.setattr(gcm, "sign_single", _signed(right, asked))
         gcm.test_acvp_aes_gmac(_GmacSession(), "2.40", vec_id, vec)
+        # Only the bytes that the vector knows, or a wrong rest: the module cannot know the length.
+        for wrong in (vec["tag_expected"], vec["tag_expected"].ljust(16, b"\x5a")):
+            monkeypatch.setattr(gcm, "sign_single", _signed(wrong, []))
+            with pytest.raises(pytest.fail.Exception):
+                gcm.test_acvp_aes_gmac(_GmacSession(), "2.40", vec_id, vec)
         # A wrong tag is still wrong, and from 3.0 on the module gets the length and has to keep it.
         monkeypatch.setattr(gcm, "sign_single", _signed(right[::-1], asked))
         with pytest.raises(pytest.fail.Exception):

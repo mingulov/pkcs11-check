@@ -273,10 +273,14 @@ def test_pss_mismatch_accept_then_invalid_sig_is_fail(monkeypatch: pytest.Monkey
     assert rec.kind == "crypto"
 
 
+@pytest.mark.parametrize("used", [hashes.SHA256(), hashes.SHA1()], ids=lambda used: used.name)
 def test_pss_mismatch_accept_then_valid_sig_is_honest_deviation(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, used: hashes.HashAlgorithm
 ) -> None:
-    """A module that accepts and produces a VALID sig -> honest_deviation (fidelity finding)."""
+    """A module that accepts and produces a VALID sig -> honest_deviation (fidelity finding).
+
+    It can take the hash of the mechanism, or the other one that the parameter names.
+    """
     # Use a real local keypair so recover_mgf and recover_salt_len succeed.
     real_key = rsa.generate_private_key(65537, 2048)
     msg = pss_mod._MSG
@@ -285,7 +289,7 @@ def test_pss_mismatch_accept_then_valid_sig_is_honest_deviation(
         return real_key.sign(
             msg,
             padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=20),
-            hashes.SHA256(),
+            used,
         )
 
     _wire_pss(
@@ -294,7 +298,7 @@ def test_pss_mismatch_accept_then_valid_sig_is_honest_deviation(
         read_pub=lambda rs, pub, *, label: real_key.public_key(),
     )
     clear()
-    with pytest.raises(XFailed):
+    with pytest.raises(XFailed, match=f"'hashAlg': '{used.name}'"):
         pss_mod.TestPssParamMismatch().test_pss_hash_mismatch(_rs())
     rec = get_records()[-1]
     assert rec.reason == "honest_deviation"

@@ -21,7 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
-from pkcs11_check.testcases._aes_gmac import gmac_mechanism, gmac_tag
+from pkcs11_check.testcases._aes_gmac import expected_gmac, gmac_mechanism
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._operability import Operability, OperabilityResult, probe_operability
 from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
@@ -452,8 +452,14 @@ def test_acvp_aes_gmac(
             )
             raise
         assert_correct(
-            actual=gmac_tag(p11_interface_version, result, len(vec["tag_expected"])),
-            expected=vec["tag_expected"],
+            actual=result,
+            expected=expected_gmac(
+                p11_interface_version,
+                vec["key"],
+                vec["iv"],
+                vec.get("aad") or b"",
+                vec["tag_expected"],
+            ),
             label=f"AES-GMAC:C_Sign KAT {vec_id} (tag)",
             operation="C_Sign",
             mechanism="CKM_AES_GMAC",

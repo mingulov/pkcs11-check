@@ -126,6 +126,25 @@ def test_a_mistake_of_the_test_is_not_a_missing_function() -> None:
         sign_recover.TestSignRecoverRecipes._check_sign_recover(token)
 
 
+@pytest.mark.parametrize("missing", [0, 1, 2])
+def test_verify_recover_gives_as_many_bytes_as_the_modulus(
+    monkeypatch: pytest.MonkeyPatch, missing: int
+) -> None:
+    """PKCS#11 v3.2, Table 45: the output has the length k, so leading zeros belong to it."""
+    monkeypatch.setattr(sign_recover, "gen_rsa_keypair", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(sign_recover, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(sign_recover, "rsa_len", lambda _key: 256)
+    monkeypatch.setattr(sign_recover, "sign_recover_single", lambda *_a: bytes(256))
+    right = bytes(2) + b"\xff" * 254
+    monkeypatch.setattr(sign_recover, "verify_recover_single", lambda *_a: (True, right[missing:]))
+    test = sign_recover.TestSignRecoverRecipes().test_verify_recover_round_trip
+    if not missing:
+        test(_token())
+        return
+    with pytest.raises(pytest.fail.Exception, match="CKM_RSA_X_509:C_VerifyRecover"):
+        test(_token())
+
+
 @pytest.mark.parametrize("flags", [0, int(CKF_DUAL_CRYPTO_OPERATIONS)])
 def test_dual_operations(flags: int) -> None:
     def token_info(_slot: int, info: Any) -> int:

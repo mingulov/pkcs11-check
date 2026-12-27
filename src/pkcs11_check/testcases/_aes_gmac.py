@@ -7,6 +7,7 @@ parameter is a 12 byte initialization vector (IV)", and the tag "is 16 bytes lon
 from __future__ import annotations
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes
 from pkcs11_check.raw.pack_mechanisms import mech_gcm
@@ -27,8 +28,12 @@ def gmac_mechanism(interface_version: str, iv: bytes, *, tag_bits: int) -> Packe
     return mech_bytes(CKM_AES_GMAC, iv)
 
 
-def gmac_tag(interface_version: str, signature: bytes, length: int) -> bytes:
-    """The tag of ``length`` bytes: 2.40 always gives 16, and a shorter tag is their start."""
-    if interface_version == "2.40" and len(signature) == 16:
-        return signature[:length]
-    return signature
+def expected_gmac(interface_version: str, key: bytes, iv: bytes, aad: bytes, tag: bytes) -> bytes:
+    """What the module has to give for a vector with ``tag``.
+
+    A module of 2.40 cannot know how long the tag of the vector is and always gives 16 bytes. The
+    vector has the first ones, and the host computes the others.
+    """
+    if interface_version != "2.40":
+        return tag
+    return tag + AESGCM(key).encrypt(iv, b"", aad)[len(tag) :]

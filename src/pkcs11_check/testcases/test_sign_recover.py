@@ -609,10 +609,10 @@ class TestSignRecoverRecipes:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_verify_recover_round_trip(self, p11_raw_session: Any) -> None:
-        """C_VerifyRecover should recover the original data from a valid signature.
+        """C_VerifyRecover recovers the signed number, as many bytes as the modulus has.
 
-        Some modules recover wrong/unexpected data on CKM_RSA_X_509 --
-        the recovered bytes do not match the original padded input.
+        PKCS#11 v3.2, Table 45: the output of C_VerifyRecover has the length k. The input here
+        is one byte shorter, so the output has one more leading zero.
         """
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
@@ -623,25 +623,13 @@ class TestSignRecoverRecipes:
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
             require_verified(valid, mechanism=CKM_RSA_X_509, operation="C_VerifyRecover")
-            # Raw RSA (CKM_RSA_X_509) VerifyRecover returns sig^e mod n, i.e. the signed
-            # value AS AN INTEGER. Compare as integers so a benign leading-zero / length
-            # representation difference is not mis-flagged. A genuine integer mismatch IS a
-            # crypto-correctness break (the module recovered the wrong value) -> wrong_result
-            # (crypto fail), not a tolerable deviation. (Any documented per-module bug is
-            # cross-referenced as KNOWN_ISSUE at the report layer, not hidden here.)
-            recovered_int = int.from_bytes(recovered, "big") if recovered else -1
-            if recovered_int != int.from_bytes(data, "big"):
-                classify(
-                    "wrong_result",
-                    kind="crypto",
-                    label="CKM_RSA_X_509:C_VerifyRecover recovered data",
-                    operation="C_VerifyRecover",
-                    mechanism="CKM_RSA_X_509",
-                    summary=(
-                        "C_VerifyRecover recovered the wrong value for CKM_RSA_X_509 "
-                        "(recovered integer != signed integer) -- crypto-correctness break"
-                    ),
-                )
+            assert_correct(
+                actual=recovered,
+                expected=data.rjust(rsa_len(priv), b"\0"),
+                label="CKM_RSA_X_509:C_VerifyRecover recovered data",
+                operation="C_VerifyRecover",
+                mechanism="CKM_RSA_X_509",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
