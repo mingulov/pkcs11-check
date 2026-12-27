@@ -13,6 +13,7 @@ import tempfile
 import time
 import tomllib
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace as _dataclass_replace
@@ -4181,6 +4182,7 @@ def _run_planned_shard(
                 deselect_by_file=deselect_by_file,
                 baseline_fingerprint=baseline_fingerprint,
                 timeout=180,
+                unit_test_counts=Counter(str(root / n.partition("::")[0]) for n in assigned),
                 state_file=state_file,
                 policy_file=None,
                 report_config=report_config,

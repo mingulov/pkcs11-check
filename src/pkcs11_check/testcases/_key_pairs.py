@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_VERIFY_RECOVER,
     CKA_WRAP,
+    CKM,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ML_DSA_KEY_PAIR_GEN,
     CKM_ML_KEM_KEY_PAIR_GEN,
@@ -208,6 +209,7 @@ def gen_rsa_keypair(
     public_attrs: Attrs | None = None,
     private_attrs: Attrs | None = None,
     exact: bool = False,
+    mechanism: CKM = CKM_RSA_PKCS_KEY_PAIR_GEN,
 ) -> KeyPair:
     """``recipes.gen_rsa_keypair``, and the uses besides ``needs`` may be given up.
 
@@ -226,10 +228,11 @@ def gen_rsa_keypair(
                 public_attrs=public_attrs,
                 private_attrs=private_attrs,
                 exact=True,
+                mechanism=mechanism,
             )
 
         templates = recipes.describe_request(public_attrs, private_attrs)
-        asked = (needs and needs.name, usage.value, templates)
+        asked = (int(mechanism), needs and needs.name, usage.value, templates)
         discard = discard_with(raw, session)
         return with_usable_size(RSA, bits, generate_size, asked=asked, discard=discard)[1]
 
@@ -241,6 +244,7 @@ def gen_rsa_keypair(
             usage=usage,
             public_attrs=public_attrs,
             private_attrs=private_attrs,
+            mechanism=mechanism,
         )
 
     if needs is None:
@@ -249,11 +253,17 @@ def gen_rsa_keypair(
 
     def generate(public: Attrs, private: Attrs) -> KeyPair:
         return recipes.gen_rsa_keypair(
-            raw, session, bits, usage=RSAUsage(0), public_attrs=public, private_attrs=private
+            raw,
+            session,
+            bits,
+            usage=RSAUsage(0),
+            public_attrs=public,
+            private_attrs=private,
+            mechanism=mechanism,
         )
 
     pair = generate_for_use(
-        int(CKM_RSA_PKCS_KEY_PAIR_GEN),
+        int(mechanism),
         needs,
         {**public_uses, **(public_attrs or {})},
         {**private_uses, **(private_attrs or {})},

@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKA_MODULUS_BITS,
     CKA_VALUE_LEN,
     CKK_AES,
     CKK_CDMF,
@@ -37,13 +41,16 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _key_pairs
 from pkcs11_check.testcases import mechanism_helpers as helpers
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import (
     MECHANISM_REGISTRY,
     KeygenRecipe,
     MechConfig,
     ParamRecipe,
+    get_config,
 )
 from tests._skip_assert import assert_skips
 
@@ -491,6 +498,47 @@ def test_gen_keypair_for_mech_xfails_when_advertised_keypair_rejects_runtime() -
         helpers.gen_keypair_for_mech(rs, entry, config)
 
     assert len(fake_raw.keypair_calls) == 3  # each size once
+
+
+@pytest.mark.parametrize("needs", [None, KeyUse.SIGN])
+@pytest.mark.parametrize("name", ["RSA_PKCS_KEY_PAIR_GEN", "RSA_X9_31_KEY_PAIR_GEN"])
+def test_an_rsa_pair_comes_from_the_generation_of_the_entry(
+    name: str, needs: KeyUse | None
+) -> None:
+    mechanism = getattr(types_std, f"CKM_{name}")
+    fake_raw = _FakeRaw()
+    rs = SimpleNamespace(raw=fake_raw, sh=7, has_mechanism=lambda _name: True)
+    config = get_config(mechanism)
+    assert config is not None
+    entry = MechEntry(int(mechanism), name, 0, 2048, 4096, config)
+    assert helpers.gen_keypair_for_mech(rs, entry, config, needs=needs) == (101, 102)
+    ((_session, sent, *_rest),) = fake_raw.keypair_calls
+    assert sent._obj.mechanism == int(mechanism)  # type: ignore[attr-defined]
+
+
+def test_what_one_rsa_generation_can_do_says_nothing_about_the_other() -> None:
+    """A size that X9.31 refuses is still tried with the usual generation."""
+
+    asked: list[tuple[int, int]] = []
+
+    class OnlyLargeX931(_FakeRaw):
+        def C_GenerateKeyPair(self, *args: Any) -> int:  # noqa: N802
+            super().C_GenerateKeyPair(*args)
+            sizes = {
+                attribute.type: ctypes.string_at(attribute.pValue, attribute.ulValueLen)
+                for attribute in args[2][: args[3]]
+            }
+            size = int.from_bytes(sizes[int(CKA_MODULUS_BITS)], sys.byteorder)
+            asked.append((args[1]._obj.mechanism, size))
+            refused = asked[-1] == (int(x931), 2048)
+            return int(CKR_KEY_SIZE_RANGE if refused else CKR_OK)
+
+    x931 = types_std.CKM_RSA_X9_31_KEY_PAIR_GEN
+    raw: Any = OnlyLargeX931()
+    _key_pairs.gen_rsa_keypair(raw, 7, 2048, mechanism=x931)
+    assert asked == [(int(x931), 2048), (int(x931), 3072)]
+    _key_pairs.gen_rsa_keypair(raw, 7, 2048)
+    assert asked[2:] == [(int(CKM_RSA_PKCS_KEY_PAIR_GEN), 2048)]
 
 
 def test_keypair_helper_does_not_classify_plain_assertion_with_ckr_name() -> None:

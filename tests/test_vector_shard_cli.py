@@ -217,6 +217,8 @@ def run_panel(
         assert set(ids) <= set(plan.admitted)
         wanted = ids if isolation == "test" else (FILE,)
         assert sorted(units) == sorted(_expected_unit(tree, name) for name in wanted)
+        # The time limit of a file follows from it: 5 seconds for each case.
+        assert kw["unit_test_counts"] == {_expected_unit(tree, FILE): len(ids)}
         return run(units, *args, **kw)
 
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", guard)
