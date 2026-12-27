@@ -90,8 +90,13 @@ from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
 _FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, *NO_ROOM_RVS)
 
 #: Well-formed objects, to compare a bad template with.
-DATA_OBJECT = {CKA_CLASS: CKO_DATA, CKA_LABEL: b"control", CKA_VALUE: b"value", CKA_TOKEN: False}
-AES_KEY = {
+DATA_OBJECT: dict[Any, Any] = {
+    CKA_CLASS: CKO_DATA,
+    CKA_LABEL: b"control",
+    CKA_VALUE: b"value",
+    CKA_TOKEN: False,
+}
+AES_KEY: dict[Any, Any] = {
     CKA_CLASS: CKO_SECRET_KEY,
     CKA_KEY_TYPE: CKK_AES,
     CKA_VALUE: bytes(range(16)),
