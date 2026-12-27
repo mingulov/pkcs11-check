@@ -93,6 +93,9 @@ exclude = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/pkcs11_check"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"FEEDBACK.md" = "pkcs11_check/FEEDBACK.md"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

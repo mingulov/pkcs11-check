@@ -18,7 +18,7 @@ _TEST_EPILOG = (
 
 
 class _Commands(LazyGroup):
-    """The commands, in the order the help lists them. ``version`` is defined below."""
+    """The commands in help order, followed by ``version`` and ``feedback`` below."""
 
     lazy_commands = (
         LazyCommand(
@@ -217,6 +217,15 @@ def version() -> None:
     from pkcs11_check import __version__
 
     typer.echo(f"pkcs11-check {__version__}")
+
+
+@app.command()
+def feedback() -> None:
+    """Show how to report bugs and workarounds."""
+    from pkcs11_check import __version__
+    from pkcs11_check.cli._feedback import guide
+
+    typer.echo(f"pkcs11-check {__version__}\n\n{guide()}", nl=False)
 
 
 def main() -> None:
