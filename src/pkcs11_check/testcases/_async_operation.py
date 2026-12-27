@@ -24,6 +24,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import request_session_reopen, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_refusal, last_call
@@ -55,7 +56,7 @@ ASYNCHRONOUS = int(READ_WRITE | CKF_ASYNC_SESSION)
 NOT_OFFERED = "the token does not offer asynchronous sessions (CKF_ASYNC_SESSION_SUPPORTED)"
 
 _FIRST_PAUSE = 0.002
-_LONGEST_PAUSE = 1.0
+_LONGEST_PAUSE = stretched(1.0)
 _clock = time.monotonic
 _sleep = time.sleep
 
@@ -134,7 +135,7 @@ def _time_to_wait(function: str) -> int:
     if function in _never_ended:
         return 1
     limit = default_probe_timeout()
-    return min(limit, HUNG_PROBE_TIMEOUT_SECONDS) if _never_ended else limit
+    return min(limit, stretched(HUNG_PROBE_TIMEOUT_SECONDS)) if _never_ended else limit
 
 
 def _time_to_wait_for_all(functions: Sequence[str]) -> float:

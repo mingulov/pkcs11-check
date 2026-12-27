@@ -83,6 +83,7 @@ from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     get_testcases_root,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
@@ -1080,7 +1081,7 @@ def _plan_shards_inner(
                 module,
                 interface=interface,
                 slot=slot,
-                timeout=FIRST_LOOK_SECONDS,
+                timeout=stretched(FIRST_LOOK_SECONDS),
                 output_path=manifest_path,
             )
         _require_admission(manifest)

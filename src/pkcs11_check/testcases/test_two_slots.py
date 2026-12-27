@@ -28,6 +28,7 @@ import pytest
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core import changed_pins
 from pkcs11_check.core.second_token import HOW_TO_GIVE
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import (
     PackedAttribute,
     PackedMechanism,
@@ -1275,7 +1276,7 @@ class TestThreads:
             },
             pin=pin_from_config(p11_config),
             pins_after=(other_pin, None),
-            timeout=120,
+            timeout=stretched(120),
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"two tokens in two threads: {workload}"

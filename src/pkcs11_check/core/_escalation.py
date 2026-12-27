@@ -344,6 +344,7 @@ from pkcs11_check.core._unit_tests import (
 from pkcs11_check.core.collection import collect_pytest_item_metadata
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import _disabled_set_matches_file
+from pkcs11_check.core.time_factor import stretched
 
 
 def _effective_granularity(
@@ -384,7 +385,7 @@ def _promote_crashing_unit(
     # load-modify-save so concurrent promotes cannot lose each other's
     # updates. A starved update degrades to a warning, never a run failure.
     try:
-        with run_artifact_guard(policy_file, timeout=30):
+        with run_artifact_guard(policy_file, timeout=stretched(30)):
             policies = load_isolation_policy(policy_file)
             fingerprint = build_policy_fingerprint(pytest_args, env)
             policy = policies.get(

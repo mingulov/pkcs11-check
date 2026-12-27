@@ -17,6 +17,7 @@ from pkcs11_check.cli._selection import warn_unknown_variables
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import load_config
+from pkcs11_check.core.time_factor import stretched, use_time_factor
 from pkcs11_check.scenario import source
 from pkcs11_check.scenario.report import ReportError, exit_code, load, text_lines
 from pkcs11_check.scenario.runner import Target, TargetError, read_case, run
@@ -139,6 +140,7 @@ def scenario_command(
         settings = load_config(module, **{k: v for k, v in given.items() if v is not None})
     except ConfigurationError as exc:
         raise _fail(str(exc)) from None
+    ctx.call_on_close(use_time_factor(settings.time_factor))
     warn_unknown_variables(errors)
     if not module.is_file():
         raise _fail(f"module not found: {module}", 3)
@@ -159,7 +161,7 @@ def scenario_command(
         uri=target_uri,
         pin=secret(settings.pin),
         so_pin=secret(settings.so_pin),
-        timeout=timeout,
+        timeout=stretched(timeout),
     )
     cases = [read_case(path) for path in paths]
     try:

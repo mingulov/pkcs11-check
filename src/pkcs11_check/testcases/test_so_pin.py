@@ -29,6 +29,7 @@ from pkcs11_check.classification import (
     record_as,
     xfail_as,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
@@ -1018,7 +1019,7 @@ def _run_qc11c_concurrent_node(
 ) -> None:
     with _session_factory(cap, prefix="pkcs11_check_qc11c_") as minted:
         rc, out, err = _launch(
-            minted, "qc11c_concurrent_pin", {}, p11_config=p11_config, timeout=60
+            minted, "qc11c_concurrent_pin", {}, p11_config=p11_config, timeout=stretched(60)
         )
         # R19-02 collect-then-judge: observed writes and logins grade
         # before the gate, so a final setup refusal can never hide a

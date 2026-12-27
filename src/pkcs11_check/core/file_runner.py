@@ -368,6 +368,7 @@ from pkcs11_check.core._run_units import (
     _report_counter_lines,
     _reports_line,
     _unit_totals_line,
+    time_limit_lines,
 )
 from pkcs11_check.core._run_units import (
     RunnerGranularity as RunnerGranularity,
@@ -550,6 +551,7 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.provenance import (
     known_run_ids,
     mixed_data_sets,
@@ -1602,13 +1604,14 @@ def _unit_timeout_seconds(
     num_tests: int = 0,
 ) -> int:
     if granularity == "test":
-        return max(test_timeout + 60, 120)
-    fallback = max(test_timeout * 30, 900)
+        return max(test_timeout + stretched(60), stretched(120))
+    most = stretched(_UNIT_TIMEOUT_CAP_SECONDS)
+    fallback = max(test_timeout * 30, stretched(900))
     if num_tests > 0:
         # 5s per test + 60s startup overhead, floor 300s.
-        count_budget = max(num_tests * 5 + 60, 300)
-        return min(max(fallback, count_budget), _UNIT_TIMEOUT_CAP_SECONDS)
-    return min(fallback, _UNIT_TIMEOUT_CAP_SECONDS)
+        count_budget = stretched(max(num_tests * 5 + 60, 300))
+        return min(max(fallback, count_budget), most)
+    return min(fallback, most)
 
 
 # Plugins the per-unit pytest subprocess actually needs. Disabling autoload of
@@ -1722,7 +1725,7 @@ def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
             subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                 capture_output=True,
-                timeout=30,
+                timeout=stretched(30),
                 check=False,
             )
             return
@@ -1931,7 +1934,7 @@ def _wait_for_child(
                 deadline = for_others
             if changed and own is not None:  # once for each test
                 since = now
-                deadline = max(for_others, now + own + _OWN_LIMIT_MARGIN_SECONDS)
+                deadline = max(for_others, now + own + stretched(_OWN_LIMIT_MARGIN_SECONDS))
             with_more_time = test
             if changed and (budget := seconds_remaining()) is not None:  # of the whole run
                 deadline = min(deadline, now + budget)
@@ -1939,7 +1942,7 @@ def _wait_for_child(
                 raise
         if not limited and said.get("after_tests") is True:
             limited = True
-            grace = max(2 * per_test, _AFTER_TESTS_MIN_SECONDS)
+            grace = max(2 * per_test, stretched(_AFTER_TESTS_MIN_SECONDS))
             deadline = min(deadline, time.monotonic() + grace)
 
 
@@ -2048,13 +2051,13 @@ def _run_subprocess_tee(
         timed_out = True
         _kill_process_tree(proc)
         proc.wait()
-        _join_readers_bounded(threads, grace=0.5)
+        _join_readers_bounded(threads, grace=stretched(0.5))
     except BaseException:
         # The child is detached (own session), so our SIGINT did not reach it, and no
         # error of ours does: contain the tree before propagating, or it orphans.
         _kill_process_tree(proc)
         proc.wait()
-        _join_readers_bounded(threads, grace=_POST_EXIT_DRAIN_GRACE_S)
+        _join_readers_bounded(threads, grace=stretched(_POST_EXIT_DRAIN_GRACE_S))
         process_log.note_end_of(proc)
         raise
     else:
@@ -2064,7 +2067,7 @@ def _run_subprocess_tee(
         # grandchild that inherited the pipe must NOT hold the runner for the
         # full residual timeout (issue #3 Windows hang); abandon a stuck reader after
         # the grace and report the child's real returncode.
-        _join_readers_bounded(threads, grace=_POST_EXIT_DRAIN_GRACE_S)
+        _join_readers_bounded(threads, grace=stretched(_POST_EXIT_DRAIN_GRACE_S))
         # F-012: the child exited on its own -- timed_out means WE killed it
         # (the branch above). A self-exit 124 is upgraded to a timeout by the
         # caller only with positive watchdog evidence, never here.
@@ -3400,6 +3403,7 @@ def _print_end_of_run(
     lines = _failed_test_lines(payload, config.output_path if config else None)
     lines += _report_counter_lines(state, details, payload["summary"])
     lines += _incomplete_lines(payload, gaps)
+    lines += time_limit_lines(payload["summary"])
     if state.results:
         lines.append(_unit_totals_line(state))
     if config is None:

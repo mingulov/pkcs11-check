@@ -27,6 +27,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import mech_simple, template
 from pkcs11_check.raw.recipes import destroy_quietly, pack_attrs, read_attributes, to_ubyte_buf
 from pkcs11_check.raw.rv import (
@@ -71,7 +72,7 @@ from pkcs11_check.testcases.security.test_padding_oracle import (
 pytestmark = [
     pytest.mark.security,
     # 110 calls for most modules, and up to about 600 when there is a second look.
-    pytest.mark.timeout(600),
+    pytest.mark.timeout(stretched(600)),
 ]
 
 #: A key value of this length is not by chance a part of the block that was decrypted.

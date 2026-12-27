@@ -20,6 +20,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import (
     PackedAttribute,
     PackedMechanism,
@@ -92,7 +93,7 @@ _NOT_SEARCHED = [bytes(CK_ULONG(each)) for each in (CKO_HW_FEATURE, CKO_MECHANIS
 #: More objects than this are not asked for their labels.
 _MOST_OBJECTS = 4096
 #: Nor for longer than this.
-_MOST_SECONDS = 5.0
+_MOST_SECONDS = stretched(5.0)
 
 
 #: The last results of `new_label`, the newest first.

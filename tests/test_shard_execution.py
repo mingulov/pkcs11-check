@@ -142,6 +142,7 @@ def _effective(**overrides):
         "max_sessions": 1,
         "watch_memory": True,
         "unload_module": True,
+        "time_factor": 1.0,
         "stress_seconds": 0,
         "idle_seconds": 0,
         "lost_connection_cmd": None,

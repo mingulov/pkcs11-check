@@ -35,6 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import fitting, output_bytes
@@ -54,7 +55,7 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 FIRST, SECOND = b"the part before the state is saved", b"the part after it"
 #: The first positions hold the header, so all of them are chosen; the others are spread evenly.
 _HEAD, _SPREAD = 128, 256
-_SECONDS = 20.0
+_SECONDS = stretched(20.0)
 _MOST_ADDRESSES = 16
 _ROOM, _GUARD = 64, 64
 _FILL = 0xA5

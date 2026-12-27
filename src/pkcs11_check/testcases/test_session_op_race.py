@@ -32,6 +32,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, output_of, to_ubyte_buf
@@ -64,7 +65,7 @@ MAX_PAIRS = 100
 #: thread that has to wake up first is later than a fast module needs for the whole call.
 WARM_UP = 10
 #: A call that takes longer than this hangs. A slow remote module stays far below.
-HANG_SECONDS = 60.0
+HANG_SECONDS = stretched(60.0)
 
 _DATA = bytes(range(256)) * 16
 

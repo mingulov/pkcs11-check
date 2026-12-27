@@ -57,6 +57,7 @@ from typing import Any
 from pkcs11_check.core.call_counters import note_lost_probe
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.process_log import note_end, note_end_of
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
@@ -96,9 +97,9 @@ from pkcs11_check.testcases._subprocess_preamble import ingest_subprocess_covera
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: Bound on the inherited fork child's lifetime; the outer probe timeout is 15 s.
-_FORK_CHILD_TIMEOUT_S = 10.0
+_FORK_CHILD_TIMEOUT_S = stretched(10.0)
 #: Bound on the spawned isolation child's lifetime; the outer probe timeout is 90 s.
-_ISOLATION_CHILD_TIMEOUT_S = 60.0
+_ISOLATION_CHILD_TIMEOUT_S = stretched(60.0)
 _ISOLATION_CHILD_PROBE = "session_object_isolation_child"
 
 #: Spawned-child stdout lines relayed verbatim to the parent transcript (I5/I7).

@@ -14,7 +14,8 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.operator_command import LIMIT_SECONDS
+from pkcs11_check.core.operator_command import limit_seconds
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
@@ -42,12 +43,12 @@ _ERRORS = (
     CKR_SESSION_CLOSED,
 )
 #: How long the module may need to work again.
-_BACK_SECONDS = 20
+_BACK_SECONDS = stretched(20)
 #: For the end of the test: the second command, and the wait until the module works again.
-_SPARE_SECONDS = LIMIT_SECONDS + _BACK_SECONDS + 10
+_SPARE_SECONDS = limit_seconds() + _BACK_SECONDS + stretched(10)
 #: What the calls need at least, with the first command.
-_FEWEST_SECONDS = 2 * LIMIT_SECONDS
-_WITHOUT_LIMIT = 120
+_FEWEST_SECONDS = 2 * limit_seconds()
+_WITHOUT_LIMIT = stretched(120)
 
 
 def _bring_back(p11_config: Any) -> ProbeResult:

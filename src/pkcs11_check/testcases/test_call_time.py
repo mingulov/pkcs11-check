@@ -18,6 +18,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv
@@ -33,10 +34,10 @@ from pkcs11_check.testcases._probes.runner import time_for_probes, time_limit_of
 
 _CALLS = 100
 #: A module may need seconds for each call. Fewer calls are measured then.
-_MOST_SECONDS = 30.0
+_MOST_SECONDS = stretched(30.0)
 #: What the calls before and after the wait may take: at least the seconds, and the time of so
 #: many calls.
-_SPARE_SECONDS, _SPARE_CALLS = 30, 20
+_SPARE_SECONDS, _SPARE_CALLS = stretched(30), 20
 _PARTS = (b"before the wait ", b"after the wait")
 
 

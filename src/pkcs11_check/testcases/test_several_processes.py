@@ -23,6 +23,7 @@ from pkcs11_check.classification import (
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -47,7 +48,7 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.stress
 
 PROCESSES = 10
-SECONDS = 10.0
+SECONDS = stretched(10.0)
 #: case -> rounds. A token may write each login and each token object to slow flash memory.
 _ROUNDS = {
     "login-together": 3,
@@ -337,7 +338,8 @@ def _run(p11_config: Any, case: str, tag: str = "", other: bytes = b"") -> dict[
         seconds, limit = stress_time(asked)
     else:
         left = time_for_probes()
-        seconds, limit = SECONDS, max(5, math.floor(600 if left is None else left))
+        seconds = SECONDS
+        limit = max(stretched(5), math.floor(stretched(600) if left is None else left))
     limit = math.floor(limit * _share(case))
     child = run_probe(
         "several_processes",

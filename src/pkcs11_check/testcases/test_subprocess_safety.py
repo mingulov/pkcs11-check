@@ -28,6 +28,7 @@ from pkcs11_check.core.crash_codes import (
     external_kill_text,
     is_external_kill,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -1262,7 +1263,7 @@ class TestSessionObjectProcessIsolation:
         rc, stdout, stderr = _run_probe(
             p11_config,
             "session_object_isolation",
-            timeout=90,
+            timeout=stretched(90),
             with_pin=True,
             with_slot=True,
         )

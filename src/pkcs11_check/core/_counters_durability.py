@@ -83,6 +83,7 @@ from pkcs11_check.core.report_log import (
     REPORT_TYPE_KEY,
     parse_report_log_line,
 )
+from pkcs11_check.core.time_factor import stretched
 
 from ._durability_io import _ABSENT_AT_VETO as _ABSENT_AT_VETO
 from ._durability_io import _INVALID_SCOPE as _INVALID_SCOPE
@@ -704,7 +705,7 @@ def fence_producer(registry: dict[str, Any], *, timeout_s: float = 5.0) -> Fence
         return "unresolved"
     if current != claimed:
         return "fenced"
-    if _terminate_verified(pid, claimed, timeout_s):
+    if _terminate_verified(pid, claimed, stretched(timeout_s)):
         return "fenced"
     warnings.warn(
         f"counter producer {registry.get('worker_uuid', '?')} (pid {pid}): "

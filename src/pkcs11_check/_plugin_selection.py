@@ -33,6 +33,7 @@ from pkcs11_check.core.preflight import (
     load_manifest,
     run_preflight_subprocess,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.fixtures import resolve_cli_settings
 from pkcs11_check.raw.types_std import (
     CKR_OK,
@@ -82,7 +83,7 @@ def _ensure_manifest(config: pytest.Config) -> CapabilityManifest | None:
                 Path(module_path),
                 interface=interface,
                 slot=slot,
-                timeout=FIRST_LOOK_SECONDS,
+                timeout=stretched(FIRST_LOOK_SECONDS),
                 output_path=manifest_path,
             )
         finally:

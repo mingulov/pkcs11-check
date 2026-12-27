@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import UnconfirmedSessionHandleError, open_session
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_bytes, template
@@ -54,10 +55,10 @@ from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import named
 
 #: A call that takes at least this long shows whether the module does something else meanwhile.
-_LONG_CALL_SECONDS = 1.0
+_LONG_CALL_SECONDS = stretched(1.0)
 #: The longest generation that is worth it, if a larger key needs about this many times as long.
 _LARGER_KEY_FACTOR = 20
-_LONGEST_CALL_SECONDS = 40.0
+_LONGEST_CALL_SECONDS = stretched(40.0)
 _A_SECRET_KEY = attr_ulong(CKA_CLASS, CKO_SECRET_KEY)
 
 

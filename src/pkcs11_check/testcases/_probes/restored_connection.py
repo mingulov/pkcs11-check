@@ -10,6 +10,7 @@ from time import monotonic, sleep
 from typing import Any
 
 from pkcs11_check.core.operator_command import run_operator_command
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     get_slot_ids,
@@ -22,7 +23,7 @@ from pkcs11_check.raw.types_std import CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
 from pkcs11_check.testcases._probes._emit import emit_harness_error, note_probe_phase
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 
-_PAUSE_SECONDS = 1.0
+_PAUSE_SECONDS = stretched(1.0)
 
 
 def _try(ctx: ProbeContext) -> str:

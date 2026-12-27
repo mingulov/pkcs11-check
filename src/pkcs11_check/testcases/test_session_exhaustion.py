@@ -24,6 +24,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import (
     login_user,
     usual_flags,
@@ -402,7 +403,7 @@ class TestSessionExhaustion:
 
 _QC11B_SESSION_SAFETY_CAP = 100
 _ANNOUNCED_LIMIT_CAP = 1000
-_BEYOND_THE_CAP_SECONDS = 10.0
+_BEYOND_THE_CAP_SECONDS = stretched(10.0)
 _QC11B_CANONICAL_SESSION_REFUSAL = (int(CKR_SESSION_COUNT),)
 _QC11B_CANONICAL_PIN_LEN = (int(CKR_PIN_LEN_RANGE),)
 _QC11B_PIN_LENGTH_OPS = {"init_pin": "C_InitPIN", "set_pin": "C_SetPIN"}

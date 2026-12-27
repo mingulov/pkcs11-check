@@ -12,11 +12,12 @@ from types import TracebackType
 from typing import Any, Self
 
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.testcases._object_labels import new_tag
 from pkcs11_check.testcases._probes.runner import run_probe, time_for_probes
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 
-_SECONDS = 60
+_SECONDS = stretched(60)
 
 
 class TaggedObjects:
@@ -54,7 +55,7 @@ class TaggedObjects:
                 "tag": self.tag,
             },
             pin=pin_from_config(p11_config),
-            timeout=_SECONDS if left is None else max(5, min(_SECONDS, math.ceil(left))),
+            timeout=_SECONDS if left is None else max(stretched(5), min(_SECONDS, math.ceil(left))),
             interface=getattr(p11_config, "interface", "auto"),
         )
         return child.returncode == 0 and "\nLEFT:0\n" in f"\n{child.stdout}"

@@ -2826,7 +2826,7 @@ class TestTestCommand:
 
         result = runner.invoke(
             app,
-            ["test", "--module", str(module), "--isolation", "test", "src/pkcs11_check/testcases"],
+            ["test", "--module", str(module), "--isolation", "test", test_cmd._TESTCASES_DIR],
         )
 
         assert result.exit_code == 0
@@ -2904,7 +2904,7 @@ class TestTestCommand:
                 str(module),
                 "--isolation",
                 "auto",
-                "src/pkcs11_check/testcases",
+                test_cmd._TESTCASES_DIR,
                 "--ignore-disabled-tests",
             ],
         )
@@ -13818,6 +13818,8 @@ def test_test_none_transports_at_targets_literally(
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "@evil.rsp").touch()
     seen: list[list[str]] = []
 
     def fake_main(args: list[str], plugins: object = None) -> int:
@@ -13846,6 +13848,9 @@ def test_test_none_prefixes_absolute_after_at(
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "@" / "tmp").mkdir(parents=True)
+    (tmp_path / "@" / "tmp" / "x.rsp").touch()
     seen: list[list[str]] = []
 
     def fake_main(args: list[str], plugins: object = None) -> int:
@@ -13873,6 +13878,8 @@ def test_test_none_transports_dash_targets_literally(
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-k").touch()
     seen: list[list[str]] = []
 
     def fake_main(args: list[str], plugins: object = None) -> int:

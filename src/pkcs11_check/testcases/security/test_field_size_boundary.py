@@ -77,6 +77,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -103,7 +104,7 @@ from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 pytestmark = [
     pytest.mark.security,
     pytest.mark.subprocess,
-    pytest.mark.timeout(240),
+    pytest.mark.timeout(stretched(240)),
     requires_64bit_ck_ulong,
 ]
 
@@ -682,7 +683,7 @@ class TestHkdfParamLengthTruncation:
                 "oversize_len": _OVERSIZE_LEN,
             },
             pin=pin_from_config(p11_config),
-            timeout=180,
+            timeout=stretched(180),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -726,7 +727,7 @@ class TestHkdfParamLengthTruncation:
                 "oversize_len": _OVERSIZE_LEN,
             },
             pin=pin_from_config(p11_config),
-            timeout=180,
+            timeout=stretched(180),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

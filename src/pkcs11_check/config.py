@@ -18,6 +18,7 @@ from pydantic_settings import (
 )
 
 from pkcs11_check.core.second_token import canonical_selector
+from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
 
 TOML_FILENAME = "pkcs11_check.toml"
 
@@ -115,6 +116,8 @@ class P11TestConfig(BaseSettings):
     # so 180s lets them always complete with margin while still
     # catching genuine hangs.
     timeout_test: int = 180
+    # Every time limit and waiting time times this, for a slow module such as a simulator.
+    time_factor: float = Field(default=1.0, ge=1, le=MOST_TIME_FACTOR)
     destructive: bool = False
     max_sessions: int = 1
     skip_unsupported: bool = True

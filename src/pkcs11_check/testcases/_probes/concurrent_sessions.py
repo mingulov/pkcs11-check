@@ -27,6 +27,7 @@ from ctypes import byref
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     UnconfirmedSessionHandleError,
@@ -80,7 +81,7 @@ from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_ma
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: A slow module does fewer rounds; it must not look like one that hangs.
-_BUDGET_SECONDS = 30.0
+_BUDGET_SECONDS = stretched(30.0)
 _WITNESS = b"pkcs11-check-concurrency-witness"
 
 

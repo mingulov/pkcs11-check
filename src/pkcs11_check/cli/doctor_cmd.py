@@ -27,6 +27,7 @@ from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
 from pkcs11_check.core.preflight import asking_for_token_flags, run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
+from pkcs11_check.core.time_factor import stretched, use_time_factor
 from pkcs11_check.raw.types_std import CKF_LOGIN_REQUIRED, CKF_PROTECTED_AUTHENTICATION_PATH
 from pkcs11_check.raw.without_login import AT_READER as NO_PIN_AT_READER
 from pkcs11_check.raw.without_login import REASON as NO_PIN_REASON
@@ -127,6 +128,8 @@ def doctor_command(
     except ConfigurationError as exc:
         console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from None
+    if ctx is not None:  # None in tests that call the function
+        ctx.call_on_close(use_time_factor(settings.time_factor))
     warn_unknown_variables(console)
     console.print(f"[bold]pkcs11-check doctor[/bold] — {escape(str(module))}\n")
     ok = True
@@ -151,7 +154,7 @@ def doctor_command(
                 module,
                 interface=interface,
                 slot=slot,
-                timeout=max(10, min(timeout, 60)),
+                timeout=stretched(max(10, min(timeout, 60))),
                 output_path=manifest_path,
                 **request,
             )
@@ -288,7 +291,7 @@ def doctor_command(
         interface=interface,
         slot=slot,
         pin=(pin_value or "").encode("utf-8", "surrogateescape"),
-        timeout=max(10, min(timeout, 60)),
+        timeout=stretched(max(10, min(timeout, 60))),
         **bound,
     )
     if probe.status == "ok":

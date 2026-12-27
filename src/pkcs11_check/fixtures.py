@@ -23,6 +23,7 @@ from pkcs11_check.core.loader import (
     P11Module,
     load_module,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import without_login
 from pkcs11_check.raw.api import RawPKCS11
 
@@ -498,7 +499,7 @@ def _open_or_wait(
         if not _recovery_already_recorded(exc):
             _record_recovery("initial_failure", exc, operation="open_session")
 
-    deadline = time.monotonic() + device_gone.longest_wait(_RECONNECT_TIMEOUT_S)
+    deadline = time.monotonic() + device_gone.longest_wait(stretched(_RECONNECT_TIMEOUT_S))
     most = 1 if device_gone.is_gone() else _RECONNECT_MAX_ATTEMPTS
     stage = "reinitialize"
     for attempt in range(1, most + 1):
@@ -551,7 +552,9 @@ def _open_or_wait(
             return result
         if attempt >= most or time.monotonic() >= deadline:
             break
-        delay = min(_RECONNECT_INITIAL_DELAY_S * 2 ** (attempt - 1), _RECONNECT_MAX_DELAY_S)
+        delay = min(
+            _RECONNECT_INITIAL_DELAY_S * 2 ** (attempt - 1), stretched(_RECONNECT_MAX_DELAY_S)
+        )
         time.sleep(max(0.0, min(delay, deadline - time.monotonic())))
     # Terminal row only: no exc re-classification (the attempt rows above
     # already carry the crash evidence; re-recording would re-mint it).

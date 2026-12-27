@@ -31,6 +31,13 @@ _AFFECTED_MODULES = (
 )
 
 
+def _usual(value: ast.expr) -> ast.expr:
+    """The time of a usual module, without the factor for a slow one."""
+    if isinstance(value, ast.Call) and getattr(value.func, "id", "") == "stretched":
+        return value.args[0]
+    return value
+
+
 def _declared_probe_timeouts(module: ModuleType) -> list[int]:
     """Return the statically declared timeout of every run_probe call in a module."""
     tree = ast.parse(inspect.getsource(module))
@@ -40,7 +47,7 @@ def _declared_probe_timeouts(module: ModuleType) -> list[int]:
         if isinstance(node, ast.Assign)
         and len(node.targets) == 1
         and isinstance((target := node.targets[0]), ast.Name)
-        and isinstance((value := node.value), ast.Constant)
+        and isinstance((value := _usual(node.value)), ast.Constant)
         and isinstance(value.value, int)
     }
     timeouts: list[int] = []
@@ -49,7 +56,7 @@ def _declared_probe_timeouts(module: ModuleType) -> list[int]:
             continue
         if node.func.id != "run_probe":
             continue
-        timeout = next((kw.value for kw in node.keywords if kw.arg == "timeout"), None)
+        timeout = next((_usual(kw.value) for kw in node.keywords if kw.arg == "timeout"), None)
         if isinstance(timeout, ast.Constant) and isinstance(timeout.value, int):
             timeouts.append(timeout.value)
         elif isinstance(timeout, ast.Name) and timeout.id in integer_constants:
@@ -119,12 +126,12 @@ def test_no_probe_asks_for_less_than_the_common_limit() -> None:
                 args = node.args.posonlyargs + node.args.args
                 pairs = list(zip(args[len(args) - len(node.args.defaults) :], node.args.defaults))
                 pairs += zip(node.args.kwonlyargs, node.args.kw_defaults)
-                values = [value for arg, value in pairs if arg.arg == "timeout"]
+                values = [_usual(value) for arg, value in pairs if value and arg.arg == "timeout"]
             elif isinstance(node, ast.Call):
                 name = getattr(node.func, "id", getattr(node.func, "attr", ""))
                 if "probe" not in name:
                     continue
-                values = [kw.value for kw in node.keywords if kw.arg == "timeout"]
+                values = [_usual(kw.value) for kw in node.keywords if kw.arg == "timeout"]
             else:
                 continue
             short += [

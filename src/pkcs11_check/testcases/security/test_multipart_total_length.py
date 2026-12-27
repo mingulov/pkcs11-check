@@ -24,6 +24,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.recipes import destroy_quietly, digest_multipart, sign_multipart
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
@@ -51,8 +52,8 @@ _OVER_32_BITS = 512 * _MIB + _PART_SIZES[0]
 _OVER_32_BITS_OF_BYTES = 4096 * _MIB + _PART_SIZES[0]
 
 #: So long the speed is measured, and so long all the data may take.
-_MEASURED_S = 2.0
-_LIMIT_S = 20.0
+_MEASURED_S = stretched(2.0)
+_LIMIT_S = stretched(20.0)
 
 _TOO_LONG = (CKR_DATA_LEN_RANGE, *NO_ROOM_RVS)
 #: The same after equal calls that the module accepted: only the length of all the data differs.

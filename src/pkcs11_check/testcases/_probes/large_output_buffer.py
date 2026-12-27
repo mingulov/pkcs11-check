@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
@@ -51,7 +52,7 @@ LARGE = 64 << 20
 _SMALL = 1024
 _ROUNDS = 3
 #: A module on another machine may send the whole buffer: one such call is enough then.
-_SLOW_CALL_SECONDS = 3.0
+_SLOW_CALL_SECONDS = stretched(3.0)
 _CHUNK = 1 << 20
 
 #: Makes the call with an output of so many bytes: the code and the length afterwards.

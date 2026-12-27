@@ -16,6 +16,7 @@ from ctypes import byref
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import get_slot_ids, resolve_slot_id
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.types_std import (
@@ -39,7 +40,7 @@ from pkcs11_check.testcases._two_tokens import (
     run_alone,
 )
 
-_BUDGET_SECONDS = 30.0
+_BUDGET_SECONDS = stretched(30.0)
 _PIN_NAMES = ("_P11CHECK_PIN", OWN_PIN_ENV)
 #: Generated if the token can, imported if not.
 _KEY_GENERATION = frozenset({int(CKM_AES_KEY_GEN)})

@@ -89,6 +89,7 @@ from pkcs11_check.core.process_observation import (
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import red_zones, without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
@@ -948,7 +949,7 @@ def stress_time(asked: int) -> tuple[float, int]:
     ``asked`` is the setting ``stress_seconds``. At most half of the time of the test is used,
     as the last round may be a slow one.
     """
-    seconds, limit = float(asked), asked + 90.0
+    seconds, limit = float(asked), asked + stretched(90.0)
     if _test_timeout:
         seconds, limit = min(seconds, _test_timeout / 2), min(limit, _test_timeout * 0.9)
     return seconds, math.ceil(limit)
@@ -976,8 +977,8 @@ def time_for_probes() -> float | None:
 
 def _usual_probe_timeout() -> int:
     if not _test_timeout:
-        return PROBE_TIMEOUT_SECONDS
-    return min(PROBE_TIMEOUT_SECONDS, max(1, int(_test_timeout * 0.8)))
+        return stretched(PROBE_TIMEOUT_SECONDS)
+    return min(stretched(PROBE_TIMEOUT_SECONDS), max(1, int(_test_timeout * 0.8)))
 
 
 def default_probe_timeout() -> int:
@@ -991,7 +992,7 @@ def default_probe_timeout() -> int:
     usual = _usual_probe_timeout()
     if left is None:
         return usual
-    return min(usual, max(HUNG_PROBE_TIMEOUT_SECONDS, math.ceil(left)))
+    return min(usual, max(stretched(HUNG_PROBE_TIMEOUT_SECONDS), math.ceil(left)))
 
 
 def _budget_note(limit: int) -> str:
@@ -1114,7 +1115,7 @@ def run_probe(
     if timeout is not None:
         return launch(timeout=timeout)
     full = default_probe_timeout()
-    short = HUNG_PROBE_TIMEOUT_SECONDS
+    short = stretched(HUNG_PROBE_TIMEOUT_SECONDS)
     left = time_for_probes()
     # A short launch may have to be repeated. If the test has no time for a repeat that is at
     # least as long, one launch with the full limit is the better use of it.

@@ -15,6 +15,7 @@ import ctypes
 import time
 from typing import Any
 
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
 from pkcs11_check.raw.recipes import destroy_quietly, find_objects
 from pkcs11_check.raw.same_object import read_or_none
@@ -44,7 +45,7 @@ _TELLS_WHICH = (
     CKR_BUFFER_TOO_SMALL,
 )
 #: So long, and at so many objects, the child looks for damaged ones.
-_MOST_SECONDS = 20.0
+_MOST_SECONDS = stretched(20.0)
 _MOST_OBJECTS = 4096
 
 

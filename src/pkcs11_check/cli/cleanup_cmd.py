@@ -26,6 +26,7 @@ from pkcs11_check.core.leftovers import (
 )
 from pkcs11_check.core.loader import load_module
 from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
+from pkcs11_check.core.time_factor import use_time_factor
 from pkcs11_check.raw.bootstrap import slot_positions
 
 console = Console()
@@ -88,6 +89,7 @@ def cleanup_command(
         settings = load_config(module, slot=slot, **({} if pin is None else {"pin": pin}))
     except ConfigurationError as exc:
         raise _fail(str(exc), 2) from None
+    ctx.call_on_close(use_time_factor(settings.time_factor))
     if not module.exists():
         raise _fail(f"Module not found: {module}", 3)
     secret = settings.pin.get_secret_value().encode() if settings.pin is not None else None

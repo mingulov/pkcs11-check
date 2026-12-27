@@ -26,6 +26,7 @@ import threading
 import time
 from typing import Any
 
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_id
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import OutputLengthOverrunError, output_bytes
@@ -61,13 +62,13 @@ DIGESTS = 50
 # shorter ones: digests of about one second overlap as well and end long before the timeout.
 MESSAGE_BYTES = 256 * 1024
 TRIAL_BYTES = 4 * 1024
-MESSAGE_SECONDS = 1.0
+MESSAGE_SECONDS = stretched(1.0)
 MESSAGES = 4
 # Seconds after which no further digest starts, to stay well inside the probe timeout.
-CONTROL_BUDGET = 5.0
-THREADED_BUDGET = 10.0
-LOCK_TIMEOUT = 20.0
-START_TIMEOUT = 30.0  # well inside the limit of the whole probe
+CONTROL_BUDGET = stretched(5.0)
+THREADED_BUDGET = stretched(10.0)
+LOCK_TIMEOUT = stretched(20.0)
+START_TIMEOUT = stretched(30.0)  # well inside the limit of the whole probe
 
 
 class _Worker(threading.Thread):

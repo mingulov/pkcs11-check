@@ -33,6 +33,7 @@ from pkcs11_check.core._counters_durability import (
 )
 from pkcs11_check.core.call_counters import ingest_child_evidence, note_lost_probe
 from pkcs11_check.core.process_log import note_end_of
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
@@ -58,7 +59,7 @@ LIMITS = frozenset(
 _PUBLIC = (int(CKS_RO_PUBLIC_SESSION), int(CKS_RW_PUBLIC_SESSION))
 _USER = (int(CKS_RO_USER_FUNCTIONS), int(CKS_RW_USER_FUNCTIONS))
 #: A single call that takes longer than this hangs, unless one process alone waits so long too.
-_HANGS_AFTER_SECONDS = 20.0
+_HANGS_AFTER_SECONDS = stretched(20.0)
 #: The work of a round may take so much longer than what the first process needed.
 _SPARE = 1.5
 #: About so many calls are made one after the other by two processes that do the most work.
@@ -67,7 +68,7 @@ _ALL_CALLS = 90
 _SHARE_BEFORE_PINS = 0.6
 #: A token may show a change late, for example behind a cache. So long it gets before a change
 #: counts as lost, but only after a new process did not see it at once.
-_LATE_SECONDS = 10.0
+_LATE_SECONDS = stretched(10.0)
 #: What the processes promised, and what a new process finds instead.
 _BROKEN = {
     "lost": "{of} {are} not there, but the call that made {them} returned CKR_OK",
@@ -137,7 +138,7 @@ class RealProcess:
         if (answer := self._next(until)) is None:
             self.tell("how_long")
             self._asked += 1
-            answer = self._next(time.monotonic() + 5.0, late=True)
+            answer = self._next(time.monotonic() + stretched(5.0), late=True)
         return answer or {"late": "", "seconds": 0.0}
 
     def _next(self, until: float, *, late: bool = False) -> Answer | None:
@@ -159,7 +160,7 @@ class RealProcess:
         note_end_of(self._process)
         assert self._process.stdin is not None
         self._process.stdin.close()
-        self._listener.join(timeout=5.0)
+        self._listener.join(timeout=stretched(5.0))
         if not self._take_counts() or ended_by_itself:
             note_lost_probe()
         self._folder.cleanup()
@@ -736,7 +737,7 @@ def _one_is_killed(group: Group, rounds: int, seconds: float) -> None:
     victim, witness, *_ = group.members
     group.all([victim, witness], "login")
     victim.tell("look", 10**6, 3600)
-    time.sleep(0.2)
+    time.sleep(stretched(0.2))
     victim.kill()
     group.members.remove(victim)
     group.all(group.members, "look", rounds, seconds)

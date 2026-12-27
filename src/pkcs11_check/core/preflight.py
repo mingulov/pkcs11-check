@@ -77,6 +77,7 @@ from pkcs11_check.core.process_observation import (
 )
 from pkcs11_check.core.second_token import PIN_ENVIRONMENT
 from pkcs11_check.core.target_binding import read_token, select_by_uri
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
 from pkcs11_check.raw.extensions import STANDARD_MECHANISM_IDS
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -1203,7 +1204,7 @@ def run_preflight_subprocess(
         except subprocess.TimeoutExpired:
             process.kill()
             try:
-                returncode = process.wait(timeout=_CLEANUP_WAIT_SECONDS)
+                returncode = process.wait(timeout=stretched(_CLEANUP_WAIT_SECONDS))
                 observed_exit = True
             except subprocess.TimeoutExpired:
                 returncode = None
@@ -1234,7 +1235,7 @@ def run_preflight_subprocess(
             pass
         else:
             try:
-                process.wait(timeout=_CLEANUP_WAIT_SECONDS)
+                process.wait(timeout=stretched(_CLEANUP_WAIT_SECONDS))
                 observed_exit = True
             except BaseException:
                 pass

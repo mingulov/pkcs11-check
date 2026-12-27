@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.core.time_factor import time_factor
 from pkcs11_check.refused_cleanups import end_of_run_lines
 
 IsolationGranularity = Literal["file", "test"]
@@ -281,6 +282,19 @@ def _failed_test_lines(payload: Mapping[str, Any], report: Path | None) -> list[
         place = f"see {report}" if report else "a run with --output json writes them all to a file"
         lines.append(f"  and {more} more, {place}")
     return lines
+
+
+def time_limit_lines(summary: Mapping[str, Any]) -> list[str]:
+    """What to do about tests and probes that did not end in time, if the module is only slow."""
+    count = sum(int(summary.get(key) or 0) for key in ("timeout", "child_timeout"))
+    if not count:
+        return []
+    factor = time_factor()
+    value = "--time-factor 5" if factor == 1 else f"a larger --time-factor than {factor:g}"
+    return [
+        f"{count} test{'s' if count != 1 else ''} reached a time limit. If the module is only "
+        f"slow, as a simulator is, run again with {value}."
+    ]
 
 
 def _incomplete_lines(payload: Mapping[str, Any], gaps: Sequence[str]) -> list[str]:
