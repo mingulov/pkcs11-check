@@ -30,6 +30,19 @@ def time_factor() -> float:
     return factor if 1 <= factor <= MOST else 1.0
 
 
+def refused_factor() -> str:
+    """Why the variable cannot be used, for a command that does not read the settings."""
+    given = os.environ.get(ENV)
+    if given is None or time_factor() != 1:
+        return ""
+    try:
+        if float(given) == 1:
+            return ""
+    except ValueError:
+        pass
+    return f"{ENV} has to be a number from 1 to {MOST}, not {given[:40]!r}"
+
+
 def stretched[T: (int, float)](seconds: T) -> T:
     """``seconds``, which are right for a usual module, for the one that is tested.
 

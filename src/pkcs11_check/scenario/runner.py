@@ -156,7 +156,7 @@ def find_slot(target: Target) -> Slot:
     child = _start(target, {"slot": target.slot, "uri": target.uri}, (None, None))
     if (problem := child.last("problem")) is not None:
         raise TargetError(problem, is_selection=bool(child.last("is_selection")))
-    call = child.lines[-1].get("call") if child.lines else None
+    call = (child.lines[-1].get("call") if child.lines else None) or "after the last call"
     if child.timed_out:
         text = f"no answer within {target.timeout} s ({call})"
         raise TargetError(text, is_selection=False)

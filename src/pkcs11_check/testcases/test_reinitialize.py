@@ -10,7 +10,6 @@ the same process.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from ctypes import byref
@@ -54,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKS_RW_USER_FUNCTIONS,
     CKU_USER,
 )
+from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_refusal,
     classify_negative_rv,
@@ -64,9 +64,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = [pytest.mark.access]
-
-#: Half of the usual limit of a test, so that a slow module does not look like one that hangs.
-_MOST_SECONDS = 90.0
 
 
 def _ensure_initialized(raw: Any) -> None:
@@ -332,18 +329,15 @@ class TestReinitialize:
         _initialize(raw, or_already=True)
         accepted = calls = 0
         deviation = None
-        end = time.monotonic() + _MOST_SECONDS
         with _then_finalize(raw):
-            for i in range(1, 10000):
-                if calls and time.monotonic() > end:
-                    break
-                calls = i
+            for i in timed_rounds(9999, "C_Initialize again and again"):
+                calls = i + 1
                 rv = int(raw.C_Initialize(None))
                 accepted += rv == CKR_OK
                 assert rv in (  # audit-ok: positive-op init idempotency
                     CKR_OK,
                     CKR_CRYPTOKI_ALREADY_INITIALIZED,
-                ), f"C_Initialize #{i} returned {ckr_name(rv)}"
+                ), f"C_Initialize #{calls} returned {ckr_name(rv)}"
             # Recorded now, so that a later problem cannot hide it.
             if accepted:
                 deviation = record_as(

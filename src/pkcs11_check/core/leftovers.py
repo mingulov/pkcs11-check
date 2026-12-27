@@ -111,10 +111,13 @@ class Leftovers:
     def label_of(self, raw: Any, session: int, handle: int) -> tuple[bytes | None, str]:
         """The label that the object shows, and the code if the module failed to read it."""
         rv, label = read_with_code(raw, session, handle, CKA_LABEL)
-        if rv == CKR_OK or rv in _NO_LABEL:
+        if label is not None or rv in _NO_LABEL:
             return label, ""
-        self.not_read.append(ckr_name(rv))
-        return None, ckr_name(rv)
+        problem = ckr_name(rv)
+        if rv == CKR_OK:
+            problem += " with a length that cannot be right"
+        self.not_read.append(problem)
+        return None, problem
 
 
 def is_ours(prefix: str) -> bool:

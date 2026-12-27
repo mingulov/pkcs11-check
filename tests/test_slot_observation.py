@@ -7,11 +7,13 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check.cli import slot_events_cmd
+from pkcs11_check.cli.info_cmd import InfoQueryCrashError
 from pkcs11_check.core.slot_observation import Outcome, Report, What, observe
 from pkcs11_check.raw import types_std as ck
 
@@ -236,3 +238,35 @@ def test_the_command_says_what_it_saw(
     result = PlainCliRunner().invoke(app, arguments)
     assert result.exit_code == (0 if changes else 1), result.output
     assert json.loads(result.stdout)["outcome"] == report.outcome
+
+
+def test_a_crash_in_the_last_call_does_not_take_the_result_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.cli.app import app
+    from tests._plain_cli_runner import PlainCliRunner
+
+    (module := tmp_path / "m.so").touch()
+    report = _watch(_Readers(script=[lambda r: r.put(A, None), lambda r: r.put(A, CARD)]))
+
+    def crash(*_a: Any, observe: Callable[[str, Any], None], **_k: Any) -> Report:
+        observe("report", report)
+        raise InfoQueryCrashError(-11)
+
+    monkeypatch.setattr(slot_events_cmd, "_run_isolated", crash)
+    result = PlainCliRunner().invoke(app, ["slot-events", "--module", str(module)])
+    assert result.exit_code == 3
+    assert "Slots before" in result.output and "The token came back" in result.output
+    assert "C_Finalize" in result.output and "crashed" in result.output
+
+
+def test_the_result_is_told_before_the_last_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    told: list[str] = []
+    raw = SimpleNamespace(C_Finalize=lambda _none: told.append("C_Finalize"))
+    monkeypatch.setattr(slot_events_cmd, "load_module", lambda *_a, **_k: SimpleNamespace(raw=raw))
+    monkeypatch.setattr(slot_events_cmd, "slot_positions", lambda _raw: [A])
+    monkeypatch.setattr(slot_events_cmd, "choose_slot", lambda *_a: (0, A))
+    monkeypatch.setattr(slot_events_cmd, "observe", lambda *_a, **_k: "the report")
+    monkeypatch.setattr(slot_events_cmd, "_progress", lambda kind, _payload: told.append(kind))
+    assert slot_events_cmd._watch("m.so", "auto", 0, None, 5) == "the report"
+    assert told == ["report", "C_Finalize"]

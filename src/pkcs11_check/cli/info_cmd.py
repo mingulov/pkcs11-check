@@ -35,7 +35,7 @@ from pkcs11_check.core.target_binding import (
     without_target_binding,
 )
 from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
-from pkcs11_check.core.time_factor import slow_module_advice, stretched
+from pkcs11_check.core.time_factor import refused_factor, slow_module_advice, stretched
 from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_INTERFACE_FORK_SAFE, CKF_TOKEN_INITIALIZED
@@ -645,6 +645,9 @@ def info_command(
     ),
 ) -> None:
     """Show PKCS#11 module information: version, interfaces, slots, mechanisms."""
+    if problem := refused_factor():
+        errors.print(f"[red]Error:[/red] {_local_text(problem)}", soft_wrap=True)
+        raise typer.Exit(code=2)
     if not module.exists():
         errors.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
