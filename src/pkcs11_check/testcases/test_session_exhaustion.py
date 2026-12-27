@@ -15,6 +15,9 @@ them, plus sacrificial-token PIN-length legs via InitPIN/SetPIN.
 from __future__ import annotations
 
 import ctypes
+import time
+from collections.abc import Iterator
+from itertools import repeat
 from typing import Any, NamedTuple
 
 import pytest
@@ -375,6 +378,8 @@ class TestSessionExhaustion:
 # --- QC11b: advertised-vs-enforced session limits + PIN lengths (#52.7) --------
 
 _QC11B_SESSION_SAFETY_CAP = 100
+_ANNOUNCED_LIMIT_CAP = 1000
+_BEYOND_THE_CAP_SECONDS = 10.0
 _QC11B_CANONICAL_SESSION_REFUSAL = (int(CKR_SESSION_COUNT),)
 _QC11B_CANONICAL_PIN_LEN = (int(CKR_PIN_LEN_RANGE),)
 _QC11B_PIN_LENGTH_OPS = {"init_pin": "C_InitPIN", "set_pin": "C_SetPIN"}
@@ -385,6 +390,22 @@ class SessionLimitPolicy(NamedTuple):
     max_rw: int | None
     ambient_total: int | None
     ambient_rw: int | None
+
+
+def _attempts(policy: SessionLimitPolicy) -> Iterator[None]:
+    """One for each session to open: the usual number, or one more than the announced maximum.
+
+    That maximum counts only up to a number, and only while the module opens sessions quickly.
+    """
+    # Neither an unknown maximum nor CK_EFFECTIVELY_INFINITE, which is 0, is a number to try.
+    wanted = min((m for m in (policy.max_total, policy.max_rw) if m), default=0) + 1
+    end = time.monotonic() + _BEYOND_THE_CAP_SECONDS
+    yield from repeat(None, _QC11B_SESSION_SAFETY_CAP)
+    if wanted <= _ANNOUNCED_LIMIT_CAP + 1:
+        for _ in range(_QC11B_SESSION_SAFETY_CAP, wanted):
+            if time.monotonic() > end:
+                return
+            yield
 
 
 def _is_unavailable(value: int) -> bool:
@@ -489,13 +510,9 @@ def _judge_session_exhaustion(
         operation="C_GetTokenInfo",
         kind="metadata",
     )
-    if refused_rv is None:
-        pytest.skip(
-            f"{label}: opened {own_opens} sessions with no refusal "
-            f"(advertised max total={policy.max_total}, rw={policy.max_rw}); "
-            "boundary-untested, never a pass"
-        )
-    limits = [(policy.max_total, total_now), (policy.max_rw, rw_now)]
+    # A count below the sessions of this test is wrong, so it shows no early refusal.
+    counts = [None if n is not None and n < own_opens else n for n in (total_now, rw_now)]
+    limits = list(zip((policy.max_total, policy.max_rw), counts, strict=True))
     unlimited = int(CK_EFFECTIVELY_INFINITE)
     finite_dims = [(mx, now) for mx, now in limits if mx is not None and mx != unlimited]
     over = any(now is not None and now > mx for mx, now in finite_dims)
@@ -507,9 +524,15 @@ def _judge_session_exhaustion(
             operation="C_OpenSession",
             mechanism=None,
             inherit_mechanism=False,
-            actual=refused_rv,
+            actual=CKR_OK if refused_rv is None else refused_rv,
             summary=f"{label}: token admitted more sessions than advertised (benign over-delivery)",
             detail=detail,
+        )
+    if refused_rv is None:
+        pytest.skip(
+            f"{label}: opened {own_opens} sessions with no refusal "
+            f"(advertised max total={policy.max_total}, rw={policy.max_rw}); "
+            "boundary-untested, never a pass"
         )
     # The maximum for all sessions, or for read/write ones, may be the reached one although
     # the token does not declare it. A count that is not known may have reached a finite one.
@@ -563,8 +586,8 @@ def _judge_session_exhaustion(
         mechanism=None,
         inherit_mechanism=False,
         actual=refused_rv,
-        summary=f"{label}: refused after {own_opens} own opens; the token does not report how "
-        "many sessions are open, so its declared maxima cannot be compared",
+        summary=f"{label}: refused after {own_opens} own opens; the token does not report "
+        "correctly how many sessions are open, so its declared maxima cannot be compared",
         detail=detail,
     )
 
@@ -873,7 +896,7 @@ class TestAdvertisedSessionLimits:
         refused_rv: int | None = None
         try:
             try:
-                for _ in range(_QC11B_SESSION_SAFETY_CAP):
+                for _ in _attempts(policy):
                     try:
                         handle = raw_open_session(rs.raw, rs.slot_id, flags)
                     except CkrAssertionError as exc:
@@ -939,7 +962,7 @@ class TestAdvertisedSessionLimits:
         reopen_rv: int | None = None
         try:
             try:
-                for _ in range(_QC11B_SESSION_SAFETY_CAP):
+                for _ in _attempts(policy):
                     try:
                         if owned:
                             handle = raw_open_session(rs.raw, rs.slot_id, flags)
@@ -952,8 +975,7 @@ class TestAdvertisedSessionLimits:
                 own_opens = len(owned)
                 if refused_rv is None:
                     pytest.skip(
-                        "provider admitted the full safety cap "
-                        f"({_QC11B_SESSION_SAFETY_CAP} opens) without refusal; "
+                        f"provider admitted {own_opens} opens without refusal; "
                         "the limit was not reached"
                     )
                 # R2C5b: validity grades before any skip. A first-open
