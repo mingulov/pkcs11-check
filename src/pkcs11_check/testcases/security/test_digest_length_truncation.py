@@ -34,6 +34,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -67,10 +69,13 @@ _FULL_DIGEST_HEX = {
 }
 _FULL_HMAC_HEX = "576f735bed36bcc1a681c1c22b015e412367d7653d2a1ebf273d9b9d8f411716"
 
-# CKRs that constitute a conformant rejection of an oversized digest input.
+# CKRs that constitute a conformant rejection of an oversized digest input. The length is
+# allowed, so a lack of memory is a good reason.
 _DIGEST_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
 )
 
 # Mapping from PKCS#11 mechanism to has_mechanism string and hashlib name.

@@ -247,7 +247,7 @@ def _judge_gone(rs: Any, handle: int, what: str) -> None:
     """After CKR_OK of C_DestroyObject the handle must not name an object any more."""
     try:
         read_attributes(rs.raw, rs.sh, handle, [CKA_CLASS])
-    except CkrAssertionError:
+    except CkrAssertionError:  # audit-ok: gone is right, and another code proves nothing
         return
     record_as(
         "self_contradiction",

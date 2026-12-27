@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw.types_std import CKR_DEVICE_MEMORY, CKR_HOST_MEMORY
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.security import test_digest_length_truncation as subject
 from tests._skip_assert import assert_runs
@@ -101,3 +102,13 @@ def test_host_hmac_reads_every_byte_in_small_pieces(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(subject, "_OVERSIZE_LEN", (1 << 25) + 8)
     expected = hmac.digest(_KEY, bytes((1 << 25) + 8), "sha256")
     assert subject._full_hmac(_KEY) == expected
+
+
+@pytest.mark.parametrize("rv", [CKR_HOST_MEMORY, CKR_DEVICE_MEMORY])
+def test_no_memory_for_so_much_data_is_a_right_answer(
+    rv: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The length is allowed, so no code about the length fits better."""
+    _run(monkeypatch, f"TARGET_RV:0x{int(rv):08x}\n", "sha256")
+    _run(monkeypatch, f"TARGET_RV:0x{int(rv):08x}\n")
+    assert classification.get_records() == []

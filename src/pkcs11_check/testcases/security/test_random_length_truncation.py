@@ -25,8 +25,10 @@ from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_HOST_MEMORY,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -49,19 +51,24 @@ pytestmark = [
 _OVERSIZE_LEN = (1 << 32) + 8
 
 # CKRs that constitute a conformant rejection of an oversized random length. The codes for
-# "no generator" are not here: they are right only for a token without CKF_RNG.
+# "no generator" are not here: they are right only for a token without CKF_RNG. The length is
+# allowed, so a lack of memory is a good reason.
 _GENRAND_REJECT_RVSS = (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
+    CKR_HOST_MEMORY,
 )
 
 # CKRs that constitute a conformant rejection for C_SeedRandom.
 _SEEDRAND_REJECT_RVSS = (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
+    CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_HOST_MEMORY,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
 
