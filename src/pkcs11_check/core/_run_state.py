@@ -13,6 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core._file_replace import replace_when_free
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
@@ -226,6 +227,7 @@ _COUNTERS_IGNORED_ENV_KEYS = frozenset(
         "PKCS11_CHECK_COUNTERS_ATTEMPT",
         "PKCS11_CHECK_COUNTERS_ROLE",
         PREFLIGHT_EVIDENCE_ENV,
+        process_log.FOLDER_ENV,  # a new one in each run
     }
 )
 

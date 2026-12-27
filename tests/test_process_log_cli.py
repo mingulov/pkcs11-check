@@ -40,11 +40,12 @@ def test_two():
 
 
 def _run(folder: Path, body: str, *args: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    (folder / "site").mkdir(exist_ok=True)
-    (folder / "site" / "sitecustomize.py").write_text(_SITE, encoding="utf-8")
-    (folder / "dummy.so").write_text("", encoding="utf-8")
-    (folder / "temporary").mkdir(exist_ok=True)
-    (folder / "test_a.py").write_text(_TEST + body, encoding="utf-8")
+    if not (folder / "site").exists():  # for --resume a file with a new time is another one
+        for name in ("site", "temporary"):
+            (folder / name).mkdir()
+        (folder / "site" / "sitecustomize.py").write_text(_SITE, encoding="utf-8")
+        (folder / "dummy.so").write_text("", encoding="utf-8")
+        (folder / "test_a.py").write_text(_TEST + body, encoding="utf-8")
     path = os.pathsep.join([str(folder / "site"), os.environ.get("PYTHONPATH", "")])
     temporary = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(folder / "temporary"))
     done = subprocess.run(
@@ -77,6 +78,15 @@ def test_a_run_writes_a_line_for_each_process(tmp_path: Path, isolation: str) ->
     assert row["end"] == ({"exit_code": 0} if isolation == "file" else None)
     assert results["summary"]["passed"] == 1
     assert not list((tmp_path / "temporary").glob("pkcs11-check-processes-*"))
+
+
+def test_a_resumed_run_keeps_the_lines(tmp_path: Path) -> None:
+    done, path = _run(tmp_path, "", *_JSON)
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = path.read_text(encoding="utf-8")
+    done, path = _run(tmp_path, "", *_JSON, "--resume")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert path.read_text(encoding="utf-8") == lines != ""
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")

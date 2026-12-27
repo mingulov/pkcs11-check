@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import signal
@@ -305,3 +306,44 @@ def test_a_number_that_is_used_again_is_the_newer_process(log: Path) -> None:
         row["end"] for row in sorted(_rows(log), key=lambda row: row["first_call_monotonic_ns"])
     ]
     assert ends == [None, {"exit_code": 3}]
+
+
+def test_a_call_without_a_buffer_asks_for_the_length_only_if_it_gives_a_place_for_it(
+    log: Path,
+) -> None:
+    place = ctypes.byref(ctypes.c_ulong(0))
+    calls = {
+        "C_GetInterfaceList": [(None, place), (b"room", place)],
+        "C_SignMessageNext": [
+            (5, None, 0, b"x", 1, None, None),
+            (5, None, 0, b"x", 1, None, place),
+        ],
+        "C_EncryptMessageNext": [(5, None, 0, b"x", 1, None, place, 0)],
+        "C_Sign": [(5, b"x", 1, None, None)],
+    }
+    for name, each in calls.items():
+        for args in each:
+            process_log.call(name, lambda *_: 0, args)
+    (row,) = _rows(log)
+    asked = {name: function["length_queries"] for name, function in row["functions"].items()}
+    assert asked == {
+        "C_GetInterfaceList": 1,
+        "C_SignMessageNext": 1,
+        "C_EncryptMessageNext": 1,
+        "C_Sign": 0,
+    }
+
+
+def test_a_long_name_costs_only_its_end(log: Path) -> None:
+    name = "test_ä.py::test_" + "ä" * 5000
+    row = _row_of(log, 'call("C_GetInfo", None)', PYTEST_CURRENT_TEST=f"{name} (call)")
+    assert name.startswith(row["test"]) and len(row["test"]) >= 600
+
+
+def test_a_process_that_is_just_starting_is_left_alone(log: Path) -> None:
+    starting = Path(os.environ[process_log.FOLDER_ENV], f"1-1{process_log._SUFFIX}")
+    starting.touch()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert process_log.collect() == 0
+        assert starting.exists() and _rows(log) == []

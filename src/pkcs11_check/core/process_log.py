@@ -42,6 +42,7 @@ _SUFFIX = ".process"
 _MAGIC = 0x31474F4C31315031
 _RV_BUFFER_TOO_SMALL = 0x150
 _NOT_GIVEN = 2**64 - 1
+_LONGEST_NAME = 600  # in JSON a letter can take 12 bytes
 
 _WITH_SLOT = frozenset(
     {
@@ -66,12 +67,14 @@ _WITH_NEITHER = frozenset(
         "C_WaitForSlotEvent",
     }
 )
-#: Where the buffer for the output is. Without one the call only asks for the length.
+#: Where the buffer for the output is; the place for its length comes next. Without a buffer
+#: the call only asks for the length.
 _OUTPUT = {
     "C_Decrypt": 3,
     "C_DecryptDigestUpdate": 3,
     "C_DecryptFinal": 1,
     "C_DecryptMessage": 7,
+    "C_DecryptMessageNext": 5,
     "C_DecryptUpdate": 3,
     "C_DecryptVerifyUpdate": 3,
     "C_Digest": 3,
@@ -81,7 +84,9 @@ _OUTPUT = {
     "C_Encrypt": 3,
     "C_EncryptFinal": 1,
     "C_EncryptMessage": 7,
+    "C_EncryptMessageNext": 5,
     "C_EncryptUpdate": 3,
+    "C_GetInterfaceList": 0,
     "C_GetMechanismList": 1,
     "C_GetOperationState": 1,
     "C_GetSlotList": 1,
@@ -89,6 +94,7 @@ _OUTPUT = {
     "C_SignEncryptUpdate": 3,
     "C_SignFinal": 1,
     "C_SignMessage": 5,
+    "C_SignMessageNext": 5,
     "C_SignRecover": 3,
     "C_VerifyRecover": 3,
     "C_WrapKey": 4,
@@ -129,7 +135,7 @@ class _Page(ctypes.Structure):
         ("exit_code", ctypes.c_int64),
         *((name, _U64) for name in ("threads_seen", "opened", "closed", "finalized")),
         *((name, _U64) for name in ("open", "most_open")),
-        ("about", ctypes.c_char * 4096),
+        ("about", ctypes.c_char * 16384),
         ("modules", (ctypes.c_char * 1024) * 4),
         ("threads", _Thread * 64),
         ("slots", _Slot * 32),
@@ -161,12 +167,13 @@ def _about() -> dict[str, Any]:
     """What the environment says about this process at its first call."""
     env = os.environ
     test = env.get("PYTEST_CURRENT_TEST", "").rpartition(" (")[0]
+    unit = env.get(COUNTERS_UNIT_ENV) or env.get(PROBE_UNIT_ENV) or ""
     program = _program()
     return {
         "program": program,
-        "unit": env.get(COUNTERS_UNIT_ENV) or env.get(PROBE_UNIT_ENV) or None,
+        "unit": unit[:_LONGEST_NAME] or None,
         # In the process of pytest it is only the first of many tests.
-        "test": None if program == "pytest" else test[:2000] or None,
+        "test": None if program == "pytest" else test[:_LONGEST_NAME] or None,
         "worker": env.get("PKCS11_CHECK_WORKER") or None,
         "run_id": env.get("PKCS11_CHECK_RUN_ID") or None,
     }
@@ -189,7 +196,7 @@ class _Record:
         page = self._page
         page.pid, page.parent_pid = os.getpid(), os.getppid()
         page.wall_ns, page.first_ns, page.last_ns = time.time_ns(), now, now
-        page.about = json.dumps(_about()).encode()[:4095]
+        page.about = json.dumps(_about()).encode()
         page.magic = _MAGIC
         self._lock = threading.Lock()
         self._own = threading.local()
@@ -265,10 +272,10 @@ class _Record:
                 if row is not None:
                     row.calls += 1
             row = self._functions.get(name)
-            place = _OUTPUT.get(name, -1)
+            place = _OUTPUT.get(name, len(args))
             if row is not None and rv == _RV_BUFFER_TOO_SMALL:
                 row.buffer_too_small += 1
-            elif row is not None and 0 <= place < len(args) and not args[place]:
+            elif row is not None and place + 1 < len(args) and args[place + 1] and not args[place]:
                 row.length_queries += 1
             if name in ("C_Login", "C_LoginUser", "C_Logout"):
                 self._count_login(name, args, rv)
@@ -538,7 +545,9 @@ def collect(*, everything: bool = False) -> int:
     with _collecting:
         for path in sorted(Path(folder).glob(f"*{_SUFFIX}")):
             try:
-                page: Any = _Page.from_buffer_copy(path.read_bytes())
+                if len(data := path.read_bytes()) < ctypes.sizeof(_Page):
+                    continue  # its process is just making it
+                page: Any = _Page.from_buffer_copy(data)
                 if page.magic != _MAGIC or not (page.end_is_known or everything):
                     continue
                 line = json.dumps(_line(page)) + "\n"
