@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from ctypes import string_at
+from ctypes import sizeof, string_at
 from typing import Any
 
 import pytest
@@ -20,13 +20,14 @@ from tests.test_general_error_for_a_bad_request import _session
 from tests.test_unnamed_refusals import outcome
 
 NO_SKIP_OR_XFAIL = True
+WORD = sizeof(ck.CK_ULONG)
 SPARE = {
-    int(ck.CKA_CLASS): int(ck.CKO_DATA).to_bytes(8, "little"),
+    int(ck.CKA_CLASS): int(ck.CKO_DATA).to_bytes(WORD, "little"),
     int(ck.CKA_VALUE): b"spare",
     int(ck.CKA_TOKEN): b"\0",
 }
 #: The attributes that have a size of their own.
-SIZES = {int(ck.CKA_CLASS): 8, int(ck.CKA_KEY_TYPE): 8, int(ck.CKA_VALUE_LEN): 8}
+SIZES = {int(kind): WORD for kind in (ck.CKA_CLASS, ck.CKA_KEY_TYPE, ck.CKA_VALUE_LEN)}
 SIZES |= {
     int(kind): 1
     for kind in (ck.CKA_TOKEN, ck.CKA_ENCRYPT, ck.CKA_SENSITIVE, ck.CKA_EXTRACTABLE, ck.CKA_WRAP)
@@ -51,7 +52,7 @@ class Module(ObjectStore):
             return False
         given = {int(each.type): each for each in template[:count]}
         kind = given.get(int(ck.CKA_CLASS))
-        number = kind and int.from_bytes(string_at(kind.pValue, 8), "little")
+        number = kind and int.from_bytes(string_at(kind.pValue, WORD), "little")
         if number == ck.CKO_DATA:
             return int(ck.CKA_KEY_TYPE) in kinds
         if number == ck.CKO_SECRET_KEY:

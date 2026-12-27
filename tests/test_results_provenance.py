@@ -299,6 +299,7 @@ def test_detect_libc_musl_via_ldd(monkeypatch: pytest.MonkeyPatch) -> None:
     assert provenance_mod.detect_libc() == {"name": "musl", "version": "1.2.4", "source": "ldd"}
 
 
+@pytest.mark.skipif(os.name != "posix", reason="a shell script stands in for ldd")
 def test_the_ldd_of_musl_answers_with_an_error_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

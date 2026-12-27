@@ -169,10 +169,13 @@ def test_every_reference_of_this_process_is_given_back(leaves_the_memory: Path) 
     ],
 )
 def test_the_text_says_what_the_process_did_last(tmp_path: Path, step: Any, text: str) -> None:
-    observed = {**build_process_observation("a.py", "unit", 0, -11), "closing": step}
-    crash = crash_classification(returncode=-11, target="a.py", observation=observed)
+    code, name = -11, "SIGSEGV"
+    if sys.platform == "win32":
+        code, name = 0xC0000005, "Windows exception EXCEPTION_ACCESS_VIOLATION"
+    observed = {**build_process_observation("a.py", "unit", 0, code), "closing": step}
+    crash = crash_classification(returncode=code, target="a.py", observation=observed)
     assert crash["summary"] == (
-        f"a.py: process crashed with SIGSEGV {text}, after its last test had ended"
+        f"a.py: process crashed with {name} {text}, after its last test had ended"
     )
     hung = build_process_observation("a.py", "unit", 0, 124, timed_out=True)
     hung |= {"after_tests": True, "closing": step}

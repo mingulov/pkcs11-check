@@ -38,6 +38,7 @@ Site classes (13 diagnostics grouped by identical guard shape):
 from __future__ import annotations
 
 from collections.abc import Generator
+from ctypes import sizeof
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -46,6 +47,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
     CKA_DERIVE_TEMPLATE,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
@@ -473,7 +475,7 @@ def test_wrap_template_readable_present_passes_without_recording(
         ("test_derive_template_attribute_readable", CKA_DERIVE_TEMPLATE),
     ],
 )
-@pytest.mark.parametrize(("size", "right"), [(0, True), (24, True), (14, False)])
+@pytest.mark.parametrize(("size", "right"), [(0, True), (sizeof(CK_ATTRIBUTE), True), (14, False)])
 def test_a_template_attribute_has_to_be_an_array_of_attributes(
     monkeypatch: pytest.MonkeyPatch, name: str, attribute: int, size: int, right: bool
 ) -> None:

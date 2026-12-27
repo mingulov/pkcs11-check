@@ -69,7 +69,6 @@ def test_a_thread_of_the_module_itself_that_goes_on(
     assert found.reason == "crash" and "after the module was unloaded" in found.summary
 
 
-@only_posix
 @pytest.mark.parametrize("idle", [False, True])
 def test_a_crash_of_the_unload_itself(
     contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch, idle: bool
@@ -162,7 +161,8 @@ def test_only_this_child_gets_the_memory_settings(monkeypatch: pytest.MonkeyPatc
     ):
         with pytest.raises(RuntimeError, match="stop here"):
             case(config)
-    assert given == [{"GLIBC_TUNABLES": live.SHOW_USE_OF_FREED_MEMORY}] * 2
+    ours = {"GLIBC_TUNABLES": live.SHOW_USE_OF_FREED_MEMORY} if sys.platform == "linux" else {}
+    assert given == [ours] * 2
     monkeypatch.setenv("GLIBC_TUNABLES", "glibc.malloc.arena_max=1")
     with pytest.raises(RuntimeError, match="stop here"):
         live.TestUnloadAfterFinalize().test_unload_with_an_idle_thread(config)
