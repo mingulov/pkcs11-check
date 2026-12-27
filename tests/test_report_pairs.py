@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core.merge import merge_shard_dirs
+from pkcs11_check.report import __main__ as report_main
 from pkcs11_check.report.__main__ import main
 
 _NOTE = {"outcome": "fail", "reason": "wrong_result", "kind": "metadata", "summary": "wrong"}
@@ -211,3 +212,17 @@ def test_a_merge_does_not_prove_what_a_part_did_not(
     assert _export(tmp_path / "out", demo=(merged, merged)) == 0
     assert "nothing proves that" in capsys.readouterr().err
     assert "NOT PROVEN" in (tmp_path / "out" / "demo.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "content", [b"\xff\xfe", b'{"a": ', b"[" * 200_000, b"[]"], ids=["bytes", "cut", "deep", "list"]
+)
+def test_a_damaged_quality_file_is_told(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: bytes
+) -> None:
+    (tmp_path / "quality.json").write_bytes(content)
+    assert report_main._quality_for(tmp_path / "results.json") == {}
+    assert "quality.json cannot be read" in capsys.readouterr().err
+    (tmp_path / "quality.json").unlink()
+    assert report_main._quality_for(tmp_path / "results.json") == {}
+    assert capsys.readouterr().err == ""

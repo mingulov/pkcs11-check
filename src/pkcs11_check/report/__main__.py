@@ -466,11 +466,20 @@ def _quality_for(results_json: Path | None) -> dict[str, Any]:
     """Read quality.json sitting next to results.json, or ``{}``."""
     if results_json is None:
         return {}
+    path = results_json.parent / "quality.json"
     try:
-        payload = json.loads((results_json.parent / "quality.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        problem = "" if isinstance(payload, dict) else "it is no JSON object"
+    except FileNotFoundError:
         return {}
-    return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError, RecursionError) as exc:
+        payload, problem = {}, str(exc)
+    if problem:
+        print(
+            f"warning: {path} cannot be read ({problem}); the report has nothing from it",
+            file=sys.stderr,
+        )
+    return {} if problem else payload
 
 
 def _parse_named(

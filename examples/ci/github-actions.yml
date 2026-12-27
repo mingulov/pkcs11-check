@@ -83,6 +83,9 @@ jobs:
           P11TEST_PIN: ${{ secrets.P11TEST_PIN }}
           P11TEST_SO_PIN: ${{ secrets.P11TEST_SO_PIN }}
         run: |
+          # A pull request from a fork has no secrets. Without a PIN most tests are skipped,
+          # and the job would be green. Remove this line when the token needs no PIN.
+          : "${P11TEST_PIN:?The secret P11TEST_PIN is not set, or this is a run for a fork}"
           export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"
           pkcs11-check test --module "$P11_MODULE" \
             --shard-plan plan-bundle \

@@ -277,7 +277,7 @@ class TestLocalFlag:
     def test_generated_key_is_local(self, p11_raw_session: Any) -> None:
         """Keys generated on the token have LOCAL=True.
 
-        PKCS#11 spec Table 18: CKA_LOCAL is True for keys generated on the token
+        PKCS#11 v3.2, 4.8, Table 26: CKA_LOCAL is True for keys generated on the token
         (C_GenerateKey / C_GenerateKeyPair), False for keys imported via C_CreateObject.
 
         Some modules do not set CKA_LOCAL on generated keys.
@@ -294,7 +294,7 @@ class TestLocalFlag:
                 note(
                     "CKA_LOCAL=False on generated key (spec requires True for C_GenerateKey)",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec Table 18",
+                    reference="PKCS#11 v3.2, 4.8, Table 26",
                 )
                 fail_as(
                     "self_contradiction",
@@ -302,7 +302,7 @@ class TestLocalFlag:
                     label="CKA_LOCAL:generated-key",
                     operation="C_GetAttributeValue",
                     inherit_mechanism=False,
-                    summary="Generated key reports CKA_LOCAL=False",
+                    summary="Generated key reports CKA_LOCAL=False (PKCS#11 v3.2, 4.8, Table 26)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -333,7 +333,7 @@ class TestLocalFlag:
                 note(
                     "CKA_LOCAL=True on imported key (spec requires False for C_CreateObject)",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec Table 18",
+                    reference="PKCS#11 v3.2, 4.8, Table 26",
                 )
                 fail_as(
                     "self_contradiction",
@@ -341,7 +341,7 @@ class TestLocalFlag:
                     label="CKA_LOCAL:imported-key",
                     operation="C_GetAttributeValue",
                     inherit_mechanism=False,
-                    summary="Imported key reports CKA_LOCAL=True",
+                    summary="Imported key reports CKA_LOCAL=True (PKCS#11 v3.2, 4.8, Table 26)",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -349,7 +349,7 @@ class TestLocalFlag:
     def test_generated_rsa_keypair_is_local(self, p11_raw_session: Any) -> None:
         """Generated RSA keypair has LOCAL=True on both keys.
 
-        PKCS#11 spec Table 18: CKA_LOCAL is True for keys generated via
+        PKCS#11 v3.2, 4.8, Table 26: CKA_LOCAL is True for keys generated via
         C_GenerateKeyPair.
 
         Some modules do not set CKA_LOCAL=True on the generated public key.
@@ -373,7 +373,7 @@ class TestLocalFlag:
                     f"pub={pub_local}, priv={priv_local} "
                     f"(spec requires LOCAL=True for C_GenerateKeyPair)",
                     ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec Table 18",
+                    reference="PKCS#11 v3.2, 4.8, Table 26",
                 )
                 fail_as(
                     "self_contradiction",
@@ -384,7 +384,7 @@ class TestLocalFlag:
                     summary=(
                         f"Module does not set CKA_LOCAL=True on generated RSA keypair: "
                         f"pub={pub_local}, priv={priv_local} "
-                        f"(PKCS#11 spec Table 18 requires CKA_LOCAL=True for C_GenerateKeyPair)"
+                        f"(PKCS#11 v3.2, 4.8, Table 26: CK_TRUE for a key of C_GenerateKeyPair)"
                     ),
                 )
         finally:

@@ -38,7 +38,7 @@ propagate. See the classification model's positive-op row.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import NoReturn
 
@@ -69,6 +69,8 @@ class Operability(Enum):
 class OperabilityResult:
     status: Operability
     detail: str
+    #: The refused request left its operation active, so the refusal of the control shows nothing.
+    blocked: bool = False
 
 
 # Request-shape rejects that remain xfail material when the probe is
@@ -98,7 +100,7 @@ def probe_operability(key: str, probe: Callable[[], OperabilityResult]) -> Opera
         result = probe()
         # A probe that a leaked operation blocked says nothing about the mechanism.
         if session_reopen_requested():
-            return result
+            return replace(result, blocked=True)
         _CACHE[key] = result
     return _CACHE[key]
 
@@ -169,6 +171,16 @@ def classify_kat_clean_error(
         )
     if genuine:
         fail_if_called_invalid(exc, label=label)
+    if result.blocked and result.status is Operability.NOT_OPERATIONAL:
+        xfail_as(
+            "honest_deviation",
+            label=label,
+            actual=exc.rv,
+            summary=(
+                f"{label}: this request cleanly rejected, and its operation stayed active, so "
+                f"nothing shows whether the mechanism works otherwise; vector: {exc}"
+            ),
+        )
     if result.status is Operability.NOT_OPERATIONAL:
         xfail_as(
             "not_operational",

@@ -1151,6 +1151,12 @@ def _build_configured_wrap_context(rs: Any, cfg: Any) -> WrapContext | None:
         try:
             attributes = read_attributes(rs.raw, rs.sh, handle, (attr,))
         except CkrAssertionError as exc:
+            if cfg_handle is not None and exc.rv == CKR_OBJECT_HANDLE_INVALID:
+                _fail(
+                    f"wrap_key_handle {cfg_handle} is no object of this process; many modules "
+                    "give each process other handles, so use wrap_key_label"
+                )
+                return None
             _attribute_refusal(exc, f"configured wrap key {name}")
             refusal = exc
             value = MISSING_ATTRIBUTE

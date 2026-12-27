@@ -279,7 +279,8 @@ def test_blocked_probe_is_not_remembered_as_not_operational() -> None:
         return result
 
     try:
-        assert _operability.probe_operability("k", blocked) is result
+        seen = _operability.probe_operability("k", blocked)
+        assert (seen.status, seen.detail, seen.blocked) == (result.status, "blocked", True)
         recipes.consume_session_reopen_request()
         assert _operability.probe_operability("k", lambda: good) is good
         assert _operability.probe_operability("k", blocked) is good

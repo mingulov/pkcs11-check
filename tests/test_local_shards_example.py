@@ -385,3 +385,11 @@ def test_local_launch_checks_the_requested_version_before_planning(tmp_path: Pat
     argv[argv.index("--checker-version") + 1] = "0.5.0"
     assert launch(argv, env).returncode == 2
     assert (tmp_path / "trace").read_text(encoding="utf-8").splitlines() == ["--version"]
+
+
+@pytest.mark.parametrize("name", ["github-actions.yml", "gitlab-ci.yml"])
+def test_a_shard_without_a_pin_is_not_green(name: str) -> None:
+    """A run for a fork has no secrets, and without a PIN most tests are only skipped."""
+    text = (SCRIPT.parent / name).read_text(encoding="utf-8")
+    shard = text[: text.index("pkcs11-check test ")]
+    assert ': "${P11TEST_PIN:?' in shard

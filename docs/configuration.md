@@ -224,7 +224,7 @@ Only relevant when importing key material rather than generating it on-token. Th
 | `key_inject` | `P11TEST_KEY_INJECT` | `off` | CLI > env > TOML | `off`, `unwrap`, or `force-unwrap`. Anything else fails validation. |
 | `wrap_key_source` | `P11TEST_WRAP_KEY_SOURCE` | `bootstrap` | CLI > env > TOML | `bootstrap` generates a KEK; `configured` uses one you supply, and needs `wrap_key_label` or `wrap_key_handle`. |
 | `wrap_key_label` | `P11TEST_WRAP_KEY_LABEL` | none | CLI > env > TOML | Find the configured KEK by `CKA_LABEL`. Only one private or secret key on the token may have this label. |
-| `wrap_key_handle` | `P11TEST_WRAP_KEY_HANDLE` | none | CLI > env > TOML | Find the configured KEK by object handle. |
+| `wrap_key_handle` | `P11TEST_WRAP_KEY_HANDLE` | none | CLI > env > TOML | Find the configured KEK by object handle. Many modules give each process other handles; use `wrap_key_label` then. |
 | `wrap_key_value` | `P11TEST_WRAP_KEY_VALUE` | none | CLI > env > TOML | Symmetric KEK as hex; must decode to 16, 24 or 32 bytes, validated when the config is built. |
 | `wrap_mech` | `P11TEST_WRAP_MECH` | auto | CLI > env > TOML | Try only this unwrap mechanism: `CKM_RSA_AES_KEY_WRAP`, `CKM_RSA_PKCS_OAEP` or `CKM_AES_KEY_WRAP_KWP`. By default they are tried in this order. |
 | `wrap_rsa_bits` | `P11TEST_WRAP_RSA_BITS` | `2048` | CLI > env > TOML | RSA KEK size, 1024 to 16384. |

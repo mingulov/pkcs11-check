@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import slot_events_cmd
-from pkcs11_check.cli.info_cmd import InfoQueryCrashError
+from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError
 from pkcs11_check.core.slot_observation import Outcome, Report, What, observe
+from pkcs11_check.core.time_factor import slow_module_advice
 from pkcs11_check.raw import types_std as ck
 
 A, B = 70, 71
@@ -258,6 +259,26 @@ def test_a_crash_in_the_last_call_does_not_take_the_result_away(
     assert result.exit_code == 3
     assert "Slots before" in result.output and "The token came back" in result.output
     assert "C_Finalize" in result.output and "crashed" in result.output
+
+
+def test_the_text_of_a_hang_in_the_last_call_is_not_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.cli.app import app
+    from tests._plain_cli_runner import PlainCliRunner
+
+    (module := tmp_path / "m.so").touch()
+    report = _watch(_Readers(script=[lambda r: r.put(A, None), lambda r: r.put(A, CARD)]))
+    said = f"module query timed out after 45s; {slow_module_advice()}"
+
+    def hang(*_a: Any, observe: Callable[[str, Any], None], **_k: Any) -> Report:
+        observe("report", report)
+        raise InfoQueryError(said)
+
+    monkeypatch.setattr(slot_events_cmd, "_run_isolated", hang)
+    result = PlainCliRunner().invoke(app, ["slot-events", "--module", str(module)])
+    assert result.exit_code == 3
+    assert f"{said}. This was in C_Finalize" in result.output
 
 
 def test_the_result_is_told_before_the_last_call(monkeypatch: pytest.MonkeyPatch) -> None:

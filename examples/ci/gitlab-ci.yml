@@ -43,6 +43,9 @@ plan:
     - job: plan
       artifacts: true
   script:
+    # Without a PIN most tests are skipped, and the job would be green: a protected variable is
+    # missing on other branches. Remove this line when the token needs no PIN.
+    - ': "${P11TEST_PIN:?The CI variable P11TEST_PIN is not set}"'
     - export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"
     - pkcs11-check test --module "$P11_MODULE" --shard-plan plan-bundle --shard-index "$CI_NODE_INDEX" --shard-attempt-id "ci-${CI_PIPELINE_ID}-${CI_NODE_INDEX}" --shard-resource-id "runner-${CI_NODE_INDEX}" --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" --isolation file --output json --output-file "attempt-${CI_NODE_INDEX}/results.json"
   artifacts:
