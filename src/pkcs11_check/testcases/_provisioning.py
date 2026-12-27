@@ -1119,13 +1119,27 @@ def _build_configured_wrap_context(rs: Any, cfg: Any) -> WrapContext | None:
         matches = find_objects(
             rs.raw, rs.sh, template_from_dict({CKA_LABEL: label, CKA_TOKEN: True})
         )
-        if len(matches) != 1:
+        # The public half of a pair mostly has the same label, and it cannot unwrap.
+        keys = (
+            matches
+            if len(matches) < 2
+            else [
+                handle
+                for kind in (CKO_PRIVATE_KEY, CKO_SECRET_KEY)
+                for handle in find_objects(
+                    rs.raw,
+                    rs.sh,
+                    template_from_dict({CKA_LABEL: label, CKA_TOKEN: True, CKA_CLASS: kind}),
+                )
+            ]
+        )
+        if len(keys) != 1:
             hint = ""
             if not matches and getattr(cfg, "pin", None) is None:
                 hint = "; session not logged in (no PIN), a private wrap key is not visible"
             _fail(f"wrap_key_label matched {len(matches)} token objects; expected exactly 1{hint}")
             return None
-        handle = matches[0]
+        handle = keys[0]
     else:
         _fail("wrap_key_source=configured but neither wrap_key_label nor wrap_key_handle given")
         return None
@@ -1844,12 +1858,16 @@ def provision_secret_key(
                 _attribute_refusal(exc, f"{label}: equality oracle unavailable", fresh=True)
                 actual = MISSING_ATTRIBUTE
             else:
+                # Without both attributes in the template the module may keep the value to itself.
+                # The vectors of the test show then whether the key has the right one.
+                asked = CKA_SENSITIVE in attrs and bool(attrs.get(CKA_EXTRACTABLE))
                 actual = attr_or_record(
                     read_back,
                     CKA_VALUE,
                     label=f"{label}: equality oracle unavailable",
                     reason="not_operational",
                     inherit_mechanism=False,
+                    sensitive_is_conformant=not asked,
                 )
             if actual is not MISSING_ATTRIBUTE and actual != value:
                 classify(

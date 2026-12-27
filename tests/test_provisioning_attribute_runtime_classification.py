@@ -16,11 +16,13 @@ from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_EXTRACTABLE,
     CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
     CKA_PUBLIC_EXPONENT,
+    CKA_SENSITIVE,
     CKA_VALUE,
     CKK_AES,
     CKK_RSA,
@@ -377,6 +379,37 @@ def test_configured_secret_missing_or_refusal_preserves_other_strategy(
             assert _omissions() == [CKA_VALUE]
         else:
             assert C.get_records()[0].actual_ckr == "CKR_ATTRIBUTE_SENSITIVE"
+
+
+_READABLE = {CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
+
+
+@pytest.mark.parametrize(
+    ("attrs", "leaked", "counts"),
+    [
+        ({}, None, False),
+        ({CKA_SENSITIVE: False}, None, False),
+        ({CKA_EXTRACTABLE: True}, None, False),
+        ({**_READABLE, CKA_EXTRACTABLE: False}, None, False),
+        (_READABLE, None, True),
+        ({}, 16, True),
+    ],
+)
+def test_a_value_that_cannot_be_read_counts_only_if_the_template_asked_for_it(
+    monkeypatch: pytest.MonkeyPatch, attrs: dict[int, Any], leaked: int | None, counts: bool
+) -> None:
+    """The vectors of the test show then whether the key has the right value."""
+    ctx = P.WrapContext(None, aes_kek_handle=20, sym_kek=bytes(32), strategy_name="aes_kwp")
+    monkeypatch.setattr(P, "wrap_context_for", lambda *_a: ctx)
+    monkeypatch.setattr(recipes, "unwrap_key", lambda *_a, **_k: 30)
+
+    refused = recipes.AttrReadResult()
+    refused.refusals[CKA_VALUE] = recipes.AttrRefusal(CKR_ATTRIBUTE_SENSITIVE, leaked_len=leaked)
+    monkeypatch.setattr(recipes, "read_attributes", lambda *_a: refused)
+    cfg = SimpleNamespace(key_inject="force-unwrap")
+    key = P.provision_secret_key(_rs(), cfg, CKK_AES, bytes(16), attrs, label="target")
+    (record,) = C.get_records()
+    assert key == 30 and (record.outcome != "pass") == counts
 
 
 @pytest.mark.parametrize(
