@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification, compliance
+from pkcs11_check.core import call_counters
 from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -1070,6 +1072,76 @@ def test_a_real_process_answers_ends_and_is_asked_what_it_does() -> None:
         process.tell("look")  # nobody hears it, and that is no error here
     finally:
         process.kill()
+
+
+_COUNTS = """
+import json, os, sys
+from pkcs11_check.core.call_counters import record_call, record_return
+
+def say(**answer):
+    print("ANSWER:" + json.dumps(answer), flush=True)
+
+def call(name, returns=True):
+    record_call(name, module="m.so")
+    if returns:
+        record_return(name, 0, module="m.so")
+
+call("C_Initialize")
+say(value="loaded")
+for line in sys.stdin:
+    (command,) = json.loads(line)
+    if command == "die":
+        os._exit(7)
+    if command == "how_long":
+        say(call="C_Login", seconds=33.0)
+    else:
+        call("C_Login", returns=command != "hang")
+        if command != "hang":
+            say(value=None)
+"""
+_LOADED = ["m.so", "C_Initialize", 0, 1]
+
+
+@pytest.mark.parametrize(
+    ("told", "rows", "lost"),
+    [
+        ([], [_LOADED], 0),
+        (["login"], [_LOADED, ["m.so", "C_Login", 0, 1]], 0),
+        # Ended in the middle of a call: that it began is known, and no more happened.
+        (["login", "hang"], [_LOADED, ["m.so", "C_Login", 0, 1], ["m.so", "C_Login", None, 1]], 0),
+        # It ended by itself: what it did is counted, but whether that is all nobody knows.
+        (["die"], [_LOADED], 1),
+    ],
+    ids=["idle", "after-a-call", "in-a-call", "ended"],
+)
+def test_the_calls_of_a_process_are_counted_when_it_is_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, told: list[str], rows: list[Any], lost: int
+) -> None:
+    ours = tmp_path / "count-of-the-probe.json"
+    monkeypatch.setenv("_P11CHECK_PROBE_SIDECAR", str(ours))
+    monkeypatch.setenv("_P11CHECK_PROBE_SEQ", "5")
+    monkeypatch.setenv("_P11CHECK_PROBE_PARENT", "a" * 32)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    process = probe.RealProcess([sys.executable, "-u", "-c", _COUNTS])
+    try:
+        late = time.monotonic() + 60
+        process.hear(late)
+        for command in told:
+            process.tell(command)
+            process.hear(time.monotonic() if command == "hang" else late)
+        assert not ours.exists(), "a process of the probe wrote where the probe itself counts"
+    finally:
+        process.kill()
+    counted = [row[:4] for row in call_counters.flatten_current()]
+    assert (counted, call_counters.probes_lost()) == (rows, lost)
+    assert [path for path in tmp_path.iterdir() if path != ours] == []
+
+
+def test_a_process_that_left_no_counts_is_counted_as_lost() -> None:
+    process = probe.RealProcess([sys.executable, "-I", "-c", _ECHO])
+    process.hear(time.monotonic() + 60)
+    process.kill()
+    assert (call_counters.flatten_current(), call_counters.probes_lost()) == ([], 1)
 
 
 _OVERRUN = """

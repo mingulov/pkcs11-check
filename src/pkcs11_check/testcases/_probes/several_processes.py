@@ -19,12 +19,19 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from pkcs11_check.core._counters_durability import (
+    PROBE_SEQ_ENV,
+    PROBE_SIDECAR_ENV,
+    read_json_file,
+)
+from pkcs11_check.core.call_counters import ingest_child_evidence, note_lost_probe
 from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
@@ -37,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKS_RW_PUBLIC_SESSION,
     CKS_RW_USER_FUNCTIONS,
 )
+from pkcs11_check.testcases._probes._emit import helper_environment
 from pkcs11_check.testcases._probes._good_logins import PIN_NOT_CHANGED, PIN_REFUSED
 from pkcs11_check.testcases._probes._kept_objects import KEY, Promise
 from pkcs11_check.testcases._probes._process_worker import ANSWER
@@ -82,15 +90,25 @@ class Process(Protocol):
 
 
 class RealProcess:
-    """A worker, and a thread that waits for its answers."""
+    """A worker, and a thread that waits for its answers.
+
+    It is ended without a warning, so it has no moment to hand over which calls it made. The
+    call layer writes them to a file before each call and after it, here a file of its own.
+    """
 
     def __init__(self, command: list[str]) -> None:
+        self._folder = tempfile.TemporaryDirectory(
+            prefix="p11-process-", ignore_cleanup_errors=True
+        )
+        self._counts = os.path.join(self._folder.name, "counts.json")
+        own_file = {PROBE_SIDECAR_ENV: self._counts, PROBE_SEQ_ENV: "0"}
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             encoding="utf-8",
             errors="backslashreplace",
+            env=helper_environment() | own_file,
         )
         self._answers: queue.SimpleQueue[Answer] = queue.SimpleQueue()
         self._listener = threading.Thread(target=self._listen, daemon=True)
@@ -134,11 +152,24 @@ class RealProcess:
                 return {"late": answer.pop("call"), **answer}
 
     def kill(self) -> None:
+        ended_by_itself = self._process.poll() is not None
         self._process.kill()
         self._process.wait()
         assert self._process.stdin is not None
         self._process.stdin.close()
         self._listener.join(timeout=5.0)
+        if not self._take_counts() or ended_by_itself:
+            note_lost_probe()
+        self._folder.cleanup()
+
+    def _take_counts(self) -> bool:
+        """Count the calls of the process as calls of this one, or say that it left none."""
+        left = read_json_file(self._counts)
+        if not isinstance(left, dict) or not isinstance(left.get("counters"), list):
+            return False
+        lost_keys = left.get("lost_keys", ())
+        ingest_child_evidence(left["counters"], left.get("probes_lost", 0), lost_keys=lost_keys)
+        return True
 
 
 _NEW, _RUNNING = "a new process", "a running process"

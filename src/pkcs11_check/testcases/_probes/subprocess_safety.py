@@ -84,7 +84,11 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
 )
-from pkcs11_check.testcases._probes._emit import GRANDCHILD_COVERAGE_ENV, HARNESS_ERROR_MARKER
+from pkcs11_check.testcases._probes._emit import (
+    GRANDCHILD_COVERAGE_ENV,
+    HARNESS_ERROR_MARKER,
+    helper_environment,
+)
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._subprocess_preamble import ingest_subprocess_coverage
@@ -404,51 +408,6 @@ def _fork_child_exit_with_coverage(raw: Any, code: int) -> None:
     os._exit(code)
 
 
-def _isolation_child_env() -> dict[str, str]:
-    """Child env: inherits ``_P11CHECK_PIN`` (I3) but not the parent coverage sentinel.
-
-    The child must not write the parent's ``_P11CHECK_SUBPROCESS_COVERAGE`` file: a stale
-    child write would make a later parent C-``exit()`` look like a clean Python death to
-    the abrupt-exit detector. The caller hands the grandchild a private path under
-    ``GRANDCHILD_COVERAGE_ENV`` and ingests it afterwards, so its C_* traffic still
-    folds into this probe child's globals (fw#73).
-
-    The probe sidecar slot and the F2 parent-identity block strip for the
-    same reason: the grandchild runs ``probe_main``, so an inherited slot
-    would let it overwrite the outer probe's sidecar -- and an orphaned
-    late write would then heal the outer probe's loss claim with
-    grandchild-only evidence (codex CX1). ``PROBE_SEQ_ENV`` stays: a bare
-    sequence aliases no file (this leg currently drops receipts rather
-    than propagating them), so keeping it is safe.
-    """
-    from pkcs11_check.core._counters_durability import (
-        PROBE_ATTEMPT_ENV,
-        PROBE_ISOLATION_ENV,
-        PROBE_PARENT_ENV,
-        PROBE_ROLE_ENV,
-        PROBE_RUN_ENV,
-        PROBE_SIDECAR_ENV,
-        PROBE_UNIT_ENV,
-    )
-
-    env = dict(os.environ)
-    env.pop("_P11CHECK_SUBPROCESS_COVERAGE", None)
-    # FW2: a grandchild must never append cleanup evidence into the
-    # owning attempt's sidecar (attempt ownership, ruling row 5).
-    env.pop("PKCS11_CHECK_CLEANUP_EVIDENCE", None)
-    for key in (
-        PROBE_SIDECAR_ENV,
-        PROBE_PARENT_ENV,
-        PROBE_RUN_ENV,
-        PROBE_UNIT_ENV,
-        PROBE_ATTEMPT_ENV,
-        PROBE_ROLE_ENV,
-        PROBE_ISOLATION_ENV,
-    ):
-        env.pop(key, None)
-    return env
-
-
 def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """Cross-process session-object isolation (spawned fresh-interpreter child).
 
@@ -513,9 +472,9 @@ def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     params_fd, params_path = tempfile.mkstemp(suffix=".json", prefix="p11-isolation-child-")
     gcov_fd, gcov_path = tempfile.mkstemp(suffix=".json", prefix="p11-grandchild-cov-")
     os.close(gcov_fd)
-    child_env = _isolation_child_env()
+    child_env = helper_environment()
     # The grandchild's own coverage path: it must not share this probe child's
-    # file (see _isolation_child_env), but its C_* traffic still folds into
+    # file (see helper_environment), but its C_* traffic still folds into
     # this child's globals below so it rides this child's own coverage write.
     child_env[GRANDCHILD_COVERAGE_ENV] = gcov_path
     try:
