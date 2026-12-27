@@ -83,6 +83,45 @@ def test_lost_calls_are_said() -> None:
     )
 
 
+def _refused(*refused: str, **more: Any) -> dict[str, Any]:
+    called = ["CKM_WORKS", *refused]
+    names = {
+        "available_names": called,
+        # CKM_NOT_LISTED: a test may call what the token does not list, and is refused.
+        "invoked_names": [*called, "CKM_NOT_LISTED"],
+        "accepted_names": ["CKM_WORKS"],
+    }
+    return {"mechanism_coverage": names, **more}
+
+
+def test_listed_mechanisms_that_never_worked_are_named(capsys: pytest.CaptureFixture[str]) -> None:
+    never_called.announce_never_called(_refused("CKM_B", "CKM_A"), saved=True)
+    assert _said(capsys) == [
+        "Note: The token lists 2 mechanisms that it refused in every call: CKM_A, CKM_B."
+    ]
+
+
+def test_both_lines_can_be_said(capsys: pytest.CaptureFixture[str]) -> None:
+    coverage = _refused("CKM_A")
+    coverage["mechanism_coverage"]["not_invoked_names"] = ["CKM_C"]
+    never_called.announce_never_called(coverage, saved=True)
+    assert [line.rpartition(": ")[2] for line in _said(capsys)] == ["CKM_C.", "CKM_A."]
+
+
+def test_many_refused_names_point_to_the_file_and_lost_calls_are_said() -> None:
+    names = [f"CKM_{number:02}" for number in range(23)]
+    text = never_called.describe_always_refused(_refused(*names, incomplete=True), saved=True)
+    assert text is not None and text.endswith("CKM_19 and 3 more, see coverage.json.")
+    assert " (calls of test processes that ended early are not known): CKM_00," in text
+
+
+@pytest.mark.parametrize("coverage", [None, {}, _coverage(1), _refused()])
+def test_without_a_refused_mechanism_there_is_no_second_line(
+    coverage: dict[str, Any] | None,
+) -> None:
+    assert never_called.describe_always_refused(coverage, saved=True) is None
+
+
 @pytest.mark.parametrize("coverage", [None, {}, _coverage(0)])
 def test_nothing_uncalled_is_no_line(
     coverage: dict[str, Any] | None, capsys: pytest.CaptureFixture[str]

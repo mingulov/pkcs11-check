@@ -783,6 +783,27 @@ jobs:
             -e PYTHONUNBUFFERED=1 -v "$PWD:/src" -v "$RUNNER_TEMP/uv-cache:/uv-cache" "$IMAGE" \
             bash /src/scripts/ci_linux32.sh
 
+  linux-musl:
+    # Alpine Linux, whose C library is musl and not glibc. The container runs on the CPU of the
+    # host. scripts/ci_linux_musl.sh does the work inside it: the meta tests that depend on the
+    # platform (tests/_platform_files.py), then about 30 functional files with SoftHSM2, above
+    # all those that start threads and processes. NOT run here: test vectors and all other tests.
+    # It starts when windows-arm64 has ended, so that no more than 12 jobs run at a time.
+    needs: windows-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # The multi-platform index.
+      IMAGE: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Meta tests and SoftHSM2 run with the musl C library
+        run: |
+          docker run --rm --ulimit core=0 -e PYTHONUNBUFFERED=1 -v "$PWD:/src" "$IMAGE" \
+            sh -c 'apk add -q bash && exec bash /src/scripts/ci_linux_musl.sh'
+
   linux-s390x:
     # Big-endian numbers, which no other job has. GitHub has no such machine, so QEMU emulates
     # the processor in a container. scripts/ci_linux_s390x.sh does the work inside it: the meta
