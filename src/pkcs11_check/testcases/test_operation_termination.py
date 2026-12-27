@@ -72,8 +72,15 @@ from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKF_DIGEST,
     CKF_ENCRYPT,
+    CKF_FIND_OBJECTS,
+    CKF_MESSAGE_DECRYPT,
+    CKF_MESSAGE_ENCRYPT,
+    CKF_MESSAGE_SIGN,
+    CKF_MESSAGE_VERIFY,
     CKF_SIGN,
+    CKF_SIGN_RECOVER,
     CKF_VERIFY,
+    CKF_VERIFY_RECOVER,
     CKK_GENERIC_SECRET,
     CKM,
     CKM_AES_CBC,
@@ -82,6 +89,7 @@ from pkcs11_check.raw.types_std import (
     CKM_DSA,
     CKM_DSA_SHA256,
     CKM_ECDSA,
+    CKM_RSA_PKCS,
     CKM_SHA224,
     CKM_SHA256,
     CKM_SHA256_HMAC,
@@ -89,6 +97,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -690,6 +699,100 @@ def test_session_cancel_leaves_nothing_of_the_operation(
 ) -> None:
     """C_SessionCancel terminates the operation that its flag names."""
     _assert_cancel_leaves_nothing(p11_raw_session, operation, "session-cancel")
+
+
+@pytest.mark.parametrize("operation", ["sign", "verify"])
+def test_final_ends_an_operation_in_one_part(p11_raw_session: Any, operation: str) -> None:
+    """A mechanism that signs in one part only may refuse the Final call. The operation has ended.
+
+    v3.2, C_SignFinal: "always terminates the active signing operation unless it returns
+    CKR_BUFFER_TOO_SMALL or is a successful call (...) to determine the length"; C_VerifyFinal:
+    "always terminates the active verification operation".
+    """
+    rs = p11_raw_session
+    init, _, flag = _CANCELLED[operation]
+    if not rs.has_mechanism_flag("RSA_PKCS", int(flag)):
+        pytest.skip(f"RSA_PKCS does not support {operation}")
+    pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+    start, mech = getattr(rs.raw, init), mech_simple(CKM_RSA_PKCS)
+    key, final = (priv, "C_SignFinal") if operation == "sign" else (pub, "C_VerifyFinal")
+    try:
+        judge_valid_start(rs, int(start(rs.sh, mech.byref(), key)), init, CKM_RSA_PKCS)
+        out, out_len = (ctypes.c_ubyte * 256)(), ctypes.c_ulong(256)
+        size = ctypes.byref(out_len) if operation == "sign" else 256
+        rv = int(getattr(rs.raw, final)(rs.sh, out, size))
+        again = int(start(rs.sh, mech.byref(), key))
+        _cancel_operation(rs.raw, rs.sh, int(flag))
+        classify_lifecycle_effect(
+            label_tells_all=True,
+            claimed_success=True,
+            effect_observed=again == CKR_OPERATION_ACTIVE and rv != CKR_BUFFER_TOO_SMALL,
+            label=(
+                f"RSA_PKCS: {final} returned {ckr_name(rv)} and left the operation active "
+                f"(next {init} -> {ckr_name(again)})"
+            ),
+        )
+        classify_refusal(
+            rv,
+            label=f"RSA_PKCS: {final} without data",
+            allow_ok=True,
+            operation=final,
+            mechanism="CKM_RSA_PKCS",
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, pub)
+        destroy_quietly(rs.raw, rs.sh, priv)
+
+
+#: Every operation of C_SessionCancel but the digest.
+_NO_DIGEST = (
+    CKF_ENCRYPT
+    | CKF_DECRYPT
+    | CKF_SIGN
+    | CKF_SIGN_RECOVER
+    | CKF_VERIFY
+    | CKF_VERIFY_RECOVER
+    | CKF_MESSAGE_ENCRYPT
+    | CKF_MESSAGE_DECRYPT
+    | CKF_MESSAGE_SIGN
+    | CKF_MESSAGE_VERIFY
+    | CKF_FIND_OBJECTS
+)
+
+
+@pytest.mark.needs_function("C_SessionCancel")
+def test_session_cancel_ignores_the_flags_of_other_operations(p11_raw_session: Any) -> None:
+    """v3.2, 5.6.5: the flag of an operation that is not active "will be ignored"."""
+    rs = p11_raw_session
+    if not rs.has_mechanism("SHA256"):
+        pytest.skip("CKM_SHA256 not supported")
+    raw, sh = rs.raw, rs.sh
+    judge_valid_start(
+        rs, int(raw.C_DigestInit(sh, mech_simple(CKM_SHA256).byref())), "C_DigestInit", CKM_SHA256
+    )
+    out, out_len = (ctypes.c_ubyte * 32)(), ctypes.c_ulong(32)
+    expect_rv(raw.C_DigestUpdate(sh, to_ubyte_buf(b"one "), 4), CKR_OK)
+    rv = int(raw.C_SessionCancel(sh, int(_NO_DIGEST)))
+    rest = int(raw.C_DigestUpdate(sh, to_ubyte_buf(b"digest"), 6))
+    rest = int(raw.C_DigestFinal(sh, out, ctypes.byref(out_len))) or rest
+    label = "C_SessionCancel with the flags of all operations but the active digest"
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip("C_SessionCancel returns CKR_FUNCTION_NOT_SUPPORTED")
+    classify_lifecycle_effect(
+        label_tells_all=True,
+        claimed_success=True,
+        effect_observed=rest == CKR_OPERATION_NOT_INITIALIZED,
+        label=f"{label} returned {ckr_name(rv)} and ended the digest",
+    )
+    judge_valid_request(rv, label, "C_SessionCancel")
+    expect_rv(rest, CKR_OK, operation="C_DigestFinal")
+    assert_correct(
+        actual=bytes(out),
+        expected=hashlib.sha256(b"one digest").digest(),
+        label=f"digest after {label}",
+        operation="C_DigestFinal",
+        mechanism="CKM_SHA256",
+    )
 
 
 def _assert_digest_terminates(rs: Any, digest_mech: int, label: str) -> None:
