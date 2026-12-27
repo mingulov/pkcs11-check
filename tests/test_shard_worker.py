@@ -1412,8 +1412,11 @@ def test_an_exit_in_a_call_reads_like_a_crash_in_it(tmp_path, qe3_so, monkeypatc
 def test_a_crash_of_the_unload_leaves_the_results_of_the_merge(tmp_path, qe3_so, monkeypatch):
     """The crash is a finding of its own; each test keeps the result that it had before."""
     from pkcs11_check.cli.app import app
+    from pkcs11_check.provenance import detect_libc
     from tests._plain_cli_runner import PlainCliRunner
 
+    if (detect_libc() or {}).get("name") == "musl":
+        pytest.skip("this C library never takes a module out of memory (musl)")
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
     root = _plan_a_session_and_a_failure(tmp_path, qe3_so)
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="random-own-thread")
