@@ -108,7 +108,7 @@ _DH_PRIME_1024_RFC2409_GROUP2 = bytes.fromhex(
 )
 
 # Expected reject codes for structurally-invalid domain parameters.
-# PKCS#11 v3.0 §11.14 (C_GenerateKeyPair) does not enumerate a single required
+# PKCS#11 v3.2 section 5.18.2 (C_GenerateKeyPair) does not enumerate a single required
 # return code for invalid domain parameters; any of these constitutes a
 # spec-permitted rejection.
 _DH_DOMAIN_REJECT_RVS = (

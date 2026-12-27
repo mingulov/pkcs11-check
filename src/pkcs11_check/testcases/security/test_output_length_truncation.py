@@ -243,7 +243,7 @@ def _classify_oracle(
         f"{op_name} honored a 4 GiB+ data length (0x{OVERSIZE_WRITE_LEN:x} bytes): "
         f"conformant -- no truncation observed; {_GOOD_ENDS[state]}",
         ComplianceLevel.EXTENDED,
-        reference="PKCS#11 3.1 §5.9 C_Encrypt / C_Decrypt",
+        reference="PKCS#11 v3.2, 5.8.2 C_Encrypt and 5.10.2 C_Decrypt",
         test_id=test_id,
     )
 

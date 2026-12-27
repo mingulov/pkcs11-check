@@ -377,7 +377,7 @@ class TestCLoginUser:
     ) -> None:
         """C_LoginUser with a multi-byte UTF-8 username does not crash.
 
-        Spec §5.5 defines pUsername as CK_UTF8CHAR_PTR — UTF-8 encoded.
+        PKCS#11 v3.2, 5.6.9, defines pUsername as CK_UTF8CHAR_PTR — UTF-8 encoded.
         Multi-byte sequences are valid input.  Modules may not implement
         named users, but must at least return a defined CKR.
         """

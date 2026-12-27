@@ -273,9 +273,11 @@ def _started_by(pid: int) -> list[int]:
         with contextlib.suppress(OSError, ValueError, IndexError):  # it ended just now
             parents[int(stat.parent.name)] = int(stat.read_bytes().rpartition(b")")[2].split()[1])
     if not parents:  # macOS
+        from pkcs11_check.core.time_factor import stretched
+
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
             command = ["ps", "-A", "-o", "pid=,ppid="]
-            done = subprocess.run(command, capture_output=True, timeout=5, check=False)
+            done = subprocess.run(command, capture_output=True, timeout=stretched(5), check=False)
             numbers = [int(each) for each in done.stdout.split()]
             parents = dict(zip(numbers[::2], numbers[1::2], strict=True))
     found = [pid]

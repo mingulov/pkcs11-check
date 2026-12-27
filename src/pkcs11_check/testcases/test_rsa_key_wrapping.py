@@ -689,7 +689,7 @@ class TestNonExtractableWrapRefusal:
     def test_rsa_oaep(self, p11_raw_session: Any) -> None:
         """CKM_RSA_PKCS_OAEP must refuse to wrap a CKA_EXTRACTABLE=False key.
 
-        RSA-OAEP (PKCS#11 §2.1.8) encrypts the raw key bytes under an RSA public
+        RSA-OAEP (PKCS#11 v3.2, 6.1.8) encrypts the raw key bytes under an RSA public
         key; exporting a non-extractable key via OAEP violates CKA_EXTRACTABLE.
         """
         rs = p11_raw_session

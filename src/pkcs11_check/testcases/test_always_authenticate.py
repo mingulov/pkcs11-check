@@ -11,7 +11,7 @@ already covers attribute readability and keygen-time setting; the work
 here is the runtime "sign-needs-reauth" path that historically has been
 mis-implemented (multiple HSMs have shipped CVE-class bugs here).
 
-Source: PKCS#11 v2.40 §11.6, v3.0 §5.5 (CKU_CONTEXT_SPECIFIC semantics).
+Source: PKCS#11 v3.2, sections 4.10 and 5.6.8 (CKU_CONTEXT_SPECIFIC).
 """
 
 from __future__ import annotations

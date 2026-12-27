@@ -273,7 +273,7 @@ class TestRSAPrivateKeyImport:
                     record = new_records[-1]
                     record.detail = {
                         **(record.detail or {}),
-                        "spec": "PKCS#11 §4.x requires CKA_LOCAL=False on import",
+                        "spec": "PKCS#11 v3.2, 4.8: CKA_LOCAL is CK_FALSE on import",
                     }
             if local_value is not MISSING_ATTRIBUTE:
                 assert local_value is False

@@ -1,6 +1,6 @@
 """For which mechanisms the two key sizes of C_GetMechanismInfo mean something.
 
-PKCS#11 v3.2 section 3.8: "For some mechanisms, the ulMinKeySize and ulMaxKeySize fields have
+PKCS#11 v3.2 section 3.5: "For some mechanisms, the ulMinKeySize and ulMaxKeySize fields have
 meaningless values." No relation between the two is required then. They are still outputs to be
 written.
 """

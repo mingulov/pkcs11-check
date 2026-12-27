@@ -61,8 +61,8 @@ NON_CLEAN_SIGNATURE_REJECT_RVS = (
     CKR_DATA_INVALID,
     # Digest-length pinning (some modules accept exactly 32B for CKM_ECDSA): the
     # module rejected the request before evaluating the signature -- xfail
-    # evidence, never a clean signature-reject pass (PKCS#11 §2.3.1 requires
-    # accepting any hash length, truncating to the group order).
+    # evidence, never a clean signature-reject pass (PKCS#11 v3.2, 6.3.12,
+    # accepts any hash length and truncates it to the group order).
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -184,7 +184,7 @@ REFUSED_PUBLIC_KEY_RVS = (CKR_PUBLIC_KEY_INVALID, CKR_ATTRIBUTE_VALUE_INVALID)
 
 
 def judge_refused_public_key(
-    exc: AssertionError, label: str, *, poor_codes: Collection[int] = ()
+    exc: AssertionError, label: str, *, poor_codes: tuple[int, ...] = ()
 ) -> None:
     """Judge the refusal of a public key that is bad, or that the module may refuse.
 
@@ -193,7 +193,9 @@ def judge_refused_public_key(
     """
     if is_known_error(exc, REFUSED_PUBLIC_KEY_RVS):
         return
-    if isinstance(exc, CkrAssertionError) and (is_clean_refusal(exc) or exc.rv in poor_codes):
+    if isinstance(exc, CkrAssertionError) and (
+        is_clean_refusal(exc) or lists_refusal(exc.rv, poor_codes)
+    ):
         # This is no refusal of a valid request, so it does not say that something is missing.
         xfail_as(
             "nonspec_reject",

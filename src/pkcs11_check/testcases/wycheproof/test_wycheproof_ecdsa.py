@@ -102,7 +102,7 @@ _EC_PUBLIC_IMPORT_UNSUPPORTED_CKRS = (
 _ECDSA_RUNTIME_REJECT_CKRS = (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_INVALID,
-    # PKCS#11 §2.3.1: CKM_ECDSA must accept any hash length (truncating to the
+    # PKCS#11 v3.2, 6.3.12: CKM_ECDSA must accept any hash length (truncating to the
     # group order); a module pinning the digest length (some modules pin to a
     # fixed size such as 32B) cleanly rejects valid longer digests -> recorded
     # deviation, not hard fail.

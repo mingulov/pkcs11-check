@@ -148,7 +148,7 @@ class TestSOLogin:
     def test_so_empty_pin_must_not_fail_open(self, p11_raw_session: Any) -> None:
         """SO login with an empty PIN on an unprovisioned token must be rejected.
 
-        PKCS#11 §11.4 C_Login: authentication must not succeed unless a valid
+        PKCS#11 v3.2, 5.6.8 C_Login: authentication must not succeed unless a valid
         credential was previously established via C_InitToken/C_SetPIN. A token
         that has never been provisioned has no SO PIN set; accepting an empty PIN
         would grant an authenticated RW_SO session without any credential, violating
@@ -181,7 +181,7 @@ class TestSOLogin:
         # Only read-only C_GetTokenInfo has run so far; nothing has mutated token state.
         with _session_for_call(rs) as probe_sh:
             # An empty PIN is a NON-NULL pointer to a zero-length buffer with ulPinLen=0.
-            # A NULL pPin (per PKCS#11 §11.4) would request the protected authentication
+            # A NULL pPin (per PKCS#11 v3.2, 5.6.8) would request the protected authentication
             # path instead, which is a different operation than an empty-PIN credential.
             empty_pin = (CK_UTF8CHAR * 1)()
             rv = rs.raw.C_Login(probe_sh, CKU_SO, empty_pin, 0)

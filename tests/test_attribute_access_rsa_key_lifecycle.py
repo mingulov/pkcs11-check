@@ -458,7 +458,7 @@ def test_rsa_import_local_flag_missing_is_honest_deviation(
     # The pre-migration classify() call's spec citation is preserved as bounded
     # detail on the generic attr_or_record() omission record.
     assert records[0].detail is not None
-    assert records[0].detail["spec"] == "PKCS#11 §4.x requires CKA_LOCAL=False on import"
+    assert records[0].detail["spec"] == "PKCS#11 v3.2, 4.8: CKA_LOCAL is CK_FALSE on import"
 
 
 # ---------------------------------------------------------------------------
