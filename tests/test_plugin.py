@@ -12,7 +12,7 @@ import pytest
 
 import pkcs11_check.plugin as plugin_mod
 from pkcs11_check import _plugin_selection as selection_mod
-from pkcs11_check.cli.test_cmd import test_command
+from pkcs11_check.cli.test_cmd import test_command as command
 from pkcs11_check.core.preflight import FIRST_LOOK_SECONDS, CapabilityManifest
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.fixtures import p11_config
@@ -879,7 +879,7 @@ def test_collection_modifyitems_applies_only_static_skips() -> None:
     # The reader has the options of the command, which pytest knows under a longer name.
     offered = {
         name
-        for each in inspect.signature(test_command).parameters.values()
+        for each in inspect.signature(command).parameters.values()
         for name in getattr(each.default, "param_decls", None) or ()
     }
     options = {"destructive", "thread-safe"}
