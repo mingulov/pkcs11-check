@@ -792,6 +792,9 @@ def test_aes_xts(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
             f"AES-XTS {vec_id}: {len(iv)}-byte tweak inexpressible in PKCS#11 "
             "(CKM_AES_XTS tweak is fixed 16 bytes)"
         )
+    if result == "valid" and len(key_bytes) not in (32, 64):
+        # PKCS#11 v3.2, table 124: a CKK_AES_XTS key has 32 or 64 bytes.
+        pytest.skip(f"AES-XTS {vec_id}: PKCS#11 has no {len(key_bytes)}-byte key for CKM_AES_XTS")
     set_mechanism("AES_XTS", operation="C_Encrypt", expect_success=(result == "valid"))
 
     # XTS uses AES_XTS key type with double-size key

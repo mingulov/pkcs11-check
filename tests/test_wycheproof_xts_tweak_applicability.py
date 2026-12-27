@@ -51,6 +51,25 @@ def test_valid_short_tweak_vector_skips_as_inapplicable(tweak_len: int) -> None:
     assert C.get_records() == []
 
 
+def test_a_key_length_that_pkcs11_does_not_have_skips() -> None:
+    """PKCS#11 v3.2, table 124: 32 or 64 bytes. A module that refuses 48 bytes is right."""
+    with pytest.raises(pytest.skip.Exception, match="48-byte key"):
+        xts.test_aes_xts(_rs(), "tc-48", {**_vec(16), "key": "ee" * 48})
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize("length", [32, 64])
+def test_both_key_lengths_of_pkcs11_still_run(monkeypatch: pytest.MonkeyPatch, length: int) -> None:
+    imported: list[bytes] = []
+    monkeypatch.setattr(
+        xts, "import_secret_key_negotiated", lambda *a, **_k: imported.append(a[2]) or 11
+    )
+    monkeypatch.setattr(xts, "encrypt_single", lambda *_a, **_k: bytes.fromhex("dd" * 16))
+    monkeypatch.setattr(xts, "destroy_quietly", lambda *_a, **_k: None)
+    xts.test_aes_xts(_rs(), "tc", {**_vec(16), "key": "ee" * length})
+    assert imported == [b"\xee" * length]
+
+
 def test_valid_16_byte_tweak_vector_still_runs_kat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
