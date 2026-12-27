@@ -237,6 +237,42 @@ def test_a_pin_across_the_end_of_a_shown_text_is_seen(tmp_path: Path) -> None:
         assert hidden or f"'{'x' * 80}...'" in said
 
 
+def _read_id(expected: bytes) -> str:
+    template = '<Template><Attribute type="ID" {}/></Template>'
+    return pair(
+        "C_GetAttributeValue",
+        SESSION + FIRST + template.format('length="64"'),
+        template.format(f'value="{expected.hex()}"'),
+    )
+
+
+@pytest.mark.parametrize("start", [0, 1, 12, 20])
+def test_a_pin_in_public_bytes_is_seen(tmp_path: Path, start: int) -> None:
+    """The report shows 16 bytes in hexadecimal. The file needs no PIN, so its process has none."""
+    pin = SECRET[start : start + 8]  # the module has these bytes as the ID of the key
+    data = document(START, OPEN, search("a"), _read_id(b"\0"), END)
+    for pins in ({"pin": pin}, {"so_pin": pin}):
+        report = run(target(tmp_path, **pins), data)
+        assert report["values_hidden"] is True
+        assert _values(report) == [("not shown", "not shown")]
+    report = run(target(tmp_path, pin=b"another-one"), data)
+    assert report["values_hidden"] is False
+    assert _values(report) == [("00 (1 bytes)", f"{SECRET[:16].hex()}... (32 bytes)")]
+
+
+def test_values_that_look_the_same_in_the_report_name_the_first_difference(tmp_path: Path) -> None:
+    label = "a" + "x" * 98 + "y"  # the module has 99 times "x"
+    ids = _read_id(SECRET[:20] + bytes(12))
+    data = document(START, OPEN, search("a"), ids, read_label(label).replace('"64"', '"128"'), END)
+    first, second = _values(run(target(tmp_path, "label=long"), data))
+    assert first == (
+        f"{SECRET[:16].hex()}... (32 bytes)",
+        f"{SECRET[:16].hex()}... (32 bytes); first difference at byte 20",
+    )
+    shown = f"'a{'x' * 79}...'"
+    assert second == (shown, f"{shown}; first difference at byte 99")
+
+
 def test_a_refused_call_keeps_its_return_values_when_the_others_are_hidden(tmp_path: Path) -> None:
     label = document(START, OPEN, LOGIN, search("a"), read_label(PIN.decode()), END)
     refused = document(START, pair("C_Finalize", rv="GENERAL_ERROR"))

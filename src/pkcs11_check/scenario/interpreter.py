@@ -53,6 +53,7 @@ from pkcs11_check.scenario.values import (
     Reference,
     Value,
     is_secret,
+    note_difference,
     show,
 )
 
@@ -877,12 +878,8 @@ class Interpreter:
         if self._has_pin(wanted, actual):
             # Not only the PIN: the text around it could tell which one it is.
             row["expected"] = row["observed"] = NOT_SHOWN
-        elif (
-            isinstance(wanted, bytes)
-            and isinstance(actual, bytes)
-            and row["expected"] == row["observed"]
-        ):
-            row["observed"] += f"; first difference at byte {_first_difference(wanted, actual)}"
+        elif isinstance(wanted, bytes) and isinstance(actual, bytes):
+            note_difference(row, wanted, actual)
         (outcome.variations if may_vary else outcome.differences).append(row)
 
     def _check_outputs(
@@ -1267,11 +1264,6 @@ def _equal(kind: str, wanted: int | bytes, actual: int | bytes) -> bool:
         # tokens store the one of a C string.
         return wanted.rstrip(b" ") == actual.removesuffix(b"\0").rstrip(b" ")
     return wanted == actual
-
-
-def _first_difference(left: bytes, right: bytes) -> int:
-    pairs = zip(left, right, strict=False)
-    return next((i for i, (a, b) in enumerate(pairs) if a != b), min(len(left), len(right)))
 
 
 def _new_handles(step: Step, call: _Call) -> list[int]:

@@ -153,6 +153,8 @@ def main(arguments: list[str]) -> int:
 
     module = ScenarioModule()
     module.behaviour = dict(each.split("=") for each in arguments[0].split(",") if each)
+    if module.behaviour.pop("label", "") == "long":
+        module.labels = dict.fromkeys(module.labels, b"a" + b"x" * 99)
     if module.behaviour.pop("search", "") == "empty":
         module.searches = [[1001], []]
     return worker.main(arguments[1:], load=lambda *_: module)

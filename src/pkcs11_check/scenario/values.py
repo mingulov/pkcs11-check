@@ -145,9 +145,12 @@ _SHOWN_BYTES = 16
 #: Instead of a value with a PIN in it.
 NOT_SHOWN = "not shown"
 _SHOWN_TEXT = 80
-#: What the process that calls the module passes on of a text. The other process looks for the
-#: PINs in it before it cuts the text for the report: a PIN across the cut would stay unseen.
-_KEPT_TEXT = 1024
+#: What the process that calls the module passes on of a text or of bytes. The other process looks
+#: for the PINs in it before it cuts it for the report: a PIN across the cut would stay unseen.
+_KEPT = 1024
+_NOTE = "; first difference at byte "
+_QUOTED = re.compile(rf"'(.*)'({_NOTE}\d+)?", re.DOTALL)
+_HEXADECIMAL = re.compile(r"([0-9a-f]+)(?:\.\.\.)?( \(\d+ bytes\).*)")
 
 
 def _family_name(kind: str, value: int) -> str:
@@ -195,9 +198,20 @@ def readable(text: str, most: int = _SHOWN_TEXT) -> str:
 
 
 def shorten(shown: str) -> str:
-    """A text from `show`, as long as a report shows it."""
-    long = shown.startswith("'") and len(shown) > _SHOWN_TEXT + 2
-    return f"{shown[: _SHOWN_TEXT + 1]}...'" if long else shown
+    """A text or bytes from `show`, as long as a report shows them. A note after them stays."""
+    if (text := _QUOTED.fullmatch(shown)) is not None and len(text[1]) > _SHOWN_TEXT:
+        return f"'{text[1][:_SHOWN_TEXT]}...'{text[2] or ''}"
+    if (data := _HEXADECIMAL.fullmatch(shown)) is not None and len(data[1]) > 2 * _SHOWN_BYTES:
+        return f"{data[1][: 2 * _SHOWN_BYTES]}...{data[2]}"
+    return shown
+
+
+def note_difference(row: dict[str, str], wanted: bytes, actual: bytes) -> None:
+    """Say where the two differ, if they look the same in a report."""
+    if shorten(row["expected"]) == shorten(row["observed"]):
+        pairs = enumerate(zip(wanted, actual))
+        place = next((i for i, (a, b) in pairs if a != b), min(len(wanted), len(actual)))
+        row["observed"] += f"{_NOTE}{place}"
 
 
 def is_secret(kind: str, name: str) -> bool:
@@ -212,9 +226,9 @@ def show(kind: str, value: int | bytes, name: str, owner: str = "", *, hidden: b
             return f"{len(value)} bytes, not shown"
         if kind in ("text", "date"):
             text = value.decode("utf-8", "backslashreplace").rstrip(" ")
-            return f"'{readable(text, _KEPT_TEXT)}'"
-        more = "..." if len(value) > _SHOWN_BYTES else ""
-        return f"{value[:_SHOWN_BYTES].hex()}{more} ({len(value)} bytes)"
+            return f"'{readable(text, _KEPT)}'"
+        more = "..." if len(value) > _KEPT else ""
+        return f"{value[:_KEPT].hex()}{more} ({len(value)} bytes)"
     if kind == "flags":
         return _show_flags(value, owner)
     if kind == "bool":
