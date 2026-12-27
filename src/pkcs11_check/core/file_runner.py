@@ -2174,7 +2174,7 @@ def _split_scope_for_target(
 
 
 def _apply_shard_allowlist_env(
-    env: dict[str, str], binding: Any, target: str, *, whole_file: bool = True
+    env: dict[str, str], binding: Any, target: str, *, alone: str | None = None
 ) -> None:
     """Point ``env`` at the allowlist scope file for one planned child.
 
@@ -2184,7 +2184,8 @@ def _apply_shard_allowlist_env(
     A binding without an attempt directory (seam-only doubles) leaves
     the environment untouched. A split-only file proves its planned scope
     in every whole-file launch. A launch of one exact case, such as a crash
-    confirmation, has no file to prove and uses the plain allowlist.
+    confirmation (``alone``), has no file to prove and uses the plain allowlist;
+    an independent vector is its own scope then and still leaves its evidence.
     """
     from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
 
@@ -2208,9 +2209,12 @@ def _apply_shard_allowlist_env(
             # Do not silently widen an unexpected retry to the parent.
             scope = raw_map.get(target, ())
             parent = scope
+        elif alone is not None:
+            name = alone.partition("::")[2]
+            parent = scope = tuple(each for each in scope if each.partition("::")[2] == name)
         scope_path = scope_path.with_suffix(SUFFIX)
         write_scope(scope_path, parent, scope)
-    elif whole_file and (split := _split_scope_for_target(binding, target)) is not None:
+    elif alone is None and (split := _split_scope_for_target(binding, target)) is not None:
         from pkcs11_check.core.vector_dispatch import SPLIT_SUFFIX, write_split_scope
 
         scope_path = scope_path.with_suffix(SPLIT_SUFFIX)
@@ -2331,8 +2335,11 @@ def _run_outer_tee(
     timeout_evidence: Callable[[], bool] | None = None,
     quiet_unit_display: bool = False,
     lane: WorkerLane | None = None,
+    alone: str | None = None,
 ) -> tuple[int, str, str]:
     """Run one outer process, append its evidence, and preserve timeout flow.
+
+    ``alone`` is the one test that a confirmation runs, while ``target`` stays its unit.
 
     ``timeout_evidence`` reports whether the child's stream carries the
     watchdog's TimeoutExpired record. A self-exit 124 becomes a timeout only
@@ -2356,9 +2363,7 @@ def _run_outer_tee(
     # CI4: planned-shard per-child allowlist scope (see ContextVar below).
     _shard_binding_ctx = _SHARD_BINDING_CTX.get()
     if _shard_binding_ctx is not None:
-        _apply_shard_allowlist_env(
-            env, _shard_binding_ctx, target, whole_file=role != "confirmation"
-        )
+        _apply_shard_allowlist_env(env, _shard_binding_ctx, target, alone=alone)
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
     report_path: Path | None = None
     if "--report-log" in cmd:
@@ -4734,6 +4739,7 @@ def _run_isolated_pytest_units_impl(
                                             state_file=state_file,
                                             target=unit,
                                             role="confirmation",
+                                            alone=confirmation_target,
                                             timeout_evidence=lambda: _stream_has_timeout_expired(
                                                 confirm_jsonl_path
                                             ),
@@ -5406,6 +5412,7 @@ def _run_isolated_pytest_units_impl(
                                             state_file=state_file,
                                             target=unit,
                                             role="confirmation",
+                                            alone=confirmation_target,
                                             timeout_evidence=lambda: _stream_has_timeout_expired(
                                                 confirm_jsonl_path
                                             ),

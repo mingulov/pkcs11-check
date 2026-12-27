@@ -239,7 +239,7 @@ def test_only_a_whole_file_launch_proves_the_planned_file(tmp_path: Path, root: 
         "assigned": list(nodes[:2]),
         "streams": STREAMS,
     }
-    file_runner._apply_shard_allowlist_env(env, binding, str(file), whole_file=False)
+    file_runner._apply_shard_allowlist_env(env, binding, str(file), alone=unit)
     confirmation = Path(env[ALLOWED_NODEIDS_ENV])
     assert confirmation.suffix == ".txt"
     assert confirmation.read_text(encoding="utf-8").splitlines() == list(nodes[:2])

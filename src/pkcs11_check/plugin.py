@@ -1137,6 +1137,14 @@ def pytest_collection_modifyitems_keyword(config: pytest.Config) -> Any:
         restore_keyword(config)
 
 
+def _named_by_the_runner() -> frozenset[str]:
+    """Other shards' cases, and those that a retry must not repeat."""
+    named = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
+    if not named:
+        return frozenset()
+    return frozenset(parse_disabled_nodeids(Path(named).read_text(encoding="utf-8")))
+
+
 @pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
 def pytest_collection_modifyitems_vectors(config: pytest.Config, items: list[pytest.Item]) -> Any:
     """Apply the exact projection only after ordinary filters and disabled items."""
@@ -1154,7 +1162,8 @@ def pytest_collection_modifyitems_vectors(config: pytest.Config, items: list[pyt
     from pkcs11_check.core.vector_dispatch import select_items
 
     try:
-        kept, siblings = select_items(Path(scope_path), items, final=False)
+        done = _named_by_the_runner()
+        kept, siblings = select_items(Path(scope_path), items, final=False, deselected=done)
     except (OSError, ValueError, RecursionError) as exc:
         raise pytest.UsageError(f"invalid planned vector scope: {exc}") from exc
     if siblings:
@@ -1177,18 +1186,17 @@ def _enforce_shard_allowlist(items: Any) -> None:
         from pkcs11_check.core.vector_dispatch import select_items
 
         try:
-            select_items(Path(scope_path), items, final=True)
+            done = _named_by_the_runner()
+            select_items(Path(scope_path), items, final=True, deselected=done)
         except (OSError, ValueError, RecursionError) as exc:
             raise pytest.UsageError(f"invalid final vector scope: {exc}") from exc
         return
     if scope_path.endswith(".split.json"):
         from pkcs11_check.core.vector_dispatch import guard_split_items
 
-        # The runner names other shards' cases and those a retry must not repeat.
-        named = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
         try:
-            done = parse_disabled_nodeids(Path(named).read_text(encoding="utf-8")) if named else ()
-            guard_split_items(Path(scope_path), items, final=True, deselected=frozenset(done))
+            done = _named_by_the_runner()
+            guard_split_items(Path(scope_path), items, final=True, deselected=done)
         except (OSError, ValueError, RecursionError) as exc:
             raise pytest.UsageError(f"invalid final split scope: {exc}") from exc
         return

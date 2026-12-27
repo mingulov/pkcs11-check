@@ -12,6 +12,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import CapabilityIdentityV1
 from pkcs11_check.core.report_log import (
@@ -161,6 +162,20 @@ def _effect(
     return stage, reason
 
 
+def without_evidence(nodeid: str, state: str, verdict: str | None = None) -> dict[str, Any]:
+    """The row of a case that left no proof of how far it came."""
+    return {
+        "id": vector_id(nodeid),
+        "state": state,
+        "verdict": verdict,
+        "attempted": None,
+        "checked": None,
+        "reason": None,
+        "phase_outcomes": [None, None, None],
+        "phase_us": [None, None, None],
+    }
+
+
 class VectorAudit:
     """One shard. Retain only the small typed proof, never the raw report payload."""
 
@@ -186,6 +201,7 @@ class VectorAudit:
         )
         self.codes = {c.mechanism_id for c in capability.effective_catalog}
 
+        self._died: set[str] = set()
         self._pending: dict[str, str] = {}
         self._in_session = False
         self._used_session = False
@@ -219,8 +235,24 @@ class VectorAudit:
         self._used_session = False
         self._launch = True  # inline sessions need no isolation marker
 
+    def _cut_off(self, row: Mapping[str, Any]) -> None:
+        """The process died in a case. That ends its session, and the case can run again."""
+        if row.get("nodeid") is not None:
+            nodeid, _ = _owner(row["nodeid"], self.assigned)
+            if nodeid in self.expected:
+                self._died.add(nodeid)
+                self._pending.pop(nodeid, None)
+                self.steps.pop(nodeid, None)
+                self.effects.pop(nodeid, None)
+        if self._pending:
+            raise ValueError(f"vector phases cross {CUT_OFF_TYPE}: {next(iter(self._pending))}")
+        self._in_session = self._used_session = False
+
     def observe(self, row: Mapping[str, Any]) -> None:
         kind = row.get("$report_type")
+        if kind == CUT_OFF_TYPE:
+            self._cut_off(row)
+            return
         if kind in ("SessionStart", "SessionFinish", "IsolatedUnitReport"):
             self._boundary(kind, row)
             return
@@ -281,6 +313,12 @@ class VectorAudit:
         result = {}
         for nodeid in sorted(self.expected):
             steps = self.steps.get(nodeid, {})
+            noted = ledger.get(nodeid)
+            if nodeid in self._died:
+                if noted not in ("crashed", "timeout"):
+                    raise ValueError(f"the process of a vector died, not in the ledger: {nodeid}")
+                result[nodeid] = without_evidence(nodeid, noted, noted)
+                continue
             call = "call" in steps
             if (
                 tuple(steps) != (_PHASES if call else ("setup", "teardown"))
@@ -292,7 +330,7 @@ class VectorAudit:
                 vote = logical_test_vote(phase, outcome)
                 if vote is not None and _outcome_is_higher(vote, winner):
                     winner = vote
-            if winner is None or ledger.get(nodeid) != winner:
+            if winner is None or noted != winner:
                 raise ValueError(f"vector phases disagree with outcome ledger: {nodeid}")
             stage, reason = self.effects.get(nodeid, ("idle", None))
             state = winner
