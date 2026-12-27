@@ -11,9 +11,9 @@
 
 [wycheproof]
 repo = "C2SP/wycheproof"
-commit = "65ca494727a52944c204441c860b039e6786b99b"
-commit_date = "2026-11-11T22:04:54Z"
-archive_sha256 = "5a0cdcbf5550d7a67602bee4690edbd79e6ef7a12b6d3250fbc339d5735e06f2"
+commit = "cb2308fa39a7451e03405ef4796d62dc9924d82d"
+commit_date = "2026-12-14T14:09:04Z"
+archive_sha256 = "6a6c41fe112d507a01228c9fc479d4d96ae9143f28d8676c28732e696938417f"
 description = "Wycheproof edge-case cryptographic test vectors"
 include = ["testvectors_v1/", "LICENSE"]
 license = "Apache-2.0"
@@ -31,9 +31,9 @@ license_files = ["ed25519/LICENSE"]
 
 [acvp]
 repo = "usnistgov/ACVP-Server"
-commit = "975de31eb83d87039ec88934fdc47d8c312b892d"
-commit_date = "2026-08-12T19:29:36Z"
-archive_sha256 = "028f0d06f49d0f6cd7f69ae693623f93fc7d2edf29d2fa11465bc865dad6f278"
+commit = "3adf0837732eab0f801b387692b2db2166687208"
+commit_date = "2026-12-21T18:34:51Z"
+archive_sha256 = "d1faccb764dc8069c84a3f2d46a456c8a1193ce9567ede3d49e581d82592847c"
 description = "NIST ACVP Automated Cryptographic Validation"
 include = ["gen-val/json-files/", "README.md"]
 license = "LicenseRef-NIST-PD"
@@ -41,9 +41,9 @@ license_files = ["README.md"]
 
 [x509-limbo]
 repo = "C2SP/x509-limbo"
-commit = "519f4bcf6a31d20e1b7011a0586e233dbbd3e732"
-commit_date = "2026-11-02T19:46:39Z"
-archive_sha256 = "eb712a77ca6dcee4cb74da108fce8156bde67d47fcf141dde7b3afd069e24da4"
+commit = "815c1fbd1e84768bfb7d4b830f358a3e234a0901"
+commit_date = "2026-12-22T17:16:08Z"
+archive_sha256 = "ae1e87d57dcf0103e04f8e27086cfcd9a17188476970602756b6ef1351c4438a"
 description = "C2SP x509-limbo pathological X.509 certificates"
 # No include = extract everything
 license = "Apache-2.0"

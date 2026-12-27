@@ -274,6 +274,7 @@ def missing_corpus_witnesses(
         "load_mlkem_keygen_vectors": "ML-KEM-keyGen-FIPS203/internalProjection.json",
         "load_mlkem_encap_vectors": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
         "load_mlkem_decap_vectors": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
+        "load_mlkem_rejection_vectors": "ML-KEM-encapDecap-FIPS203-tr1/internalProjection.json",
         "load_mldsa_keygen_vectors": "ML-DSA-keyGen-FIPS204/internalProjection.json",
         "load_eddsa_keygen_vectors": "EDDSA-KeyGen-1.0/internalProjection.json",
         "load_eddsa_siggen_vectors": "EDDSA-SigGen-1.0/internalProjection.json",
@@ -303,6 +304,7 @@ def missing_corpus_witnesses(
             expected_function = {
                 "load_mlkem_encap_vectors": "encapsulation",
                 "load_mlkem_decap_vectors": "decapsulation",
+                "load_mlkem_rejection_vectors": "decapsulation",
             }.get(loader_name)
             if not _projection_nonempty(acvp_root / relpath, function=expected_function):
                 missing_witnesses.append(f"acvp {relpath} ({file_rel} via {loader_name})")

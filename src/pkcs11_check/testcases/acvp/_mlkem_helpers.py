@@ -172,51 +172,48 @@ def load_mlkem_decap_vectors(limit: int | None = None) -> list[tuple[str, dict[s
     Uses internalProjection.json which contains the private key (dk),
     ciphertext (c), and expected shared secret (k).
     """
-    encap_dir = ACVP_DIR / "ML-KEM-encapDecap-FIPS203"
-    internal_file = encap_dir / "internalProjection.json"
+    return _decap_rows("ML-KEM-encapDecap-FIPS203")[:limit]
+
+
+def load_mlkem_rejection_vectors() -> list[tuple[str, dict[str, Any]]]:
+    """Ciphertexts of which only the first part is what ML-KEM makes from the decrypted message.
+
+    FIPS 203 algorithm 18 wants another secret for them. The older set has the other kinds,
+    except "m' mismatch": there the public key does not fit the private one. A module with a
+    check of the pair refuses such a key, and rightly so. The rows have no judgeable answer.
+    """
+    rows = _decap_rows("ML-KEM-encapDecap-FIPS203-tr1", "tr1-")
+    return [row for row in rows if row[1]["reason"] == "decrypt pass decapsulation fail"]
+
+
+def _decap_rows(name: str, mark: str = "") -> list[tuple[str, dict[str, Any]]]:
+    """The rows of a set for a decapsulation with an expanded key and a known answer."""
+    internal_file = ACVP_DIR / name / "internalProjection.json"
     if not internal_file.exists():
         return []
-
-    data = load_json_cached(internal_file)
-
     result: list[tuple[str, dict[str, Any]]] = []
-
-    for tg in data.get("testGroups", []):
+    for tg in load_json_cached(internal_file).get("testGroups", []):
         param_set = tg.get("parameterSet", "")
-        function = tg.get("function", "")
-        if param_set not in _ML_KEM_PARAM_MAP:
+        if param_set not in _ML_KEM_PARAM_MAP or tg.get("function", "") != "decapsulation":
             continue
-        if function != "decapsulation":
+        if tg.get("keyFormat", "expanded") != "expanded":
             continue
-
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            dk_hex = test.get("dk", "")  # decapsulation key (private)
-            c_hex = test.get("c", "")  # ciphertext
-            k_hex = test.get("k", "")  # shared secret
-
-            if not dk_hex or not c_hex or not k_hex:
-                continue
-
             try:
-                dk_bytes = bytes.fromhex(dk_hex)
-                c_bytes = bytes.fromhex(c_hex)
-                k_bytes = bytes.fromhex(k_hex)
+                dk, c, k = (bytes.fromhex(test.get(field, "")) for field in ("dk", "c", "k"))
             except ValueError:
                 continue
-
+            if not dk or not c or not k:
+                continue
             vec_data: dict[str, Any] = {
                 "param_set": param_set,
                 "parameter_set": _ML_KEM_PARAM_MAP[param_set],
                 "tc_id": tc_id,
-                "dk": dk_bytes,
-                "c": c_bytes,
-                "k": k_bytes,
+                "dk": dk,
+                "c": c,
+                "k": k,
+                "reason": test.get("reason", ""),
             }
-            vec_id = f"ML-KEM-decap-{param_set}-tc{tc_id}"
-            result.append((vec_id, vec_data))
-
-            if limit is not None and len(result) >= limit:
-                return result
-
+            result.append((f"ML-KEM-decap-{param_set}-{mark}tc{tc_id}", vec_data))
     return result
