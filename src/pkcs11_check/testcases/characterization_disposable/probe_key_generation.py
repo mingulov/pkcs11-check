@@ -665,7 +665,7 @@ def test_pbkdf2_generation_public_effect(
     obs.no_operation_if_unadvertised(s)
     try:
         expected = hashlib.pbkdf2_hmac(digest, password, salt, rounds, width)
-    except ValueError:
+    except (AttributeError, ValueError):  # A Python without OpenSSL does not have the function.
         obs.not_attempted("host_oracle_unavailable")
         return
     packed = mech_pbkdf2(mechanism, salt=salt, iterations=rounds, prf=prf, password=password)

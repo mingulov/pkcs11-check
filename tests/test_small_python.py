@@ -11,6 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.core._durability_proc import (
+    _incarnation_alive,
+    _terminate_verified,
+    birth_token_for_pid,
+)
+
 ROOT = Path(__file__).resolve().parents[1] / "src" / "pkcs11_check"
 OPTIONAL = ("_ssl", "_sqlite3", "_lzma", "_bz2", "_curses", "_tkinter", "readline", "_dbm", "_gdbm")
 
@@ -54,3 +60,20 @@ def test_a_command_gets_as_far_as_the_module(tmp_path: Path, command: str) -> No
     done = _run(code, command, "--module", "m.so", cwd=tmp_path)
     assert "Traceback" not in done.stderr + done.stdout, done.stderr[-2000:]
     assert done.returncode in (1, 2, 3)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfd is a part of Linux")
+@pytest.mark.parametrize("missing", ["os.pidfd_open", "signal.pidfd_send_signal"])
+def test_a_process_is_watched_without_pidfd(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+    """Python has no ``pidfd_open`` if it was built with the headers of an old kernel."""
+    monkeypatch.delattr(missing)
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        birth = birth_token_for_pid(child.pid)
+        assert birth is not None and _incarnation_alive(child.pid, birth)
+        # Its number could belong to another process by now, so it gets no signal.
+        assert not _terminate_verified(child.pid, birth, 1)
+    finally:
+        child.kill()
+        child.communicate()
+    assert not _incarnation_alive(child.pid, birth)

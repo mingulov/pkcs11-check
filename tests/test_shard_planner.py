@@ -219,6 +219,17 @@ def test_plan_shards_refuses_empty_admitted(_planner_env: dict[str, Path]) -> No
     assert not out.exists()
 
 
+def test_plan_shards_refuses_a_time_factor(
+    _planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every shard of the plan would refuse it."""
+    monkeypatch.setenv("P11TEST_TIME_FACTOR", "5")
+    out = _planner_env["root"] / "plan"
+    result = runner.invoke(app, _plan_args(_planner_env, out))
+    assert result.exit_code == 2 and "file jobs" in " ".join(result.output.split())
+    assert not out.exists()
+
+
 def test_plan_shards_refuses_excessive_shards(_planner_env: dict[str, Path]) -> None:
     out = _planner_env["root"] / "plan"
     args = _plan_args(_planner_env, out)

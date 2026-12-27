@@ -207,6 +207,10 @@ the evidence through resume and merge, which exit `1` the same way.
 - The summary classification model (`pass`/`xfail`/`fail`/`skip`) is documented
   in `docs/classification-model-design.md`: a crash or a wrong-accept is `fail`;
   an honest single deviation is `xfail`.
+- If a test process crashed or was ended at the time limit inside a call of the module, its
+  row in `executions` has that call in `running`, as in [`processes.jsonl`](#processesjsonl).
+  The text of the failure names it too: `This call of the module had not returned: C_Sign
+  (CKM_RSA_PKCS)`.
 - Units may carry an `executions` array of process-execution evidence rows
   (`target`, `role`, `attempt`, `termination`, `parent_nodeid`, ...). Nested
   rows drained by the pytest plugin additionally carry `phase`

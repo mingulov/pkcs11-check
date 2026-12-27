@@ -102,10 +102,13 @@ head ./pk-demo/reports/report.jsonl           # raw phase and framework records
 ```
 
 `./pk-demo/reports/` then contains `results.json` (summary), `report.jsonl`
-(setup, call and teardown phases plus framework events) and `quality.json`
-(run quality findings and warnings), plus
-`coverage.json` (mechanism coverage) only when the run collected coverage
-data -- otherwise that file is absent, not empty.
+(setup, call and teardown phases plus framework events), `quality.json`
+(run quality findings and warnings) and
+[`processes.jsonl`](integration-contract.md#processesjsonl) (each process that
+called the module, with its calls and the place where it ended). Two more
+files are there only when the run collected their data:
+`coverage.json` (mechanism coverage) and `provisioning.json` (how keys got
+into the token).
 
 ## 5. Run the full suite
 

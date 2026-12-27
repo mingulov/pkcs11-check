@@ -2082,6 +2082,7 @@ def _run_subprocess_tee(
     if lane is not None:
         lane.detach()
     returncode = proc.returncode
+    running = process_log.running_calls(proc.pid)
     process_log.note_end_of(proc)
     process_log.collect()
     stdout = stdout_buf.getvalue().decode("utf-8", errors="replace")
@@ -2094,6 +2095,8 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
+    if running and _termination(observation).get("kind") in _DEATHS:
+        observation["running"] = running
     if progress := env.get(PROGRESS_ENV):
         if timed_out and after_tests(Path(progress)):
             observation["after_tests"] = True
@@ -2460,6 +2463,11 @@ def _run_outer_tee(
         )
     if _termination(observation).get("kind") not in _DEATHS:
         observation.pop("closing", None)  # an ordinary end
+    # The text of the standard output is only shown if there is no other.
+    notice = process_log.not_returned(observation.get("running"))
+    if notice and (captured_stderr.strip() or not captured_stdout.strip()):
+        captured_stderr = notice + captured_stderr
+        _say_beside_the_output(notice, lane)
     if observation.get("closing") in ("unload", "unloaded"):
         notice = _note_failed_unload(observation, returncode)
         captured_stderr = f"{notice}\n{captured_stderr}"
@@ -3403,7 +3411,7 @@ def _print_end_of_run(
     lines = _failed_test_lines(payload, config.output_path if config else None)
     lines += _report_counter_lines(state, details, payload["summary"])
     lines += _incomplete_lines(payload, gaps)
-    lines += time_limit_lines(payload["summary"])
+    lines += time_limit_lines(payload, planned=_SHARD_BINDING_CTX.get() is not None)
     if state.results:
         lines.append(_unit_totals_line(state))
     if config is None:

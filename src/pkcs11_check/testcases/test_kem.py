@@ -2136,6 +2136,7 @@ class TestMLKEMNegative:
                     CKR_TEMPLATE_INCOMPLETE,
                 ),
                 label="ML-KEM wrong-key-type reject",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

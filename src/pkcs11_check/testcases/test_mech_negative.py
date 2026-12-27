@@ -627,6 +627,7 @@ class TestWrongKeyType:
                 label="C_EncryptInit(CKM_AES_ECB, RSA_priv)",
                 operation="C_EncryptInit",
                 mechanism="CKM_AES_ECB",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -650,6 +651,7 @@ class TestWrongKeyType:
                 label="C_EncryptInit(CKM_RSA_PKCS, AES_key)",
                 operation="C_EncryptInit",
                 mechanism="CKM_RSA_PKCS",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -672,6 +674,7 @@ class TestWrongKeyType:
                 label="C_SignInit(CKM_ECDSA, RSA_priv)",
                 operation="C_SignInit",
                 mechanism="CKM_ECDSA",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -695,6 +698,7 @@ class TestWrongKeyType:
                 label="C_SignInit(CKM_SHA256_HMAC, RSA_priv)",
                 operation="C_SignInit",
                 mechanism="CKM_SHA256_HMAC",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -740,6 +744,7 @@ class TestWrongKeyType:
                 label="C_EncryptInit(CKM_AES_ECB, EC_priv)",
                 operation="C_EncryptInit",
                 mechanism="CKM_AES_ECB",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -849,7 +854,7 @@ class TestWrongKeyType:
                 )
             except AssertionError as caught:
                 exc = caught
-            reject_or_classify(exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label)
+            reject_or_classify(exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -871,7 +876,7 @@ class TestWrongKeyType:
             mech_param = make_mech_param_or_skip(entry)
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            classify_negative_rv(rv, (CKR_KEY_TYPE_INCONSISTENT,), label=label)
+            classify_negative_rv(rv, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -903,7 +908,7 @@ class TestWrongKeyType:
                 )
             except AssertionError as caught:
                 exc = caught
-            reject_or_classify(exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label)
+            reject_or_classify(exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -925,7 +930,7 @@ class TestWrongKeyType:
             mech_param = make_mech_param_or_skip(entry)
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), key)
-            classify_negative_rv(rv, (CKR_KEY_TYPE_INCONSISTENT,), label=label)
+            classify_negative_rv(rv, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -953,7 +958,9 @@ class TestWrongKeyType:
             mech_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
-            classify_negative_rv(rv, (CKR_WRAPPING_KEY_TYPE_INCONSISTENT,), label=label)
+            classify_negative_rv(
+                rv, (CKR_WRAPPING_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
@@ -1028,6 +1035,7 @@ class TestWrongKeyType:
                 unwrap_exc,
                 (CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,),
                 label=label,
+                kind="crypto",
             )
         finally:
             if unwrapped_key != 0:

@@ -485,6 +485,7 @@ class TestX3DH:
                 exc,
                 _X3DH_MISSING_PREKEY_SIGNATURE_REJECT_RVS,
                 label="X3DH_INITIALIZE missing prekey signature",
+                kind="crypto",
             )
         finally:
             _destroy_all(

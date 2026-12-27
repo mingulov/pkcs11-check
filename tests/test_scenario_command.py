@@ -114,6 +114,16 @@ def test_a_crash_while_the_slot_is_looked_for_runs_no_scenario(tmp_path: Path) -
         run(target(tmp_path, "C_GetSlotList=abort"), document(*INFO))
 
 
+def test_a_crash_after_the_last_call_names_no_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = scenario_runner._Child([{"slot_id": 1}], -11, False)
+    monkeypatch.setattr(scenario_runner, "_start", lambda *_a, **_k: child)
+    with pytest.raises(TargetError, match="after the last call") as caught:
+        scenario_runner.find_slot(target(tmp_path, ""))
+    assert "None" not in str(caught.value)
+
+
 def test_only_a_wrong_choice_of_the_slot_is_a_mistake_in_the_options(tmp_path: Path) -> None:
     for behaviour, options, is_selection in (
         ("", {"slot": 7}, True),

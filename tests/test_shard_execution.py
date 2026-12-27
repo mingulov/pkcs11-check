@@ -154,6 +154,11 @@ def _effective(**overrides):
     return base
 
 
+def test_a_planned_shard_says_what_to_do_for_a_slow_module(tmp_path):
+    with pytest.raises(se.ShardAdmissionError, match="time_factor.*file jobs"):
+        se.validate_effective_options(_plan(tmp_path), _effective(time_factor=2.0))
+
+
 def test_a_planned_shard_need_not_unload_the_module(tmp_path):
     """The unload comes after the last test, so it changes no test."""
     plan = _plan(tmp_path)

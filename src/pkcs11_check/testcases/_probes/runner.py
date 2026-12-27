@@ -35,6 +35,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal, final
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -82,20 +83,21 @@ from pkcs11_check.core.cleanup_evidence import (
 from pkcs11_check.core.counters_schema import is_lost_key, is_worker_uuid, mint_filename_nonce
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.loader import SUPPORTED_INTERFACES
-from pkcs11_check.core.process_log import note_end_of
+from pkcs11_check.core.process_log import not_returned, note_end_of, running_calls
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
     record_process_observation,
 )
 from pkcs11_check.core.subprocess_trace import record_subprocess_rv_trace
-from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.time_factor import MEMORY_NOTE, stretched
 from pkcs11_check.raw import red_zones, without_login
 from pkcs11_check.raw.write_protection import take_from_probe
 from pkcs11_check.testcases._block_cipher import known_choice, take_choice_of_probe
 from pkcs11_check.testcases._generated_key import take_generated_key_of_probe
 from pkcs11_check.testcases._probes import _progress, _survival
 from pkcs11_check.testcases._probes._emit import (
+    NO_FUNCTION_LIST_MARKER,
     PROBE_LIMIT_MARKER,
     PROBE_PHASE_ENV,
     PROBE_PHASE_LARGE,
@@ -1148,6 +1150,19 @@ def run_probe(
     return launch(timeout=again, limit_note=_budget_note(again))
 
 
+def _end_without_function_list(out: str) -> None:
+    """End the test as an expected failure if the probe got no function list to work with."""
+    for line in out.splitlines():
+        if line.startswith(NO_FUNCTION_LIST_MARKER):
+            xfail_as(
+                "not_operational",
+                label="C_GetFunctionList in a test process",
+                operation="C_GetFunctionList",
+                inherit_mechanism=False,
+                summary=line.removeprefix("SETUP_XFAIL:"),
+            )
+
+
 def _launch_probe(
     probe: str,
     params: Mapping[str, Any],
@@ -1364,8 +1379,8 @@ def _launch_probe(
                 if isinstance(exc, _TookTooMuchMemoryError):
                     out, err = files.decoded((None, None))
                     limit_note = (
-                        f"it was ended after {exc.seconds} s of {timeout} s, because its process "
-                        f"had taken {exc.memory >> 20} MiB of memory"
+                        f"it was ended after {exc.seconds} s of {timeout} s, {MEMORY_NOTE} "
+                        f"{exc.memory >> 20} MiB of memory"
                     )
                     timeout = exc.seconds
                 else:
@@ -1393,6 +1408,7 @@ def _launch_probe(
                 proc.wait()
                 raise
 
+        err = not_returned(running_calls(proc.pid)) + err
         note_end_of(proc)
         # A non-negative exit code alone cannot tell "the module called exit() from inside
         # the PKCS#11 call" apart from "Python raised and died normally" -- both arrive
@@ -1479,6 +1495,7 @@ def _launch_probe(
             cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
+        _end_without_function_list(out)
         out = take_sizes_of_probe(_survival.judge(probe, out))
         answers = take_generated_key_of_probe(take_choice_of_probe(out))
         return ProbeResult(

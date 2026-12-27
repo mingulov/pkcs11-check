@@ -139,6 +139,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -3383,7 +3384,7 @@ def _digest_child_staged(rs: Any, child: int) -> bytes:
     Raises _DigestUnsupportedError when C_DigestKey is unsupported,
     _DigestStageRefusedError (operation + RV) for any refused stage,
     and _DigestLengthDefectError when a successful Final reports a
-    non-32 length at either call (R3F5: the first call must not size
+    length that cannot be right (R3F5: the first call must not size
     an unbounded buffer and the second must not silently truncate).
     """
     init_rv = int(rs.raw.C_DigestInit(rs.sh, mech_simple(CKM_SHA256).byref()))
@@ -3399,7 +3400,8 @@ def _digest_child_staged(rs: Any, child: int) -> bytes:
     if final_rv != int(CKR_OK):
         raise _DigestStageRefusedError("C_DigestFinal", final_rv)
     query_len = int(out_len.value)
-    if query_len != _SHA256_DIGEST_LEN:
+    # A length query may somewhat exceed the need (PKCS#11 v3.2 section 5.2).
+    if not _SHA256_DIGEST_LEN <= query_len <= _SHA256_DIGEST_LEN + MAX_QUERY_EXCESS:
         raise _DigestLengthDefectError(query_len=query_len, observed_len=None)
     buf = (ctypes.c_ubyte * query_len)()
     final_rv = int(rs.raw.C_DigestFinal(rs.sh, buf, byref(out_len)))

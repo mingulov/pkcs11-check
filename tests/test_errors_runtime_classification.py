@@ -519,8 +519,8 @@ def test_encrypt_with_sign_key_accepted_fails(monkeypatch: pytest.MonkeyPatch) -
     record = records[0]
     assert record.reason == "accepted_invalid"
     assert record.outcome == "fail"
-    assert record.severity == "HIGH"
-    assert record.kind is None
+    assert record.severity == "CRITICAL"
+    assert record.kind == "policy"
     assert record.label == "C_EncryptInit with a sign-only private key"
     assert record.mechanism is None
     assert record.operation is None
@@ -551,7 +551,7 @@ def test_encrypt_with_sign_key_other_reject_xfails(monkeypatch: pytest.MonkeyPat
     assert record.reason == "nonspec_reject"
     assert record.outcome == "xfail"
     assert record.severity == "LOW"
-    assert record.kind is None
+    assert record.kind == "policy"
     assert record.label == "C_EncryptInit with a sign-only private key"
     assert record.mechanism is None
     assert record.operation is None

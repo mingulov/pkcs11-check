@@ -20,7 +20,12 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
 )
-from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKR_ARGUMENTS_BAD,
+    CKR_DEVICE_MEMORY,
+    CKR_HOST_MEMORY,
+    CKR_OK,
+)
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
@@ -395,3 +400,21 @@ def test_product_node_genuine_timeout_stays_probe_incomplete(
     (rec,) = C.get_records()
     assert rec.reason == "probe_incomplete"
     assert _termination_kind(rec) == "timeout"
+
+
+@pytest.mark.parametrize("rv", [CKR_HOST_MEMORY, CKR_DEVICE_MEMORY])
+@pytest.mark.parametrize("function", ["GENRAND", "SEEDRAND"])
+def test_no_memory_for_so_many_bytes_is_a_right_answer(
+    monkeypatch: pytest.MonkeyPatch, function: str, rv: int
+) -> None:
+    said = f"{function}_RV:{int(rv)}\nUNDERFILL:0\n"
+    monkeypatch.setattr(rlt, "run_probe", _stub_probe_with(ProbeResult(0, said, "")))
+    monkeypatch.setattr(rlt, "require_generator", lambda *_a: None)
+    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", slot=0)
+    if function == "GENRAND":
+        test = rlt.TestGenerateRandomLengthTruncation()
+        test.test_generate_random_oversized_length_rejects_or_honors(cfg, _SESSION)
+    else:
+        seed = rlt.TestSeedRandomLengthTruncation()
+        seed.test_seed_random_oversized_length_return_code(cfg, _SESSION)
+    assert C.get_records() == []

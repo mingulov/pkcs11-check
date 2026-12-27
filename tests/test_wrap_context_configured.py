@@ -186,6 +186,31 @@ def test_label_multi_match_returns_none_names_count(monkeypatch: pytest.MonkeyPa
     assert read_attr_calls == []
 
 
+@pytest.mark.parametrize(("others", "used"), [([67], [66]), ([67, 68], [66]), ([], [66])])
+def test_the_public_half_may_have_the_same_label(
+    monkeypatch: pytest.MonkeyPatch, others: list[int], used: list[int]
+) -> None:
+    """Most tools give one label to the whole pair, and only the private half can unwrap."""
+    taken: list[int] = []
+
+    def fake_find_objects(raw: Any, session: int, tmpl: dict[int, Any], **kwargs: Any) -> list[int]:
+        found = {None: [66, *others], CKO_PRIVATE_KEY: [66]}
+        return found.get(tmpl.get(CKA_CLASS), [])
+
+    def fake_read_attributes(raw: Any, session: int, handle: int, types: Any) -> dict[int, Any]:
+        return {CKA_CLASS: CKO_PRIVATE_KEY, CKA_KEY_TYPE: CKK_RSA}
+
+    monkeypatch.setattr("pkcs11_check.raw.pack.template_from_dict", lambda attrs: attrs)
+    monkeypatch.setattr("pkcs11_check.raw.recipes.find_objects", fake_find_objects)
+    monkeypatch.setattr("pkcs11_check.raw.recipes.read_attributes", fake_read_attributes)
+    monkeypatch.setattr(
+        _prov, "_configured_rsa_material", lambda _rs, _cfg, handle, *_: taken.append(handle)
+    )
+    _reset_cache()
+    _prov.build_wrap_context(_make_rs(sh=6), _cfg(wrap_key_label="pair"))
+    assert taken == used
+
+
 # ---------------------------------------------------------------------------
 # Label resolution: zero matches with pin=None -> None, note mentions "no PIN"
 # ---------------------------------------------------------------------------

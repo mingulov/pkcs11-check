@@ -172,6 +172,23 @@ def test_a_label_that_the_module_fails_to_read_is_not_a_missing_label() -> None:
     assert result.not_read == ["CKR_DEVICE_ERROR"]
 
 
+def test_ckr_ok_with_an_impossible_length_is_not_a_missing_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _Token({1: _OURS})
+    read = token.C_GetAttributeValue
+
+    def lie(session: int, handle: int, wanted: Any, count: int) -> int:
+        rv = read(session, handle, wanted, count)
+        wanted[0].ulValueLen = ck.CK_ULONG(-2).value
+        return rv
+
+    monkeypatch.setattr(token, "C_GetAttributeValue", lie)
+    result = look(token, 5)
+    assert result.without_label == 0
+    assert result.not_read == ["CKR_OK with a length that cannot be right"]
+
+
 @pytest.mark.parametrize(
     "rv",
     [ck.CKR_ATTRIBUTE_SENSITIVE, ck.CKR_ATTRIBUTE_TYPE_INVALID, ck.CKR_OBJECT_HANDLE_INVALID],

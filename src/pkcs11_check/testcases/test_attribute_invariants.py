@@ -891,7 +891,7 @@ class TestContradictoryCreationFaithfulness:
     requested attribute without signaling an error is a metadata self-contradiction:
     the caller declared an intent and the module both accepted and then denied it.
 
-    Reference: PKCS#11 v3.2 §6.7 (object creation), §4.9.4 (attribute rules).
+    Reference: PKCS#11 v3.2 §4.1.1 (creating objects), §4.11 (attributes of secret keys).
     """
 
     def _check_faithful_or_reject(
@@ -1005,7 +1005,7 @@ class TestContradictoryCreationFaithfulness:
     def test_sensitive_false_extractable_false_faithful(self, p11_raw_session: Any) -> None:
         """CKA_SENSITIVE=False, CKA_EXTRACTABLE=False: reject cleanly or honor faithfully.
 
-        Both False is an unusual but legal combination per PKCS#11 v3.2 §4.9.4:
+        Both False is an unusual but legal combination per PKCS#11 v3.2 §4.11:
         SENSITIVE and EXTRACTABLE are independent booleans.  A module may reject it,
         but if it accepts it the two attributes MUST read back as requested.  A silent
         flip of either (e.g. forcing SENSITIVE=True because EXTRACTABLE=False) is a
@@ -1019,7 +1019,7 @@ class TestContradictoryCreationFaithfulness:
             check_attrs=[CKA_SENSITIVE, CKA_EXTRACTABLE],
             label=(
                 "CKA_SENSITIVE=False + CKA_EXTRACTABLE=False on an AES secret key: "
-                "accepted but silently altered (PKCS#11 v3.2 §4.9.4)"
+                "accepted but silently altered (PKCS#11 v3.2 §4.11)"
             ),
         )
 
@@ -1027,7 +1027,7 @@ class TestContradictoryCreationFaithfulness:
         """CKA_SIGN=True, CKA_VERIFY=True on a secret key: reject cleanly or honor faithfully.
 
         Secret keys with CKA_SIGN / CKA_VERIFY set True are valid for HMAC-class
-        operations (PKCS#11 v3.2 §4.9.4).  A module may reject the combination, but if
+        operations (PKCS#11 v3.2 §4.11).  A module may reject the combination, but if
         it accepts it, those attribute values MUST be faithfully reported on readback.
         A silent flip (e.g. forcing both False) is a metadata self-contradiction.
         """
@@ -1038,6 +1038,6 @@ class TestContradictoryCreationFaithfulness:
             check_attrs=[CKA_SIGN, CKA_VERIFY],
             label=(
                 "CKA_SIGN=True + CKA_VERIFY=True on an AES secret key: "
-                "accepted but silently altered (PKCS#11 v3.2 §4.9.4)"
+                "accepted but silently altered (PKCS#11 v3.2 §4.11)"
             ),
         )

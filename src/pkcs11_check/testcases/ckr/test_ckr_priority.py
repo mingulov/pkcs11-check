@@ -109,6 +109,7 @@ class TestErrorPriority:
                 rv,
                 (CKR_KEY_TYPE_INCONSISTENT, CKR_MECHANISM_INVALID),
                 label=f"C_EncryptInit:RSA-key-{cipher.name.replace('_', '-')}:rejection",
+                kind="crypto",
             )
             if rv == CKR_MECHANISM_INVALID:  # says nothing about the key
 
@@ -146,6 +147,7 @@ class TestErrorPriority:
                 rv,
                 (CKR_MECHANISM_INVALID, CKR_KEY_TYPE_INCONSISTENT),
                 label="C_EncryptInit:AES-key-RSA-mechanism:rejection",
+                kind="crypto",
             )
             skip_if_not_offered(rs, rv, CKM_RSA_PKCS)
         finally:

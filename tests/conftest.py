@@ -140,6 +140,7 @@ def _every_fake_module_is_new() -> None:
         recipes,
         rv,
         shared_objects,
+        without_login,
         write_protection,
     )
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
@@ -150,6 +151,7 @@ def _every_fake_module_is_new() -> None:
 
     known_state.forget_everything()
     write_protection.forget_everything()
+    without_login.forget_everything()
     key_login.forget_everything()
     recipes.consume_session_reopen_request()
     rv.ever_accepted.clear()

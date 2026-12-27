@@ -34,6 +34,7 @@ from pkcs11_check.core.shard_plan import (
     _strict_parse_json,
     load_shard_plan,
 )
+from pkcs11_check.core.time_factor import IN_PLANNED_SHARDS
 
 ATTEMPT_ID_ENV = "PKCS11_CHECK_ATTEMPT_ID"
 ALLOWED_NODEIDS_ENV = "PKCS11_CHECK_SHARD_ALLOWED_NODEIDS"
@@ -974,8 +975,9 @@ def validate_effective_options(plan: ShardPlan, effective: Mapping[str, Any]) ->
             raise ShardAdmissionError(f"effective options missing required field {field_name}")
         actual = effective[field_name]
         if actual != expected:
+            what_else = f": {IN_PLANNED_SHARDS}" if field_name == "time_factor" else ""
             raise ShardAdmissionError(
-                f"effective option {field_name} must hold its planned-mode default"
+                f"effective option {field_name} must hold its planned-mode default{what_else}"
             )
     if "wrap_key_value_present" not in effective:
         raise ShardAdmissionError("effective options missing required field wrap_key_value_present")

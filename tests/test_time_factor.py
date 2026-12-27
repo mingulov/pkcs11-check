@@ -205,6 +205,17 @@ def test_a_wrong_value_is_an_error(
     assert result.exit_code == 2 and re.search("time.factor", result.output, re.IGNORECASE)
 
 
+@pytest.mark.parametrize("wrong", ["0.5", str(MOST + 1), "x", "nan"])
+@pytest.mark.parametrize("command", ["info", "slot-events", "scenario"])
+def test_a_wrong_variable_is_an_error_in_the_small_commands(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, command: str, wrong: str
+) -> None:
+    monkeypatch.setenv(ENV, wrong)
+    more = ["no.xml"] if command == "scenario" else []
+    result = PlainCliRunner().invoke(app, [command, "--module", "m.so", *more])
+    assert result.exit_code == 2 and re.search("time.factor", result.output, re.IGNORECASE)
+
+
 def test_the_settings_show_it(folder: Path) -> None:
     result = PlainCliRunner().invoke(
         app, ["test", "--module", "m.so", "--time-factor", "8", "--show-config"]

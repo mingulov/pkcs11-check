@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
@@ -156,6 +157,6 @@ class TestDBStress:
         """
         rs = p11_raw_session
         require_operational_aes_keygen(rs)
-        for i in range(500):
+        for _ in timed_rounds(500, "making and destroying an AES key"):
             key = gen_aes_key(rs.raw, rs.sh, 128)
             destroy_quietly(rs.raw, rs.sh, key)

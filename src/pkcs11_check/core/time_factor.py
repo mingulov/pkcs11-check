@@ -30,6 +30,19 @@ def time_factor() -> float:
     return factor if 1 <= factor <= MOST else 1.0
 
 
+def refused_factor() -> str:
+    """Why the variable cannot be used, for a command that does not read the settings."""
+    given = os.environ.get(ENV)
+    if given is None or time_factor() != 1:
+        return ""
+    try:
+        if float(given) == 1:
+            return ""
+    except ValueError:
+        pass
+    return f"{ENV} has to be a number from 1 to {MOST}, not {given[:40]!r}"
+
+
 def stretched[T: (int, float)](seconds: T) -> T:
     """``seconds``, which are right for a usual module, for the one that is tested.
 
@@ -40,6 +53,16 @@ def stretched[T: (int, float)](seconds: T) -> T:
     if factor == 1:
         return seconds
     return math.ceil(seconds * factor) if isinstance(seconds, int) else seconds * factor
+
+
+#: A probe that was ended for its memory has this in its text. The summary counts it as a timeout.
+MEMORY_NOTE = "because its process had taken"
+
+#: What to do for a slow module in planned shards. They refuse the factor and another ``--timeout``.
+IN_PLANNED_SHARDS = (
+    "planned shards have fixed time limits, because all of them must judge alike; "
+    "test a slow module with file jobs and --time-factor (see docs/ci-sharding.md)"
+)
 
 
 def slow_module_advice() -> str:

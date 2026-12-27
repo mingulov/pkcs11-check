@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import test_reinitialize as subject
+from pkcs11_check.testcases._probes import runner
 
 
 class _Module:
@@ -208,8 +209,10 @@ def test_repeated_initialize_of_a_slow_module_ends_in_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The limit of the test must not make a hang of a module that is only slow."""
-    clock = count(0, 1)
-    monkeypatch.setattr(subject.time, "monotonic", lambda: next(clock))
+    clock = count(1, 1)
+    monkeypatch.setattr(runner, "_clock", lambda: next(clock))
+    monkeypatch.setattr(runner, "_test_started", 0.0)
+    monkeypatch.setattr(runner, "_test_timeout", 180)
     with pytest.raises(pytest.xfail.Exception, match="for 91 of 91 calls"):
         _run_stress(monkeypatch, int(CKR_OK))
     _run_stress(monkeypatch, int(CKR_CRYPTOKI_ALREADY_INITIALIZED))

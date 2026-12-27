@@ -125,6 +125,9 @@ def emit_setup_xfail(function: str, rv: int, reason: str) -> None:
 # gave that call a very large region.
 PROBE_PHASE_ENV = "_P11CHECK_PROBE_PHASE"
 PROBE_PHASE_MARKER = "_P11CHECK_PROBE_PHASE:"
+#: The module gave the probe no function list, so nothing was tested. ``run_probe`` ends the
+#: test then, in every file alike.
+NO_FUNCTION_LIST_MARKER = "SETUP_XFAIL:C_GetFunctionList "
 PROBE_PHASES = ("setup", "call", "closing")
 # What the parent makes of "call" when the calls returned and only the last one was young.
 PROBE_PHASE_SLOW = "slow calls"

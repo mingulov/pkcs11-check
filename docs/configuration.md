@@ -155,7 +155,8 @@ time_factor = 10
 - `--timeout` alone raises only the limit of each test. A probe, which is a process of its own inside a test, still gets 60 seconds then, with few exceptions.
 - A healthy test ends as soon as it is done, so a large factor costs time mainly where the module really hangs. Tests that deliberately wait or work for a certain time take longer too.
 - Not multiplied are `stress_seconds` and `idle_seconds`, which you choose yourself, short pauses between two looks at something, and downloads.
-- `info`, `slot-events` and `plan-shards` take it from the variable `P11TEST_TIME_FACTOR` only. A planned shard refuses a factor, see [CI sharding](ci-sharding.md).
+- `info` and `slot-events` take it from the variable `P11TEST_TIME_FACTOR` only.
+- `plan-shards` and `test --shard-plan` refuse a factor. Test a slow module with [file jobs](ci-sharding.md#legacy-file-jobs) instead.
 - If you start `pytest` yourself, the factor from the variable or the file applies too, but not to the `--timeout` of pytest: give that one in full.
 
 A run in which a test or a probe reached a limit says so at its end and names this option. If the same test still reaches the limit with a much larger factor, the module hangs.
@@ -216,13 +217,13 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 
 ## Key provisioning
 
-Only relevant when importing key material rather than generating it on-token.
+Only relevant when importing key material rather than generating it on-token. These options help the tests that need one certain key and ask for it in this way: known answers for RSA, ECDSA, EdDSA and ECDH, AES key wrap, and the Wycheproof cases for AES-GCM, AES-CBC and HMAC-SHA-256. Every other test imports its keys with `C_CreateObject`, and records it as an expected failure if the module refuses that. `provisioning.json` counts how the keys came into the token.
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
 | `key_inject` | `P11TEST_KEY_INJECT` | `off` | CLI > env > TOML | `off`, `unwrap`, or `force-unwrap`. Anything else fails validation. |
 | `wrap_key_source` | `P11TEST_WRAP_KEY_SOURCE` | `bootstrap` | CLI > env > TOML | `bootstrap` generates a KEK; `configured` uses one you supply, and needs `wrap_key_label` or `wrap_key_handle`. |
-| `wrap_key_label` | `P11TEST_WRAP_KEY_LABEL` | none | CLI > env > TOML | Find the configured KEK by `CKA_LABEL`. |
+| `wrap_key_label` | `P11TEST_WRAP_KEY_LABEL` | none | CLI > env > TOML | Find the configured KEK by `CKA_LABEL`. Only one private or secret key on the token may have this label. |
 | `wrap_key_handle` | `P11TEST_WRAP_KEY_HANDLE` | none | CLI > env > TOML | Find the configured KEK by object handle. |
 | `wrap_key_value` | `P11TEST_WRAP_KEY_VALUE` | none | CLI > env > TOML | Symmetric KEK as hex; must decode to 16, 24 or 32 bytes, validated when the config is built. |
 | `wrap_mech` | `P11TEST_WRAP_MECH` | auto | CLI > env > TOML | Try only this unwrap mechanism: `CKM_RSA_AES_KEY_WRAP`, `CKM_RSA_PKCS_OAEP` or `CKM_AES_KEY_WRAP_KWP`. By default they are tried in this order. |
@@ -241,12 +242,12 @@ placeholders get a value for each object:
 |---|---|
 | `{keyfile}` | Path of a file with the object, for your user only. It is deleted when the command ends. |
 | `{label}` | One new word for each object. The command must give the object exactly this label. |
-| `{key_class}` | `secret`, `private`, `public`, `cert` or `data`. |
-| `{key_type}` | Name of the key type, such as `CKK_AES` or `CKK_EC`; `0` for `cert` and `data`. |
+| `{key_class}` | `secret`, `private` or `public`. |
+| `{key_type}` | Name of the key type, such as `CKK_AES` or `CKK_EC`. |
 
 The file has the bytes of a secret key, and a private key as PKCS#8 in DER. A public RSA or EC key is a
-SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. The file of `cert` and
-`data` has the value of the object.
+SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. A later version may
+also ask for `cert` and `data`. Let your command fail for a class that it does not know.
 
 The tool does not tell your command what the key is for, so give it every use that its type can have:
 encrypt, decrypt, sign, verify, wrap, unwrap and derive. An EC private key without derive, for example, lets

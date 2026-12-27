@@ -1323,7 +1323,7 @@ class TestSetAttributeNegative:
                 key,
                 CKA_CLASS,
                 CKO_PUBLIC_KEY,
-                label="write read-only CKA_CLASS (PKCS#11 Base v3.0 Table 15)",
+                label="write read-only CKA_CLASS (PKCS#11 v3.2 §4.2)",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1338,7 +1338,7 @@ class TestSetAttributeNegative:
                 key,
                 CKA_KEY_TYPE,
                 CKK_RSA,
-                label="write read-only CKA_KEY_TYPE (PKCS#11 Base v3.0 Table 15)",
+                label="write read-only CKA_KEY_TYPE (PKCS#11 v3.2 §4.8)",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

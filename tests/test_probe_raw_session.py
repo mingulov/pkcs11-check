@@ -175,6 +175,16 @@ def test_raw_session_clean_function_list_reject_preserves_exact_ckr(
     )
 
 
+def test_a_module_without_the_symbol_is_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(raw_session.ProbeParams, "load", lambda _path: _raw_params())
+    monkeypatch.setattr(raw_session, "_load_cdll", lambda _path: object())
+    raw_session.probe_main_raw(lambda _ctx, _extra: pytest.fail("probe must not run"))
+    told = capsys.readouterr().out
+    assert "SETUP_XFAIL:C_GetFunctionList is not exported by the module" in told
+
+
 def test_raw_session_python_bootstrap_error_propagates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

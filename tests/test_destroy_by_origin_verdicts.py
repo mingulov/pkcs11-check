@@ -41,12 +41,14 @@ class _Token:
         offers: frozenset[str] = _ALL,
         curves: tuple[str, ...] = ("secp256r1", "secp384r1", "secp521r1"),
         no_data_objects: int = _OK,
+        keeps: bool = False,
     ) -> None:
         self.raw, self.sh, self.slot_id = through_the_call_layer(self), 1, 0
         self.origin, self.destroyable, self.refuses = origin, destroyable, refuses
         self.offers = offers
         self.curves = [encode_named_curve_parameters(curve) for curve in curves]
         self.no_data_objects = no_data_objects
+        self.keeps = keeps  # C_DestroyObject answers CKR_OK and does nothing
         self.asked: list[str] = []
         self.objects: dict[int, str] = {}
         self.templates: list[dict[int, Any]] = []
@@ -121,6 +123,8 @@ class _Token:
         self.destroys.append(handle)
         if self.objects.get(handle) == self.origin and self.refuses != _OK:
             return self.refuses
+        if self.objects.get(handle) == self.origin and self.keeps:
+            return _OK
         return _OK if self.objects.pop(handle, None) else int(ck.CKR_OBJECT_HANDLE_INVALID)
 
 
@@ -192,6 +196,13 @@ def test_the_verdict_follows_the_attribute(
     assert len(set(token.destroys)) == len(token.destroys)
     for record in classification.get_records():
         assert origin in str(record.summary)
+
+
+@pytest.mark.parametrize("origin", _MAKERS)
+def test_an_object_that_is_still_there_is_a_contradiction(origin: str) -> None:
+    each = 2 if origin == "C_GenerateKeyPair" else 1
+    assert _run(_Token(origin, keeps=True), origin) == [_CONTRADICTION] * each
+    assert "still" in str(classification.get_records()[-1].summary)
 
 
 def test_an_undefined_code_is_a_failure_with_any_attribute() -> None:

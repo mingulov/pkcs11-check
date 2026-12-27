@@ -61,7 +61,7 @@ def _skip_if_no_data_objects(p11_raw_session: Any) -> None:
     """Skip every CKO_DATA test when the module lacks data-object storage.
 
     Several modules do not implement CKO_DATA; for them every test in this file
-    is a genuine capability absence (PKCS#11 v3.2 §6.4) and the right
+    is a genuine capability absence and the right
     classification is ``skip``, not ``xfail``.
     """
     skip_if_data_objects_unsupported(p11_raw_session)

@@ -172,6 +172,11 @@ independent store per concurrent worker and coordinate access to the
 server with its operator. A distinct worker ID, a different directory, or
 serializing commands does not isolate objects on a shared token.
 
+* A run of all tests makes many calls: about 480,000 with SoftHSM2, and
+  about 4,400 of them are logins. If each call takes 100 ms, that is
+  13 hours, and some services bill each operation. Begin with
+  `--marker smoke`. With JSON output, `processes.jsonl` then has the
+  number of calls of each function.
 * `hardware` and `hardware_only` are registered pytest marker names, not
   a shared-use allowlist or a guarantee of a nonempty selection. Inspect
   the selected cases before scheduling work.
