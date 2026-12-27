@@ -501,7 +501,7 @@ def test_chacha_case_blocked_by_its_own_size_request_still_shows_it(
     monkeypatch: pytest.MonkeyPatch, canonical: bool
 ) -> None:
     """An invalid vector asks a probe after the refusal, and the probe cannot start."""
-    module = OldModule(needs=20)
+    module = OldModule(needs=21)  # one more than the ciphertext with its tag
     session = make_session(module)
     session.has_mechanism = lambda _name: True  # type: ignore[method-assign]
     monkeypatch.setattr(chacha, "import_secret_key_negotiated", lambda *_a, **_k: 1)

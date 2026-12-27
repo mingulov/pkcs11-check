@@ -197,36 +197,6 @@ def test_matrix_prf_sha512(monkeypatch: pytest.MonkeyPatch) -> None:
     assert shape["info"] == b"info-value"
 
 
-def test_hmac_prf_rejected_on_clean_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An HMAC prf mechanism must be cleanly rejected (pass)."""
-
-    def _refuse(*args: Any, **kwargs: Any) -> int:
-        raise CkrAssertionError("rejected", int(CKR_MECHANISM_PARAM_INVALID))
-
-    captured = _stub_harness(monkeypatch, _refuse)
-    hkdf.TestHKDFData().test_hkdf_data_hmac_prf_rejected(_rs())
-
-    assert [rec for rec in C.get_records() if rec.outcome == "fail"] == []
-    assert len(captured) == 1
-    assert captured[0]["prf"] != int(CKM_SHA256)
-    assert captured[0]["prf"] != int(CKM_SHA512)
-
-
-def test_hmac_prf_acceptance_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A module that accepts an HMAC prf fails accepted_invalid."""
-
-    def _accept(*args: Any, **kwargs: Any) -> int:
-        return 33
-
-    _stub_harness(monkeypatch, _accept)
-    with pytest.raises(pytest.fail.Exception):
-        hkdf.TestHKDFData().test_hkdf_data_hmac_prf_rejected(_rs())
-
-    (rec,) = C.get_records()
-    assert rec.reason == "accepted_invalid"
-    assert rec.outcome == "fail"
-
-
 def test_sha512_row_provisions_hash_sized_base_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """The prf-sha512 row provisions a 64-byte GENERIC_SECRET base key."""
     output = _expected_output("prf-sha512")
@@ -454,20 +424,28 @@ _TRUE_VALUE = hkdf._hkdf_oracle(
     ],
     ids=["right", "other code", "takes the hash", "other value", "refuses all"],
 )
-def test_hkdf_derive_judges_an_hmac_as_the_hash(
-    monkeypatch: pytest.MonkeyPatch, answers: dict[int, int], value: bytes, reason: str | None
+@pytest.mark.parametrize("name", ["HKDF_DERIVE", "HKDF_DATA"])
+def test_an_hmac_in_the_place_of_the_hash(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    answers: dict[int, int],
+    value: bytes,
+    reason: str | None,
 ) -> None:
+    """Both mechanisms have the same parameter, so both get the same verdict."""
     made: list[int] = [5]
 
-    def derive(*_args: Any, hash_mech: int, **_kwargs: Any) -> int:
+    def derive(*args: Any, mech_param: Any, **_kwargs: Any) -> int:
+        assert args[3] == getattr(hkdf, f"CKM_{name}")
+        hash_mech = _decode_hkdf(mech_param)["prf"]
         if hash_mech in answers:
             raise CkrAssertionError("refused", answers[hash_mech], "C_DeriveKey")
         made.append(len(made) + 10)
         return made[-1]
 
     destroyed: list[int] = []
-    monkeypatch.setattr(hkdf, "_create_base_key", lambda _rs: 5)
-    monkeypatch.setattr(hkdf, "_hkdf_derive", derive)
+    monkeypatch.setattr(hkdf, "_create_base_key", lambda _rs, **_: 5)
+    monkeypatch.setattr(hkdf, "derive_key", derive)
     monkeypatch.setattr(hkdf, "read_attributes", lambda *_args: {CKA_VALUE: value})
     monkeypatch.setattr(hkdf, "destroy_quietly", lambda _raw, _sh, key: destroyed.append(key))
     outcome: Any = nullcontext()
@@ -477,6 +455,9 @@ def test_hkdf_derive_judges_an_hmac_as_the_hash(
     rs = _rs()
     rs.has_mechanism_flag = lambda *_args: True
     with outcome:
-        hkdf.test_hkdf_derive_hmac_prf_rejected(rs)
+        if name == "HKDF_DATA":
+            hkdf.TestHKDFData().test_hkdf_data_hmac_prf_rejected(rs)
+        else:
+            hkdf.test_hkdf_derive_hmac_prf_rejected(rs)
     assert [record.reason for record in C.get_records()] == ([reason] if reason else [])
     assert sorted(destroyed) == sorted(made)

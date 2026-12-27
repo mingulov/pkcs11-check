@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import record_as, xfail_as
+from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import mech_hkdf
 from pkcs11_check.raw.recipes import (
     derive_key,
@@ -939,57 +942,30 @@ class TestHKDFData:
                 destroy_quietly(rs.raw, rs.sh, derived_2)
 
     def test_hkdf_data_hmac_prf_rejected(self, p11_raw_session: Any) -> None:
-        """A non-hash prf mechanism (HMAC) must be cleanly rejected."""
+        """The PRF is named by its hash here too, not by an HMAC."""
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_DATA"):
             pytest.skip("CKM_HKDF_DATA not supported")
-
         base_key, _ = _create_hkdf_data_base_or_xfail(rs)
-        derived = 0
-        try:
-            try:
-                derived = _hkdf_data_derive(
-                    rs,
-                    base_key,
-                    b"salt-value",
-                    b"info-value",
-                    hash_mech=CKM_SHA256_HMAC,
-                )
-            except CkrAssertionError as exc:
-                classify_negative_rv(
-                    exc.rv,
-                    (CKR_MECHANISM_PARAM_INVALID,),
-                    label="CKM_HKDF_DATA C_DeriveKey with HMAC prf",
-                )
-            else:
-                classify_negative_rv(
-                    CKR_OK,
-                    (CKR_MECHANISM_PARAM_INVALID,),
-                    label="CKM_HKDF_DATA C_DeriveKey with HMAC prf",
-                )
-        finally:
-            destroy_quietly(rs.raw, rs.sh, base_key)
-            if derived:
-                destroy_quietly(rs.raw, rs.sh, derived)
+        _check_hmac_prf(rs, CKM_HKDF_DATA, base_key, partial(_hkdf_data_derive, rs, base_key))
 
 
-def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
-    """The PRF of CKM_HKDF_DERIVE is named by its hash (v3.2 section 6.62.2), not by an HMAC.
+def _check_hmac_prf(
+    rs: Any, mechanism: int, base_key: int, derive_with: Callable[..., int]
+) -> None:
+    """Refuse an HMAC in the place of the hash (v3.2 section 6.62.2). Destroys the base key.
 
     The standard does not say that the module must look at it, so one that takes the HMAC for
     its hash only deviates. Another value is wrong.
     """
-    rs = p11_raw_session
-    if not rs.has_mechanism("HKDF_DERIVE"):
-        pytest.skip("CKM_HKDF_DERIVE not supported")
-    salt, info, mechanism = b"salt-value", b"info-value", "CKM_HKDF_DERIVE"
-    label = f"{mechanism} C_DeriveKey with HMAC prf"
-    base_key, derived = _create_base_key(rs), 0
+    salt, info, name = b"salt-value", b"info-value", MECHANISM_NAMES[mechanism]
+    label = f"{name} C_DeriveKey with HMAC prf"
+    derived = 0
 
     def derive(hash_mech: int) -> int:
         nonlocal derived
         try:
-            key = _hkdf_derive(rs, base_key, salt, info, hash_mech=hash_mech)
+            key = derive_with(salt, info, hash_mech=hash_mech)
         except CkrAssertionError as exc:
             return exc.rv
         if derived:
@@ -998,7 +974,7 @@ def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
         return int(CKR_OK)
 
     try:
-        judge_valid_start(rs, derive(CKM_SHA256), "C_DeriveKey", CKM_HKDF_DERIVE)
+        judge_valid_start(rs, derive(CKM_SHA256), "C_DeriveKey", mechanism)
         rv = derive(CKM_SHA256_HMAC)
         if rv != CKR_OK:
             classify_negative_rv(
@@ -1006,7 +982,7 @@ def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
                 (CKR_MECHANISM_PARAM_INVALID,),
                 label=label,
                 operation="C_DeriveKey",
-                mechanism=mechanism,
+                mechanism=name,
             )
             return
         attrs = read_attributes(rs.raw, rs.sh, derived, [CKA_VALUE])
@@ -1021,16 +997,25 @@ def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
                 ),
                 label=label,
                 operation="C_DeriveKey",
-                mechanism=mechanism,
+                mechanism=name,
             )
         xfail_as(
             "honest_deviation",
             label=label,
             operation="C_DeriveKey",
-            mechanism=mechanism,
+            mechanism=name,
             summary=f"{label}: accepted, and taken for its hash",
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, base_key)
         if derived:
             destroy_quietly(rs.raw, rs.sh, derived)
+
+
+def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
+    """The PRF of CKM_HKDF_DERIVE is named by its hash, not by an HMAC."""
+    rs = p11_raw_session
+    if not rs.has_mechanism("HKDF_DERIVE"):
+        pytest.skip("CKM_HKDF_DERIVE not supported")
+    base_key = _create_base_key(rs)
+    _check_hmac_prf(rs, CKM_HKDF_DERIVE, base_key, partial(_hkdf_derive, rs, base_key))
