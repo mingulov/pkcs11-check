@@ -391,6 +391,35 @@ def _finish() -> None:
 # -- the processes that wait for others, and the command ------------------------------------
 
 
+def _python_is_a_launcher() -> bool:
+    """Whether ``sys.executable`` only starts the real interpreter and waits for it.
+
+    The python.exe of a virtual environment on Windows does. Whoever starts it knows only the
+    number of the launcher, which is the parent of the process that calls the module.
+    """
+    real = getattr(sys, "_base_executable", None) or sys.executable
+    return os.name == "nt" and os.path.normcase(real) != os.path.normcase(sys.executable)
+
+
+def _parent_in(path: Path) -> int | None:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None  # another thread has just made a line of it
+    complete = len(data) == ctypes.sizeof(_Page)
+    return _Page.from_buffer_copy(data).parent_pid if complete else None
+
+
+def _file_of(folder: Path, pid: int) -> tuple[Path | None, bool]:
+    """The file of the process ``pid``, and whether ``pid`` is only the launcher of it."""
+    files = list(folder.glob(f"{pid}-*{_SUFFIX}"))
+    behind = not files and _python_is_a_launcher()
+    if behind:
+        files = [path for path in folder.glob(f"*{_SUFFIX}") if _parent_in(path) == pid]
+    # An earlier process can have had the same number.
+    return max(files, key=lambda path: int(path.stem.partition("-")[2]), default=None), behind
+
+
 def note_end_of(process: subprocess.Popen[Any]) -> None:
     """Note how a process ended that this one has started and waited for."""
     note_end(getattr(process, "pid", None), getattr(process, "returncode", None))
@@ -402,13 +431,14 @@ def note_end(pid: int | None, exit_code: int | None) -> None:
     if not folder or pid is None or exit_code is None:
         return
     try:
-        files = list(Path(folder).glob(f"{pid}-*{_SUFFIX}"))
-        if not files:
+        path, launcher = _file_of(Path(folder), pid)
+        if path is None:
             return  # it did not call the module
-        # An earlier process can have had the same number.
-        newest = max(files, key=lambda path: int(path.stem.partition("-")[2]))
-        with open(newest, "r+b") as file:
-            for name, value in (("exit_code", exit_code), ("end_is_known", 1)):
+        facts = {"exit_code": exit_code, "end_is_known": 1}
+        if launcher:
+            facts["parent_pid"] = os.getpid()
+        with open(path, "r+b") as file:
+            for name, value in facts.items():
                 field = getattr(_Page, name)
                 file.seek(field.offset)
                 file.write(value.to_bytes(field.size, sys.byteorder, signed=value < 0))
@@ -552,7 +582,10 @@ def collect(*, everything: bool = False) -> int:
                     continue
                 line = json.dumps(_line(page)) + "\n"
                 if not everything:  # then the whole folder goes, also what is still in use
-                    path.unlink()
+                    try:
+                        path.unlink()
+                    except PermissionError:
+                        continue  # on Windows it is still in use, so its turn comes later
                 lines.append(line)
             except (OSError, ValueError) as error:
                 _warn(f"{path.name} cannot be read", error)

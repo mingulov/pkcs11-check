@@ -68,7 +68,7 @@ def _row_of(path: Path, body: str, **env: str) -> dict[str, Any]:
     child.communicate(timeout=60)
     process_log.note_end(child.pid, child.returncode)
     (row,) = _rows(path)
-    assert row["pid"] == child.pid
+    assert (row["pid"] == child.pid) is not process_log._python_is_a_launcher()
     return row
 
 
@@ -233,6 +233,42 @@ def test_a_process_nobody_waited_for_has_no_end(log: Path) -> None:
     assert row["end"] is None and row["finished"] is True
 
 
+@pytest.mark.skipif(process_log._python_is_a_launcher(), reason="here all others are such tests")
+def test_a_process_behind_a_launcher_gets_its_end_and_its_real_parent(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The python.exe of a virtual environment on Windows starts the real one and waits for it."""
+    launcher = "import subprocess, sys; sys.exit(subprocess.call([sys.executable, '-c', {!r}]))"
+    code = f"{_START}\ncall('C_GetInfo', None); sys.exit(4)"
+    child = subprocess.Popen([sys.executable, "-c", launcher.format(code)])
+    child.communicate(timeout=60)
+    process_log.note_end(child.pid, child.returncode)
+    assert process_log.collect() == 0  # on other systems it is a process that nobody waited for
+    monkeypatch.setattr(process_log, "_python_is_a_launcher", lambda: True)
+    folder = Path(os.environ[process_log.FOLDER_ENV])
+    (folder / f"1-1{process_log._SUFFIX}").touch()  # just being made
+    (folder / f"2-1{process_log._SUFFIX}").mkdir()  # cannot be read, like one that is gone
+    process_log.note_end(child.pid, child.returncode)
+    (folder / f"2-1{process_log._SUFFIX}").rmdir()
+    (row,) = _rows(log)
+    assert row["pid"] != child.pid and row["parent_pid"] == os.getpid()
+    assert row["end"] == {"exit_code": 4}
+
+
+def test_a_file_that_is_still_in_use_waits_for_the_next_time(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows, the process behind a launcher that was killed ends a little later."""
+    process_log.run("C_GetInfo", lambda *_: 0, (None,))
+    process_log.note_end(os.getpid(), 0)
+    with monkeypatch.context() as patch, warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        patch.setattr(Path, "unlink", lambda *_, **__: (_ for _ in ()).throw(PermissionError()))
+        assert process_log.collect() == 0
+    assert seen == []
+    assert process_log.collect() == 1 and len(_rows(log)) == 1
+
+
 def test_lines_are_added_while_the_run_goes_on(log: Path) -> None:
     for count in (1, 2):
         child = _child('call("C_GetInfo", None)')
@@ -335,7 +371,8 @@ def test_a_call_without_a_buffer_asks_for_the_length_only_if_it_gives_a_place_fo
 
 
 def test_a_long_name_costs_only_its_end(log: Path) -> None:
-    name = "test_ä.py::test_" + "ä" * 5000
+    # As the environment gives it, also where the system knows only ASCII.
+    name = os.fsdecode(("test_ä.py::test_" + "ä" * 5000).encode())
     row = _row_of(log, 'call("C_GetInfo", None)', PYTEST_CURRENT_TEST=f"{name} (call)")
     assert name.startswith(row["test"]) and len(row["test"]) >= 600
 
@@ -343,7 +380,8 @@ def test_a_long_name_costs_only_its_end(log: Path) -> None:
 def test_a_process_that_is_just_starting_is_left_alone(log: Path) -> None:
     starting = Path(os.environ[process_log.FOLDER_ENV], f"1-1{process_log._SUFFIX}")
     starting.touch()
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
         assert process_log.collect() == 0
         assert starting.exists() and _rows(log) == []
+    assert seen == []

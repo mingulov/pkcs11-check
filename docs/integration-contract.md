@@ -323,7 +323,7 @@ after a crash or a kill.
 
 | Field | Meaning |
 |---|---|
-| `pid`, `parent_pid` | process numbers; a system can give a number again later in the run |
+| `pid`, `parent_pid` | process numbers; a system can give a number again later in the run. In a virtual environment on Windows, a small launcher stands between the two; it is `parent_pid` only if `end` is null |
 | `program` | the Python module that the process runs, for example `pytest` |
 | `unit`, `worker`, `run_id` | the test target or part of the run, the worker with `--workers`, and the run; or `null` |
 | `test` | for a probe and its processes: the test that started them |
