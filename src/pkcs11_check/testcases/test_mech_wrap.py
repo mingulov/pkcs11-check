@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKM,
     CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
+    CKM_GOST28147_KEY_GEN,
     CKM_GOSTR3410_KEY_WRAP,
     CKM_KEY_WRAP_SET_OAEP,
     CKM_KIP_WRAP,
@@ -87,6 +88,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._gost_keys import gost_key
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
 from pkcs11_check.testcases._named_length import output_after_a_query
@@ -495,7 +497,7 @@ def _build_generic_cipher_wrap_key(rs: RawSession, entry: MechEntry, config: Mec
 
     key_type = config.key_type
     kt = int(key_type) if key_type is not None else 0
-    is_fixed = kt in FIXED_LENGTH_KEY_TYPES
+    is_fixed = config.keygen_recipe.style == "fixed_length" or kt in FIXED_LENGTH_KEY_TYPES
 
     attrs: dict[int, Any] = {
         CKA_KEY_TYPE: key_type,
@@ -511,6 +513,8 @@ def _build_generic_cipher_wrap_key(rs: RawSession, entry: MechEntry, config: Mec
         attrs = {CKA_VALUE_LEN: key_size // 8, **attrs}
 
     try:
+        if keygen_mech == CKM_GOST28147_KEY_GEN:
+            return gost_key(rs.raw, rs.sh, attrs)
         return gen_secret_key(rs.raw, rs.sh, keygen_mech, attrs)
     except AssertionError as exc:
         _xfail_wrap_runtime_reject(exc, entry, "wrapping-key generation")
