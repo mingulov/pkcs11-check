@@ -16,11 +16,18 @@ neither is a wrong result, and the time limit is left for a real hang.
 
 Runs by default: the workers only make temporary session keys, in a child
 process, so even a crash leaves nothing on the token.
+
+Two more cases take the module out of memory after ``C_Finalize``, as a program with plug-ins
+does. PKCS#11 does not speak about that, so only a crash or a hang is a failure. It is the usual
+fault of a module that leaves data with a clean-up function of its own in a thread: the thread
+calls it when it ends, and the function is no longer there.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -76,6 +83,10 @@ _FINALIZE_LISTED_RVS = frozenset(
     }
 )
 
+#: Settings of the GNU C library: it fills memory that is given back, and does not keep small
+#: blocks for the next request. A module that uses memory after it gave it back shows that then.
+SHOW_USE_OF_FREED_MEMORY = "glibc.malloc.perturb=165:glibc.malloc.tcache_count=0"
+
 _FINALIZE_RV_RE = re.compile(r"FINALIZE_RV=0x([0-9a-fA-F]{1,16})")
 
 
@@ -98,6 +109,10 @@ class ChildRecords:
     thread_timeout: list[str] = field(default_factory=list)
     still_alive: list[str] = field(default_factory=list)
     ok: bool = False
+    unload_enter: bool = False
+    unloaded: bool | None = None
+    loaded_again: bool = False
+    again_refused: str | None = None
     skip_cant_lock: bool = False
     skip_no_rng: list[str] = field(default_factory=list)
     setup_lines: list[str] = field(default_factory=list)
@@ -116,10 +131,14 @@ _MARKER_PREFIXES = (
     "FINALIZE_RV=",
     "THREAD_TIMEOUT:",
     "STILL_ALIVE:",
+    "UNLOADED:",
+    "AGAIN_REFUSED:",
     "SKIP_NO_RNG:",
     "SETUP_XFAIL:",
 )
-_MARKER_WHOLE_LINES = frozenset({"FINALIZE_ENTER", "OK", "SKIP_CANT_LOCK"})
+_MARKER_WHOLE_LINES = frozenset(
+    {"FINALIZE_ENTER", "UNLOAD_ENTER", "LOADED_AGAIN", "OK", "SKIP_CANT_LOCK"}
+)
 
 
 def _is_marker_line(line: str) -> bool:
@@ -165,6 +184,14 @@ def parse_child_records(stdout: str) -> ChildRecords:
             records.thread_timeout.append(line.removeprefix("THREAD_TIMEOUT:").strip())
         elif line.startswith("STILL_ALIVE:"):
             records.still_alive.append(line.removeprefix("STILL_ALIVE:").strip())
+        elif line == "UNLOAD_ENTER":
+            records.unload_enter = True
+        elif line.startswith("UNLOADED:"):
+            records.unloaded = line.removeprefix("UNLOADED:").strip() == "1"
+        elif line == "LOADED_AGAIN":
+            records.loaded_again = True
+        elif line.startswith("AGAIN_REFUSED:"):
+            records.again_refused = line.removeprefix("AGAIN_REFUSED:").strip()
         elif line == "OK":
             records.ok = True
         elif line == "SKIP_CANT_LOCK":
@@ -205,6 +232,15 @@ def crash_phase_from_records(records: ChildRecords) -> str:
     return "unknown"
 
 
+def _where_the_unload_was(records: ChildRecords) -> str:
+    """How far the child got with the unload, for the text about a crash."""
+    if not records.unload_enter:
+        return ""
+    if records.unloaded is None:
+        return ", while the module was unloaded"
+    return f", after the module was {'unloaded' if records.unloaded else 'closed'}"
+
+
 def check_child_completed(
     rc: int,
     stdout: str,
@@ -227,7 +263,7 @@ def check_child_completed(
         rc,
         stdout,
         stderr,
-        context=context,
+        context=f"{context}{_where_the_unload_was(records)}",
         observation=observation,
         already_attributed=positively_identified_stuck,
         crash_kind="lifecycle",
@@ -253,7 +289,7 @@ class OutcomeDecision:
 
 
 def _protocol_errors(
-    records: ChildRecords, *, workers: int, join_first: bool, throwaway: bool
+    records: ChildRecords, *, workers: int, join_first: bool, throwaway: bool, unload: bool
 ) -> tuple[list[str], int | None]:
     """Collect child-protocol violations (pure). Returns errors + parsed RV."""
     errors: list[str] = []
@@ -291,6 +327,13 @@ def _protocol_errors(
         errors.append(f"OK with {len(records.worker_done)} WORKER_DONE lines, requested {workers}")
     if records.ok and not records.finalize_rv_lines:
         errors.append("OK without FINALIZE_RV")
+    if records.ok and unload and finalize_rv == int(CKR_OK):
+        if not records.unload_enter or records.unloaded is None:
+            errors.append("OK without a report about the unload")
+        elif join_first and not (records.loaded_again or records.again_refused):
+            errors.append("OK without a report about the second load")
+    if records.unload_enter and not unload:
+        errors.append("UNLOAD_ENTER on a leg without an unload")
     failure_markers = bool(
         records.worker_failed
         or records.worker_crash
@@ -328,6 +371,7 @@ def decide_finalize_outcome(
     join_first: bool,
     throwaway: bool,
     context: str,
+    unload: bool = False,
 ) -> OutcomeDecision:
     """Decide the #116 verdict from parsed child records (pure).
 
@@ -338,7 +382,7 @@ def decide_finalize_outcome(
     rows never reach here: the shared gate raises first (crash precedence).
     """
     errors, finalize_rv = _protocol_errors(
-        records, workers=workers, join_first=join_first, throwaway=throwaway
+        records, workers=workers, join_first=join_first, throwaway=throwaway, unload=unload
     )
     if errors:
         return OutcomeDecision(
@@ -421,6 +465,12 @@ def decide_finalize_outcome(
         "token_kind": records.token_kind,
         "join_first": join_first,
     }
+    if finalize_rv == int(CKR_OK) and records.unloaded is False:
+        return OutcomeDecision(
+            outcome="skip",
+            summary=f"{context}: the module stays in memory after it was closed as often as it "
+            "was opened, so nothing was unloaded",
+        )
     if finalize_rv == int(CKR_OK):
         late = " (late join after the bound; bound miss recorded)" if records.thread_timeout else ""
         return OutcomeDecision(
@@ -567,12 +617,16 @@ def _run_finalize_case(
     join_first: bool,
     context: str,
     token: Callable[[], tuple[Any, int]] | None = None,
+    unload: bool = False,
 ) -> None:
     """Run one leg on the configured module: child, crash gate, verdict.
 
     A token that allows fewer sessions than the leg has threads runs it with as many
     threads as it allows. ``token`` gives the module and slot to read its limits from.
     """
+    # The user's own settings stay. Other C libraries do not read this variable.
+    ours = unload and sys.platform == "linux" and "GLIBC_TUNABLES" not in os.environ
+    env = {"GLIBC_TUNABLES": SHOW_USE_OF_FREED_MEMORY} if ours else {}
 
     def child(count: int) -> ProbeResult:
         return run_probe(
@@ -583,11 +637,13 @@ def _run_finalize_case(
                 "workers": count,
                 "join_first": join_first,
                 "throwaway": False,
+                **({"unload": True} if unload else {}),
             },
             pin=pin_from_config(p11_config),
             timeout=OUTER_BUDGET_SECONDS,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
+            env=env,
         )
 
     result = child(workers)
@@ -604,7 +660,12 @@ def _run_finalize_case(
         workers = fitting
         result = child(workers)
     _verdict_from_result(
-        result, workers=workers, join_first=join_first, throwaway=False, context=context
+        result,
+        workers=workers,
+        join_first=join_first,
+        throwaway=False,
+        context=context,
+        unload=unload,
     )
 
 
@@ -615,6 +676,7 @@ def _verdict_from_result(
     join_first: bool,
     throwaway: bool,
     context: str,
+    unload: bool = False,
 ) -> None:
     """Crash gate first, then records, then decision (the pinned order)."""
     records = parse_child_records(result.stdout)
@@ -628,11 +690,35 @@ def _verdict_from_result(
     )
     note_less_work(records, context=context)
     decision = decide_finalize_outcome(
-        records, workers=workers, join_first=join_first, throwaway=throwaway, context=context
+        records,
+        workers=workers,
+        join_first=join_first,
+        throwaway=throwaway,
+        context=context,
+        unload=unload,
     )
     if decision.outcome != "fail":
         judge_wanted_login(records, workers=workers, context=context)
+    if decision.outcome in ("pass", "skip") and records.again_refused is not None:
+        judge_second_load(records.again_refused, context=context)
     apply_finalize_decision(decision, context=context)
+
+
+def judge_second_load(refused: str, *, context: str) -> None:
+    """Judge a module that does not work when it is loaded again, by the common rules."""
+    function, _, why = refused.partition(":")
+    if function == "load":
+        xfail_as(
+            "not_operational",
+            label=f"{context}: load again",
+            summary=f"{context}: the module cannot be loaded again after it was unloaded: {why}",
+        )
+    rv = int(why, 16)
+    raise CkrAssertionError(
+        f"{context}: {function} returned {ckr_name(rv)} when the module was loaded again",
+        rv,
+        function,
+    )
 
 
 def _token(request: pytest.FixtureRequest, p11_config: Any) -> Callable[[], tuple[Any, int]]:
@@ -684,6 +770,22 @@ class TestFinalizeLiveThreads:
         )
 
 
+class TestUnloadAfterFinalize:
+    """The module leaves the memory after C_Finalize. One thread has used it."""
+
+    def test_unload_and_load_again(self, p11_config: Any) -> None:
+        """The thread ends first. The module is then loaded again and has to work."""
+        _run_finalize_case(
+            p11_config, workers=1, join_first=True, context="unload:load-again", unload=True
+        )
+
+    def test_unload_with_an_idle_thread(self, p11_config: Any) -> None:
+        """The thread ends after the unload. It makes no more calls."""
+        _run_finalize_case(
+            p11_config, workers=1, join_first=False, context="unload:idle-thread", unload=True
+        )
+
+
 __all__ = [
     "JOIN_BOUND_SECONDS",
     "N4_WORKERS",
@@ -692,6 +794,7 @@ __all__ = [
     "ChildRecords",
     "OutcomeDecision",
     "TestFinalizeLiveThreads",
+    "TestUnloadAfterFinalize",
     "apply_finalize_decision",
     "check_child_completed",
     "crash_phase_from_records",

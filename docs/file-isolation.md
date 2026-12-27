@@ -377,6 +377,29 @@ Use `none` when:
 - you trust the backend not to crash the pytest process
 - you are debugging runner overhead rather than backend stability
 
+## The module leaves the memory
+
+A program with plug-ins loads a module, uses it and takes it out of memory again. A module can crash
+there although all its functions work: a thread of the module still runs, or data that the module left
+in a thread has a clean-up function that is no longer there. So each test process does the same. After
+its last test it calls `C_Finalize`, writes all results, and then closes the module as often as it
+opened it.
+
+If the process dies there, the results of its tests stay. The report gets one crash for the file, with
+the text "while the module was unloaded" or "after the module was unloaded", and the run fails. The
+other test processes of the run then do not unload the module, so the same fault is not reported for
+every file.
+
+- A module may keep itself in memory, and the musl C library (Alpine Linux) never takes one out. Then
+  this step does nothing.
+- With `--isolation none`, or when you start pytest yourself, the module stays loaded.
+- If `C_Finalize` failed, the module stays loaded too. That failure has a finding of its own.
+- `P11TEST_UNLOAD_MODULE=false`, or `unload_module = false` in `pkcs11_check.toml`, switches it off.
+
+`test_finalize_live_threads.py` has two tests of the same step in every mode: one loads the module
+again and uses it, the other one ends a thread that had used the module after the unload. They are
+skipped if the module stays in memory.
+
 ## Environment Variables For Isolation Mode
 
 The isolation mode and related options are ordinary settings: an option wins over the

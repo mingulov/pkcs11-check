@@ -395,6 +395,14 @@ def _classification_termination_kind(
     return "exit"
 
 
+_CLOSING_TEXTS = {
+    "C_Finalize": "in C_Finalize",
+    "unload": "while the module was unloaded",
+    "unloaded": "after the module was unloaded",
+    "exit": "while the process ended",
+}
+
+
 def _termination_summary(
     kind: str,
     target: str,
@@ -412,11 +420,13 @@ def _termination_summary(
         value = termination.get(key) if termination is not None else None
         return value if isinstance(value, int) else None
 
+    where = _CLOSING_TEXTS.get(str((observation or {}).get("closing")))
     if kind == "timeout" and observation is not None and observation.get("after_tests") is True:
         return (
             f"{target}: process timed out while it closed, after its last test had ended "
-            "(C_Finalize, library unload or process exit did not return)"
+            f"({where or 'C_Finalize, library unload or process exit did not return'})"
         )
+    closing = f" {where}, after its last test had ended" if where else ""
     if kind == "timeout":
         return (
             f"{target}: process timed out without completing -- completion and "
@@ -427,11 +437,11 @@ def _termination_summary(
         if not isinstance(name, str) or not name:
             fallback = _obs_int("raw_code") if termination is not None else returncode
             name = _crash_detail_name(fallback)
-        return f"{target}: process crashed with {name}"
+        return f"{target}: process crashed with {name}{closing}"
     if kind == "exception":
         status = _obs_int("windows_status")
         name = _crash_detail_name(status if status is not None else returncode)
-        return f"{target}: process crashed with Windows exception {name}"
+        return f"{target}: process crashed with Windows exception {name}{closing}"
     if kind == "abrupt_exit":
         raw = _obs_int("raw_code")
         code = raw if raw is not None else returncode

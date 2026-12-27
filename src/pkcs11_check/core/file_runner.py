@@ -498,6 +498,7 @@ from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
     after_tests,
+    closing_step,
     progress_file_for,
     read_progress,
     running_test,
@@ -516,7 +517,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
-from pkcs11_check.core.crash_codes import is_crash_returncode
+from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
@@ -1339,7 +1340,8 @@ def _setup_counters_durability(
     None runs the barrier here (the fallback for programmatic
     callers).
     """
-    global _ACTIVE_COUNTERS_DIR
+    global _ACTIVE_COUNTERS_DIR, _unload_failed
+    _unload_failed = False
     env_dir = env.get(COUNTERS_DIR_ENV, "").strip()
     stored_dir = (
         getattr(previous_state, "counters_dir", None) if previous_state is not None else None
@@ -2082,8 +2084,11 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
-    if timed_out and (progress := env.get(PROGRESS_ENV)) and after_tests(Path(progress)):
-        observation["after_tests"] = True
+    if progress := env.get(PROGRESS_ENV):
+        if timed_out and after_tests(Path(progress)):
+            observation["after_tests"] = True
+        if step := closing_step(Path(progress)):
+            observation["closing"] = step
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
         stdout,
@@ -2268,6 +2273,49 @@ def _status_of_process(state: FileRunState, unit: str, returncode: int) -> str:
     return _status_from_returncode(returncode)
 
 
+_DEATHS = frozenset({"signal", "exception", "abrupt_exit", "timeout"})
+
+_UNLOAD_ENV = "P11TEST_UNLOAD_MODULE"
+
+#: The unload of the module ended a test process of this run. It would end all others too, so
+#: they do without it: one finding says it, and the results of the other files stay clean.
+_unload_failed = False
+
+
+def _say_beside_the_output(text: str, lane: WorkerLane | None) -> None:
+    """Write a line of our own between the lines of a test process."""
+    with suppress(OSError, ValueError):  # our own output is closed or full
+        if lane is not None:
+            lane.write(text.encode())
+        else:
+            sys.stderr.write(text)
+            sys.stderr.flush()
+
+
+def _note_failed_unload(observation: Mapping[str, object], returncode: int) -> str:
+    """Remember that the module does not survive its unload, and say so. Return the text."""
+    global _unload_failed
+    _unload_failed = True
+    termination = _termination(observation)
+    if _observation_claims_timeout(observation):
+        ended = "did not return"
+    elif termination.get("kind") == "abrupt_exit":
+        ended = f"ended the process with exit code {returncode}"
+    else:
+        ended = f"crashed with {termination.get('signal_name') or crash_detail_name(returncode)}"
+    when = "while" if observation.get("closing") == "unload" else "after"
+    text = f"The module {ended} {when} it was unloaded, at the end of a test process."
+    return text
+
+
+def _died_while_closing(state: FileRunState, unit: str) -> bool:
+    """Whether the unit's last process died after its last test: nothing is left to try again."""
+    for process in reversed(state.process_observations):
+        if process.get("target") == unit:
+            return "closing" in process
+    return False
+
+
 def _run_outer_tee(
     cmd: list[str],
     *,
@@ -2299,6 +2347,8 @@ def _run_outer_tee(
     # fingerprint _escalation rebuilds after confirmation, making
     # the attempt unresumable, and can reach later discovery.
     env = dict(env)
+    if _unload_failed:
+        env[_UNLOAD_ENV] = "false"
     env.update(_counters_child_env(state, env, target, role))
     # CI4: planned-shard per-child allowlist scope (see ContextVar below).
     _shard_binding_ctx = _SHARD_BINDING_CTX.get()
@@ -2356,12 +2406,7 @@ def _run_outer_tee(
         test = running_test(iter_report_log_records(report_path)) or target
         notice = f"\n=== pkcs11-check: per-test timeout expired in {test} ===\n"
         captured_stderr += notice
-        with suppress(OSError, ValueError):  # our own output is closed or full
-            if lane is not None:
-                lane.write(notice.encode())
-            else:
-                sys.stderr.write(notice)
-                sys.stderr.flush()
+        _say_beside_the_output(notice, lane)
     if len(tee_result) > 3 and isinstance(tee_result[3], dict):
         # A provided verdict (mock oracle or real tee observation) is trusted.
         observation = tee_result[3]
@@ -2391,6 +2436,14 @@ def _run_outer_tee(
         captured_stderr = (
             f"The module ended the test process with exit code {returncode}"
             f"{f' in {culprit}' if culprit else ''}.\n{captured_stderr}"
+        )
+    if _termination(observation).get("kind") not in _DEATHS:
+        observation.pop("closing", None)  # an ordinary end
+    if observation.get("closing") in ("unload", "unloaded"):
+        notice = _note_failed_unload(observation, returncode)
+        captured_stderr = f"{notice}\n{captured_stderr}"
+        _say_beside_the_output(
+            f"{notice} The other test processes of this run do not unload it.\n", lane
         )
     _append_process_observation(
         state,
@@ -5221,8 +5274,9 @@ def _run_isolated_pytest_units_impl(
                 died = how_it_died(status, returncode)
                 if status == "crashed":
                     # A kill from outside says nothing about how this file runs next time.
+                    closing = _died_while_closing(state, unit)
                     _promote_crashing_unit(
-                        policy_file if died == "crashed" else None,
+                        policy_file if died == "crashed" and not closing else None,
                         pytest_args,
                         env,
                         unit,
@@ -5233,6 +5287,7 @@ def _run_isolated_pytest_units_impl(
                     if (
                         granularity == "mixed"
                         and unit_granularity == "file"
+                        and not closing
                         and not stop_profile_user
                         and not stop_on_failure
                     ):

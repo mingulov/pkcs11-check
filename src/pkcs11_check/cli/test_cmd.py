@@ -6203,6 +6203,7 @@ def test_command(
             "disabled_baseline_sha256": _disabled_digest,
             "max_sessions": int(settings.max_sessions),
             "watch_memory": bool(settings.watch_memory),
+            "unload_module": bool(settings.unload_module),
             "stress_seconds": int(settings.stress_seconds),
             "idle_seconds": int(settings.idle_seconds),
             "lost_connection_cmd": settings.lost_connection_cmd,

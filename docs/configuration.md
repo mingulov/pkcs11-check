@@ -174,6 +174,12 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 |---|---|---|---|---|
 | `watch_memory` | `P11TEST_WATCH_MEMORY` | `true` | env > TOML | On Linux the data of each call stands next to pages that nobody may touch, so a module that reads or writes beside one, or uses one after the call, is found. On macOS and Windows none of that is looked for, and the end of the run says so. On every system an output buffer has a pattern in it before the call, so output that is reported and was not written is found. See [Reads beside a buffer](probe-soundness.md#reads-beside-a-buffer-pages-that-nobody-may-touch). |
 
+## Unloading the module
+
+| Setting | Env | Default | Layers | Meaning |
+|---|---|---|---|---|
+| `unload_module` | `P11TEST_UNLOAD_MODULE` | `true` | env > TOML | Each test process takes the module out of memory after its last test and `C_Finalize`, as a program with plug-ins does. See [The module leaves the memory](file-isolation.md#the-module-leaves-the-memory). |
+
 ## Output and diagnostics
 
 | Setting | Env | Default | Layers | Meaning |

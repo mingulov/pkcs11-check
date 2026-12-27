@@ -1,7 +1,9 @@
-"""Platform helpers for the raw ctypes layer (Windows DLL search path)."""
+"""Platform helpers for the raw ctypes layer (Windows DLL search path, unloading)."""
 
 from __future__ import annotations
 
+import _ctypes
+import ctypes
 import os
 import sys
 
@@ -19,3 +21,25 @@ def windows_dll_directory(lib_path: str) -> str | None:
         return None
     directory = os.path.dirname(os.path.abspath(lib_path))
     return directory if directory and os.path.isdir(directory) else None
+
+
+def close_library(handle: int) -> None:
+    """Give back one reference to a library that ``ctypes.CDLL`` took."""
+    if sys.platform == "win32":
+        _ctypes.FreeLibrary(handle)
+    else:
+        _ctypes.dlclose(handle)
+
+
+def is_library_loaded(path: str) -> bool:
+    """Whether the library at ``path`` is in this process. Does not load it."""
+    if sys.platform == "win32":
+        find = ctypes.WinDLL("kernel32", use_last_error=True).GetModuleHandleW
+        find.argtypes, find.restype = [ctypes.c_wchar_p], ctypes.c_void_p
+        return bool(find(path))
+    try:
+        handle = _ctypes.dlopen(path, os.RTLD_NOW | os.RTLD_NOLOAD)
+    except OSError:
+        return False
+    _ctypes.dlclose(handle)
+    return True

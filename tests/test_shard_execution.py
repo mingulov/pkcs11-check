@@ -141,6 +141,7 @@ def _effective(**overrides):
         "rv_trace_compact": None,
         "max_sessions": 1,
         "watch_memory": True,
+        "unload_module": True,
         "stress_seconds": 0,
         "idle_seconds": 0,
         "lost_connection_cmd": None,

@@ -71,6 +71,11 @@ _P11_MODULE: pytest.StashKey[Any] = pytest.StashKey()
 # normal-teardown C_Finalize must run at most once per process.
 _TEARDOWN_FINALIZED: pytest.StashKey[bool] = pytest.StashKey()
 
+# The setting unload_module, and whether the last C_Finalize worked: then the test process takes
+# the module out of memory when pytest has finished.
+_UNLOAD_WANTED: pytest.StashKey[bool] = pytest.StashKey()
+_MAY_UNLOAD: pytest.StashKey[bool] = pytest.StashKey()
+
 # Per-item cursor/pending state for phase-exact classification transport. The global
 # collector is intentionally shared with testcase helpers, while these keys preserve
 # which observations belong to setup/call/teardown and carry setup observations to
