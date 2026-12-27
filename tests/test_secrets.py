@@ -145,6 +145,19 @@ def test_fingerprint_env_redacts_wrap_key_value() -> None:
     assert snapshot == {"P11TEST_WRAP_KEY_VALUE": "<set>"}
 
 
+@pytest.mark.parametrize(
+    "name", ["PKCS11_PIN", "PKCS11_USER_PIN", "PKCS11_PROXY_PASSWORD", "P11TEST_EXTRA_SECRET"]
+)
+def test_a_state_file_keeps_no_secret_of_another_tool(name: str) -> None:
+    """The prefixes also fit variables that pkcs11-check does not know."""
+    from pkcs11_check.core._run_state import _fingerprint_env
+
+    assert _fingerprint_env({name: "4711"}) == {name: "<set>"}
+    assert _fingerprint_env({name: ""}) == {name: "<unset>"}
+    others = {"PKCS11_SPINLOCK": "on", "PKCS11_PIN_FILE": "/run/pin", "P11TEST_SLOT": "3"}
+    assert _fingerprint_env(others) == others
+
+
 def test_kek_bytes_unwraps_secret_and_plain() -> None:
     """Provisioning accepts SecretStr or plain hex (doubles use plain str)."""
     from pydantic import SecretStr

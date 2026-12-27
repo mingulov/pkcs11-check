@@ -207,6 +207,9 @@ _REDACTED_ENV_KEYS = {
     "P11TEST_WRAP_KEY_VALUE",
 }
 
+#: Ends of names whose values are secrets, also of variables that another tool reads.
+_SECRET_NAME_ENDS = ("PIN", "PASSWORD", "PASSPHRASE", "SECRET", "KEY_VALUE")
+
 # The --isolation flag value rides os.environ from test_cmd to the runner (fw#73):
 # it matches the PKCS11_ fingerprint prefix but is a plumbing detail, not run
 # configuration. Ignored on both fingerprints so start/mid-run/pre-fw#73
@@ -814,7 +817,7 @@ def _fingerprint_env(
         if key in ignored_keys:
             continue
         if key in keys or key.startswith(prefixes):
-            if key in _REDACTED_ENV_KEYS:
+            if key in _REDACTED_ENV_KEYS or key.upper().endswith(_SECRET_NAME_ENDS):
                 snapshot[key] = "<set>" if env[key] else "<unset>"
             elif key == OTHER_SLOT_ENV and not env[key].isdigit():
                 # A URI: the file must tell two of them apart without a serial number.
