@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._named_length import fail_if_own_size_refused
 from pkcs11_check.testcases._oaep import Oaep, oaep_decrypt, oaep_encrypt, with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._rsa_range import make_below_every_modulus
@@ -297,6 +298,9 @@ class TestRSAOAEPCrossVerify:
                 )
             out_buf = (ctypes.c_ubyte * out_len.value)()
             rv = rs.raw.C_Decrypt(rs.sh, in_buf, len(ct), out_buf, byref(out_len))
+            fail_if_own_size_refused(
+                rv, len(out_buf), "C_Decrypt", label=label, mechanism="CKM_RSA_PKCS_OAEP"
+            )
             if rv != CKR_OK:
                 fail_if_code_calls_invalid(
                     rv, "C_Decrypt", label=label, mechanism="CKM_RSA_PKCS_OAEP"

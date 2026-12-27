@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SIGN_RECOVER,
     CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -68,6 +69,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._named_length import OWN_SIZE_REFUSED
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -162,6 +164,8 @@ def _ckr_records(stdout: str, context: str) -> tuple[list[Classification], bool,
         if is_undefined_ckr(rv):
             reason, kind = "self_contradiction", "metadata"
             what = f"returned the undefined CK_RV {ckr_name(rv)}"
+        elif rv == CKR_BUFFER_TOO_SMALL and operation in ("SignRecover", "VerifyRecover"):
+            reason, kind, what = "self_contradiction", "metadata", OWN_SIZE_REFUSED
         else:
             reason, kind = "not_operational", "crypto"
             what = f"is not operational ({refusal_name(rv)})"
