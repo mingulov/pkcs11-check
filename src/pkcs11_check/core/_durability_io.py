@@ -16,6 +16,7 @@ import errno
 import hashlib
 import json
 import os
+import signal
 import stat
 import sys
 import time
@@ -458,12 +459,14 @@ def _pinning_backend() -> str | None:
     """Incarnation-pinning backend for this platform (#88R31-RF1).
 
     ``"pidfd"`` on Linux, ``"handle"`` on win32, None elsewhere
-    (macOS). A single dispatch point so tests can simulate backends
+    (macOS, and a Python without it). A single dispatch point so tests can simulate backends
     by patching this one module attribute instead of process-global
     state (``sys.platform``/``os``).
     """
     if sys.platform.startswith("linux"):
-        return "pidfd"
+        # Python has these only if it was built with the headers of Linux 5.3 or newer.
+        both = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
+        return "pidfd" if both else None
     if sys.platform == "win32":
         return "handle"
     return None
