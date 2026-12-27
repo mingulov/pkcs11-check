@@ -67,6 +67,9 @@ def test_the_code_for_it_passes(monkeypatch: pytest.MonkeyPatch, name: str, curv
 def test_a_key_fails(monkeypatch: pytest.MonkeyPatch, name: str, curve: str) -> None:
     with pytest.raises(pytest.fail.Exception):
         _run(monkeypatch, name, curve, 0, 0)
+    (record,) = classification.get_records()
+    # A bad request was served; no rule about an attribute or a permission was broken.
+    assert (record.kind, record.severity) == ("metadata", "HIGH")
 
 
 @pytest.mark.parametrize(("name", "curve"), _FOREIGN)
