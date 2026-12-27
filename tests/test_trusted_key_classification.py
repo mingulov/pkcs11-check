@@ -165,7 +165,7 @@ def test_refused_wrapping_is_no_verdict_on_unwrapping() -> None:
         _run("wrap_refused", "unwrap")
     (record,) = C.get_records()
     assert record.operation == "C_WrapKey"
-    assert "CKA_TRUSTED was not tested for C_UnwrapKey" in str(record.summary)
+    assert "C_UnwrapKey was not tested" in str(record.summary)
 
 
 @pytest.mark.parametrize(

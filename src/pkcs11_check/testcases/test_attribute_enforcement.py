@@ -15,12 +15,19 @@ import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification
-from pkcs11_check.classification import fail_as
-from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.classification import (
+    fail_as,
+    xfail_as,
+)
+from pkcs11_check.raw.pack import (
+    mech_bytes,
+    mech_simple,
+)
 from pkcs11_check.raw.recipes import (
     _cancel_operation,
     create_object,
     destroy_quietly,
+    encrypt_single,
     read_attributes,
     set_attributes,
     sign_single,
@@ -48,8 +55,11 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_START_DATE,
     CKA_TOKEN,
+    CKF_ENCRYPT,
     CKF_SIGN,
     CKK_AES,
+    CKM_AES_CBC,
+    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_DES3_KEY_GEN,
     CKM_RSA_PKCS,
@@ -61,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
@@ -92,6 +103,7 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
     xfail_if_known_ckr,
 )
+from pkcs11_check.testcases.test_access_levels import _classify_operation_unavailable, _key_maker
 
 pytestmark = [pytest.mark.security]
 
@@ -1326,6 +1338,86 @@ class TestCheckValue:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+    @pytest.mark.parametrize("way", ["generate", "unwrap", "derive", "encapsulate", "decapsulate"])
+    def test_check_value_by_function(self, p11_raw_session: Any, way: str) -> None:
+        """The check value fits the key, whichever function made it (v3.2 section 6.10.2).
+
+        It is "the first three bytes of the ECB encryption of a single block of null (0x00)
+        bytes". The key itself encrypts that block, so its value need not be readable. CBC with
+        an IV of zeros gives the same block.
+        """
+        rs = p11_raw_session
+        block = bytes(16)
+        param: dict[str, Any] = {}
+        if rs.has_mechanism_flag("AES_ECB", int(CKF_ENCRYPT)):
+            cipher = CKM_AES_ECB
+        elif rs.has_mechanism_flag("AES_CBC", int(CKF_ENCRYPT)):
+            cipher, param = CKM_AES_CBC, {"mech_param": mech_bytes(CKM_AES_CBC, block)}
+        else:
+            pytest.skip("the token offers neither CKM_AES_ECB nor CKM_AES_CBC to compare with")
+        with _key_maker(rs, way) as (make, operation, mechanism):
+            label = f"CKA_CHECK_VALUE of an AES key from {operation}"
+            try:
+                key = make({CKA_ENCRYPT: True})
+            except CkrAssertionError as exc:
+                if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                    pytest.skip(f"{operation} is not supported")
+                _classify_operation_unavailable(
+                    exc, label=f"{label}: no key", operation=operation, mechanism=mechanism
+                )
+                raise
+            try:
+                value = attr_or_record(
+                    read_attributes(rs.raw, rs.sh, key, [CKA_CHECK_VALUE], verify_delivery=True),
+                    CKA_CHECK_VALUE,
+                    label=label,
+                    kind="metadata",
+                    inherit_mechanism=False,
+                    optional_if_absent=True,
+                    strict_delivery=True,
+                )
+                if value is MISSING_ATTRIBUTE:
+                    pytest.skip("CKA_CHECK_VALUE is not supported")
+                    return
+                if value == b"":
+                    # Section 4.11: an application can ask for a key without one. Nobody did here.
+                    xfail_as(
+                        "honest_deviation",
+                        kind="metadata",
+                        label=label,
+                        operation=operation,
+                        mechanism=mechanism,
+                        inherit_mechanism=False,
+                        summary=f"{label} is empty, although nobody asked for that",
+                    )
+                if not isinstance(value, bytes) or len(value) != 3:
+                    classification.raise_for_record(
+                        _record_malformed_attribute(
+                            value,
+                            attr=CKA_CHECK_VALUE,
+                            label=label,
+                            expected="three-byte bytes",
+                            producer_operation=operation,
+                            producer_mechanism=mechanism,
+                        )
+                    )
+                right = encrypt_single(rs.raw, rs.sh, key, cipher, block, **param)[:3]
+                if value != right:
+                    fail_as(
+                        "self_contradiction",
+                        kind="crypto",
+                        label=label,
+                        operation=operation,
+                        mechanism=mechanism,
+                        inherit_mechanism=False,
+                        expected=right.hex(),
+                        actual=value.hex(),
+                        summary=f"{label} does not fit the key: a block of zeros encrypted with "
+                        f"it begins with {right.hex()}, not with {value.hex()}",
+                    )
+            finally:
+                destroy_quietly(rs.raw, rs.sh, key)
 
     def test_supplied_check_value_must_match(self, p11_raw_session: Any) -> None:
         """An import takes the right CKA_CHECK_VALUE and refuses a wrong one.

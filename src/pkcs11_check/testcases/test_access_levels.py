@@ -1051,6 +1051,13 @@ def _key_maker(
             skip_unless_create_object_supported(rs)
             attrs[CKA_VALUE] = bytes(range(16))
             yield lambda extra: create_object(rs.raw, rs.sh, attrs | extra), "C_CreateObject", None
+        elif way == "generate":
+            own = {CKA_TOKEN: False}
+            yield (
+                lambda extra: _gen_access_aes_key(rs, rs.sh, attrs=own | extra),
+                "C_GenerateKey",
+                "CKM_AES_KEY_GEN",
+            )
         elif way == "copy":
             source = setup_key(CKA_WRAP)
             yield (
@@ -1074,7 +1081,7 @@ def _key_maker(
             except CkrAssertionError as exc:
                 _classify_operation_unavailable(
                     exc,
-                    label="CKA_TRUSTED was not tested for C_UnwrapKey: wrapping of the key",
+                    label="C_UnwrapKey was not tested: wrapping of the key",
                     operation="C_WrapKey",
                     mechanism=f"CKM_{name}",
                 )
@@ -1133,7 +1140,7 @@ def _key_maker(
                         CKK_GENERIC_SECRET,
                         bytes(range(32)),
                         attrs=derive_attrs,
-                        purpose="CKA_TRUSTED was not tested for C_DeriveKey: HKDF base key import",
+                        purpose="C_DeriveKey was not tested: HKDF base key import",
                     ),
                     key_type=CKK_GENERIC_SECRET,
                     size=32,
