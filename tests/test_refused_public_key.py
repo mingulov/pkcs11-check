@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_PUBLIC_KEY_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_VENDOR_DEFINED,
@@ -85,10 +86,15 @@ def test_acvp_key_verification(monkeypatch: pytest.MonkeyPatch, step: str) -> No
     assert outcome(lambda: _keyver(monkeypatch, step, good=True)) == "fail"
 
 
-def _cctv(monkeypatch: pytest.MonkeyPatch, step: str, flags: list[str]) -> None:
+def _cctv(
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    flags: list[str],
+    code: int = int(CKR_PUBLIC_KEY_INVALID),
+) -> None:
     monkeypatch.setattr(cctv, "_der_point", {"ed25519": False})
     monkeypatch.setattr(cctv, "destroy_quietly", lambda *_a: None)
-    importer, verifier = refuse("C_CreateObject"), refuse("C_VerifyInit")
+    importer, verifier = refuse("C_CreateObject", code), refuse("C_VerifyInit", code)
     if step == "C_VerifyInit":
         importer = lambda *_a, **_k: 1  # noqa: E731
     monkeypatch.setattr(cctv, "provision_public_key", importer)
@@ -103,6 +109,15 @@ def test_cctv_keys(monkeypatch: pytest.MonkeyPatch, step: str, flag: str) -> Non
     """The validation of X9.62 multiplies the point by the order of the group."""
     assert outcome(lambda: _cctv(monkeypatch, step, [flag])) == "pass"
     assert outcome(lambda: _cctv(monkeypatch, step, [])) == "fail"
+
+
+@pytest.mark.parametrize("flag", ["low_order_A", "non_canonical_A", "low_order_component_A"])
+def test_cctv_keys_with_the_other_code_of_a_refused_key(
+    monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    code = int(CKR_ATTRIBUTE_VALUE_INVALID)
+    assert outcome(lambda: _cctv(monkeypatch, "C_CreateObject", [flag], code)) == "pass"
+    assert outcome(lambda: _cctv(monkeypatch, "C_CreateObject", [], code)) == "xfail"
 
 
 def _derive(monkeypatch: pytest.MonkeyPatch, module: Any, result: str, code: int) -> None:
@@ -234,6 +249,23 @@ def test_an_ml_dsa_key_of_a_wrong_length_may_be_refused(monkeypatch: pytest.Monk
     )
     for vec_id, vec in rows:
         mldsa.test_mldsa_verify(SESSION, vec_id, vec)
+
+
+@pytest.mark.parametrize("length", [255, 256])
+def test_an_ml_dsa_context_that_is_too_long_is_a_wrong_parameter(
+    monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    """FIPS 204 has at most 255 bytes, so C_VerifyInit can refuse the parameter."""
+    refusal = refuse("C_VerifyInit", int(CKR_MECHANISM_PARAM_INVALID))
+    for importer in ("import_pqc_public_key", "create_object"):
+        monkeypatch.setattr(mldsa, importer, lambda *_a, **_k: 7)
+    monkeypatch.setattr(mldsa, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(mldsa, "verify_single", refusal)
+    group = {"publicKey": "00" * 1312}
+    vec = {"_group": group, "msg": "00", "ctx": "00" * length, "sig": "00", "_param_set": 1}
+    vec |= {"result": "invalid", "flags": [], "tcId": 1}
+    got = outcome(lambda: mldsa.test_mldsa_verify(SESSION, "tc1", vec))
+    assert (got == "pass") is (length > 255)
 
 
 def test_such_an_ml_dsa_key_may_also_be_refused_at_the_start(

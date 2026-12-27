@@ -385,7 +385,7 @@ _accepted_finalize_reserved = _honest_deviation(
     label="C_Finalize non-NULL pReserved accepted",
     operation="C_Finalize",
     summary=(
-        "Module accepts non-NULL pReserved in C_Finalize (returns CKR_OK); spec §11.4 "
+        "Module accepts non-NULL pReserved in C_Finalize (returns CKR_OK); spec §5.4.2 "
         "requires CKR_ARGUMENTS_BAD. Non-compliant but not security-impacting "
         "(reserved field carries no caller data)."
     ),
@@ -416,7 +416,7 @@ _partial_result = _negative_result_factory(
 )
 _finalize_reserved_result = _negative_result_factory(
     expected=(CKR_ARGUMENTS_BAD,),
-    label="C_Finalize with a non-NULL pReserved field (spec §11.4)",
+    label="C_Finalize with a non-NULL pReserved field (spec §5.4.2)",
     accepted=_accepted_finalize_reserved,
     operation="C_Finalize",
 )
@@ -588,7 +588,7 @@ class TestFinalizeArgs:
     def test_finalize_reserved_non_null(self, p11_config: Any) -> None:
         """`C_Finalize(pReserved != NULL)` should return CKR_ARGUMENTS_BAD.
 
-        PKCS#11 v3.2 §11.4 specifies that `pReserved` must be NULL; any non-NULL
+        PKCS#11 v3.2 §5.4.2 specifies that `pReserved` must be NULL; any non-NULL
         value must cause C_Finalize to return CKR_ARGUMENTS_BAD.  Some modules
         ignore the reserved field and return CKR_OK — lenient but not
         security-impacting (the field carries no caller-supplied data that could

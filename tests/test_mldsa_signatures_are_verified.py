@@ -361,7 +361,7 @@ def test_a_key_of_a_wrong_length_does_not_blame_the_signature(
 def test_the_message_representative_of_a_pre_hash_signature() -> None:
     """The host computes mu, so that it can verify the pre-hash signatures of the data."""
     rows = [row for _id, row in test_acvp_mldsa._SIGGEN_VECTORS if row["pre_hash"] == "preHash"]
-    assert len(rows) == 78
+    assert len(rows) >= 70  # NIST changes the number with a new version of the files
     assert len({row["hash_alg"] for row in rows}) == 10
     for row in rows:
         mu = test_acvp_mldsa.mldsa_prehash_mu(
