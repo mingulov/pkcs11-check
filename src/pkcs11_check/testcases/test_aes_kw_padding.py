@@ -14,7 +14,7 @@ from typing import Any, NoReturn
 import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, x25519
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, encode_dss_signature
 from cryptography.hazmat.primitives.keywrap import (
     InvalidUnwrap,
@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.keywrap import (
 )
 
 from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.raw.der import _der_decode_length, _der_encode_length
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import attr_bytes, mech_ecdh, mech_simple
@@ -410,7 +411,40 @@ _EC_KEY = ec.derive_private_key(int.from_bytes(bytes(range(1, 33)), "big"), ec.S
 _EC_PKCS8 = _EC_KEY.private_bytes(
     serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
 )
+
+
+def _sequence(content: bytes) -> bytes:
+    return b"\x30" + _der_encode_length(len(content)) + content
+
+
+def _with_attributes(pkcs8: bytes) -> bytes:
+    """The same key with the optional attributes of PrivateKeyInfo: one friendlyName."""
+    name = bytes.fromhex("06092a864886f70d010914") + b"\x31\x08\x1e\x06\0k\0e\0y"
+    content = pkcs8[len(pkcs8) - _der_decode_length(pkcs8, 1)[0] :]
+    attributes = _sequence(name)
+    return _sequence(content + b"\xa0" + _der_encode_length(len(attributes)) + attributes)
+
+
+def _without_public_key() -> bytes:
+    """The same key as an ECPrivateKey of version and private value only (RFC 5915)."""
+    parameters = _sequence(
+        bytes.fromhex("06072a8648ce3d0201") + encode_named_curve_parameters("secp256r1")
+    )
+    value = _EC_KEY.private_numbers().private_value.to_bytes(32, "big")
+    key = _sequence(b"\x02\x01\x01\x04\x20" + value)
+    return _sequence(b"\x02\x01\0" + parameters + b"\x04" + _der_encode_length(len(key)) + key)
+
+
+_EC_ENCODINGS = {
+    "plain": _EC_PKCS8,
+    "with-attributes": _with_attributes(_EC_PKCS8),
+    "without-public-key": _without_public_key(),
+}
 _CURVE_USE = {"ed25519": CKA_SIGN, "x25519": CKA_DERIVE}
+_CURVE_KEY = {
+    "ed25519": ed25519.Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33))),
+    "x25519": x25519.X25519PrivateKey.from_private_bytes(bytes(range(1, 33))),
+}
 _CURVE_TYPE = {"ed25519": CKK_EC_EDWARDS, "x25519": CKK_EC_MONTGOMERY}
 _CURVE_GENERATOR = {
     "ed25519": CKM_EC_EDWARDS_KEY_PAIR_GEN,
@@ -477,11 +511,17 @@ class TestWrappedEcPrivateKey:
             for handle in handles:
                 destroy_quietly(rs.raw, rs.sh, handle)
 
-    def test_unwrapped_key_signs(self, p11_raw_session: Any, p11_config: Any) -> None:
-        """ "A Cryptoki application must be able to unwrap an ECPrivateKey" with the public key."""
+    @pytest.mark.parametrize("encoding", list(_EC_ENCODINGS))
+    def test_unwrapped_key_signs(
+        self, p11_raw_session: Any, p11_config: Any, encoding: str
+    ) -> None:
+        """ "A Cryptoki application must be able to unwrap an ECPrivateKey" with the public key.
+
+        The public key and the attributes of PrivateKeyInfo are optional.
+        """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_ECDSA, CKF_SIGN)
-        rv, key = self._unwrap(rs, p11_config, _EC_PKCS8, CKK_EC)
+        rv, key = self._unwrap(rs, p11_config, _EC_ENCODINGS[encoding], CKK_EC)
         try:
             judge_valid_start(rs, rv, "C_UnwrapKey", self._mechanism(rs, CKF_UNWRAP))
             digest = bytes(range(32))
@@ -536,7 +576,9 @@ class TestWrappedEcPrivateKey:
             destroy_quietly(rs.raw, rs.sh, key)
         judge_valid_start(rs, control, "C_UnwrapKey", mechanism)
 
-    def _unwrap(self, rs: Any, p11_config: Any, data: bytes, key_type: int) -> tuple[int, int]:
+    def _unwrap(
+        self, rs: Any, p11_config: Any, data: bytes, key_type: int, use: int = CKA_SIGN
+    ) -> tuple[int, int]:
         """The answer to C_UnwrapKey of this encoding, wrapped by the host, and the key."""
         mechanism = self._mechanism(rs, CKF_UNWRAP)
         kek, value = known_wrapping_key(rs, p11_config)
@@ -547,7 +589,7 @@ class TestWrappedEcPrivateKey:
                 CKA_CLASS: CKO_PRIVATE_KEY,
                 CKA_KEY_TYPE: key_type,
                 CKA_TOKEN: False,
-                CKA_SIGN: True,
+                use: True,
             }
             blob = self._wrapped(mechanism, value, data)
             try:
@@ -613,6 +655,47 @@ class TestWrappedEcPrivateKey:
             for handle in handles:
                 destroy_quietly(rs.raw, rs.sh, handle)
 
+    @pytest.mark.parametrize("curve", list(_CURVE_USE))
+    def test_key_in_the_encoding_of_rfc_8410(
+        self, p11_raw_session: Any, p11_config: Any, curve: str
+    ) -> None:
+        """What other software writes for these curves. A module may refuse it, but not mistake it.
+
+        Section 6.7 names no encoding for them, as said above.
+        """
+        rs = p11_raw_session
+        mechanism = self._mechanism(rs, CKF_UNWRAP)
+        use = _CURVE_USE[curve]
+        skip_unless_mechanism_flag(
+            rs,
+            CKM_EDDSA if use == CKA_SIGN else CKM_ECDH1_DERIVE,
+            CKF_SIGN if use == CKA_SIGN else CKF_DERIVE,
+        )
+        private: Any = _CURVE_KEY[curve]
+        encoded = private.private_bytes(
+            serialization.Encoding.DER,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        rv, key = self._unwrap(rs, p11_config, encoded, _CURVE_TYPE[curve], use)
+        try:
+            if rv != CKR_OK:
+                self._not_offered(rv, curve, "C_UnwrapKey", mechanism)
+            if curve == "ed25519":
+                expected = private.sign(_MESSAGE)
+            else:
+                expected = private.exchange(x25519.X25519PublicKey.from_public_bytes(_BASE_POINT))
+            assert_correct(
+                actual=_use(rs, key, curve),
+                expected=expected,
+                label=f"what the unwrapped {curve} key gives",
+                operation="C_UnwrapKey",
+                mechanism=MECHANISM_NAMES[mechanism],
+            )
+        finally:
+            if key:
+                destroy_quietly(rs.raw, rs.sh, key)
+
     @staticmethod
     def _not_offered(rv: int, curve: str, operation: str, mechanism: int) -> NoReturn:
         skip_refused(
@@ -631,11 +714,16 @@ def _wrap(rs: Any, kek: int, key: int, mechanism: int) -> tuple[int, bytes]:
         return int(exc.rv), b""
 
 
+_MESSAGE = b"same key"
+#: The base point of X25519 is a public key as good as any other.
+_BASE_POINT = bytes([9]) + bytes(31)
+
+
 def _use(rs: Any, key: int, curve: str) -> bytes:
     """A result that only this private key gives, and gives every time."""
     if curve == "ed25519":
         return sign_single(
-            rs.raw, rs.sh, key, CKM_EDDSA, b"same key", mech_param=mech_simple(CKM_EDDSA)
+            rs.raw, rs.sh, key, CKM_EDDSA, _MESSAGE, mech_param=mech_simple(CKM_EDDSA)
         )
     attrs = {
         CKA_CLASS: CKO_SECRET_KEY,
@@ -645,9 +733,7 @@ def _use(rs: Any, key: int, curve: str) -> bytes:
         CKA_EXTRACTABLE: True,
         CKA_SENSITIVE: False,
     }
-    # The base point of the curve is a public key as good as any other.
-    point = bytes([9]) + bytes(31)
-    mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
+    mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=_BASE_POINT)
     secret = derive_key(rs.raw, rs.sh, key, CKM_ECDH1_DERIVE, attrs, mech_param=mech)
     try:
         value = readable_value(rs, secret, "CKA_VALUE of the shared secret")
