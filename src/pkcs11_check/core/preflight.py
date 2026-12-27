@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import warnings
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -86,6 +87,9 @@ PREFLIGHT_EVIDENCE_ENV = "PKCS11_CHECK_PREFLIGHT_EVIDENCE"
 
 #: Registry/sidecar unit key for the CLI census probe.
 PREFLIGHT_UNIT = "preflight"
+
+#: The same for the looks at the token of a worker during a run.
+WORKER_CHECK_UNIT = "worker-check"
 
 #: Reason carried by error manifests caused by counter persistence (never the
 #: load-failure reason: the module may be fine while counting is broken).
@@ -612,17 +616,22 @@ def _bundle_records(
     return [lost] if lost is not None else []
 
 
+#: Several workers look at their tokens at the same time and add to one file.
+_evidence_lock = threading.Lock()
+
+
 def append_preflight_evidence(evidence_path: Path, records: list[dict[str, Any]]) -> int:
     """Append one bookended evidence scope; return the records appended.
 
     A no-op (the file untouched) when there is nothing to retain. Raises
     ``OSError`` on I/O failure -- the caller warns, never fails the run.
+    Threads of this process may call it at the same time.
     """
     if not records:
         return 0
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     # LF-exact bytes on every platform (machine artifact, like report.jsonl).
-    with evidence_path.open("a", encoding="utf-8", newline="\n") as handle:
+    with _evidence_lock, evidence_path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps({"$report_type": "SessionStart"}) + "\n")
         for record in records:
             handle.write(json.dumps(record) + "\n")

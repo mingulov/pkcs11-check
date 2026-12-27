@@ -16,6 +16,7 @@ from pkcs11_check.classification import get_records
 from pkcs11_check.compliance import get_notes
 from pkcs11_check.testcases import test_subprocess_safety
 from pkcs11_check.testcases._probes import subprocess_safety as subprocess_safety_probe
+from pkcs11_check.testcases._probes._emit import flush_probe_sidecar, helper_environment
 from pkcs11_check.testcases._probes.params import ProbeParams
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
@@ -1707,25 +1708,23 @@ def test_p11c0198_017_isolation_child_argv_executes_probe_module_without_shell()
     ]
 
 
-def test_p11c0198_017_isolation_child_env_inherits_pin_drops_coverage_sentinel(
+def test_p11c0198_017_helper_environment_inherits_pin_drops_coverage_sentinel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("_P11CHECK_PIN", "s3cret-pin")
     monkeypatch.setenv("_P11CHECK_SUBPROCESS_COVERAGE", "/tmp/p11cov-x.json")
-    env = subprocess_safety_probe._isolation_child_env()
+    env = helper_environment()
     assert env["_P11CHECK_PIN"] == "s3cret-pin"
     assert "_P11CHECK_SUBPROCESS_COVERAGE" not in env
 
 
-def test_isolation_child_env_scrubs_sidecar_slot_but_keeps_seq(
+def test_helper_environment_scrubs_sidecar_slot_but_keeps_seq(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # Codex CX1: the grandchild runs probe_main, so an inherited sidecar
     # slot would let it overwrite the outer probe's sidecar (an orphaned
     # late write would then false-heal the outer loss). The seq stays:
     # the grandchild receipt chains upward through coverage by design.
-    from pkcs11_check.testcases._probes._emit import flush_probe_sidecar
-
     monkeypatch.setenv("_P11CHECK_PROBE_SIDECAR", str(tmp_path / "outer.json"))
     monkeypatch.setenv("_P11CHECK_PROBE_SEQ", "7")
     monkeypatch.setenv("_P11CHECK_PROBE_PARENT", "p" * 32)
@@ -1734,7 +1733,7 @@ def test_isolation_child_env_scrubs_sidecar_slot_but_keeps_seq(
     monkeypatch.setenv("_P11CHECK_PROBE_ATTEMPT", "0")
     monkeypatch.setenv("_P11CHECK_PROBE_ROLE", "unit")
     monkeypatch.setenv("_P11CHECK_PROBE_ISOLATION", "file")
-    env = subprocess_safety_probe._isolation_child_env()
+    env = helper_environment()
     assert "_P11CHECK_PROBE_SIDECAR" not in env
     for key in (
         "_P11CHECK_PROBE_PARENT",

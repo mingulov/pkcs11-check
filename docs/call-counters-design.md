@@ -285,7 +285,7 @@ The five bucket strings, exactly: `test`, `setup_teardown`,
   That is `C_GetInterface` and/or `C_GetFunctionList` from `from_lib`, one
   `C_Initialize` from `load_module` (plus `reinitialize`'s
   `C_Finalize`/`C_Initialize` and the teardown `C_Finalize`).
-- `preflight` - preflight census and recovery children only, synthesized
+- `preflight` - preflight census, worker checks and recovery children only, synthesized
   by the parent (never recorded live, never doctor); see Preflight
   counting below. A buckets-first block carrying `preflight` is
   malformed, never guessed.
@@ -475,6 +475,13 @@ Small seams, each following an existing pattern.
   arrives; the
   threading workload child prints a `P11_CALL_COUNTERS_JSON:` stdout marker
   the parent folds in, accounting lost when it is absent or unusable.
+- The several-processes probe ends its processes with a kill, so they cannot
+  hand anything over at their end. Each one flushes to a probe slot of its own
+  before and after every call. The probe reads the slot after the kill and
+  folds it in. A call that was running then counts without a return value. A
+  process that ended by itself, or that left no slot, counts as one lost probe.
+- A process of ours that a probe starts gets `helper_environment()` of `_emit.py`.
+  Without it the process would inherit the slot of the probe and write over it.
 
 ### 4. Extraction - `_jsonl_extract.py`, `_report_writers.py`, `file_runner.py`, `test_cmd.py`, `merge.py`
 
@@ -774,7 +781,8 @@ silent.
 
 ## Preflight counting (rc2 Task 4)
 
-The CLI census probe and the recovery liveness probes count through the
+The CLI census probe, the checks of a worker's token during a run
+(`--workers`) and the recovery liveness probes count through the
 standard choke point into durability sidecars (role `preflight`); the
 parent collects each child into synthesized `preflight`-bucket records.
 The child records under its natural buckets (loader traffic in
@@ -796,7 +804,8 @@ Role semantics on rows: `unit` (and absent) stays untagged; `retry`,
 `confirmation`, and `preflight` render. A present-but-unknown role
 fails its record closed, so a forged tag never folds. Dead-preflight
 partials carry `role: preflight` plus `isolation: none` next to their
-`unit` (`preflight` for the census, `recovery` for liveness probes),
+`unit` (`preflight` for the census, `worker-check` for the checks of a
+worker, `recovery` for liveness probes),
 so their rows read as the dead preflight child instead of an unknown
 ordinary unit; losses still carry `unit` only. Collection is
 non-consuming: the parent retains (appends and closes) the JSONL scope
@@ -805,8 +814,12 @@ append leaves the files for a later pass (a repeated collection
 returns the same records, and the extractor's first-wins session
 fold keeps a torn-append retry exact).
 
+Workers check their tokens at the same time, so each check has a number
+of its own as `attempt`, and one lock in the parent keeps the scopes in
+the evidence file whole.
+
 One run id is seeded before preflight and shared by the census,
-recovery probes, and unit rounds (a stale caller value is dropped
+worker checks, recovery probes, and unit rounds (a stale caller value is dropped
 first and restored after). The evidence file accumulates beside the
 state file for isolated runs (reset on fresh starts, so stale rounds
 never fold in) and rides a temp file for `--isolation none`. The none
@@ -987,8 +1000,8 @@ later tasks consume that module verbatim. Three rules govern every shape:
 
 The five bucket strings, exactly: `test`, `setup_teardown`,
 `session_provisioning`, `module_init`, `preflight`. `preflight` attributes
-preflight census and recovery children only (never doctor, which sets no
-counter state).
+preflight census, worker checks and recovery children only (never doctor,
+which sets no counter state).
 
 | Level | Buckets on emit | Buckets on parse |
 |---|---|---|

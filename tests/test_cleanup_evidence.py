@@ -261,11 +261,11 @@ def test_finalize_intent_written_before_native_call(tmp_path: Path, monkeypatch)
     assert state.completed_kinds == (KIND_MODULE_FINALIZE,)
 
 
-def test_isolation_child_env_strips_cleanup_evidence(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_helper_environment_strips_cleanup_evidence(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setenv(CLEANUP_EVIDENCE_ENV, "/tmp/outer.jsonl")
-    from pkcs11_check.testcases._probes.subprocess_safety import _isolation_child_env
+    from pkcs11_check.testcases._probes._emit import helper_environment
 
-    env = _isolation_child_env()
+    env = helper_environment()
     assert CLEANUP_EVIDENCE_ENV not in env
 
 

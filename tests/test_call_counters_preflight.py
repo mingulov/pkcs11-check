@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -277,6 +278,26 @@ class TestCensusSidecarFold:
         assert rebucket_to_preflight(None) is None
         assert rebucket_to_preflight({}) is None
         assert rebucket_to_preflight({"total_calls": 3, "by_module": {}}) is None
+
+
+def test_scopes_that_several_workers_add_at_once_stay_whole(tmp_path: Path) -> None:
+    evidence = tmp_path / "evidence.jsonl"
+    text = "x" * 3000
+
+    def add(worker: int) -> None:
+        for number in range(20):
+            records = [{"worker": worker, "number": number, "n": n, "text": text} for n in range(9)]
+            assert append_preflight_evidence(evidence, records) == 9
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(add, range(8)))
+    lines = [json.loads(line) for line in evidence.read_text(encoding="utf-8").splitlines()]
+    scopes = [lines[start : start + 11] for start in range(0, len(lines), 11)]
+    assert len(scopes) == 160
+    for start, *records, finish in scopes:
+        assert (start["$report_type"], finish["$report_type"]) == ("SessionStart", "SessionFinish")
+        assert [each["n"] for each in records] == list(range(9))
+        assert len({(each["worker"], each["number"]) for each in records}) == 1
 
 
 class TestRecoveryIncluded:

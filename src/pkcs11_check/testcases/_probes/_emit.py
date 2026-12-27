@@ -62,6 +62,43 @@ def _coverage_path() -> str | None:
     )
 
 
+def helper_environment() -> dict[str, str]:
+    """The environment for a process that a probe starts itself, for example with the PIN (I3).
+
+    It must not write where the probe writes. Its coverage in the file of the probe would make
+    a later C ``exit()`` of the probe look like the ordinary end of a Python program, and its
+    counts in the file of the probe would stand for those of the probe, which are then lost
+    without a word. Nor may it add to the evidence of the cleanup, which belongs to the
+    attempt. So the caller names files of its own and takes over what is in them.
+
+    ``PROBE_SEQ_ENV`` stays: a number alone names no file.
+    """
+    from pkcs11_check.core._counters_durability import (
+        PROBE_ATTEMPT_ENV,
+        PROBE_ISOLATION_ENV,
+        PROBE_PARENT_ENV,
+        PROBE_ROLE_ENV,
+        PROBE_RUN_ENV,
+        PROBE_SIDECAR_ENV,
+        PROBE_UNIT_ENV,
+    )
+
+    env = dict(os.environ)
+    for key in (
+        "_P11CHECK_SUBPROCESS_COVERAGE",
+        "PKCS11_CHECK_CLEANUP_EVIDENCE",
+        PROBE_SIDECAR_ENV,
+        PROBE_PARENT_ENV,
+        PROBE_RUN_ENV,
+        PROBE_UNIT_ENV,
+        PROBE_ATTEMPT_ENV,
+        PROBE_ROLE_ENV,
+        PROBE_ISOLATION_ENV,
+    ):
+        env.pop(key, None)
+    return env
+
+
 # Child -> parent line for a call with valid inputs that the module answered with an error, so
 # the call under test did not run: ``SETUP_REFUSED:<function>:0x<code>``. The parent judges it.
 SETUP_REFUSED_PREFIX = "SETUP_REFUSED:"
