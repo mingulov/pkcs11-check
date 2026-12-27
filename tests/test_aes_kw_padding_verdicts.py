@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _known_keys as known
 from pkcs11_check.testcases import test_aes_kw_padding as kw
 from tests._scripted_objects import Attributes, ObjectStore, session, ulong
 
@@ -46,7 +47,7 @@ def _pad(data: bytes) -> bytes:
 
 @pytest.fixture(autouse=True)
 def _module(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(kw, "provision_secret_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(known, "provision_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(kw, "provision_rsa_private_key", lambda *_a, **_k: 8)
     monkeypatch.setattr(kw, "destroy_quietly", lambda *_a: None)
 
@@ -60,7 +61,7 @@ def _wraps(monkeypatch: pytest.MonkeyPatch, result: bytes | int) -> None:
     monkeypatch.setattr(kw, "wrap_key", _wrap)
 
 
-_SECRET_BLOB = aes_key_wrap(kw.KEK_VALUE, _pad(kw.SECRET_VALUE))
+_SECRET_BLOB = aes_key_wrap(known.KEK_VALUE, _pad(kw.SECRET_VALUE))
 
 
 def _secret() -> None:
@@ -79,7 +80,7 @@ def test_the_fixed_key_needs_padding() -> None:
 def test_correct_wraps_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     _wraps(monkeypatch, _SECRET_BLOB)
     _secret()
-    _wraps(monkeypatch, aes_key_wrap(kw.KEK_VALUE, _pad(kw.RSA_PKCS8)))
+    _wraps(monkeypatch, aes_key_wrap(known.KEK_VALUE, _pad(kw.RSA_PKCS8)))
     _private()
 
 
@@ -103,8 +104,8 @@ def test_an_answer_that_is_no_refusal_fails(
 @pytest.mark.parametrize(
     "blob",
     [
-        aes_key_wrap(kw.KEK_VALUE, kw.SECRET_VALUE + b"\x04" * 4),  # other padding
-        aes_key_wrap(kw.KEK_VALUE, kw.SECRET_VALUE[:16]),  # cut short
+        aes_key_wrap(known.KEK_VALUE, kw.SECRET_VALUE + b"\x04" * 4),  # other padding
+        aes_key_wrap(known.KEK_VALUE, kw.SECRET_VALUE[:16]),  # cut short
         bytes(32),
     ],
 )
@@ -117,9 +118,9 @@ def test_wrong_secret_blob_fails(monkeypatch: pytest.MonkeyPatch, blob: bytes) -
 @pytest.mark.parametrize(
     "blob",
     [
-        aes_key_wrap(kw.KEK_VALUE, kw.RSA_PKCS8[: len(kw.RSA_PKCS8) // 8 * 8]),  # cut short
-        aes_key_wrap(kw.KEK_VALUE, kw.RSA_PKCS8 + b"\x01" * (-len(kw.RSA_PKCS8) % 8)),
-        aes_key_wrap(kw.KEK_VALUE, _pad(kw.RSA_PKCS8) + bytes(8)),  # one block too many
+        aes_key_wrap(known.KEK_VALUE, kw.RSA_PKCS8[: len(kw.RSA_PKCS8) // 8 * 8]),  # cut short
+        aes_key_wrap(known.KEK_VALUE, kw.RSA_PKCS8 + b"\x01" * (-len(kw.RSA_PKCS8) % 8)),
+        aes_key_wrap(known.KEK_VALUE, _pad(kw.RSA_PKCS8) + bytes(8)),  # one block too many
         aes_key_wrap(bytes(32), _pad(kw.RSA_PKCS8)),  # not under our key
     ],
 )
@@ -134,15 +135,15 @@ def test_generated_secret_runs_without_an_import_path(monkeypatch: pytest.Monkey
         pytest.skip("no import path")
 
     value = bytes(range(100, 120))
-    monkeypatch.setattr(kw, "provision_secret_key", _no_path)
-    monkeypatch.setattr(kw, "gen_aes_key_or_xfail", lambda *_a, **_k: 3)
+    monkeypatch.setattr(known, "provision_secret_key", _no_path)
+    monkeypatch.setattr(known, "gen_aes_key_or_xfail", lambda *_a, **_k: 3)
     monkeypatch.setattr(kw, "gen_secret_or_xfail", lambda *_a, **_k: 4)
     monkeypatch.setattr(
-        kw,
+        known,
         "read_attributes",
-        lambda _r, _s, handle, _a: {CKA_VALUE: kw.KEK_VALUE if handle == 3 else value},
+        lambda _r, _s, handle, _a: {CKA_VALUE: known.KEK_VALUE if handle == 3 else value},
     )
-    _wraps(monkeypatch, aes_key_wrap(kw.KEK_VALUE, _pad(value)))
+    _wraps(monkeypatch, aes_key_wrap(known.KEK_VALUE, _pad(value)))
     _secret()
     _wraps(monkeypatch, bytes(40))  # wrong length for 20 bytes
     with pytest.raises(pytest.fail.Exception):
@@ -176,11 +177,11 @@ def _refuses(monkeypatch: pytest.MonkeyPatch, code: int, *key_types: int) -> Non
         exc.wanted_ok = True
         raise exc
 
-    monkeypatch.setattr(kw, "provision_secret_key", provide)
+    monkeypatch.setattr(known, "provision_secret_key", provide)
 
 
 def _wraps_like_a_correct_module(monkeypatch: pytest.MonkeyPatch, module: ObjectStore) -> None:
-    fixed = {CKK_AES: kw.KEK_VALUE, CKK_GENERIC_SECRET: kw.SECRET_VALUE}
+    fixed = {CKK_AES: known.KEK_VALUE, CKK_GENERIC_SECRET: kw.SECRET_VALUE}
 
     def value(handle: int, key_type: int) -> bytes:
         if handle == 7:
@@ -250,7 +251,7 @@ def test_unwrap_of_a_padded_private_key(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(kw, "read_attributes", lambda *_a: {kw.CKA_MODULUS: modulus[0]})
     test = kw.TestAesKeyWrapPadding().test_unwrap_padded_private_key
     test(_Session(), None)
-    assert seen == [aes_key_wrap(kw.KEK_VALUE, _pad(kw.RSA_PKCS8))]
+    assert seen == [aes_key_wrap(known.KEK_VALUE, _pad(kw.RSA_PKCS8))]
     modulus[0] = bytes(256)
     with pytest.raises(pytest.fail.Exception):
         test(_Session(), None)

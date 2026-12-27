@@ -49,17 +49,13 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
-    CKA_UNWRAP,
-    CKA_VALUE,
     CKA_VALUE_LEN,
-    CKA_WRAP,
     CKD_NULL,
     CKF_DERIVE,
     CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
     CKF_UNWRAP,
     CKF_WRAP,
-    CKK_AES,
     CKK_EC,
     CKK_EC_EDWARDS,
     CKK_EC_MONTGOMERY,
@@ -84,17 +80,15 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
-from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._known_keys import given_key, known_wrapping_key, readable_value
 from pkcs11_check.testcases._provisioning import (
     provision_rsa_private_key,
-    provision_secret_key,
 )
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_refusal,
-    gen_aes_key_or_xfail,
     gen_nist_keypair_or_xfail,
     is_refusal_without_a_reason,
     skip_refused,
@@ -104,7 +98,6 @@ from pkcs11_check.testcases.conftest import (
 
 pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap]
 
-KEK_VALUE = bytes(range(32))
 SECRET_VALUE = bytes(range(0x40, 0x54))  # 20 bytes
 # A throwaway RSA-2048 key; its PKCS#8 encoding is one byte longer than a multiple of 8.
 RSA_PKCS8 = base64.b64decode(
@@ -192,57 +185,6 @@ def _refused(exc: CkrAssertionError, rs: Any, probe: str, operation: str) -> Non
     claim_refusal_passes(exc, rs, probe_key=probe, operation=operation)
 
 
-def _readable_value(rs: Any, handle: int, label: str) -> bytes | None:
-    value: bytes | None = attr_or_record(
-        read_attributes(rs.raw, rs.sh, handle, [CKA_VALUE]),
-        CKA_VALUE,
-        label=label,
-        reason="not_operational",
-        inherit_mechanism=False,
-    )
-    if value is MISSING_ATTRIBUTE:
-        return None
-    return value
-
-
-def _given_key(
-    rs: Any, p11_config: Any, key_type: int, value: bytes, attrs: dict[Any, Any], label: str
-) -> tuple[int, bytes | None] | None:
-    """The key with this value, or a generated one if the module refuses to import this type.
-
-    Returns the handle and, if we can know it, the value. None if there is no way to give the
-    module a key at all.
-    """
-    try:
-        return provision_secret_key(rs, p11_config, key_type, value, attrs, label=label), value
-    except pytest.skip.Exception:
-        return None
-    except CkrAssertionError as exc:
-        readable = {**attrs, CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
-        handle = generated_instead(rs, exc, key_type=key_type, size=len(value), attrs=readable)
-        if handle is None:
-            raise
-    return handle, _readable_value(rs, handle, f"{label} CKA_VALUE")
-
-
-def _wrapping_key(rs: Any, p11_config: Any) -> tuple[int, bytes | None]:
-    """An AES-256 wrapping key and, if we can know it, its value.
-
-    Imported where the module allows that; otherwise generated and read back.
-    """
-    attrs: dict[Any, Any] = {CKA_TOKEN: False, CKA_WRAP: True, CKA_UNWRAP: True}
-    label = "AES-KW wrapping key"
-    if (given := _given_key(rs, p11_config, CKK_AES, KEK_VALUE, attrs, label)) is not None:
-        return given
-    handle = gen_aes_key_or_xfail(
-        rs,
-        256,
-        attrs={**attrs, CKA_EXTRACTABLE: True, CKA_SENSITIVE: False},
-        purpose=label,
-    )
-    return handle, _readable_value(rs, handle, f"{label} CKA_VALUE")
-
-
 def gen_secret_or_xfail(rs: Any, attrs: dict[Any, Any]) -> int:
     """A generated generic secret key of 20 bytes."""
     if not rs.has_mechanism("GENERIC_SECRET_KEY_GEN"):
@@ -270,11 +212,11 @@ def _unaligned_secret(rs: Any, p11_config: Any) -> tuple[int, bytes | None]:
     """A 20-byte secret key and, if we can know it, its value."""
     attrs: dict[Any, Any] = {CKA_TOKEN: False, CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
     label = "20-byte secret key"
-    given = _given_key(rs, p11_config, CKK_GENERIC_SECRET, SECRET_VALUE, attrs, label)
+    given = given_key(rs, p11_config, CKK_GENERIC_SECRET, SECRET_VALUE, attrs, label)
     if given is not None:
         return given
     handle = gen_secret_or_xfail(rs, attrs)
-    return handle, _readable_value(rs, handle, f"{label} CKA_VALUE")
+    return handle, readable_value(rs, handle, f"{label} CKA_VALUE")
 
 
 def _wrong(label: str, summary: str, operation: str = "C_WrapKey") -> None:
@@ -325,7 +267,7 @@ class TestAesKeyWrapPadding:
         label = "AES_KEY_WRAP:wrap 20-byte secret key"
         kek = key = 0
         try:
-            kek, kek_value = _wrapping_key(rs, p11_config)
+            kek, kek_value = known_wrapping_key(rs, p11_config)
             key, value = _unaligned_secret(rs, p11_config)
             try:
                 blob = wrap_key(rs.raw, rs.sh, kek, key, CKM_AES_KEY_WRAP)
@@ -360,7 +302,7 @@ class TestAesKeyWrapPadding:
         label = "AES_KEY_WRAP:wrap private key of unaligned length"
         kek = key = 0
         try:
-            kek, kek_value = _wrapping_key(rs, p11_config)
+            kek, kek_value = known_wrapping_key(rs, p11_config)
             key = provision_rsa_private_key(
                 rs,
                 p11_config,
@@ -393,7 +335,7 @@ class TestAesKeyWrapPadding:
         label = "AES_KEY_WRAP:unwrap zero padded private key"
         kek = key = 0
         try:
-            kek, kek_value = _wrapping_key(rs, p11_config)
+            kek, kek_value = known_wrapping_key(rs, p11_config)
             if kek_value is None:
                 pytest.skip("the value of no wrapping key is known: cannot build the input")
             try:
@@ -501,7 +443,7 @@ class TestWrappedEcPrivateKey:
         label = "wrapped EC private key"
         handles = []
         try:
-            kek, kek_value = _wrapping_key(rs, p11_config)
+            kek, kek_value = known_wrapping_key(rs, p11_config)
             handles.append(kek)
             if kek_value is None:
                 pytest.skip("the value of no wrapping key is known: cannot open the output")
@@ -597,7 +539,7 @@ class TestWrappedEcPrivateKey:
     def _unwrap(self, rs: Any, p11_config: Any, data: bytes, key_type: int) -> tuple[int, int]:
         """The answer to C_UnwrapKey of this encoding, wrapped by the host, and the key."""
         mechanism = self._mechanism(rs, CKF_UNWRAP)
-        kek, value = _wrapping_key(rs, p11_config)
+        kek, value = known_wrapping_key(rs, p11_config)
         try:
             if value is None:
                 pytest.skip("the value of no wrapping key is known: cannot build the input")
@@ -633,7 +575,7 @@ class TestWrappedEcPrivateKey:
             CKM_EDDSA if use == CKA_SIGN else CKM_ECDH1_DERIVE,
             CKF_SIGN if use == CKA_SIGN else CKF_DERIVE,
         )
-        handles = [_wrapping_key(rs, p11_config)[0]]
+        handles = [known_wrapping_key(rs, p11_config)[0]]
         try:
             private = {CKA_TOKEN: False, CKA_EXTRACTABLE: True, use: True}
             params = [attr_bytes(CKA_EC_PARAMS, encode_named_curve_parameters(curve))]
@@ -708,7 +650,7 @@ def _use(rs: Any, key: int, curve: str) -> bytes:
     mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point)
     secret = derive_key(rs.raw, rs.sh, key, CKM_ECDH1_DERIVE, attrs, mech_param=mech)
     try:
-        value = _readable_value(rs, secret, "CKA_VALUE of the shared secret")
+        value = readable_value(rs, secret, "CKA_VALUE of the shared secret")
     finally:
         destroy_quietly(rs.raw, rs.sh, secret)
     if value is None:
