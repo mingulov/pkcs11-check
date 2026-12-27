@@ -806,6 +806,7 @@ jobs:
     # all those that start threads and processes. NOT run here: test vectors and all other tests.
     # It starts when windows-arm64 has ended, so that no more than 12 jobs run at a time.
     needs: windows-arm64
+    if: ${{ !cancelled() && needs.windows-arm64.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -828,6 +829,7 @@ jobs:
     # It starts when the short job provider-tessera has ended, so that no more than 12 jobs
     # run at a time.
     needs: provider-tessera
+    if: ${{ !cancelled() && needs.provider-tessera.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
