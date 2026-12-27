@@ -425,11 +425,11 @@ def test_ecdsa_with_a_digest_shorter_than_the_order(
         )
         r, s = decode_dss_signature(host.sign(digest, prehashed))
         genuine = r.to_bytes(size, "big") + s.to_bytes(size, "big")
-        require_verified(
-            verify_single(rs.raw, rs.sh, public, CKM_ECDSA, digest, genuine),
-            mechanism=CKM_ECDSA,
-            made_by="`cryptography`",
-        )
+        try:
+            accepted = verify_single(rs.raw, rs.sh, public, CKM_ECDSA, digest, genuine)
+        except AssertionError as exc:
+            judge_refused_genuine(exc, "CKM_ECDSA: signature of `cryptography`")
+        require_verified(accepted, mechanism=CKM_ECDSA, made_by="`cryptography`")
         private = provision_ec_private_key(
             rs,
             p11_config,

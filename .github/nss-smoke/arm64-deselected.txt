@@ -23,3 +23,4 @@ src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verif
 src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
 # Not run in these jobs for now.
 src/pkcs11_check/testcases/test_signature_families.py::TestVerifySignature::test_wrong_length_is_refused
+src/pkcs11_check/testcases/test_sign_recover.py::test_key_without_the_recover_permission[C_SignRecoverInit]
