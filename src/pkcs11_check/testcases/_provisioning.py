@@ -26,6 +26,7 @@ from pydantic import SecretStr
 
 from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
+from pkcs11_check.core.operator_command import without_secrets
 from pkcs11_check.core.provisioning_events import (  # noqa: F401 - also used through this module
     EXTERNAL_FAILED,
     ProvisioningEvent,
@@ -2400,6 +2401,7 @@ def external_provision(
                 args,
                 capture_output=True,
                 timeout=_EXTERNAL_CMD_TIMEOUT,
+                env=without_secrets(os.environ, keep="P11TEST_PIN"),  # it has to log in
             )
         except subprocess.TimeoutExpired:
             problems.append(f"did not end within {_EXTERNAL_CMD_TIMEOUT} s")

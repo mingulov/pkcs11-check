@@ -249,6 +249,9 @@ The file has the bytes of a secret key, and a private key as PKCS#8 in DER. A pu
 SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. A later version may
 also ask for `cert` and `data`. Let your command fail for a class that it does not know.
 
+Your command has to log in, so it finds the user PIN of the run in the environment variable `P11TEST_PIN`.
+The SO PIN, the PINs of a second token and the wrap key are not there.
+
 The tool does not tell your command what the key is for, so give it every use that its type can have:
 encrypt, decrypt, sign, verify, wrap, unwrap and derive. An EC private key without derive, for example, lets
 all ECDH tests fail with `CKR_KEY_FUNCTION_NOT_PERMITTED`.

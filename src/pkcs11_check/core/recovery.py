@@ -14,6 +14,7 @@ injected ``probe``/``recover`` callables. See the spec
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import tempfile
@@ -23,6 +24,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
+from pkcs11_check.core.operator_command import without_secrets
 from pkcs11_check.core.preflight import (
     PreflightCounters,
     run_preflight_subprocess,
@@ -170,7 +172,9 @@ def run_recover_cmd(argv: list[str], *, timeout: float) -> bool:
     returns False (the caller counts it as a failed recovery attempt).
     """
     try:
-        completed = subprocess.run(argv, shell=False, timeout=timeout, check=False)
+        completed = subprocess.run(
+            argv, shell=False, timeout=timeout, check=False, env=without_secrets(os.environ)
+        )
     except (OSError, subprocess.TimeoutExpired, subprocess.SubprocessError):
         return False
     return completed.returncode == 0

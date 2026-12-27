@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from pkcs11_check.core.operator_command import without_secrets
 from pkcs11_check.core.target_binding import without_target_binding
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -103,7 +104,10 @@ def mint_throwaway_token(
     # forever. wait() cannot hang on grandchildren-held pipes (POSIX
     # run() already reaps this way; this matches it on both platforms).
     mint_proc = subprocess.Popen(
-        shell_invocation(mint_cmd), stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        shell_invocation(mint_cmd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=without_secrets(os.environ),
     )
     try:
         _mint_stdout, mint_stderr = mint_proc.communicate(timeout=limit)

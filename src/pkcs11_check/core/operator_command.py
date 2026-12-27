@@ -19,12 +19,16 @@ def limit_seconds() -> int:
     return stretched(30)
 
 
-def _without_secrets(env: Mapping[str, str]) -> dict[str, str]:
-    """The environment without PINs and keys, and without the variables of a probe process."""
+def without_secrets(env: Mapping[str, str], *, keep: str = "") -> dict[str, str]:
+    """The environment without PINs and keys, and without the variables of a probe process.
+
+    ``keep`` is the one secret that a command needs.
+    """
     return {
         name: value
         for name, value in env.items()
-        if not name.startswith("_P11CHECK_")
+        if name == keep
+        or not name.startswith("_P11CHECK_")
         and not (name.startswith("P11TEST_") and name.endswith(("PIN", "KEY_VALUE")))
     }
 
@@ -37,7 +41,7 @@ def run_operator_command(argv: Sequence[str], *, seconds: float | None = None) -
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=_without_secrets(os.environ),
+            env=without_secrets(os.environ),
             start_new_session=True,
         )
     except (OSError, ValueError) as exc:
