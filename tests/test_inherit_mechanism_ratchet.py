@@ -47,7 +47,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Validation indicators in Profile: +1, a field of a validation object (guarded).
 # Known answers of derived keys and of a public key: +2 (guarded).
 # A key of a refused request, and an attribute of a derive template: +2 (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 515
+# HKDF with an HMAC as its hash: +1, the derived value (guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 516
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:
