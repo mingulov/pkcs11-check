@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
@@ -418,7 +419,12 @@ class TestOaepParamMismatch:
                 if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
                     return
                 skip_if_start_not_offered(rs, exc, int(CKM_RSA_PKCS_OAEP))
-                xfail_poor_code(exc, label=label, mechanism="CKM_RSA_PKCS_OAEP")
+                xfail_poor_code(
+                    exc,
+                    label=label,
+                    also=(CKR_FUNCTION_FAILED,),
+                    mechanism="CKM_RSA_PKCS_OAEP",
+                )
                 if is_known_error(exc, _OAEP_REFUSED):
                     xfail_as(
                         "not_operational",

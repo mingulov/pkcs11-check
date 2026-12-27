@@ -316,7 +316,7 @@ def test_the_decrypt_of_a_gcm_siv_vector(
 
 @pytest.mark.parametrize(
     ("rv", "wanted"),
-    [(VENDOR, "xfail"), (0x1234, "fail"), (int(ck.CKR_FUNCTION_FAILED), "fail"), (0, "pass")],
+    [(VENDOR, "xfail"), (0x1234, "fail"), (int(ck.CKR_HOST_MEMORY), "fail"), (0, "pass")],
 )
 def test_a_call_that_must_be_refused(rv: int, wanted: str) -> None:
     def call() -> None:
@@ -332,7 +332,7 @@ def test_a_call_that_must_be_refused(rv: int, wanted: str) -> None:
 
 _JUDGES = {"signature_rejected_or_xfail", "reject_or_classify", "classify_rv_validity_or_none"}
 #: Helpers of a test file that judge the code themselves.
-_JUDGED_INSIDE = {"_verify_eddsa", "_dsa_invalid_verify_rejected_or_xfail"}
+_JUDGED_INSIDE = {"_accepts_wrong", "_dsa_invalid_verify_rejected_or_xfail"}
 
 
 def _names(node: ast.AST) -> set[str]:

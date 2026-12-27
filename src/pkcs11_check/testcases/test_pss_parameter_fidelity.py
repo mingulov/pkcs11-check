@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS_PSS,
     CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
@@ -235,7 +236,12 @@ class TestPssParamMismatch:
             except AssertionError as exc:
                 if is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
                     return  # v3.2, 6.1.10: hashAlg "must match the hash algorithm"
-                xfail_poor_code(exc, label=label, mechanism="CKM_SHA256_RSA_PKCS_PSS")
+                xfail_poor_code(
+                    exc,
+                    label=label,
+                    also=(CKR_FUNCTION_FAILED,),
+                    mechanism="CKM_SHA256_RSA_PKCS_PSS",
+                )
                 _xfail_pss_param_refused(exc, label)
             # Module signed despite the mismatch: recover the actual param used.
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)

@@ -2556,7 +2556,8 @@ def _stop_without(
 def _judge_refused_curve(exc: CkrAssertionError, label: str, curve: Any) -> None:
     """An expected failure if C_UnwrapKey refused a key on a curve that a module may not have.
 
-    C_UnwrapKey has no code for that, so modules call the data invalid or give no reason.
+    The standard has a code for that, CKR_CURVE_NOT_SUPPORTED, which the common rule for
+    refusals takes. Some modules call the data invalid instead, or give no reason.
     """
     if curve == _P256 or exc.accepted_before or not lists_refusal(exc.rv, _UNWRAPS_NO_SUCH_CURVE):
         return

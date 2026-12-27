@@ -416,7 +416,17 @@ def _refused(code: int) -> rv.CkrAssertionError:
 
 
 @pytest.mark.parametrize(
-    ("code", "wanted"), [(ERROR, "xfail"), (UNDEFINED, "fail"), (int(ck.CKR_DEVICE_ERROR), "fail")]
+    ("code", "wanted"),
+    [
+        (ERROR, "xfail"),
+        # Clean, but the data are good: only the signature is not.
+        (int(ck.CKR_DATA_INVALID), "xfail"),
+        (int(ck.CKR_DATA_LEN_RANGE), "xfail"),
+        (int(ck.CKR_ARGUMENTS_BAD), "xfail"),
+        (int(ck.CKR_FUNCTION_FAILED), "xfail"),
+        (UNDEFINED, "fail"),
+        (int(ck.CKR_DEVICE_ERROR), "fail"),
+    ],
 )
 def test_a_signature_over_other_data(code: int, wanted: str) -> None:
     def verify() -> None:

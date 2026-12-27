@@ -232,21 +232,36 @@ def signature_rejected_or_xfail(
     raise exc
 
 
+#: Clean refusals of a wrong signature that do not say what is wrong: the data are good.
+_POOR_FOR_A_FORGERY = (
+    CKR_ARGUMENTS_BAD,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
+)
+
+
 @contextmanager
 def vendor_code_xfails(what: str, *, mechanism: str) -> Iterator[None]:
     """Judge a code that gives no reason, for a verification with ``what``, a forgery or a change.
 
-    The module refused with a vendor-defined code or CKR_GENERAL_ERROR: expected failure. Every
-    other code goes on to the caller, see `classify_rv_validity_or_none`. So does the general
-    error of a call that gets no signature: it is a valid request, such as C_VerifyInit with a
-    good key.
+    The module refused with a vendor-defined code, with CKR_GENERAL_ERROR or with one of
+    `_POOR_FOR_A_FORGERY`: expected failure. Every other code goes on to the caller, see
+    `classify_rv_validity_or_none`. So do these codes of a call that gets no signature: it is a
+    valid request, such as C_VerifyInit with a good key.
     """
     try:
         yield
     except CkrAssertionError as exc:
         exc.had_wrong_data()
         if (exc.called or exc.operation) in GETS_A_SIGNATURE:
-            xfail_poor_code(exc, label=f"{mechanism}:{what}", kind="crypto", mechanism=mechanism)
+            xfail_poor_code(
+                exc,
+                label=f"{mechanism}:{what}",
+                also=_POOR_FOR_A_FORGERY,
+                kind="crypto",
+                mechanism=mechanism,
+            )
         classify_rv_validity_or_none(
             exc.rv,
             label=f"{mechanism}:{what}",

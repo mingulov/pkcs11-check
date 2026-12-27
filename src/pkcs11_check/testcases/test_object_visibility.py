@@ -75,6 +75,13 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
+#: What a module says that does not let anyone change the value of a data object.
+_VALUE_STAYS = (
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+
 pytestmark = pytest.mark.access
 
 
@@ -545,12 +552,11 @@ class TestCrossSessionModification:
                     set_attributes(rs.raw, sh_a, h, {CKA_VALUE: b"after"})
                 except AssertionError as e:
                     # Phase 6 C: match the CKR exactly (via rv), not by substring.
-                    if is_known_error(e, (CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_VALUE_INVALID)):
+                    if is_known_error(e, _VALUE_STAYS):
                         from pkcs11_check.compliance import ComplianceLevel, note
 
                         note(
-                            "Module does not allow C_SetAttributeValue on CKA_VALUE "
-                            "(returns CKR_ATTRIBUTE_READ_ONLY or CKR_ATTRIBUTE_VALUE_INVALID); "
+                            f"Module does not allow C_SetAttributeValue on CKA_VALUE ({e}); "
                             "PKCS#11 spec does not mandate mutability of CKA_VALUE post-creation",
                             ComplianceLevel.VENDOR,
                         )
