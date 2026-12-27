@@ -331,6 +331,32 @@ def test_lines_are_added_while_the_run_goes_on(log: Path) -> None:
     assert len(_rows(log)) == 2
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no limit for the size of a file")
+def test_a_full_disk_leaves_no_half_line_and_loses_none(log: Path) -> None:
+    import resource
+
+    def ended() -> None:
+        child = _child('call("C_GetInfo", None)')
+        child.communicate(timeout=60)
+        process_log.note_end(child.pid, child.returncode)
+
+    ended()
+    assert process_log.collect() == 1
+    before = log.read_bytes()
+    ended()
+    _, most = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) + 20, most))
+    try:
+        with pytest.warns(match="cannot be written"):
+            assert process_log.collect() == 0
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+    assert log.read_bytes() == before
+    ended()
+    assert process_log.collect() == 2
+    assert len({row["pid"] for row in _rows(log)}) == 3
+
+
 def test_a_process_that_does_not_call_the_module_has_no_line(log: Path) -> None:
     child = _child("pass")
     child.communicate(timeout=60)

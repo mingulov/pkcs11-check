@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import ctypes
+import errno
 import json
 import mmap
 import os
@@ -537,6 +538,8 @@ def _line(page: Any) -> dict[str, Any]:
 
 _lines: Path | None = None
 _before: str | None = None
+#: Lines of processes that have ended, until the disk has room for them.
+_unwritten: list[str] = []
 _collecting = threading.Lock()
 
 
@@ -551,6 +554,7 @@ def start_run(path: Path, *, resume: bool = False) -> None:
         _warn("the run has no folder for them", error)
         return
     _lines, _before = path, os.environ.get(FOLDER_ENV)
+    _unwritten.clear()
     os.environ[FOLDER_ENV] = folder
     forget()
 
@@ -580,7 +584,6 @@ def collect(*, everything: bool = False) -> int:
     folder = os.environ.get(FOLDER_ENV)
     if _lines is None or not folder:
         return 0
-    lines = []
     with _collecting:
         for path in sorted(Path(folder).glob(f"*{_SUFFIX}")):
             try:
@@ -595,17 +598,30 @@ def collect(*, everything: bool = False) -> int:
                         path.unlink()
                     except PermissionError:
                         continue  # on Windows it is still in use, so its turn comes later
-                lines.append(line)
+                _unwritten.append(line)
             except (OSError, ValueError) as error:
                 _warn(f"{path.name} cannot be read", error)
+        written = len(_unwritten)
         try:
-            if lines:
-                with open(_lines, "a", encoding="utf-8", newline="\n") as file:
-                    file.write("".join(lines))
+            if _unwritten:
+                _append(_lines, "".join(_unwritten).encode())
         except OSError as error:
             _warn(f"{_lines.name} cannot be written", error)
             return 0
-    return len(lines)
+        _unwritten.clear()
+    return written
+
+
+def _append(path: Path, data: bytes) -> None:
+    """Add all of ``data`` or nothing: half a line would spoil the next one too."""
+    with open(path, "ab", buffering=0) as file:
+        whole = file.seek(0, os.SEEK_END)
+        try:
+            if file.write(data) != len(data):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        except OSError:
+            file.truncate(whole)
+            raise
 
 
 def finish_run() -> None:
