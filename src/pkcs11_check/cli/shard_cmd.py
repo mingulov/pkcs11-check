@@ -341,9 +341,12 @@ def _merge_planned_command(
     for each in dispositions:
         code, without = each.get("worker_exit_code"), each.get("unaccounted_count")
         if code in (2, 3) or without:
+            why, known = each.get("terminal_reason"), f"exit code {code}, "
+            if why is None and code is None:
+                why, known = "its command was ended before it could say why", ""
             console.print(
-                f"shard {each.get('shard_id')} did not finish: {each.get('terminal_reason')} "
-                f"(exit code {code}, {without} of its tests without a result)",
+                f"shard {each.get('shard_id')} did not finish: {why} "
+                f"({known}{without} of its tests without a result)",
                 markup=False,
                 soft_wrap=True,
             )

@@ -7586,11 +7586,14 @@ def test_command(
                     run_blocked_discovery(
                         module, interface, slot, manifest.selected_slot_id, timeout, **bound
                     )
-                label = login_probe.status if login_probe.status in known_refusals else "unverified"
-                console.print(
-                    f"[red]Profile USER login refused ({label}) for slot {slot}.[/red] "
-                    "No profiling cases started."
+                status, detail = login_probe.status, escape(login_probe.detail)
+                why = (
+                    f"[red]Profile USER login refused ({status}) for slot {slot}.[/red]"
+                    if status in known_refusals
+                    else "[red]Profile USER login could not be confirmed[/red] "
+                    f"for slot {slot}: {detail or status}."
                 )
+                console.print(f"{why} No profiling cases started.", soft_wrap=True)
                 raise typer.Exit(2)
             if login_probe.status == "error":
                 # The detail can carry child stderr (provider bytes): escape
