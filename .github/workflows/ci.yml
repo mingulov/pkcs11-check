@@ -189,7 +189,7 @@ jobs:
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
-          uv run python scripts/check_smoke_results.py "$smoke"
+          uv run python scripts/check_smoke_results.py "$smoke" 170
 
   smoke-nss-arm64:
     # Native ARM64 execution against NSS softoken. The current version comes from
@@ -231,7 +231,7 @@ jobs:
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
-          uv run python scripts/check_smoke_results.py "$smoke"
+          uv run python scripts/check_smoke_results.py "$smoke" 170
       - name: NSS smoke with the Ubuntu package (older version)
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
@@ -246,7 +246,7 @@ jobs:
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
-          uv run python scripts/check_smoke_results.py "$smoke"
+          uv run python scripts/check_smoke_results.py "$smoke" 170
       - name: NSS slot 0 (mechanisms and functions that no other job has)
         # Slot 0 needs no login. It has CDMF, MD2, the DES and RC2 MACs,
         # C_GetOperationState and the combined digest and cipher functions.
@@ -336,6 +336,7 @@ jobs:
         shell: pwsh
         run: |
           uv run pkcs11-check info   --module "$env:P11_MODULE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run pkcs11-check doctor --module "$env:P11_MODULE"
       - name: functional smoke (encrypt / sign / digest under the Windows ABI)
         if: matrix.part == 1
@@ -351,7 +352,7 @@ jobs:
             --match "test_encrypt or test_sign or test_digest" `
             --output json --output-file "$smoke"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run python scripts/check_smoke_results.py "$smoke"
+          uv run python scripts/check_smoke_results.py "$smoke" 170
 
   meta-macos:
     # macOS (arm64) portability proof: the framework meta-tests plus a real
@@ -403,7 +404,7 @@ jobs:
             --timeout 120 --isolation auto --marker "not security" \
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
-          uv run python scripts/check_smoke_results.py "$smoke"
+          uv run python scripts/check_smoke_results.py "$smoke" 170
 
   provider-profile-wheel:
     permissions:

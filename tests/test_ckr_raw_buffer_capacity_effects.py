@@ -138,7 +138,7 @@ def test_encrypt_final_short_retry_with_a_wrong_output_fails(
             "OK\n"
         ),
     )
-    with pytest.raises(pytest.fail.Exception, match="RETRY_OUTPUT_CORRECT"):
+    with pytest.raises(pytest.fail.Exception, match="retry .* gave a wrong output"):
         _ENCRYPT_FINAL(_config())
     assert [record.reason for record in get_records()] == ["wrong_result"]
 
@@ -390,7 +390,7 @@ def test_decrypt_final_ok_rejects_output_beyond_declared(
             "OK\n"
         ),
     )
-    with pytest.raises(pytest.fail.Exception, match="OUTPUT_LENGTH_WITHIN_DECLARED"):
+    with pytest.raises(pytest.fail.Exception, match="a length greater than the buffer"):
         _DECRYPT_FINAL(_config())
     assert get_records()[-1].reason == "self_contradiction"
 

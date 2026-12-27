@@ -14,6 +14,7 @@ from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.core.profile_budget import profile_deadline
 from tests._plain_cli_runner import PlainCliRunner
 
 _LIST = """
@@ -285,3 +286,40 @@ def test_the_number_alone_changes_nothing_and_says_so(demo: _Demo) -> None:
     result = PlainCliRunner().invoke(app, [*arguments, "--workers", "4"])
     assert result.exit_code == 0 and "--workers needs --worker-config" in result.output
     assert "workers" not in demo.runs[0] and demo.preflights == [("caller", 0)]
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_an_interrupted_run_names_resume_only_if_it_is_possible(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    def interrupted(*_: Any, **__: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", interrupted)
+    result = _test(count=count)
+    assert result.exit_code == 2 and "run incomplete" in result.output
+    assert ("--resume" in result.output) == (count == 1)
+
+
+def test_an_interrupted_profile_names_no_option_that_it_lacks(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*_: Any, **__: Any) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", interrupted)
+    with profile_deadline(None):
+        result = _test(count=1)
+    assert result.exit_code == 2 and "run incomplete" in result.output
+    assert "--resume" not in result.output
+
+
+@pytest.mark.parametrize("name", ["workers.toml", "pkcs11_check.toml"])
+def test_a_file_that_is_nested_too_deeply_is_a_mistake_in_the_settings(
+    demo: _Demo, name: str
+) -> None:
+    Path(name).write_text("a = " + "[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8")
+    result = _test()
+    assert result.exit_code == 2, result.output[-500:]
+    assert "nested too deeply" in " ".join(result.output.split())
+    assert not demo.preflights

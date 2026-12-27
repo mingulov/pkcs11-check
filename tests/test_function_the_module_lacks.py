@@ -132,6 +132,18 @@ def test_a_function_that_is_not_about_objects_may_be_meant(named: bool) -> None:
     assert outcome == ("skipped" if named else "xfail")
 
 
+def test_a_text_with_another_code_beside_it_is_not_about_the_function_alone() -> None:
+    """The module has the function for one object and refuses another one for a reason."""
+
+    def test(raw: Any) -> None:
+        _create(raw)
+        text = "secret: CKR_KEY_SIZE_RANGE; private: CKR_FUNCTION_NOT_SUPPORTED"
+        C.xfail_as("not_operational", label="no import", summary=text)
+
+    outcome, text = _run(test, through_the_call_layer(_Module()))
+    assert outcome == "xfail" and "CKR_KEY_SIZE_RANGE" in text
+
+
 def test_what_else_the_test_recorded_still_counts() -> None:
     def test(raw: Any) -> None:
         C.record_as("wrong_result", label="other", summary="a wrong value")

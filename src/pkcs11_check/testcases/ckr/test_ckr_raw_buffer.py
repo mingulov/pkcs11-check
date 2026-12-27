@@ -105,6 +105,19 @@ _BUFFER_FIELD_NAMES = frozenset(
 )
 
 
+#: What it means that the probe measured 0 for one of these.
+_MEANS = {
+    "OUTPUT_CORRECT": "the output is wrong",
+    "MATCH": "the output is wrong",
+    "RETRY_OUTPUT_CORRECT": "the retry with a large enough buffer gave a wrong output",
+    "RETRY_MATCH": "the retry with a large enough buffer gave a wrong output",
+    "FINAL_OK": "the call that ends the operation failed",
+    "OUTPUT_LENGTH_WITHIN_DECLARED": "CKR_OK came with a length greater than the buffer",
+    "SIZE_SENTINEL_CORRECT": "the length of a value that did not fit is not "
+    "CK_UNAVAILABLE_INFORMATION",
+}
+
+
 class _DuplicateJSONKeyError(ValueError):
     pass
 
@@ -1033,7 +1046,7 @@ def _collect_buffer_measurement(
                 add(
                     "wrong_result",
                     kind="crypto",
-                    summary=f"{context}: {name} reports incorrect output",
+                    summary=f"{context}: {_MEANS[name]}",
                 )
     for name, kind in (
         ("FINAL_OK", "lifecycle"),
@@ -1046,7 +1059,7 @@ def _collect_buffer_measurement(
                 add(
                     "self_contradiction",
                     kind=kind,
-                    summary=f"{context}: {name} reports an invalid provider effect",
+                    summary=f"{context}: {_MEANS[name]}",
                 )
     if "FINAL_CKR" in fields:
         final_ckr = parse("FINAL_CKR")

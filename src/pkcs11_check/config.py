@@ -71,6 +71,8 @@ class _TomlFile(TomlConfigSettingsSource):
             return tomllib.loads(data.decode("utf-8"))
         except UnicodeDecodeError:
             raise ConfigurationError(f"{TOML_FILENAME} is not a UTF-8 text file") from None
+        except RecursionError:
+            raise ConfigurationError(f"{TOML_FILENAME} is nested too deeply") from None
         except tomllib.TOMLDecodeError as exc:
             where = re.search(r"at (line \d+, column \d+|end of document)\)?$", str(exc))
             at = f" at {where[1]}" if where else ""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -229,8 +230,15 @@ def _baseline_fingerprint(path: Path, text: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _not_utf8(path: Path) -> str:
+    text = f"disabled baseline file is not UTF-8 text: {path}"
+    if path.read_bytes()[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        text += ". It is UTF-16, which Windows PowerShell 5.1 writes for `>`; save it as UTF-8"
+    return text
+
+
 def load_disabled_baseline(path: Path | None) -> DisabledBaseline | None:
-    """Load the configured disabled-baseline file."""
+    """Load the configured disabled-baseline file. OSError says why it cannot be used."""
     if path is None:
         return None
     try:
@@ -238,6 +246,11 @@ def load_disabled_baseline(path: Path | None) -> DisabledBaseline | None:
     except FileNotFoundError as exc:
         msg = f"disabled baseline file not found: {path}"
         raise FileNotFoundError(msg) from exc
+    except UnicodeDecodeError:
+        raise OSError(_not_utf8(path)) from None
+    except OSError as exc:
+        why = exc.strerror or type(exc).__name__
+        raise OSError(f"disabled baseline file cannot be read: {path}: {why}") from None
     nodeids = parse_disabled_nodeids(text)
     return DisabledBaseline(
         source_path=path,

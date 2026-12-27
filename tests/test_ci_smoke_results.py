@@ -82,6 +82,13 @@ def test_bad_smoke_summary(tmp_path: Path, changes: dict[str, Any]) -> None:
         check_smoke(_write(tmp_path, _summary(**changes)))
 
 
+def test_a_selection_that_shrank_is_refused(tmp_path: Path) -> None:
+    results = _write(tmp_path, _summary())
+    assert "1 passed" in check_smoke(results, 1)
+    with pytest.raises(ValueError, match="requires 2 passed tests, not 1"):
+        check_smoke(results, 2)
+
+
 @pytest.mark.parametrize(
     "rows",
     [
@@ -206,7 +213,7 @@ def _check_smoke_step(jobs: dict[str, Any], job: str, step: dict[str, Any]) -> N
             marker,
             '--output json --output-file "$smoke"',
             "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-            'uv run python scripts/check_smoke_results.py "$smoke"',
+            'uv run python scripts/check_smoke_results.py "$smoke" 170',
         )
     else:
         markers = (
@@ -215,7 +222,7 @@ def _check_smoke_step(jobs: dict[str, Any], job: str, step: dict[str, Any]) -> N
             marker,
             '--output json --output-file "$smoke"',
             "|| exit $?",
-            'uv run python scripts/check_smoke_results.py "$smoke"',
+            'uv run python scripts/check_smoke_results.py "$smoke" 170',
         )
     cursor = 0
     for part in markers:

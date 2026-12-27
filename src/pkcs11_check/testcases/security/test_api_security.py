@@ -139,6 +139,7 @@ from pkcs11_check.testcases._copy_mutability import (
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
+from pkcs11_check.testcases._login_state import fail_if_private_without_login, logged_out
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
@@ -1010,17 +1011,19 @@ class TestKeyUsageRestrictions:
 class TestAccessControl:
     """Test session access control enforcement."""
 
-    def test_no_login_private_objects_invisible(self, p11_raw_session: Any) -> None:
+    def test_no_login_private_objects_invisible(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
         """Without login, private objects should not be visible."""
         rs = p11_raw_session
         # Open a public (non-logged-in) session
         pub_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
         try:
-            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY})
-            found = find_objects(rs.raw, pub_sh, tmpl)
-            # This isn't a hard assertion since there may be no private keys at all
-            # The point is that the search doesn't crash and doesn't leak
-            assert isinstance(found, list)
+            # A private key may be a public object, and then everybody sees it.
+            tmpl = template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY, CKA_PRIVATE: True})
+            with logged_out(rs, get_pin_bytes(p11_config)):
+                found = find_objects(rs.raw, pub_sh, tmpl)
+            fail_if_private_without_login(rs, found)
         finally:
             close_session_quietly(rs.raw, pub_sh)
 

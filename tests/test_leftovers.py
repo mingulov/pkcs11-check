@@ -20,6 +20,7 @@ from pkcs11_check.core.leftovers import (
     look_on_token,
 )
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from tests._plain_cli_runner import PlainCliRunner
 
 _OURS, _THEIRS = b"p11chk-aaaaaaaaaa-1", b"payroll"
@@ -33,6 +34,9 @@ class _Token:
     destroy_rv: int = 0
     login_rv: int = 0
     keeps: bool = False
+    #: The answer to each question about an attribute from the n-th on: (n, code).
+    broken_reads: tuple[int, int] | None = None
+    reads: int = 0
     asked: dict[int, int] = field(default_factory=dict)
     destroyed: list[int] = field(default_factory=list)
     logins: list[bytes] = field(default_factory=list)
@@ -69,6 +73,9 @@ class _Token:
         return 0
 
     def C_GetAttributeValue(self, _session: int, handle: int, wanted: Any, _count: int) -> int:  # noqa: N802
+        self.reads += 1
+        if self.broken_reads is not None and self.reads >= self.broken_reads[0]:
+            return self.broken_reads[1]
         if handle not in self.objects:
             return int(ck.CKR_OBJECT_HANDLE_INVALID)
         attribute = wanted[0]
@@ -145,6 +152,42 @@ def test_a_refused_pin_is_sent_once_and_ends_it() -> None:
     assert "8642" not in str(caught.value)
 
 
+_BROKEN = [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR, ck.CKR_DEVICE_REMOVED, 0x80001234]
+
+
+@pytest.mark.parametrize("rv", _BROKEN)
+def test_an_error_of_the_module_at_the_login_is_no_refused_pin(rv: int) -> None:
+    token = _Token({1: _OURS}, login_rv=int(rv))
+    with pytest.raises(CkrAssertionError, match="C_Login returned"):
+        look_on_token(token, 1, b"8642")
+    assert token.logins == [b"8642"] and not token.searches
+
+
+def test_a_label_that_the_module_fails_to_read_is_not_a_missing_label() -> None:
+    """The other objects are still listed."""
+    token = _Token({1: _OURS, 2: _OURS + b"2"}, broken_reads=(3, int(ck.CKR_DEVICE_ERROR)))
+    result = look(token, 5)
+    assert [each.label for each in result.found] == [_OURS.decode()]
+    assert result.without_label == 0
+    assert result.not_read == ["CKR_DEVICE_ERROR"]
+
+
+@pytest.mark.parametrize(
+    "rv",
+    [ck.CKR_ATTRIBUTE_SENSITIVE, ck.CKR_ATTRIBUTE_TYPE_INVALID, ck.CKR_OBJECT_HANDLE_INVALID],
+)
+def test_an_object_without_a_label_or_one_that_is_gone_is_no_error(rv: int) -> None:
+    result = look(_Token({1: _OURS}, broken_reads=(1, int(rv))), 5)
+    assert (result.without_label, result.not_read) == (1, [])
+
+
+def test_nothing_is_destroyed_if_the_label_cannot_be_read_again() -> None:
+    token = _Token({1: _OURS}, broken_reads=(4, int(ck.CKR_DEVICE_ERROR)))
+    result = look(token, 5, remove=True)
+    assert [each.state for each in result.found] == [State.CHANGED] and not token.destroyed
+    assert "CKR_DEVICE_ERROR" in result.found[0].detail and result.not_read
+
+
 def test_without_a_pin_there_is_no_login() -> None:
     token = _Token({1: _OURS})
     assert len(look_on_token(token, 1, None).found) == 1 and not token.logins
@@ -180,6 +223,14 @@ def test_the_command_needs_the_option_to_remove(command: Any) -> None:
     assert not token.destroyed and "8642" not in listed.output and "payroll" not in listed.output
     removed = command(token, "--pin", "8642", "--remove")
     assert removed.exit_code == 0 and token.destroyed == [1] and "Removed: 1" in removed.output
+
+
+@pytest.mark.parametrize("more", [(), ("--remove",)])
+def test_a_module_that_fails_is_no_clean_token(command: Any, more: tuple[str, ...]) -> None:
+    lost = _Token({1: _OURS}, broken_reads=(1, int(ck.CKR_DEVICE_ERROR)))
+    result = command(lost, *more)
+    assert result.exit_code == 3, result.output
+    assert "CKR_DEVICE_ERROR" in result.output and "show no label" not in result.output
 
 
 def test_the_exit_code_tells_what_is_left(command: Any) -> None:

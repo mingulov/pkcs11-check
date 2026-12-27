@@ -130,6 +130,7 @@ from pkcs11_check.testcases._login_state import (
     logout_after_login,
     require_state,
     skip_if_random_wants_a_login,
+    used_without_login,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
@@ -2055,7 +2056,8 @@ class TestLoginTypeSpecificity:
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
-            rand = generate_random(rs.raw, test_sh, 16)
+            with used_without_login(rs, get_pin_bytes(p11_config)):
+                rand = generate_random(rs.raw, test_sh, 16)
             assert len(rand) == 16  # 128 bits = 16 bytes
         finally:
             close_session_quietly(rs.raw, test_sh)
@@ -2067,7 +2069,8 @@ class TestLoginTypeSpecificity:
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
-            digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"no-login-digest")
+            with used_without_login(rs, get_pin_bytes(p11_config)):
+                digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"no-login-digest")
             assert len(digest) == 32
         finally:
             close_session_quietly(rs.raw, test_sh)

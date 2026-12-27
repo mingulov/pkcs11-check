@@ -1333,17 +1333,20 @@ def test_a_token_that_needs_no_login_gets_no_such_note(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, flags: int | None
 ) -> None:
     result = _call(monkeypatch, tmp_path, _Provider(flags), command)
-    assert result.exit_code == 0 and "requires a login" not in result.output
+    assert "requires a login" not in result.output
+    # A module that gives no token info is judged by the tests, and named by `doctor`.
+    assert result.exit_code == int(command == "doctor" and flags is None)
 
 
 @pytest.mark.parametrize("command", ["test", "doctor"])
-def test_with_a_pin_nothing_more_is_asked(
+def test_with_a_pin_a_run_asks_nothing_more(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
 ) -> None:
     provider = _Provider(NEEDS_LOGIN)
     result = _call(monkeypatch, tmp_path, provider, command, "--pin", "98765")
     assert result.exit_code == 0 and "no user PIN" not in result.output
-    assert provider.asked == [False] and provider.logins == [b"98765"]
+    # `doctor` asks for the token info each time: it says whether the module gives any.
+    assert provider.asked == [command == "doctor"] and provider.logins == [b"98765"]
 
 
 @pytest.mark.parametrize("pin", [(), ("--pin", "98765")], ids=["no PIN", "PIN"])

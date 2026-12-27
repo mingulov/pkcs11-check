@@ -160,6 +160,8 @@ def read_worker_config(path: Path) -> tuple[WorkerTarget, ...]:
         raise WorkerConfigError(f"cannot read the worker list: {exc.strerror}") from None
     except UnicodeDecodeError:
         raise WorkerConfigError("the worker list is not UTF-8 text") from None
+    except RecursionError:
+        raise WorkerConfigError("the worker list is nested too deeply") from None
     except tomllib.TOMLDecodeError as exc:
         # The parser's own text can quote the line, and with it a value.
         at = re.search(r"\(at (line \d+, column \d+|end of document)\)", str(exc))

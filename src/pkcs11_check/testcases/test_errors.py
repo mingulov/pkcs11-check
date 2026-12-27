@@ -306,14 +306,16 @@ class TestInvalidOperations:
         """Requesting unsupported key size should fail or produce unusable key."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "AES_KEY_GEN")
-        from pkcs11_check.raw.pack import attr_ulong, template
+        from pkcs11_check.raw.pack import attr_bool, attr_ulong, template
         from pkcs11_check.raw.types_std import (
             CK_OBJECT_HANDLE,
+            CKA_ENCRYPT,
             CKA_VALUE_LEN,
             CKM_AES_KEY_GEN,
         )
 
-        packed = [attr_ulong(CKA_VALUE_LEN, 13 // 8)]  # 1 byte -- invalid
+        # 1 byte -- invalid
+        packed = [attr_ulong(CKA_VALUE_LEN, 13 // 8), attr_bool(CKA_ENCRYPT, True)]
         tmpl = template(*packed)
         mech = mech_simple(CKM_AES_KEY_GEN)
         key = CK_OBJECT_HANDLE(0)

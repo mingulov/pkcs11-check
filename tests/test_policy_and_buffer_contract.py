@@ -105,7 +105,7 @@ def test_hmac_short_buffer_verdicts(
     ("bug", "text"),
     [
         ("wrong_control_mac", "large enough buffer differs from a local HMAC"),
-        ("wrong_retry_mac", "RETRY_OUTPUT_CORRECT"),
+        ("wrong_retry_mac", "the retry with a large enough buffer gave a wrong output"),
         ("short_buffer_truncates", "returned CKR_OK, but the output does not fit"),
     ],
 )

@@ -145,6 +145,9 @@ _SHOWN_BYTES = 16
 #: Instead of a value with a PIN in it.
 NOT_SHOWN = "not shown"
 _SHOWN_TEXT = 80
+#: What the process that calls the module passes on of a text. The other process looks for the
+#: PINs in it before it cuts the text for the report: a PIN across the cut would stay unseen.
+_KEPT_TEXT = 1024
 
 
 def _family_name(kind: str, value: int) -> str:
@@ -185,10 +188,16 @@ def _show_flags(value: int, owner: str) -> str:
     return "|".join(names)
 
 
-def readable(text: str) -> str:
+def readable(text: str, most: int = _SHOWN_TEXT) -> str:
     """A text of the module or the file for a report: bounded, without control characters."""
-    shown = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text[:_SHOWN_TEXT])
-    return shown + ("..." if len(text) > _SHOWN_TEXT else "")
+    shown = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text[:most])
+    return shown + ("..." if len(text) > most else "")
+
+
+def shorten(shown: str) -> str:
+    """A text from `show`, as long as a report shows it."""
+    long = shown.startswith("'") and len(shown) > _SHOWN_TEXT + 2
+    return f"{shown[: _SHOWN_TEXT + 1]}...'" if long else shown
 
 
 def is_secret(kind: str, name: str) -> bool:
@@ -202,7 +211,8 @@ def show(kind: str, value: int | bytes, name: str, owner: str = "", *, hidden: b
         if hidden or is_secret(kind, name):
             return f"{len(value)} bytes, not shown"
         if kind in ("text", "date"):
-            return f"'{readable(value.decode('utf-8', 'backslashreplace').rstrip(' '))}'"
+            text = value.decode("utf-8", "backslashreplace").rstrip(" ")
+            return f"'{readable(text, _KEPT_TEXT)}'"
         more = "..." if len(value) > _SHOWN_BYTES else ""
         return f"{value[:_SHOWN_BYTES].hex()}{more} ({len(value)} bytes)"
     if kind == "flags":

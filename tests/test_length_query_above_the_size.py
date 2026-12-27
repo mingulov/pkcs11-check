@@ -86,7 +86,7 @@ def test_a_consistent_but_wrong_length_of_the_wrapped_key_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """RFC 3394 wraps a 16-byte key to 24 bytes."""
-    with pytest.raises(pytest.fail.Exception, match="RETRY_OUTPUT_CORRECT"):
+    with pytest.raises(pytest.fail.Exception, match="retry .* gave a wrong output"):
         test_probe_and_verdict(
             monkeypatch,
             capsys,

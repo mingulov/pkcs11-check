@@ -211,6 +211,20 @@ def test_a_file_without_a_login_hides_the_pin_too(tmp_path: Path) -> None:
     assert _values(report) == [("'other'", f"'{PIN.decode()}'")]
 
 
+def test_a_pin_across_the_end_of_a_shown_text_is_seen(tmp_path: Path) -> None:
+    """The process that calls the module does not know this PIN: its file needs none."""
+    pin = b"plainPIN7788990011"
+    for place, hidden in ((72, True), (300, True), (None, False)):
+        text = "x" * 400 if place is None else "x" * place + pin.decode() + "y" * 40
+        data = document(START, OPEN, search("a"), read_label(text), END)
+        report = run(target(tmp_path, pin=pin), data)
+        said = json.dumps(report)
+        assert report["values_hidden"] is hidden, place
+        assert "plainPIN" not in said
+        assert "x" * 81 not in said
+        assert hidden or f"'{'x' * 80}...'" in said
+
+
 def test_a_refused_call_keeps_its_return_values_when_the_others_are_hidden(tmp_path: Path) -> None:
     label = document(START, OPEN, LOGIN, search("a"), read_label(PIN.decode()), END)
     refused = document(START, pair("C_Finalize", rv="GENERAL_ERROR"))

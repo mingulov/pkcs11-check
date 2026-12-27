@@ -43,6 +43,7 @@ def _doctor(
         slot_count=1,
         mechanisms=list(info),
         mechanism_info=info,
+        token_flags=0,
         error=error,
     )
     monkeypatch.setattr(doctor_cmd, "run_preflight_subprocess", lambda *a, **k: manifest)

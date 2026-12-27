@@ -128,9 +128,10 @@ from pkcs11_check.testcases._further_session import (
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
-from pkcs11_check.testcases._login_state import logged_out
+from pkcs11_check.testcases._login_state import logged_out, used_without_login
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
     guard_so_lockout,
@@ -571,41 +572,27 @@ class TestPublicSessionVisibility:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
 
-        # Open public session (no login) and check visibility
-        pub_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+        tmpl = template_from_dict(
+            {
+                CKA_CLASS: CKO_DATA,
+                CKA_LABEL: label,
+            }
+        )
         try:
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            found = find_objects(rs.raw, pub_sh, tmpl)
-            if len(found) == 0:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "CKA_PRIVATE=False object not visible in public session",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec: public objects visible without login",
-                )
+            # Open public session (no login) and check visibility
+            pub_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+            try:
+                judge_public_object_without_login(find_objects(rs.raw, pub_sh, tmpl))
+            finally:
+                close_session_quietly(rs.raw, pub_sh)
         finally:
-            close_session_quietly(rs.raw, pub_sh)
-
-        # Cleanup
-        cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
-        try:
-            _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            tmpl2 = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            destroy_labeled(rs.raw, cleanup_sh, find_objects(rs.raw, cleanup_sh, tmpl2), label)
-        finally:
-            _logout_safe(rs.raw, cleanup_sh)
-            close_session_quietly(rs.raw, cleanup_sh)
+            cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+            try:
+                _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
+                destroy_labeled(rs.raw, cleanup_sh, find_objects(rs.raw, cleanup_sh, tmpl), label)
+            finally:
+                _logout_safe(rs.raw, cleanup_sh)
+                close_session_quietly(rs.raw, cleanup_sh)
 
     def test_public_cannot_see_private_objects(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Public session cannot see CKA_PRIVATE=True objects."""
@@ -669,7 +656,8 @@ class TestPublicSessionVisibility:
             pytest.skip("CKM_SHA256 not supported")
         pub_sh = open_in_place(rs, CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
-            digest = digest_single(rs.raw, pub_sh, CKM_SHA256, b"public digest")
+            with used_without_login(rs, get_pin_bytes(p11_config)):
+                digest = digest_single(rs.raw, pub_sh, CKM_SHA256, b"public digest")
             assert len(digest) == 32
         finally:
             close_session_quietly(rs.raw, pub_sh)
@@ -682,7 +670,8 @@ class TestPublicSessionVisibility:
         skip_unless_generate_random_supported(rs, length=16)
         pub_sh = open_in_place(rs, CKF_SERIAL_SESSION, opener=raw_open_session)
         try:
-            rand = generate_random(rs.raw, pub_sh, 16)
+            with used_without_login(rs, get_pin_bytes(p11_config)):
+                rand = generate_random(rs.raw, pub_sh, 16)
             assert len(rand) == 16  # 128 bits = 16 bytes
         finally:
             close_session_quietly(rs.raw, pub_sh)
@@ -2322,7 +2311,8 @@ class TestAccessLevelMatrix:
                         CKA_LABEL: label,
                     }
                 )
-                found = find_objects(rs.raw, s2, tmpl)
+                with logged_out(rs, pin_bytes, sh=s1):
+                    found = find_objects(rs.raw, s2, tmpl)
                 if len(found) == 0:
                     from pkcs11_check.compliance import ComplianceLevel, note
 
@@ -2368,42 +2358,36 @@ class TestAccessLevelMatrix:
             _logout_safe(rs.raw, s1)
             close_session_quietly(rs.raw, s1)
 
-        # Check visibility without login
-        s2 = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
         try:
-            tmpl = template_from_dict(
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                }
-            )
-            found = find_objects(rs.raw, s2, tmpl)
-            if len(found) == 0:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "Token-public object not visible without login",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec: CKA_PRIVATE=False visible in public",
+            # Check visibility without login
+            s2 = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
+            try:
+                tmpl = template_from_dict(
+                    {
+                        CKA_CLASS: CKO_DATA,
+                        CKA_LABEL: label,
+                    }
                 )
+                judge_public_object_without_login(find_objects(rs.raw, s2, tmpl))
+            finally:
+                close_session_quietly(rs.raw, s2)
         finally:
-            close_session_quietly(rs.raw, s2)
-
-        # Cleanup
-        cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
-        try:
-            _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
-            destroy_labeled(
-                rs.raw,
-                cleanup_sh,
-                find_objects(
-                    rs.raw, cleanup_sh, template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label})
-                ),
-                label,
-            )
-        finally:
-            _logout_safe(rs.raw, cleanup_sh)
-            close_session_quietly(rs.raw, cleanup_sh)
+            cleanup_sh = raw_open_session(rs.raw, rs.slot_id, flags_rw)
+            try:
+                _login_user_raw(rs.raw, cleanup_sh, pin_bytes)
+                destroy_labeled(
+                    rs.raw,
+                    cleanup_sh,
+                    find_objects(
+                        rs.raw,
+                        cleanup_sh,
+                        template_from_dict({CKA_CLASS: CKO_DATA, CKA_LABEL: label}),
+                    ),
+                    label,
+                )
+            finally:
+                _logout_safe(rs.raw, cleanup_sh)
+                close_session_quietly(rs.raw, cleanup_sh)
 
     def test_token_private_object_invisible_in_public(
         self, p11_raw_session: Any, p11_config: Any

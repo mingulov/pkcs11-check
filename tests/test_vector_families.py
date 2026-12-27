@@ -294,6 +294,7 @@ def test_preflight_observability_drift_stops_before_any_dispatch(
     assert result.exit_code == 2, (result.exception, result.output)
     receipt = json.loads((root / "out/shard-receipt.json").read_bytes())
     assert receipt["terminal_reason"] == "capability_drift"
+    assert "offers something else than when the plan was made" in " ".join(result.output.split())
     assert not (root / "events.txt").exists()
 
 

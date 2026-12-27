@@ -300,3 +300,30 @@ def test_list_tests_refuses_invalid_settings_before_collection(
     assert result.exit_code == 2, result.output
     assert result.stdout == ""
     assert not collected
+
+
+def _unreadable(tmp_path: Path, how: str) -> Path:
+    path = tmp_path / "disabled.txt"
+    if how == "a folder":
+        path.mkdir()
+    else:
+        path.write_text("test_a.py::test_b\n", encoding="utf-16")
+    return path
+
+
+@pytest.mark.parametrize("how", ["UTF-16", "a folder"])
+def test_a_baseline_file_that_cannot_be_read_is_a_mistake_in_the_settings(
+    tmp_path: Path, how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows PowerShell 5.1 writes UTF-16 for ``list-tests ... > file``."""
+    path = _unreadable(tmp_path, how)
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(path))
+    (tmp_path / "module.so").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    listed = PlainCliRunner().invoke(app, ["list-tests", "--match", "test_digest"])
+    run = PlainCliRunner().invoke(app, ["test", "--module", "module.so", "--isolation", "file"])
+    for result in (listed, run):
+        text = " ".join(result.output.split())
+        assert result.exit_code == 2, result.output
+        assert "Traceback" not in text and "disabled" in text
+        assert how in text or how == "a folder"

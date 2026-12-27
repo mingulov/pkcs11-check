@@ -129,9 +129,18 @@ def cleanup_command(
     console.print(f"Left alone: {result.others} with another label")
     if result.without_label:
         console.print(f"Left alone: {result.without_label} that show no label")
+    if result.not_read:
+        codes = ", ".join(dict.fromkeys(result.not_read))
+        errors.print(
+            f"[red]Error:[/red] the module failed to read {len(result.not_read)} label(s): "
+            f"C_GetAttributeValue returned {codes}. Objects of ours may be missing here.",
+            soft_wrap=True,
+        )
     if secret is None:
         console.print("No PIN was given, so private objects are not in this list.")
     if result.found and not remove:
         console.print("Nothing was removed. --remove destroys the listed objects.")
+    if result.not_read:
+        raise typer.Exit(code=3)
     if remove and count[State.REMOVED] != len(result.found):
         raise typer.Exit(code=1)
