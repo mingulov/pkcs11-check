@@ -186,5 +186,7 @@ def test_the_container_jobs_name_files_that_exist(system: str) -> None:
     assert len(listed) == {"s390x": 1, "musl": 2}[system]
     for line in listed:
         file, _, test = line.split("::")
-        text = (_ROOT / file.replace("$tests", "src/pkcs11_check/testcases")).read_text("utf-8")
+        text = (_ROOT / file.replace("$tests", "src/pkcs11_check/testcases")).read_text(
+            encoding="utf-8"
+        )
         assert f"def {test.partition('[')[0]}(" in text
