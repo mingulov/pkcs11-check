@@ -24,7 +24,14 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bool, attr_bytes, attr_ulong, mech_bytes, template
+from pkcs11_check.raw.pack import (
+    PackedMechanism,
+    attr_bool,
+    attr_bytes,
+    attr_ulong,
+    mech_bytes,
+    template,
+)
 from pkcs11_check.raw.pack_mechanisms import (
     mech_ccm,
     mech_ecdh,
@@ -123,6 +130,7 @@ from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     is_device_or_general_error,
     judge_valid_request,
+    judge_valid_start,
     require_import,
 )
 from pkcs11_check.testcases.ckr._malformed_attrs import make_attr_null_pointer
@@ -140,7 +148,10 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.security._normal_keys import require_rsa_generation
-from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
+from pkcs11_check.testcases.security.conftest import (
+    assert_subprocess_no_crash,
+    judge_bad_argument,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.subprocess_per_test]
 
@@ -760,36 +771,56 @@ class TestGcmIvReuse:
 
 
 class TestGcmAadNullWithLength:
-    """Test GCM with NULL AAD pointer but non-zero AAD length.
+    """Test GCM and CCM with NULL AAD pointer but non-zero AAD length.
 
     This NULL-pointer + non-zero-length mismatch can cause crashes in
-    modules that dereference pAAD without checking ulAADLen first.
+    modules that dereference pAAD without checking ulAADLen first. PKCS#11 v3.2 allows it
+    only "if ulAADLen is 0". A module that encrypts anyway says that it authenticated
+    16 bytes that it never got.
     """
 
     def test_gcm_null_aad_pointer_nonzero_length(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:
-        rs = p11_raw_session
-        if not rs.has_mechanism("AES_GCM"):
-            pytest.skip("AES_GCM not supported")
+        param = mech_gcm(CKM_AES_GCM, bytes(range(12)), aad=bytes(16))
+        self._judge(p11_raw_session, p11_config, "GCM", param)
+
+    def test_ccm_null_aad_pointer_nonzero_length(
+        self, p11_raw_session: Any, p11_config: Any
+    ) -> None:
+        param = mech_ccm(CKM_AES_CCM, bytes(range(12)), data_len=16, aad=bytes(16))
+        self._judge(p11_raw_session, p11_config, "CCM", param)
+
+    @staticmethod
+    def _judge(rs: Any, p11_config: Any, mode: str, with_aad: PackedMechanism) -> None:
+        """``with_aad`` is the same request with an AAD: it shows whether a refusal counts."""
+        mechanism = int(with_aad.ck.mechanism)
+        if not rs.has_mechanism(f"AES_{mode}"):
+            pytest.skip(f"AES_{mode} not supported")
         result = run_probe(
             "parameter_validation",
             {
                 "module_path": str(p11_config.module),
                 "slot_id": p11_config.slot,
-                "probe": "gcm_null_aad",
+                "probe": f"{mode.lower()}_null_aad",
             },
             pin=pin_from_config(p11_config),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
-            context="GCM NULL AAD pointer with nonzero ulAADLen",
-        )
+        label = f"{mode} NULL AAD pointer with nonzero ulAADLen"
+        assert_subprocess_no_crash(rc, stdout, stderr, context=label)
+        judge_bad_argument(stdout, "C_EncryptInit", (CKR_MECHANISM_PARAM_INVALID,), context=label)
+        key = gen_aes_key_or_xfail(rs, 256)
+        rv = int(CKR_OK)
+        try:
+            encrypt_single(rs.raw, rs.sh, key, mechanism, bytes(16), mech_param=with_aad)
+        except CkrAssertionError as exc:
+            rv = exc.rv
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        judge_valid_start(rs, rv, "C_EncryptInit", mechanism)
 
 
 # ---------------------------------------------------------------------------
