@@ -8,7 +8,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import classify, set_mechanism, set_params
-from pkcs11_check.raw.pack import mech_bytes, mech_ccm, mech_gcm
+from pkcs11_check.raw.pack import mech_bytes, mech_ccm
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
@@ -70,6 +70,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
+from pkcs11_check.testcases._aes_gmac import gmac_mechanism
 from pkcs11_check.testcases._aes_operability import xts_encrypt_operability
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
@@ -693,6 +694,7 @@ def test_aes_gmac(
     msg = bytes.fromhex(vec["msg"])  # AAD in GMAC context
     tag_expected = bytes.fromhex(vec["tag"])
     result = vec["result"]
+    gmac_param = gmac_mechanism(p11_interface_version, iv, tag_bits=len(tag_expected) * 8)
     set_mechanism("AES_GMAC", operation="C_Verify", expect_success=(result == "valid"))
 
     try:
@@ -719,12 +721,6 @@ def test_aes_gmac(
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
         )
-
-    gmac_param = (
-        mech_bytes(CKM_AES_GMAC, iv)
-        if p11_interface_version == "2.40"
-        else mech_gcm(CKM_AES_GMAC, iv, aad=None, tag_bits=len(tag_expected) * 8)
-    )
 
     try:
         verified = verify_single(

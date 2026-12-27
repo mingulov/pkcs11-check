@@ -12,7 +12,13 @@ from rich.console import Console
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
-from pkcs11_check.cli.info_cmd import InfoQueryError, _local_text, _progress, _run_isolated
+from pkcs11_check.cli.info_cmd import (
+    ERROR_LIMIT,
+    InfoQueryError,
+    _local_text,
+    _progress,
+    _run_isolated,
+)
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import load_config
 from pkcs11_check.core.leftovers import (
@@ -54,7 +60,7 @@ def _show(each: Leftover) -> None:
 
 
 def _fail(text: str, code: int) -> typer.Exit:
-    errors.print(f"[red]Error:[/red] {_local_text(text)}", soft_wrap=True)
+    errors.print(f"[red]Error:[/red] {_local_text(text, ERROR_LIMIT)}", soft_wrap=True)
     return typer.Exit(code=code)
 
 

@@ -70,10 +70,9 @@ pytestmark = pytest.mark.wycheproof
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
 
-# Cache of RSA key sizes (in bits) that the module rejected on import.
-# Populated on first failure; subsequent tests with the same key size skip
-# immediately without attempting another C_CreateObject probe.
-_UNSUPPORTED_RSA_KEY_SIZES: set[int] = set()
+# The kinds of keys that the module refused: size in bits, public exponent, and whether the key has
+# more than two primes. The next vectors with such a key do not ask again.
+_REFUSED_RSA_KEYS: set[tuple[int, int, bool]] = set()
 
 _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -355,6 +354,9 @@ def _xfail_if_rsa_oaep_runtime_reject(exc: AssertionError, label: str) -> NoRetu
 def _skip_or_xfail_rsa_oaep_private_import_reject(
     exc: AssertionError,
     key_bits: int,
+    exponent: int = 65537,
+    *,
+    is_multiprime: bool = False,
 ) -> NoReturn:
     """Classify RSA private-key import rejects before Wycheproof OAEP decrypt.
 
@@ -368,7 +370,7 @@ def _skip_or_xfail_rsa_oaep_private_import_reject(
     if not isinstance(exc, CkrAssertionError):
         raise exc
     if is_known_error(exc, _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS):
-        _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
+        _REFUSED_RSA_KEYS.add((key_bits, exponent, is_multiprime))
         classify(
             "not_operational",
             summary=not_operational_reason(
@@ -448,7 +450,8 @@ def test_rsa_oaep(
     if is_multiprime and pkcs8_hex:
         pkcs8_kwargs["pkcs8"] = bytes.fromhex(pkcs8_hex)
 
-    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
+    exponent = int.from_bytes(pub_exponent, "big")
+    if (key_bits, exponent, is_multiprime) in _REFUSED_RSA_KEYS:
         # Cached broad import-reject: same advertised-but-not-operational signal
         # the first failure recorded (import-skip audit A11) -> xfail, not skip.
         classify(
@@ -476,7 +479,9 @@ def test_rsa_oaep(
             label="wycheproof RSA-OAEP decrypt KAT",
         )
     except AssertionError as exc:
-        _skip_or_xfail_rsa_oaep_private_import_reject(exc, key_bits)
+        _skip_or_xfail_rsa_oaep_private_import_reject(
+            exc, key_bits, exponent, is_multiprime=is_multiprime
+        )
 
     plaintext = None
     try:

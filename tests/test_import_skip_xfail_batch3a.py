@@ -264,14 +264,14 @@ def test_importaudit_a11_oaep_import_helper_xfails_on_broad_ckr() -> None:
     """
     from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_oaep as oa
 
-    oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    oa._REFUSED_RSA_KEYS.clear()
     try:
         with pytest.raises(pytest.xfail.Exception, match="RSA_PKCS_OAEP:key-import"):
             oa._skip_or_xfail_rsa_oaep_private_import_reject(_TEMPLATE_INCONS, 2048)
     except pytest.skip.Exception as exc:
         pytest.fail(f"skipped instead of xfailing: {exc}")
     finally:
-        oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        oa._REFUSED_RSA_KEYS.clear()
 
 
 @pytest.mark.mixed_module_vectors
@@ -285,7 +285,7 @@ def test_importaudit_a11_oaep_import_helper_propagates_non_ckr(
     """
     from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_oaep as oa
 
-    oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    oa._REFUSED_RSA_KEYS.clear()
     vec_id, vec = _first_valid_oaep_vector(oa)
     monkeypatch.setattr(oa, "provision_rsa_private_key", _raiser(_NON_CKR))
 
@@ -293,7 +293,7 @@ def test_importaudit_a11_oaep_import_helper_propagates_non_ckr(
         with pytest.raises(AssertionError, match="KAT sign mismatch"):
             oa.test_rsa_oaep(_session(), None, vec_id, vec)
     finally:
-        oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        oa._REFUSED_RSA_KEYS.clear()
 
 
 @pytest.mark.mixed_module_vectors
@@ -302,7 +302,7 @@ def test_importaudit_a11_oaep_cached_keysize_early_exit_xfails(
 ) -> None:
     """A11: the cached unsupported-key-size early exit xfails (was skip).
 
-    A broad import reject populates _UNSUPPORTED_RSA_KEY_SIZES; the next vector
+    A broad import reject populates _REFUSED_RSA_KEYS; the next vector
     of that size short-circuits. That early-exit must carry the same
     advertised-but-not-operational xfail, not a capability skip.
     """
@@ -312,8 +312,8 @@ def test_importaudit_a11_oaep_cached_keysize_early_exit_xfails(
     key_bits = len(bytes.fromhex(vec["_group"]["privateKey"]["modulus"].lstrip("0") or "00")) * 8
     # Seed the cache with whatever key size this vector reports.
     modulus = oa.pkcs11_bigint_from_hex(vec["_group"]["privateKey"]["modulus"])
-    oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
-    oa._UNSUPPORTED_RSA_KEY_SIZES.add(len(modulus) * 8)
+    oa._REFUSED_RSA_KEYS.clear()
+    oa._REFUSED_RSA_KEYS.add((len(modulus) * 8, 65537, False))
     monkeypatch.setattr(
         oa.pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}")
     )
@@ -322,7 +322,7 @@ def test_importaudit_a11_oaep_cached_keysize_early_exit_xfails(
         with pytest.raises(pytest.xfail.Exception, match="not operational \\(cached\\)"):
             oa.test_rsa_oaep(_session(), None, vec_id, vec)
     finally:
-        oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        oa._REFUSED_RSA_KEYS.clear()
     del key_bits  # silence unused (documents the cache-key derivation)
 
 
@@ -386,13 +386,13 @@ def test_negotiation_genuinely_exhausts_before_xfail(monkeypatch: pytest.MonkeyP
     )
 
     vec_id, vec = _first_valid_oaep_vector(oa)
-    oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    oa._REFUSED_RSA_KEYS.clear()
 
     try:
         with pytest.raises(pytest.xfail.Exception, match="RSA_PKCS_OAEP:key-import"):
             oa.test_rsa_oaep(fake_session, None, vec_id, vec)
     finally:
-        oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        oa._REFUSED_RSA_KEYS.clear()
         monkeypatch.setattr("pkcs11_check.testcases._provisioning._PROFILE_CACHE", {})
 
     # Negotiation REALLY walked the storage variants (canonical + at least one

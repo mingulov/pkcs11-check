@@ -12,7 +12,13 @@ from rich.console import Console
 
 from pkcs11_check.cli._choices import InterfaceChoice, StatusOutputChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
-from pkcs11_check.cli.info_cmd import InfoQueryError, _local_text, _progress, _run_isolated
+from pkcs11_check.cli.info_cmd import (
+    ERROR_LIMIT,
+    InfoQueryError,
+    _local_text,
+    _progress,
+    _run_isolated,
+)
 from pkcs11_check.core.loader import load_module
 from pkcs11_check.core.slot_observation import Outcome, Report, Slot, observe
 from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
@@ -71,12 +77,12 @@ def slot_events_command(
     nothing is written. The exit code is 0 only if an event for this token was confirmed.
     """
     if problem := refused_factor():
-        errors.print(f"[red]Error:[/red] {_local_text(problem)}", soft_wrap=True)
+        errors.print(f"[red]Error:[/red] {_local_text(problem, ERROR_LIMIT)}", soft_wrap=True)
         raise typer.Exit(code=2)
     target = canonical_uri(ctx, uri) if uri is not None else None
     reports: list[Report] = []
     if not module.exists():
-        errors.print(f"[red]Error:[/red] Module not found: {_local_text(str(module))}")
+        errors.print(f"[red]Error:[/red] Module not found: {_local_text(str(module), ERROR_LIMIT)}")
         raise typer.Exit(code=3)
 
     def show(kind: str, told: Any) -> None:
@@ -104,7 +110,7 @@ def slot_events_command(
             observe=show,
         )
     except (InfoQueryError, WrongSlotError) as exc:
-        fault = f"[red]Error:[/red] {_local_text(str(exc))}"
+        fault = f"[red]Error:[/red] {_local_text(str(exc), ERROR_LIMIT)}"
         if not reports:
             errors.print(fault, soft_wrap=True)
             raise typer.Exit(code=2 if isinstance(exc, WrongSlotError) else 3) from None
@@ -122,7 +128,7 @@ def slot_events_command(
                 f"and is {report.position_after} now."
             )
     if fault:
-        errors.print(f"{fault} in C_Finalize, after this result", soft_wrap=True)
+        errors.print(f"{fault}. This was in C_Finalize, after the result above.", soft_wrap=True)
         raise typer.Exit(code=3)
     if report.outcome is not Outcome.CONFIRMED:
         raise typer.Exit(code=1)

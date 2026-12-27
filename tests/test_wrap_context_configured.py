@@ -285,7 +285,7 @@ def test_stale_handle_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ctx is None
     assert len(captured) == 1
     description, _level = captured[0]
-    assert "wrap_key_handle not usable" in description
+    assert "wrap_key_handle 999 is no object of this process" in description
 
 
 def test_handle_class_unreadable_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -44,6 +44,7 @@ from urllib.parse import quote
 from pkcs11_check.core._file_replace import UNENCODABLE, output_problem
 from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.compare_results import counts_problem, missing_results
+from pkcs11_check.core.process_log import said_not_returned
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
 )
@@ -176,7 +177,7 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     )
 
     def finding(
-        name: str, code: int | None, process: dict[str, Any] | None = None
+        name: str, code: int | None, process: dict[str, Any] | None = None, calls: str = ""
     ) -> dict[str, Any]:
         seen = process or own
         if (
@@ -188,7 +189,11 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
             # Only the module can have ended the process with an exit code and count as crashed.
             seen = {"termination": {"kind": "abrupt_exit", "raw_code": code}}
         return crash_classification(
-            returncode=code, target=name, timed_out=kind == "timeout", observation=seen
+            returncode=code,
+            target=name,
+            timed_out=kind == "timeout",
+            observation=seen,
+            calls=calls,
         )
 
     found = []
@@ -198,7 +203,9 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
         crashed_alone = kind == "crashed" and type(code) is int and is_crash_returncode(code)
         name = str(test.get("nodeid", "")).strip() or target
         process = process_of.get(id(test))
-        one = finding(name, code if crashed_alone else returncode, process)
+        # Its own text names the call, also where several processes of this unit died.
+        calls = "" if process else said_not_returned(test.get("longrepr"))
+        one = finding(name, code if crashed_alone else returncode, process, calls)
         if test.get("isolation_outcome") == "passed-in-isolation":
             one["summary"] = f"{one['summary']}; the test passed when it ran alone"
         if process is not None and "::" in str(process.get("target")):
@@ -459,11 +466,20 @@ def _quality_for(results_json: Path | None) -> dict[str, Any]:
     """Read quality.json sitting next to results.json, or ``{}``."""
     if results_json is None:
         return {}
+    path = results_json.parent / "quality.json"
     try:
-        payload = json.loads((results_json.parent / "quality.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        problem = "" if isinstance(payload, dict) else "it is no JSON object"
+    except FileNotFoundError:
         return {}
-    return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError, RecursionError) as exc:
+        payload, problem = {}, str(exc)
+    if problem:
+        print(
+            f"warning: {path} cannot be read ({problem}); the report has nothing from it",
+            file=sys.stderr,
+        )
+    return {} if problem else payload
 
 
 def _parse_named(

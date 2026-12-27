@@ -207,7 +207,7 @@ class TestSessionValidationFlags:
     def test_get_session_validation_flags_returns_flags(self, p11_raw_session: Any) -> None:
         """The flags are written, and each set bit is the one of a validation of the module.
 
-        PKCS#11 v3.2 section 4.16: CKA_VALIDATION_FLAG of a CKO_VALIDATION object holds the
+        PKCS#11 v3.2 section 4.15: CKA_VALIDATION_FLAG of a CKO_VALIDATION object holds the
         "flags identifying this validation in sessions and objects". An application cannot
         know what any other bit means.
         """

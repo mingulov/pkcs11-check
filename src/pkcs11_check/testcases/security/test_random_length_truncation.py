@@ -217,7 +217,7 @@ class TestGenerateRandomLengthTruncation:
                 "C_GenerateRandom honored a 4 GiB+ output length (0x100000008 bytes): "
                 "conformant -- no truncation observed",
                 ComplianceLevel.EXTENDED,
-                reference="PKCS#11 3.1 §5.8 C_GenerateRandom",
+                reference="PKCS#11 v3.2, 5.19.2 C_GenerateRandom",
                 test_id=(
                     "TestGenerateRandomLengthTruncation"
                     ".test_generate_random_oversized_length_rejects_or_honors"
@@ -288,7 +288,7 @@ class TestSeedRandomLengthTruncation:
                 "C_SeedRandom returned CKR_OK for a 4 GiB+ seed (0x100000008 bytes): "
                 "cannot determine truncation vs. honor by return code alone",
                 ComplianceLevel.EXTENDED,
-                reference="PKCS#11 3.1 §5.8 C_SeedRandom",
+                reference="PKCS#11 v3.2, 5.19.1 C_SeedRandom",
                 test_id=(
                     "TestSeedRandomLengthTruncation.test_seed_random_oversized_length_return_code"
                 ),

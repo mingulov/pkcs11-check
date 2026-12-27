@@ -26,7 +26,7 @@ def _first_oaep_vector() -> tuple[str, dict[str, Any]]:
 def test_rsa_oaep_private_import_runtime_reject_is_xfail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    test_wycheproof_rsa_oaep._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    test_wycheproof_rsa_oaep._REFUSED_RSA_KEYS.clear()
     vec_id, vec = _first_oaep_vector()
 
     def _import_reject(*_args: Any, **_kwargs: Any) -> int:
@@ -42,13 +42,13 @@ def test_rsa_oaep_private_import_runtime_reject_is_xfail(
     with pytest.raises(pytest.xfail.Exception, match="RSA private-key import is not operational"):
         test_wycheproof_rsa_oaep.test_rsa_oaep(_RsaSession(), None, vec_id, vec)
 
-    assert test_wycheproof_rsa_oaep._UNSUPPORTED_RSA_KEY_SIZES == set()
+    assert test_wycheproof_rsa_oaep._REFUSED_RSA_KEYS == set()
 
 
 def test_rsa_oaep_private_import_unknown_assertion_propagates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    test_wycheproof_rsa_oaep._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    test_wycheproof_rsa_oaep._REFUSED_RSA_KEYS.clear()
     vec_id, vec = _first_oaep_vector()
 
     def _import_bug(*_args: Any, **_kwargs: Any) -> int:

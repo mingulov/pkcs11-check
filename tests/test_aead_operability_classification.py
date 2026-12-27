@@ -19,13 +19,17 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OPERATION_ACTIVE,
 )
 from pkcs11_check.testcases._operability import reset_operability_cache
 from pkcs11_check.testcases.acvp.aes import base_runner_aead as runner
@@ -34,6 +38,26 @@ from pkcs11_check.testcases.acvp.aes import base_runner_aead as runner
 @pytest.fixture(autouse=True)
 def _fresh_cache() -> None:
     reset_operability_cache()
+
+
+def test_an_operation_that_stays_active_says_nothing_about_the_mechanism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control meets CKR_OPERATION_ACTIVE, because the first refusal left its operation."""
+
+    def encrypt(*_args: Any, **_kwargs: Any) -> bytes:
+        if recipes.session_reopen_requested():
+            raise CkrAssertionError("C_EncryptInit", int(CKR_OPERATION_ACTIVE), "C_EncryptInit")
+        recipes.request_session_reopen()
+        raise CkrAssertionError("C_Encrypt", int(CKR_BUFFER_TOO_SMALL), "C_Encrypt")
+
+    monkeypatch.setattr(runner, "_import_aes_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(runner, "encrypt_single", encrypt)
+    monkeypatch.setattr(runner, "destroy_quietly", lambda *_a: None)
+    vec = {"key": bytes(16), "iv": bytes(12), "pt": b"", "aad": b"", "tag_len_bits": 32}
+    with pytest.raises(pytest.xfail.Exception, match="its operation stayed active"):
+        runner.run_gcm_encrypt_test(_AeadSession(), "tc1", vec)
+    assert classification.get_records()[-1].reason == "honest_deviation"
 
 
 class _AeadSession:

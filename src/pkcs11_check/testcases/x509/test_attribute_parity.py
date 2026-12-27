@@ -12,6 +12,7 @@ from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.x509.conftest import (
     CertImportAttempt,
     import_cert_object,
@@ -44,7 +45,8 @@ def test_limbo_attribute_parity(
     mismatches: list[str] = []
     incomplete: list[str] = []
     refusals: list[int] = []
-    for tc in cases:
+    for index in timed_rounds(len(cases), "X.509 attribute parity"):
+        tc = cases[index]
         attempts: list[CertImportAttempt] = []
         fields: dict[str, Any] = {}
         row: dict[str, Any] = {

@@ -109,6 +109,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -168,6 +169,9 @@ _WEAK_PARAM_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_TEMPLATE_INCONSISTENT,
 )
+
+#: The same for the public key of the other party, which has a code of its own.
+_BAD_POINT_REJECT_RVS = (*_WEAK_PARAM_REJECT_RVS, CKR_PUBLIC_KEY_INVALID)
 
 #: Answers about the key of the test, and not about its parameters.
 _ABOUT_THE_KEY_RVS = (
@@ -368,7 +372,7 @@ class TestGcmFullTagEnforcedOnVerify:
     bypass. This probe encrypts with a 128-bit tag, corrupts the trailing 4 bytes
     of the tag, and asserts that decryption is rejected.
 
-    References: NIST SP 800-38D §7.2 (decryption); PKCS#11 v3.1 §2.15.
+    References: NIST SP 800-38D §7.2 (decryption); PKCS#11 v3.2 section 6.13.
     """
 
     def test_gcm_full_tag_enforced_on_verify(self, p11_raw_session: Any) -> None:
@@ -466,7 +470,7 @@ class TestCcmNullNonceWithLength:
     pNonce is non-NULL. The probe asserts that C_EncryptInit either returns a
     clean error or initialises successfully without crashing.
 
-    References: NIST SP 800-38C §A.1 (nonce requirements); PKCS#11 v3.1 §2.15.
+    References: NIST SP 800-38C §A.1 (nonce requirements); PKCS#11 v3.2 section 6.13.
     """
 
     def test_ccm_null_nonce_with_length(self, p11_raw_session: Any, p11_config: Any) -> None:
@@ -1380,7 +1384,7 @@ class TestEcPointValidation:
                     return
                 reject_or_classify(
                     reject_exc,
-                    _WEAK_PARAM_REJECT_RVS,
+                    _BAD_POINT_REJECT_RVS,
                     label=f"ECDH derive with {point_type} EC public point (invalid-curve attack)",
                     kind="crypto",
                 )

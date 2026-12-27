@@ -40,10 +40,13 @@ from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_INTERFACE_FORK_SAFE, CKF_TOKEN_INITIALIZED
 
+#: Room for the text of an error: it has our own words too, with the advice at its end.
+ERROR_LIMIT = 1000
 
-def _local_text(value: str) -> str:
+
+def _local_text(value: str, limit: int = 128) -> str:
     """Bound untrusted display text and render terminal controls literally."""
-    clipped = value[:128]
+    clipped = value[:limit]
     printable = "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in clipped)
     return escape(printable + ("…" if len(value) > len(clipped) else ""))
 
@@ -646,7 +649,7 @@ def info_command(
 ) -> None:
     """Show PKCS#11 module information: version, interfaces, slots, mechanisms."""
     if problem := refused_factor():
-        errors.print(f"[red]Error:[/red] {_local_text(problem)}", soft_wrap=True)
+        errors.print(f"[red]Error:[/red] {_local_text(problem, ERROR_LIMIT)}", soft_wrap=True)
         raise typer.Exit(code=2)
     if not module.exists():
         errors.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")

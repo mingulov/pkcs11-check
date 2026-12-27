@@ -56,11 +56,11 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_768,
     CKP_ML_KEM_1024,
     CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._signature_policy import REFUSED_PUBLIC_KEY_RVS
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -85,7 +85,7 @@ _ENCAPS_FILES = [
 
 # The spec-correct rejection code for a malformed CKA_VALUE; any other clean
 # reject code is classified as xfail (honest deviation), acceptance as fail.
-_MODULUS_REJECT_RVS = (CKR_ATTRIBUTE_VALUE_INVALID,)
+_MODULUS_REJECT_RVS = REFUSED_PUBLIC_KEY_RVS
 
 
 def _load_modulus_overflow_vectors() -> tuple[list[tuple[str, dict[str, Any]]], dict[int, str]]:

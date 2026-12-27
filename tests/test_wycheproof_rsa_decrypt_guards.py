@@ -176,7 +176,7 @@ def test_importaudit_a12_import_helper_propagates_non_ckr(monkeypatch: pytest.Mo
     Driven through the real test function so the helper's terminal ``raise`` runs
     inside an active ``except`` block (the established convention -- mirrors A11).
     """
-    rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    rsa_dec._REFUSED_RSA_KEYS.clear()
     vec_id, vec = _first_valid_pkcs1()
     monkeypatch.setattr(rsa_dec, "provision_rsa_private_key", _raiser(_NON_CKR_WITH_CKR_TEXT))
 
@@ -184,7 +184,7 @@ def test_importaudit_a12_import_helper_propagates_non_ckr(monkeypatch: pytest.Mo
         with pytest.raises(AssertionError, match="ctypes mismatch"):
             rsa_dec.test_rsa_pkcs1_decrypt(_RsaPkcsSession(), None, vec_id, vec)
     finally:
-        rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        rsa_dec._REFUSED_RSA_KEYS.clear()
 
 
 # ===========================================================================
@@ -197,7 +197,7 @@ def test_importaudit_a12_real_function_xfails_on_broad_ckr(monkeypatch: pytest.M
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
     """
-    rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    rsa_dec._REFUSED_RSA_KEYS.clear()
     vec_id, vec = _first_valid_pkcs1()
     monkeypatch.setattr(rsa_dec, "provision_rsa_private_key", _raiser(_KEY_SIZE_RANGE))
     monkeypatch.setattr(
@@ -210,12 +210,12 @@ def test_importaudit_a12_real_function_xfails_on_broad_ckr(monkeypatch: pytest.M
     except pytest.skip.Exception as exc:
         pytest.fail(f"skipped instead of xfailing: {exc}")
     finally:
-        rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        rsa_dec._REFUSED_RSA_KEYS.clear()
 
 
 def test_importaudit_a12_real_function_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A12 negative pin: a non-CKR AssertionError from the negotiated importer propagates."""
-    rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+    rsa_dec._REFUSED_RSA_KEYS.clear()
     vec_id, vec = _first_valid_pkcs1()
     monkeypatch.setattr(rsa_dec, "provision_rsa_private_key", _raiser(_NON_CKR_WITH_CKR_TEXT))
 
@@ -223,7 +223,7 @@ def test_importaudit_a12_real_function_propagates_non_ckr(monkeypatch: pytest.Mo
         with pytest.raises(AssertionError, match="ctypes mismatch"):
             rsa_dec.test_rsa_pkcs1_decrypt(_RsaPkcsSession(), None, vec_id, vec)
     finally:
-        rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        rsa_dec._REFUSED_RSA_KEYS.clear()
 
 
 # ===========================================================================
@@ -234,15 +234,15 @@ def test_importaudit_a12_real_function_propagates_non_ckr(monkeypatch: pytest.Mo
 def test_importaudit_a12_cached_keysize_early_exit_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A12: the cached unsupported-key-size early exit xfails (was skip before fix).
 
-    A broad import reject populates _UNSUPPORTED_RSA_KEY_SIZES; the next vector
+    A broad import reject populates _REFUSED_RSA_KEYS; the next vector
     of that size short-circuits. That early-exit must carry the same
     advertised-but-not-operational xfail, not a capability skip.
     """
     vec_id, vec = _first_valid_pkcs1()
     modulus = rsa_dec.pkcs11_bigint_from_hex(vec["_group"]["privateKey"]["modulus"])
     key_bits = len(modulus) * 8
-    rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
-    rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
+    rsa_dec._REFUSED_RSA_KEYS.clear()
+    rsa_dec._REFUSED_RSA_KEYS.add((key_bits, 65537))
     monkeypatch.setattr(
         rsa_dec.pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}")
     )
@@ -251,7 +251,7 @@ def test_importaudit_a12_cached_keysize_early_exit_xfails(monkeypatch: pytest.Mo
         with pytest.raises(pytest.xfail.Exception, match="not operational \\(cached\\)"):
             rsa_dec.test_rsa_pkcs1_decrypt(_RsaPkcsSession(), None, vec_id, vec)
     finally:
-        rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
+        rsa_dec._REFUSED_RSA_KEYS.clear()
 
 
 # ===========================================================================

@@ -130,6 +130,21 @@ def _pin_counters_flush_exact(monkeypatch: pytest.MonkeyPatch) -> None:
     call_counters.reset_for_tests()
 
 
+#: What the vector files remember of the module: a curve or a kind of key that it does not take.
+#: The next own test would be skipped, with "not supported (cached)".
+_VECTOR_MEMORIES = (
+    "_CURVE_BINDING_DEFECTS",
+    "_IMPORTED_CURVE_OIDS",
+    "_ONE_ATTRIBUTE_CONTROL",
+    "_RAW_EK_IMPORT_OK",
+    "_RAW_EK_REFUSAL",
+    "_REFUSED_RSA_KEYS",
+    "_UNSUPPORTED_CURVES",
+    "_UNSUPPORTED_CURVE_OIDS",
+    "_UNSUPPORTED_HMAC_KEYS",
+)
+
+
 @pytest.fixture(autouse=True)
 def _every_fake_module_is_new() -> None:
     """What one test's fake module accepted says nothing about the next one."""
@@ -176,6 +191,10 @@ def _every_fake_module_is_new() -> None:
     chains = sys.modules.get("pkcs11_check.testcases.acvp.aes.base_runner_simple")
     if chains is not None:
         chains.reset_multipart_faults()
+    for name, module in list(sys.modules.items()):
+        if name.startswith("pkcs11_check.testcases.wycheproof.test_"):
+            for memory in _VECTOR_MEMORIES:
+                getattr(module, memory, set()).clear()
 
 
 @pytest.fixture

@@ -87,6 +87,19 @@ def test_dispatch_records_both_independent_reads(
     assert _omissions() == ([CKA_CLASS, CKA_KEY_TYPE] if missing is None else [missing])
 
 
+def test_a_handle_that_is_no_object_is_a_wrong_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module is right: a handle of another process means nothing to it."""
+
+    def read(*_args: Any) -> dict[int, Any]:
+        raise CkrAssertionError("no such object", int(CKR_OBJECT_HANDLE_INVALID))
+
+    monkeypatch.setattr(recipes, "read_attributes", read)
+    rs = _rs()
+    assert P._build_configured_wrap_context(rs, SimpleNamespace(wrap_key_handle=12)) is None
+    assert C.get_records() == []
+    assert "wrap_key_handle 12 is no object" in str(P.profile_for(rs).wrap_problem)
+
+
 @pytest.mark.parametrize("value", [None, b"", False, -1])
 def test_dispatch_missing_class_does_not_hide_malformed_type(
     monkeypatch: pytest.MonkeyPatch,

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pkcs11_check.core._report_records import (
     _LOGICAL_TEST_OUTCOMES as _LOGICAL_TEST_OUTCOMES,
 )
@@ -2777,3 +2779,15 @@ def test_repeated_file_reports_preserve_occurrences_and_attempts() -> None:
     ]
     assert [row["attempt"] for row in observations[32:]] == [0, 0, 1, 2, 1]
     assert json.dumps((details, outers), sort_keys=True) == snapshot
+
+
+@pytest.mark.parametrize("phase", [None, "setup", "finalize", "post_finalize", "other"])
+def test_a_probe_that_hung_is_counted_from_its_text(phase: str | None) -> None:
+    """In a planned shard the row of the probe is in another unit than its test."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+    from pkcs11_check.testcases._subprocess_result import _crash_headline
+
+    streams = {"stdout": "", "stderr": "", "context": "C_Digest"}
+    said = _crash_headline("timeout", rc=-9, termination={}, crash_phase=phase, **streams)
+    failed = {"nodeid": "test_a.py::test_x", "outcome": "failed", "longrepr": said}
+    assert compute_child_subprocess_counts([{"tests": [failed]}]) == (0, 1)

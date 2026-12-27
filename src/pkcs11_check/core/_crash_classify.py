@@ -414,6 +414,7 @@ def _termination_summary(
     target: str,
     returncode: int | None,
     observation: Mapping[str, object] | None,
+    calls: str = "",
 ) -> str:
     """One human-facing summary per termination kind; never a crash description
     for a non-crash kind."""
@@ -432,13 +433,13 @@ def _termination_summary(
             f"{target}: process timed out while it closed, after its last test had ended "
             f"({where or 'C_Finalize, library unload or process exit did not return'})"
         )
-    calls = calls_text((observation or {}).get("running"))
+    calls = calls or calls_text((observation or {}).get("running"))
     closing = f" in {calls}" if calls else ""
     if where:
         closing = f" {where}, after its last test had ended"
     if kind == "timeout":
         return (
-            f"{target}: process timed out without completing -- completion and "
+            f"{target}: process timed out{closing} without completing -- completion and "
             "progress unknown (typed runner timeout)"
         )
     if kind == "signal":
@@ -456,11 +457,10 @@ def _termination_summary(
         code = raw if raw is not None else returncode
         suffix = f" (exit code {code})" if isinstance(code, int) else ""
         if "::" not in target:  # nothing says that a test was running
-            return (
-                f"{target}: the module ended the process{suffix}, in a call or while it was "
-                "closed or unloaded"
-            )
-        return f"{target}: process terminated itself from inside the call{suffix} without returning"
+            where = calls or "a call or while it was closed or unloaded"
+            return f"{target}: the module ended the process{suffix}, in {where}"
+        where = calls or "the call"
+        return f"{target}: process terminated itself from inside {where}{suffix} without returning"
     if kind == "external-kill":
         code = _obs_int("raw_code") if termination is not None else returncode
         return (
@@ -484,6 +484,7 @@ def crash_classification(
     target: str,
     timed_out: bool = False,
     observation: Mapping[str, object] | None = None,
+    calls: str = "",
 ) -> dict[str, object]:
     """Build a Classification-shaped dict for a dead test unit (process is dead, so
     this is produced runner/report-side, not via classify()).
@@ -495,6 +496,8 @@ def crash_classification(
     is unresolved, so the summary never describes them as a crash and no CKR is
     fabricated. Detail shapes are unchanged (observation / mode / signal): the
     grouping key derives the termination from them (report/extract.py).
+
+    ``calls`` names the call in which it ended, if ``observation`` does not.
     """
     kind = _classification_termination_kind(
         returncode=returncode, timed_out=timed_out, observation=observation
@@ -513,7 +516,7 @@ def crash_classification(
         "severity": "HIGH",
         "kind": None,
         "label": target,
-        "summary": _termination_summary(kind, target, returncode, observation),
+        "summary": _termination_summary(kind, target, returncode, observation, calls),
         "operation": None,
         "mechanism": None,
         "expected_ckr": None,

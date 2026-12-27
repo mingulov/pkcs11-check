@@ -55,6 +55,9 @@ _CHILD_TIMEOUT_MARKERS = (
     "subprocess.timeoutexpired",
     "subprocess timeout",
     "timed out after",
+    # Every text of a probe that hung, for a planned shard: there the row of the probe is in
+    # another unit than its test.
+    "module hung",
 )
 
 

@@ -120,8 +120,10 @@ def observe_mechanism_list(raw: RawPKCS11, slot_id: int) -> MechanismListEvidenc
 
     # PKCS #11 does not require the mechanism list to be sorted. Keep
     # multiplicity: an order-only change is not a changed inventory.
-    left, right = samples
-    if counts == [size, size] and None not in left and None not in right:
-        if Counter(left) == Counter(right):
-            return evidence("returned")
+    # A byte that a call leaves alone differs between the reads, because the second filling is the
+    # complement of the first answer. So equal lists were written, also where a byte of another
+    # entry is by chance the one of the filling.
+    if counts == [size, size] and Counter(first) == Counter(values):
+        samples[:] = [first, values]
+        return evidence("returned")
     return evidence("partial")

@@ -552,7 +552,7 @@ def test_cannot_flip_private(p11_raw_session: Any) -> None:
 def test_cannot_mutate_class(p11_raw_session: Any) -> None:
     """C_SetAttributeValue must not change CKA_CLASS.
 
-    CKA_CLASS is always read-only after creation (PKCS#11 v3.2 Table 12).
+    CKA_CLASS is always read-only after creation (PKCS#11 v3.2, Table 14 has no footnote 8).
     Accepting a class mutation can produce type-confused objects that bypass
     key-type enforcement in subsequent operations.  CKR_OK is a hard finding
     only when a trusted before/after read proves the mutation; unchanged or
