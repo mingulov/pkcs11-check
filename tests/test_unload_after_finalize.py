@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw import _platform
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_finalize_live_threads as live
@@ -79,6 +80,28 @@ def test_a_crash_of_the_unload_itself(
     assert found.reason == "crash"
     # With musl the module stays in memory, and dies when the process ends.
     assert re.search("while the module was unloaded|after the module was closed", found.summary)
+
+
+def test_an_error_that_the_module_deals_with_itself_is_no_crash(
+    contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a module on Windows raises one here, as its loader does for a library on demand."""
+    _run(contract_fixture_so, monkeypatch, "random-own-error-exit", idle=False)
+
+
+@pytest.mark.parametrize(
+    ("code", "fault"),
+    [
+        (0xC0000005, True),  # access violation
+        (0xC00000FD, True),  # stack overflow
+        (0xC06D007E, False),  # the loader of libraries on demand
+        (0xE06D7363, False),  # an exception of C++
+        (0x80000003, False),  # breakpoint
+        (0x40010006, False),  # a debug text
+    ],
+)
+def test_the_codes_that_mean_a_fault_of_the_unload_on_windows(code: int, fault: bool) -> None:
+    assert _platform.is_system_fault(code) == fault
 
 
 @only_posix

@@ -6,6 +6,7 @@ import _ctypes
 import ctypes
 import os
 import sys
+import threading
 from typing import Any
 
 
@@ -32,6 +33,15 @@ def close_library(handle: int) -> None:
         _ctypes.dlclose(handle)
 
 
+def is_system_fault(code: int) -> bool:
+    """Whether an exception code of Windows is an error that the system itself found.
+
+    Others belong to a program: 0xC06D007E of the loader for libraries on demand, 0xE06D7363 of
+    C++, or a text for a debugger. A library may raise and catch these while it works well.
+    """
+    return code >> 16 == 0xC000
+
+
 def _free_library(handle: int) -> None:
     """Close a library on Windows. A fault of the library then ends the process.
 
@@ -41,11 +51,13 @@ def _free_library(handle: int) -> None:
     if sys.platform != "win32":
         return
     faults: list[int] = []
+    unloads = threading.get_ident()
 
     # EXCEPTION_POINTERS begins with a pointer to EXCEPTION_RECORD, and that with the code.
     def note(exception: Any) -> int:
         code = exception[0][0]
-        if code >> 28 == 0xC:  # an error of the system, not an exception of C++ or a debug text
+        # A fault of another thread ends the process without help, if nobody deals with it.
+        if threading.get_ident() == unloads and is_system_fault(code):
             faults.append(code)
         return 0  # go on with the search for a handler
 
