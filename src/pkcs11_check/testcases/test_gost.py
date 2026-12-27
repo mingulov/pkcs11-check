@@ -9,18 +9,19 @@ Almost no modules support GOST - tests skip cleanly when unsupported.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ctypes import byref
+from functools import partial
 from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
-from pkcs11_check.raw.pack import mech_bytes, mech_simple
+from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.raw.pack import attr_bytes, mech_bytes
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     digest_single,
     encrypt_single,
+    gen_keypair,
     gen_secret_key,
     import_secret_key,
     input_random_bytes,
@@ -28,21 +29,20 @@ from pkcs11_check.raw.recipes import (
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_GOST28147_PARAMS,
+    CKA_GOSTR3410_PARAMS,
+    CKA_GOSTR3411_PARAMS,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
-    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKK_GENERIC_SECRET,
     CKK_GOST28147,
-    CKK_GOSTR3411,
     CKM_GOST28147,
     CKM_GOST28147_ECB,
     CKM_GOST28147_KEY_GEN,
@@ -61,7 +61,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -111,9 +110,35 @@ _GOST28147_RFC8891_MAGMA_PLAINTEXT = bytes.fromhex("fedcba9876543210")
 _GOST28147_RFC8891_MAGMA_CIPHERTEXT = bytes.fromhex("4ee901e5c2d8ca3d")
 
 
+# The CryptoPro parameter sets of RFC 4357: 1.2.643.2.2.31.1, .30.1 and .35.1. A key has to be
+# generated with them (PKCS#11 v3.2, tables 237 and 248).
+_GOST28147_PARAMS = bytes.fromhex("06072a850302021f01")
+_GOSTR3411_PARAMS = bytes.fromhex("06072a850302021e01")
+_GOSTR3410_PARAMS = bytes.fromhex("06072a850302022301")
+
+#: GOST R 34.11-94 with the CryptoPro set, which PKCS#11 v3.2, 6.56.3 and 6.56.4 name for a
+#: mechanism without a parameter. Computed with libgcrypt 1.12.0 (GCRY_MD_GOSTR3411_CP).
+GOSTR3411_DIGESTS = {
+    b"": bytes.fromhex("981e5f3ca30c841487830f84fb433e13ac1101569b9c13584ac483234cd656c0"),
+    b"abc": bytes.fromhex("b285056dbf18d7392d7677369524dd14747459ed8143997e163b2986f92fd42c"),
+    b"GOST digest test data": bytes.fromhex(
+        "5c5e6498a823d1b247706cfd0fc2fc880f3d3824214d9fb1f809c14b0141474e"
+    ),
+    bytes(range(100)): bytes.fromhex(
+        "4a8b71e4e615742415303d70d9d3485e5cade77b3611a136f8fe5832ae44a07d"
+    ),
+}
+_HMAC_DATA = b"GOST HMAC test data"
+#: The HMAC of ``_HMAC_DATA`` with the key 00 01 ... 1f. Its block has 32 bytes, not 64.
+GOSTR3411_HMAC_VALUE = bytes.fromhex(
+    "f21cf0b4d5bffd23e2957e264376fc2242634c60711bfe752b492a24dfc20ba6"
+)
+
+
 def _gost_key(raw: Any, sh: int, attrs: Mapping[Any, Any]) -> int:
-    """Generate a 256-bit GOST 28147-89 key via C_GenerateKey."""
-    return gen_secret_key(raw, sh, CKM_GOST28147_KEY_GEN, {CKA_VALUE_LEN: 32, **attrs})
+    """Generate a GOST 28147-89 key via C_GenerateKey. All of them have 256 bits."""
+    params = {CKA_GOST28147_PARAMS: _GOST28147_PARAMS}
+    return gen_secret_key(raw, sh, CKM_GOST28147_KEY_GEN, {**params, **attrs})
 
 
 def _import_gost28147_key(raw: Any, sh: int, value: bytes, attrs: Mapping[Any, Any]) -> int:
@@ -133,25 +158,36 @@ def _import_gost28147_key(raw: Any, sh: int, value: bytes, attrs: Mapping[Any, A
 
 def _gost_keypair(raw: Any, sh: int) -> tuple[int, int]:
     """Generate a GOST R 34.10-2001 keypair."""
-    from pkcs11_check.raw.pack import template as mk_template
-
-    pub_tmpl = mk_template()
-    priv_tmpl = mk_template()
-    mech = mech_simple(CKM_GOSTR3410_KEY_PAIR_GEN)
-    pub_h = CK_OBJECT_HANDLE(0)
-    priv_h = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
+    return gen_keypair(
+        raw,
         sh,
-        mech.byref(),
-        pub_tmpl.ptr,
-        pub_tmpl.count,
-        priv_tmpl.ptr,
-        priv_tmpl.count,
-        byref(pub_h),
-        byref(priv_h),
+        CKM_GOSTR3410_KEY_PAIR_GEN,
+        pub_base=[
+            attr_bytes(CKA_GOSTR3410_PARAMS, _GOSTR3410_PARAMS),
+            attr_bytes(CKA_GOSTR3411_PARAMS, _GOSTR3411_PARAMS),
+        ],
+        priv_base=[],
+        public_attrs={CKA_TOKEN: False, CKA_VERIFY: True},
+        private_attrs={CKA_TOKEN: False, CKA_SIGN: True},
+        pub_skip={CKA_GOSTR3410_PARAMS, CKA_GOSTR3411_PARAMS},
     )
-    expect_rv(rv, CKR_OK)
-    return pub_h.value, priv_h.value
+
+
+def _compare(actual: bytes, expected: bytes, *, mechanism: str, operation: str) -> None:
+    if actual != expected:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{mechanism}: known answer",
+            operation=operation,
+            mechanism=mechanism,
+            expected=expected.hex(),
+            actual=actual.hex(),
+            summary=(
+                f"{operation} with {mechanism} gave {actual.hex()}, which is not the value of "
+                f"GOST R 34.11-94 with the CryptoPro parameters: {expected.hex()}"
+            ),
+        )
 
 
 def _try_or_xfail(fn: Any, msg: str) -> Any:
@@ -633,20 +669,17 @@ class TestGOSTR3411Digest:
     """CKM_GOSTR3411 and CKM_GOSTR3411_HMAC - GOST R 34.11-94 digest and HMAC."""
 
     def test_digest(self, p11_raw_session: Any) -> None:
-        """Compute a GOST R 34.11-94 digest (no key needed)."""
+        """Compare GOST R 34.11-94 digests with known answers (no key needed)."""
         rs = p11_raw_session
         if not rs.has_mechanism("GOSTR3411"):
             pytest.skip("CKM_GOSTR3411 not supported")
 
-        data = b"GOST digest test data"
-
-        def _do() -> bytes:
-            return digest_single(rs.raw, rs.sh, CKM_GOSTR3411, data)
-
-        digest = _try_or_xfail(_do, "CKM_GOSTR3411 digest not operational")
-        assert digest is not None
-        # GOST R 34.11-94 produces a 256-bit (32-byte) hash
-        assert len(digest) == 32, f"Expected 32-byte GOST digest, got {len(digest)}"
+        for data, expected in GOSTR3411_DIGESTS.items():
+            digest = _try_or_xfail(
+                partial(digest_single, rs.raw, rs.sh, CKM_GOSTR3411, data),
+                "CKM_GOSTR3411 digest not operational",
+            )
+            _compare(digest, expected, mechanism="CKM_GOSTR3411", operation="C_Digest")
 
     def test_digest_deterministic(self, p11_raw_session: Any) -> None:
         """Same input must always produce the same GOST R 34.11-94 digest."""
@@ -677,14 +710,14 @@ class TestGOSTR3411Digest:
         if not rs.has_mechanism("GOSTR3411_HMAC"):
             pytest.skip("CKM_GOSTR3411_HMAC not supported")
 
-        # GOSTR3411_HMAC uses the GOSTR3411 key type for HMAC operations
+        # The other type that the standard allows is CKK_GOST28147.
         key = 0
         try:
             try:
                 key = import_secret_key(
                     rs.raw,
                     rs.sh,
-                    CKK_GOSTR3411,
+                    CKK_GENERIC_SECRET,
                     bytes(range(32)),
                     attrs={
                         CKA_SIGN: True,
@@ -700,14 +733,13 @@ class TestGOSTR3411Digest:
                     "CKM_GOSTR3411_HMAC key setup is not operational",
                 )
 
-            data = b"GOST HMAC test data"
-
             def _do() -> None:
-                mac = sign_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data)
-                assert mac is not None
-                assert len(mac) > 0
+                mac = sign_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, _HMAC_DATA)
+                _compare(
+                    mac, GOSTR3411_HMAC_VALUE, mechanism="CKM_GOSTR3411_HMAC", operation="C_Sign"
+                )
                 assert_correct(
-                    actual=verify_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data, mac),
+                    actual=verify_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, _HMAC_DATA, mac),
                     expected=True,
                     label="GOST R 34.11 HMAC roundtrip",
                     operation="C_Verify",
