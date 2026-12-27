@@ -118,7 +118,7 @@ def _aged(path: Path, days: float) -> Path:
 
 def test_a_new_file_removes_those_that_no_run_used_for_a_month(fresh: Path, tmp_path: Path) -> None:
     source = tmp_path / "vectors.json"
-    source.write_text("[1]")
+    source.write_text("[1]", encoding="utf-8")
     folder = secure_cache_dir("vectors")
     assert folder is not None
     old = [_aged(folder / name, 31) for name in ("a.marshal", "left-over.tmp")]
@@ -135,7 +135,7 @@ def test_a_new_file_removes_those_that_no_run_used_for_a_month(fresh: Path, tmp_
 
 def test_a_cached_file_that_is_read_counts_as_used(fresh: Path, tmp_path: Path) -> None:
     source = tmp_path / "vectors.json"
-    source.write_text("[1]")
+    source.write_text("[1]", encoding="utf-8")
     data.load_json_cached(source)
     cached = data._vector_cache_path(source)
     assert cached is not None
@@ -151,7 +151,7 @@ def test_the_collection_has_the_same_limit(fresh: Path) -> None:
     old, new = _aged(folder / "a.json", 31), folder / "b.json"
     item = collection.CollectedPytestItem("t.py::a", "t.py", [])
     collection._write_collection_cache(new, [item])
-    assert not old.exists() and json.loads(new.read_text())["items"]
+    assert not old.exists() and json.loads(new.read_text(encoding="utf-8"))["items"]
 
     long_ago = time.time() - 29 * DAY
     os.utime(new, (long_ago, long_ago))

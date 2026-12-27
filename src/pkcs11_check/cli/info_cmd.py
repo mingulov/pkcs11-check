@@ -35,7 +35,7 @@ from pkcs11_check.core.target_binding import (
     without_target_binding,
 )
 from pkcs11_check.core.target_selection import CopyableURI, SlotObservation, copyable_uri
-from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.time_factor import slow_module_advice, stretched
 from pkcs11_check.raw.mechanism_info_evidence import MechanismInfoEvidence
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKF_INTERFACE_FORK_SAFE, CKF_TOKEN_INITIALIZED
@@ -437,7 +437,8 @@ def _run_isolated(
             proc.join(max(0.0, deadline - time.monotonic()))
             if proc.is_alive():
                 raise InfoQueryError(
-                    f"module query timed out after {limit:g}s", progress.snapshot()
+                    f"module query timed out after {limit:g}s; {slow_module_advice()}",
+                    progress.snapshot(),
                 )
             if proc.exitcode != 0:
                 raise InfoQueryCrashError(proc.exitcode, progress.snapshot())

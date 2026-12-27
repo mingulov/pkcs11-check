@@ -77,7 +77,7 @@ from pkcs11_check.core.process_observation import (
 )
 from pkcs11_check.core.second_token import PIN_ENVIRONMENT
 from pkcs11_check.core.target_binding import read_token, select_by_uri
-from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.time_factor import slow_module_advice, stretched
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
 from pkcs11_check.raw.extensions import STANDARD_MECHANISM_IDS
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -1221,7 +1221,7 @@ def run_preflight_subprocess(
                 slot_count=None,
                 mechanisms=[],
                 reason=timeout_reason,
-                error=f"preflight timed out after {timeout}s",
+                error=f"preflight timed out after {timeout}s; {slow_module_advice()}",
                 process_observation=build_process_observation(
                     str(module), "preflight", 0, returncode, timed_out=True
                 ),

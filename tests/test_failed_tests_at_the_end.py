@@ -90,7 +90,7 @@ def test_a_log_has_each_complete_name_in_one_line(
     [
         ({"timeout": 1}, "1", "1 test reached a time limit"),
         ({"timeout": 1, "child_timeout": 2}, "1", "3 tests reached a time limit"),
-        ({"child_timeout": 2}, "4", "larger --time-factor than 4"),
+        ({"child_timeout": 2}, "4", "above 4"),
         ({"timeout": 0, "child_timeout": 0, "failed": 3}, "1", ""),
         ({}, "1", ""),
     ],

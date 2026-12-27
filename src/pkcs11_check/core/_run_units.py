@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
-from pkcs11_check.core.time_factor import time_factor
+from pkcs11_check.core.time_factor import slow_module_advice
 from pkcs11_check.refused_cleanups import end_of_run_lines
 
 IsolationGranularity = Literal["file", "test"]
@@ -289,12 +289,7 @@ def time_limit_lines(summary: Mapping[str, Any]) -> list[str]:
     count = sum(int(summary.get(key) or 0) for key in ("timeout", "child_timeout"))
     if not count:
         return []
-    factor = time_factor()
-    value = "--time-factor 5" if factor == 1 else f"a larger --time-factor than {factor:g}"
-    return [
-        f"{count} test{'s' if count != 1 else ''} reached a time limit. If the module is only "
-        f"slow, as a simulator is, run again with {value}."
-    ]
+    return [f"{count} test{'s' if count != 1 else ''} reached a time limit; {slow_module_advice()}"]
 
 
 def _incomplete_lines(payload: Mapping[str, Any], gaps: Sequence[str]) -> list[str]:

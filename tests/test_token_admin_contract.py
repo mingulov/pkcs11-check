@@ -24,6 +24,7 @@ import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check import classification
+from pkcs11_check.core.time_factor import ENV as TIME_FACTOR_ENV
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -1102,13 +1103,6 @@ def test_mint_without_conf_artifact_raises(
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_")
 
 
-def test_mint_defaults_to_120s_timeout() -> None:
-    """S9: the mint shell-out cannot hang the suite forever."""
-    import inspect
-
-    assert inspect.signature(throwaway.mint_throwaway_token).parameters["timeout"].default == 120
-
-
 class _HangingMintProc:
     """A mint child that never exits; records the reap sequence."""
 
@@ -1142,15 +1136,22 @@ class _InterruptedMintProc(_HangingMintProc):
         raise KeyboardInterrupt
 
 
+@pytest.mark.parametrize(("factor", "limit"), [("1", "120s"), ("3", "360s")])
 def test_mint_timeout_raises_and_cleans_up(
-    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch, _isolated_mint_temp: Path
+    _clean_capability_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    _isolated_mint_temp: Path,
+    factor: str,
+    limit: str,
 ) -> None:
+    """S9: the mint shell-out cannot hang the suite forever."""
+    monkeypatch.setenv(TIME_FACTOR_ENV, factor)
     _set_capability_env(monkeypatch)
     cap = throwaway.require_throwaway_capability()
 
     fake = _HangingMintProc()
     monkeypatch.setattr(subprocess, "Popen", fake)
-    with pytest.raises(throwaway.ThrowawayMintError, match="timed out"):
+    with pytest.raises(throwaway.ThrowawayMintError, match=f"timed out after {limit}"):
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_")
     assert sorted(p.name for p in _isolated_mint_temp.iterdir()) == []
 

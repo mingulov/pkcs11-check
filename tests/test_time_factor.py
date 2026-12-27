@@ -11,16 +11,24 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
-from pkcs11_check.cli import cleanup_cmd, doctor_cmd, scenario_cmd, test_cmd
+from pkcs11_check.cli import cleanup_cmd, doctor_cmd, info_cmd, scenario_cmd, test_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.core import file_runner
-from pkcs11_check.core.time_factor import ENV, MOST, stretched, time_factor, use_time_factor
+from pkcs11_check.core import doctor_probe, file_runner, preflight
+from pkcs11_check.core.time_factor import (
+    ENV,
+    MOST,
+    slow_module_advice,
+    stretched,
+    time_factor,
+    use_time_factor,
+)
 from pkcs11_check.testcases._probes import runner
 from tests._plain_cli_runner import PlainCliRunner
 
@@ -59,7 +67,9 @@ def test_a_value_that_the_settings_would_refuse_changes_nothing(
 def test_the_factor_reaches_child_processes_and_ends_with_the_run() -> None:
     code = "from pkcs11_check.core.time_factor import stretched; print(stretched(20))"
     end = use_time_factor(4)
-    child = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    child = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True
+    )
     assert child.stdout.strip() == "80"
     end()
     assert ENV not in os.environ
@@ -135,10 +145,10 @@ def test_the_command_takes_it_from_every_layer(
         monkeypatch.setenv(ENV, "3")  # the option comes first
         option = ("--time-factor", "10")
     elif layer == "variable":
-        (folder / "pkcs11_check.toml").write_text("time_factor = 3\n")
+        (folder / "pkcs11_check.toml").write_text("time_factor = 3\n", encoding="utf-8")
         monkeypatch.setenv(ENV, "10")
     else:
-        (folder / "pkcs11_check.toml").write_text("time_factor = 10\n")
+        (folder / "pkcs11_check.toml").write_text("time_factor = 10\n", encoding="utf-8")
     before = os.environ.get(ENV)
     PlainCliRunner().invoke(app, ["test", "--module", "m.so", *timeout, *option])
     ((seconds, factor),) = first_look
@@ -204,19 +214,46 @@ def test_the_settings_show_it(folder: Path) -> None:
 
 def test_pytest_alone_reads_the_settings_file(tmp_path: Path) -> None:
     """Then the test modules get it before they are imported."""
-    (tmp_path / "pkcs11_check.toml").write_text("time_factor = 5\n")
+    (tmp_path / "pkcs11_check.toml").write_text("time_factor = 5\n", encoding="utf-8")
     (tmp_path / "test_it.py").write_text(
         "from pkcs11_check.core.time_factor import stretched\n"
         "LIMIT = stretched(60)\n"
-        "def test_it():\n    assert LIMIT == 300\n"
+        "def test_it():\n    assert LIMIT == 300\n",
+        encoding="utf-8",
     )
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "--p11-module", "m.so", "test_it.py"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+# -- the texts about a limit name the way out -----------------------------------------------
+
+
+def test_the_texts_about_a_limit_say_what_to_do(tmp_path: Path) -> None:
+    module = tmp_path / "m.so"
+    look = preflight.run_preflight_subprocess(
+        module, interface="auto", slot=0, timeout=0, output_path=tmp_path / "m.json"
+    )
+    login = doctor_probe.run_login_probe_subprocess(
+        module, interface="auto", slot=0, pin=b"1234", timeout=0
+    )
+    with pytest.raises(info_cmd.InfoQueryError) as query:
+        info_cmd._run_isolated(time.sleep, 60, timeout=0.1)
+    for text in (look.error or "", login.detail, str(query.value)):
+        assert "timed out after 0" in text and slow_module_advice() in text
+
+
+@pytest.mark.parametrize(("factor", "text"), [("1", "above 1"), ("4", "above 4")])
+def test_the_advice_knows_the_factor_of_the_run(
+    monkeypatch: pytest.MonkeyPatch, factor: str, text: str
+) -> None:
+    monkeypatch.setenv(ENV, factor)
+    assert text in slow_module_advice() and ENV in slow_module_advice()
 
 
 # -- no time without the factor -------------------------------------------------------------

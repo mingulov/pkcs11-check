@@ -46,7 +46,7 @@ def test_a_mistake_is_told_before_the_module_is_loaded(
     told: str,
     isolation: str,
 ) -> None:
-    (tmp_path / "bad.policy").write_text("{bad")
+    (tmp_path / "bad.policy").write_text("{bad", encoding="utf-8")
     code, output = _run(monkeypatch, tmp_path, *args, "--isolation", isolation)
     if isolation == "none" and "--policy-file" in args:  # nothing reads it then
         assert "the module is loaded" in output

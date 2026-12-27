@@ -42,6 +42,14 @@ def stretched[T: (int, float)](seconds: T) -> T:
     return math.ceil(seconds * factor) if isinstance(seconds, int) else seconds * factor
 
 
+def slow_module_advice() -> str:
+    """What to do about a limit that was reached, for the end of a text about it."""
+    return (
+        f"if the module is only slow, as a simulator is, set {ENV} "
+        f"(or --time-factor of test) above {time_factor():g}"
+    )
+
+
 def use_time_factor(factor: float) -> Callable[[], None]:
     """Use ``factor`` here and in new child processes, until the function that is returned."""
     before = os.environ.get(ENV)

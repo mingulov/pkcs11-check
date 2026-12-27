@@ -2741,6 +2741,8 @@ class TestTestCommand:
         assert os.environ["P11TEST_WRAP_KEY_VALUE"] == "outer-kek"
 
     def test_test_test_isolation_invokes_runner(self, tmp_path: Path, monkeypatch: object) -> None:
+        monkeypatch.chdir(tmp_path)  # type: ignore[attr-defined]
+        (tmp_path / "src" / "pkcs11_check" / "testcases").mkdir(parents=True)
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         called: dict[str, object] = {}
@@ -2826,7 +2828,7 @@ class TestTestCommand:
 
         result = runner.invoke(
             app,
-            ["test", "--module", str(module), "--isolation", "test", test_cmd._TESTCASES_DIR],
+            ["test", "--module", str(module), "--isolation", "test", "src/pkcs11_check/testcases"],
         )
 
         assert result.exit_code == 0
@@ -2836,6 +2838,8 @@ class TestTestCommand:
     def test_test_auto_isolation_invokes_mixed_runner(
         self, tmp_path: Path, monkeypatch: object
     ) -> None:
+        monkeypatch.chdir(tmp_path)  # type: ignore[attr-defined]
+        (tmp_path / "src" / "pkcs11_check" / "testcases").mkdir(parents=True)
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         collected = [
@@ -2904,7 +2908,7 @@ class TestTestCommand:
                 str(module),
                 "--isolation",
                 "auto",
-                test_cmd._TESTCASES_DIR,
+                "src/pkcs11_check/testcases",
                 "--ignore-disabled-tests",
             ],
         )
