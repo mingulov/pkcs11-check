@@ -80,6 +80,11 @@ not record their extra console stream. An early refusal can therefore
 leave a status but no provider diagnostic. Keep all retained artifacts
 private: provider output can be sensitive even when the receipt itself
 contains only hashes.
+The merge accepts vector checks only from a run without any deviation. If
+the module refuses some HMAC keys (often the short ones), the workers end
+with 0 and the launcher with 1. `reduction/stdout` in the output directory
+then says `vector-checks: unaccepted`, and the merged summary lists the
+expected failures. This is a finding about the module, not a failed setup.
 Check the launcher exit **and** the merged summary. An incomplete result
 lists missing work rather than treating it as a pass. A stop with
 unconfirmed cleanup means the instance should not be used again until

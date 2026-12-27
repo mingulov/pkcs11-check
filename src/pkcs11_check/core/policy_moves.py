@@ -102,6 +102,14 @@ def _same_name(tail: str, moved: MovedTests) -> bool:
     return any(name == old.rpartition("/")[2] for old in moved.files)
 
 
+def _own_record(entry: str, moved: MovedTests) -> str | None:
+    """What the record of its own says about the case of ``entry``, if it has one."""
+    if not moved.has_own_record(entry):
+        return None
+    fate = moved.fate(entry)
+    return _OWN_RECORD if fate is None else f"{_OWN_RECORD}: {fate}"
+
+
 def _missing(tail: str, moved: MovedTests) -> str:
     if _same_name(tail, moved):
         return (
@@ -163,7 +171,7 @@ class _Check:
         if current is None and self.moved.new_file(entry) is None:
             current = self.moved.new_nodeid(f"{old}::{case}")
         if current is None:
-            return None, _OWN_RECORD
+            return None, _own_record(entry, self.moved)
         tail = testcases_tail(current)
         if tail in others and policy == _EXPECTED:
             return None, "the file also has an entry for the current ID; keep one"
@@ -197,7 +205,7 @@ class _Check:
                 "unresolved",
                 _EXPECTED,
                 entry,
-                _OWN_RECORD if self.moved.has_own_record(entry) else _missing(tail, self.moved),
+                _own_record(entry, self.moved) or _missing(tail, self.moved),
             )
         current, why = self._moved_entry(_EXPECTED, entry, old, others)
         if current is None:
@@ -240,9 +248,7 @@ class _Check:
                 "unresolved",
                 _DISABLED,
                 entry,
-                _OWN_RECORD
-                if self.moved.has_own_record(entry)
-                else _missing(testcases_tail(entry), self.moved),
+                _own_record(entry, self.moved) or _missing(testcases_tail(entry), self.moved),
             )
         old = testcases_tail(place)
         current, why = self._moved_entry(_DISABLED, entry, old, set())

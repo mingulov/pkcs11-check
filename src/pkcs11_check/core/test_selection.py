@@ -1060,6 +1060,8 @@ def load_case_selection(
         data = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid JSON in selection manifest {manifest_path}: {exc}") from exc
+    except RecursionError as exc:
+        raise ValueError(f"selection manifest {manifest_path} is nested too deeply") from exc
 
     return CaseSelection.from_dict(
         data,

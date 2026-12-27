@@ -648,7 +648,7 @@ def _unusable_state_reason(state_file: Path) -> str | None:
     try:
         load_run_state(state_file)
         raw = json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         return f"cannot be read ({exc.__class__.__name__})"
     if "units" not in raw and "results" not in raw:
         return "holds no run"
@@ -6393,7 +6393,7 @@ def test_command(
     )
     saved_run = load_run_state(state_file) if resume else None
     if saved_run is not None and saved_run.units:
-        if other := why_not_the_saved_run(saved_run, choice):
+        if other := why_not_the_saved_run(saved_run, choice, tests=Path(_TESTCASES_DIR)):
             console.print(
                 f"[red]Error:[/red] state file {escape(str(state_file))} {escape(other)}",
                 soft_wrap=True,

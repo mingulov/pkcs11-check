@@ -441,7 +441,7 @@ def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | Non
     A run also removes the record caches of the attempts that its recovery journal
     supersedes. With ``look_only`` no file is changed.
     """
-    if not path.exists():
+    if not path.exists() or path.is_dir():
         return None
 
     raw = json.loads(path.read_text(encoding="utf-8"))

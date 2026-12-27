@@ -214,7 +214,7 @@ def _explain_unseen(report: Path, cases: list[_Case]) -> None:
     """Compare native phase identities to the plan, without altering artifacts."""
     planned = {case.nodeid for case in cases}
     seen: dict[str, set[str]] = defaultdict(set)
-    byte_limit = 16 * 1024**2
+    byte_limit = 1024**3  # the report of all cases has some 20 MiB
     consumed = 0
     try:
         with report.open("rb") as stream:
@@ -420,7 +420,13 @@ def profile_command(
             out = Path(tempfile.mkdtemp(prefix="pkcs11-profile-", dir=Path.cwd()))
         else:
             out = run_dir.resolve()
-            out.mkdir(mode=0o700, exist_ok=False)
+            try:
+                out.mkdir(mode=0o700, exist_ok=False)
+            except FileExistsError:
+                raise ValueError(
+                    f"{out} exists already, perhaps from an earlier try. Name another "
+                    "--run-dir, or remove this one if you do not need it."
+                ) from None
         receipt = out / ".profile-disposable-receipt.json" if object_count else None
         roster = "".join(f"{case.nodeid}\n" for case in cases).encode()
         (out / ROSTER_FILE).write_bytes(roster)

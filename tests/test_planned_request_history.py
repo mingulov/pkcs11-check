@@ -17,6 +17,7 @@ import pytest
 
 from pkcs11_check.core import merge, vector_receipts
 from pkcs11_check.core.case_junit import CaseReport
+from pkcs11_check.core.request_history import Change
 from tests.test_request_history import _ASK, _load
 from tests.test_vector_shard_cli import CLI, HEX_RUNTIME, app, make_plan
 from tests.test_vector_shard_cli import _planner_env as _planner_env
@@ -198,9 +199,10 @@ def test_a_corrected_test_has_its_name_of_the_plan() -> None:
 _KEPT = ("error", "crashed", "timeout", "crash_limited")
 
 
-@pytest.mark.parametrize("phases", [("call",), ("setup",), ("call", "teardown")])
-def test_a_worse_or_missing_state_stays(phases: tuple[str, ...]) -> None:
-    after = "failed" if phases == ("call",) else "error"
+@pytest.mark.parametrize("names", [("call",), ("setup",), ("call", "teardown")])
+def test_a_worse_or_missing_state_stays(names: tuple[str, ...]) -> None:
+    phases = dict.fromkeys(names, "failed")
+    after = "failed" if names == ("call",) else "error"
     soft = ("passed", "skipped", "xfailed", "xpassed")
     cases = CaseReport()
     cases.accept({name: name for name in (*soft, *_KEPT)}, completed=True)
@@ -221,5 +223,37 @@ def test_a_contradiction_in_an_incomplete_shard_is_a_finding() -> None:
         {"refused": "xfailed", "fine": "passed", "dies": "crashed"},
         completed=False,
     )
-    cases.correct({"refused": ("call",), "dies": ("call",), "not run": ("call",)})
+    cases.correct(dict.fromkeys(("refused", "dies", "not run"), {"call": "failed"}))
     assert cases.outcomes == {"refused": "failed", "dies": "crashed"}
+
+
+@pytest.mark.parametrize("phase", ["setup", "call"])
+def test_a_skip_that_another_shard_makes_an_expected_failure(phase: str) -> None:
+    """The function works on the other token, so the module has it. No other outcome changes."""
+    cases = CaseReport()
+    before = {name: name for name in ("passed", "skipped", "xfailed", "xpassed", "failed", *_KEPT)}
+    cases.accept(before, completed=True)
+    cases.correct(dict.fromkeys(before, {phase: "xfailed"}))
+    assert cases.outcomes == before | {"skipped": "xfailed"}
+    row = vector_receipts._unknown("test_v.py::t[v0]", False)
+    row |= {"state": "unsupported", "verdict": "skipped"}
+    row["phase_outcomes"] = ["passed", "skipped", "passed"]
+    now = vector_receipts._corrected(row, {"call": "xfailed"})
+    assert (now["state"], now["verdict"]) == ("xfailed", "xfailed")
+    assert now["phase_outcomes"] == ["passed", "xfailed", "passed"]
+
+
+def test_each_change_of_an_outcome_is_handed_on() -> None:
+    """Not only the failures. A similar object is only mentioned in the text."""
+    refused = Change("test_v.py::t", "test_a.py::t", fails=False, offers="C_CreateObject")
+    used = Change("test_w.py::t", "test_a.py::t", fails=False, used=True, phase="setup")
+    alike = Change("test_x.py::t", "test_a.py::t", fails=False)
+    worse = Change("test_y.py::t", "test_a.py::t", fails=True)
+    corrected: dict[str, dict[str, str]] = {}
+    for change in (refused, used, alike, worse):
+        merge._note_correction(corrected, change)
+    assert corrected == {
+        "test_v.py::t": {"call": "xfailed"},
+        "test_w.py::t": {"setup": "xfailed"},
+        "test_y.py::t": {"call": "failed"},
+    }

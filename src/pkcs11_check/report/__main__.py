@@ -669,7 +669,24 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
     )
 
 
+#: As a shell says it for a program that a closed pipe (SIGPIPE) ended.
+_READER_WENT_AWAY = 141
+
+
 def main(argv: list[str] | None = None) -> int:
+    """`_main`, with a quiet end if the reader of the output goes away, as ``| head`` does."""
+    try:
+        try:
+            return _main(argv)
+        finally:
+            sys.stdout.flush()
+    except BrokenPipeError:
+        # Python writes what is left once more when it ends, so it needs an open place for it.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return _READER_WENT_AWAY
+
+
+def _main(argv: list[str] | None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "profile":
         from pkcs11_check.report.profile import main as profile

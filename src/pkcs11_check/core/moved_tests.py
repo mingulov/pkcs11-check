@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import posixpath
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
@@ -65,6 +65,8 @@ class MovedTests:
 
     files: Mapping[str, str]
     own_records: frozenset[str]
+    fates: Mapping[str, str] = field(default_factory=dict)
+    """What became of a test that was split, renamed or removed, by its old ID."""
 
     def new_file(self, nodeid: str) -> str | None:
         """The ``testcases/...`` path that the file of ``nodeid`` moved to."""
@@ -87,17 +89,28 @@ class MovedTests:
 
     def has_own_record(self, nodeid: str) -> bool:
         """Whether a split, rename, retirement or move of its own names this case."""
+        return bool(self._own_records(nodeid))
+
+    def fate(self, nodeid: str) -> str | None:
+        """What became of this case, with the reason. None without a record that says so."""
+        found = [self.fates[name] for name in self._own_records(nodeid) if name in self.fates]
+        return found[0] if found else None
+
+    def _own_records(self, nodeid: str) -> list[str]:
         head, sep, case = clean_path(nodeid).partition("::")
         file = testcases_tail(head)
         file = self.files.get(file, file)
         # Every place this file has been at: a record of the case counts at each.
         places = (file, *(left for left, now in self.files.items() if now == file))
         names = [test_level(f"{path}{sep}{case}") for path in places]
-        return any(
-            name == record or (record.endswith("::") and name.startswith(record))
-            for record in self.own_records
-            for name in names
-        )
+        return [
+            record
+            for record in sorted(self.own_records)
+            if any(
+                name == record or (record.endswith("::") and name.startswith(record))
+                for name in names
+            )
+        ]
 
     def between(self, baseline: Iterable[str], current: Iterable[str]) -> dict[str, str]:
         """Moves that explain a difference between two sets of node ids.
@@ -142,6 +155,7 @@ def parse_moved_tests(data: object) -> MovedTests:
     releases: dict[str, object] = {}
     owners: dict[str, str] = {}
     own_records: set[str] = set()
+    fates: dict[str, str] = {}
     for index, record in enumerate(records):
         old = record.get("old") if isinstance(record, dict) else None
         new = record.get("new") if isinstance(record, dict) else None
@@ -156,6 +170,10 @@ def parse_moved_tests(data: object) -> MovedTests:
             raise MovedTestsError(f"the ledger of moved tests has a damaged record {index}")
         if record["type"] != "move":
             own_records.update((old, *new))
+            reason = record.get("reason")
+            fates[old] = (f"now {', '.join(new)}" if new else "removed") + (
+                f": {reason}" if isinstance(reason, str) and reason else ""
+            )
             continue
         for path in (old, *new):
             if not _is_place(path):
@@ -183,7 +201,7 @@ def parse_moved_tests(data: object) -> MovedTests:
             files.update({left: place for left, now in files.items() if now == file})
             files[file] = steps[file] = place
             releases[file] = record.get("release")
-    return MovedTests(files, frozenset(own_records))
+    return MovedTests(files, frozenset(own_records), fates)
 
 
 @cache

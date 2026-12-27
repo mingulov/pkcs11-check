@@ -85,7 +85,7 @@ from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
-from pkcs11_check.core.request_history import describe_changes, settle_shards
+from pkcs11_check.core.request_history import Change, describe_changes, settle_shards
 from pkcs11_check.core.run_metrics import (
     MERGE_FAILURE_OUTCOMES,
     RESULT_OUTCOME_KEYS,
@@ -1522,6 +1522,15 @@ def _lexists(path: Path) -> bool:
     return True
 
 
+def _note_correction(corrected: dict[str, dict[str, str]], change: Change) -> None:
+    """Note the new outcome of the test that ``change`` is about, if it has one."""
+    if change.fails or change.offers or change.used:
+        now = "failed" if change.fails else "xfailed"
+        phases = corrected.setdefault(change.nodeid, {})
+        if phases.get(change.phase) != "failed":
+            phases[change.phase] = now
+
+
 def merge_shard_dirs(
     shard_dirs: list[Path],
     output_dir: Path,
@@ -1579,11 +1588,12 @@ def _merge_shard_bundle(
     testcases_root: Path | None,
     planned_payloads: Mapping[Path, tuple[int, dict[str, Any], Path]] | None,
     expected_count: int | None = None,
-    corrected: dict[str, list[str]] | None = None,
+    corrected: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Merge legacy inputs or the exact payloads accepted by planned reconciliation.
 
-    ``corrected`` gets the tests that contradict another shard, and their phases that fail.
+    ``corrected`` gets the tests that another shard sheds light on, and the new outcomes of
+    their phases.
     """
     _reject_output_alias(shard_dirs, output_dir)
     if planned_payloads is None:
@@ -1687,8 +1697,8 @@ def _merge_shard_bundle(
     for line in describe_changes(changes):
         print(f"[merge] {line}", file=sys.stderr)
     for change in changes:
-        if corrected is not None and change.fails:
-            corrected.setdefault(change.nodeid, []).append(change.phase)
+        if corrected is not None:
+            _note_correction(corrected, change)
     merged_report = output_dir / "report.jsonl"
     # Classification observability is read from these per-shard raw sources -- each one
     # declared separately (not the single concatenated `merged_report`) for two reasons:
@@ -2504,7 +2514,7 @@ def merge_planned_shard_dirs(
         cases = CaseReport() if case_junit else None
         included_payloads: dict[Path, tuple[int, dict[str, Any], Path]] = {}
         dispositions: list[dict[str, Any]] = []
-        corrected: dict[str, list[str]] = {}
+        corrected: dict[str, dict[str, str]] = {}
         for shard_id in sorted(by_shard):
             shard_dir, receipt = by_shard[shard_id]
             disposition: dict[str, Any] = {

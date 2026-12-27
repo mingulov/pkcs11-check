@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -114,13 +114,13 @@ def _unknown(nodeid: str, missing: bool) -> dict[str, Any]:
     }
 
 
-def _corrected(row: dict[str, Any], phases: Collection[str]) -> dict[str, Any]:
-    """The row of a test of which ``phases`` are failures now, seen with the other shards."""
+def _corrected(row: dict[str, Any], phases: Mapping[str, str]) -> dict[str, Any]:
+    """The row of a test with the new outcomes of ``phases``, seen with the other shards."""
     outcome = corrected_outcome(row["verdict"], phases)
     if outcome == row["verdict"]:
         return row
     seen = zip(_PHASES, row["phase_outcomes"], strict=True)
-    after = ["failed" if name in phases else each for name, each in seen]
+    after = [phases.get(name, each) for name, each in seen]
     return row | {"state": outcome, "verdict": outcome, "phase_outcomes": after}
 
 
@@ -148,14 +148,15 @@ def write_vector_coverage(
     *,
     checks: VectorChecks | None = None,
     observe: Callable[[str, dict[str, Any]], None] | None = None,
-    corrected: Mapping[str, Collection[str]] | None = None,
+    corrected: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Bind the accepted attempt and enumerate even absent vector owners.
 
     Do not promote incomplete-worker evidence into accepted observations.
     A raw prefix remains available for diagnostics, with no clean credit.
 
-    ``corrected`` names the tests that contradict another shard, and their phases that fail.
+    ``corrected`` names the tests that another shard sheds light on, and the new outcomes of
+    their phases.
     """
     digest = hashlib.sha256()
     counts: Counter[str] = Counter()

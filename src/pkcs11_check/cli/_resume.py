@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pkcs11_check.core._run_state import moved_units_hint
@@ -34,11 +34,19 @@ def _absolute(targets: Sequence[str]) -> set[str]:
     return {normalize_nodeid(os.path.abspath(path)) + mark + test for path, mark, test in split}
 
 
-def why_not_the_saved_run(state: FileRunState, now: Mapping[str, Any]) -> str | None:
+def why_not_the_saved_run(
+    state: FileRunState, now: Mapping[str, Any], *, tests: Path | None = None
+) -> str | None:
     """Say how the command differs from the saved run, or return None.
 
-    A command without files continues the saved run, whatever files that had.
+    A command without files continues the saved run, whatever files that had. ``tests`` is the
+    folder of the tests of this installation.
     """
+    if tests is not None and (elsewhere := _of_another_installation(state, now, tests)):
+        return (
+            f"is of another installation of pkcs11-check, which ran {elsewhere}; "
+            "start again without --resume"
+        )
     differs = _other_files(state, now["files"]) if now["files"] else []
     if (saved := state.choice) is not None:  # else the fingerprint notices other options
         for name in _OPTIONS:
@@ -58,6 +66,20 @@ def why_not_the_saved_run(state: FileRunState, now: Mapping[str, Any]) -> str | 
         f"is of another run, which {' and '.join(differs)}; {moved_units_hint(state.units)}"
         "repeat the saved command, or start again without --resume"
     )
+
+
+def _of_another_installation(
+    state: FileRunState, now: Mapping[str, Any], tests: Path
+) -> str | None:
+    """A test file that belongs to pkcs11-check, but not to this one. The user named none."""
+    if now["files"] or (state.choice is not None and state.choice.get("files")):
+        return None
+    here = normalize_nodeid(str(tests.absolute())) + "/"
+    for unit in sorted(_absolute(state.units)):
+        file = unit.partition("::")[0]
+        if "/pkcs11_check/testcases/" in file and not file.startswith(here):
+            return file
+    return None
 
 
 def _other_files(state: FileRunState, given: Sequence[str]) -> list[str]:

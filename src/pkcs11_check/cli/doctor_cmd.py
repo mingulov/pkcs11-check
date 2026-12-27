@@ -190,7 +190,12 @@ def doctor_command(
                 "Run `pkcs11-check info` to list them.",
             )
         elif "OSError" in err or "too short" in err or "cannot open" in err.lower():
-            _line(_SKIP, "hint", "Not a loadable PKCS#11 library (wrong path or arch).")
+            _line(
+                _SKIP,
+                "hint",
+                "Not a loadable PKCS#11 library: wrong path, wrong architecture, or a library "
+                "that the module itself needs is missing (then the error names it).",
+            )
         elif (call := re.search(r"\bC_[A-Z]\w+", err)) and call[0] != "C_Initialize":
             _line(_SKIP, "hint", f"{call[0]} failed — no test can run without this call.")
         else:
