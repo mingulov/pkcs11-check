@@ -24,6 +24,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import (
     login_user,
     usual_flags,
@@ -111,6 +112,26 @@ def _record_lifecycle_refusal(
         actual=exc.rv,
         detail=detail,
         summary=summary,
+    )
+
+
+def _record_shared_handle(handle: int, opened: int) -> classification.Classification:
+    """Two open sessions with one handle: a call cannot say which it means.
+
+    The handle is closed only once, for the session that got it first.
+    """
+    return classification.record_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label="handle of a new session",
+        operation="C_OpenSession",
+        mechanism=None,
+        inherit_mechanism=False,
+        actual=CKR_OK,
+        summary=(
+            f"C_OpenSession returned CKR_OK and handle {handle:#x} after {opened} other sessions, "
+            "which is the handle of a session that is still open"
+        ),
     )
 
 
@@ -263,6 +284,9 @@ class TestSessionExhaustion:
                             pending = exc
                             break
                         else:
+                            if sh == rs.sh or any(sh == each for each, _phase in owned):
+                                deferred.append(_record_shared_handle(sh, len(owned)))
+                                break
                             owned.append((sh, "saturation"))
                     else:
                         recovery_allowed = True
@@ -379,7 +403,7 @@ class TestSessionExhaustion:
 
 _QC11B_SESSION_SAFETY_CAP = 100
 _ANNOUNCED_LIMIT_CAP = 1000
-_BEYOND_THE_CAP_SECONDS = 10.0
+_BEYOND_THE_CAP_SECONDS = stretched(10.0)
 _QC11B_CANONICAL_SESSION_REFUSAL = (int(CKR_SESSION_COUNT),)
 _QC11B_CANONICAL_PIN_LEN = (int(CKR_PIN_LEN_RANGE),)
 _QC11B_PIN_LENGTH_OPS = {"init_pin": "C_InitPIN", "set_pin": "C_SetPIN"}

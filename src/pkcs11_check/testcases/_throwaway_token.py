@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from pkcs11_check.core.target_binding import without_target_binding
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._shellcmd import shell_invocation
 
@@ -82,7 +83,7 @@ def require_throwaway_capability() -> ThrowawayCapability:
 
 
 def mint_throwaway_token(
-    cap: ThrowawayCapability, *, prefix: str, timeout: int = 120
+    cap: ThrowawayCapability, *, prefix: str, timeout: int | None = None
 ) -> MintedToken:
     """Provision a disposable token; raise ThrowawayMintError on any failure.
 
@@ -92,6 +93,7 @@ def mint_throwaway_token(
     `echo ... > "{conf_path}"` test template) -- adding `shlex.quote`
     here would double-quote and break them.
     """
+    limit = stretched(120) if timeout is None else timeout
     token_dir = tempfile.mkdtemp(prefix=prefix)
     conf_path = os.path.join(token_dir, "module.conf")
     mint_cmd = cap.mint_cmd_template.format(token_dir=token_dir, conf_path=conf_path)
@@ -104,12 +106,12 @@ def mint_throwaway_token(
         shell_invocation(mint_cmd), stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     try:
-        _mint_stdout, mint_stderr = mint_proc.communicate(timeout=timeout)
+        _mint_stdout, mint_stderr = mint_proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         mint_proc.kill()
         mint_proc.wait()
         shutil.rmtree(token_dir, ignore_errors=True)
-        raise ThrowawayMintError(f"mint command timed out after {timeout}s") from None
+        raise ThrowawayMintError(f"mint command timed out after {limit}s") from None
     except BaseException:
         # run() parity: Ctrl-C and any error kill the direct child instead of
         # orphaning it; the token dir is ours, so remove it before propagating.

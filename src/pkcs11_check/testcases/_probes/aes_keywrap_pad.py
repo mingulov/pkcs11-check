@@ -18,7 +18,7 @@ import ctypes
 from typing import Any
 
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_MECHANISM,
     CK_ULONG,
@@ -86,14 +86,15 @@ def _main(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         mech.pParameter = None
         mech.ulParameterLen = 0
 
-        init_rv = raw.C_EncryptInit(sh, ctypes.byref(mech), wrap_key)
-        if init_rv != CKR_OK:
-            exc = CkrAssertionError(f"C_EncryptInit returned 0x{init_rv:08x}", init_rv)
+        rv = raw.C_EncryptInit(sh, ctypes.byref(mech), wrap_key)
+        try:
+            expect_rv(rv, CKR_OK, operation="C_EncryptInit")
+        except CkrAssertionError as exc:
             if child_setup_reject_known(
                 exc, _SETUP_REJECT_RVS, "C_EncryptInit(CKM_AES_KEY_WRAP_PAD) rejected"
             ):
                 return
-            raise exc  # unexpected EncryptInit failure must surface, not be silenced
+            raise  # the parent judges another refusal; anything else must not be silenced
 
         # Small real pData (64 bytes); ulDataLen is the oversized probe value.
         # A conformant module must reject the length before reading pData.

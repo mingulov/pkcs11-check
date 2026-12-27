@@ -7,6 +7,7 @@ For dedicated measurements, see [Provider Behavior Profile](profile.md).
 
 ```bash
 uv run pkcs11-check version              # check CLI works
+uv run pkcs11-check feedback             # how to report a problem; works offline and sends nothing
 uv run python -m pytest tests/test_python_source_syntax.py tests/test_security_subprocess_regressions.py tests/test_subprocess_result_policy.py  # fast syntax/generated-subprocess gate
 uv run python -m pytest tests/           # run meta-tests
 PKCS11_CHECK_SIM_LLP64=1 uv run pytest $(cat tests/_llp64_sim_files.txt)  # sentinel-value sim: contract tests with CK_UNAVAILABLE_INFORMATION collapsed to its 32-bit spelling (value-level only, not an LLP64 ABI proof)
@@ -349,8 +350,27 @@ again; objects that were erased are lost. A login with the configured PINs follo
 the run stops in the same way if the token refuses them; nobody knows the new PIN then.
 
 Tests that initialize a token or lock a PIN on purpose need a throwaway token of their own, with
-all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CMD` and
-`PKCS11_CHECK_TOKEN_CONF_ENV`. If one is missing, they skip.
+these three variables. If one is missing, they skip.
+
+| Variable | Value |
+|---|---|
+| `PKCS11_CHECK_THROWAWAY_MODULE` | Path of the module for these tests, usually the one that you test |
+| `PKCS11_CHECK_TOKEN_CONF_ENV` | Name of the variable in which this module looks for its configuration file |
+| `PKCS11_CHECK_TOKEN_MINT_CMD` | Command that makes one new token; it runs in a shell for each test and has 120 seconds |
+
+In the command, `{token_dir}` is a new empty folder and `{conf_path}` the path of the
+configuration file, which the command must write. The token must be the first one that the module
+shows, and it must be initialized with the SO PIN `87654321` and the user PIN `1234`. The folder is
+removed after the test. If the command fails, the skip text says why. An example for SoftHSM2:
+
+```sh
+export PKCS11_CHECK_THROWAWAY_MODULE=/usr/lib/softhsm/libsofthsm2.so
+export PKCS11_CHECK_TOKEN_CONF_ENV=SOFTHSM2_CONF
+export PKCS11_CHECK_TOKEN_MINT_CMD='mkdir "{token_dir}/tokens" &&
+  echo "directories.tokendir = {token_dir}/tokens" > "{conf_path}" &&
+  SOFTHSM2_CONF="{conf_path}" softhsm2-util --init-token --free --label throwaway \
+    --so-pin 87654321 --pin 1234'
+```
 
 ### Test profiles (marker selection)
 
@@ -510,6 +530,8 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 | Option | Meaning |
 |---|---|
 | `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
+| `--thread-safe` | Also run the tests in which two threads use one session at the same time. The standard leaves that undefined, so only a crash, a hang and a wrong result fail. Not possible with `--shard-plan` |
+| `--time-factor N` | Multiply every time limit and every waiting time by N, for a slow module such as a simulator. See [A slow module](configuration.md#a-slow-module) |
 | `--junit-file PATH` | Also write JUnit XML, with a case for each test; needs `--output json`. With `--output junit`, an isolated run has one case for each file or test that had a process of its own |
 | `--no-collection-cache` | Collect the tests again instead of using the cached collection |
 

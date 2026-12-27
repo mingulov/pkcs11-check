@@ -19,6 +19,7 @@ from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
+    CKF_TOKEN_INITIALIZED,
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -28,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKR_PIN_INCORRECT,
     CKR_RANDOM_NO_RNG,
 )
 from pkcs11_check.testcases import test_protocol_edge_cases
@@ -351,6 +353,41 @@ def test_refused_preparation_of_a_destructive_test(
     test = test_ckr_destructive.TestInitPINErrors().test_init_pin_short_pin
     assert _verdict(lambda: test(CONFIG)) == verdict
     assert classification.get_records()[-1].operation == refused
+
+
+@pytest.mark.parametrize(
+    ("initialized", "rv", "verdict"),
+    [
+        (True, CKR_OK, "fail"),
+        (False, CKR_OK, "skip"),
+        (True, CKR_PIN_INCORRECT, "pass"),
+        (False, CKR_PIN_INCORRECT, "pass"),
+    ],
+)
+def test_a_new_token_takes_any_so_pin(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    initialized: bool,
+    rv: int,
+    verdict: str,
+) -> None:
+    """v3.2, C_InitToken: without an initialization before, the SO PIN is a new one."""
+
+    def token_info(_slot: int, info: Any) -> int:
+        info._obj.flags = int(CKF_TOKEN_INITIALIZED) if initialized else 0
+        return 0
+
+    raw = SimpleNamespace(
+        C_GetSlotList=_one_slot, C_GetTokenInfo=token_info, C_InitToken=lambda *_args: int(rv)
+    )
+    ctx: Any = SimpleNamespace(raw=raw)
+    ckr_destructive._run(ctx, {"probe": "init_token_wrong_so_pin"})
+    printed = capsys.readouterr().out
+    monkeypatch.setattr(
+        test_ckr_destructive, "_run_destructive", lambda *_args, **_kwargs: (0, printed, "")
+    )
+    test = test_ckr_destructive.TestInitTokenErrors().test_init_token_wrong_so_pin
+    assert _verdict(lambda: test(CONFIG)) == verdict
 
 
 def _start_session(monkeypatch: pytest.MonkeyPatch, refused: str, rv: int) -> None:

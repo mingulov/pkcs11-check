@@ -32,6 +32,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import key_login
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
@@ -98,8 +99,8 @@ from pkcs11_check.testcases.security._leak_statistics import TwoLooks
 pytestmark = pytest.mark.security
 
 #: For the two structured RSA tests, which make up to 1,100 calls.
-_ORACLE_LIMIT = 600
-_SECONDS_TO_ASK = 480.0  # the rest is for the fixtures and for the last call
+_ORACLE_LIMIT = stretched(600)
+_SECONDS_TO_ASK = stretched(480.0)  # the rest is for the fixtures and for the last call
 
 
 @pytest.fixture
@@ -114,7 +115,7 @@ def ask_until(request: pytest.FixtureRequest) -> float:
     limit = float(request.config.getoption("timeout", None) or 0)
     if limit:
         alone = len(request.session.items) == 1
-        seconds = min(seconds, limit if alone else 0.4 * max(30 * limit, 900))
+        seconds = min(seconds, limit if alone else 0.4 * max(30 * limit, stretched(900)))
     return _leak_statistics.now() + seconds
 
 

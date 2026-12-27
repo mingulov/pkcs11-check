@@ -27,6 +27,7 @@ from pkcs11_check.core.preflight import (
     PreflightCounters,
     run_preflight_subprocess,
 )
+from pkcs11_check.core.time_factor import stretched
 
 RecoveryMode = Literal["off", "wait", "cmd"]
 
@@ -226,14 +227,14 @@ def build_recovery_config(
     return RecoveryConfig(
         mode=effective_mode,
         recover_cmd=cmd_list,
-        wait_s=wait_s,
+        wait_s=stretched(wait_s),
         max_attempts=max_attempts,
         max_total=max_total,
         hint_rvs=hint_rvs,
         consecutive_threshold=consecutive_threshold,
         quarantine_after=quarantine_after,
-        cmd_timeout_s=cmd_timeout_s,
-        probe_timeout_s=probe_timeout_s,
+        cmd_timeout_s=stretched(cmd_timeout_s),
+        probe_timeout_s=stretched(probe_timeout_s),
     )
 
 

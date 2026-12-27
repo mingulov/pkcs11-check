@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import shutil
-import ssl
 import sys
 import tempfile
 import tomllib
@@ -163,7 +162,11 @@ def _is_transient_download_error(exc: BaseException) -> bool:
     """
     if isinstance(exc, HTTPError):
         return exc.code == 429 or exc.code >= 500
-    if isinstance(exc, URLError) and isinstance(exc.reason, ssl.SSLCertVerificationError):
+    try:
+        from ssl import SSLCertVerificationError  # `test` also loads this file, but needs no ssl
+    except ImportError:
+        return False  # No attempt can reach an https address then.
+    if isinstance(exc, URLError) and isinstance(exc.reason, SSLCertVerificationError):
         return False
     return isinstance(exc, URLError | TimeoutError | ConnectionError)
 

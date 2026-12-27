@@ -535,6 +535,8 @@ class _Conflict:
             try:
                 expect_rv(rv, CKR_OK, operation=function)
             except CkrAssertionError as refused:
+                # That it took the other value before is no contradiction: the two are compared.
+                refused.accepted_before, refused.unless_before = False, ()
                 if not is_clean_refusal(refused):
                     raise
                 return why

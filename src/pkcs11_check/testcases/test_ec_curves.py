@@ -528,7 +528,7 @@ OTHER_FAMILIES = [
 class TestECKeygen:
     @pytest.mark.parametrize(("name", "curve"), OTHER_FAMILIES)
     def test_curve_of_another_family(self, p11_raw_session: Any, name: str, curve: str) -> None:
-        """v3.2, 6.3.7 and 6.3.8: with any other mechanism the generation "will fail".
+        """v3.2, 6.3.10 and 6.3.11: with any other mechanism the generation "will fail".
 
         The code is CKR_CURVE_NOT_SUPPORTED. For the curves of CKM_EC_KEY_PAIR_GEN the standard
         says only that the other two mechanisms cannot generate keys over them.
@@ -570,7 +570,7 @@ class TestECKeygen:
             refusal(curve),
             codes,
             label=f"CKM_{name} on {curve}",
-            kind="policy",
+            kind="metadata",
             operation="C_GenerateKeyPair",
             mechanism=f"CKM_{name}",
         )

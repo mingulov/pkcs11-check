@@ -238,6 +238,33 @@ def test_a_login_probe_crash_or_hang_is_reported_the_same_as_with_slot(
     assert calls.run == []
 
 
+@pytest.mark.parametrize(
+    ("verdict", "text"),
+    [
+        (
+            LoginProbe("pin_incorrect", "", 0),
+            "Profile USER login refused (pin_incorrect) for slot 1.",
+        ),
+        (
+            LoginProbe("error", "Profile C_Finalize returned 0x00000006", 0),
+            "Profile USER login could not be confirmed for slot 1: "
+            "Profile C_Finalize returned 0x00000006.",
+        ),
+    ],
+)
+def test_a_profile_says_why_it_does_not_start(
+    module: Path, monkeypatch: pytest.MonkeyPatch, verdict: LoginProbe, text: str
+) -> None:
+    """The login can be fine, and only what follows it not."""
+    calls = Calls(monkeypatch)
+    calls.verdict = verdict
+    monkeypatch.setattr(test_cmd, "native_profile_user", lambda: True)
+    result = invoke(module, "--slot", "1", "--pin", "1")
+    assert result.exit_code == 2, result.output
+    assert f"{text} No profiling cases started." in " ".join(result.output.split())
+    assert calls.run == []
+
+
 def test_a_preflight_crash_is_reported_the_same_as_with_slot(
     module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

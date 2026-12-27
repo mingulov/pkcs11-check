@@ -79,7 +79,7 @@ the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
 
-A planned run has fixed limits: a worker refuses a `--timeout` other than 180 and a
+A planned run has fixed limits: a worker refuses a `--timeout` other than 180, a `--time-factor` and a
 `--max-crashes-per-file` other than 10, because all shards must judge alike. The first look at the module,
 which the planner and each worker take, has 180 seconds too. A module that needs a longer `--timeout` cannot
 be tested in planned shards. Give its [file jobs](#legacy-file-jobs) the longer limit instead.

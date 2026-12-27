@@ -231,6 +231,7 @@ def culprit_entries(
     output: str,
     *,
     alone: str,
+    closing: str | None = None,
     detail: Mapping[str, Any] | None = None,
     verified: bool,
     died_with: int,
@@ -241,7 +242,8 @@ def culprit_entries(
     """Return the report entries of a test that was active when its file crashed or hung.
 
     ``died``, ``died_with`` (its exit code) and ``output`` are of the file's process, the rest is
-    of the process that then ran the test alone; ``detail`` is its report. What the file did is
+    of the process that then ran the test alone; ``detail`` is its report, and ``closing`` says
+    where it died if the test already had its result. What the file did is
     always a finding, whatever the test does alone. A crash alone after a hang in the file is a
     second one. If one of the two processes crashed and something else killed the other one, the
     crash is the finding.
@@ -263,6 +265,11 @@ def culprit_entries(
         how_it_died(status, code) == "killed"
         for status, code in ((died, died_with), (alone, returncode))
     )
+    then = ""
+    if closing and outcomes and alone == died and not (killed or killed_alone):
+        (alone, *others), then = set(outcomes.values()), f", and then its process {verb} {closing}"
+        alone = "failed" if others else alone
+        verified = True  # the test ran to its end
     if killed_alone:
         verb_alone, _, cause_alone = death_words(alone, returncode)
         own = f"The test {verb_alone} when it ran alone{cause_alone}.\n{own}"
@@ -277,7 +284,7 @@ def culprit_entries(
     elif alone == "timeout":
         how, result = alone, "its confirmation timed out"
     else:
-        how, result = alone, f"the test {alone} in isolation"
+        how, result = alone, f"the test {alone} in isolation{then}"
     in_file = {
         **entry,
         "isolation_outcome": f"{how}-in-isolation",
@@ -286,7 +293,7 @@ def culprit_entries(
             f"Original {noun} detail: {output}"
         ),
     }
-    if killed or killed_alone:
+    if killed or killed_alone or then:
         in_file["returncode"] = died_with
     if alone == died == "crashed":
         if killed:

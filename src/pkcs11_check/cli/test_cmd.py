@@ -48,6 +48,7 @@ from pkcs11_check.cli._selection import (
     effective_keyword,
     follow_moved_targets,
     may_use_so_pin,
+    mistake_in_the_choice,
     print_unresolved_moves,
     pytest_filter_args,
 )
@@ -109,6 +110,7 @@ from pkcs11_check.core._run_units import (
     _failed_test_lines,
     _nodeid_spellings,
     _reports_line,
+    time_limit_lines,
 )
 from pkcs11_check.core._unit_details import _LOGICAL_TEST_OUTCOMES, one_result_per_test
 from pkcs11_check.core._unit_discovery import files_with_tests
@@ -235,6 +237,7 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records,
 )
 from pkcs11_check.core.request_history import describe_changes, settle_log
+from pkcs11_check.core.run_metrics import only_a_time_limit_is_open
 from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.core.test_selection import (
     CaseSelection,
@@ -247,6 +250,8 @@ from pkcs11_check.core.test_selection import (
     load_disabled_baseline,
     write_deselect_file,
 )
+from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
+from pkcs11_check.core.time_factor import stretched, use_time_factor
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw import forbidden_pages, red_zones
@@ -268,7 +273,11 @@ console.soft_wrap = not console.file.isatty()
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
     """The first look asks about every mechanism, so a slow module needs a long limit here too."""
-    return max(10, test_timeout)
+    return max(stretched(10), test_timeout)
+
+
+def _login_timeout_seconds(test_timeout: int) -> int:
+    return max(stretched(10), min(test_timeout, stretched(60)))
 
 
 def _print_none_baseline_actual(fingerprint: str, disabled_nodeids: set[str]) -> None:
@@ -309,6 +318,7 @@ _RUN_SETTINGS = frozenset(
         "state_file",
         "policy_file",
         "max_crashes_per_file",
+        "time_factor",
     }
 )
 
@@ -393,6 +403,17 @@ def _check_report_files(
     if set_elsewhere and not _is_on_the_command_line(ctx, "output"):
         text += f" ({_where_set(ctx, 'output')} has no effect)"
     raise ConfigurationError(text)
+
+
+def _keep_inputs(
+    outputs: Mapping[str, str | Path | None], inputs: Iterable[tuple[str, str | Path | None]]
+) -> None:
+    """Refuse an output with the name of a file that the run reads: that file would be lost."""
+    read = [(name, Path(each)) for name, each in inputs if each]
+    for option, output in outputs.items():
+        for name, path in read:
+            if output and _same_file(Path(output), path):
+                raise ConfigurationError(f"{option} would overwrite {name}, which is {path}")
 
 
 def _say_if_reads_are_not_seen(watch_memory: bool) -> None:
@@ -3068,6 +3089,7 @@ def _finish_cut_off_run(
         if payload:
             lines.append(_counters_line(payload["summary"], partial=True))
         lines.append(f"INCOMPLETE {end}")
+        lines += time_limit_lines(payload.get("summary", {}))
         if written:
             lines.append(_reports_line(*reports))
         _print_lines(console, lines)
@@ -3869,7 +3891,7 @@ def _run_planned_shard(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=plan.slot_selector_value,
-                        timeout=FIRST_LOOK_SECONDS,
+                        timeout=stretched(FIRST_LOOK_SECONDS),
                         output_path=manifest_path,
                         counters=census_counters,
                         **identify,
@@ -3905,7 +3927,7 @@ def _run_planned_shard(
                     interface=plan.requested_interface,
                     slot=plan.slot_selector_value,
                     pin=(pin or "").encode("utf-8", "surrogateescape"),
-                    timeout=60,
+                    timeout=stretched(60),
                     counters=_dataclass_replace(census_counters, attempt=1),
                     expected_slot_id=manifest.selected_slot_id,
                     **so_check,
@@ -3923,7 +3945,7 @@ def _run_planned_shard(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=target.slot or 0,
-                        timeout=FIRST_LOOK_SECONDS,
+                        timeout=stretched(FIRST_LOOK_SECONDS),
                         output_path=path,
                         counters=_dataclass_replace(census_counters, attempt=position),
                         identify=True,
@@ -3948,7 +3970,7 @@ def _run_planned_shard(
                         interface=plan.requested_interface,
                         slot=ready.slot,
                         pin=own_pin.encode("utf-8", "surrogateescape"),
-                        timeout=60,
+                        timeout=stretched(60),
                         counters=_dataclass_replace(
                             census_counters, attempt=len(worker_set.targets) + position
                         ),
@@ -5470,7 +5492,11 @@ def _run_planned_shard(
                     # Complete claim contradicted by its own projection.
                     invalid_evidence = True
                 _published_summary_incomplete = not (
-                    _pub_summary.get("incomplete") is False and _pub_counts_ok
+                    _pub_counts_ok
+                    and (
+                        _pub_summary.get("incomplete") is False
+                        or only_a_time_limit_is_open(_published)
+                    )
                 )
                 _published_problems = any(
                     _adj_summary.get(_okey) for _okey in ("failed", "error", "crashed", "timeout")
@@ -5661,6 +5687,13 @@ def test_command(
         hidden=True,
     ),
     timeout: int = typer.Option(180, "--timeout", "-t", min=1, help="Per-test timeout (seconds)"),
+    time_factor: float = typer.Option(
+        1.0,
+        "--time-factor",
+        min=1,
+        max=MOST_TIME_FACTOR,
+        help="Multiply every time limit, for a slow module such as a simulator",
+    ),
     category: str | None = typer.Option(None, "--category", "-c", help="Test categories"),
     match: str | None = typer.Option(None, "--match", help="Test name pattern"),
     marker: str | None = typer.Option(None, "--marker", help="Pytest marker expression (-m)"),
@@ -5704,6 +5737,12 @@ def test_command(
         False,
         "--ckr-strict",
         help="Return codes that the CKR tables allow but do not prefer fail instead of xfail",
+        rich_help_panel="Advanced",
+    ),
+    thread_safe: bool = typer.Option(
+        False,
+        "--thread-safe",
+        help="Also let two threads use one session at the same time (may crash the module)",
         rich_help_panel="Advanced",
     ),
     output: ReportChoice = typer.Option(
@@ -5922,6 +5961,7 @@ def test_command(
         pin=pin,
         so_pin=so_pin,
         other_slot=other_slot,
+        time_factor=time_factor,
         destructive=destructive,
         rv_trace=rv_trace,
         rv_trace_compact=rv_trace_compact,
@@ -5946,6 +5986,24 @@ def test_command(
         settings = load_config(module, **options)
         recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
         _check_report_files(ctx, output, output_file, junit_file)
+        _keep_inputs(
+            {
+                "--output-file": output_file,
+                "--junit-file": junit_file,
+                "--state-file": settings.state_file,
+                "--policy-file": settings.policy_file,
+            },
+            (
+                ("--module", module),
+                ("the list of disabled tests", settings.disabled_tests_file),
+                ("the settings", TOML_FILENAME),
+                ("--worker-config", worker_config),
+                ("--expected-failures", expected_failures),
+                ("--selection-manifest", selection_manifest),
+                ("--shard-plan", shard_plan),
+                *(("a test file", target.partition("::")[0]) for target in targets or ()),
+            ),
+        )
         if not ignore_disabled_tests:
             _check_disabled_file(settings.disabled_tests_file)
     except ConfigurationError as exc:
@@ -6205,6 +6263,8 @@ def test_command(
             _shard_refuse("--max-crashes-per-file must hold its planned-mode default (10)")
         if junit_file is not None:
             _shard_refuse("--junit-file is rejected in planned shard mode")
+        if thread_safe:
+            _shard_refuse("--thread-safe is rejected in planned shard mode")
         try:
             # Mirror the planner: digest of the resolved disabled set,
             # present only when the set is non-empty.
@@ -6233,6 +6293,7 @@ def test_command(
             "max_sessions": int(settings.max_sessions),
             "watch_memory": bool(settings.watch_memory),
             "unload_module": bool(settings.unload_module),
+            "time_factor": float(settings.time_factor),
             "stress_seconds": int(settings.stress_seconds),
             "idle_seconds": int(settings.idle_seconds),
             "lost_connection_cmd": settings.lost_connection_cmd,
@@ -6448,6 +6509,15 @@ def test_command(
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         console.print(f"[red]Error:[/red] {conflict}")
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
+    if mistake := mistake_in_the_choice(
+        targets or (),
+        marker=marker,
+        match=match,
+        category=category,
+        policy_file=policy_file if isolation == "auto" else None,
+    ):
+        console.print(f"[red]Error:[/red] {escape(mistake)}", soft_wrap=True)
+        raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
     marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
 
     # H-10: a provided-but-dead setting (documented layer that never applies)
@@ -6513,6 +6583,7 @@ def test_command(
     jsonl_fd: int | None = None
     deselect_path: Path | None = None
     earlier_reports = _EarlierReports()
+    end_of_time_factor: Callable[[], None] = lambda: None  # noqa: E731
     in_supervised_pytest = False
     # From the end of the tests until their reports are written, only the log has the results.
     unreported: Path | None = None
@@ -6573,6 +6644,7 @@ def test_command(
 
     def restore_caller_environment() -> None:
         process_log.finish_run()
+        end_of_time_factor()
         if had_original_pin:
             os.environ["P11TEST_PIN"] = original_pin or ""
         else:
@@ -6693,6 +6765,8 @@ def test_command(
         # and make no provider calls, so they emit nothing.
         os.environ.pop(RUN_ID_ENV, None)
         os.environ[RUN_ID_ENV] = _new_run_id()
+        end_of_time_factor = use_time_factor(settings.time_factor)
+        timeout = stretched(timeout)
         # A selection belongs to one run; only this run's own --uri may make one.
         os.environ.pop(TARGET_BINDING_ENV, None)
         _second_token.put(_second_token.NONE if second is None else second.given())
@@ -7343,7 +7417,7 @@ def test_command(
                         interface=interface,
                         slot=slot,
                         pin=(effective_pin or "").encode("utf-8", "surrogateescape"),
-                        timeout=max(10, min(timeout, 60)),
+                        timeout=_login_timeout_seconds(timeout),
                         counters=probe_counters,
                         fresh_public_session=profile_user,
                         **selected,
@@ -7363,7 +7437,7 @@ def test_command(
                             interface=interface,
                             slot=ready.slot,
                             pin=own_pin.encode("utf-8", "surrogateescape"),
-                            timeout=max(10, min(timeout, 60)),
+                            timeout=_login_timeout_seconds(timeout),
                             counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
                             expected_slot_id=ready.manifest.selected_slot_id,
                             target_binding=ready.binding,
@@ -7384,7 +7458,7 @@ def test_command(
                         interface=interface,
                         slot=second.slot,
                         pin=(second.pin or "").encode("utf-8", "surrogateescape"),
-                        timeout=max(10, min(timeout, 60)),
+                        timeout=_login_timeout_seconds(timeout),
                         counters=_dataclass_replace(probe_counters, attempt=3),
                         expected_slot_id=second.manifest.selected_slot_id,
                         **so_check_of_second,
@@ -7552,11 +7626,13 @@ def test_command(
                     run_blocked_discovery(
                         module, interface, slot, manifest.selected_slot_id, timeout, **bound
                     )
-                label = login_probe.status if login_probe.status in known_refusals else "unverified"
-                console.print(
-                    f"[red]Profile USER login refused ({label}) for slot {slot}.[/red] "
-                    "No profiling cases started."
+                why = (
+                    f"[red]Profile USER login refused ({login_probe.status}) for slot {slot}.[/red]"
+                    if login_probe.status in known_refusals
+                    else "[red]Profile USER login could not be confirmed[/red] "
+                    f"for slot {slot}: {escape(login_probe.detail) or login_probe.status}."
                 )
+                console.print(f"{why} No profiling cases started.", soft_wrap=True)
                 raise typer.Exit(2)
             if login_probe.status == "error":
                 # The detail can carry child stderr (provider bytes): escape
@@ -7620,6 +7696,8 @@ def test_command(
         pytest_args.extend(native_profile_pytest_root_args())
         if profile_user:
             pytest_args.append(PROFILE_USER_PYTEST_OPTION)
+        if thread_safe:
+            pytest_args.append("--p11-thread-safe")
         pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))
 
         # C2: report_config, the artifact guard, the counters dir, the
@@ -8380,6 +8458,8 @@ def test_command(
             end += end_of_run_lines([saved_in(saved.with_name("quality.json"))])
         elif detail:
             end += end_of_run_lines([detail])
+        if assembled_payload is not None:
+            end += time_limit_lines(assembled_payload.get("summary", {}))
         reports = _none_reports(output, output_file, junit_file)
         if reports or output == "rich":
             end.append(_reports_line(*reports))

@@ -21,18 +21,14 @@ while the token stays functional.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
-import subprocess
 import tempfile
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import Classification, raise_strongest, record_as
-from pkcs11_check.core.target_binding import without_target_binding
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKF_TOKEN_INITIALIZED,
@@ -50,8 +46,6 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _throwaway_token as throwaway
 from pkcs11_check.testcases._probes import token_admin
 from pkcs11_check.testcases._probes.runner import run_probe
-from pkcs11_check.testcases._shellcmd import shell_invocation
-from pkcs11_check.testcases._throwaway_token import TOKEN_CONF_ENV_NAME
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.test_so_pin import (
@@ -85,73 +79,16 @@ def _classify_destructive_ckr(out: str, expected_rvs: tuple[int, ...], *, label:
     classify_negative_rv(rv, expected_rvs, label=label)
 
 
-def _mint_throwaway_token() -> tuple[str, str, str] | None:
-    """Provision a disposable token using env-configured mint command.
-
-    Reads PKCS11_CHECK_THROWAWAY_MODULE (path to module .so) and
-    PKCS11_CHECK_TOKEN_MINT_CMD (shell template; {token_dir} and {conf_path}
-    are substituted). Returns (module_path, conf_path, token_dir) or None if one of them or
-    PKCS11_CHECK_TOKEN_CONF_ENV is unset or the mint command fails; callers skip the test.
-    """
-    module_path = os.environ.get("PKCS11_CHECK_THROWAWAY_MODULE")
-    mint_cmd_tmpl = os.environ.get("PKCS11_CHECK_TOKEN_MINT_CMD")
-    if not module_path or not mint_cmd_tmpl or not os.environ.get(TOKEN_CONF_ENV_NAME):
-        return None  # without the last one the module would use the token of the user
-    token_dir = tempfile.mkdtemp(prefix="pkcs11_check_ckr_")
-    conf_path = os.path.join(token_dir, "module.conf")
-    mint_cmd = mint_cmd_tmpl.format(token_dir=token_dir, conf_path=conf_path)
-    proc = subprocess.run(shell_invocation(mint_cmd), capture_output=True, check=False)
-    if proc.returncode != 0:
-        shutil.rmtree(token_dir, ignore_errors=True)
-        return None
-    return module_path, conf_path, token_dir
-
-
-@contextlib.contextmanager
-def _conf_env(conf_path: str) -> Iterator[None]:
-    """Point the module's config env var (PKCS11_CHECK_TOKEN_CONF_ENV) at ``conf_path``.
-
-    ``run_probe`` inherits the parent's ``os.environ`` into the child, so the module's
-    config file (e.g. ``SOFTHSM2_CONF``) is exposed to the child by temporarily setting the
-    named env var here and restoring it afterward. This carries the throwaway-token config
-    path only -- never a PIN (Invariant I3).
-    """
-    conf_env_var = os.environ.get(TOKEN_CONF_ENV_NAME)
-    if not conf_env_var:
-        pytest.skip(f"{TOKEN_CONF_ENV_NAME} is not set: the module would use the user's token")
-    had_prev = conf_env_var in os.environ
-    prev = os.environ.get(conf_env_var)
-    os.environ[conf_env_var] = conf_path
-    try:
-        with without_target_binding():  # This is deliberately another token.
-            yield
-    finally:
-        if had_prev and prev is not None:
-            os.environ[conf_env_var] = prev
-        else:
-            os.environ.pop(conf_env_var, None)
-
-
 def _run_destructive(probe: str, *, interface: str) -> tuple[int, str, str]:
     """Run a destructive probe against a temporary throwaway token."""
-    mint_result = _mint_throwaway_token()
-    if mint_result is None:
-        pytest.skip(
-            "throwaway-token capability not configured "
-            "(set PKCS11_CHECK_THROWAWAY_MODULE, PKCS11_CHECK_TOKEN_MINT_CMD and "
-            "PKCS11_CHECK_TOKEN_CONF_ENV)"
+    cap = throwaway.require_throwaway_capability()
+    with throwaway.admin_session(cap, prefix="pkcs11_check_ckr_") as minted:
+        result = run_probe(
+            "ckr_destructive",
+            {"module_path": minted.module_path, "probe": probe},
+            coverage="session",
+            interface=interface,
         )
-    module, conf_path, token_dir = mint_result
-    try:
-        with _conf_env(conf_path):
-            result = run_probe(
-                "ckr_destructive",
-                {"module_path": module, "probe": probe},
-                coverage="session",
-                interface=interface,
-            )
-    finally:
-        shutil.rmtree(token_dir, ignore_errors=True)
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
 
@@ -174,6 +111,11 @@ class TestInitTokenErrors:
             "init_token_wrong_so_pin", interface=getattr(p11_config, "interface", "auto")
         )
         assert_ckr_subprocess_ok(rc, out, err, context="C_InitToken with a wrong SO PIN")
+        if {"TOKEN_NOT_INITIALIZED", f"CKR:0x{int(CKR_OK):08x}"} <= set(out.splitlines()):
+            pytest.skip(
+                "the command that makes the throwaway token did not initialize it, and such a "
+                "token takes any SO PIN"
+            )
         _classify_destructive_ckr(
             out, (CKR_PIN_INCORRECT,), label="C_InitToken with a wrong SO PIN"
         )
@@ -218,9 +160,7 @@ class TestInitPINErrors:
 
     def test_init_pin_token_not_initialized(self, p11_config: Any) -> None:
         """C_InitPIN on uninitialized token -> CKR_TOKEN_NOT_INITIALIZED."""
-        module = os.environ.get("PKCS11_CHECK_THROWAWAY_MODULE")
-        if not module:
-            pytest.skip("throwaway module not configured (PKCS11_CHECK_THROWAWAY_MODULE unset)")
+        cap = throwaway.require_throwaway_capability()
         token_dir = tempfile.mkdtemp(prefix="pkcs11_check_ckr_uninit_")
         # This test writes a file-based uninitialized-token config and therefore
         # assumes the configured throwaway module uses file-based token storage.
@@ -231,10 +171,10 @@ class TestInitPINErrors:
         os.makedirs(os.path.join(token_dir, "tokens"), exist_ok=True)
 
         try:
-            with _conf_env(conf_path):
+            with throwaway.throwaway_conf_env(cap, conf_path):
                 result = run_probe(
                     "ckr_destructive",
-                    {"module_path": module, "probe": "init_pin_token_not_initialized"},
+                    {"module_path": cap.module_path, "probe": "init_pin_token_not_initialized"},
                     coverage="session",
                     interface=getattr(p11_config, "interface", "auto"),
                 )

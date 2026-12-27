@@ -967,10 +967,14 @@ class TestTestCommand:
         assert "--p11-so-pin" not in called["pytest_args"]
         assert "--p11-manifest" in called["pytest_args"]
 
-    def test_test_forwards_ckr_strict_to_pytest_args(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("option", "passed_on"),
+        [("--ckr-strict", "--ckr-strict"), ("--thread-safe", "--p11-thread-safe")],
+    )
+    def test_test_forwards_an_option_to_pytest_args(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, passed_on: str
     ) -> None:
-        """Q2-M2: dropping the --ckr-strict forwarding must fail loudly here."""
+        """Q2-M2: dropping the forwarding of an option must fail loudly here."""
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         seen: list[list[str]] = []
@@ -989,10 +993,10 @@ class TestTestCommand:
             ],
         )
         base = ["test", "--module", str(module), "--isolation", "file"]
-        assert runner.invoke(app, [*base, "--ckr-strict"]).exit_code == 0
+        assert runner.invoke(app, [*base, option]).exit_code == 0
         assert runner.invoke(app, base).exit_code == 0
-        assert seen[0].count("--ckr-strict") == 1
-        assert "--ckr-strict" not in seen[1]
+        assert seen[0].count(passed_on) == 1
+        assert passed_on not in seen[1]
 
     @pytest.mark.parametrize(
         ("args", "env", "told"),
@@ -2737,6 +2741,8 @@ class TestTestCommand:
         assert os.environ["P11TEST_WRAP_KEY_VALUE"] == "outer-kek"
 
     def test_test_test_isolation_invokes_runner(self, tmp_path: Path, monkeypatch: object) -> None:
+        monkeypatch.chdir(tmp_path)  # type: ignore[attr-defined]
+        (tmp_path / "src" / "pkcs11_check" / "testcases").mkdir(parents=True)
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         called: dict[str, object] = {}
@@ -2832,6 +2838,8 @@ class TestTestCommand:
     def test_test_auto_isolation_invokes_mixed_runner(
         self, tmp_path: Path, monkeypatch: object
     ) -> None:
+        monkeypatch.chdir(tmp_path)  # type: ignore[attr-defined]
+        (tmp_path / "src" / "pkcs11_check" / "testcases").mkdir(parents=True)
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         collected = [
@@ -13814,6 +13822,8 @@ def test_test_none_transports_at_targets_literally(
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "@evil.rsp").touch()
     seen: list[list[str]] = []
 
     def fake_main(args: list[str], plugins: object = None) -> int:
@@ -13842,6 +13852,9 @@ def test_test_none_prefixes_absolute_after_at(
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "@" / "tmp").mkdir(parents=True)
+    (tmp_path / "@" / "tmp" / "x.rsp").touch()
     seen: list[list[str]] = []
 
     def fake_main(args: list[str], plugins: object = None) -> int:
@@ -13869,6 +13882,8 @@ def test_test_none_transports_dash_targets_literally(
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "-k").touch()
     seen: list[list[str]] = []
 
     def fake_main(args: list[str], plugins: object = None) -> int:

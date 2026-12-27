@@ -83,6 +83,7 @@ from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     get_testcases_root,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
@@ -341,9 +342,12 @@ def _merge_planned_command(
     for each in dispositions:
         code, without = each.get("worker_exit_code"), each.get("unaccounted_count")
         if code in (2, 3) or without:
+            why, known = each.get("terminal_reason"), f"exit code {code}, "
+            if why is None and code is None:
+                why, known = "its command was ended before it could say why", ""
             console.print(
-                f"shard {each.get('shard_id')} did not finish: {each.get('terminal_reason')} "
-                f"(exit code {code}, {without} of its tests without a result)",
+                f"shard {each.get('shard_id')} did not finish: {why} "
+                f"({known}{without} of its tests without a result)",
                 markup=False,
                 soft_wrap=True,
             )
@@ -1077,7 +1081,7 @@ def _plan_shards_inner(
                 module,
                 interface=interface,
                 slot=slot,
-                timeout=FIRST_LOOK_SECONDS,
+                timeout=stretched(FIRST_LOOK_SECONDS),
                 output_path=manifest_path,
             )
         _require_admission(manifest)

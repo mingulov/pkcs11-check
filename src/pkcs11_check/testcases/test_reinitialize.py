@@ -10,6 +10,7 @@ the same process.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from ctypes import byref
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
@@ -63,6 +65,9 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = [pytest.mark.access]
+
+#: Half of the usual limit of a test, so that a slow module does not look like one that hangs.
+_MOST_SECONDS = stretched(90.0)
 
 
 def _ensure_initialized(raw: Any) -> None:
@@ -314,7 +319,7 @@ class TestReinitialize:
         The module must tolerate repeated initialization (``CKR_OK`` once, then
         ``CKR_CRYPTOKI_ALREADY_INITIALIZED``) without leaking fds/handles/memory,
         exhausting, or crashing, and must still operate after one ``C_Finalize``.
-        Repeated ``CKR_OK`` is reported as a deviation.
+        Repeated ``CKR_OK`` is reported as a deviation. A module that is slow gets fewer calls.
 
         Runs in-process: under ``--isolation auto`` a crash kills only this
         unit's subprocess and is recorded as the finding (see AGENTS.md
@@ -326,10 +331,14 @@ class TestReinitialize:
 
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
         _initialize(raw, or_already=True)
-        accepted = 0
+        accepted = calls = 0
         deviation = None
+        end = time.monotonic() + _MOST_SECONDS
         with _then_finalize(raw):
             for i in range(1, 10000):
+                if calls and time.monotonic() > end:
+                    break
+                calls = i
                 rv = int(raw.C_Initialize(None))
                 accepted += rv == CKR_OK
                 assert rv in (  # audit-ok: positive-op init idempotency
@@ -346,7 +355,7 @@ class TestReinitialize:
                     expected=CKR_CRYPTOKI_ALREADY_INITIALIZED,
                     actual=CKR_OK,
                     summary=f"C_Initialize while already initialized returned CKR_OK "
-                    f"for {accepted} of 9999 calls; expected CKR_CRYPTOKI_ALREADY_INITIALIZED",
+                    f"for {accepted} of {calls} calls; expected CKR_CRYPTOKI_ALREADY_INITIALIZED",
                 )
 
         # The module must still operate after the churn.

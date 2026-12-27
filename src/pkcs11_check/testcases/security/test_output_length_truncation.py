@@ -60,6 +60,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
@@ -92,7 +93,7 @@ pytestmark = [
     pytest.mark.security,
     pytest.mark.subprocess,
     pytest.mark.slow,
-    pytest.mark.timeout(240),
+    pytest.mark.timeout(stretched(240)),
     requires_64bit_ck_ulong,
 ]
 
@@ -118,7 +119,7 @@ _DECRYPT_LENGTH_REJECT_RVS = _OUTPUT_LENGTH_REJECT_RVS + (CKR_ENCRYPTED_DATA_LEN
 # Timeout: a truncating provider finishes near-instantly; a fully-honoring provider
 # could spend significant time encrypting/decrypting a 4 GiB+ buffer.  180 s mirrors
 # the random-length oracle and keeps slow CI bounded.
-_HONORING_TIMEOUT_S = 180
+_HONORING_TIMEOUT_S = stretched(180)
 
 
 def _parse_prefixed_int(output: str, prefix: str) -> int:

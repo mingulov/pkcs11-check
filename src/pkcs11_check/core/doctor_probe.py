@@ -36,6 +36,7 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 from pkcs11_check.core.process_log import note_end_of
+from pkcs11_check.core.time_factor import slow_module_advice
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
 from pkcs11_check.raw.rv import ckr_name, gives_no_reason, is_standard_ckr
 from pkcs11_check.raw.write_protection import FLAG_MISSING, REASON
@@ -520,7 +521,7 @@ def run_login_probe_subprocess(
     if timed_out:
         # Our own format string (ints only): nothing to scrub, and scrubbing
         # here would redact the timeout seconds on a numeric-PIN collision.
-        detail = f"login probe timed out after {timeout}s"
+        detail = f"login probe timed out after {timeout}s; {slow_module_advice()}"
         _retain("timeout", detail)
         return LoginProbe("timeout", detail, returncode)
     assert returncode is not None

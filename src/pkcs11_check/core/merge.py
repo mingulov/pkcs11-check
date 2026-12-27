@@ -91,6 +91,7 @@ from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
     RUN_UNITS,
     compute_child_subprocess_counts,
+    only_a_time_limit_is_open,
     run_is_incomplete,
     unit_has_no_test,
     unit_is_evidence_only,
@@ -2186,7 +2187,11 @@ def _recompute_planned_shard(
         # The planned writer will not complete a receipt with an
         # implicit total or a missing / non-literal completeness flag.
         # Sparse legacy summaries and incomplete salvage are separate.
-        if "total" not in summary or summary.get("incomplete") is not False:
+        # A time limit sets the flag too, also if the other tests ran in a new process.
+        flag = summary.get("incomplete")
+        if "total" not in summary or not (
+            flag is False or (flag is True and only_a_time_limit_is_open(payload))
+        ):
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: completed summary requires total and incomplete=false"
             )

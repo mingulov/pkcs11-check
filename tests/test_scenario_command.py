@@ -73,7 +73,9 @@ def test_the_name_of_the_file_changes_nothing_and_an_expectation_names_its_step(
 def test_the_end_of_the_process_belongs_to_the_step_that_was_running(
     tmp_path: Path, behaviour: str, verdict: str
 ) -> None:
-    goal = target(tmp_path, f"C_GetSessionInfo={behaviour}", timeout=15)
+    # The system may need a while to end a crashed process on a busy machine.
+    limit = 15 if behaviour == "hang" else 120
+    goal = target(tmp_path, f"C_GetSessionInfo={behaviour}", timeout=limit)
     report = run(goal, document(*INFO), document(START, END))
     case, other = report["cases"]
     assert case["verdict"] == verdict

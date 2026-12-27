@@ -5,7 +5,7 @@
  * from process termination. Mode comes from PKCS11_CONTRACT_FIXTURE_MODE:
  *   healthy | returned-error | abrupt | abrupt-init | hang | exit0-close | exit0-finalize
  *   | segv-close (SIGSEGV in C_CloseSession) | error-finalize (C_Finalize
- *   returns CKR_FUNCTION_FAILED) | segv-exit (destructor SIGSEGV
+ *   returns CKR_FUNCTION_FAILED) | hang-finalize | segv-exit (destructor SIGSEGV
  *   at process exit, after C_Finalize) | random (C_GenerateRandom works)
  *   | random-thread-data (and leaves data with a destructor of this module in
  *   the thread, POSIX) | random-only-once (C_Initialize fails when the module
@@ -64,6 +64,14 @@ static void crash_now(void) {
  * OSError, so a null write here is survivable (observed: 20s reconnect
  * retry, then a failed TestReport and worker completed/1). Exit with the
  * status an unhandled AV would leave. */
+static void hang(void) {
+#ifdef _WIN32
+    for (;;) Sleep(60000);
+#else
+    for (;;) pause();
+#endif
+}
+
 static void die_in_call(void) {
 #ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), 0xC0000005u);
@@ -146,6 +154,7 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
 CK_RV C_Finalize(CK_VOID_PTR pLockedLibrary) {
     (void)pLockedLibrary;
     if (mode_is("exit0-finalize")) exit(0);
+    if (mode_is("hang-finalize")) hang();
     if (mode_is("error-finalize")) return CKR_FUNCTION_FAILED;
 #ifndef _WIN32
     setenv("PKCS11_CONTRACT_FIXTURE_FINALIZED", "1", 1);
@@ -234,13 +243,7 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo) {
 CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication, CK_NOTIFY Notify, CK_SESSION_HANDLE_PTR phSession) {
     (void)slotID; (void)flags; (void)pApplication; (void)Notify;
     if (mode_is("abrupt")) die_in_call();
-    if (mode_is("hang")) {
-#ifdef _WIN32
-        for (;;) Sleep(60000);
-#else
-        for (;;) pause();
-#endif
-    }
+    if (mode_is("hang")) hang();
     if (mode_is("returned-error")) return CKR_FUNCTION_FAILED;
     *phSession = 1;
     return CKR_OK;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import count
 from types import SimpleNamespace
 from typing import Any
 
@@ -201,6 +202,17 @@ def test_repeated_initialize_success_is_a_recorded_deviation(
         _run_stress(monkeypatch, int(CKR_OK))
     (record,) = get_records()[before:]
     assert (record.reason, record.operation) == ("honest_deviation", "C_Initialize")
+
+
+def test_repeated_initialize_of_a_slow_module_ends_in_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit of the test must not make a hang of a module that is only slow."""
+    clock = count(0, 1)
+    monkeypatch.setattr(subject.time, "monotonic", lambda: next(clock))
+    with pytest.raises(pytest.xfail.Exception, match="for 91 of 91 calls"):
+        _run_stress(monkeypatch, int(CKR_OK))
+    _run_stress(monkeypatch, int(CKR_CRYPTOKI_ALREADY_INITIALIZED))
 
 
 def test_repeated_initialize_deviation_survives_a_later_problem(

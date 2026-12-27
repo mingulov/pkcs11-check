@@ -30,6 +30,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, NoReturn
 
+from pkcs11_check.core.time_factor import stretched
+
 
 def normalize_nodeid(nodeid: str) -> str:
     """Return ``nodeid`` with backslashes in the file-path portion replaced by ``/``.
@@ -594,7 +596,7 @@ def tag_ref_exists(repo_root: Path, tag: str) -> bool:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=60,
+        timeout=stretched(60),
     )
     return verified.returncode == 0
 
@@ -616,7 +618,7 @@ def resolve_tag_commit(repo_root: Path, tag: str) -> str | None:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=60,
+        timeout=stretched(60),
     )
     commit = resolved.stdout.strip()
     if resolved.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", commit) is None:

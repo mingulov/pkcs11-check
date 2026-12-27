@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.core import process_log
+from pkcs11_check.core import file_runner, process_log
 from tests._child_crash import CRASH
 
 _START = """
@@ -266,7 +266,59 @@ def test_a_file_that_is_still_in_use_waits_for_the_next_time(
         patch.setattr(Path, "unlink", lambda *_, **__: (_ for _ in ()).throw(PermissionError()))
         assert process_log.collect() == 0
     assert seen == []
+    process_log.forget()  # on Windows this process really had it in use
     assert process_log.collect() == 1 and len(_rows(log)) == 1
+
+
+@pytest.mark.skipif(
+    process_log._python_is_a_launcher(), reason="the number is that of the launcher"
+)
+def test_an_end_goes_past_an_earlier_process_that_had_the_number_of_the_launcher(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows gives the number of a process that has ended to a new one."""
+    code = f"{_START}\ncall('C_GetInfo', None); os._exit(4)"
+    child = subprocess.Popen([sys.executable, "-c", code])
+    child.communicate(timeout=60)
+    folder = Path(os.environ[process_log.FOLDER_ENV])
+    (own,) = folder.glob(f"{child.pid}-*")
+    earlier = folder / f"{os.getpid()}-1{process_log._SUFFIX}"  # had the number of this one
+    earlier.write_bytes(own.read_bytes())
+    process_log.note_end(os.getpid(), 0)
+    monkeypatch.setattr(process_log, "_python_is_a_launcher", lambda: True)
+    process_log.note_end(os.getpid(), 4)
+    ends = [row["end"] for row in _rows(log)]
+    assert sorted(ends, key=str) == [{"exit_code": 0}, {"exit_code": 4}]
+
+
+@pytest.mark.parametrize("outer", [{}, {"PYTEST_CURRENT_TEST": "b.py::who_started_it (call)"}])
+def test_a_process_that_runs_many_tests_names_none(log: Path, outer: dict[str, str]) -> None:
+    """Only a process that a test has started belongs to it, whatever the program is called."""
+    many = """
+        os.environ["PYTEST_CURRENT_TEST"] = "a.py::first (call)"
+        call("C_GetInfo", None)
+    """
+    assert _row_of(log, many, **outer)["test"] is None
+
+
+def test_a_process_that_ctrl_c_ended_has_its_end(
+    log: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ready = tmp_path / "ready"
+
+    def interrupted(*_: Any) -> None:
+        while not ready.exists():
+            time.sleep(0.05)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(file_runner, "_wait_for_child", interrupted)
+    code = f"{_START}\ncall('C_GetInfo', None); open({str(ready)!r}, 'w'); time.sleep(600)"
+    with pytest.raises(KeyboardInterrupt):
+        file_runner._run_subprocess_tee(
+            [sys.executable, "-c", code], env=dict(os.environ), timeout=9
+        )
+    (row,) = _rows(log)
+    assert row["end"] is not None and row["finished"] is False
 
 
 def test_lines_are_added_while_the_run_goes_on(log: Path) -> None:
@@ -277,6 +329,32 @@ def test_lines_are_added_while_the_run_goes_on(log: Path) -> None:
         assert process_log.collect() == 1
         assert len(log.read_text(encoding="utf-8").splitlines()) == count
     assert len(_rows(log)) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no limit for the size of a file")
+def test_a_full_disk_leaves_no_half_line_and_loses_none(log: Path) -> None:
+    import resource
+
+    def ended() -> None:
+        child = _child('call("C_GetInfo", None)')
+        child.communicate(timeout=60)
+        process_log.note_end(child.pid, child.returncode)
+
+    ended()
+    assert process_log.collect() == 1
+    before = log.read_bytes()
+    ended()
+    _, most = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (len(before) + 20, most))
+    try:
+        with pytest.warns(match="cannot be written"):
+            assert process_log.collect() == 0
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+    assert log.read_bytes() == before
+    ended()
+    assert process_log.collect() == 2
+    assert len({row["pid"] for row in _rows(log)}) == 3
 
 
 def test_a_process_that_does_not_call_the_module_has_no_line(log: Path) -> None:

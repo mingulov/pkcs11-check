@@ -17,6 +17,7 @@ from pkcs11_check import __version__
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import death_text, is_crash_returncode, is_external_kill
 from pkcs11_check.core.preflight import preflight_child_env
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.scenario import source
 from pkcs11_check.scenario.interpreter import SO, USER
@@ -84,7 +85,7 @@ def remove_when_free(path: Path) -> None:
     There the program of a virtual environment only starts the real one, which ends a little later.
     A file that stays in use must not cost the results of the run.
     """
-    limit = time.monotonic() + _FREE_SECONDS
+    limit = time.monotonic() + stretched(_FREE_SECONDS)
     while path.exists():
         try:
             path.unlink()

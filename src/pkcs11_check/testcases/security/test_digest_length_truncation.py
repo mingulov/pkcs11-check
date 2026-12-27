@@ -25,6 +25,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.types_std import (
     CKM_SHA224,
     CKM_SHA256,
@@ -44,7 +45,7 @@ pytestmark = [
     pytest.mark.security,
     pytest.mark.subprocess,
     pytest.mark.slow,
-    pytest.mark.timeout(240),
+    pytest.mark.timeout(stretched(240)),
     requires_64bit_ck_ulong,
 ]
 
@@ -176,7 +177,7 @@ class TestDigestInputLengthTruncation:
                 "mech_id": int(mechanism),
             },
             pin=pin_from_config(p11_config),
-            timeout=180,
+            timeout=stretched(180),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
@@ -262,7 +263,7 @@ class TestHmacInputLengthTruncation:
                 "which": "hmac_sha256",
             },
             pin=pin_from_config(p11_config),
-            timeout=180,
+            timeout=stretched(180),
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )

@@ -17,6 +17,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_bytes,
@@ -118,7 +119,7 @@ pytestmark = pytest.mark.keymgmt
 
 #: Seconds for a test that lets the module search a safe prime. The time is random: 1 to 50 seconds
 #: for 2048 bits in software on one machine, and more than 180 when that machine was busy.
-_PRIME_SEARCH_LIMIT = 900
+_PRIME_SEARCH_LIMIT = stretched(900)
 
 _DH_DERIVE_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,

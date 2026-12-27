@@ -461,6 +461,12 @@ def test_shard_plan_merge_started_receipt_salvage(tmp_path: Path) -> None:
     assert merged["shards"]["plan"]["missing_shard_ids"] == [1]
     assert merged["shards"]["plan"]["nonterminal_shard_ids"] == [1]
     assert merged["summary"]["passed"] == len(plan.shards[0].nodeids)
+    told = " ".join(result.output.split())
+    without = len(plan.shards[1].nodeids)
+    assert (
+        "shard 1 did not finish: its command was ended before it could say why "
+        f"({without} of its tests without a result)"
+    ) in told
 
 
 def test_shard_plan_merge_completed_exit1_clean_refused(tmp_path: Path) -> None:

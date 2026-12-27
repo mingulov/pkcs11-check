@@ -831,7 +831,8 @@ def test_the_setting_decides(
     assert bool(red_zones.environment()) == wanted
     red_zones._stop_watching(OSError(38, "mincore"))
     assert len(said()) == (wanted and not why_not)
-    ends[0]()
+    for end in ends:
+        end()
     assert not red_zones.environment()
 
 

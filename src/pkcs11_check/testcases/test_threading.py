@@ -20,6 +20,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
@@ -319,7 +320,9 @@ def _run(p11_config: Any, workload: str, rounds: int, tag: str = "") -> dict[str
         "tag": tag,
     }
     left = time_for_probes()
-    limit = 120 if left is None else max(5, min(120, math.floor(left)))
+    limit = stretched(120)
+    if left is not None:
+        limit = max(stretched(5), min(limit, math.floor(left)))
     if asked:
         seconds, limit = stress_time(asked)
         params |= {"rounds": 10**9, "seconds": seconds}

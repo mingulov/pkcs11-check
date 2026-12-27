@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import json
+import sys
 from collections.abc import Iterator
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
+from pkcs11_check.raw.rv import Asked, last_call, note_accepted
 from pkcs11_check.testcases import (
     _block_cipher,
     _own_objects,
@@ -29,7 +31,15 @@ from pkcs11_check.testcases import (
     test_operations_after_close,
 )
 from pkcs11_check.testcases._own_objects import DATA
-from tests._handle_module import MECHANISMS, PIN, SLOT, HandleModule, UserKeysModule, _Object
+from tests._handle_module import (
+    MECHANISMS,
+    PIN,
+    SLOT,
+    HandleModule,
+    UserKeysModule,
+    _bytes,
+    _Object,
+)
 
 CONFIG = SimpleNamespace(pin=SecretStr(PIN.decode()), module="fake", slot=0)
 HANDLES, CLOSED, TWICE = (
@@ -277,6 +287,46 @@ def test_one_value_that_counts_everywhere_is_only_a_deviation(
     """The object is what it says, so nobody is misled: no failure."""
     others = _others(monkeypatch, f"duplicates: the {which} counts", TWICE, "xfailed")
     assert others == {}
+
+
+class _KeysArePrivate(HandleModule):
+    """No secret or private key with CKA_PRIVATE = FALSE. Its calls are recorded as real ones."""
+
+    def _store(
+        self, sh: int, wanted: Any, count: Any, made: Any, own: Any, classes: Any = ()
+    ) -> int:
+        given = {int(each.type): _bytes(each.pValue, each.ulValueLen) for each in wanted[:count]}
+        kind = int.from_bytes((own | given)[int(ck.CKA_CLASS)], sys.byteorder)
+        is_public = given.get(int(ck.CKA_PRIVATE)) == b"\x00"
+        if is_public and kind in (int(ck.CKO_SECRET_KEY), int(ck.CKO_PRIVATE_KEY)):
+            return int(ck.CKR_TEMPLATE_INCONSISTENT)
+        return super()._store(sh, wanted, count, made, own, classes)
+
+    def __getattribute__(self, name: str) -> Any:
+        function = super().__getattribute__(name)
+        if name not in ("C_GenerateKey", "C_GenerateKeyPair", "C_CreateObject"):
+            return function
+
+        def recorded(sh: int, *args: Any) -> int:
+            asked = Asked(name, None if name == "C_CreateObject" else int(ck.CKM_AES_KEY_GEN))
+            if (rv := function(sh, *args)) == 0:
+                note_accepted(asked)
+            last_call.seen = asked, rv
+            return rv
+
+        return recorded
+
+
+def test_a_module_that_takes_one_of_the_two_values_only_is_not_blamed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = {
+        name: _run(monkeypatch, _KeysArePrivate(), case) for name, case in CASES[TWICE].items()
+    }
+    skipped = {name for name, (outcome, _) in results.items() if outcome == "skipped"}
+    assert {outcome for outcome, _ in results.values()} == {"passed", "skipped"}, results
+    assert skipped and all("private" in name.lower() for name in skipped)
+    assert all("refuses one value for" in results[name][1] for name in skipped)
 
 
 @pytest.mark.parametrize("mode", ["", "duplicates: the first counts"])

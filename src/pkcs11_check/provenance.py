@@ -89,6 +89,7 @@ from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
 from pkcs11_check.core.call_counters import RUN_ID_ENV
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
@@ -143,7 +144,7 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
             # Same class as F18: non-UTF-8 names/paths must not crash this
             # helper (UnicodeDecodeError is a ValueError, uncaught below).
             errors="replace",
-            timeout=5,
+            timeout=stretched(5),
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -339,7 +340,7 @@ def _run_ldd_version() -> str | None:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=stretched(10),
             check=False,
         )
     except (OSError, subprocess.SubprocessError):

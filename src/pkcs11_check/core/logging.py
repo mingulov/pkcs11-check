@@ -10,7 +10,7 @@ from rich.logging import RichHandler
 def setup_logging(level: str = "INFO", trace: bool = False) -> None:
     """Configure logging with rich handler.
 
-    If trace=True, sets level to DEBUG and enables PKCS#11 call tracing.
+    ``trace`` is the level DEBUG. The calls to the module are recorded by ``test --rv-trace``.
     """
     effective_level = "DEBUG" if trace else level.upper()
     logging.basicConfig(

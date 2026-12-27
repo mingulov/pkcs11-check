@@ -36,6 +36,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import without_login
 from pkcs11_check.raw.bootstrap import resolve_slot_id, slot_positions
 from pkcs11_check.raw.rv import (
@@ -62,11 +63,11 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
 #: Outer run_probe budget: setup + workload + finalize + join bound (Task 0 pin).
-OUTER_BUDGET_SECONDS = 120
+OUTER_BUDGET_SECONDS = stretched(120)
 #: Shared first-pass join deadline inside the child (adopted contract): the
 #: whole worker set shares this bound, so the join can never outrun the
 #: outer budget at any worker count.
-JOIN_BOUND_SECONDS = 10
+JOIN_BOUND_SECONDS = stretched(10)
 #: Worker counts for the N=4 and N=16 legs (REDESIGN: plain task parameters).
 N4_WORKERS = 4
 N16_WORKERS = 16

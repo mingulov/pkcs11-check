@@ -21,6 +21,8 @@ from __future__ import annotations
 import os
 import subprocess
 
+from pkcs11_check.core.time_factor import stretched
+
 
 def main() -> None:
     """Run openssl genpkey and print its return code as ``rc=<int>``."""
@@ -44,7 +46,7 @@ def main() -> None:
             "/dev/null",
         ],
         capture_output=True,
-        timeout=30,
+        timeout=stretched(30),
         env=env,
         check=False,
     )

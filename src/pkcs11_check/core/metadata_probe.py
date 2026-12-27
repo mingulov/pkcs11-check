@@ -50,6 +50,7 @@ from pkcs11_check.core.preflight import (
 )
 from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.process_observation import build_process_observation
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.types_std import CK_INFO, CKR_OK
 
 #: Registry/sidecar unit key for metadata children (distinct from the CLI
@@ -240,7 +241,7 @@ def _kill_and_reap(process: Any, post_kill_wait: float) -> tuple[int | None, boo
     except OSError:
         pass
     try:
-        return process.wait(timeout=post_kill_wait), False
+        return process.wait(timeout=stretched(post_kill_wait)), False
     except subprocess.TimeoutExpired:
         return None, True
 
@@ -300,7 +301,7 @@ def run_metadata_child(
 
     try:
         try:
-            returncode = process.wait(timeout=timeout)
+            returncode = process.wait(timeout=stretched(timeout))
             observed_exit = True
         except subprocess.TimeoutExpired:
             killed_rc, abandoned = _kill_and_reap(process, post_kill_wait)

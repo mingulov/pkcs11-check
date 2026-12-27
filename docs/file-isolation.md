@@ -321,6 +321,7 @@ of their own with the reason. A resumed run does run them.
 ## Scope And Limits
 
 - `--sessions` is ignored in isolated modes.
+- The times below are those of a usual module. [`--time-factor`](configuration.md#a-slow-module) multiplies all of them.
 - The normal `--timeout` value is still passed through to pytest as per-test timeout.
   The first look at the module, which asks about every mechanism before the tests, has the same limit.
 - The file runner also has an outer subprocess timeout so a dead file runner does not hang forever.

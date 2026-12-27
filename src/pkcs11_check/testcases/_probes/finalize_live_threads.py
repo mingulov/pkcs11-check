@@ -37,6 +37,7 @@ from contextlib import contextmanager, suppress
 from typing import Any, NoReturn
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
@@ -92,8 +93,8 @@ RSA_STIMULUS_BITS = 2048
 #: shared deadline for the whole worker set per pass (never per-thread: N=4
 #: would bill 160 s and N=16 640 s against the 120 s outer budget, and the
 #: launcher would kill the child before its exit-3 proof).
-JOIN_BOUND_SECONDS = 10
-REJOIN_GRACE_SECONDS = 30
+JOIN_BOUND_SECONDS = stretched(10)
+REJOIN_GRACE_SECONDS = stretched(30)
 
 #: Round-robin join slice inside one shared deadline: each alive thread waits
 #: at most this long per round, so a stuck thread can never starve healthy
@@ -117,7 +118,7 @@ _RSA_CAPABILITY_RVS = frozenset(
 
 #: Time for the work of all threads. The rest of the outer budget belongs to the start of
 #: the child, C_Finalize and the join.
-WORK_SECONDS = 60
+WORK_SECONDS = stretched(60)
 #: So many key pairs start at once, before anything is known about the speed of the token.
 FIRST_PAIRS = 2
 #: The time to find an RSA key varies from pair to pair, so count on slower ones.
@@ -465,7 +466,7 @@ def _join_workers(
 
 #: So long the process waits after the unload: a thread that the module itself left behind runs
 #: into the missing code then, and not into the code that is loaded again.
-_AFTER_THE_UNLOAD_SECONDS = 0.3
+_AFTER_THE_UNLOAD_SECONDS = stretched(0.3)
 
 
 def _unload(raw: RawPKCS11) -> None:

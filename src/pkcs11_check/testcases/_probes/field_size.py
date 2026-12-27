@@ -45,7 +45,8 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.recipes import create_object, destroy_quietly, gen_aes_key
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_HKDF_PARAMS,
@@ -73,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKM_HKDF_DERIVE,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256,
+    CKO_DATA,
     CKO_SECRET_KEY,
     CKR_OK,
 )
@@ -259,13 +261,34 @@ def _read_ulong_attr(raw: Any, sh: int, handle: int, attr_type: int) -> int | No
 # ---------------------------------------------------------------------------
 
 
+def _make_something_to_find(raw: Any, sh: int) -> int | None:
+    """Make an object of this session: without one, the search has no handle to write."""
+    try:
+        data: dict[int, Any] = {CKA_CLASS: CKO_DATA, CKA_TOKEN: False}
+        return create_object(raw, sh, data | {CKA_VALUE: b"pkcs11-check"})
+    except CkrAssertionError:
+        pass
+    try:
+        return gen_aes_key(raw, sh, 128, attrs={CKA_TOKEN: False})
+    except CkrAssertionError:
+        return None
+
+
 def _run_find_objects_count(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """C_FindObjects with an honestly backed ulMaxObjectCount capacity."""
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     sh: int = ctx.sh
     max_count = int(extra["max_count"])
+    made = _make_something_to_find(raw, sh)
+    try:
+        _find_objects_count(raw, sh, max_count)
+    finally:
+        if made is not None:
+            destroy_quietly(raw, sh, made)
 
+
+def _find_objects_count(raw: Any, sh: int, max_count: int) -> None:
     # Empty template = match all objects; we are not looking for specific ones.
     rv_init = raw.C_FindObjectsInit(sh, None, 0)
     if rv_init != CKR_OK:

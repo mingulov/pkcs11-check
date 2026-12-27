@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from pkcs11_check.core._run_units import _failed_test_lines
+from pkcs11_check.core._run_units import _failed_test_lines, time_limit_lines
+from pkcs11_check.core.time_factor import ENV as TIME_FACTOR_ENV
 from tests.test_report_failures import RUNS, command, folder  # noqa: F401  # a fixture
 
 
@@ -82,3 +83,23 @@ def test_a_log_has_each_complete_name_in_one_line(
     # The line of the file, too.
     assert any(line.startswith("FAILED ") and name in line for line in lines)
     assert any(line.startswith("[") and line.endswith(name) for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("summary", "factor", "line"),
+    [
+        ({"timeout": 1}, "1", "1 test reached a time limit"),
+        ({"timeout": 1, "child_timeout": 2}, "1", "3 tests reached a time limit"),
+        ({"child_timeout": 2}, "4", "above 4"),
+        ({"timeout": 0, "child_timeout": 0, "failed": 3}, "1", ""),
+        ({}, "1", ""),
+    ],
+)
+def test_a_time_limit_names_the_option_for_slow_modules(
+    monkeypatch: pytest.MonkeyPatch, summary: dict[str, int], factor: str, line: str
+) -> None:
+    monkeypatch.setenv(TIME_FACTOR_ENV, factor)
+    lines = time_limit_lines(summary)
+    assert len(lines) == bool(line)
+    if line:
+        assert line in lines[0] and "--time-factor" in lines[0]

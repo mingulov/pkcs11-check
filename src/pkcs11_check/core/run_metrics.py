@@ -199,6 +199,9 @@ def unit_is_evidence_only(unit: Mapping[str, Any]) -> bool:
     return all(type(value) is int and value == 0 for value in counts.values())
 
 
+#: Fields of a report that tell of tests that did not run, or not against the right token.
+_WORK_LEFT_UNDONE = ("execution_limit", "unfinished_units", "unfinished_tests", "lost_targets")
+
 #: Units that stand for a whole run, not for a test file.
 RUN_UNITS = frozenset({"<collection>", "<lifecycle>"})
 
@@ -233,6 +236,27 @@ def run_is_incomplete(summary: Mapping[str, Any], units: Iterable[Mapping[str, A
             unit.get("status") == "timeout"
             or unit.get("incomplete") is True
             or unit.get("completion_verified") is False
+            for unit in units
+        )
+    )
+
+
+def only_a_time_limit_is_open(results: Mapping[str, Any]) -> bool:
+    """Whether nothing but a time limit makes this report incomplete.
+
+    A report cannot say what a process that was ended would still have done. If each test has
+    a result all the same, because the rest ran in another process, then nothing is missing.
+    """
+    summary, units = results.get("summary"), results.get("units")
+    if not isinstance(summary, Mapping) or not isinstance(units, list):
+        return False
+    units = [unit for unit in units if isinstance(unit, Mapping)]
+    return (
+        bool(summary.get("timeout") or any(unit.get("status") == "timeout" for unit in units))
+        and not summary.get("crash_limited")
+        and not any(results.get(name) for name in _WORK_LEFT_UNDONE)
+        and not any(
+            unit.get("incomplete") is True or unit.get("completion_verified") is False
             for unit in units
         )
     )

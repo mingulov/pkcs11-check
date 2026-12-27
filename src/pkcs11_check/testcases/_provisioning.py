@@ -33,6 +33,7 @@ from pkcs11_check.core.provisioning_events import (  # noqa: F401 - also used th
     get_provisioning_events,
     record_provisioning_event,
 )
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import sw_wrap
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.der import decode_ec_point
@@ -2279,7 +2280,7 @@ def provision_ec_private_key(
 # ---------------------------------------------------------------------------
 
 #: Maximum seconds to wait for the operator-supplied provisioning command.
-_EXTERNAL_CMD_TIMEOUT: int = 120
+_EXTERNAL_CMD_TIMEOUT: int = stretched(120)
 
 
 def external_provision(

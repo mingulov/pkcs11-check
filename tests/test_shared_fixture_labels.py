@@ -28,7 +28,7 @@ def test_hardware_marker_is_not_an_authorization_for_shared_use() -> None:
     markers = {m.name: m.description for m in MARKER_DEFINITIONS}
     assert "shared" in markers["hardware"].lower()
     assert "not" in markers["hardware"].lower()
-    assert "--p11-destructive" in markers["destructive"]
+    assert "--destructive" in markers["destructive"]
 
 
 def test_label_scope_follows_invocation_not_import_or_object_address(

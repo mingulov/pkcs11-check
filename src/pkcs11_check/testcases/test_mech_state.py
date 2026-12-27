@@ -69,6 +69,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
@@ -91,7 +92,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_with_known_value,
 )
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
-from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._well_formed import judge_valid_start, skip_missing_function
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -581,6 +582,8 @@ class TestMultiPartCrossSession:
                 operation="C_EncryptUpdate",
                 kind="lifecycle",
             )
+            if rv_b == CKR_FUNCTION_NOT_SUPPORTED:
+                skip_missing_function("C_EncryptUpdate")
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_EncryptUpdate from un-initialised session B returned "
                 f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "
@@ -620,6 +623,8 @@ class TestMultiPartCrossSession:
                 operation="C_DigestUpdate",
                 kind="lifecycle",
             )
+            if rv_b == CKR_FUNCTION_NOT_SUPPORTED:
+                skip_missing_function("C_DigestUpdate")
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_DigestUpdate from un-initialised session B returned "
                 f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "

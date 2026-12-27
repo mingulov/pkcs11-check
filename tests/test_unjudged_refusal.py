@@ -264,6 +264,45 @@ def test_a_missing_function_for_objects_is_a_skip_unless_it_worked(name: str) ->
     assert _judge(gone).outcome == "failed"
 
 
+_IN_PARTS = [
+    "C_EncryptUpdate",
+    "C_DecryptUpdate",
+    "C_DigestUpdate",
+    "C_DigestKey",
+    "C_DigestFinal",
+    "C_SignUpdate",
+    "C_VerifyUpdate",
+    "C_VerifySignatureUpdate",
+    "C_DigestEncryptUpdate",
+    "C_SignMessageNext",
+]
+
+
+@pytest.mark.parametrize("name", _IN_PARTS)
+def test_an_operation_in_parts_that_the_module_lacks_is_a_skip(name: str) -> None:
+    """The operation started, and there is no function to go on with it. That is no fault."""
+    missing = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, name, None)
+    report = _judge(missing)
+    assert report.outcome == "skipped" and not hasattr(report, "wasxfail")
+    assert f"{name} is not supported by the module" in report.longrepr[2]
+    assert not C.get_records()
+
+
+@pytest.mark.parametrize("worked", ["C_DigestUpdate", "C_DigestFinal"])
+def test_an_operation_in_parts_that_worked_is_not_missing(
+    monkeypatch: pytest.MonkeyPatch, worked: str
+) -> None:
+    """Nor is the end of one whose data the module took: it could never be ended."""
+    monkeypatch.setitem(worked_in, worked, "a test")
+    gone = _error(ck.CKR_FUNCTION_NOT_SUPPORTED, "C_DigestFinal", None)
+    assert _judge(gone).outcome == "failed"
+
+
+@pytest.mark.parametrize("code", [ck.CKR_FUNCTION_FAILED, ck.CKR_OPERATION_NOT_INITIALIZED])
+def test_another_code_in_the_middle_of_an_operation_stays_a_failure(code: int) -> None:
+    assert _judge(_error(code, "C_DigestUpdate", None)).outcome == "failed"
+
+
 def test_a_refusal_never_hides_a_finding_of_the_same_test() -> None:
     """The test recorded a finding and then asked for something that the module lacks."""
     C.record_as("wrong_result", label="readback")

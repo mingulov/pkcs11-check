@@ -290,6 +290,7 @@ from pkcs11_check.core.test_selection import (
     portable_nodeid,
     prepare_selection_matcher,
 )
+from pkcs11_check.core.time_factor import stretched
 
 # Re-export fixtures so pytest discovers them
 from pkcs11_check.fixtures import (  # noqa: F401
@@ -471,7 +472,7 @@ def _open_second_timer_output() -> None:
 def _start_second_timer(seconds: float) -> None:
     if _second_timer_output is None:
         return
-    seconds += _SECOND_TIMER_DELAY
+    seconds += stretched(_SECOND_TIMER_DELAY)
     child_progress.note_timeout_exit(seconds)
     faulthandler.dump_traceback_later(seconds, exit=True, file=_second_timer_output)
 
@@ -748,12 +749,14 @@ def _use_settings(config: pytest.Config) -> None:
     """
     from pkcs11_check.config import ConfigurationError
     from pkcs11_check.config_layers import load_selection_config
+    from pkcs11_check.core.time_factor import use_time_factor
     from pkcs11_check.raw import red_zones
 
     try:
         settings = load_selection_config()
     except ConfigurationError:
         return  # the fixture with the settings says what is wrong
+    config.add_cleanup(use_time_factor(settings.time_factor))
     config.stash[_UNLOAD_WANTED] = settings.unload_module
     red_zones.watch_memory(settings.watch_memory, changed_pins.remark)
     config.add_cleanup(lambda: red_zones.watch_memory(False))
@@ -1116,13 +1119,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
         if item.get_closest_marker("destructive") and not destructive_enabled:
             item.add_marker(
-                pytest.mark.skip(reason="Destructive test (use --p11-destructive to enable)")
+                pytest.mark.skip(
+                    reason="Destructive test "
+                    "(use --destructive to enable, or --p11-destructive with pytest)"
+                )
             )
 
         if item.get_closest_marker("thread_safe") and not thread_safe_enabled:
             item.add_marker(
                 pytest.mark.skip(
-                    reason="Concurrent same-session test (use --p11-thread-safe to enable)"
+                    reason="Concurrent same-session test "
+                    "(use --thread-safe to enable, or --p11-thread-safe with pytest)"
                 )
             )
     select_by_keyword(config, items)

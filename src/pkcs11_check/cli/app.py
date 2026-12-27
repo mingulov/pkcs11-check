@@ -196,7 +196,9 @@ def callback(
     log_level: LogLevelChoice = typer.Option(
         "INFO", "--log-level", help="Log level", case_sensitive=False
     ),
-    trace: bool = typer.Option(False, "--trace", help="Trace PKCS#11 calls"),
+    trace: bool = typer.Option(
+        False, "--trace", help="Same as --log-level DEBUG (for the calls, see test --rv-trace)"
+    ),
     version: bool = typer.Option(
         False,
         "--version",

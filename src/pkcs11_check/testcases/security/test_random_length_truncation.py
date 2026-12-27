@@ -21,6 +21,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
@@ -40,7 +41,7 @@ pytestmark = [
     pytest.mark.security,
     pytest.mark.subprocess,
     pytest.mark.slow,
-    pytest.mark.timeout(240),
+    pytest.mark.timeout(stretched(240)),
     requires_64bit_ck_ulong,
 ]
 
@@ -67,7 +68,7 @@ _SEEDRAND_REJECT_RVSS = (
 # Timeout: a truncating module measures ~0s; a correctly honoring module could
 # take significant time filling 4 GiB. 180 s is generous for an honoring module
 # while keeping slow CI bounded.
-_PROBE_TIMEOUT_S = 180
+_PROBE_TIMEOUT_S = stretched(180)
 
 
 def fail_probe_incomplete_on_typed_timeout(

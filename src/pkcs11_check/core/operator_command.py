@@ -11,8 +11,12 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 
-#: Long enough to stop or start a service.
-LIMIT_SECONDS = 30
+from pkcs11_check.core.time_factor import stretched
+
+
+def limit_seconds() -> int:
+    """Long enough to stop or start a service."""
+    return stretched(30)
 
 
 def _without_secrets(env: Mapping[str, str]) -> dict[str, str]:
@@ -25,7 +29,7 @@ def _without_secrets(env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def run_operator_command(argv: Sequence[str], *, seconds: float = LIMIT_SECONDS) -> str | None:
+def run_operator_command(argv: Sequence[str], *, seconds: float | None = None) -> str | None:
     """Run ``argv``. None if it ended with exit code 0, and otherwise what went wrong."""
     try:
         process = subprocess.Popen(
@@ -39,8 +43,9 @@ def run_operator_command(argv: Sequence[str], *, seconds: float = LIMIT_SECONDS)
     except (OSError, ValueError) as exc:
         reason = getattr(exc, "strerror", None) or type(exc).__name__
         return f"the command could not be started: {reason}"
+    limit = limit_seconds() if seconds is None else seconds
     try:
-        code = process.wait(timeout=seconds)
+        code = process.wait(timeout=limit)
     except BaseException as exc:
         from pkcs11_check.core.file_runner import _kill_process_tree
 
@@ -48,5 +53,5 @@ def run_operator_command(argv: Sequence[str], *, seconds: float = LIMIT_SECONDS)
         process.wait()
         if not isinstance(exc, subprocess.TimeoutExpired):
             raise
-        return f"the command did not end within {seconds:g} s and was ended"
+        return f"the command did not end within {limit:g} s and was ended"
     return None if code == 0 else f"the command ended with exit code {code}"

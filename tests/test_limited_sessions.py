@@ -177,6 +177,31 @@ def test_a_correct_token_with_one_session_is_never_blamed(
     assert _only_the_fixture_session_is_open(token)
 
 
+@pytest.mark.parametrize("again", [FIXTURE_SESSION, 101], ids=["of the test", "of another one"])
+def test_a_handle_of_a_session_that_is_still_open_fails(
+    monkeypatch: pytest.MonkeyPatch, again: int
+) -> None:
+    """Two sessions cannot have one handle: the end of one would end the other."""
+
+    class Repeats(LimitedToken):
+        def C_OpenSession(  # noqa: N802
+            self, slot: int, flags: int, app: object, notify: object, handle: Any
+        ) -> int:
+            rv = super().C_OpenSession(slot, flags, app, notify, handle)
+            if self.opens == 5:
+                self.sessions.pop(105)
+                ctypes.cast(handle, ctypes.POINTER(CK_ULONG)).contents.value = again
+            return rv
+
+    token = Repeats(None)
+    with pytest.raises(pytest.fail.Exception, match="still open"):
+        _run(monkeypatch, token, "test_open_many_sessions")
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation) == ("self_contradiction", "C_OpenSession")
+    assert _only_the_fixture_session_is_open(token)
+    assert len(token.closed) == len(set(token.closed)) == 4
+
+
 def test_the_only_session_must_still_work_after_the_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

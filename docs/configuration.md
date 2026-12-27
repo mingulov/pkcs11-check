@@ -131,9 +131,34 @@ See [file-isolation.md](file-isolation.md) for what they do.
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
 | `timeout_operation` | `P11TEST_TIMEOUT_OPERATION` | `30` | none (no reader) | Dead key: nothing reads it; per-operation timeouts are unimplemented. |
+| `time_factor` | `P11TEST_TIME_FACTOR` | `1` | CLI > env > TOML | Multiplies every time limit and every waiting time, `--timeout` included. From 1 to 100. See [A slow module](#a-slow-module). |
 | `timeout_test` | `P11TEST_TIMEOUT_TEST` | `180` | none (no reader) | Dead key: nothing reads it. The live knob is the `--timeout` flag (default 180), which coincidentally equals this default. |
 
 The per-test `--timeout` (default 180s) is a freeze/runaway safety net, not a cap on slow work: the slowest legitimate tests (ACVP AES MCT, ~100k chained operations) take around 110s on transport-bound modules. It is at least 1; there is no value for "no limit".
+
+### A slow module
+
+A simulator can need many times as long as other modules. OP-TEE in an ARM machine that QEMU emulates is one example, a device behind a slow line another. The usual limits would call such a module a hang. Raise all of them together:
+
+```bash
+pkcs11-check test --module /usr/lib/libckteec.so --time-factor 10
+```
+
+or in the settings, which `doctor`, `cleanup` and `scenario` read too:
+
+```toml
+# pkcs11_check.toml
+time_factor = 10
+```
+
+- It multiplies `--timeout`, the limits of the processes that a test starts, the first look at the module, the login check, the limits inside single tests and the time that threads get to do their work. With 10, the default `--timeout` of 180 becomes 1800 seconds.
+- `--timeout` alone raises only the limit of each test. A probe, which is a process of its own inside a test, still gets 60 seconds then, with few exceptions.
+- A healthy test ends as soon as it is done, so a large factor costs time mainly where the module really hangs. Tests that deliberately wait or work for a certain time take longer too.
+- Not multiplied are `stress_seconds` and `idle_seconds`, which you choose yourself, short pauses between two looks at something, and downloads.
+- `info`, `slot-events` and `plan-shards` take it from the variable `P11TEST_TIME_FACTOR` only. A planned shard refuses a factor, see [CI sharding](ci-sharding.md).
+- If you start `pytest` yourself, the factor from the variable or the file applies too, but not to the `--timeout` of pytest: give that one in full.
+
+A run in which a test or a probe reached a limit says so at its end and names this option. If the same test still reaches the limit with a much larger factor, the module hangs.
 
 ## Tests that need more time
 
@@ -164,9 +189,9 @@ What the commands must do:
 * `restore_connection_cmd` starts it again and returns; the service goes on in the background. It must also work if the service still runs. Then the test waits up to 20 seconds until a session opens. Leave it out if something else starts the service again, or if you run only this test. Without the service, the later tests of the run fail.
 * Exit code 0 means that it worked. Any other code is reported as a mistake in the settings, not as a finding about the module.
 
-Each command is split into words and run without a shell, so `|`, `>`, `*` and `$NAME` have no effect; put such things into a script. On Windows write paths with `/`, or in single quotes. A command has 30 seconds. After that it is ended with everything that it started. It gets no PIN and no key from the environment, and what it prints is not shown.
+Each command is split into words and run without a shell, so `|`, `>`, `*` and `$NAME` have no effect; put such things into a script. On Windows write paths with `/`, or in single quotes. A command has 30 seconds, or more with [`--time-factor`](#a-slow-module). After that it is ended with everything that it started. It gets no PIN and no key from the environment, and what it prints is not shown.
 
-The calls are made in a process of their own. With the default `--timeout` of 180, a call that does not return for about a minute counts as a hang, so a module with a longer time limit of its own needs a higher `--timeout`. The setting is refused with `--isolation none`, with several workers and in planned shards, because other tests would lose their connection too.
+The calls are made in a process of their own. With the default `--timeout` of 180, a call that does not return for about a minute counts as a hang, so a module with a longer time limit of its own needs a higher `--timeout`, and one that is slow in general a [`--time-factor`](#a-slow-module). The setting is refused with `--isolation none`, with several workers and in planned shards, because other tests would lose their connection too.
 
 ## Memory next to the buffers of a call
 
@@ -223,6 +248,10 @@ The file has the bytes of a secret key, and a private key as PKCS#8 in DER. A pu
 SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. The file of `cert` and
 `data` has the value of the object.
 
+The tool does not tell your command what the key is for, so give it every use that its type can have:
+encrypt, decrypt, sign, verify, wrap, unwrap and derive. An EC private key without derive, for example, lets
+all ECDH tests fail with `CKR_KEY_FUNCTION_NOT_PERMITTED`.
+
 If the command fails, the skip text of the test says why, without the command itself, and so does the end of
 the run.
 
@@ -277,6 +306,11 @@ those by hand).
 | `PKCS11_CHECK_DATA_DIR` | Override the vector-data directory (default: repo `data/` in dev checkouts, else `~/.local/share/pkcs11-check/data/`). |
 | `PKCS11_CHECK_COUNTERS_FLUSH_K=N` | Counter sidecar snapshots every N evidence units, for SnapshotSink roles (preflight) only. Worker roles journal every unit regardless of K; probe children pin to 1. The default (`1`) is exact. A crash can lose the unflushed tail (up to N-1 units), always flagged incomplete. Garbage warns and falls back to `1`. |
 | `PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES` | Cap, in plain integer bytes, for one module-reported output allocation (default 1 GiB). Missing/empty quietly means the default; garbage or non-positive warns and falls back to 1 GiB. |
+
+Test vectors and the list of tests are kept in a form that loads faster, in `~/.cache/pkcs11-check`
+(`$XDG_CACHE_HOME/pkcs11-check` if that is set, `%LOCALAPPDATA%\pkcs11-check\cache` on Windows). A run with all
+vectors needs about 300 MB there. A file that no run used for 30 days is removed. You can delete the folder at any
+time; the next run makes it again.
 
 Full inventory (operator knobs above plus internal bridges like
 `PKCS11_CHECK_RUN_ID`, `PKCS11_CHECK_ISOLATION`, or
