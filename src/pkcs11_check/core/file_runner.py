@@ -76,6 +76,9 @@ from pkcs11_check.core._crash_classify import (
     _status_from_returncode as _status_from_returncode,
 )
 from pkcs11_check.core._crash_classify import (
+    closing_text as closing_text,
+)
+from pkcs11_check.core._crash_classify import (
     crash_classification as crash_classification,
 )
 from pkcs11_check.core._escalation import (
@@ -2090,7 +2093,8 @@ def _run_subprocess_tee(
             observation["after_tests"] = True
         if step := closing_step(Path(progress)):
             observation["closing"] = step
-            if ended_in_the_unload(Path(progress)) and not is_crash_returncode(returncode):
+            ended_itself = not timed_out and not is_crash_returncode(returncode)
+            if ended_itself and ended_in_the_unload(Path(progress)):
                 observation["termination"] = {**_termination(observation), "kind": "abrupt_exit"}
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
@@ -2315,12 +2319,15 @@ def _note_failed_unload(observation: Mapping[str, object], returncode: int) -> s
     return text
 
 
-def _died_while_closing(state: FileRunState, unit: str) -> bool:
-    """Whether the unit's last process died after its last test: nothing is left to try again."""
+def _died_while_closing(state: FileRunState, unit: str) -> str | None:
+    """The step in which the unit's last process died after its last test, if it did.
+
+    Nothing is left to try again then.
+    """
     for process in reversed(state.process_observations):
         if process.get("target") == unit:
-            return "closing" in process
-    return False
+            return closing_text(process)
+    return None
 
 
 def _run_outer_tee(
@@ -4851,7 +4858,11 @@ def _run_isolated_pytest_units_impl(
                                         to_accum_detail,
                                         [
                                             death_without_test(
-                                                unit, "crashed", iter_returncode, to_crash_output
+                                                unit,
+                                                "crashed",
+                                                iter_returncode,
+                                                to_crash_output,
+                                                _died_while_closing(state, unit),
                                             )
                                         ],
                                     )
@@ -4862,7 +4873,11 @@ def _run_isolated_pytest_units_impl(
                                         to_accum_detail,
                                         [
                                             death_without_test(
-                                                unit, "timeout", iter_returncode, to_crash_output
+                                                unit,
+                                                "timeout",
+                                                iter_returncode,
+                                                to_crash_output,
+                                                _died_while_closing(state, unit),
                                             )
                                         ],
                                     )
@@ -5558,6 +5573,7 @@ def _run_isolated_pytest_units_impl(
                                                 iter_status,
                                                 iter_returncode,
                                                 iter_crash_output,
+                                                _died_while_closing(state, unit),
                                             )
                                         ],
                                     )

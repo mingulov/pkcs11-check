@@ -164,8 +164,19 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
         elif status == kind and type(unit_code) is int and unit_code:
             returncode = -abs(unit_code)
 
-    def finding(name: str, code: int | None) -> dict[str, Any]:
-        seen = own
+    # But the entries about the file are those of the processes that died at their end.
+    at_the_end = _died_at_the_end(unit.get("executions"), kind)
+    of_the_file = [test for test in dead if "::" not in str(test.get("nodeid", ""))]
+    process_of = (
+        {id(test): process for test, process in zip(of_the_file, at_the_end, strict=True)}
+        if len(of_the_file) == len(at_the_end)
+        else {}
+    )
+
+    def finding(
+        name: str, code: int | None, process: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        seen = process or own
         if (
             seen is None
             and kind == "crashed"
@@ -184,11 +195,27 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
         code = test.get("returncode")
         crashed_alone = kind == "crashed" and type(code) is int and is_crash_returncode(code)
         name = str(test.get("nodeid", "")).strip() or target
-        one = finding(name, code if crashed_alone else returncode)
+        process = process_of.get(id(test))
+        one = finding(name, code if crashed_alone else returncode, process)
         if test.get("isolation_outcome") == "passed-in-isolation":
             one["summary"] = f"{one['summary']}; the test passed when it ran alone"
+        if process is not None and "::" in str(process.get("target")):
+            # A test that ran alone keeps its result, and the entry is about its file.
+            one["summary"] = f"{one['summary']} ({str(process['target']).partition('::')[2]})"
         found.append(one)
     return found + [finding(target, returncode) for _ in range(unnamed)]
+
+
+def _died_at_the_end(value: Any, kind: str) -> list[dict[str, Any]]:
+    """The processes that ended this way after their last test, in their order."""
+    wanted = {"timeout"} if kind == "timeout" else {"signal", "exception", "abrupt_exit"}
+    found = []
+    for execution in value if isinstance(value, list) else ():
+        if isinstance(execution, dict) and execution.get("closing"):
+            termination = execution.get("termination")
+            if isinstance(termination, dict) and termination.get("kind") in wanted:
+                found.append(execution)
+    return found
 
 
 def _outer_execution(

@@ -403,6 +403,11 @@ _CLOSING_TEXTS = {
 }
 
 
+def closing_text(observation: Mapping[str, object] | None) -> str | None:
+    """Where a process died that had no test left, or None."""
+    return _CLOSING_TEXTS.get(str((observation or {}).get("closing")))
+
+
 def _termination_summary(
     kind: str,
     target: str,
@@ -420,7 +425,7 @@ def _termination_summary(
         value = termination.get(key) if termination is not None else None
         return value if isinstance(value, int) else None
 
-    where = _CLOSING_TEXTS.get(str((observation or {}).get("closing")))
+    where = closing_text(observation)
     if kind == "timeout" and observation is not None and observation.get("after_tests") is True:
         return (
             f"{target}: process timed out while it closed, after its last test had ended "
