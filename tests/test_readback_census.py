@@ -157,35 +157,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # unsafe states keep their identities.
 # The medium provider gaps (derive length, nested templates, EC points, mutex callbacks,
 # private objects, second concatenation key) add their own sites, no unsafe state.
+# The refused curve of a loaded key, the second IV and the call after C_SignInit add three sites,
+# each with its own operation. No unsafe state.
 _PINNED = CensusDigest(
-    total=3331,
-    candidate_total=2677,
+    total=3334,
+    candidate_total=2679,
     file_total=399,
     statuses=(
         ("explicit_mechanism_grouping", 838),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 654),
+        ("non_readback", 655),
         ("safe_mechanism_free_readback", 342),
-        ("unresolved", 1441),
+        ("unresolved", 1443),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 5930),
         ("explicit_mechanism_readback", 376),
-        ("non_readback", 2485),
+        ("non_readback", 2486),
         ("safe_mechanism_free_readback", 4216),
-        ("unresolved", 5288),
+        ("unresolved", 5291),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="2e8f678de94b60d370c10dc23de6a3a60f24228ba41d666bb206612d1016a284",
-    candidate_digest="e7cd6a1411902bc7e66011cbce66eb905159084aa8c91aa53b9c273676778a77",
+    digest="7d869281faf14e8fc849908ae0ec8cf273bc05f8f3ce4fc6d86316d15b967815",
+    candidate_digest="803b4286a4a7045016b1ed82fdac444c7004b0d772b67d866efbb5cc6b01d388",
     direct_emitter_census=(
         ("assert_correct", 368),
         ("classify", 620),
         ("fail_as", 739),
         ("record_as", 567),
-        ("xfail_as", 512),
+        ("xfail_as", 513),
     ),
 )
 
