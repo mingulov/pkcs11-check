@@ -276,6 +276,7 @@ from pkcs11_check._vector_effect import (
 )
 from pkcs11_check.core import changed_pins, child_progress, device_gone
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
+from pkcs11_check.core._secrets import hide_pins, hide_pins_in, secret_values
 from pkcs11_check.core.bounded_output import shorten
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
@@ -1324,11 +1325,46 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
         pytest.skip(reason)
 
 
+_SECRETS = pytest.StashKey[set[str]]()
+
+
+def _secrets_of(config: pytest.Config) -> set[str]:
+    """The PINs and keys of the user, from each place that a run takes them from."""
+    from pkcs11_check.config_layers import read_toml_settings
+
+    if (known := config.stash.get(_SECRETS, None)) is None:
+        options = {
+            name: config.getoption(f"p11_{name}", default=None)
+            for name in ("pin", "so_pin", "wrap_key_value")
+        }
+        known = secret_values(os.environ, read_toml_settings()) | secret_values({}, options)
+        config.stash[_SECRETS] = known
+    return known
+
+
+def _hide_pins_in_the_report(report: pytest.TestReport, secrets: set[str]) -> None:
+    """The reason and the records of a test can have the output of a module in them."""
+    if not secrets:
+        return
+    reason = report.longrepr
+    if isinstance(reason, tuple):
+        report.longrepr = hide_pins_in(reason, secrets)
+    elif reason is not None and (hidden := hide_pins(text := str(reason), secrets)) != text:
+        report.longrepr = hidden
+    if isinstance(expected := getattr(report, "wasxfail", None), str):
+        report.wasxfail = hide_pins(expected, secrets)
+    # Pytest uses one list for all reports of a test, so an unchanged one stays the same.
+    if (records := hide_pins_in(report.user_properties, secrets)) != report.user_properties:
+        report.user_properties = records
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
     with _expected_failure_traceback_without_parsing(item, call):
         outcome = yield
     report = outcome.get_result()
+    secrets = _secrets_of(item.config)
+    report.sections = [(name, hide_pins(text, secrets)) for name, text in report.sections]
     # The pytest11 entry point also sees unrelated projects. Never
     # downgrade their setup or call failures to checker capability gaps.
     if _is_testcase_item(item):
@@ -1362,6 +1398,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         clear_classifications()
     _remember_module_session_call_outcome(item, report)
     _attach_claimed_op_to_report(item, report)
+    _hide_pins_in_the_report(report, secrets)
 
 
 @pytest.hookimpl(wrapper=True)
