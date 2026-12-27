@@ -11,11 +11,15 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_string_data
 from pkcs11_check.raw.recipes import derive_key, destroy_quietly
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_AES_CBC_ENCRYPT_DATA_PARAMS,
     CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
     CK_CAMELLIA_CBC_ENCRYPT_DATA_PARAMS,
+    CK_DES_CBC_ENCRYPT_DATA_PARAMS,
     CK_SEED_CBC_ENCRYPT_DATA_PARAMS,
     CKA_CLASS,
     CKA_DERIVE,
@@ -24,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE_LEN,
+    CKK_AES,
     CKK_ARIA,
     CKK_CAMELLIA,
     CKK_DES,
@@ -39,10 +44,14 @@ from pkcs11_check.raw.types_std import (
     CKM_SEED_CBC_ENCRYPT_DATA,
     CKM_SEED_ECB_ENCRYPT_DATA,
     CKO_SECRET_KEY,
+    CKR_DATA_LEN_RANGE,
+    CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
+    classify_negative_rv,
     import_secret_key_negotiated,
     skip_unless_mechanism,
 )
@@ -78,18 +87,20 @@ def _published(name: str, mechanism: int, key_type: int, params: Any = None) -> 
 
 
 # DES and Triple-DES: keys with odd parity, because a module may refuse others.
+_DES_KEY = bytes.fromhex("133457799bbcdff1")
+_DES3_KEY = bytes.fromhex("0123456789abcdeffedcba987654321089abcdef01234567")
 _CASES = {
     "DES_ECB_ENCRYPT_DATA": _Case(
         int(CKM_DES_ECB_ENCRYPT_DATA),
         int(CKK_DES),
-        bytes.fromhex("133457799bbcdff1"),
+        _DES_KEY,
         bytes.fromhex("0123456789abcdef00112233445566ff"),
         bytes.fromhex("85e813540f0ab40525a8119f6a393116"),
     ),
     "DES3_ECB_ENCRYPT_DATA": _Case(
         int(CKM_DES3_ECB_ENCRYPT_DATA),
         int(CKK_DES3),
-        bytes.fromhex("0123456789abcdeffedcba987654321089abcdef01234567"),
+        _DES3_KEY,
         bytes.fromhex("0123456789abcdef00112233445566ff"),
         bytes.fromhex("691747fd88b6d228910233ad22ecfbce"),
     ),
@@ -175,4 +186,68 @@ def test_the_derived_key_is_the_ciphertext(p11_raw_session: Any, name: str) -> N
     finally:
         if derived:
             destroy_quietly(rs.raw, rs.sh, derived)
+        destroy_quietly(rs.raw, rs.sh, base)
+
+
+#: The derivations of section 6.17: number, key type, key, and the CBC parameter with its IV.
+_TOO_SHORT: dict[str, tuple[int, int, bytes, Any, int]] = {
+    f"{cipher}_{mode}_ENCRYPT_DATA": (
+        int(getattr(ck, f"CKM_{cipher}_{mode}_ENCRYPT_DATA")),
+        key_type,
+        key,
+        params if mode == "CBC" else None,
+        iv_len,
+    )
+    for cipher, key_type, key, params, iv_len in (
+        ("AES", int(CKK_AES), bytes(range(16)), CK_AES_CBC_ENCRYPT_DATA_PARAMS, 16),
+        ("DES", int(CKK_DES), _DES_KEY, CK_DES_CBC_ENCRYPT_DATA_PARAMS, 8),
+        ("DES3", int(CKK_DES3), _DES3_KEY, CK_DES_CBC_ENCRYPT_DATA_PARAMS, 8),
+    )
+    for mode in ("ECB", "CBC")
+}
+
+
+@pytest.mark.parametrize("name", list(_TOO_SHORT))
+def test_data_too_short_for_the_key(p11_raw_session: Any, name: str) -> None:
+    """16 bytes of data make no key of 32 bytes: CKR_DATA_LEN_RANGE (v3.2 section 6.17.3)."""
+    rs = p11_raw_session
+    skip_unless_mechanism(rs, name)
+    mechanism, key_type, key, params, iv_len = _TOO_SHORT[name]
+    data = bytes(range(16))
+    if params is None:
+        param = mech_string_data(mechanism, data)
+    else:
+        param = _mech_block_cbc_encrypt_data(mechanism, params, iv=bytes(iv_len), data=data)
+    attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
+    base = import_secret_key_negotiated(
+        rs, key_type, key, attrs={**attrs, CKA_DERIVE: True}, purpose=f"{name} base key"
+    )
+
+    def derive(size: int) -> int:
+        asked = {**attrs, CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_GENERIC_SECRET}
+        try:
+            made = derive_key(
+                rs.raw,
+                rs.sh,
+                base,
+                mechanism,
+                attrs={**asked, CKA_VALUE_LEN: size},
+                mech_param=param,
+            )
+        except CkrAssertionError as exc:
+            return exc.rv
+        destroy_quietly(rs.raw, rs.sh, made)
+        return int(CKR_OK)
+
+    try:
+        judge_valid_start(rs, derive(16), "C_DeriveKey", mechanism)
+        classify_negative_rv(
+            derive(32),
+            (CKR_DATA_LEN_RANGE,),
+            label=f"CKM_{name}: a key of 32 bytes from 16 bytes of data",
+            kind="metadata",
+            operation="C_DeriveKey",
+            mechanism=f"CKM_{name}",
+        )
+    finally:
         destroy_quietly(rs.raw, rs.sh, base)
