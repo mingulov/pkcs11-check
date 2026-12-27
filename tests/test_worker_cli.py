@@ -13,7 +13,7 @@ import pytest
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.doctor_probe import LoginProbe
-from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.core.preflight import CapabilityManifest, PreflightCounters
 from pkcs11_check.core.profile_budget import profile_deadline
 from tests._plain_cli_runner import PlainCliRunner
 
@@ -39,6 +39,7 @@ class _Demo:
 
     def __init__(self) -> None:
         self.preflights: list[tuple[str, int]] = []
+        self.counters: list[PreflightCounters] = []
         self.logins: list[tuple[str, bytes]] = []
         self.runs: list[dict[str, Any]] = []
         self.failing: dict[str, dict[str, Any]] = {}
@@ -48,6 +49,7 @@ class _Demo:
     def preflight(self, module: Path, **options: Any) -> CapabilityManifest:
         conf = os.environ.get("DEMO_CONF", "none")
         self.preflights.append((conf, options["counters"].attempt))
+        self.counters.append(options["counters"])
         manifest = CapabilityManifest(
             status="ok",
             module_path=str(module),
@@ -237,18 +239,23 @@ def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> 
 
     def again(_module: Path, **options: Any) -> CapabilityManifest:
         seen.append(options)
-        return replace(
-            demo.preflight(_module, counters=demo_counters, **options), target_identity="x"
-        )
+        return replace(demo.preflight(_module, **options), target_identity="x")
 
-    demo_counters = type("Counters", (), {"attempt": -1})()
-    worker = demo.runs[0]["workers"][1]
+    first, worker = demo.runs[0]["workers"]
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(test_cmd, "run_preflight_subprocess", again)
         assert worker.check(print) == "another token is in its place"
-    (options,) = seen
+        first.check(print), worker.check(print)
+    options = seen[0]
     assert options["environment"]["DEMO_CONF"] == "two" and options["on_start"] is print
     assert options["identify"] is True and options["slot"] == 0
+    # Its calls are counted like those of the first look, under a name of their own.
+    counters = [each["counters"] for each in seen]
+    assert [(each.unit, each.attempt) for each in counters] == [
+        (test_cmd.WORKER_CHECK_UNIT, number) for number in (1, 2, 3)
+    ]
+    for each in counters:
+        assert replace(each, unit="preflight", attempt=0) == demo.counters[0]
 
 
 @pytest.mark.parametrize(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -215,6 +216,7 @@ from pkcs11_check.core.preflight import (
     FIRST_LOOK_SECONDS,
     PREFLIGHT_EVIDENCE_ENV,
     PREFLIGHT_UNIT,
+    WORKER_CHECK_UNIT,
     CapabilityManifest,
     PreflightCounters,
     asking_for_token_flags,
@@ -3325,8 +3327,15 @@ def _validated_recorded_counters_dir(state_file: Path, recorded: str) -> Path:
     return resolved
 
 
-def _worker_recheck(module: Path, interface: str, timeout: int) -> Recheck:
-    """Confirm during a run that the target of a worker is still in its place."""
+def _worker_recheck(
+    module: Path, interface: str, timeout: int, counters: PreflightCounters
+) -> Recheck:
+    """Confirm during a run that the target of a worker is still in its place.
+
+    Every look has a number of its own under one name, so that its calls are counted next to
+    those of the first look, which used ``counters``.
+    """
+    numbers = itertools.count(1)
 
     def recheck(
         ready: PreparedTarget,
@@ -3341,6 +3350,7 @@ def _worker_recheck(module: Path, interface: str, timeout: int) -> Recheck:
             timeout=timeout,
             output_path=path,
             target_uri=ready.target.uri,
+            counters=_dataclass_replace(counters, unit=WORKER_CHECK_UNIT, attempt=next(numbers)),
             identify=True,
             environment=environment,
             on_start=on_start,
@@ -4205,7 +4215,9 @@ def _run_planned_shard(
                     {
                         "workers": worker_set.run_workers(
                             pytest_args,
-                            _worker_recheck(module_resolved, plan.requested_interface, 120),
+                            _worker_recheck(
+                                module_resolved, plan.requested_interface, 120, census_counters
+                            ),
                         )
                     }
                     if worker_set is not None and several_workers
@@ -7886,7 +7898,12 @@ def test_command(
                 if worker_set is not None:
                     runner_kwargs["workers"] = worker_set.run_workers(
                         pytest_args,
-                        _worker_recheck(module, interface, _preflight_timeout_seconds(timeout)),
+                        _worker_recheck(
+                            module,
+                            interface,
+                            _preflight_timeout_seconds(timeout),
+                            census_counters,
+                        ),
                     )
                 # Isolated path (fw#73): unit children read the flag value from
                 # here (run_isolated_pytest_units copies os.environ); seeded late

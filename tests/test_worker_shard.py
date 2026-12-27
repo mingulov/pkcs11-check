@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import test_cmd
+from pkcs11_check.core import preflight
 from pkcs11_check.core.doctor_probe import LoginProbe
 from tests._child_crash import CRASH
 from tests.test_shard_worker import (  # noqa: F401  # fixtures
@@ -110,6 +111,35 @@ def test_a_shard_has_the_same_outcomes_with_several_targets(
     assert sorted(sum(ran.values(), [])) == [Path(u["target"]).name for u in one["units"]]
     (owner,) = [name for name, files in ran.items() if "test_e.py" in files]
     assert f'["target", "{owner}"]' in (both / "report.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("plan", ["test_c.py"], ids=["without-a-crash"], indirect=True)
+def test_the_calls_of_every_look_at_a_target_are_counted(
+    tmp_path: Path, plan: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[int] = []
+
+    def look(*arguments: Any, **options: Any) -> Any:
+        given = options.pop("on_start", None)
+
+        def note(process: Any) -> None:
+            started.append(process.pid)
+            if given is not None:
+                given(process)
+
+        return original(*arguments, on_start=note, **options)
+
+    original = preflight.run_preflight_subprocess
+    for owner in (test_cmd, preflight):
+        monkeypatch.setattr(owner, "run_preflight_subprocess", look)
+    result, attempt = plan(*_list(tmp_path / "w.toml", _worker("a"), _worker("b")))
+    assert result.exit_code == 1, result.output
+    counted = json.loads((attempt / "results.json").read_text(encoding="utf-8"))["call_counters"]
+    looks = [each for each in counted["by_process"] if each.get("role") == "preflight"]
+    assert sorted(each["pid"] for each in looks if each["total_calls"]) == sorted(started)
+    # At the start and at the end for each target, and after a failed file that was not the last.
+    assert len(started) in (4, 5)
+    assert counted["complete"] is True
 
 
 @pytest.mark.parametrize(
