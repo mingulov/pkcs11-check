@@ -1,0 +1,204 @@
+{
+  "mechanism": "CKM_MD5_HMAC_GENERAL / CKM_RIPEMD128_HMAC / CKM_RIPEMD128_HMAC_GENERAL / CKM_RIPEMD160_HMAC / CKM_RIPEMD160_HMAC_GENERAL",
+  "family": "hmac_legacy",
+  "key_type": "CKK_GENERIC_SECRET",
+  "source": "RFC 2202 and RFC 2286",
+  "vectors": [
+    {
+      "id": "MD5_HMAC_GENERAL_hi_there_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 128,
+      "input_hex": "4869205468657265",
+      "mac_hex": "9294727a3638bb1c",
+      "source": "RFC 2202",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "MD5_HMAC_GENERAL_hi_there_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 128,
+      "input_hex": "4869205468657265",
+      "mac_hex": "9294727a3638bb1c13f48ef8158bfc9d",
+      "source": "RFC 2202",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "MD5_HMAC_GENERAL_long_key_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5_HMAC_GENERAL",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "6b1ab7fe4bd7bf8f",
+      "source": "RFC 2202",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "MD5_HMAC_GENERAL_long_key_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_MD5_HMAC_GENERAL",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "6b1ab7fe4bd7bf8f0b62e6ce61b9d0cd",
+      "source": "RFC 2202",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "RIPEMD128_HMAC_hi_there",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128_HMAC",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 128,
+      "input_hex": "4869205468657265",
+      "mac_hex": "fbf61f9492aa4bbf81c172e84e0734db",
+      "source": "RFC 2286"
+    },
+    {
+      "id": "RIPEMD128_HMAC_GENERAL_hi_there_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 128,
+      "input_hex": "4869205468657265",
+      "mac_hex": "fbf61f9492aa4bbf",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "RIPEMD128_HMAC_GENERAL_hi_there_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 128,
+      "input_hex": "4869205468657265",
+      "mac_hex": "fbf61f9492aa4bbf81c172e84e0734db",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "RIPEMD128_HMAC_long_key",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128_HMAC",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "dc732928de98104a1f59d373c150acbb",
+      "source": "RFC 2286"
+    },
+    {
+      "id": "RIPEMD128_HMAC_GENERAL_long_key_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128_HMAC_GENERAL",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "dc732928de98104a",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "RIPEMD128_HMAC_GENERAL_long_key_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD128_HMAC_GENERAL",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "dc732928de98104a1f59d373c150acbb",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "RIPEMD160_HMAC_hi_there",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160_HMAC",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 160,
+      "input_hex": "4869205468657265",
+      "mac_hex": "24cb4bd67d20fc1a5d2ed7732dcc39377f0a5668",
+      "source": "RFC 2286"
+    },
+    {
+      "id": "RIPEMD160_HMAC_GENERAL_hi_there_10bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 160,
+      "input_hex": "4869205468657265",
+      "mac_hex": "24cb4bd67d20fc1a5d2e",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 10
+      }
+    },
+    {
+      "id": "RIPEMD160_HMAC_GENERAL_hi_there_20bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160_HMAC_GENERAL",
+      "key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "key_bits": 160,
+      "input_hex": "4869205468657265",
+      "mac_hex": "24cb4bd67d20fc1a5d2ed7732dcc39377f0a5668",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 20
+      }
+    },
+    {
+      "id": "RIPEMD160_HMAC_long_key",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160_HMAC",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "6466ca07ac5eac29e1bd523e5ada7605b791fd8b",
+      "source": "RFC 2286"
+    },
+    {
+      "id": "RIPEMD160_HMAC_GENERAL_long_key_10bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160_HMAC_GENERAL",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "6466ca07ac5eac29e1bd",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 10
+      }
+    },
+    {
+      "id": "RIPEMD160_HMAC_GENERAL_long_key_20bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_RIPEMD160_HMAC_GENERAL",
+      "key_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "key_bits": 640,
+      "input_hex": "54657374205573696e67204c6172676572205468616e20426c6f636b2d53697a65204b6579202d2048617368204b6579204669727374",
+      "mac_hex": "6466ca07ac5eac29e1bd523e5ada7605b791fd8b",
+      "source": "RFC 2286",
+      "params": {
+        "mac_len": 20
+      }
+    }
+  ]
+}

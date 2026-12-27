@@ -100,6 +100,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         deterministic=False,
         expected_flags=_ENC_DEC,
+        vector_file="chacha20.json",
         notes="ChaCha20 stream cipher: requires CK_CHACHA20_PARAMS (nonce + counter)",
     )
 
@@ -140,6 +141,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_recipe=_sym,
         deterministic=False,
         expected_flags=_ENC_DEC,
+        vector_file="salsa20.json",
         notes="Salsa20 stream cipher: requires CK_SALSA20_PARAMS (nonce + counter)",
     )
 
@@ -176,6 +178,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),
         keygen_recipe=_sym,
         expected_flags=_SIG_VER,
+        vector_file="poly1305.json",
         notes="Poly1305 one-time MAC: sign/verify, NULL params",
     )
 
@@ -246,6 +249,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         deterministic=False,
         keygen_recipe=_sym,
         expected_flags=_CAMELLIA_ENC,
+        vector_file="camellia_ctr.json",
         notes="Camellia-CTR: counter mode stream cipher, requires counter block param",
     )
 

@@ -1,0 +1,68 @@
+{
+  "mechanism": "CKM_SALSA20",
+  "family": "salsa20",
+  "key_type": "CKK_SALSA20",
+  "source": "Salsa20 specification",
+  "vectors": [
+    {
+      "id": "SALSA20_specification",
+      "type": "positive",
+      "mechanism_name": "CKM_SALSA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0102030405060708090a0b0c0d0e0f10c9cacbcccdcecfd0d1d2d3d4d5d6d7d8",
+      "params": {
+        "iv_hex": "65666768696a6b6c",
+        "counter_le_hex": "6d6e6f7071727374"
+      },
+      "plaintext_hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "ciphertext_hex": "45254427290f6bc1ff8b7a06aae9d9625990b66a1533c841ef31de22d772287e68c507e1c5991f02664e4cb054f5f6b8b1a0858206489577c0c384ecea67f64a",
+      "source": "Salsa20 specification, section 9"
+    },
+    {
+      "id": "SALSA20_two_blocks",
+      "type": "positive",
+      "mechanism_name": "CKM_SALSA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0102030405060708090a0b0c0d0e0f10c9cacbcccdcecfd0d1d2d3d4d5d6d7d8",
+      "params": {
+        "iv_hex": "65666768696a6b6c",
+        "counter_le_hex": "0000000000000000"
+      },
+      "plaintext_hex": "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e",
+      "ciphertext_hex": "ecfa1370474138c995c1837ada6fd15466eae854e67255db4a9209504ff9b2fe3e02fea96bfd694701a7f17c329205cf141aed488b12c8871e9f1df1c7da9bfb916da27ee0f77d6a95b5b6fa2b312eb949962fdd8353e9e921e4437c3b54191285b2f1928c04de2ee412531cd7c013d93efd",
+      "source": "own computation, confirmed by the example of the Salsa20 specification, section 9"
+    },
+    {
+      "id": "SALSA20_second_block",
+      "type": "positive",
+      "mechanism_name": "CKM_SALSA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0102030405060708090a0b0c0d0e0f10c9cacbcccdcecfd0d1d2d3d4d5d6d7d8",
+      "params": {
+        "iv_hex": "65666768696a6b6c",
+        "counter_le_hex": "0100000000000000"
+      },
+      "plaintext_hex": "6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e",
+      "ciphertext_hex": "916da27ee0f77d6a95b5b6fa2b312eb949962fdd8353e9e921e4437c3b54191285b2f1928c04de2ee412531cd7c013d93efd",
+      "source": "own computation, confirmed by the example of the Salsa20 specification, section 9"
+    },
+    {
+      "id": "SALSA20_counter_over_32_bits",
+      "type": "positive",
+      "mechanism_name": "CKM_SALSA20",
+      "key_type": "symmetric",
+      "key_bits": 256,
+      "key_hex": "0102030405060708090a0b0c0d0e0f10c9cacbcccdcecfd0d1d2d3d4d5d6d7d8",
+      "params": {
+        "iv_hex": "65666768696a6b6c",
+        "counter_le_hex": "ffffffff00000000"
+      },
+      "plaintext_hex": "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e",
+      "ciphertext_hex": "8e079bb90df5a66774062bdc3437de168437ec50d22bc3f42241f44ea87e2dc19244a95face403de9d5487680e60770f126e938430b4ff812e86f2be65e59759edeae58a34fe68bcfdd1bafb53836c3933d3ea5b2437c09f03ff368fce4a138f3dd809b546275a00a839ae31b936b8b777ce",
+      "source": "own computation, confirmed by the example of the Salsa20 specification, section 9"
+    }
+  ]
+}

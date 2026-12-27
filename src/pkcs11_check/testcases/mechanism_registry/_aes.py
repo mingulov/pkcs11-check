@@ -312,6 +312,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),
         keygen_recipe=_sym,
         expected_flags=_AES_SIG,
+        vector_file="aes_mac.json",
         notes="AES-MAC: CBC-MAC with fixed output length",
     )
 
@@ -323,6 +324,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("mac_general", {"mac_len": 8}),
         keygen_recipe=_sym,
         expected_flags=_AES_SIG,
+        vector_file="aes_mac.json",
         notes="AES-MAC-GENERAL: CBC-MAC with variable output length (CK_MAC_GENERAL_PARAMS)",
     )
 
@@ -333,6 +335,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),
         keygen_recipe=_sym,
         expected_flags=_AES_SIG,
+        vector_file="aes_mac.json",
         notes="AES-CMAC: NIST SP 800-38B CMAC, fixed 128-bit output",
     )
 
@@ -344,6 +347,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("mac_general", {"mac_len": 8}),
         keygen_recipe=_sym,
         expected_flags=_AES_SIG,
+        vector_file="aes_mac.json",
         notes="AES-CMAC-GENERAL: CMAC with variable output length (CK_MAC_GENERAL_PARAMS)",
     )
 
@@ -354,6 +358,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),
         keygen_recipe=_sym,
         expected_flags=_AES_SIG,
+        vector_file="aes_mac.json",
         notes="AES-XCBC-MAC: RFC 3566, 128-bit key only, 128-bit output",
     )
 
@@ -364,6 +369,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),
         keygen_recipe=_sym,
         expected_flags=_AES_SIG,
+        vector_file="aes_mac.json",
         notes="AES-XCBC-MAC-96: RFC 3566, 128-bit key only, 96-bit output",
     )
 

@@ -1,0 +1,64 @@
+{
+  "mechanism": "CKM_DES_OFB64 / CKM_DES_OFB8 / CKM_DES_CFB64 / CKM_DES_CFB8",
+  "family": "des_feedback",
+  "key_type": "CKK_DES",
+  "source": "FIPS 81",
+  "vectors": [
+    {
+      "id": "DES_OFB64_fips81",
+      "type": "positive",
+      "mechanism_name": "CKM_DES_OFB64",
+      "key_type": "symmetric",
+      "key_bits": 64,
+      "key_hex": "0123456789abcdef",
+      "params": {
+        "iv_hex": "1234567890abcdef"
+      },
+      "plaintext_hex": "4e6f77206973207468652074696d6520666f7220616c6c20",
+      "ciphertext_hex": "f3096249c7f46e5135f24a242eeb3d3f3d6d5be3255af8c3",
+      "source": "FIPS 81"
+    },
+    {
+      "id": "DES_OFB8_fips81",
+      "type": "positive",
+      "mechanism_name": "CKM_DES_OFB8",
+      "key_type": "symmetric",
+      "key_bits": 64,
+      "key_hex": "0123456789abcdef",
+      "params": {
+        "iv_hex": "1234567890abcdef"
+      },
+      "plaintext_hex": "4e6f77206973207468652074696d6520666f7220616c6c20",
+      "ciphertext_hex": "f34a2850c9c64985d684ad96d772e2f243ea499abee8ae95",
+      "source": "FIPS 81"
+    },
+    {
+      "id": "DES_CFB64_fips81",
+      "type": "positive",
+      "mechanism_name": "CKM_DES_CFB64",
+      "key_type": "symmetric",
+      "key_bits": 64,
+      "key_hex": "0123456789abcdef",
+      "params": {
+        "iv_hex": "1234567890abcdef"
+      },
+      "plaintext_hex": "4e6f77206973207468652074696d6520666f7220616c6c20",
+      "ciphertext_hex": "f3096249c7f46e51a69e839b1a92f78403467133898ea622",
+      "source": "FIPS 81"
+    },
+    {
+      "id": "DES_CFB8_fips81",
+      "type": "positive",
+      "mechanism_name": "CKM_DES_CFB8",
+      "key_type": "symmetric",
+      "key_bits": 64,
+      "key_hex": "0123456789abcdef",
+      "params": {
+        "iv_hex": "1234567890abcdef"
+      },
+      "plaintext_hex": "4e6f77206973207468652074696d6520666f7220616c6c20",
+      "ciphertext_hex": "f31fda07011462ee187f43d80a7cd9b5b0d290da6e5b9a87",
+      "source": "FIPS 81"
+    }
+  ]
+}

@@ -770,17 +770,18 @@ def mech_chacha20(
     mechanism_type: CKM | int,
     nonce: bytes,
     counter: int = 0,
+    counter_bits: Literal[32, 64] = 32,
 ) -> PackedMechanism:
     """Pack CK_CHACHA20_PARAMS with a counter and nonce.
 
-    The 32-bit block counter packs little-endian: it is ChaCha20 state
-    word 12, defined LE by RFC 8439 s2.3.
+    The block counter packs little-endian: 32 bits are ChaCha20 state word 12, defined LE by
+    RFC 8439 s2.3. With 64 bits, for a nonce of 8 or 24 bytes, it is also word 13.
     """
     ka: list[Any] = []
     params = CK_CHACHA20_PARAMS()
-    counter_bytes = counter.to_bytes(4, "little")
+    counter_bytes = counter.to_bytes(counter_bits // 8, "little")
     params.pBlockCounter, _ = _pack_bytes(counter_bytes, ka)
-    params.blockCounterBits = 32
+    params.blockCounterBits = counter_bits
     params.pNonce, _ = _pack_bytes(nonce, ka)
     params.ulNonceBits = len(nonce) * 8
     return _mech_struct(mechanism_type, params, "mech_chacha20", ka)

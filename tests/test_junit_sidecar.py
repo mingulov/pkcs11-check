@@ -707,6 +707,8 @@ class TestJunitFileCli:
         state_file.write_text("sentinel", encoding="utf-8")
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        # A warning about the dummy would have the name of this test in its path.
+        monkeypatch.setattr(test_cmd, "_collect_module_reported_info", lambda *a, **k: None)
         monkeypatch.setattr(
             test_cmd,
             "run_isolated_pytest_units",

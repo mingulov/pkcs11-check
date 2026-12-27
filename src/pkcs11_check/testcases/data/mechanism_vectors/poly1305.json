@@ -1,0 +1,88 @@
+{
+  "mechanism": "CKM_POLY1305",
+  "family": "poly1305",
+  "key_type": "CKK_POLY1305",
+  "source": "RFC 8439",
+  "vectors": [
+    {
+      "id": "POLY1305_text",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b",
+      "key_bits": 256,
+      "input_hex": "43727970746f6772617068696320466f72756d2052657365617263682047726f7570",
+      "mac_hex": "a8061dc1305136c6c22b8baf0c0127a9",
+      "source": "computed with `cryptography`, equal to RFC 8439 section 2.5.2"
+    },
+    {
+      "id": "POLY1305_empty",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b",
+      "key_bits": 256,
+      "input_hex": "",
+      "mac_hex": "0103808afb0db2fd4abff6af4149f51b",
+      "source": "computed with `cryptography`, and the second half of the key by RFC 8439 section 2.5"
+    },
+    {
+      "id": "POLY1305_long_text",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0",
+      "key_bits": 256,
+      "input_hex": "2754776173206272696c6c69672c20616e642074686520736c6974687920746f7665730a446964206779726520616e642067696d626c6520696e2074686520776162653a0a416c6c206d696d737920776572652074686520626f726f676f7665732c0a416e6420746865206d6f6d65207261746873206f757467726162652e",
+      "mac_hex": "4541669a7eaaee61e708dc7cbcc5eb62",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.3 #4"
+    },
+    {
+      "id": "POLY1305_reduced_twice",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "0200000000000000000000000000000000000000000000000000000000000000",
+      "key_bits": 256,
+      "input_hex": "ffffffffffffffffffffffffffffffff",
+      "mac_hex": "03000000000000000000000000000000",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.3 #5"
+    },
+    {
+      "id": "POLY1305_sum_over_128_bits",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "02000000000000000000000000000000ffffffffffffffffffffffffffffffff",
+      "key_bits": 256,
+      "input_hex": "02000000000000000000000000000000",
+      "mac_hex": "03000000000000000000000000000000",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.3 #6"
+    },
+    {
+      "id": "POLY1305_carry",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "0100000000000000000000000000000000000000000000000000000000000000",
+      "key_bits": 256,
+      "input_hex": "fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000",
+      "mac_hex": "05000000000000000000000000000000",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.3 #7"
+    },
+    {
+      "id": "POLY1305_modulus",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "0100000000000000000000000000000000000000000000000000000000000000",
+      "key_bits": 256,
+      "input_hex": "fffffffffffffffffffffffffffffffffbfefefefefefefefefefefefefefefe01010101010101010101010101010101",
+      "mac_hex": "00000000000000000000000000000000",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.3 #8"
+    },
+    {
+      "id": "POLY1305_below_modulus",
+      "type": "positive",
+      "mechanism_name": "CKM_POLY1305",
+      "key_hex": "0200000000000000000000000000000000000000000000000000000000000000",
+      "key_bits": 256,
+      "input_hex": "fdffffffffffffffffffffffffffffff",
+      "mac_hex": "faffffffffffffffffffffffffffffff",
+      "source": "computed with `cryptography`, equal to RFC 8439 section A.3 #9"
+    }
+  ]
+}

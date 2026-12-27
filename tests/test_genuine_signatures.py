@@ -327,6 +327,7 @@ _ONLY_WRONG_SIGNATURES = frozenset(
     {
         "_assert_invalid_signature_rejected",
         "_dsa_invalid_verify_rejected_or_xfail",
+        "_judge_changed_mac",
         "test_rsa_wrong_data_verify_fails",
         "test_tampered_data_fails",
         "test_tampered_data_fails_verify",

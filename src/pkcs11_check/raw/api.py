@@ -136,7 +136,7 @@ _SUB_PARAM_PREFIXES: dict[str, str] = {"mgf": "CKG_", "kdf": "CKD_", "kdfMechani
 # Sub-params whose value is itself a mechanism (CKM_*); everything not listed
 # here and not in _SUB_PARAM_PREFIXES is an integer (length/bit-count/flag).
 _SUB_PARAM_MECHANISMS: frozenset[str] = frozenset(
-    {"hashAlg", "prfHashMechanism", "prfMechanism", "DigestMechanism", "aeadMechanism"}
+    {"hashAlg", "prfHashMechanism", "prfMechanism", "DigestMechanism", "aeadMechanism", "prfType"}
     | {"digest", "signing", "underlying"}
 )
 

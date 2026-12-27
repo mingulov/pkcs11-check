@@ -1,0 +1,380 @@
+{
+  "mechanism": "CKM_AES_CMAC / CKM_AES_CMAC_GENERAL / CKM_AES_MAC / CKM_AES_MAC_GENERAL / CKM_AES_XCBC_MAC / CKM_AES_XCBC_MAC_96",
+  "family": "aes_mac",
+  "key_type": "CKK_AES",
+  "source": "RFC 4493, FIPS 113 and RFC 3566",
+  "vectors": [
+    {
+      "id": "AES_CMAC_0",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "",
+      "mac_hex": "bb1d6929e95937287fa37d129b756746",
+      "source": "RFC 4493"
+    },
+    {
+      "id": "AES_CMAC_GENERAL_0_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "",
+      "mac_hex": "bb1d6929e9593728",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_CMAC_GENERAL_0_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "",
+      "mac_hex": "bb1d6929e95937287fa37d129b756746",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_CMAC_16",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172a",
+      "mac_hex": "070a16b46b4d4144f79bdd9dd04a287c",
+      "source": "RFC 4493"
+    },
+    {
+      "id": "AES_CMAC_GENERAL_16_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172a",
+      "mac_hex": "070a16b46b4d4144",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_CMAC_GENERAL_16_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172a",
+      "mac_hex": "070a16b46b4d4144f79bdd9dd04a287c",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_CMAC_40",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411",
+      "mac_hex": "dfa66747de9ae63030ca32611497c827",
+      "source": "RFC 4493"
+    },
+    {
+      "id": "AES_CMAC_GENERAL_40_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411",
+      "mac_hex": "dfa66747de9ae630",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_CMAC_GENERAL_40_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411",
+      "mac_hex": "dfa66747de9ae63030ca32611497c827",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_CMAC_64",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+      "mac_hex": "51f0bebf7e3b9d92fc49741779363cfe",
+      "source": "RFC 4493"
+    },
+    {
+      "id": "AES_CMAC_GENERAL_64_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+      "mac_hex": "51f0bebf7e3b9d92",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_CMAC_GENERAL_64_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_CMAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+      "mac_hex": "51f0bebf7e3b9d92fc49741779363cfe",
+      "source": "RFC 4493",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_MAC_16",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172a",
+      "mac_hex": "3ad77bb40d7a3660",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A"
+    },
+    {
+      "id": "AES_MAC_GENERAL_16_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172a",
+      "mac_hex": "3ad77bb40d7a3660",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_MAC_GENERAL_16_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172a",
+      "mac_hex": "3ad77bb40d7a3660a89ecaf32466ef97",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_MAC_40",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411",
+      "mac_hex": "07d192e3e6f099ed",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A"
+    },
+    {
+      "id": "AES_MAC_GENERAL_40_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411",
+      "mac_hex": "07d192e3e6f099ed",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_MAC_GENERAL_40_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411",
+      "mac_hex": "07d192e3e6f099edcc39fde6d09c762d",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_MAC_64",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+      "mac_hex": "a7356e1207bb4066",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A"
+    },
+    {
+      "id": "AES_MAC_GENERAL_64_8bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+      "mac_hex": "a7356e1207bb4066",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A",
+      "params": {
+        "mac_len": 8
+      }
+    },
+    {
+      "id": "AES_MAC_GENERAL_64_16bytes",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_MAC_GENERAL",
+      "key_hex": "2b7e151628aed2a6abf7158809cf4f3c",
+      "key_bits": 128,
+      "input_hex": "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+      "mac_hex": "a7356e1207bb406639e5e5ceb9a9ed93",
+      "source": "FIPS 113 with AES; the first block is ECB of SP 800-38A",
+      "params": {
+        "mac_len": 16
+      }
+    },
+    {
+      "id": "AES_XCBC_MAC_0",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "",
+      "mac_hex": "75f0251d528ac01c4573dfd584d79f29",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_96_0",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC_96",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "",
+      "mac_hex": "75f0251d528ac01c4573dfd5",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_3",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102",
+      "mac_hex": "5b376580ae2f19afe7219ceef172756f",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_96_3",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC_96",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102",
+      "mac_hex": "5b376580ae2f19afe7219cee",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_16",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f",
+      "mac_hex": "d2a246fa349b68a79998a4394ff7a263",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_96_16",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC_96",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f",
+      "mac_hex": "d2a246fa349b68a79998a439",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_20",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f10111213",
+      "mac_hex": "47f51b4564966215b8985c63055ed308",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_96_20",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC_96",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f10111213",
+      "mac_hex": "47f51b4564966215b8985c63",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_32",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "mac_hex": "f54f0ec8d2b9f3d36807734bd5283fd4",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_96_32",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC_96",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "mac_hex": "f54f0ec8d2b9f3d36807734b",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_34",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021",
+      "mac_hex": "becbb3bccdb518a30677d5481fb6b4d8",
+      "source": "RFC 3566"
+    },
+    {
+      "id": "AES_XCBC_MAC_96_34",
+      "type": "positive",
+      "mechanism_name": "CKM_AES_XCBC_MAC_96",
+      "key_hex": "000102030405060708090a0b0c0d0e0f",
+      "key_bits": 128,
+      "input_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021",
+      "mac_hex": "becbb3bccdb518a30677d548",
+      "source": "RFC 3566"
+    }
+  ]
+}
