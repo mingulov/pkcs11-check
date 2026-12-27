@@ -34,11 +34,13 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     copy_object,
     create_object,
+    decapsulate_key,
     decrypt_single,
     derive_key,
     destroy_labeled,
     destroy_quietly,
     digest_single,
+    encapsulate_key,
     encrypt_single,
     find_objects,
     find_objects_if_offered,
@@ -63,8 +65,10 @@ from pkcs11_check.raw.types_std import (
     CK_UTF8CHAR,
     CKA_ALWAYS_AUTHENTICATE,
     CKA_CLASS,
+    CKA_DECAPSULATE,
     CKA_DECRYPT,
     CKA_DERIVE,
+    CKA_ENCAPSULATE,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
@@ -78,7 +82,9 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_WRAP,
     CKA_WRAP_WITH_TRUSTED,
+    CKF_DECAPSULATE,
     CKF_DERIVE,
+    CKF_ENCAPSULATE,
     CKF_LOGIN_REQUIRED,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
@@ -90,10 +96,13 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB_ENCRYPT_DATA,
     CKM_AES_KEY_WRAP,
     CKM_HKDF_DERIVE,
+    CKM_ML_KEM,
+    CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKP_ML_KEM_768,
     CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -127,7 +136,10 @@ from pkcs11_check.testcases._further_session import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
-from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import (
+    gen_pqc_keypair,
+    gen_rsa_keypair,
+)
 from pkcs11_check.testcases._login_state import (
     fail_if_private_without_login,
     log_out,
@@ -159,6 +171,7 @@ from pkcs11_check.testcases.conftest import (
     require_operational_aes_keygen,
     skip_unless_create_object_supported,
     skip_unless_generate_random_supported,
+    skip_unless_mechanism_flag,
     xfail_if_known_ckr,
 )
 
@@ -1058,6 +1071,34 @@ def _key_maker(
                 "C_UnwrapKey",
                 f"CKM_{name}",
             )
+        elif way in ("encapsulate", "decapsulate"):
+            skip_unless_mechanism_flag(rs, CKM_ML_KEM, CKF_ENCAPSULATE | CKF_DECAPSULATE)
+            pair = gen_pqc_keypair(
+                rs.raw,
+                rs.sh,
+                CKM_ML_KEM_KEY_PAIR_GEN,
+                CKP_ML_KEM_768,
+                {CKA_TOKEN: False, CKA_ENCAPSULATE: True},
+                {CKA_TOKEN: False, CKA_DECAPSULATE: True},
+            )
+            for handle in pair:
+                cleanup.callback(destroy_quietly, rs.raw, rs.sh, handle)
+
+            def encapsulated(extra: dict[Any, Any]) -> tuple[int, bytes]:
+                return encapsulate_key(rs.raw, rs.sh, pair[0], CKM_ML_KEM, attrs | extra)
+
+            if way == "encapsulate":
+                yield lambda extra: encapsulated(extra)[0], "C_EncapsulateKey", "CKM_ML_KEM"
+                return
+            other, ciphertext = encapsulated({})
+            cleanup.callback(destroy_quietly, rs.raw, rs.sh, other)
+            yield (
+                lambda extra: decapsulate_key(
+                    rs.raw, rs.sh, pair[1], CKM_ML_KEM, ciphertext, attrs | extra
+                ),
+                "C_DecapsulateKey",
+                "CKM_ML_KEM",
+            )
         else:
             name, mechanism = _first_mechanism(
                 rs,
@@ -1468,7 +1509,9 @@ class TestTrustedAttribute:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
     @pytest.mark.usefixtures("user_login")
-    @pytest.mark.parametrize("way", ["copy", "create", "unwrap", "derive"])
+    @pytest.mark.parametrize(
+        "way", ["copy", "create", "unwrap", "derive", "encapsulate", "decapsulate"]
+    )
     def test_user_cannot_make_trusted_key(self, p11_raw_session: Any, way: str) -> None:
         """No function that makes a key lets a user set CKA_TRUSTED to CK_TRUE.
 

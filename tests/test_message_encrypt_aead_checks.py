@@ -244,6 +244,7 @@ def _all_checks(case: giv.AeadCase) -> list[tuple[Callable[..., None], tuple[Any
     for way in (tests.ENCRYPT, tests.DECRYPT):
         checks += [
             (tests.test_second_message_of_an_operation, (case, way)),
+            (tests.test_an_empty_message, (case, way)),
             (tests.test_message_in_parts, (case, way)),
             (tests.test_message_output_buffer_too_small, (case, way)),
             (tests.test_ended_operation_takes_no_message, (way, tests._end_by_final)),
@@ -304,6 +305,36 @@ def test_a_wrong_second_message_fails(
     (record,) = records
     assert (record.reason, record.kind, record.operation) == ("wrong_result", "crypto", way.message)
     assert f"second {way.name}ed message" in record.label
+
+
+class _RefusesAnEmptyMessage(Module):
+    def _message(self, way: str, *args: Any) -> int:
+        if args[5] == 0:
+            return int(ck.CKR_ARGUMENTS_BAD)
+        return super()._message(way, *args)
+
+
+class _NoTagForAnEmptyMessage(Module):
+    """It leaves the tag of the message as it was."""
+
+    def _message(self, way: str, *args: Any) -> int:
+        if args[5] == 0:
+            args[-1]._obj.value = 0
+            return int(ck.CKR_OK)
+        return super()._message(way, *args)
+
+
+@CASES
+def test_an_empty_message_that_is_refused_or_wrong(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
+) -> None:
+    for way in (tests.ENCRYPT, tests.DECRYPT):
+        module = _RefusesAnEmptyMessage(case)
+        outcome, _ = _run(monkeypatch, module, tests.test_an_empty_message, case, way)
+        assert outcome == "xfail"
+    module = _NoTagForAnEmptyMessage(case)
+    outcome, _ = _run(monkeypatch, module, tests.test_an_empty_message, case, tests.ENCRYPT)
+    assert outcome == "fail"
 
 
 class _WrongLaterPart(Module):
