@@ -123,6 +123,18 @@ def log_is_of_this_run(data: Mapping[str, Any], log: Path) -> bool | None:
         return None  # The reader of the log says why.
 
 
+def _skipped_without_a_test(unit: Mapping[str, Any]) -> bool:
+    """Whether a file was skipped before it started and had no test: its vectors are not there."""
+    reasons = unit.get("skip_reasons")
+    return (
+        unit.get("file_skip") is True
+        and unit.get("status") == "passed"
+        and isinstance(reasons, Mapping)
+        and bool(reasons)
+        and all(number == 0 for number in reasons.values())
+    )
+
+
 class CaseSide:
     """The tests of one results file, for each test file."""
 
@@ -142,7 +154,7 @@ class CaseSide:
             counts = unit.get("counts")
             if isinstance(counts, Mapping):
                 file.counts.update({k: v for k, v in counts.items() if type(v) is int})
-            elif unit.get("status") != "empty":
+            elif unit.get("status") != "empty" and not _skipped_without_a_test(unit):
                 file.counted = False
             for test in unit.get("tests") or ():
                 self._name(file, test.get("nodeid"), str(test.get("outcome", "")))

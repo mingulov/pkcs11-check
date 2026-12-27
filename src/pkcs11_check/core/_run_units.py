@@ -207,11 +207,13 @@ def _report_counter_lines(
     # grouping by file could conflate those with ordinary runtime skips.
     targets = {result.target for result in state.results}
     partial = bool(summary.get("incomplete")) or not targets.issuperset(state.units)
-    # The process of one test has no report then, but its crash or hang is counted.
+    # The process of one test has no report then, but its crash or hang is counted. A file
+    # without a selected test has none either, and nothing to count.
     counted = {
         result.target
         for result in state.results
-        if "::" in result.target and result.status in {"crashed", "timeout", "crash_limited"}
+        if result.status == "empty"
+        or ("::" in result.target and result.status in {"crashed", "timeout", "crash_limited"})
     }
     skipped = empty = unproved = 0
     for target in targets:

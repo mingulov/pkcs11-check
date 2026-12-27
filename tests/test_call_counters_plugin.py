@@ -235,6 +235,22 @@ def test_emit_probe_attestation_logs_empty_line_when_empty(
     call_counters.reset_for_tests()
 
 
+def test_the_first_process_makes_the_folder_of_the_attestations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
+) -> None:
+    """A process that calls no function of the module writes no counters, so nobody made it."""
+    from pkcs11_check.core._counters_durability import COUNTERS_DIR_ENV
+
+    call_counters.reset_for_tests()
+    root = tmp_path / "state.json.counters.0123abcd"
+    monkeypatch.setenv(COUNTERS_DIR_ENV, str(root))
+    config = SimpleNamespace(_report_log_plugin=SimpleNamespace(_write_json_data=lambda _r: None))
+    plugin_counters.emit_session_record(cast("pytest.Config", config))
+    assert [str(warning.message) for warning in recwarn] == []
+    assert (root / f"attestations-{call_counters.get_worker_uuid()}.jsonl").is_file()
+    call_counters.reset_for_tests()
+
+
 def test_emit_probe_attestation_skips_when_disengaged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

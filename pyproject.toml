@@ -26,7 +26,8 @@ dependencies = [
     "rich>=13.0",
     "pydantic>=2.0",
     "pydantic-settings[toml]>=2.2",
-    "pytest>=8.2.1",
+    # Before 8.4 pytest calls our ``ids`` functions for an empty list of vectors too.
+    "pytest>=8.4",
     "pytest-benchmark>=5.2.3",
     "pytest-xdist>=3.5",
     "pytest-timeout>=2.3",

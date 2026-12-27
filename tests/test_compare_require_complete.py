@@ -181,6 +181,23 @@ def test_a_file_without_counts_is_not_enough(tmp_path: Path) -> None:
     assert ("baseline", "names_unknown") in _reasons(evidence)
 
 
+@pytest.mark.parametrize(
+    ("reasons", "code"),
+    [({"AES_CCM not supported by module": 0}, 0), ({"AES_CCM not supported by module": 2}, 4)],
+)
+def test_a_file_that_was_skipped_with_no_test_in_it_has_a_known_number(
+    tmp_path: Path, reasons: dict[str, int], code: int
+) -> None:
+    """Without the vectors a file has no test. The runner says so in the reasons only."""
+    run = _run(tmp_path / "a", {_FILE: _ALL_PASS})
+    data = json.loads(run.read_text(encoding="utf-8"))
+    unit = {"target": _OTHER, "status": "passed", "returncode": 0, "file_skip": True}
+    _edit(run, units=[*data["units"], {**unit, "skip_reasons": reasons}])
+    result, evidence, _text = _compare(run, run)
+    assert result == code
+    assert bool(_reasons(evidence)) is bool(code)
+
+
 def test_a_file_with_only_skips_that_is_gone_is_a_gap(tmp_path: Path) -> None:
     base = _run(tmp_path / "a", {_FILE: _ALL_PASS, _OTHER: {"test_s": "skipped"}})
     curr = _run(tmp_path / "b", {_FILE: _ALL_PASS})
