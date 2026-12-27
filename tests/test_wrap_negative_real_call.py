@@ -133,7 +133,7 @@ def test_a_refusal_of_the_real_wrap_counts_like_one_at_the_length_query(site: st
 
     assert _outcome(site, later) == at_once
     assert at_once != "fail"
-    assert later.real_calls == 1
+    assert later.real_calls == (2 if site == "wrap-template" else 1)  # two targets there
 
 
 @pytest.mark.parametrize("site", _SITES)

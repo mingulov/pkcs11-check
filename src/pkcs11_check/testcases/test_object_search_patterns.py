@@ -24,6 +24,8 @@ from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_PRIVATE,
+    CKA_START_DATE,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKO_PRIVATE_KEY,
@@ -93,6 +95,22 @@ class TestSearchByID:
 
         with wanted_and_other(rs, make) as keys:
             check_selects(rs, CKA_ID, *ids, keys, within={CKA_CLASS: CKO_SECRET_KEY})
+
+    def test_find_private_key_by_date(self, p11_raw_session: Any) -> None:
+        """A search compares the dates like every other attribute, also in a private object."""
+        rs = p11_raw_session
+        label, dates = f"dated-{uuid.uuid4().hex[:8]}", ("20260101", "20270101")
+
+        def make(index: int) -> int:
+            return gen_aes_key_or_xfail(
+                rs,
+                128,
+                attrs={CKA_LABEL: label, CKA_PRIVATE: True, CKA_START_DATE: dates[index]},
+                purpose="search by a date",
+            )
+
+        with wanted_and_other(rs, make) as keys:
+            check_selects(rs, CKA_START_DATE, *dates, keys, within={CKA_LABEL: label})
 
 
 class TestKeypairIDLinkage:
