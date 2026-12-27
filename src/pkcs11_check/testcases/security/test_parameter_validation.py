@@ -124,6 +124,7 @@ from pkcs11_check.testcases._well_formed import (
     is_device_or_general_error,
     judge_valid_request,
     require_import,
+    require_mechanism,
 )
 from pkcs11_check.testcases.ckr._malformed_attrs import make_attr_null_pointer
 from pkcs11_check.testcases.conftest import (
@@ -1232,6 +1233,7 @@ _INVALID_EC_POINTS = [
     pytest.param("off_curve", id="off-curve-point"),
     pytest.param("infinity", id="point-at-infinity"),
     pytest.param("truncated", id="truncated-point"),
+    pytest.param("der_length", id="der-length-too-long"),
 ]
 
 # Low-order u-coordinates for Montgomery curves (raw little-endian, no DER wrapper).
@@ -1304,10 +1306,8 @@ class TestEcPointValidation:
             # 800-56A requires full public-key validation). Accepting the
             # derive is a break (fail); an expected reject is pass; another
             # clean reject is xfail.
-            derived = 0
-            reject_exc: AssertionError | None = None
-            try:
-                derived = derive_key(
+            def derive(point: bytes) -> int:
+                return derive_key(
                     rs.raw,
                     rs.sh,
                     priv,
@@ -1320,16 +1320,33 @@ class TestEcPointValidation:
                         CKA_TOKEN: False,
                         CKA_VALUE_LEN: 32,
                     },
-                    mech_param=mech_ecdh(
-                        CKM_ECDH1_DERIVE,
-                        kdf=CKD_NULL,
-                        public_data=invalid_point,
-                    ),
+                    mech_param=mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=point),
                 )
+
+            derived = 0
+            reject_exc: AssertionError | None = None
+            try:
+                derived = derive(invalid_point)
             except AssertionError as exc:
                 reject_exc = exc
 
             try:
+                if point_type == "der_length" and isinstance(reject_exc, CkrAssertionError):
+                    # A token need not read DER, and as a raw point these bytes are no point
+                    # either. So every reason is right, if it takes the point itself.
+                    label = "ECDH derive with a DER length that is longer than the point"
+                    classify_refusal(reject_exc.rv, label=label, kind="crypto")
+
+                    def send() -> int:
+                        nonlocal derived
+                        try:
+                            derived = derive(selected_point)
+                        except CkrAssertionError as exc:
+                            return exc.rv
+                        return int(CKR_OK)
+
+                    require_mechanism(rs, reject_exc.rv, "C_DeriveKey", CKM_ECDH1_DERIVE, send)
+                    return
                 reject_or_classify(
                     reject_exc,
                     _WEAK_PARAM_REJECT_RVS,
@@ -1522,6 +1539,10 @@ class TestEcPointValidation:
         elif point_type == "truncated":
             # Cut the point short -- missing half of Y coordinate
             return valid_point[: len(valid_point) // 2]
+        elif point_type == "der_length":
+            # An OCTET STRING that says one byte more than there is.
+            long_form = b"\x81" if len(valid_point) > 126 else b""
+            return b"\x04" + long_form + bytes([len(valid_point) + 1]) + valid_point
         else:
             raise ValueError(f"Unknown point type: {point_type}")
 

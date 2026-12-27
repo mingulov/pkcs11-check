@@ -21,13 +21,16 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDH1_DERIVE,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
 )
+from pkcs11_check.testcases import _well_formed
 from pkcs11_check.testcases._ec_export import parse_provider_ec_point
 from pkcs11_check.testcases.security import test_parameter_validation as pv
 from tests._skip_assert import assert_runs, assert_skips
@@ -51,6 +54,7 @@ def _raise(rv: int):  # type: ignore[no-untyped-def]
 
 _EXPECTED = int(CKR_MECHANISM_PARAM_INVALID)
 _OTHER = int(CKR_DEVICE_ERROR)
+_KEY_REFUSED = int(CKR_DOMAIN_PARAMS_INVALID)
 
 
 # --- GCM tag size (three categories) -------------------------------------
@@ -712,6 +716,50 @@ def test_ecdh_selects_advertised_form_before_crafting_and_passes_exact_bytes(
     assert passed and passed[0] != selected
     assert passed[0][0] == selected[0]
     assert len(passed[0]) == len(selected)
+
+
+def _run_lying_length(
+    monkeypatch: pytest.MonkeyPatch, answer: int, valid: int = int(CKR_OK), size: int = 65
+) -> list[bytes]:
+    """The module answers ``answer`` to the bad point and ``valid`` to the good one."""
+    point = b"\4" + bytes(range(size - 1))
+    seen: list[bytes] = []
+
+    def derive(*_args: Any, mech_param: bytes, **_kwargs: Any) -> int:
+        seen.append(mech_param)
+        rv = valid if mech_param == point else answer
+        if rv != int(CKR_OK):
+            raise CkrAssertionError("refused", rv, "C_DeriveKey")
+        return 9
+
+    monkeypatch.setattr(pv, "gen_nist_keypair", lambda *_a, **_k: (1, 2))
+    monkeypatch.setattr(pv, "nist_curve", lambda *_a: SimpleNamespace(host=ec.SECP256R1()))
+    monkeypatch.setattr(pv, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(pv, "read_conventional_ec_point_or_xfail", lambda *_a, **_k: point)
+    monkeypatch.setattr(pv, "select_ecdh_point_form", lambda *_a, **_k: point)
+    monkeypatch.setattr(pv, "mech_ecdh", lambda *_a, public_data, **_k: public_data)
+    monkeypatch.setattr(pv, "derive_key", derive)
+    _well_formed.reset_well_formed_cache()
+    monkeypatch.setattr(_well_formed, "ever_accepted", set())
+    pv.TestEcPointValidation().test_ecdh_invalid_point(_session(), "der_length")
+    return seen
+
+
+@pytest.mark.parametrize(("size", "header"), [(65, "0442"), (33, "0422"), (133, "048186")])
+def test_a_der_length_that_lies_is_one_too_many(
+    monkeypatch: pytest.MonkeyPatch, size: int, header: str
+) -> None:
+    bad, good = _run_lying_length(monkeypatch, _KEY_REFUSED, size=size)
+    assert bad == bytes.fromhex(header) + good and len(good) == size
+
+
+def test_a_der_length_that_lies_is_judged(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(Failed):
+        _run_lying_length(monkeypatch, int(CKR_OK))
+    with pytest.raises(pytest.xfail.Exception):
+        _run_lying_length(monkeypatch, int(CKR_DEVICE_ERROR))
+    with pytest.raises(pytest.xfail.Exception):  # refuses every point
+        _run_lying_length(monkeypatch, _KEY_REFUSED, valid=_KEY_REFUSED)
 
 
 @pytest.mark.parametrize("point_type", ["off_curve", "infinity", "truncated"])
