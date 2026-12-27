@@ -180,10 +180,13 @@ def assert_ckr(
     expectation: CkrExpectation,
     actual: int,
     strict: bool,
+    *,
+    given: str = "",
 ) -> None:
     """Validate a negative-op CKR three ways (compat) or exactly (strict).
 
-    actual is a raw CK_RV integer (e.g. from raw.C_EncryptInit()).
+    actual is a raw CK_RV integer (e.g. from raw.C_EncryptInit()). given names the bad
+    argument for the text about CKR_OK, such as "an AES key with CKM_RSA_PKCS".
 
     - Strict mode: rv must match spec_ckr exactly. Deviation = test failure.
     - Compat mode (the provider-general classifier):
@@ -216,6 +219,7 @@ def assert_ckr(
         expectation.spec_ckr if isinstance(expectation.spec_ckr, tuple) else (expectation.spec_ckr,)
     )
     prefix = _ckr_summary_prefix(expectation)
+    accepted = f"accepted {given} (CKR_OK)" if given else "accepted (CKR_OK)"
     # H-4: the judging mode is part of the record -- strict and compat disagree
     # by design, so a record without its mode is unactionable evidence.
     mode = "strict" if strict else "compat"
@@ -254,7 +258,7 @@ def assert_ckr(
                     actual=actual,
                     expected=spec_codes,
                     spec_ref=expectation.spec_ref,
-                    summary=f"{prefix}: accepted (CKR_OK) but must reject [{expectation.spec_ref}]",
+                    summary=f"{prefix}: {accepted} but must reject [{expectation.spec_ref}]",
                     detail={"ckr_mode": mode},
                 )
             else:
@@ -290,7 +294,7 @@ def assert_ckr(
                 actual=actual,
                 expected=spec_codes,
                 spec_ref=expectation.spec_ref,
-                summary=f"{prefix}: accepted (CKR_OK) but must reject [{expectation.spec_ref}]",
+                summary=f"{prefix}: {accepted} but must reject [{expectation.spec_ref}]",
                 detail={"ckr_mode": mode},
             )
             return

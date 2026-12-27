@@ -771,7 +771,12 @@ class TestWrapKeyErrors:
             label = "C_WrapKey:wrapping-key-type-inconsistent"
             assert_no_module_fault(rv, label, of_bad_request=True)
             classify_negative_rv(
-                rv, accepted, label=label, operation="C_WrapKey", mechanism="CKM_AES_KEY_WRAP"
+                rv,
+                accepted,
+                label=label,
+                operation="C_WrapKey",
+                mechanism="CKM_AES_KEY_WRAP",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, wrap_key)

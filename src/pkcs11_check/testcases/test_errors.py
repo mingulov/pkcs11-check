@@ -383,6 +383,7 @@ class TestInvalidOperations:
                     rv,
                     tuple(_VERIFY_MISMATCH_RVS),
                     label="verify a SHA256-RSA signature under a SHA384-RSA mechanism",
+                    kind="crypto",
                 )
             else:
                 # VerifyInit itself rejected the cross-mechanism use -- a clean,
@@ -415,6 +416,7 @@ class TestInvalidOperations:
                 rv,
                 (CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_KEY_TYPE_INCONSISTENT),
                 label="C_EncryptInit with a sign-only private key",
+                kind="policy",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

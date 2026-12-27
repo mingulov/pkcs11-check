@@ -48,6 +48,13 @@ def test_accept_is_fail_accepted_invalid() -> None:
     assert rec.spec_ref == "PKCS#11 v3.2 §6.13"
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_the_text_says_what_was_accepted(strict: bool) -> None:
+    C.clear()
+    with pytest.raises(Failed, match=r"accepted an AES key with CKM_RSA_PKCS \(CKR_OK\)"):
+        assert_ckr(EXP, CKR_OK, strict, given="an AES key with CKM_RSA_PKCS")
+
+
 def test_nonspec_clean_code_is_xfail() -> None:
     """A compat-acceptable but non-spec code (CKR_DEVICE_ERROR) -> xfail, reason=nonspec_reject."""
     C.clear()

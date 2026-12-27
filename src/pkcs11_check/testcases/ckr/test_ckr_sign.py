@@ -74,7 +74,8 @@ class TestSignInitErrors:
             # crypto-correctness: accepting an AES key under an RSA signing
             # mechanism (CKR_OK) is key-type confusion -> fail; an expected reject
             # -> pass; another clean reject -> xfail (3-way assert_ckr).
-            assert_ckr(CKR_SIGN["init_key_type_inconsistent"], rv, ckr_strict)
+            given = "an AES key with CKM_SHA256_RSA_PKCS"
+            assert_ckr(CKR_SIGN["init_key_type_inconsistent"], rv, ckr_strict, given=given)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

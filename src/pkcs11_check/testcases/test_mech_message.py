@@ -426,7 +426,7 @@ def _message_wrong_key_init_must_reject(
     rv = start_message(rs.raw, rs.sh, init_name, mech, key)
     if rv == CKR_OK:
         end_message(rs.raw, rs.sh, final_name)
-    classify_negative_rv(rv, _MESSAGE_WRONG_KEY_TYPE_RVS, label=label)
+    classify_negative_rv(rv, _MESSAGE_WRONG_KEY_TYPE_RVS, label=label, kind="crypto")
 
 
 #: The function that takes the parameter with each message, by the Init before it. A signature

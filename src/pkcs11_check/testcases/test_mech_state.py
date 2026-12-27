@@ -398,6 +398,7 @@ class TestVerifyState:
                 CKR_SIGNATURE_LEN_RANGE,
             ),
             label="C_Verify without prior C_VerifyInit",
+            kind="crypto",
         )
 
     def test_verify_update_without_init(self, p11_raw_session: RawSession) -> None:
@@ -428,6 +429,7 @@ class TestVerifyState:
                 CKR_SIGNATURE_LEN_RANGE,
             ),
             label="C_VerifyFinal without prior C_VerifyInit",
+            kind="crypto",
         )
 
 

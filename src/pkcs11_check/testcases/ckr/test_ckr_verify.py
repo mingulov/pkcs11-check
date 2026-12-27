@@ -435,7 +435,7 @@ class TestVerifyInitErrors:
             # crypto-correctness: accepting an AES key under an RSA verify
             # mechanism (CKR_OK) is key-type confusion -> fail; an expected
             # reject -> pass; another clean reject -> xfail (3-way assert_ckr).
-            assert_ckr(exp, rv, ckr_strict)
+            assert_ckr(exp, rv, ckr_strict, given="an AES key with CKM_SHA256_RSA_PKCS")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

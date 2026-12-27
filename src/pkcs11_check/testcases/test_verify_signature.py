@@ -208,6 +208,7 @@ class TestVerifySignatureRoundtrip:
                 label="C_VerifySignature of a wrong signature (CKR_OK accepts a forgery)",
                 operation=function,
                 mechanism="CKM_RSA_PKCS",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -261,6 +262,7 @@ class TestVerifySignatureRoundtrip:
                 label=label,
                 operation=function,
                 mechanism="CKM_SHA256_RSA_PKCS",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -320,6 +322,7 @@ class TestVerifySignatureRoundtrip:
                     rv,
                     (CKR_KEY_HANDLE_INVALID, CKR_SIGNATURE_INVALID),
                     label="C_VerifySignatureInit with a signature created under a different key",
+                    kind="crypto",
                 )
                 return
             # Init accepted; the forgery must be caught at C_VerifySignature.
@@ -343,6 +346,7 @@ class TestVerifySignatureRoundtrip:
                 SIGNATURE_REJECT_RVS,
                 label="C_VerifySignature of a signature created under a different key "
                 "(CKR_OK accepts a forgery)",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub1)
