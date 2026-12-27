@@ -257,6 +257,7 @@ def test_the_probe_limit_ends_before_the_test_limit(
     monkeypatch: pytest.MonkeyPatch, test_limit: float | None, probe_limit: int
 ) -> None:
     monkeypatch.setattr(runner, "_test_timeout", test_limit)
+    monkeypatch.setattr(runner, "_test_started", None)  # not the time of an earlier test
 
     assert runner.default_probe_timeout() == probe_limit
 
