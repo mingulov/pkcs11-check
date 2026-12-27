@@ -124,6 +124,7 @@ def _capture_external_material(
         label: str,
         key_type: Any,
         obj_class: str,
+        **_more: Any,
     ) -> int:
         captured.append(material)
         return handle
@@ -211,6 +212,7 @@ def test_public_ec_create_absent_external_configured(monkeypatch: pytest.MonkeyP
         label: str,
         key_type: Any,
         obj_class: str,
+        **_more: Any,
     ) -> int:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 
@@ -592,6 +594,7 @@ def test_certificate_create_absent_external_configured(monkeypatch: pytest.Monke
         label: str,
         key_type: Any,
         obj_class: str,
+        **_more: Any,
     ) -> int:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 
@@ -725,6 +728,7 @@ def test_data_create_absent_external_configured(monkeypatch: pytest.MonkeyPatch)
         label: str,
         key_type: Any,
         obj_class: str,
+        **_more: Any,
     ) -> int:
         from pkcs11_check.testcases._provisioning import record_provisioning_event
 

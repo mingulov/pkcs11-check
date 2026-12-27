@@ -44,7 +44,7 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_refusal
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_refusal, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -526,9 +526,12 @@ class TestCcmOversizeNonce:
 # ---------------------------------------------------------------------------
 
 
-def _aead(name: str, lengths: dict[str, int]) -> Any:
-    """The parameters of AES-GCM or AES-CCM for `_AEAD_TEXT`, with other ``lengths``."""
-    iv = bytes(range(1, lengths.get("nonce bytes", 12) + 1))
+def _aead(name: str, lengths: dict[str, int], first: int = 1) -> Any:
+    """The parameters of AES-GCM or AES-CCM for `_AEAD_TEXT`, with other ``lengths``.
+
+    ``first`` is the first byte of the IV.
+    """
+    iv = bytes(range(first, first + lengths.get("nonce bytes", 12)))
     if name == "AES_GCM":
         return mech_gcm(CKM_AES_GCM, iv, tag_bits=lengths.get("tag bits", 128))
     size = lengths.get("MAC bytes", 16)
@@ -565,19 +568,22 @@ class TestAeadLengthsOutOfRange:
         attrs = {CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True}
         key = gen_aes_key_or_xfail(rs, attrs=attrs)
         try:
-            sealed = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {})
+            sealed = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {}, 1)
             judge_valid_request(sealed[0], f"{name} encryption", "C_Encrypt")
             answers = {}
-            for function, data, right in (
-                ("Encrypt", _AEAD_TEXT, sealed[1]),
-                ("Decrypt", sealed[1], _AEAD_TEXT),
-            ):
-                answers[function] = self._run(rs, name, key, function, data, lengths)[0]
-                rv, given = self._run(rs, name, key, function, data, {})
-                self._judge_the_next(function, name, answers[function], rv)
+            # A module may take each IV for one encryption only.
+            answers["Encrypt"] = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, lengths, 2)[0]
+            again = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {}, 3)
+            self._judge_the_next("Encrypt", name, answers["Encrypt"], again[0])
+            answers["Decrypt"] = self._run(rs, name, key, "Decrypt", sealed[1], lengths, 1)[0]
+            opened = self._run(rs, name, key, "Decrypt", sealed[1], {}, 1)
+            self._judge_the_next("Decrypt", name, answers["Decrypt"], opened[0])
+            second = self._run(rs, name, key, "Decrypt", again[1], {}, 3)
+            for function, (rv, given) in (("Decrypt", opened), ("Encrypt", second)):
+                expect_rv(rv, CKR_OK, operation="C_Decrypt")
                 assert_correct(
                     actual=given,
-                    expected=right,
+                    expected=_AEAD_TEXT,
                     label=f"C_{function} after refused {name} parameters",
                     operation=f"C_{function}",
                     mechanism=f"CKM_{name}",
@@ -597,10 +603,16 @@ class TestAeadLengthsOutOfRange:
 
     @staticmethod
     def _run(
-        rs: Any, name: str, key: int, function: str, data: bytes, lengths: dict[str, int]
+        rs: Any,
+        name: str,
+        key: int,
+        function: str,
+        data: bytes,
+        lengths: dict[str, int],
+        first: int,
     ) -> tuple[int, bytes]:
         """The first error of Init and the call after it, or CKR_OK and the output."""
-        mech = _aead(name, lengths)
+        mech = _aead(name, lengths, first)
         rv = int(getattr(rs.raw, f"C_{function}Init")(rs.sh, mech.byref(), key))
         if rv != CKR_OK:
             return rv, b""
@@ -619,7 +631,7 @@ class TestAeadLengthsOutOfRange:
                 f"{ckr_name(refusal)} but left the operation active",
                 label_tells_all=True,
             )
-        # The same request was accepted before.
+        # The same request, but for the IV, was accepted before.
         expect_rv(rv, CKR_OK, operation=f"C_{function}")
 
 
@@ -1404,6 +1416,8 @@ class TestEcPointValidation:
                 reject_exc = exc
 
             if reject_exc is not None:
+                if is_undefined_ckr(reject_exc.rv):
+                    raise reject_exc
                 # Module rejected the low-order peer point -- contributory-behaviour
                 # check is present (RFC 7748 §6.1 permits this; it is good hygiene).
                 note(

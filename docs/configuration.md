@@ -200,11 +200,11 @@ Only relevant when importing key material rather than generating it on-token. Fu
 | `wrap_key_label` | `P11TEST_WRAP_KEY_LABEL` | none | CLI > env > TOML | Find the configured KEK by `CKA_LABEL`. |
 | `wrap_key_handle` | `P11TEST_WRAP_KEY_HANDLE` | none | CLI > env > TOML | Find the configured KEK by object handle. |
 | `wrap_key_value` | `P11TEST_WRAP_KEY_VALUE` | none | CLI > env > TOML | Symmetric KEK as hex; must decode to 16, 24 or 32 bytes, validated when the config is built. |
-| `wrap_mech` | `P11TEST_WRAP_MECH` | auto | CLI > env > TOML | Override the negotiated unwrap mechanism, e.g. `CKM_RSA_AES_KEY_WRAP`. |
+| `wrap_mech` | `P11TEST_WRAP_MECH` | auto | CLI > env > TOML | Try only this unwrap mechanism: `CKM_RSA_AES_KEY_WRAP`, `CKM_RSA_PKCS_OAEP` or `CKM_AES_KEY_WRAP_KWP`. By default they are tried in this order. |
 | `wrap_rsa_bits` | `P11TEST_WRAP_RSA_BITS` | `2048` | CLI > env > TOML | RSA KEK size, 1024 to 16384. |
 | `wrap_oaep_hash` | `P11TEST_WRAP_OAEP_HASH` | `auto` | CLI > env > TOML | `auto`, `sha1`, or `sha256`. |
 | `allow_external_provision` | `P11TEST_ALLOW_EXTERNAL_PROVISION` | `false` | CLI > env > TOML | Opt-in acknowledgement for external-tool provisioning. |
-| `external_provision_cmd` | `P11TEST_EXTERNAL_PROVISION_CMD` | none | CLI > env > TOML | Command template; placeholders `{keyfile}`, `{label}`, `{key_type}`, `{key_class}`. |
+| `external_provision_cmd` | `P11TEST_EXTERNAL_PROVISION_CMD` | none | CLI > env > TOML | Command template; placeholders `{keyfile}`, `{label}`, `{key_type}`, `{key_class}`. `{label}` is one new word for each key, and the command must give the key exactly this label. If the command fails, the skip text of the test says why, without the command itself. |
 
 ## Recovery for daemon-backed providers
 

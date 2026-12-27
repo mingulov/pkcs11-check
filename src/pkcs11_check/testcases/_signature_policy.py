@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
@@ -200,6 +201,8 @@ def signature_rejected_or_xfail(
         exc.had_wrong_data()
         if not key_is_good:
             may_be_refused(exc)
+            if exc.rv == CKR_PUBLIC_KEY_INVALID:
+                return False
     if is_known_error(exc, MODULE_VERIFY_UNUSABLE_RVS):
         xfail_as(
             "not_operational",

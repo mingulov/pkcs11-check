@@ -10,6 +10,7 @@ import ctypes
 import os
 from collections.abc import Callable, Sequence
 from ctypes import byref
+from dataclasses import replace
 from typing import Any
 
 from pkcs11_check.core._durability_io import CounterPersistenceError
@@ -1581,8 +1582,10 @@ def build_params_from_vector(mech_id: int, recipe: ParamRecipe, vec: dict[str, A
 # ---------------------------------------------------------------------------
 
 
-def make_mech_param_or_skip(entry: MechEntry) -> Any:
+def make_mech_param_or_skip(entry: MechEntry, *, data_len: int | None = None) -> Any:
     """Build mechanism params or skip if not possible.
+
+    ``data_len`` is the length of the data, for the mechanisms that state it, such as CCM.
 
     Returns None for mechanisms that take no parameters or have no registry config.
     Calls pytest.skip() for param recipes that need runtime data (ECDH peer key, etc.).
@@ -1592,7 +1595,10 @@ def make_mech_param_or_skip(entry: MechEntry) -> Any:
     config = entry.config
     if config is None or not config.param_required:
         return None
-    result = build_test_params(entry.mech_id, config.param_recipe)
+    recipe = config.param_recipe
+    if data_len is not None and "data_len" in recipe.defaults:
+        recipe = replace(recipe, defaults={**recipe.defaults, "data_len": data_len})
+    result = build_test_params(entry.mech_id, recipe)
     if result == "SKIP":
         pytest.skip(
             f"{entry.mech_name}: param recipe '{config.param_recipe.style}' needs runtime data"

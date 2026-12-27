@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
@@ -279,7 +280,7 @@ class TestEdDsaKeyVer:
                 )
             except AssertionError as e:
                 if not vec["expected_pass"]:
-                    if is_known_error(e, _KEYVER_IMPORT_REJECT_RVS):
+                    if is_known_error(e, (CKR_PUBLIC_KEY_INVALID, *_KEYVER_IMPORT_REJECT_RVS)):
                         return
                     if isinstance(e, CkrAssertionError) and is_clean_refusal(e):
                         # The key is invalid, so this is no refusal of a valid request.
@@ -323,6 +324,8 @@ class TestEdDsaKeyVer:
             except AssertionError as exc:
                 if is_known_error(exc, SIGNATURE_REJECT_RVS):
                     return
+                if not vec["expected_pass"] and is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
+                    return  # some modules look at the key only when it is used
                 if is_known_error(exc, NON_CLEAN_SIGNATURE_REJECT_RVS):
                     xfail_as(
                         "nonspec_reject",

@@ -5815,7 +5815,8 @@ def test_command(
     wrap_mech: str | None = typer.Option(
         None,
         "--wrap-mech",
-        help="Override auto-selected unwrap mechanism (e.g. CKM_RSA_AES_KEY_WRAP)",
+        help="Try only this unwrap mechanism: CKM_RSA_AES_KEY_WRAP, CKM_RSA_PKCS_OAEP or "
+        "CKM_AES_KEY_WRAP_KWP",
         rich_help_panel="Key provisioning",
     ),
     wrap_rsa_bits: int = typer.Option(

@@ -56,6 +56,7 @@ from pkcs11_check.testcases._known_answers import (
     derived_key_attrs,
     import_base_key,
     value_of,
+    without_an_answer,
 )
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -308,14 +309,15 @@ def test_finished_mac(p11_module_session: Any, name: str, function: str, side: i
     label = b"server finished" if side == 1 else b"client finished"
     key = import_base_key(rs, secret, signs=True)
     try:
-        mac = sign_single(
-            rs.raw,
-            rs.sh,
-            key,
-            mechanism,
-            handshake,
-            mech_param=mech_tls_mac(mechanism, prf, 12, side),
-        )
+        with without_an_answer(f"CKM_{name} with the function of {function}"):
+            mac = sign_single(
+                rs.raw,
+                rs.sh,
+                key,
+                mechanism,
+                handshake,
+                mech_param=mech_tls_mac(mechanism, prf, 12, side),
+            )
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
     assert_correct(

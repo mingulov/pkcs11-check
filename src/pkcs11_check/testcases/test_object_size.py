@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
+    CKR_INFORMATION_SENSITIVE,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
@@ -61,6 +62,9 @@ def _safe_get_size(raw: Any, sh: int, handle: int) -> int | None:
     except CkrAssertionError as exc:
         if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
             skip_missing_function("C_GetObjectSize")
+        if exc.rv == CKR_INFORMATION_SENSITIVE:
+            # The example of PKCS#11 v3.2, section 5.7.5, expects this answer.
+            pytest.skip("C_GetObjectSize: the size of this object is sensitive")
         xfail_if_known_ckr(
             exc,
             _OBJECT_SIZE_RUNTIME_REJECT_RVS,

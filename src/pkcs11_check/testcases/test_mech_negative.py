@@ -50,7 +50,7 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -111,6 +111,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_NOT_INITIALIZED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
@@ -129,6 +130,7 @@ from pkcs11_check.testcases._key_type_contracts import (
     DERIVES_FROM_ANY_SECRET_KEY,
     wrong_secret_key_type,
 )
+from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
@@ -469,7 +471,12 @@ def _made_by(rs: RawSession, make: Callable[[], int]) -> int:
 
 def _send_unwrap(rs: RawSession, mech: PackedMechanism, key: int, real: int) -> int:
     number = int(mech.ck.mechanism)
-    blob = wrap_key(rs.raw, rs.sh, real, real, number)
+    # Some modules let no key wrap itself.
+    other = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False, CKA_EXTRACTABLE: True})
+    try:
+        blob = wrap_key(rs.raw, rs.sh, real, other, number)
+    finally:
+        destroy_quietly(rs.raw, rs.sh, other)
     attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
     return _made_by(rs, lambda: unwrap_key(rs.raw, rs.sh, key, blob, number, attrs))
 
@@ -560,6 +567,16 @@ def _curve_pair(rs: RawSession, curve: str, use: int) -> tuple[int, int]:
         )
 
 
+def _after_the_start(rv: int) -> int:
+    """The answer of C_Sign after a C_SignInit with CKR_OK.
+
+    That nothing began would contradict C_SignInit, so it is a failure and no refusal.
+    """
+    if rv == CKR_OPERATION_NOT_INITIALIZED:
+        expect_rv(rv, CKR_OK, operation="C_Sign")
+    return int(rv)
+
+
 def _sign_with(rs: RawSession, key: int, mechanism: int) -> int:
     """The first error of C_SignInit and C_Sign: a module may look at the key only there."""
     rv = int(rs.raw.C_SignInit(rs.sh, mech_simple(mechanism).byref(), key))
@@ -567,7 +584,7 @@ def _sign_with(rs: RawSession, key: int, mechanism: int) -> int:
         return rv
     out, size = (ctypes.c_ubyte * 256)(), CK_ULONG(256)
     data = (ctypes.c_ubyte * 32)(*range(32))
-    return int(rs.raw.C_Sign(rs.sh, data, 32, out, byref(size)))
+    return _after_the_start(rs.raw.C_Sign(rs.sh, data, 32, out, byref(size)))
 
 
 def _derive_with(rs: RawSession, key: int, point: bytes) -> int:
@@ -906,7 +923,7 @@ class TestWrongKeyType:
         )
         label = f"{entry.mech_name} wrap with wrong key type"
         try:
-            mech_param = make_mech_param_or_skip(entry)
+            mech_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
             classify_negative_rv(rv, (CKR_WRAPPING_KEY_TYPE_INCONSISTENT,), label=label)
@@ -944,7 +961,7 @@ class TestWrongKeyType:
         unwrapped_key = 0
         label = f"{entry.mech_name} unwrap with wrong key type"
         try:
-            mech_param = make_mech_param_or_skip(entry)
+            mech_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             try:
                 wrapped = wrap_key(
                     rs.raw,
@@ -1207,7 +1224,7 @@ class TestBadParameters:
             if rv != CKR_OK:
                 return rv
             data, out, given = (ctypes.c_ubyte * 4)(), (ctypes.c_ubyte * 64)(), CK_ULONG(64)
-            return int(rs.raw.C_Sign(rs.sh, data, 4, out, byref(given)))
+            return _after_the_start(rs.raw.C_Sign(rs.sh, data, 4, out, byref(given)))
 
         skip_unless_mechanism(rs, "GENERIC_SECRET_KEY_GEN")
         key = gen_aes_key(rs.raw, rs.sh, 256, attrs=attrs, mechanism=CKM_GENERIC_SECRET_KEY_GEN)
@@ -1370,7 +1387,7 @@ class TestBadParameters:
         unwrapped_key = 0
         label = f"{entry.mech_name} C_UnwrapKey with {label_suffix}"
         try:
-            valid_param = make_mech_param_or_skip(entry)
+            valid_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             try:
                 wrapped = wrap_key(
                     rs.raw,
@@ -1791,7 +1808,7 @@ class TestMalformedWrappedBlob:
         unwrapped_key = 0
         label = f"{entry.mech_name} C_UnwrapKey with truncated wrapped blob"
         try:
-            mech_param = make_mech_param_or_skip(entry)
+            mech_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             try:
                 wrapped = wrap_key(
                     rs.raw,
@@ -1985,7 +2002,7 @@ class TestMissingPermission:
         label = f"{entry.mech_name} C_WrapKey with CKA_WRAP=False"
         try:
             _claim_false_or_xfail(rs, wrapping_key, CKA_WRAP, label)
-            mech_param = make_mech_param_or_skip(entry)
+            mech_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
             if rv == CKR_OK:
@@ -2013,7 +2030,6 @@ class TestMissingPermission:
         )
         targets: dict[bool, int] = {}
         try:
-            mech = make_mech_param_or_skip(entry) or mech_simple(entry.mech_id)
             for extractable in (False, True):
                 targets[extractable] = gen_aes_key_or_xfail(
                     rs,
@@ -2022,6 +2038,9 @@ class TestMissingPermission:
                     purpose="key to wrap",
                 )
             _claim_false_or_xfail(rs, targets[False], CKA_EXTRACTABLE, label)
+            mech = make_mech_param_or_skip(entry, data_len=aes_len(targets[False])) or mech_simple(
+                entry.mech_id
+            )
             rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, targets[False])
             if rv == CKR_OK:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
@@ -2058,7 +2077,7 @@ class TestMissingPermission:
         label = f"{entry.mech_name} C_UnwrapKey with CKA_UNWRAP=False"
         try:
             _claim_false_or_xfail(rs, unwrapping_key, CKA_UNWRAP, label)
-            mech_param = make_mech_param_or_skip(entry)
+            mech_param = make_mech_param_or_skip(entry, data_len=aes_len(target_key))
             try:
                 wrapped = wrap_key(
                     rs.raw,
