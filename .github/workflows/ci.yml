@@ -418,14 +418,18 @@ jobs:
         with:
           enable-cache: false
       - run: uv sync --frozen --extra dev
-      - name: Gate installed Profile wheel without a provider
+      - name: Check feedback and Profile in direct and sdist-built wheels
         shell: bash
         run: |
           dist="$(mktemp -d)"
-          uv build --wheel --out-dir "$dist"
+          uv build --wheel --out-dir "$dist/direct"
+          # Without --wheel, uv builds the wheel from the source distribution.
+          uv build --out-dir "$dist/from-sdist"
           python="$(uv run --no-sync -- python -c "import sys; print(sys.executable)")"
-          uv pip install --python "$python" --reinstall --no-deps "$dist"/pkcs11_check-*.whl
-          uv run --no-sync -- python scripts/check_profile_wheel.py
+          for build in direct from-sdist; do
+            uv pip install --python "$python" --reinstall --no-deps "$dist/$build"/pkcs11_check-*.whl
+            uv run --no-sync -- python scripts/check_profile_wheel.py
+          done
 
   provider-tessera:
     # A strict token in software: TesseraHSM with its own simulator. It refuses

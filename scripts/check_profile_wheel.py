@@ -1,4 +1,4 @@
-"""Verify installed Profile entry points and scope without loading a provider."""
+"""Verify installed feedback and Profile commands without loading a provider."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ import os
 import sys
 
 def refuse(event, args):
+    if sys.argv[1:] == ["feedback"] and event.startswith("socket."):
+        os.write(2, b"wheel guard: unexpected network access\\n")
+        os._exit(98)
     if event == "ctypes.dlopen" and args and args[0] is not None:
         os.write(2, b"wheel guard: unexpected explicit library load\\n")
         os._exit(97)
@@ -104,6 +107,15 @@ def main() -> None:
             sys.executable, "-c", 'import ctypes; ctypes.CDLL("inert-no-provider")', expect=97
         )
         _check("wheel guard:" in alarm.stderr, "The provider-load tripwire is not active.")
+
+        (cwd / "FEEDBACK.md").write_text("Wrong project", encoding="utf-8")
+        source = Path(__file__).resolve().parents[1] / "FEEDBACK.md"
+        guide = source.read_text(encoding="utf-8")
+        feedback = run(cli, "feedback")
+        _check(
+            feedback.stdout == f"pkcs11-check {dist.version}\n\n{guide}" and not feedback.stderr,
+            "The installed feedback command must print the version and bundled guide.",
+        )
 
         def nodes(*options: str) -> set[str]:
             output = run(cli, "profile", *options, "--list").stdout
