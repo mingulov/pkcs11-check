@@ -46,6 +46,7 @@ COMMANDS = (
     "evidence-admit",
     "evidence-compare",
     "version",
+    "feedback",
 )
 
 _HEAVY_PACKAGES = (
@@ -120,10 +121,20 @@ def _command_modules(modules: set[str]) -> list[str]:
         (("--version",), 0),
         (("version",), 0),
         (("version", "--help"), 0),
+        (("feedback",), 0),
         (("no-such-command",), 2),
         (("--no-such-option",), 2),
     ],
-    ids=["bare", "help", "version-option", "version", "version-help", "unknown", "bad-option"],
+    ids=[
+        "bare",
+        "help",
+        "version-option",
+        "version",
+        "version-help",
+        "feedback",
+        "unknown",
+        "bad-option",
+    ],
 )
 def test_startup_paths_load_no_command_module(args: tuple[str, ...], expected_code: int) -> None:
     code, modules, output = _run_probe(args)

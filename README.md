@@ -19,6 +19,7 @@ reference? What changed since the last release?
 [Developer Guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/developer-guide.md)
 | [Try it with SoftHSM2](https://github.com/mingulov/pkcs11-check/blob/main/docs/getting-started-softhsm2.md)
 | [Read a report](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md)
+| [Feedback & bug reports](https://github.com/mingulov/pkcs11-check/blob/main/FEEDBACK.md)
 
 ## Who it's for
 

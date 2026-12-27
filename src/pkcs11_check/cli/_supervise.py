@@ -90,6 +90,12 @@ def _call(app: Callable[[], Any]) -> None:
             for line in (f"Error: {exc}", *getattr(exc, "__notes__", ())):
                 console.print(line, markup=False, highlight=False, soft_wrap=True)
         raise SystemExit(1) from None
+    except Exception as exc:
+        # Preserve the traceback. Exit codes and module crashes never pass through here.
+        exc.add_note(
+            "Unexpected CLI error. Run 'pkcs11-check feedback' for reporting instructions."
+        )
+        raise
 
 
 @contextlib.contextmanager
