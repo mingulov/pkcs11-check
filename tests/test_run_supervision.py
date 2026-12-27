@@ -73,6 +73,7 @@ def _run(folder: Path, body: str, *args: str) -> subprocess.CompletedProcess[str
 
 def _json(folder: Path, body: str, *args: str) -> tuple[int, dict[str, Any]]:
     done = _run(folder, body, "-o", "json", "--output-file", "out/results.json", *args)
+    assert "pkcs11-check feedback" not in done.stderr
     path = folder / "out" / "results.json"
     assert path.exists(), done.stderr
     return done.returncode, json.loads(path.read_text(encoding="utf-8"))
