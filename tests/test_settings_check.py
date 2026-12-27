@@ -609,6 +609,42 @@ def test_a_folder_is_no_report_file(
     assert not provider.runs
 
 
+@pytest.mark.parametrize("option", ["--output-file", "--junit-file", "--state-file"])
+@pytest.mark.parametrize(
+    "file", ["m.so", "off.txt", "pkcs11_check.toml", "workers.toml", "cases.toml", "test_own.py"]
+)
+def test_no_output_goes_over_a_file_that_the_run_reads(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, option: str, file: str
+) -> None:
+    """One wrong name must not cost the user the module or a list."""
+    texts = {
+        "m.so": "",
+        "off.txt": "a::b\n",
+        "pkcs11_check.toml": "slot = 0\n",
+        "workers.toml": "[[targets]]\nid = 'a'\nslot = 0\nindependent = true\n",
+        "cases.toml": "version = 1\n",
+        "test_own.py": "def test_a(): pass\n",
+    }
+    for name, text in texts.items():
+        Path(name).write_text(text, encoding="utf-8")
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", "off.txt")
+    inputs = {
+        "workers.toml": ("--worker-config", "workers.toml"),
+        "cases.toml": ("--expected-failures", "cases.toml"),
+    }
+    result = _call(
+        "test",
+        *(() if option == "--output-file" else ("--output-file", "r.json")),
+        *("test_own.py::test_a", "--output", "json", "--isolation", "file"),
+        *(option, f"./{file}", *inputs.get(file, ())),
+    )
+    assert result.exit_code == 2, result.output
+    (error,) = _errors(result.output)
+    assert option in error and "would overwrite" in error and file in error
+    assert Path(file).read_text(encoding="utf-8") == texts[file]
+    assert not provider.runs
+
+
 @pytest.mark.parametrize("arguments", [(), ("--output-file", ""), ("--output", "rich")])
 def test_a_run_without_a_report_goes_on(provider: _Provider, arguments: tuple[str, ...]) -> None:
     assert _call("test", "--isolation", "file", *arguments).exit_code == 0

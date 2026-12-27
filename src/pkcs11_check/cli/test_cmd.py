@@ -395,6 +395,17 @@ def _check_report_files(
     raise ConfigurationError(text)
 
 
+def _keep_inputs(
+    outputs: Mapping[str, str | Path | None], inputs: Iterable[tuple[str, str | Path | None]]
+) -> None:
+    """Refuse an output with the name of a file that the run reads: that file would be lost."""
+    read = [(name, Path(each)) for name, each in inputs if each]
+    for option, output in outputs.items():
+        for name, path in read:
+            if output and _same_file(Path(output), path):
+                raise ConfigurationError(f"{option} would overwrite {name}, which is {path}")
+
+
 def _say_if_reads_are_not_seen(watch_memory: bool) -> None:
     """At the end of the run: this system cannot do what the setting asks for."""
     if watch_memory and (why := forbidden_pages.why_not()):
@@ -5946,6 +5957,24 @@ def test_command(
         settings = load_config(module, **options)
         recover_cmd = _recovery_command(ctx, recover_mode, recover_cmd)
         _check_report_files(ctx, output, output_file, junit_file)
+        _keep_inputs(
+            {
+                "--output-file": output_file,
+                "--junit-file": junit_file,
+                "--state-file": settings.state_file,
+                "--policy-file": settings.policy_file,
+            },
+            (
+                ("--module", module),
+                ("the list of disabled tests", settings.disabled_tests_file),
+                ("the settings", TOML_FILENAME),
+                ("--worker-config", worker_config),
+                ("--expected-failures", expected_failures),
+                ("--selection-manifest", selection_manifest),
+                ("--shard-plan", shard_plan),
+                *(("a test file", target.partition("::")[0]) for target in targets or ()),
+            ),
+        )
         if not ignore_disabled_tests:
             _check_disabled_file(settings.disabled_tests_file)
     except ConfigurationError as exc:
