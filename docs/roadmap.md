@@ -23,9 +23,10 @@ behavior is documented in the README and the rest of `docs/`.
   how many conditions of the return-code tables a run checked. Recording each
   condition where a test evaluates it would replace the estimate with a count.
 
-- *More call statistics.* The call counters already count calls, return values
-  and mechanisms. Under consideration: key types and sizes, output lengths,
-  sessions, threads and timing (issue #87). No secrets, handles or labels would
+- *More call statistics.* The call counters count calls, return values and
+  mechanisms, and `processes.jsonl` has processes, times, threads and sessions.
+  Under consideration: key types and sizes, how often a key is used, and
+  lengths for each mechanism (issue #87). No secrets, handles or labels would
   be recorded.
 
 - *The token in `results.json`.* The file names the module, its version and the

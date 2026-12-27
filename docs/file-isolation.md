@@ -117,8 +117,8 @@ add; run them on their own with another `--state-file` and `--output-file`.
 > copy of any report you need.
 
 Fresh non-resume runs reset the state and remove the state-specific report-record shards, known
-`report.jsonl`, configured output, `quality.json` beside the output, and `coverage.json`/
-`provisioning.json` beside `report.jsonl` before starting, so prior-generation evidence cannot
+`report.jsonl`, configured output, `quality.json` and `processes.jsonl` beside the output, and
+`coverage.json`/`provisioning.json` beside `report.jsonl` before starting, so prior-generation evidence cannot
 appear current.
 
 When an isolated attempt writes a report log, normal collected pytest exits `0`, `1`, and `5`

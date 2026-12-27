@@ -140,6 +140,11 @@ def test_the_calls_of_every_look_at_a_target_are_counted(
     # At the start and at the end for each target, and after a failed file that was not the last.
     assert len(started) in (4, 5)
     assert counted["complete"] is True
+    lines = (attempt / "processes.jsonl").read_text(encoding="utf-8").splitlines()
+    rows = {row["pid"]: row for row in map(json.loads, lines)}
+    assert set(started) <= set(rows) and all(
+        row["end"] == {"exit_code": 0} for row in rows.values()
+    )
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ from ctypes import byref, c_void_p, cast
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core._jsonl_append import JsonlAppender
 from pkcs11_check.core.call_counters import current_bucket, record_call, record_return
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
@@ -840,7 +841,9 @@ class RawPKCS11:
 
         bucket = current_bucket()
         record_call("C_GetInterface", bucket=bucket, module=self._module_id)
-        rv = int(get_interface(None, version_ptr, byref(interface_ptr), 0))
+        process_log.note_module(self._module_id)
+        wanted = (None, version_ptr, byref(interface_ptr), 0)
+        rv = int(process_log.call("C_GetInterface", get_interface, wanted))
         record_return("C_GetInterface", rv, bucket=bucket, module=self._module_id)
         requested_interface = self._version_string(version) if version is not None else "auto"
         if rv != _CKR_OK_INT:
@@ -992,7 +995,8 @@ class RawPKCS11:
         fn_list_ptr = CK_FUNCTION_LIST_PTR()
         bucket = current_bucket()
         record_call("C_GetFunctionList", bucket=bucket, module=self._module_id)
-        rv = get_function_list(byref(fn_list_ptr))
+        process_log.note_module(self._module_id)
+        rv = process_log.call("C_GetFunctionList", get_function_list, (byref(fn_list_ptr),))
         record_return("C_GetFunctionList", int(rv), bucket=bucket, module=self._module_id)
         if rv != CKR_OK:
             raise RuntimeError(f"C_GetFunctionList failed: 0x{rv:08x}")

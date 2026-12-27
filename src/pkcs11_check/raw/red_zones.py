@@ -51,6 +51,8 @@ from sys import byteorder
 from typing import Any, Literal, NamedTuple
 from zlib import crc32
 
+from pkcs11_check.core import process_log
+
 from . import forbidden_pages, metadata_std, operations, types_std
 from .forbidden_pages import Hit, Lent, Region
 from .pointer_fields import POINTER, ULONG, PointerField, pointer_fields
@@ -772,18 +774,19 @@ def call(name: str, function: Any, args: tuple[Any, ...], mechanism: int | None)
     plan = _PLANS.get(name)
     # Something else than a function of a library is a stand-in of a unit test.
     if plan is None or not isinstance(function, _Function) or len(args) != plan.size:
-        return int(function(*args))
+        return int(process_log.call(name, function, args))
     is_plain = mechanism in _PLAIN_MECHANISMS or not plan.has_mechanism
     is_plain = is_plain or args[plan.parameter or 0] is None
     if name in operations.STARTS and not is_plain:
         _state.unusual.add((_number(args[0]), name))
     if why := plan.why_not or ("" if is_plain else "mechanism") or _why_not(name, args):
         _state.left_out[name, why] += 1
-        rv = int(function(*args))
+        rv = int(process_log.run(name, function, args, mechanism))
     else:
         rv = _call(name, function, args, mechanism, plan)
     if rv == _OK and name in _CHANGES_A_SESSION:
         _follow(name, args, is_plain)
+    process_log.follow(name, args, rv)
     return rv
 
 
@@ -1050,7 +1053,7 @@ def _call(
         this.look_at(plan)
     except _NotPlainError as error:
         this.leave_out(str(error))
-        return int(function(*args))
+        return int(process_log.run(name, function, args, mechanism))
     given = list(args)
     inputs = _Inputs.of(this, mechanism, plan, given) if _state.watches_pages else None
     if _state.fills_outputs:
@@ -1062,7 +1065,7 @@ def _call(
             given[place] = _pointer(plan.targets[place], arena.base + copy.start)
         if this.attributes is not None:
             given[this.attributes.place] = this.attributes.point_to_copies(arena)
-    rv = int(function(*given))
+    rv = int(process_log.run(name, function, given, mechanism))
     found: list[_Found] = []
     _compare(this.same, found)
     if inputs is not None:

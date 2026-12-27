@@ -168,6 +168,8 @@ That writes into `./reports/`:
 - **`results.refused.json`** - instead of `results.json`, when a resumed
   run is refused as another provider's state (the prior summary is kept)
 - **`quality.json`** - derived run-quality findings and warnings, not a per-test log
+- **`processes.jsonl`** - one line for each process that called the module: how it
+  ended, its calls with their times, threads, sessions and logins
 - **`coverage.json`** - mechanism coverage, only when the run collected
   coverage data (absent otherwise, not an empty file)
 
@@ -225,7 +227,7 @@ directory:
   suites using those plugins ran
 
 With `--output json` the machine-readable `results.json`, `report.jsonl`,
-and `quality.json` land next to `--output-file` instead of the system temp
+`processes.jsonl` and `quality.json` land next to `--output-file` instead of the system temp
 dir (default file name `pkcs11-check-results.json` in the current
 directory), plus `coverage.json` and `provisioning.json` (how keys got into the
 token) only when the run collected this data.
@@ -240,8 +242,9 @@ report.jsonl
 coverage.json
 quality.json
 provisioning.json
+processes.jsonl
 *.json.lock
-report.jsonl.lock
+*.jsonl.lock
 .benchmarks/
 .hypothesis/
 ```

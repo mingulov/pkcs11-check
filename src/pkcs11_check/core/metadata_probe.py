@@ -48,6 +48,7 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
     retain_child_snapshot,
 )
+from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.types_std import CK_INFO, CKR_OK
 
@@ -280,6 +281,7 @@ def run_metadata_child(
     def _retain(
         status: str, reason: str | None, *, returncode: int | None, timed_out: bool
     ) -> None:
+        note_end_of(process)
         if counters is None:
             return
         retain_child_snapshot(

@@ -56,6 +56,7 @@ from typing import Any
 
 from pkcs11_check.core.call_counters import note_lost_probe
 from pkcs11_check.core.child_output import child_output
+from pkcs11_check.core.process_log import note_end, note_end_of
 from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
@@ -238,6 +239,8 @@ def _fork_after_initialize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             os.environ[GRANDCHILD_COVERAGE_ENV] = _prev_gcov
         try:
             disposition, value = _wait_child_bounded(pid, _FORK_CHILD_TIMEOUT_S)
+            killed = -(value or signal.SIGKILL)
+            note_end(pid, value if disposition == "exit" else killed)
             # Fold the fork child's gcov delta; a child whose counters
             # never arrived (crash/timeout/corrupt) counts one lost probe
             # (fw#73), as before.
@@ -519,6 +522,7 @@ def _session_object_isolation(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     if err:
         print(err, file=sys.stderr, end="")
     child_rc = proc.returncode
+    note_end_of(proc)
     if timed_out:
         print("CHILD_TIMEOUT", flush=True)
     elif child_rc is not None and child_rc < 0:

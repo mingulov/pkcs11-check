@@ -32,6 +32,7 @@ from pkcs11_check.core._counters_durability import (
     read_json_file,
 )
 from pkcs11_check.core.call_counters import ingest_child_evidence, note_lost_probe
+from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.raw import red_zones
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_MEMORY,
@@ -155,6 +156,7 @@ class RealProcess:
         ended_by_itself = self._process.poll() is not None
         self._process.kill()
         self._process.wait()
+        note_end_of(self._process)
         assert self._process.stdin is not None
         self._process.stdin.close()
         self._listener.join(timeout=5.0)
