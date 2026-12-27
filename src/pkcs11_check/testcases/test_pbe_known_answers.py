@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from pkcs11_check.raw.pack_mechanisms import mech_pbe, mech_pbkdf2
 from pkcs11_check.raw.recipes import destroy_quietly, gen_secret_key
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EXTRACTABLE,
@@ -44,9 +45,10 @@ from pkcs11_check.raw.types_std import (
     CKP_PKCS5_PBKD2_HMAC_SHA256,
     CKP_PKCS5_PBKD2_HMAC_SHA512_224,
     CKP_PKCS5_PBKD2_HMAC_SHA512_256,
+    CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._known_answers import check_key_value, without_an_answer
-from pkcs11_check.testcases.conftest import assert_correct
+from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
 
 pytestmark = pytest.mark.kat
 
@@ -215,17 +217,11 @@ PBKDF2_CASES: tuple[tuple[int, hashes.HashAlgorithm], ...] = (
 )
 
 
-@pytest.mark.parametrize(
-    ("prf", "hash_alg"), PBKDF2_CASES, ids=[_name(prf) for prf, _ in PBKDF2_CASES]
-)
-def test_pbkdf2(p11_module_session: Any, prf: int, hash_alg: hashes.HashAlgorithm) -> None:
-    """The key is longer than each of the hashes, so it needs a second block."""
-    rs = p11_module_session
+def _pbkdf2_key(rs: Any, prf: int, iterations: int, size: int) -> int:
     if not rs.has_mechanism("PKCS5_PBKD2"):
         pytest.skip("CKM_PKCS5_PBKD2 not supported")
-    size = 72
     parameter = mech_pbkdf2(
-        CKM_PKCS5_PBKD2, salt=SALT, iterations=ITERATIONS, prf=prf, password=PASSWORD
+        CKM_PKCS5_PBKD2, salt=SALT, iterations=iterations, prf=prf, password=PASSWORD
     )
     attrs = {
         CKA_CLASS: CKO_SECRET_KEY,
@@ -235,8 +231,18 @@ def test_pbkdf2(p11_module_session: Any, prf: int, hash_alg: hashes.HashAlgorith
         CKA_SENSITIVE: False,
         CKA_EXTRACTABLE: True,
     }
+    return gen_secret_key(rs.raw, rs.sh, parameter, attrs)
+
+
+@pytest.mark.parametrize(
+    ("prf", "hash_alg"), PBKDF2_CASES, ids=[_name(prf) for prf, _ in PBKDF2_CASES]
+)
+def test_pbkdf2(p11_module_session: Any, prf: int, hash_alg: hashes.HashAlgorithm) -> None:
+    """The key is longer than each of the hashes, so it needs a second block."""
+    rs = p11_module_session
+    size = 72
     with without_an_answer(f"CKM_PKCS5_PBKD2 with {prf}"):
-        handle = gen_secret_key(rs.raw, rs.sh, parameter, attrs)
+        handle = _pbkdf2_key(rs, prf, ITERATIONS, size)
     try:
         check_key_value(
             rs,
@@ -249,3 +255,23 @@ def test_pbkdf2(p11_module_session: Any, prf: int, hash_alg: hashes.HashAlgorith
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, handle)
+
+
+def test_pbkdf2_without_an_iteration(p11_module_session: Any) -> None:
+    """RFC 8018, section 5.2: the iteration count is "a positive integer". Zero makes no key."""
+    rs = p11_module_session
+    prf = CKP_PKCS5_PBKD2_HMAC_SHA256
+    with without_an_answer("CKM_PKCS5_PBKD2"):
+        destroy_quietly(rs.raw, rs.sh, _pbkdf2_key(rs, prf, ITERATIONS, 32))
+    refusal = None
+    try:
+        destroy_quietly(rs.raw, rs.sh, _pbkdf2_key(rs, prf, 0, 32))
+    except CkrAssertionError as exc:
+        refusal = exc
+    reject_or_classify(
+        refusal,
+        (CKR_MECHANISM_PARAM_INVALID,),
+        label="CKM_PKCS5_PBKD2 with zero iterations",
+        operation="C_GenerateKey",
+        mechanism="CKM_PKCS5_PBKD2",
+    )

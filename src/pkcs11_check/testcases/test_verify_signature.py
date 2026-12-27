@@ -27,6 +27,8 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
+    CKR_OPERATION_CANCEL_FAILED,
+    CKR_OPERATION_NOT_INITIALIZED,
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._genuine_step import step_accepted
@@ -37,7 +39,9 @@ from pkcs11_check.testcases._signature_policy import (
     SIGNATURE_REJECT_RVS,
 )
 from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases._verify_signature_operation import START, start, verify
 from pkcs11_check.testcases.conftest import (
+    classify_lifecycle_effect,
     classify_negative_rv,
     skip_unless_mechanism,
     skip_unless_mechanism_flag,
@@ -123,6 +127,44 @@ class TestVerifySignatureRoundtrip:
                     return
             rv = rs.raw.C_VerifySignatureFinal(rs.sh)
             step_accepted(rs, rv, "C_VerifySignatureFinal", CKM_SHA256_RSA_PKCS, what)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
+    @pytest.mark.needs_function("C_SessionCancel")
+    def test_session_cancel_ends_it(self, p11_raw_session: Any) -> None:
+        """v3.2, 5.6.5: CKF_VERIFY names this operation too. Nothing is left to verify with."""
+        rs = p11_raw_session
+        self._skip_unless_available(rs, CKM_SHA256_RSA_PKCS)
+        skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
+        pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048, usage=RSAUsage.SIGN)
+        try:
+            data = b"cancelled before the data"
+            sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
+            rv = start(rs.raw, rs.sh, mech_simple(CKM_SHA256_RSA_PKCS), pub, sig)
+            if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                skip_without_function(rs, START, CKM_SHA256_RSA_PKCS, CKF_VERIFY)
+            if not step_accepted(rs, rv, START, CKM_SHA256_RSA_PKCS, "a genuine signature"):
+                return
+            cancelled = int(rs.raw.C_SessionCancel(rs.sh, int(CKF_VERIFY)))
+            after = verify(rs.raw, rs.sh, data)
+            if cancelled == CKR_FUNCTION_NOT_SUPPORTED:
+                pytest.skip("C_SessionCancel returns CKR_FUNCTION_NOT_SUPPORTED")
+            label = "C_SessionCancel(CKF_VERIFY) after C_VerifySignatureInit"
+            if cancelled != CKR_OK:
+                classify_negative_rv(
+                    cancelled,
+                    (CKR_OPERATION_CANCEL_FAILED,),
+                    label=label,
+                    operation="C_SessionCancel",
+                )
+                return
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=after != CKR_OPERATION_NOT_INITIALIZED,
+                label=f"{label}: C_VerifySignature after it returned {ckr_name(after)}",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

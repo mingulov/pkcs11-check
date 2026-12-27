@@ -570,11 +570,10 @@ class TestTemplateConstraintAttributes:
             pytest.skip("CKM_AES_KEY_WRAP not supported")
 
         allowed_label = b"pkcs11-check-wrap-template-allowed"
-        denied_label = b"pkcs11-check-wrap-template-denied"
         nested_template = template(attr_bytes(CKA_LABEL, allowed_label))
         wrapping_key = CK_OBJECT_HANDLE(0)
         allowed_target = 0
-        denied_target = 0
+        denied_targets: list[int] = []  # another label, and an empty one
         try:
             rv, wrapping_key.value = ask_for_aes_key(
                 rs.raw,
@@ -632,16 +631,19 @@ class TestTemplateConstraintAttributes:
                 },
                 purpose="CKA_WRAP_TEMPLATE matching target setup",
             )
-            denied_target = gen_aes_key_or_xfail(
-                rs,
-                128,
-                attrs={
-                    CKA_EXTRACTABLE: True,
-                    CKA_TOKEN: False,
-                    CKA_LABEL: denied_label,
-                },
-                purpose="CKA_WRAP_TEMPLATE violating target setup",
-            )
+            for label in (b"pkcs11-check-wrap-template-denied", b""):
+                denied_targets.append(
+                    gen_aes_key_or_xfail(
+                        rs,
+                        128,
+                        attrs={
+                            CKA_EXTRACTABLE: True,
+                            CKA_TOKEN: False,
+                            CKA_LABEL: label,
+                        },
+                        purpose="CKA_WRAP_TEMPLATE violating target setup",
+                    )
+                )
 
             wrap_mech = mech_simple(CKM_AES_KEY_WRAP)
             allowed_len = c_ulong(0)
@@ -660,21 +662,25 @@ class TestTemplateConstraintAttributes:
                     label="CKM_AES_KEY_WRAP:C_WrapKey (matching template)",
                 )
 
-            rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, denied_target)
-            if rv == CKR_OK:
-                classify_policy_enforcement(
-                    claimed=claimed,
-                    violated=True,
-                    label="CKA_WRAP_TEMPLATE target-attribute enforcement",
-                )
-            else:
-                classify_negative_rv(
-                    rv,
-                    _WRAP_TEMPLATE_ENFORCEMENT_RVS,
-                    label="C_WrapKey target violating CKA_WRAP_TEMPLATE",
-                )
+            answers = [
+                (wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, target), name)
+                for target, name in zip(denied_targets, ("", " (an empty label)"), strict=True)
+            ]
+            for rv, name in sorted(answers, key=lambda answer: answer[0] != CKR_OK):
+                if rv == CKR_OK:
+                    classify_policy_enforcement(
+                        claimed=claimed,
+                        violated=True,
+                        label=f"CKA_WRAP_TEMPLATE target-attribute enforcement{name}",
+                    )
+                else:
+                    classify_negative_rv(
+                        rv,
+                        _WRAP_TEMPLATE_ENFORCEMENT_RVS,
+                        label=f"C_WrapKey target violating CKA_WRAP_TEMPLATE{name}",
+                    )
         finally:
-            for handle in (denied_target, allowed_target, wrapping_key.value):
+            for handle in (*denied_targets, allowed_target, wrapping_key.value):
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
 
