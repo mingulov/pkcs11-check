@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     assert_correct,
@@ -481,7 +482,9 @@ def _check_hkdf_salt_key_readback(rs: Any, salt_key: int, supplied: bytes) -> No
         )
 
 
-def _hkdf_derive(rs: Any, base_key: int, salt: bytes, info: bytes) -> int:
+def _hkdf_derive(
+    rs: Any, base_key: int, salt: bytes, info: bytes, *, hash_mech: int = CKM_SHA256
+) -> int:
     """Derive a GENERIC_SECRET key via HKDF."""
     return derive_key(
         rs.raw,
@@ -498,7 +501,7 @@ def _hkdf_derive(rs: Any, base_key: int, salt: bytes, info: bytes) -> int:
         },
         mech_param=mech_hkdf(
             CKM_HKDF_DERIVE,
-            hash_mech=CKM_SHA256,
+            hash_mech=hash_mech,
             extract=True,
             expand=True,
             salt=salt,
@@ -968,3 +971,64 @@ class TestHKDFData:
             destroy_quietly(rs.raw, rs.sh, base_key)
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)
+
+
+def test_hkdf_derive_hmac_prf_rejected(p11_raw_session: Any) -> None:
+    """The PRF of CKM_HKDF_DERIVE is named by its hash (v3.2 section 6.62.2), not by an HMAC.
+
+    The standard does not say that the module must look at it, so one that takes the HMAC for
+    its hash only deviates. Another value is wrong.
+    """
+    rs = p11_raw_session
+    if not rs.has_mechanism("HKDF_DERIVE"):
+        pytest.skip("CKM_HKDF_DERIVE not supported")
+    salt, info, mechanism = b"salt-value", b"info-value", "CKM_HKDF_DERIVE"
+    label = f"{mechanism} C_DeriveKey with HMAC prf"
+    base_key, derived = _create_base_key(rs), 0
+
+    def derive(hash_mech: int) -> int:
+        nonlocal derived
+        try:
+            key = _hkdf_derive(rs, base_key, salt, info, hash_mech=hash_mech)
+        except CkrAssertionError as exc:
+            return exc.rv
+        if derived:
+            destroy_quietly(rs.raw, rs.sh, derived)
+        derived = key
+        return int(CKR_OK)
+
+    try:
+        judge_valid_start(rs, derive(CKM_SHA256), "C_DeriveKey", CKM_HKDF_DERIVE)
+        rv = derive(CKM_SHA256_HMAC)
+        if rv != CKR_OK:
+            classify_negative_rv(
+                rv,
+                (CKR_MECHANISM_PARAM_INVALID,),
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=mechanism,
+            )
+            return
+        attrs = read_attributes(rs.raw, rs.sh, derived, [CKA_VALUE])
+        value = attr_or_record(attrs, CKA_VALUE, label=label, reason="not_operational")
+        if value is not MISSING_ATTRIBUTE:
+            assert_correct(
+                actual=value,
+                expected=_hkdf_oracle(
+                    hash_mech=CKM_SHA256, ikm=_hkdf_base_ikm(), salt=salt, info=info, length=32
+                ),
+                label=label,
+                operation="C_DeriveKey",
+                mechanism=mechanism,
+            )
+        xfail_as(
+            "honest_deviation",
+            label=label,
+            operation="C_DeriveKey",
+            mechanism=mechanism,
+            summary=f"{label}: accepted, and taken for its hash",
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, base_key)
+        if derived:
+            destroy_quietly(rs.raw, rs.sh, derived)
