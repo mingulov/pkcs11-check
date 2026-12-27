@@ -18,11 +18,15 @@ init/update/final as individually callable Python steps for digest.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import (
     Classification,
@@ -30,19 +34,48 @@ from pkcs11_check.classification import (
     fail_as,
     raise_for_record,
     record,
+    xfail_as,
+)
+from pkcs11_check.raw.der import ecdsa_sig_p1363_to_der
+from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    output_bytes,
+    save_operation_state,
+    to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import (
+    CkrAssertionError,
     ckr_name,
     is_standard_ckr,
     is_undefined_ckr,
     is_vendor_defined_ckr,
 )
-from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKF_SIGN,
+    CKM_ECDSA_SHA256,
+    CKM_SHA256,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKR_STATE_UNSAVEABLE,
+)
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases.ckr._ckr_spec import CKR_STATE, assert_ckr
+from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    gen_aes_key_or_xfail,
+    gen_nist_keypair_or_xfail,
+    skip_unless_mechanism_flag,
+)
 
 pytestmark = pytest.mark.operation_state
 
@@ -813,10 +846,7 @@ class TestGetOperationStateAPI:
         undefined RV are fail. Only a missing function pointer or
         CKR_FUNCTION_NOT_SUPPORTED is a capability skip.
         """
-        import ctypes
-
         from pkcs11_check.raw.types_std import (
-            CKR_FUNCTION_NOT_SUPPORTED,
             CKR_OPERATION_NOT_INITIALIZED,
         )
 
@@ -841,13 +871,9 @@ class TestGetOperationStateAPI:
         Spec Sec.5.6.6: the token must return CKR_SAVED_STATE_INVALID if
         the supplied state blob is unrecognisable.
         """
-        import ctypes
-
         from pkcs11_check.raw.types_std import (
             CKR_ARGUMENTS_BAD,
-            CKR_FUNCTION_NOT_SUPPORTED,
             CKR_SAVED_STATE_INVALID,
-            CKR_STATE_UNSAVEABLE,
         )
 
         rs = p11_raw_session
@@ -1219,3 +1245,133 @@ class TestEncryptStateRoundTrip:
             operation="C_SetOperationState",
             mechanism="CKM_AES_CBC",
         )
+
+
+# ---------------------------------------------------------------------------
+# Tests: the key arguments of C_SetOperationState, in this process
+# ---------------------------------------------------------------------------
+
+
+def _step(rv: int, function: str, mechanism: str) -> None:
+    """End the test if a valid step before the restore was refused."""
+    if rv == CKR_OK:
+        return
+    label = f"{function} of the operation to save ({mechanism})"
+    classify_rv_validity_or_none(rv, label=label, operation=function, mechanism=mechanism)
+    xfail_as(
+        "not_operational",
+        label=label,
+        operation=function,
+        mechanism=mechanism,
+        expected=CKR_OK,
+        actual=rv,
+    )
+
+
+def _saved_state(rs: Any, mechanism: str) -> bytes:
+    """The state of the active operation; a token that saves none skips the test."""
+    try:
+        return save_operation_state(rs.raw, rs.sh)
+    except CkrAssertionError as exc:
+        if exc.rv in (CKR_STATE_UNSAVEABLE, CKR_FUNCTION_NOT_SUPPORTED):
+            pytest.skip(f"the state of {mechanism} is not saved: {ckr_name(exc.rv)}")
+        _step(exc.rv, "C_GetOperationState", mechanism)
+        raise
+
+
+def _restore(rs: Any, state: bytes, encryption_key: int = 0, authentication_key: int = 0) -> int:
+    buffer = to_ubyte_buf(state)
+    return int(
+        rs.raw.C_SetOperationState(rs.sh, buffer, len(state), encryption_key, authentication_key)
+    )
+
+
+class TestKeyOfARestoredState:
+    """PKCS#11 v3.2, C_SetOperationState: which key belongs to which state."""
+
+    def test_digest_state_with_a_key(self, p11_raw_session: Any) -> None:
+        """A digest has no key: "If an irrelevant key is supplied", CKR_KEY_NOT_NEEDED."""
+        rs = p11_raw_session
+        _skip_missing_mechanisms(rs, ("SHA256",))
+        _skip_missing_functions(rs, ("C_GetOperationState", "C_SetOperationState"))
+        key = gen_aes_key_or_xfail(rs, 128, purpose="a key that the state does not need")
+        part = to_ubyte_buf(_SAME_SESSION_PART1)
+        mech = mech_simple(CKM_SHA256)
+        try:
+            _step(rs.raw.C_DigestInit(rs.sh, mech.byref()), "C_DigestInit", "CKM_SHA256")
+            _step(rs.raw.C_DigestUpdate(rs.sh, part, len(part)), "C_DigestUpdate", "CKM_SHA256")
+            state = _saved_state(rs, "CKM_SHA256")
+            _step(_restore(rs, state), "C_SetOperationState", "CKM_SHA256")
+            rv = _restore(rs, state, encryption_key=key)
+            assert_ckr(CKR_STATE["set_state_key_not_needed"], rv, strict=False)
+        finally:
+            rs.raw.C_DigestFinal(rs.sh, (ctypes.c_ubyte * 32)(), ctypes.byref(CK_ULONG(32)))
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    def test_signature_state_goes_on(self, p11_raw_session: Any) -> None:
+        """An ECDSA-SHA256 state that was restored with CKR_OK gives a signature of all data."""
+        rs = p11_raw_session
+        name = "CKM_ECDSA_SHA256"
+        skip_unless_mechanism_flag(rs, CKM_ECDSA_SHA256, CKF_SIGN)
+        _skip_missing_functions(rs, ("C_GetOperationState", "C_SetOperationState"))
+        public, private = gen_nist_keypair_or_xfail(rs, needs=KeyUse.SIGN)
+        curve = nist_curve(public)
+        signature = (ctypes.c_ubyte * (2 * curve.size))()
+        length = CK_ULONG(len(signature))
+        active = False
+        mech = mech_simple(CKM_ECDSA_SHA256)
+
+        def update(data: bytes) -> int:
+            return int(rs.raw.C_SignUpdate(rs.sh, to_ubyte_buf(data), len(data)))
+
+        try:
+            host_key = read_ec_public_key_or_xfail(rs, public, curve.host)
+            rv = rs.raw.C_SignInit(rs.sh, mech.byref(), private)
+            judge_valid_start(rs, rv, "C_SignInit", CKM_ECDSA_SHA256)
+            active = True
+            _step(update(_SAME_SESSION_PART1), "C_SignUpdate", name)
+            state = _saved_state(rs, name)
+            # A restore that does nothing shows in the result.
+            _step(update(b"discarded by the restore"), "C_SignUpdate", name)
+            rv = _restore(rs, state, authentication_key=private)
+            _step(rv, "C_SetOperationState", name)
+            function, rv = "C_SignUpdate", update(_SAME_SESSION_PART2)
+            if rv == CKR_OK:
+                function = "C_SignFinal"
+                rv = int(rs.raw.C_SignFinal(rs.sh, signature, ctypes.byref(length)))
+                active = rv == CKR_BUFFER_TOO_SMALL
+            if rv != CKR_OK:
+                fail_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label=f"{name}: state restored with CKR_OK",
+                    operation=function,
+                    mechanism=name,
+                    expected=CKR_OK,
+                    actual=rv,
+                    summary=f"{name}: C_SetOperationState returned CKR_OK, but {function} then "
+                    f"returned {ckr_name(rv)}",
+                )
+            made = output_bytes("C_SignFinal", signature, length.value)
+            try:
+                host_key.verify(
+                    ecdsa_sig_p1363_to_der(made),
+                    _SAME_SESSION_PART1 + _SAME_SESSION_PART2,
+                    ec.ECDSA(hashes.SHA256()),
+                )
+            except (InvalidSignature, ValueError):
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=f"{name}: signature from a restored state",
+                    operation="C_SignFinal",
+                    mechanism=name,
+                    summary=f"{name}: the signature after C_SetOperationState is not one of the "
+                    "data before and after the saved state",
+                )
+        finally:
+            if active:
+                length = CK_ULONG(len(signature))
+                rs.raw.C_SignFinal(rs.sh, signature, ctypes.byref(length))
+            destroy_quietly(rs.raw, rs.sh, public)
+            destroy_quietly(rs.raw, rs.sh, private)
