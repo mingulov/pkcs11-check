@@ -121,11 +121,13 @@ def _wrong_type(mechanism: int, fault: str = "") -> _Module:
     return module
 
 
-@pytest.mark.parametrize("mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION])
+@pytest.mark.parametrize(
+    "mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION, ck.CKM_HKDF_DERIVE]
+)
 def test_an_ec_private_key_is_the_wrong_one_for_these(
     monkeypatch: pytest.MonkeyPatch, mechanism: int
 ) -> None:
-    """Any secret key will do for them, but a private key is none."""
+    """A private key is no secret key, whichever of those they take."""
 
     def pair(rs: Any, **_kwargs: Any) -> tuple[int, int]:
         for handle in (1, 2):

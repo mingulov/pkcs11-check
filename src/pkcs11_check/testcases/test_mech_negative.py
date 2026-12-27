@@ -34,7 +34,7 @@ from pkcs11_check.raw.pack import (
     mech_ulong,
     template,
 )
-from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_data
 from pkcs11_check.raw.recipes import (
     create_object,
     cut_short,
@@ -92,7 +92,9 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA,
     CKM_EDDSA,
     CKM_GENERIC_SECRET_KEY_GEN,
+    CKM_HKDF_DERIVE,
     CKM_RSA_PKCS,
+    CKM_SHA256,
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
     CKO_DATA,
@@ -311,6 +313,8 @@ def _derive_negative_param_or_skip(
     if entry.mech_name.endswith("_ECB_ENCRYPT_DATA"):
         # One block of the largest block size, a multiple of the 8-byte DES block too.
         return mech_string_data(CKM(mech_id), b"derive__test__01"), []
+    if mech_id == CKM_HKDF_DERIVE:
+        return mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256, salt=b"salt", info=b"info"), []
     pytest.skip(f"{entry.mech_name}: registry derive negative needs dedicated params")
 
 
@@ -1015,12 +1019,13 @@ class TestWrongKeyType:
     ) -> None:
         """Registry-driven wrong-key-type check for advertised derive mechanisms.
 
-        A mechanism that derives from any secret key gets an EC private key instead.
+        A mechanism that derives from any secret key gets an EC private key instead, and so
+        does HKDF: no module has a reason to take that one.
         """
         rs = p11_raw_session
         entry = mech_derive_entry
         _skip_if_not_secret_key_registry_case(entry)
-        any_secret_key = entry.mech_id in DERIVES_FROM_ANY_SECRET_KEY
+        needs_private_key = entry.mech_id in {*DERIVES_FROM_ANY_SECRET_KEY, int(CKM_HKDF_DERIVE)}
 
         base_key = 0
         derived_key = 0
@@ -1028,7 +1033,7 @@ class TestWrongKeyType:
         label = f"{entry.mech_name} derive with wrong key type"
         try:
             mech_param, param_handles = _derive_negative_param_or_skip(rs, entry)
-            if any_secret_key:
+            if needs_private_key:
                 public_key, base_key = gen_nist_keypair_or_xfail(
                     rs, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
                 )
