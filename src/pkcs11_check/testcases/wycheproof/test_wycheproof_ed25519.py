@@ -30,6 +30,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._signature_policy import (
     judge_refused_genuine,
+    judge_refused_public_key,
     signature_rejected_or_xfail,
 )
 from pkcs11_check.testcases.conftest import is_known_error, is_known_refusal
@@ -57,6 +58,10 @@ _EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS = (
     CKR_DEVICE_ERROR,
     CKR_KEY_SIZE_RANGE,
 )
+
+#: Vectors with a key outside of the group of prime order: "Implementations may reject them under a
+#: stricter public-key policy" (notes of the file).
+_REFUSABLE_PUBLIC_KEY_FLAGS = frozenset({"SmallOrderPublicKey", "MixedOrderPublicKey"})
 
 # Map Edwards curve OID bytes -> human label for the advertised-but-not-operational
 # xfail detail (so the shared encoding probe can name the curve it failed on).
@@ -161,6 +166,7 @@ def test_ed25519_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str,
     if ed25519_oid in _UNSUPPORTED_CURVE_OIDS:
         pytest.skip("Ed25519 not supported (cached)")
 
+    key_is_good = _REFUSABLE_PUBLIC_KEY_FLAGS.isdisjoint(vec.get("flags", []))
     try:
         _select_eddsa_public_key_encoding_for_wycheproof(
             rs,
@@ -179,6 +185,13 @@ def test_ed25519_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str,
             attrs={CKA_VERIFY: True},
         )
     except CkrAssertionError as exc:
+        if not key_is_good:
+            judge_refused_public_key(
+                exc,
+                f"Ed25519 {vec_id}: key outside of the prime-order group",
+                poor_codes=_EDWARDS_PUBLIC_IMPORT_UNSUPPORTED_CKRS,
+            )
+            return
         if is_known_error(exc, _CURVE_UNSUPPORTED_CKRS):
             # Genuine capability absence: Ed25519 not supported. Skip stays.
             _UNSUPPORTED_CURVE_OIDS.add(ed25519_oid)
@@ -228,7 +241,7 @@ def test_ed25519_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str,
                 label="EDDSA-Ed25519",
                 summary=f"Valid Ed25519 sig {vec_id} rejected: {exc}",
             )
-        signature_rejected_or_xfail(exc, vec_id)
+        signature_rejected_or_xfail(exc, vec_id, key_is_good=key_is_good)
         return
     finally:
         destroy_quietly(rs.raw, rs.sh, pub_key)

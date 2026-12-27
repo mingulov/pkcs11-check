@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._signature_policy import (
+    REFUSED_PUBLIC_KEY_RVS,
     judge_refused_genuine,
     signature_rejected_or_xfail,
 )
@@ -144,9 +145,13 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
             )
     except CkrAssertionError as exc:
         exc_msg = str(exc)
+        if (
+            result == "invalid"
+            and _has_flag(vec, _MLDSA_INVALID_PUBLIC_KEY_FLAGS)
+            and is_known_error(exc, (*_MLDSA_PUBLIC_IMPORT_REJECT_CKRS, *REFUSED_PUBLIC_KEY_RVS))
+        ):
+            return  # Module correctly rejected invalid key - pass
         if is_known_error(exc, _MLDSA_PUBLIC_IMPORT_REJECT_CKRS):
-            if result == "invalid" and _has_flag(vec, _MLDSA_INVALID_PUBLIC_KEY_FLAGS):
-                return  # Module correctly rejected invalid key - pass
             classify(
                 "not_operational",
                 label="ML_DSA:key-import",

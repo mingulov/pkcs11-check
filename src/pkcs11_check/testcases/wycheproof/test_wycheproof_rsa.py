@@ -48,10 +48,9 @@ pytestmark = pytest.mark.wycheproof
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
 
-# Cache of RSA key sizes (in bits) that the module rejected on import.
-# Populated on first failure; subsequent tests with the same key size skip
-# immediately without attempting another C_CreateObject probe.
-_UNSUPPORTED_RSA_KEY_SIZES: set[int] = set()
+# The kinds of keys that the module refused: size in bits and public exponent. The next vectors with
+# such a key do not ask again. A size alone is not enough: a module may refuse the exponent 3.
+_REFUSED_RSA_KEYS: set[tuple[int, int]] = set()
 
 _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -217,12 +216,14 @@ def test_rsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, Any
     key_bits = len(modulus) * 8
     set_params({"rsa_bits": str(key_bits), "hash": str(group.get("sha", ""))})
 
-    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
+    kind_of_key = (key_bits, int.from_bytes(exponent, "big"))
+    key_text = f"RSA {key_bits}-bit key with the exponent {kind_of_key[1]}"
+    if kind_of_key in _REFUSED_RSA_KEYS:
         classify(
             "not_operational",
             summary=not_operational_reason(
                 f"{mech_display}:key-import",
-                f"RSA {key_bits}-bit key import refused (cached)",
+                f"{key_text} refused (cached)",
             ),
         )
 
@@ -234,14 +235,14 @@ def test_rsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, Any
             attrs={CKA_VERIFY: True},
         )
     except CkrAssertionError as exc:
-        # Only cache permanent key-size rejections, not transient errors.
+        # Only remember a refusal of the key, not a transient error.
         if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
-            _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
+            _REFUSED_RSA_KEYS.add(kind_of_key)
             classify(
                 "not_operational",
                 summary=not_operational_reason(
                     f"{mech_display}:key-import",
-                    f"RSA {key_bits}-bit: {ckr_name(exc.rv)}",
+                    f"{key_text}: {ckr_name(exc.rv)}",
                 ),
             )
         raise

@@ -109,6 +109,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -168,6 +169,9 @@ _WEAK_PARAM_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_TEMPLATE_INCONSISTENT,
 )
+
+#: The same for the public key of the other party, which has a code of its own.
+_BAD_POINT_REJECT_RVS = (*_WEAK_PARAM_REJECT_RVS, CKR_PUBLIC_KEY_INVALID)
 
 #: Answers about the key of the test, and not about its parameters.
 _ABOUT_THE_KEY_RVS = (
@@ -1380,7 +1384,7 @@ class TestEcPointValidation:
                     return
                 reject_or_classify(
                     reject_exc,
-                    _WEAK_PARAM_REJECT_RVS,
+                    _BAD_POINT_REJECT_RVS,
                     label=f"ECDH derive with {point_type} EC public point (invalid-curve attack)",
                     kind="crypto",
                 )

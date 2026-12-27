@@ -83,6 +83,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -140,6 +141,7 @@ _DH_INVALID_PEER_PUBLIC_RVS = (
     CKR_ARGUMENTS_BAD,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
 )
 
 _DH_PARAMETER_TEMPLATE_REJECT_RVS = (CKR_TEMPLATE_INCOMPLETE,)
@@ -1669,7 +1671,7 @@ _OUT_OF_RANGE_PEERS = {
     )
 }
 
-_QC9A_MALFORMED_CANONICAL_RVS = (CKR_MECHANISM_PARAM_INVALID,)
+_QC9A_MALFORMED_CANONICAL_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_PUBLIC_KEY_INVALID)
 _QC9A_DERIVED_IDENTITY = (CKO_SECRET_KEY, CKK_GENERIC_SECRET)
 
 
@@ -2139,7 +2141,7 @@ def _qc9a_run_malformed_leg(
 ) -> None:
     """One malformed-encoding leg: overlong/empty peers must be refused.
 
-    Canonical CKR_MECHANISM_PARAM_INVALID passes; other clean refusals xfail
+    CKR_PUBLIC_KEY_INVALID and CKR_MECHANISM_PARAM_INVALID pass; other clean refusals xfail
     with the original RV; acceptance or an undefined RV fails. Ownership-first:
     a proved-new leftover is destroyed and fails even on a canonical refusal,
     and an unproved delta stays alive as honest-deviation xfail.

@@ -525,15 +525,11 @@ def test_xdh_success_without_value_is_not_operational_and_cleans_up(
     """A productive valid/acceptable derive without CKA_VALUE stays visible."""
     destroyed = _setup_success(monkeypatch, value=None)
 
-    with pytest.raises(pytest.xfail.Exception, match="value unavailable"):
-        xdh.test_xdh(
-            _XdhSession(),
-            None,
-            f"synthetic:tc1-{result}",
-            _vector(result),
-        )
+    # The record makes it an expected failure in the report.
+    xdh.test_xdh(_XdhSession(), None, f"synthetic:tc1-{result}", _vector(result))
 
-    record = classification.get_records()[-1]
+    (record,) = classification.get_records()
+    assert "CKA_VALUE" in record.summary
     assert record.reason == "not_operational"
     assert record.outcome == "xfail"
     assert destroyed == [202, 101]

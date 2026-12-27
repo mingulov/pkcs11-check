@@ -36,6 +36,7 @@ from pkcs11_check.testcases._genuine_data import (
     may_be_refused,
     xfail_poor_code,
 )
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
 
 # CK_RVs that mean the module CANNOT run C_Verify for this (mechanism, key) at
@@ -174,6 +175,35 @@ def judge_refused_genuine(
     classify_rv_validity_or_none(
         exc.rv, label=label, operation=exc.operation or "C_Verify", kind="crypto"
     )
+    raise exc
+
+
+#: The answers to a public key that is bad, or that the module may refuse. "The public key fails a
+#: public key validation. [...] This error code may be returned by C_CreateObject" (v3.2, 5.1.6).
+REFUSED_PUBLIC_KEY_RVS = (CKR_PUBLIC_KEY_INVALID, CKR_ATTRIBUTE_VALUE_INVALID)
+
+
+def judge_refused_public_key(
+    exc: AssertionError, label: str, *, poor_codes: Collection[int] = ()
+) -> None:
+    """Judge the refusal of a public key that is bad, or that the module may refuse.
+
+    Not for a good key: there, both codes are a false statement. ``poor_codes`` are further codes
+    that are no more than an expected failure, such as CKR_FUNCTION_FAILED.
+    """
+    if is_known_error(exc, REFUSED_PUBLIC_KEY_RVS):
+        return
+    if isinstance(exc, CkrAssertionError) and (is_clean_refusal(exc) or exc.rv in poor_codes):
+        # This is no refusal of a valid request, so it does not say that something is missing.
+        xfail_as(
+            "nonspec_reject",
+            kind="crypto",
+            label=label,
+            operation="C_CreateObject",
+            inherit_mechanism=False,
+            actual=exc.rv,
+            summary=f"{label} refused with {refusal_name(exc.rv)}, so the reason is unproven",
+        )
     raise exc
 
 

@@ -52,10 +52,9 @@ pytestmark = pytest.mark.wycheproof
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
 
-# Cache of RSA key sizes (in bits) that the module rejected on import.
-# Populated on first failure; subsequent tests with the same key size skip
-# immediately without attempting another C_CreateObject probe.
-_UNSUPPORTED_RSA_KEY_SIZES: set[int] = set()
+# The kinds of keys that the module refused: size in bits and public exponent. The next vectors with
+# such a key do not ask again.
+_REFUSED_RSA_KEYS: set[tuple[int, int]] = set()
 
 _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -108,7 +107,9 @@ def _load_decrypt_vectors() -> list[tuple[str, dict[str, Any]]]:
 _ALL_DECRYPT_VECTORS = _load_decrypt_vectors()
 
 
-def _skip_or_xfail_rsa_pkcs1_private_import_reject(exc: AssertionError, key_bits: int) -> NoReturn:
+def _skip_or_xfail_rsa_pkcs1_private_import_reject(
+    exc: AssertionError, key_bits: int, exponent: int = 65537
+) -> NoReturn:
     """Classify RSA private-key import rejects before Wycheproof PKCS#1 decrypt.
 
     The key is provisioned through ``provision_rsa_private_key``; a clean
@@ -124,7 +125,7 @@ def _skip_or_xfail_rsa_pkcs1_private_import_reject(exc: AssertionError, key_bits
     if not isinstance(exc, CkrAssertionError):
         raise exc
     if is_known_error(exc, _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS):
-        _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
+        _REFUSED_RSA_KEYS.add((key_bits, exponent))
         classify(
             "not_operational",
             summary=not_operational_reason(
@@ -191,7 +192,8 @@ def test_rsa_pkcs1_decrypt(
     key_bits = len(modulus) * 8
     set_params({"rsa_bits": str(key_bits)})
 
-    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
+    exponent = int.from_bytes(pub_exponent, "big")
+    if (key_bits, exponent) in _REFUSED_RSA_KEYS:
         # Cached broad import-reject: same advertised-but-not-operational signal
         # the first failure recorded (import-skip audit A12) -> xfail, not skip.
         classify(
@@ -218,7 +220,7 @@ def test_rsa_pkcs1_decrypt(
             label="wycheproof RSA-PKCS1 decrypt KAT",
         )
     except AssertionError as exc:
-        _skip_or_xfail_rsa_pkcs1_private_import_reject(exc, key_bits)
+        _skip_or_xfail_rsa_pkcs1_private_import_reject(exc, key_bits, exponent)
 
     plaintext = None
     try:
