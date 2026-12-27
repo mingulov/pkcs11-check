@@ -103,7 +103,7 @@ AES_KEY: dict[Any, Any] = {
     CKA_TOKEN: False,
 }
 #: The public point is the generator of P-256.
-EC_PUBLIC_KEY = {
+EC_PUBLIC_KEY: dict[Any, Any] = {
     CKA_CLASS: CKO_PUBLIC_KEY,
     CKA_KEY_TYPE: CKK_EC,
     CKA_EC_PARAMS: encode_named_curve_parameters("secp256r1"),
@@ -123,7 +123,7 @@ _MODULUS = bytes.fromhex(
     "93bc037d1b9e621a99129d08b89684be8a2ac5b5a8109e240410df4d9ba18f92"
     "59298a1e6863f15405aaafa3d8a78d2b64a442c5a9d15a7471e734efb3b04e85"
 )
-RSA_PUBLIC_KEY = {
+RSA_PUBLIC_KEY: dict[Any, Any] = {
     CKA_CLASS: CKO_PUBLIC_KEY,
     CKA_KEY_TYPE: CKK_RSA,
     CKA_MODULUS: _MODULUS,
