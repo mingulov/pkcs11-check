@@ -65,6 +65,8 @@ class CaseChanges:
     """Xfailed or skipped now; the baseline does not tell what they were before."""
     names_unknown: Mapping[str, str] = field(default_factory=dict)
     """Side to the reason why its passed tests have no names."""
+    one_log: bool = False
+    """Both results lie in one folder, so the later run replaced the report of the other one."""
     missing_files: tuple[str, ...] = ()
     """Files with a test in the baseline that the current run does not have."""
     unnamed_files: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -312,7 +314,8 @@ def compare_cases(
     """Compare the tests in the files that both sides have."""
     common = sorted(base.files.keys() & curr.files.keys())
     counted = [name for name in common if base.files[name].counted and curr.files[name].counted]
-    if base.log == curr.log and base.log.is_file() and base_data != curr_data:
+    one_log = base.log == curr.log and base.log.is_file() and base_data != curr_data
+    if one_log:
         base.problem = curr.problem = f"{base.log} cannot belong to both results"
     else:
         for side in (base, curr):
@@ -350,6 +353,7 @@ def compare_cases(
             for label, side in (("baseline", base), ("current", curr))
             if side.problem
         },
+        one_log,
         missing_files=tuple(
             name
             for name in sorted(base.files.keys() - curr.files.keys())

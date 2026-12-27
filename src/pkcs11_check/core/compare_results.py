@@ -936,13 +936,20 @@ def render_text(
         for t, s in cmp.unknown_statuses:
             p(f"  {t}: {s}")
 
-    if cmp.cases.names_unknown:
+    unnamed = cmp.cases.names_unknown
+    said = "NOTE: the names of the passed tests of"
+    if unnamed and cmp.cases.one_log:
+        p(f"\n{said} both runs are not known: {unnamed['baseline']}.")
+        p("      Each run writes its own report.jsonl next to its results: use a folder for each")
+        p("      run. The report of the earlier run is lost here. Without the names of the tests")
+        p("      only numbers are compared. A test that another one replaced is then not")
+    elif unnamed:
         p()
-    for side_name, problem in cmp.cases.names_unknown.items():
-        p(f"NOTE: the names of the passed tests of the {side_name} run are not known: {problem}.")
-    if cmp.cases.names_unknown:
+        for side_name, problem in unnamed.items():
+            p(f"{said} the {side_name} run are not known: {problem}.")
         p("      They come from the report.jsonl of that run, next to its results.json. Without")
         p("      them only numbers are compared. A test that another one replaced is then not")
+    if unnamed:
         p("      noticed, or counts as no longer passing if the other one does not pass.")
 
     incomplete = [
