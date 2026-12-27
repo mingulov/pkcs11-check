@@ -46,6 +46,16 @@ See also `third_party/pkcs11-headers/3.2/README.md` in the source tree.
 - `latchset_3_2_fixes.h`: the `CK_X9_42_MQV_DERIVE_PARAMS` struct with its
   pointer fields spelled `pOtherInfo`/`pPublicData`/`pPublicData2`.
 
+## Bundled test vectors
+
+### `usnistgov/ACVP-Server` - NIST Public Domain (a selection)
+
+`src/pkcs11_check/testcases/data/acvp_selection/` holds a few rows of the ACVP
+files, copied by `scripts/select_acvp_vectors.py`. They ship in the wheel and in
+the source distribution. Each file names its source files and their commit. The
+license terms are those of
+[the whole repository](#usnistgovacvp-server---nist-public-domain), quoted below.
+
 ## Downloaded at runtime by `pkcs11-check fetch-data`
 
 These archives are not bundled in the wheel. When you run `fetch-data`, each

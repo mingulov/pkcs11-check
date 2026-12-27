@@ -787,13 +787,18 @@ def _special_test_entry_from_result(result: FileRunResult) -> dict[str, Any] | N
 
 
 def _is_found_inside(entry: Mapping[str, Any], detail: Mapping[str, Any]) -> bool:
-    """Whether ``detail`` of a class or function unit has its crash at a test inside it."""
-    selector = str(entry["nodeid"]).partition("::")[2]
+    """Whether ``detail`` of a class or function unit has its crash at a test inside it.
+
+    Or at the file, if the process died after its last test.
+    """
+    file, _, selector = str(entry["nodeid"]).partition("::")
+
+    def tells_it(nodeid: str) -> bool:
+        inside = nodeid.partition("::")[2].startswith((f"{selector}::", f"{selector}["))
+        return inside or nodeid == file
+
     return bool(selector) and any(
-        record.get("outcome") == entry["outcome"]
-        and str(record.get("nodeid", ""))
-        .partition("::")[2]
-        .startswith((f"{selector}::", f"{selector}["))
+        record.get("outcome") == entry["outcome"] and tells_it(str(record.get("nodeid", "")))
         for record in detail.get("tests", ())
     )
 

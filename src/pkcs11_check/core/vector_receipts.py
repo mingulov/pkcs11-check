@@ -11,6 +11,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -178,6 +179,10 @@ def write_vector_coverage(
                     if not disposition["included"]:
                         raise ValueError("completed vector worker excluded from merge")
                     audited = _audit(plan, path, receipt)
+                elif disposition["included"] and receipt.every_test_has_a_result:
+                    # A crash after the last test, for example. It may have cut off the report.
+                    with suppress(ValueError):
+                        audited = _audit(plan, path, receipt)
             for nodeid in assignment.nodeids:
                 if nodeid.partition("::")[0] not in declared:
                     continue

@@ -11,6 +11,7 @@
  *   the thread, POSIX) | random-only-once (C_Initialize fails when the module
  *   is loaded again after C_Finalize, POSIX) | random-segv-exit (as segv-exit)
  *   | random-own-thread (C_Initialize starts a thread that C_Finalize does not stop, POSIX)
+ *   | exit0-unload (ends the process with 0 in its destructor, POSIX)
  * Not shipped provider content and not a reference implementation.
  */
 #include <signal.h>
@@ -94,6 +95,9 @@ static CK_RV not_supported(void) { return CKR_FUNCTION_NOT_SUPPORTED; }
  * arm it after preflight (preflight children must stay healthy). */
 __attribute__((destructor)) static void segv_at_exit(void) {
     if (mode_is("segv-exit") || mode_is("random-segv-exit")) crash_now();
+#ifndef _WIN32
+    if (mode_is("exit0-unload")) _exit(0);
+#endif
 }
 
 #ifndef _WIN32

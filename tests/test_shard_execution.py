@@ -153,6 +153,14 @@ def _effective(**overrides):
     return base
 
 
+def test_a_planned_shard_need_not_unload_the_module(tmp_path):
+    """The unload comes after the last test, so it changes no test."""
+    plan = _plan(tmp_path)
+    se.validate_effective_options(plan, _effective(unload_module=False))
+    with pytest.raises(se.ShardAdmissionError, match="watch_memory"):
+        se.validate_effective_options(plan, _effective(watch_memory=False))
+
+
 def _started(binding: se.ShardBinding) -> se.ShardReceiptV2:
     return se.ShardReceiptV2(
         schema=2,

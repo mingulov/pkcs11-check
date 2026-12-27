@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -112,6 +113,82 @@ def test_a_module_that_leaves_a_thread_behind_crashes_when_it_is_unloaded(
     report = _report(tmp_path)
     assert "process crashed with SIGSEGV" in report, report
     assert "unloaded, after its last test had ended" in report, report
+
+
+@only_posix
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("isolation", ["file", "auto"])
+def test_the_crash_has_an_entry_and_a_text_of_its_own(
+    leaves_the_memory: Path, tmp_path: Path, isolation: str
+) -> None:
+    junit_file = tmp_path / "junit.xml"
+    options = ("--isolation", isolation, "--junit-file", str(junit_file))
+    results, output = _run(leaves_the_memory, tmp_path, *options)
+    (dead,) = [test for unit in results["units"] for test in unit.get("tests", [])]
+    assert dead["outcome"] == "crashed" and "::" not in dead["nodeid"]
+    assert "no test was running" in dead["longrepr"] and "was unloaded" in dead["longrepr"]
+    listed = output.split("Failed and crashed tests")
+    assert len(listed) == 2 and "test_one.py" in listed[1], output
+    junit = junit_file.read_text(encoding="utf-8")
+    # The thread can hit the missing memory before the unload returns, or later.
+    assert 'errors="1"' in junit and re.search("(while|after) it was unloaded", junit), junit
+
+
+@only_posix
+@pytest.mark.timeout(300)
+def test_a_test_alone_in_its_process_keeps_its_result(
+    leaves_the_memory: Path, tmp_path: Path
+) -> None:
+    results, output = _run(leaves_the_memory, tmp_path, "--isolation", "test")
+    assert (results["summary"]["passed"], results["summary"]["crashed"]) == (4, 1), output
+    (dead,) = [
+        test
+        for unit in results["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "crashed"
+    ]
+    assert dead["nodeid"].endswith("test_one.py") and "was unloaded" in dead["longrepr"]
+
+
+@only_posix
+@pytest.mark.timeout(300)
+def test_a_module_that_ends_the_process_with_success(
+    leaves_the_memory: Path, tmp_path: Path
+) -> None:
+    results, output = _run(leaves_the_memory, tmp_path, "--isolation", "file", mode="exit0-unload")
+    assert (results["summary"]["passed"], results["summary"]["crashed"]) == (4, 1), output
+    assert "The module ended the process with exit code 0 while it was unloaded" in output
+
+
+_CRASH_AFTER_ANOTHER = """
+import os
+
+def test_before(p11_raw_session):
+    os.environ["CRASH_NOW"] = "1"
+
+def test_it(p11_raw_session):
+    if os.environ.pop("CRASH_NOW", ""):
+        os.abort()
+"""
+
+
+@only_posix
+@pytest.mark.timeout(300)
+def test_a_test_that_passes_alone_did_not_crash_again(
+    leaves_the_memory: Path, tmp_path: Path
+) -> None:
+    """The process that runs one test again says nothing about the unload."""
+    (tmp_path / "test_three.py").write_text(_CRASH_AFTER_ANOTHER, encoding="utf-8")
+    results, output = _run(leaves_the_memory, tmp_path, str(tmp_path / "test_three.py"))
+    (dead,) = [
+        test
+        for unit in results["units"]
+        for test in unit.get("tests", [])
+        if test["nodeid"].endswith("test_three.py::test_it")
+    ]
+    assert dead["isolation_outcome"] == "passed-in-isolation", dead
+    assert "crashed again" not in dead["longrepr"] and "unloaded" not in dead["longrepr"]
+    assert output.count("The other test processes of this run do not unload it.") == 1
 
 
 @only_posix
