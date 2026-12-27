@@ -3260,7 +3260,7 @@ def _exit_code_for_no_pending_units(
                         write_whole_text(
                             provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                         )
-                        announce_provisioning(provisioning_data["totals"])
+                        announce_provisioning(provisioning_data)
             if report_config.output_format == "json":
                 _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
@@ -3557,7 +3557,7 @@ def _write_final_reports(
                     write_whole_text(
                         provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                     )
-                    announce_provisioning(provisioning_data["totals"])
+                    announce_provisioning(provisioning_data)
             else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,

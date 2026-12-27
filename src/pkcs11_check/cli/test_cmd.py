@@ -3190,7 +3190,7 @@ def _assemble_json_artifacts_from_jsonl(
     provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
     if provisioning_data is not None:
         write_whole_text(provisioning_path, json.dumps(provisioning_data, indent=2) + "\n")
-        announce_provisioning(provisioning_data["totals"])
+        announce_provisioning(provisioning_data)
     else:
         provisioning_path.unlink(missing_ok=True)
     try:

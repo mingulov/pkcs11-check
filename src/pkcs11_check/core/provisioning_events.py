@@ -9,6 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+#: In the place of the class of an object: the command of the user loaded no key. The method is
+#: then the reason, such as "ended with exit code 1".
+EXTERNAL_FAILED = "external_failed"
+
 
 @dataclass(frozen=True)
 class ProvisioningEvent:

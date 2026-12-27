@@ -27,6 +27,7 @@ from pydantic import SecretStr
 from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.provisioning_events import (  # noqa: F401 - also used through this module
+    EXTERNAL_FAILED,
     ProvisioningEvent,
     clear_provisioning_events,
     get_provisioning_events,
@@ -2502,6 +2503,8 @@ def _external_or_skip(
     )
     if handle is not None:
         return handle
+    for problem in problems:
+        record_provisioning_event(EXTERNAL_FAILED, problem)
     # The value of the setting may hold a PIN, so only its name is told.
     more = "".join(f"; external_provision_cmd {problem}" for problem in problems)
     _stop_without(rs, refusal, label, skip_msg, obj_class=obj_class, more=more)
