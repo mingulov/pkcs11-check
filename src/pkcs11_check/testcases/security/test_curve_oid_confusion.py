@@ -19,7 +19,8 @@ Test shape
 3. For each variant, attempt C_CreateObject(EC public key).  A conformant module
    rejects (pass); a module that accepts must be probed further:
    - If the created object round-trips the malformed ``CKA_EC_PARAMS`` faithfully,
-     the module is lenient but not curve-confused (xfail honest_deviation).
+     the module is lenient but not curve-confused (xfail honest_deviation). The key is then
+     used once: a module that did not look at the curve may crash only there.
    - If the object's stored ``CKA_EC_PARAMS`` differs from what was supplied, the
      module silently rebound the key to a different curve (fail self_contradiction).
 
@@ -41,13 +42,11 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from pkcs11_check import compliance
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
     CKA_VERIFY,
-    CKM_ECDSA,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
@@ -60,6 +59,11 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._key_on_no_curve import (
+    ECDSA_DIGEST,
+    use_key_on_no_curve,
+    verify_ecdsa,
+)
 from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -155,7 +159,9 @@ def _probe_malformed_ec_params(
             )
         else:
             # Module accepted AND stored the malformed OID faithfully — lenient,
-            # but not curve-confused.  Record as honest deviation, not a hard fail.
+            # but not curve-confused.  Record as honest deviation, not a hard fail,
+            # unless its first use shows more.
+            used = use_key_on_no_curve(rs, handle, label=f"malformed EC_PARAMS OID ({label})")
             xfail_as(
                 "honest_deviation",
                 kind="crypto",
@@ -163,6 +169,7 @@ def _probe_malformed_ec_params(
                     "module accepted a malformed/short EC_PARAMS OID but stored it "
                     f"faithfully (no curve confusion) ({label})"
                 ),
+                summary=f"malformed EC_PARAMS OID accepted and stored ({label}); {used}",
             )
     finally:
         destroy_quietly(rs.raw, rs.sh, handle)
@@ -241,7 +248,6 @@ _POINT_CURVES: dict[str, tuple[ec.EllipticCurve, int]] = {
 }
 _BAD_POINTS = ("off_curve", "truncated", "bad_der_length", "infinity")
 _BAD_POINT_RVS = (CKR_ATTRIBUTE_VALUE_INVALID, CKR_PUBLIC_KEY_INVALID)
-_DIGEST = bytes(range(1, 33))
 
 
 def _der_octets(data: bytes, declared: int | None = None) -> bytes:
@@ -284,16 +290,6 @@ def _raw_signature(r: int, s: int, order: int) -> bytes:
     return r.to_bytes(size, "big") + s.to_bytes(size, "big")
 
 
-def _verify(rs: Any, key: int, signature: bytes) -> tuple[int, int]:
-    """Return (C_VerifyInit rv, C_Verify rv); C_Verify is CKR_OK only if it ran and passed."""
-    mech = mech_simple(CKM_ECDSA)
-    init = int(rs.raw.C_VerifyInit(rs.sh, mech.byref(), key))
-    if init != CKR_OK:
-        return init, init
-    data, sig = to_ubyte_buf(_DIGEST), to_ubyte_buf(signature)
-    return init, int(rs.raw.C_Verify(rs.sh, data, len(_DIGEST), sig, len(signature)))
-
-
 class TestMalformedECPoint:
     """A malformed CKA_EC_POINT on a supported curve must not become a usable key."""
 
@@ -320,7 +316,7 @@ class TestMalformedECPoint:
         private = ec.generate_private_key(curve)
         point = private.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
         genuine = _raw_signature(
-            *decode_dss_signature(private.sign(_DIGEST, ec.ECDSA(Prehashed(hashes.SHA256())))),
+            *decode_dss_signature(private.sign(ECDSA_DIGEST, ec.ECDSA(Prehashed(hashes.SHA256())))),
             order,
         )
 
@@ -354,7 +350,7 @@ class TestMalformedECPoint:
                 actual=refusal.rv,
             )
         try:
-            init, verified = _verify(rs, control, genuine)
+            init, verified = verify_ecdsa(rs, control, genuine)
         finally:
             destroy_quietly(rs.raw, rs.sh, control)
         if verified != CKR_OK:
@@ -393,9 +389,9 @@ class TestMalformedECPoint:
                 # With Q = infinity anyone can sign: r = x(kG), s = e / k.
                 nonce = 0x1234567
                 r = ec.derive_private_key(nonce, curve).public_key().public_numbers().x % order
-                s = int.from_bytes(_DIGEST, "big") * pow(nonce, -1, order) % order
+                s = int.from_bytes(ECDSA_DIGEST, "big") * pow(nonce, -1, order) % order
                 signature, what = _raw_signature(r, s, order), "a forged signature"
-            init, verified = _verify(rs, handle, signature)
+            init, verified = verify_ecdsa(rs, handle, signature)
             # A wrong DER length over the right point leaves the right key.
             if verified == CKR_OK and kind != "bad_der_length":
                 fail_as(

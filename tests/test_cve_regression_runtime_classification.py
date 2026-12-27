@@ -25,8 +25,9 @@ from pkcs11_check.testcases.security import test_cve_regression
 
 
 def _session() -> SimpleNamespace:
-    """A session of a module that takes every import the test does not script."""
+    """A session of a module that takes every import the test does not script, and no such key."""
     taken = {"C_CreateObject": lambda *_a: int(CKR_OK), "C_DestroyObject": lambda *_a: int(CKR_OK)}
+    taken["C_VerifyInit"] = lambda *_a: int(CKR_DEVICE_ERROR)
     raw = SimpleNamespace(**taken)
     return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda name: True)
 
