@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,12 +32,22 @@ _NO_UNLOAD = "this C library never takes a module out of memory (musl)"
 
 
 @pytest.fixture
-def leaves_the_memory(contract_fixture_so: Path) -> Path:
-    """The module, where the C library takes it out of memory at all."""
-    raw = RawPKCS11.from_lib(str(contract_fixture_so))
+def leaves_the_memory(
+    contract_fixture_so: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """The module, where the C library takes it out of memory at all.
+
+    Other tests of this process may have the module open, or stand-ins without a library. So
+    this is a file of its own, and only what a test opens itself is known as open.
+    """
+    monkeypatch.setattr(api, "_with_a_library", [])
+    own = tmp_path / f"own-{contract_fixture_so.name}"
+    shutil.copyfile(contract_fixture_so, own)
+    own.chmod(0o700)
+    raw = RawPKCS11.from_lib(str(own))
     if not raw.unload_library():
         pytest.skip(_NO_UNLOAD)
-    return contract_fixture_so
+    return own
 
 
 def _run(
