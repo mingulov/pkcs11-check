@@ -17,6 +17,7 @@ mechanism-specific test files.
 from __future__ import annotations
 
 import ctypes
+import hmac
 from collections.abc import Callable
 from ctypes import byref
 from typing import NamedTuple, NoReturn
@@ -47,8 +48,10 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
+    CKA_VERIFY,
     CKF_DECRYPT,
     CKF_ENCRYPT,
+    CKF_VERIFY,
     CKK_AES,
     CKK_CHACHA20,
     CKK_GENERIC_SECRET,
@@ -81,6 +84,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._generated_key import (
     generated_instead,
+    secret_key_for_mechanism,
     secret_key_or_generate,
     secret_key_with_known_value,
 )
@@ -740,6 +744,49 @@ class TestZeroDataFinal:
             operation="C_DigestFinal",
             mechanism="CKM_SHA256",
         )
+
+    @pytest.mark.parametrize("genuine", [True, False], ids=["genuine", "changed"])
+    def test_verify_final_no_update(self, p11_raw_session: RawSession, genuine: bool) -> None:
+        """VerifyInit then VerifyFinal with no Update: the MAC of the empty message, or not."""
+        rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_SHA256_HMAC, int(CKF_VERIFY))
+        attrs = {CKA_VERIFY: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+        label = f"C_VerifyFinal:zero-data {'genuine' if genuine else 'changed'} MAC"
+        operation, mechanism = "C_VerifyFinal", "CKM_SHA256_HMAC"
+        key = 0
+        try:
+            try:
+                key, value = secret_key_for_mechanism(
+                    rs, CKM_SHA256_HMAC, CKK_GENERIC_SECRET, bytes(range(32)), attrs
+                )
+            except AssertionError as exc:
+                xfail_if_known_ckr(
+                    exc,
+                    _HMAC_KEY_IMPORT_REJECT_RVS,
+                    "SHA256_HMAC advertised but setup key import is not operational",
+                )
+            mac = bytearray(hmac.digest(value, b"", "sha256"))
+            mac[0] ^= not genuine
+            rv = rs.raw.C_VerifyInit(rs.sh, mech_simple(CKM_SHA256_HMAC).byref(), key)
+            judge_valid_start(rs, rv, "C_VerifyInit", CKM_SHA256_HMAC)
+            rv = rs.raw.C_VerifyFinal(rs.sh, to_ubyte_buf(bytes(mac)), len(mac))
+            if genuine and rv != CKR_OK:
+                fail_if_code_calls_invalid(rv, operation, label=label, mechanism=mechanism)
+                _classify_positive_rejection(
+                    rv, label=label, operation=operation, mechanism=mechanism
+                )
+            if not genuine:
+                classify_negative_rv(
+                    rv,
+                    (CKR_SIGNATURE_INVALID,),
+                    label=label,
+                    kind="crypto",
+                    operation=operation,
+                    mechanism=mechanism,
+                )
+        finally:
+            if key:
+                destroy_quietly(rs.raw, rs.sh, key)
 
 
 class _Aead(NamedTuple):
