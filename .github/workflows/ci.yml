@@ -572,6 +572,22 @@ jobs:
           key: testdata-all-${{ hashFiles('src/pkcs11_check/testcases/data/sources.toml') }}
       - name: Fetch the pinned test data
         run: uv run pkcs11-check fetch-data all
+      - name: Plan the whole suite in shards with complete test data
+        # Only this job has all test data. A plan refuses when a test file names data that is missing.
+        if: matrix.part == 'wycheproof'
+        env:
+          FHSM_INTEGRITY_ALLOW_UNSIGNED: "1"
+          FHSM_KAT_ALLOW_FAIL: "1"
+          FHSM_TOKENS_DIR: /dev/shm/freehsm-plan
+          P11TEST_PIN: "1234"
+        run: |
+          mkdir "$FHSM_TOKENS_DIR"
+          uv run python scripts/init_softhsm2_token.py \
+            "$HOME/freehsm-build/libfreehsm.so" pkcs11-check-plan 1234 12345678
+          uv run pkcs11-check plan-shards --shards 4 \
+            --module "$HOME/freehsm-build/libfreehsm.so" \
+            --runtime-equivalence-sha256 "$(printf ci | sha256sum | cut -d ' ' -f 1)" \
+            --out "$RUNNER_TEMP/plan"
       - name: Run this part of the tests on tokens in RAM
         env:
           P11TEST_SO_PIN: "12345678"
@@ -794,6 +810,7 @@ jobs:
     # all those that start threads and processes. NOT run here: test vectors and all other tests.
     # It starts when windows-arm64 has ended, so that no more than 12 jobs run at a time.
     needs: windows-arm64
+    if: ${{ !cancelled() && needs.windows-arm64.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -816,6 +833,7 @@ jobs:
     # It starts when the short job provider-tessera has ended, so that no more than 12 jobs
     # run at a time.
     needs: provider-tessera
+    if: ${{ !cancelled() && needs.provider-tessera.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

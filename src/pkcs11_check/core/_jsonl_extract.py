@@ -205,6 +205,7 @@ from pkcs11_check.core.counters_schema import (
     merge_module_first,
     normalize_legacy_to_module_first,
 )
+from pkcs11_check.core.provisioning_events import EXTERNAL_FAILED
 from pkcs11_check.core.quality_audit import (
     _OP_FAMILY_MAP as _OP_FAMILY_MAP,
 )
@@ -2160,10 +2161,20 @@ def _emit_external_provision_banner(n: int) -> None:
     )
 
 
-def announce_provisioning(totals: dict[str, int]) -> None:
+def announce_provisioning(data: Mapping[str, Any]) -> None:
     """Tell the reader of a run what its keys say about the coverage."""
+    totals = data["totals"]
     if totals.get("ran_via_external", 0) > 0:
         _emit_external_provision_banner(totals["ran_via_external"])
+    if failed := data.get("by_class", {}).get(EXTERNAL_FAILED):
+        why = "; ".join(f"it {reason} ({n})" for reason, n in sorted(failed.items()))
+        Console(stderr=True).print(
+            f"The command of external_provision_cmd loaded no key {sum(failed.values())} time(s):"
+            f" {why}. These tests were skipped, or they took another way to the key.",
+            style="yellow",
+            markup=False,
+            highlight=False,
+        )
     if refused := totals.get("refused_import", 0):
         Console(stderr=True).print(
             f"The token refused {refused} key or object imports. Tests that need them are"

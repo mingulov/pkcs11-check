@@ -191,7 +191,7 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 
 ## Key provisioning
 
-Only relevant when importing key material rather than generating it on-token. Full design in the key-provisioning documents.
+Only relevant when importing key material rather than generating it on-token.
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
@@ -204,7 +204,27 @@ Only relevant when importing key material rather than generating it on-token. Fu
 | `wrap_rsa_bits` | `P11TEST_WRAP_RSA_BITS` | `2048` | CLI > env > TOML | RSA KEK size, 1024 to 16384. |
 | `wrap_oaep_hash` | `P11TEST_WRAP_OAEP_HASH` | `auto` | CLI > env > TOML | `auto`, `sha1`, or `sha256`. |
 | `allow_external_provision` | `P11TEST_ALLOW_EXTERNAL_PROVISION` | `false` | CLI > env > TOML | Opt-in acknowledgement for external-tool provisioning. |
-| `external_provision_cmd` | `P11TEST_EXTERNAL_PROVISION_CMD` | none | CLI > env > TOML | Command template; placeholders `{keyfile}`, `{label}`, `{key_type}`, `{key_class}`. `{label}` is one new word for each key, and the command must give the key exactly this label. If the command fails, the skip text of the test says why, without the command itself. |
+| `external_provision_cmd` | `P11TEST_EXTERNAL_PROVISION_CMD` | none | CLI > env > TOML | Command template; see [the external command](#the-external-command). |
+
+### The external command
+
+A module may refuse to import a key that a test needs. With `allow_external_provision` the tool then calls
+your command, which loads the key in another way. It runs without a shell and has 120 seconds. These
+placeholders get a value for each object:
+
+| Placeholder | Value |
+|---|---|
+| `{keyfile}` | Path of a file with the object, for your user only. It is deleted when the command ends. |
+| `{label}` | One new word for each object. The command must give the object exactly this label. |
+| `{key_class}` | `secret`, `private`, `public`, `cert` or `data`. |
+| `{key_type}` | Name of the key type, such as `CKK_AES` or `CKK_EC`; `0` for `cert` and `data`. |
+
+The file has the bytes of a secret key, and a private key as PKCS#8 in DER. A public RSA or EC key is a
+SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. The file of `cert` and
+`data` has the value of the object.
+
+If the command fails, the skip text of the test says why, without the command itself, and so does the end of
+the run.
 
 ## Recovery for daemon-backed providers
 

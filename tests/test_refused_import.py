@@ -378,9 +378,9 @@ def test_every_refused_import_is_counted_and_announced(
     events = [event.method for event in _provisioning.get_provisioning_events()]
     _provisioning.clear_provisioning_events()
     assert events == ["refused_import"] * 4
-    announce_provisioning({"refused_import": 4, "ran_via_external": 0})
+    announce_provisioning({"totals": {"refused_import": 4, "ran_via_external": 0}})
     assert "refused 4 key or object imports" in " ".join(capsys.readouterr().err.split())
-    announce_provisioning({"refused_import": 0})
+    announce_provisioning({"totals": {"refused_import": 0}})
     assert not capsys.readouterr().err
 
 

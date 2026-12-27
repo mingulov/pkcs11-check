@@ -257,3 +257,78 @@ def test_duration_is_observed_not_imputed() -> None:
     del rows[1]["duration"]
     with pytest.raises(ValueError, match="invalid vector duration"):
         audit(rows)
+
+
+START = {"$report_type": "SessionStart"}
+END = {"$report_type": "SessionFinish", "exitstatus": 0}
+DIED = {"$report_type": "ProcessCutOff", "nodeid": RAW, "module_loaded": True}
+SECOND = "kat/test_row.py::test_row[external-tc08]"
+
+
+def second() -> list[dict[str, Any]]:
+    rows = normal()
+    rows[1]["user_properties"][0][1]["id"] = "external-tc08"
+    return [row | {"nodeid": "different/machine/testcases/" + SECOND} for row in rows]
+
+
+def of_several(rows: list[dict[str, Any]], ledger: dict[str, str]) -> dict[str, dict[str, Any]]:
+    obj = VectorAudit(
+        assigned=(N, SECOND), vector_files=("kat/test_row.py",), capability=_capability()
+    )
+    for row in rows:
+        obj.observe(row)
+    return obj.finish(ledger)
+
+
+@pytest.mark.parametrize("alone", ["dies again", "passes", "is not tried"])
+@pytest.mark.parametrize("verdict", ["crashed", "timeout"])
+def test_a_case_whose_process_died_has_the_outcome_of_the_ledger(alone: str, verdict: str) -> None:
+    """Nobody knows how far it came; the others keep what they showed."""
+    tried = {
+        "dies again": [START, event("setup"), DIED],
+        "passes": [START, *normal(), END],
+        "is not tried": [],
+    }[alone]
+    rows = [START, event("setup"), DIED, *tried, START, *second(), END]
+    result = of_several(rows, {N: verdict, SECOND: "passed"})
+    assert (result[N]["state"], result[N]["verdict"]) == (verdict, verdict)
+    assert (result[N]["attempted"], result[N]["checked"]) == (None, None)
+    assert result[N]["phase_outcomes"] == [None, None, None]
+    assert result[SECOND]["state"] == "checked"
+
+
+@pytest.mark.parametrize(
+    ("rows", "ledger"),
+    [
+        pytest.param(
+            [START, event("setup"), DIED, START, *normal(), *second(), END],
+            {N: "passed", SECOND: "passed"},
+            id="the crash is not in the ledger",
+        ),
+        pytest.param(
+            [START, *normal(), *second(), END],
+            {N: "crashed", SECOND: "passed"},
+            id="a crash without a dead process",
+        ),
+        pytest.param(
+            [START, event("setup"), {**DIED, "nodeid": None}, START, *second(), END],
+            {N: "crashed", SECOND: "passed"},
+            id="a dead process without the name of its case",
+        ),
+        pytest.param(
+            [START, *second()[:1], DIED, START, *second(), END],
+            {N: "crashed", SECOND: "passed"},
+            id="another case was open",
+        ),
+        pytest.param(
+            [START, event("setup"), DIED, *second(), END],
+            {N: "crashed", SECOND: "passed"},
+            id="a case after the end of its process",
+        ),
+    ],
+)
+def test_a_dead_process_proves_nothing_else(
+    rows: list[dict[str, Any]], ledger: dict[str, str]
+) -> None:
+    with pytest.raises(ValueError):
+        of_several(rows, ledger)

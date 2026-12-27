@@ -28,6 +28,10 @@ elif sys.argv[1] == "unload":
     child_progress.note_after_tests()
     child_progress.end()
     time.sleep(float(sys.argv[2]))
+elif sys.argv[1] == "in-unload":
+    child_progress.note_after_tests()
+    child_progress.note_closing("unload")
+    time.sleep(float(sys.argv[2]))
 else:
     time.sleep(float(sys.argv[2]))
 """
@@ -119,3 +123,23 @@ def test_an_ended_process_leaves_no_cut_off_record(
 
     assert log.read_text(encoding="utf-8") == ""
     assert not child_progress.progress_file_for(log).exists()
+
+
+@pytest.mark.parametrize("code", [1, -9])
+def test_a_process_that_was_ended_in_the_unload_is_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """``taskkill /F`` on Windows gives it the exit code 1, a signal elsewhere its number."""
+    monkeypatch.setattr(file_runner, "_AFTER_TESTS_MIN_SECONDS", 3)
+    real = file_runner.build_process_observation
+    monkeypatch.setattr(
+        file_runner,
+        "build_process_observation",
+        lambda **fields: real(**fields | {"returncode": code}),
+    )
+    monkeypatch.setattr(file_runner, "is_crash_returncode", lambda _code: code < 0)
+
+    observation, _ = _observe(tmp_path, "in-unload", 60)
+
+    assert observation["closing"] == "unload"
+    assert observation["termination"]["kind"] == "timeout"

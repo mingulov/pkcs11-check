@@ -185,3 +185,35 @@ def test_witness_unusable_cctv_input_does_not_count(tmp_path: Path, payload: byt
         root=tmp_path, data_dir=tmp_path, selected_files=[selected]
     )
     assert missing == (f"cctv/ed25519/ed25519vectors.json ({selected} consumes it)",)
+
+
+def test_a_name_with_a_placeholder_is_no_file_name(tmp_path: Path) -> None:
+    """A message such as f"mlkem_{bits}_encaps_test.json" must not ask for "_encaps_test.json"."""
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "a.py").write_text(
+        'FILES = [WYCHEPROOF_DIR / "aes_gcm_test.json"]\n'
+        'TEXT = f"no key in mlkem_{bits}_encaps_test.json"\n'
+        'MORE = WYCHEPROOF_DIR.glob("ecdsa_*_sha256_test.json")\n',
+        encoding="utf-8",
+    )
+    missing = corpus_witness.missing_corpus_witnesses(
+        root=root, data_dir=tmp_path / "data", selected_files=("a.py",)
+    )
+    assert [line.split()[0] for line in missing] == ["wycheproof/testvectors_v1/aes_gcm_test.json"]
+
+
+def test_the_suite_asks_only_for_whole_wycheproof_names(tmp_path: Path) -> None:
+    """Each name that the planner takes out of a test file has the algorithm in front."""
+    root = SUITE.parent
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("test_*.py"))
+    missing = corpus_witness.missing_corpus_witnesses(
+        root=root, data_dir=tmp_path, selected_files=files
+    )
+    names = {
+        line.split()[0].rpartition("/")[2]
+        for line in missing
+        if line.startswith("wycheproof/testvectors_v1/") and "globs it" not in line
+    }
+    assert len(names) > 100
+    assert [name for name in sorted(names) if not name[0].isalpha()] == []

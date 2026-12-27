@@ -149,7 +149,7 @@ class TestSessionObjectLifecycle:
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
         if pin_bytes is not None:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
-        label = "session-lifecycle-test"
+        label = new_object_label()
         gen_aes_key_or_xfail(rs, 128, attrs={CKA_LABEL: label}, sh=s1)
         # Verify it exists in this session
         tmpl = template_from_dict({CKA_LABEL: label})

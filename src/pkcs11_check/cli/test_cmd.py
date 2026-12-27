@@ -212,6 +212,7 @@ from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.never_called import announce_never_called, set_whole_suite
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.preflight import (
+    FIRST_LOOK_SECONDS,
     PREFLIGHT_EVIDENCE_ENV,
     PREFLIGHT_UNIT,
     CapabilityManifest,
@@ -3190,7 +3191,7 @@ def _assemble_json_artifacts_from_jsonl(
     provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
     if provisioning_data is not None:
         write_whole_text(provisioning_path, json.dumps(provisioning_data, indent=2) + "\n")
-        announce_provisioning(provisioning_data["totals"])
+        announce_provisioning(provisioning_data)
     else:
         provisioning_path.unlink(missing_ok=True)
     try:
@@ -3623,8 +3624,11 @@ def _run_planned_shard(
             observed_digest=None,
         )
 
-    def _pre_dispatch_terminal(reason: str, code: int, exit_class: str) -> int:
+    def _pre_dispatch_terminal(
+        reason: str, code: int, exit_class: str, detail: str | None = None
+    ) -> int:
         if why := _WHY_NO_SHARD.get(reason):
+            why = escape(f"{why}: {detail}" if detail else why)
             console.print(f"[red]Error:[/red] the shard did not run: {why}", soft_wrap=True)
         # Publish counted-preflight evidence best-effort before the
         # receipt (tier-2 R7 Imp2): splicing the census into the
@@ -3850,18 +3854,20 @@ def _run_planned_shard(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=plan.slot_selector_value,
-                        timeout=120,
+                        timeout=FIRST_LOOK_SECONDS,
                         output_path=manifest_path,
                         counters=census_counters,
                         **identify,
                     )
                 # Entries without a reliable answer are part of the identity compared below.
                 preflight_ok = manifest.status == "ok" and not manifest.error
-            except Exception:  # noqa: BLE001 - any probe fault is a refusal
+                failure = manifest.error or manifest.reason
+            except Exception as exc:  # noqa: BLE001 - any probe fault is a refusal
                 preflight_ok = False
                 manifest = None
+                failure = str(exc)
             if not preflight_ok:
-                return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
+                return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config", failure)
             assert manifest is not None
             if capability_identity_v1(manifest) != plan.capability_identity or (
                 plan.vector_files
@@ -3902,7 +3908,7 @@ def _run_planned_shard(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=target.slot or 0,
-                        timeout=120,
+                        timeout=FIRST_LOOK_SECONDS,
                         output_path=path,
                         counters=_dataclass_replace(census_counters, attempt=position),
                         identify=True,
@@ -5522,12 +5528,13 @@ def _run_planned_shard(
             evidence_name = "prefix" if accounted else "none"
             if (
                 results_complete
-                and cleanup_evidence == "unknown"
+                and cleanup_evidence != "verified"
                 and (findings or _published_problems)
             ):
-                # The module ended the last process of a target, so nobody saw its cleanup.
-                # Every test has its result all the same, and the merge needs to know that.
-                reason, evidence_name = "cleanup_unknown", "complete"
+                # The last C_Finalize of a process failed, or the module ended the process, so
+                # nobody saw its cleanup. Every test has its result all the same, and the merge
+                # needs to know that.
+                reason, evidence_name = f"cleanup_{cleanup_evidence}", "complete"
             code = 1
             return _terminal(
                 reason=reason,

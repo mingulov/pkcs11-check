@@ -86,6 +86,9 @@ def test_cctv_keys(monkeypatch: pytest.MonkeyPatch, step: str, flag: str) -> Non
 
 
 def _derive(monkeypatch: pytest.MonkeyPatch, module: Any, result: str, code: int) -> None:
+    # Another test of this process can have found out that "the module" has no such curve.
+    memory = "_UNSUPPORTED_CURVES" if module is ecdh else "_UNSUPPORTED_CURVE_OIDS"
+    monkeypatch.setattr(module, memory, set())
     monkeypatch.setattr(module, "provision_ec_private_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
     monkeypatch.setattr(module, "derive_key", refuse("C_DeriveKey", code))

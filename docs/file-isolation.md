@@ -390,7 +390,8 @@ If the process dies there, the results of its tests stay. The report gets one cr
 the text "while the module was unloaded" or "after the module was unloaded", and the run fails. The
 other test processes of the run then do not unload the module, so the same fault is not reported for
 every file. Processes that run at the same moment do not know that yet, so a run with several workers
-can report it more than once, and each planned shard reports it once.
+can report it more than once, and each planned shard reports it once. A run that goes on with `--resume`
+can report it once more.
 
 - A module may keep itself in memory, and the musl C library (Alpine Linux) never takes one out. Then
   this step does nothing.

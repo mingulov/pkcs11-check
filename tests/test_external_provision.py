@@ -22,12 +22,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+from pkcs11_check.core._jsonl_extract import announce_provisioning
+from pkcs11_check.plugin import _build_provisioning_report
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _provisioning
 from pkcs11_check.testcases._provisioning import (
@@ -136,8 +139,12 @@ def test_a_key_that_an_earlier_test_left_is_not_taken(monkeypatch: pytest.Monkey
         ("load {keyfiel}", MagicMock(returncode=0), "has a placeholder that does not exist"),
     ],
 )
-def test_the_skip_says_why_the_command_did_not_help(
-    monkeypatch: pytest.MonkeyPatch, command: str, result: Any, text: str
+def test_the_skip_and_the_end_of_the_run_say_why_the_command_did_not_help(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    result: Any,
+    text: str,
 ) -> None:
     def run(*_args: Any, **_kwargs: Any) -> Any:
         if isinstance(result, Exception):
@@ -146,6 +153,7 @@ def test_the_skip_says_why_the_command_did_not_help(
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr("pkcs11_check.raw.recipes.find_objects", lambda *_a: [])
+    clear_provisioning_events()
     with pytest.raises(pytest.skip.Exception) as skipped:
         _provisioning._external_or_skip(
             _make_rs(),
@@ -157,6 +165,12 @@ def test_the_skip_says_why_the_command_did_not_help(
             skip_msg="no other way",
         )
     assert text in str(skipped.value) and "external_provision_cmd" in str(skipped.value)
+    # A test may also take another way to its key and pass, so the end of the run tells it too.
+    counts = Counter((event.obj_class, event.method) for event in get_provisioning_events())
+    clear_provisioning_events()
+    announce_provisioning(_build_provisioning_report(counts))
+    told = " ".join(capsys.readouterr().err.split())
+    assert "external_provision_cmd loaded no key 1 time(s)" in told and text in told
 
 
 # ---------------------------------------------------------------------------

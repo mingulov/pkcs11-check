@@ -76,9 +76,23 @@ static void die_in_call(void) {
 /* segv-exit arm for DLLs: atexit/destructor ordering at DLL unload is
  * not reliable, so the mode is also honored at process detach (the
  * armed unit child never unloads mid-run; healthy children ignore). */
+/* A library may raise an error of its own and deal with it, as the delay
+ * loader of Windows does with this code. That is no fault. */
+static LONG WINAPI deal_with_own_error(EXCEPTION_POINTERS *info) {
+    return info->ExceptionRecord->ExceptionCode == 0xC06D007Eu
+        ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     char buf[32];
     (void)hinst; (void)reserved;
+    if (reason == DLL_PROCESS_DETACH
+        && GetEnvironmentVariableA("PKCS11_CONTRACT_FIXTURE_MODE", buf, sizeof buf) > 0
+        && strcmp(buf, "random-own-error-exit") == 0) {
+        void *own = AddVectoredExceptionHandler(0, deal_with_own_error);
+        RaiseException(0xC06D007Eu, 0, 0, NULL);
+        RemoveVectoredExceptionHandler(own);
+    }
     if (reason == DLL_PROCESS_DETACH
         && GetEnvironmentVariableA("PKCS11_CONTRACT_FIXTURE_MODE", buf, sizeof buf) > 0
         && (strcmp(buf, "segv-exit") == 0 || strcmp(buf, "random-segv-exit") == 0)) {

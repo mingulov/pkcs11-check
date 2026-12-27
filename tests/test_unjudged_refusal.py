@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,8 +31,13 @@ from pkcs11_check.raw.rv import (
     share_requests,
     worked_in,
 )
-from pkcs11_check.testcases import _parameter_sets
-from pkcs11_check.testcases._probes import ckr_raw_state, session
+from pkcs11_check.testcases import _parameter_sets, test_mech_negative, test_mech_wrap
+from pkcs11_check.testcases._probes import (
+    ckr_raw_state,
+    error_path_kwp,
+    secret_key_value_len,
+    session,
+)
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._unjudged_refusal import (
     _MAKES_KEY,
@@ -121,6 +127,53 @@ def test_every_clean_refusal_keeps_its_code_and_function(function: str, code: in
     assert report.outcome == "skipped" and function in report.wasxfail
     (record,) = C.get_records()
     assert record.operation == function and record.actual_ckr is not None
+
+
+WRAPS = ("C_WrapKey", "C_WrapKeyAuthenticated")
+UNWRAPS = ("C_UnwrapKey", "C_UnwrapKeyAuthenticated", "C_DecapsulateKey")
+ABOUT_A_WRAP = (
+    ck.CKR_KEY_NOT_WRAPPABLE,
+    ck.CKR_WRAPPING_KEY_SIZE_RANGE,
+    ck.CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
+)
+ABOUT_AN_UNWRAP = (ck.CKR_UNWRAPPING_KEY_SIZE_RANGE, ck.CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT)
+
+
+@pytest.mark.parametrize(
+    ("function", "code"),
+    [*product(WRAPS, ABOUT_A_WRAP), *product(UNWRAPS, ABOUT_AN_UNWRAP)],
+)
+def test_a_refusal_with_a_code_for_this_function_is_recorded(function: str, code: int) -> None:
+    """A token may wrap a key with certain other keys only, and has these codes to say so."""
+    report = _judge(_error(code, function), _session(ECB))
+    assert report.outcome == "skipped" and function in report.wasxfail
+    assert [record.reason for record in C.get_records()] == ["not_operational"]
+
+
+@pytest.mark.parametrize(
+    ("function", "code"),
+    [
+        *product(["C_EncryptInit", "C_GenerateKey", *UNWRAPS], ABOUT_A_WRAP),
+        *product(["C_DecryptInit", "C_DeriveKey", *WRAPS], ABOUT_AN_UNWRAP),
+    ],
+)
+def test_such_a_code_from_another_function_says_nothing(function: str, code: int) -> None:
+    report = _judge(_error(code, function), _session(ECB))
+    assert report.outcome == "failed" and not C.get_records()
+
+
+@pytest.mark.parametrize(
+    "refusals",
+    [
+        test_mech_wrap._WRAP_RUNTIME_REJECT_RVS,
+        test_mech_negative._WRAP_SETUP_REJECT_RVS,
+        error_path_kwp._WRAP_SETUP_REJECT_RVS,
+        secret_key_value_len._WRAP_SETUP_REJECT_RVS,
+    ],
+    ids=["mech_wrap", "mech_negative", "error_path_kwp", "secret_key_value_len"],
+)
+def test_a_list_of_refused_wraps_has_each_code_for_it(refusals: tuple[int, ...]) -> None:
+    assert set(ABOUT_A_WRAP) <= set(refusals)
 
 
 @pytest.mark.parametrize(

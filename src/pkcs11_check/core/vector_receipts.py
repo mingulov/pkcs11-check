@@ -19,8 +19,7 @@ from pkcs11_check.core.request_history import corrected_outcome
 from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import ShardReceiptV2
 from pkcs11_check.core.shard_plan import ShardPlan, _strict_parse_json
-from pkcs11_check.core.vector_coverage import _PHASES, VectorAudit
-from pkcs11_check.core.vector_partition import vector_id
+from pkcs11_check.core.vector_coverage import _PHASES, VectorAudit, without_evidence
 
 if TYPE_CHECKING:
     from pkcs11_check.core.vector_checks import VectorChecks
@@ -102,19 +101,6 @@ def _audit(plan: ShardPlan, path: Path, receipt: ShardReceiptV2) -> dict[str, di
     return audit.finish(ledger)
 
 
-def _unknown(nodeid: str, missing: bool) -> dict[str, Any]:
-    return {
-        "id": vector_id(nodeid),
-        "state": "missing" if missing else "unfinished",
-        "verdict": None,
-        "attempted": None,
-        "checked": None,
-        "reason": None,
-        "phase_outcomes": [None, None, None],
-        "phase_us": [None, None, None],
-    }
-
-
 def _corrected(row: dict[str, Any], phases: Mapping[str, str]) -> dict[str, Any]:
     """The row of a test with the new outcomes of ``phases``, seen with the other shards."""
     outcome = corrected_outcome(row["verdict"], phases)
@@ -186,7 +172,10 @@ def write_vector_coverage(
             for nodeid in assignment.nodeids:
                 if nodeid.partition("::")[0] not in declared:
                     continue
-                row = _unknown(nodeid, missing) if audited is None else audited[nodeid]
+                if audited is None:
+                    row = without_evidence(nodeid, "missing" if missing else "unfinished")
+                else:
+                    row = audited[nodeid]
                 if corrected and nodeid in corrected:
                     row = _corrected(row, corrected[nodeid])
                 if observe is not None:

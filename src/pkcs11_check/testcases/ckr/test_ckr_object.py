@@ -920,7 +920,7 @@ class TestDestroyObjectErrors:
         # reported CKR_OK; effect_observed = the tagged object is still findable
         # afterwards (the destroy was claimed but did not take effect). The
         # second-destroy return code alone is not the effect.
-        tag = b"ckr-double-destroy"
+        tag = new_label()
         key = gen_aes_key_or_xfail(rs, 128, attrs={CKA_LABEL: tag})
         first_rv = rs.raw.C_DestroyObject(rs.sh, key)
         if first_rv == CKR_FUNCTION_NOT_SUPPORTED:

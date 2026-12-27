@@ -65,7 +65,7 @@ def test_known_findings_name_existing_tests(name: str) -> None:
     assert len(nodes) == len(set(nodes))
     for node in nodes:
         path, *parts = node.split("[")[0].split("::")
-        source = (_ROOT / "src" / "pkcs11_check" / path).read_text(encoding="utf-8")
+        source = (_ROOT / "src/pkcs11_check/testcases" / path).read_text(encoding="utf-8")
         scope: list[ast.stmt] = ast.parse(source).body
         for part in parts:
             found = [n for n in scope if getattr(n, "name", None) == part]

@@ -63,6 +63,7 @@ from pkcs11_check.core.merge import (
     merge_shard_dirs,
 )
 from pkcs11_check.core.preflight import (
+    FIRST_LOOK_SECONDS,
     CapabilityManifest,
     capability_identity_v1,
     run_preflight_subprocess,
@@ -337,6 +338,15 @@ def _merge_planned_command(
         f"crash_limited={summary.get('crash_limited', 0)} "
         f"incomplete={summary.get('incomplete', False)}"
     )
+    for each in dispositions:
+        code, without = each.get("worker_exit_code"), each.get("unaccounted_count")
+        if code in (2, 3) or without:
+            console.print(
+                f"shard {each.get('shard_id')} did not finish: {each.get('terminal_reason')} "
+                f"(exit code {code}, {without} of its tests without a result)",
+                markup=False,
+                soft_wrap=True,
+            )
     vector_block = plan_block.get("vector_coverage") if isinstance(plan_block, dict) else None
     if isinstance(vector_block, dict):
         console.print(
@@ -1067,7 +1077,7 @@ def _plan_shards_inner(
                 module,
                 interface=interface,
                 slot=slot,
-                timeout=120,
+                timeout=FIRST_LOOK_SECONDS,
                 output_path=manifest_path,
             )
         _require_admission(manifest)

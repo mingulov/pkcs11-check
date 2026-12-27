@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -18,6 +19,7 @@ from pkcs11_check.cli import shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import preflight
 from pkcs11_check.core.shard_plan import load_shard_plan
+from tests._child_crash import CRASH
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_planner import (
     HEX_RUNTIME,
@@ -484,3 +486,61 @@ def test_ending_fixture_error_overrides_success(
         exit_code=1,
     )
     assert rows[-1]["checked"] and rows[-1]["state"] == "error"
+
+
+@pytest.mark.parametrize(("k", "crash"), [(1, "always"), (2, "always"), (1, "once"), (1, "limit")])
+def test_a_crash_is_confirmed_and_the_other_cases_still_run(
+    arithmetic: dict[str, Path], k: int, crash: str
+) -> None:
+    """``--isolation auto`` goes on after a crash here too, as in every other file of a plan."""
+    names = [f"v{i:02}" for i in range(13)] if crash == "limit" else list(VALUES)
+    once = "Path(__file__).with_name('crashed.txt')"
+    condition = {
+        "always": "vec_id=='v3'",
+        "once": f"vec_id=='v3' and not {once}.exists()",
+        "limit": "vec_id!='v00'",
+    }[crash]
+    code = f"if {condition}:\n        {once}.touch()\n        {CRASH}"
+    source = SOURCE.replace("# Attempt", code)
+    source = source.replace('["v0","v1","v2","v3","v4","v5","v6"]', repr(names))
+    (arithmetic["tree"] / FILE).write_text(source, encoding="utf-8")
+    options = ("--isolation", "auto")
+    planned = make_plan(arithmetic, *options, k=k)
+    assert planned.exit_code == 0, planned.output
+    root = arithmetic["root"]
+    attempts = [str(root / f"attempt-{i}") for i in range(k)]
+    outcomes = {}
+    for i, attempt in enumerate(attempts):
+        result = CLI.invoke(
+            app,
+            [
+                *("test", "--module", str(arithmetic["module"]), "--shard-plan"),
+                *(str(root / "plan"), "--shard-index", str(i), "--shard-attempt-id", f"first-{i}"),
+                *("--shard-resource-id", f"synthetic-{i}", *options),
+                *("--runtime-equivalence-sha256", HEX_RUNTIME, "--output", "json"),
+                *("--output-file", str(Path(attempt) / "results.json")),
+            ],
+        )
+        assert "vector scope" not in result.output, result.output
+        for line in (Path(attempt) / "outcomes.jsonl").read_bytes().splitlines():
+            row = json.loads(line)
+            outcomes[row["nodeid"].partition("[")[2][:-1]] = row["outcome"]
+    expected = dict.fromkeys(names, "passed")
+    if crash == "limit":
+        expected |= dict.fromkeys(names[1:11], "crashed")
+        expected |= dict.fromkeys(names[11:], "crash_limited")
+    else:
+        expected["v3"] = "crashed"
+    assert outcomes == expected
+    merged = CLI.invoke(
+        app, ["merge-shards", "--plan", str(root / "plan"), *attempts, "-o", str(root / "out")]
+    )
+    assert merged.exit_code == 1, merged.output
+    results = json.loads((root / "out" / "results.json").read_bytes())
+    counts = Counter(expected.values())
+    for name in ("passed", "crashed", "crash_limited", "error"):
+        assert results["summary"][name] == counts[name], name
+    coverage = results["shards"]["plan"]["vector_coverage"]
+    assert coverage["status"] == ("incomplete" if crash == "limit" else "findings")
+    # A shard that stopped at the limit is incomplete and gets no credit for a case.
+    assert coverage["checked"] == (0 if crash == "limit" else counts["passed"])

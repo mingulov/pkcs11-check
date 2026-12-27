@@ -78,6 +78,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._public_value import judge_ec_value, judge_rsa_value
 from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
 from pkcs11_check.testcases._usable_sizes import rsa_len
@@ -177,14 +178,15 @@ class TestSessionObjects:
     def test_destroy_session_object(self, p11_raw_session: Any) -> None:
         """Destroying a session object removes it."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "destroy-me"},
+            attrs={CKA_LABEL: label},
             purpose="object destroy setup",
         )
         destroy_object(rs.raw, rs.sh, key)
-        tmpl = template(attr_bytes(CKA_LABEL, b"destroy-me"))
+        tmpl = template(attr_bytes(CKA_LABEL, label.encode()))
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0
 

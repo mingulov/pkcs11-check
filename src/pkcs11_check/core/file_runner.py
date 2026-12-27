@@ -76,6 +76,9 @@ from pkcs11_check.core._crash_classify import (
     _status_from_returncode as _status_from_returncode,
 )
 from pkcs11_check.core._crash_classify import (
+    closing_text as closing_text,
+)
+from pkcs11_check.core._crash_classify import (
     crash_classification as crash_classification,
 )
 from pkcs11_check.core._escalation import (
@@ -2090,7 +2093,8 @@ def _run_subprocess_tee(
             observation["after_tests"] = True
         if step := closing_step(Path(progress)):
             observation["closing"] = step
-            if ended_in_the_unload(Path(progress)) and not is_crash_returncode(returncode):
+            ended_itself = not timed_out and not is_crash_returncode(returncode)
+            if ended_itself and ended_in_the_unload(Path(progress)):
                 observation["termination"] = {**_termination(observation), "kind": "abrupt_exit"}
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
@@ -2174,7 +2178,7 @@ def _split_scope_for_target(
 
 
 def _apply_shard_allowlist_env(
-    env: dict[str, str], binding: Any, target: str, *, whole_file: bool = True
+    env: dict[str, str], binding: Any, target: str, *, alone: str | None = None
 ) -> None:
     """Point ``env`` at the allowlist scope file for one planned child.
 
@@ -2184,7 +2188,8 @@ def _apply_shard_allowlist_env(
     A binding without an attempt directory (seam-only doubles) leaves
     the environment untouched. A split-only file proves its planned scope
     in every whole-file launch. A launch of one exact case, such as a crash
-    confirmation, has no file to prove and uses the plain allowlist.
+    confirmation (``alone``), has no file to prove and uses the plain allowlist;
+    an independent vector is its own scope then and still leaves its evidence.
     """
     from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
 
@@ -2208,9 +2213,12 @@ def _apply_shard_allowlist_env(
             # Do not silently widen an unexpected retry to the parent.
             scope = raw_map.get(target, ())
             parent = scope
+        elif alone is not None:
+            name = alone.partition("::")[2]
+            parent = scope = tuple(each for each in scope if each.partition("::")[2] == name)
         scope_path = scope_path.with_suffix(SUFFIX)
         write_scope(scope_path, parent, scope)
-    elif whole_file and (split := _split_scope_for_target(binding, target)) is not None:
+    elif alone is None and (split := _split_scope_for_target(binding, target)) is not None:
         from pkcs11_check.core.vector_dispatch import SPLIT_SUFFIX, write_split_scope
 
         scope_path = scope_path.with_suffix(SPLIT_SUFFIX)
@@ -2311,12 +2319,15 @@ def _note_failed_unload(observation: Mapping[str, object], returncode: int) -> s
     return text
 
 
-def _died_while_closing(state: FileRunState, unit: str) -> bool:
-    """Whether the unit's last process died after its last test: nothing is left to try again."""
+def _died_while_closing(state: FileRunState, unit: str) -> str | None:
+    """The step in which the unit's last process died after its last test, if it did.
+
+    Nothing is left to try again then.
+    """
     for process in reversed(state.process_observations):
         if process.get("target") == unit:
-            return "closing" in process
-    return False
+            return closing_text(process)
+    return None
 
 
 def _run_outer_tee(
@@ -2331,8 +2342,11 @@ def _run_outer_tee(
     timeout_evidence: Callable[[], bool] | None = None,
     quiet_unit_display: bool = False,
     lane: WorkerLane | None = None,
+    alone: str | None = None,
 ) -> tuple[int, str, str]:
     """Run one outer process, append its evidence, and preserve timeout flow.
+
+    ``alone`` is the one test that a confirmation runs, while ``target`` stays its unit.
 
     ``timeout_evidence`` reports whether the child's stream carries the
     watchdog's TimeoutExpired record. A self-exit 124 becomes a timeout only
@@ -2356,9 +2370,7 @@ def _run_outer_tee(
     # CI4: planned-shard per-child allowlist scope (see ContextVar below).
     _shard_binding_ctx = _SHARD_BINDING_CTX.get()
     if _shard_binding_ctx is not None:
-        _apply_shard_allowlist_env(
-            env, _shard_binding_ctx, target, whole_file=role != "confirmation"
-        )
+        _apply_shard_allowlist_env(env, _shard_binding_ctx, target, alone=alone)
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
     report_path: Path | None = None
     if "--report-log" in cmd:
@@ -3260,7 +3272,7 @@ def _exit_code_for_no_pending_units(
                         write_whole_text(
                             provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                         )
-                        announce_provisioning(provisioning_data["totals"])
+                        announce_provisioning(provisioning_data)
             if report_config.output_format == "json":
                 _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
@@ -3557,7 +3569,7 @@ def _write_final_reports(
                     write_whole_text(
                         provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                     )
-                    announce_provisioning(provisioning_data["totals"])
+                    announce_provisioning(provisioning_data)
             else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,
@@ -4734,6 +4746,7 @@ def _run_isolated_pytest_units_impl(
                                             state_file=state_file,
                                             target=unit,
                                             role="confirmation",
+                                            alone=confirmation_target,
                                             timeout_evidence=lambda: _stream_has_timeout_expired(
                                                 confirm_jsonl_path
                                             ),
@@ -4845,7 +4858,11 @@ def _run_isolated_pytest_units_impl(
                                         to_accum_detail,
                                         [
                                             death_without_test(
-                                                unit, "crashed", iter_returncode, to_crash_output
+                                                unit,
+                                                "crashed",
+                                                iter_returncode,
+                                                to_crash_output,
+                                                _died_while_closing(state, unit),
                                             )
                                         ],
                                     )
@@ -4856,7 +4873,11 @@ def _run_isolated_pytest_units_impl(
                                         to_accum_detail,
                                         [
                                             death_without_test(
-                                                unit, "timeout", iter_returncode, to_crash_output
+                                                unit,
+                                                "timeout",
+                                                iter_returncode,
+                                                to_crash_output,
+                                                _died_while_closing(state, unit),
                                             )
                                         ],
                                     )
@@ -5406,6 +5427,7 @@ def _run_isolated_pytest_units_impl(
                                             state_file=state_file,
                                             target=unit,
                                             role="confirmation",
+                                            alone=confirmation_target,
                                             timeout_evidence=lambda: _stream_has_timeout_expired(
                                                 confirm_jsonl_path
                                             ),
@@ -5551,6 +5573,7 @@ def _run_isolated_pytest_units_impl(
                                                 iter_status,
                                                 iter_returncode,
                                                 iter_crash_output,
+                                                _died_while_closing(state, unit),
                                             )
                                         ],
                                     )

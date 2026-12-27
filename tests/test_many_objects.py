@@ -38,7 +38,8 @@ class _Token:
         del self.keys[handle]
 
     def find(self, *_args: Any, **_kwargs: Any) -> list[int]:
-        return [handle for handle, label in self.keys.items() if label != self.hidden]
+        end = self.hidden or "none"
+        return [handle for handle, label in self.keys.items() if not label.endswith(end)]
 
     def read(self, _raw: Any, _sh: int, handle: int, _attrs: Any) -> dict[Any, Any]:
         return {CKA_LABEL: self.keys[handle]}
@@ -100,7 +101,7 @@ def test_another_error_stays_a_failure(monkeypatch: pytest.MonkeyPatch, test: An
     ("test", "hidden"),
     [
         (test_search.TestObjectSearch().test_find_many_objects, "bulk-003"),
-        (test_resource.TestBulkOperations().test_100_keys_coexist, "bulk100-003"),
+        (test_resource.TestBulkOperations().test_100_keys_coexist, "-003"),
     ],
     ids=["search", "coexist"],
 )

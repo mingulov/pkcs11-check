@@ -70,6 +70,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
@@ -416,11 +417,12 @@ class TestKeyDestroyVerification:
         """After destroy, key cannot be found by any search."""
         rs = p11_raw_session
         require_operational_aes_keygen(rs)
-        key = gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_LABEL: b"destroy-verify"})
+        label = new_object_label().encode()
+        key = gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_LABEL: label})
         destroy_object(rs.raw, rs.sh, key)
 
         # Search by label
-        by_label = find_objects(rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, b"destroy-verify")))
+        by_label = find_objects(rs.raw, rs.sh, template(attr_bytes(CKA_LABEL, label)))
         assert len(by_label) == 0
 
     def test_destroy_does_not_affect_other_keys(self, p11_raw_session: Any) -> None:

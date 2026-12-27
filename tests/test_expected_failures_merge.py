@@ -17,8 +17,9 @@ from tests.test_vector_shard_cli import CLI, SOURCE, run_panel
 from tests.test_vector_shard_cli import arithmetic as arithmetic
 
 
+@pytest.mark.parametrize("prefix", ["", "testcases/", "src/pkcs11_check/testcases/"])
 def test_policy_at_strict_merge_does_not_change_worker_or_vector_results(
-    arithmetic: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    arithmetic: dict[str, Path], monkeypatch: pytest.MonkeyPatch, prefix: str
 ) -> None:
     # Only public arithmetic and a synthetic negative applicability check run.
     monkeypatch.setattr(test_cmd, "_collect_module_reported_info", lambda *a, **kw: None)
@@ -53,7 +54,7 @@ def test_policy_at_strict_merge_does_not_change_worker_or_vector_results(
     assert len(selected) == 4
     policy = root / "policy.toml"
     raw_policy = "version = 1\n" + "".join(
-        CASE.replace(f"'{ID}'", json.dumps(node, ensure_ascii=False)) for node in selected
+        CASE.replace(f"'{ID}'", json.dumps(prefix + node, ensure_ascii=False)) for node in selected
     )
     policy.write_bytes(raw_policy.encode())
     result = CLI.invoke(
@@ -142,6 +143,8 @@ def test_incomplete_merge_never_excuses_a_gap(tmp_path: Path, diagnostic: bool) 
         )
     result = CLI.invoke(app, args)
     assert result.exit_code == (2 if diagnostic else 1), result.output
+    told = "shard 0 did not finish: harness_error (exit code 2, 1 of its tests without a result)"
+    assert (told in " ".join(result.output.split())) is diagnostic, result.output
     merged = json.loads((out / "results.json").read_bytes())
     assert merged["summary"]["incomplete"] is True
     assert merged["expected_failures"]["status"] == "unverified"

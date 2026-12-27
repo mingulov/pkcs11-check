@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
@@ -71,7 +72,8 @@ from pkcs11_check.testcases.conftest import (
 
 pytestmark = pytest.mark.security
 
-_CLOSE_ALL_SESSION_LABEL = "pkcs11-check-close-all-sessions"
+#: New in each process: an object that somebody else left behind is none of ours.
+_CLOSE_ALL_SESSION_LABEL = new_object_label()
 
 _CLOSE_ALL_REFUSED_LABEL = "C_CloseAllSessions:close refused"
 _CLOSE_ALL_EFFECTS_LABEL = "C_CloseAllSessions:lifecycle effects"
@@ -196,10 +198,7 @@ def _close_all_effects_pending(
         return _CloseAllPending(
             tag=_OBJECT_SURVIVED,
             label=label,
-            summary=(
-                f"{label}: C_CloseAllSessions claimed CKR_OK but the session "
-                f"object {_CLOSE_ALL_SESSION_LABEL!r} survived"
-            ),
+            summary=(f"{label}: C_CloseAllSessions claimed CKR_OK but the session object survived"),
             detail=detail,
         )
     for handle, rv in observations:

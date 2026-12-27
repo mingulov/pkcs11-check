@@ -128,3 +128,72 @@ def test_report_log_without_records_needs_the_results(
 ) -> None:
     assert report_main([*crashed_in_setup[:2], "--out", str(tmp_path / "out")]) == 2
     assert "no interpretable evidence records" in capsys.readouterr().err
+
+
+def _closing(target: str, step: str | None, code: int | None = -11) -> dict[str, Any]:
+    kind = "signal" if code == -11 else "timeout" if code is None else "exit"
+    termination = {"kind": kind, "raw_code": code, "signal_name": "SIGSEGV" if code else None}
+    execution = {"target": target, "parent_nodeid": None, "termination": termination}
+    return execution | ({"closing": step} if step else {})
+
+
+def _summaries(tmp_path: Path, unit: dict[str, Any]) -> list[str]:
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"units": [unit]}), encoding="utf-8")
+    return [str(crash["summary"]) for crash in crashes_from_results(path)]
+
+
+def _dead_file(target: str, outcome: str = "crashed") -> dict[str, Any]:
+    return {"nodeid": target, "outcome": outcome, "returncode": -11, "longrepr": "text"}
+
+
+def test_each_process_that_died_at_its_end_has_a_finding_with_its_step_and_test(
+    tmp_path: Path,
+) -> None:
+    """One process for each test: the entries are about the file, in the order of the tests."""
+    unit = {
+        "target": "t.py",
+        "status": "crashed",
+        "returncode": 11,
+        "counts": {"passed": 3, "crashed": 2},
+        "tests": [_dead_file("t.py"), _dead_file("t.py")],
+        "executions": [
+            _closing("t.py::test_a", "C_Finalize"),
+            _closing("t.py::test_b", None, 0),
+            _closing("t.py::test_c", "unloaded"),
+        ],
+    }
+    assert _summaries(tmp_path, unit) == [
+        "t.py: process crashed with SIGSEGV in C_Finalize, after its last test had ended (test_a)",
+        "t.py: process crashed with SIGSEGV after the module was unloaded, after its last test "
+        "had ended (test_c)",
+    ]
+
+
+def test_a_crash_at_the_end_keeps_its_step_beside_the_crash_of_a_test(tmp_path: Path) -> None:
+    unit = {
+        "target": "t.py",
+        "status": "crashed",
+        "returncode": 11,
+        "counts": {"passed": 3, "crashed": 2},
+        "tests": [_dead_file("t.py::test_b"), _dead_file("t.py")],
+        "executions": [_closing("t.py", None), _closing("t.py", "unload")],
+    }
+    assert _summaries(tmp_path, unit) == [
+        "t.py::test_b: process crashed with SIGSEGV",
+        "t.py: process crashed with SIGSEGV while the module was unloaded, after its last test "
+        "had ended",
+    ]
+
+
+def test_an_entry_without_a_process_of_its_own_names_no_step(tmp_path: Path) -> None:
+    unit = {
+        "target": "t.py",
+        "status": "crashed",
+        "returncode": 11,
+        "counts": {"crashed": 2},
+        "tests": [_dead_file("t.py"), _dead_file("t.py")],
+        "executions": [_closing("t.py::test_a", "C_Finalize"), _closing("t.py::test_b", None)],
+    }
+    texts = set(_summaries(tmp_path, unit))
+    assert texts == {"t.py: process crashed with SIGSEGV"}

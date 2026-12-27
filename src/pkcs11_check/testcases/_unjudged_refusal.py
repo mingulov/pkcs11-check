@@ -51,14 +51,20 @@ from pkcs11_check.raw.types_std import (
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_CURVE_NOT_SUPPORTED,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
+    CKR_UNWRAPPING_KEY_SIZE_RANGE,
+    CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
+    CKR_WRAPPING_KEY_SIZE_RANGE,
+    CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
     CKU_USER,
 )
 from pkcs11_check.testcases import _parameter_sets
@@ -85,6 +91,20 @@ _STARTS_USE = frozenset(
     | {"C_MessageVerifyInit"}
 )
 
+#: Codes that only the functions for wrapped keys have. They say that this key cannot wrap or
+#: unwrap that one here, for example because of its type or size, or by a rule of the token.
+_WRAP_REFUSALS = frozenset(
+    {CKR_KEY_NOT_WRAPPABLE, CKR_WRAPPING_KEY_SIZE_RANGE, CKR_WRAPPING_KEY_TYPE_INCONSISTENT}
+)
+_UNWRAP_REFUSALS = frozenset({CKR_UNWRAPPING_KEY_SIZE_RANGE, CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT})
+_OWN_REFUSALS = {
+    "C_WrapKey": _WRAP_REFUSALS,
+    "C_WrapKeyAuthenticated": _WRAP_REFUSALS,
+    "C_UnwrapKey": _UNWRAP_REFUSALS,
+    "C_UnwrapKeyAuthenticated": _UNWRAP_REFUSALS,
+    "C_DecapsulateKey": _UNWRAP_REFUSALS,
+}
+
 #: What a correct token may say to a valid copy or change: its policy forbids it. The standard
 #: lists the codes for both functions. A copy may be refused with any clean code, as may all
 #: the calls above. Of a change, which most tests make to an ordinary label, only these are.
@@ -99,7 +119,8 @@ _POLICY_REFUSALS = {
 #: for other functions only, but it has no better code for a size or a type of key that the
 #: token does not have.
 _IMPORT_LIMITS = frozenset(
-    {CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_SIZE_RANGE, CKR_CURVE_NOT_SUPPORTED}
+    {CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_SIZE_RANGE}
+    | {CKR_CURVE_NOT_SUPPORTED, CKR_DOMAIN_PARAMS_INVALID}
     | {CKR_PARAMETER_SET_NOT_SUPPORTED, CKR_ACTION_PROHIBITED, CKR_OPERATION_NOT_VALIDATED}
 )
 
@@ -158,7 +179,9 @@ def _says_no(exc: BaseException) -> bool:
         return True
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
         return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
-    if function in _POLICY_REFUSALS and exc.rv in _POLICY_REFUSALS[function]:
+    if exc.rv in _POLICY_REFUSALS.get(function or "", ()):
+        return True
+    if exc.rv in _OWN_REFUSALS.get(function or "", ()):
         return True
     if function == "C_SetAttributeValue":
         return is_vendor_defined_ckr(exc.rv)

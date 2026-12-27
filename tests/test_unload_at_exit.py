@@ -117,6 +117,30 @@ def test_a_module_that_leaves_a_thread_behind_crashes_when_it_is_unloaded(
 
 @only_posix
 @pytest.mark.timeout(300)
+def test_with_one_process_for_each_test_the_entry_names_the_last_test(
+    leaves_the_memory: Path, tmp_path: Path
+) -> None:
+    """A user takes this mode to find the test after which the module cannot close."""
+    junit_file = tmp_path / "junit.xml"
+    options = ("--isolation", "test", "--junit-file", str(junit_file))
+    results, output = _run(leaves_the_memory, tmp_path, *options)
+    assert results["summary"]["passed"] == 4, output
+    (dead,) = [
+        test
+        for unit in results["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "crashed"
+    ]
+    assert "::" not in dead["nodeid"], "the test itself keeps its result"
+    named = re.search(r"after (\S+::test_\w+)", dead["longrepr"])
+    assert named, dead["longrepr"]
+    assert "the module was unloaded" in dead["longrepr"]
+    for text in (output, junit_file.read_text(encoding="utf-8"), _report(tmp_path)):
+        assert named[1].rpartition("::")[2] in text, text
+
+
+@only_posix
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("isolation", ["file", "auto"])
 def test_the_crash_has_an_entry_and_a_text_of_its_own(
     leaves_the_memory: Path, tmp_path: Path, isolation: str

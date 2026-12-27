@@ -197,8 +197,14 @@ def _scope_ids(value: Any) -> set[str]:
     return result
 
 
-def select_items(path: Path, items: Sequence[Any], *, final: bool) -> tuple[list[Any], list[Any]]:
-    """Prove the full admitted scope before narrowing, and the exact result after."""
+def select_items(
+    path: Path, items: Sequence[Any], *, final: bool, deselected: Collection[str] = ()
+) -> tuple[list[Any], list[Any]]:
+    """Prove the full admitted scope before narrowing, and the exact result after.
+
+    ``deselected`` are the cases that the runner took out itself, because an earlier attempt
+    already ran them.
+    """
     data = json.loads(path.read_bytes())
     if (
         not isinstance(data, dict)
@@ -226,6 +232,6 @@ def select_items(path: Path, items: Sequence[Any], *, final: bool) -> tuple[list
             raise ValueError(f"duplicate or invalid independent vector: {nodeid!r}")
         seen.add(nodeid)
         (keep if nodeid in assigned else drop).append(item)
-    if seen != (assigned if final else parent):
+    if seen != (assigned if final else parent).difference(deselected):
         raise ValueError("admitted vector scope changed during dispatch")
     return keep, drop

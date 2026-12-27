@@ -183,14 +183,15 @@ class TestObjectSearch:
     def test_find_after_destroy(self, p11_raw_session: Any) -> None:
         """Destroyed objects should not appear in search."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             128,
-            attrs={CKA_LABEL: "search-destroy"},
+            attrs={CKA_LABEL: label},
             purpose="object search after destroy",
         )
         destroy_object(rs.raw, rs.sh, key)
-        tmpl = template(attr_bytes(CKA_LABEL, b"search-destroy"))
+        tmpl = template(attr_bytes(CKA_LABEL, label.encode()))
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0
 

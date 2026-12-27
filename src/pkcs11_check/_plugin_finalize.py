@@ -1,4 +1,4 @@
-"""Teardown-time finalization for the pytest plugin: bounded module finalize and
+"""Teardown-time finalization for the pytest plugin: the last C_Finalize and
 the provisioning report builder.
 
 Moved verbatim from plugin.py (god-module split, 2026-07-17); hooks stay in plugin.py.
@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-import signal
 import sys
-import threading
 from collections import Counter
 from typing import Any
 
@@ -36,35 +34,20 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 
-# Bounded budget (seconds) for the normal-teardown C_Finalize.
-# The SIGALRM watchdog bounds a *Python-level* hang (e.g. a spin-wait in a
-# ctypes callback or a Python-side stall that yields to the eval loop).  It
-# does NOT interrupt a module stuck inside native C code: SIGALRM only
-# delivers to the CPython eval loop, so pure-C hangs inside the C_Finalize
-# dlsym are backstopped by the outer per-file subprocess deadline instead.
-_TEARDOWN_FINALIZE_TIMEOUT_S = 5
-
-
-class _TeardownFinalizeTimeoutError(Exception):
-    """Raised by the SIGALRM watchdog when a teardown C_Finalize overruns."""
-
 
 def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
     """Call ``C_Finalize`` once on normal per-process teardown.
 
     Runs at ``pytest_sessionfinish`` -- AFTER every test outcome and the
     coverage report are already recorded -- so it never rewrites a test
-    verdict. A non-OK rv, an exception, or a hang is recorded via an additive
+    verdict. A non-OK rv or an exception is recorded via an additive
     ``TeardownFinalize`` report-log record and returned to the session hook so
     the process can be made non-green without inventing a test result.
 
     Mirrors the best-effort shape of ``P11Module.reinitialize()``
-    (``core/loader.py``). A Python-level hang (spin-wait in a ctypes callback
-    or any stall that yields to the CPython eval loop) is bounded by a SIGALRM
-    watchdog (``_TEARDOWN_FINALIZE_TIMEOUT_S``).  A module stuck *inside* native
-    C code is NOT interrupted by SIGALRM -- that is backstopped by the outer
-    per-file subprocess deadline.  On platforms without ``SIGALRM`` the call
-    runs unguarded-for-hang (still guarded for rv / raise).
+    (``core/loader.py``). The call has no time limit of its own: a signal cannot
+    end a call inside a module, it would only take the answer of a slow one away.
+    A call that never returns is ended by the parent, with the limit of the file.
     """
     from pkcs11_check.raw.rv import ckr_name
 
@@ -82,39 +65,18 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
     error: str | None = None
     windows_status: int | None = None
 
-    # SIGALRM watchdog: POSIX-only, and signal.signal/setitimer only work on the
-    # main thread. Off the main thread or on a SIGALRM-less platform, the call
-    # runs unguarded-for-hang (still guarded for non-OK rv and for any raise).
-    use_watchdog = hasattr(signal, "SIGALRM") and (
-        threading.current_thread() is threading.main_thread()
-    )
-    previous_handler: Any = None
-    # Saved return value of setitimer when we arm the watchdog; used in
-    # finally to *restore* any pre-existing ITIMER_REAL rather than zero it.
-    old_timer: tuple[float, float] | None = None
-
-    def _on_alarm(_signum: int, _frame: Any) -> None:
-        raise _TeardownFinalizeTimeoutError
-
     child_progress.note_after_tests()
     # FW2: durable intent BEFORE the native call; the outcome record below
     # is written only after the call returns/raises, so an intent without
     # an outcome proves the process died or hung inside C_Finalize.
     record_cleanup_intent(KIND_MODULE_FINALIZE)
     try:
-        if use_watchdog:
-            previous_handler = signal.signal(signal.SIGALRM, _on_alarm)
-            # setitimer returns (old_value, old_interval); capture to restore.
-            old_timer = signal.setitimer(signal.ITIMER_REAL, float(_TEARDOWN_FINALIZE_TIMEOUT_S))
         with counted_bucket("module_init"):
             rv_int = int(raw.C_Finalize(None))
         rv = rv_int
         rv_name = ckr_name(rv_int)
         if rv_int != int(CKR_OK):
             outcome = "error"
-    except _TeardownFinalizeTimeoutError:
-        outcome = "timeout"
-        error = f"C_Finalize exceeded {_TEARDOWN_FINALIZE_TIMEOUT_S}s teardown budget"
     except Exception as exc:  # noqa: BLE001
         # Best-effort teardown (mirrors P11Module.reinitialize): a non-OK rv is
         # handled above; any raise -- AttributeError / OSError /
@@ -124,13 +86,6 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
         windows_status = ctypes_access_violation_code(exc)
         outcome = "crashed" if windows_status is not None else "error"
         error = f"{type(exc).__name__}: {exc}"
-    finally:
-        if use_watchdog and old_timer is not None:
-            # Restore the previous timer (value, interval), not unconditionally
-            # zero -- cancelling an outer ITIMER_REAL would be a silent hazard.
-            signal.setitimer(signal.ITIMER_REAL, *old_timer)
-            if previous_handler is not None:
-                signal.signal(signal.SIGALRM, previous_handler)
 
     record_cleanup_outcome(KIND_MODULE_FINALIZE, rv=rv, outcome=outcome, error=error)
     child_progress.note_closing("exit")

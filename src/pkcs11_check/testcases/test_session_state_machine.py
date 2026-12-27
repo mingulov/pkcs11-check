@@ -1615,7 +1615,7 @@ class TestSessionCloseEffects:
         s1 = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, s1, pin_bytes)
-            label = "close-destroys-test"
+            label = new_object_label()
             gen_aes_key_or_xfail(
                 rs,
                 attrs={CKA_TOKEN: False, CKA_LABEL: label},

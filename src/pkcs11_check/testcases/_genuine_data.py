@@ -10,14 +10,14 @@ place with that rule.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
 from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_DATA_INVALID,
@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
     CKR_WRAPPED_KEY_INVALID,
 )
+from pkcs11_check.testcases._error_tuples import lists_refusal
 
 #: The functions that open or check data, and so can call it invalid.
 _DECRYPT = frozenset(
@@ -107,15 +108,18 @@ def may_be_refused(exc: BaseException) -> None:
         exc.wanted_ok = False
 
 
-def xfail_poor_code(exc: BaseException, *, label: str, **fields: Any) -> None:
+def xfail_poor_code(
+    exc: BaseException, *, label: str, also: Collection[int] = (), **fields: Any
+) -> None:
     """An expected failure if a request that has to be refused got CKR_GENERAL_ERROR.
 
-    The refusal is right and only the code is poor. Every other code goes on to the caller.
+    The refusal is right and only the code is poor. ``also`` names more codes that are poor for
+    this request. Every other code goes on to the caller.
     """
-    if isinstance(exc, CkrAssertionError) and exc.rv == CKR_GENERAL_ERROR:
+    if isinstance(exc, CkrAssertionError) and lists_refusal(exc.rv, {CKR_GENERAL_ERROR, *also}):
         may_be_refused(exc)
         fields = {"operation": exc.called or exc.operation, **fields}
-        summary = f"{label}: refused with CKR_GENERAL_ERROR, which does not say why"
+        summary = f"{label}: refused with {refusal_name(exc.rv)}, which does not say why"
         xfail_as("nonspec_reject", label=label, actual=exc.rv, summary=summary, **fields)
 
 

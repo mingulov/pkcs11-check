@@ -152,6 +152,7 @@ def test_the_policy_code_is_none_of_other_functions(function: str) -> None:
 SIZES = [
     ck.CKR_KEY_SIZE_RANGE,
     ck.CKR_CURVE_NOT_SUPPORTED,
+    ck.CKR_DOMAIN_PARAMS_INVALID,  # "Invalid or unsupported domain parameters"
     ck.CKR_OPERATION_NOT_VALIDATED,
 ]
 
