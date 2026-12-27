@@ -80,7 +80,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     (void)hinst; (void)reserved;
     if (reason == DLL_PROCESS_DETACH
         && GetEnvironmentVariableA("PKCS11_CONTRACT_FIXTURE_MODE", buf, sizeof buf) > 0
-        && strcmp(buf, "segv-exit") == 0) {
+        && (strcmp(buf, "segv-exit") == 0 || strcmp(buf, "random-segv-exit") == 0)) {
         crash_now();
     }
     return TRUE;

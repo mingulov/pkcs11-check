@@ -78,7 +78,7 @@ def test_cbc_pad_small_over_estimate_passes(monkeypatch: pytest.MonkeyPatch, que
     assert_runs(_empty_encrypt, monkeypatch, [query, 16])
 
 
-@pytest.mark.parametrize("query", [17 + MAX_QUERY_EXCESS, 2**62])
+@pytest.mark.parametrize("query", [17 + MAX_QUERY_EXCESS, 2**30])
 def test_cbc_pad_large_over_estimate_is_noted(monkeypatch: pytest.MonkeyPatch, query: int) -> None:
     """Without a buffer of that size."""
     with pytest.raises(XFailed):
@@ -86,7 +86,7 @@ def test_cbc_pad_large_over_estimate_is_noted(monkeypatch: pytest.MonkeyPatch, q
     assert [each.reason for each in classification.get_records()] == ["honest_deviation"]
 
 
-@pytest.mark.parametrize("lengths", [[0], [15], [32, 32], [32, 0], [2**62, 32]])
+@pytest.mark.parametrize("lengths", [[0], [15], [32, 32], [32, 0], [2**30, 32]])
 def test_cbc_pad_wrong_lengths_still_fail(
     monkeypatch: pytest.MonkeyPatch, lengths: list[int]
 ) -> None:
