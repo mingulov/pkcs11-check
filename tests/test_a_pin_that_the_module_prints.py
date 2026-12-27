@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pkcs11_check.core._secrets import hide_pins, hide_pins_in, secret_values
+from pkcs11_check.core._secrets import HideInParts, hide_pins, hide_pins_in, secret_values
 from tests.test_process_log_cli import _run
 
 _PIN, _SO_PIN = "Echo-48291", "77345"
@@ -18,15 +18,20 @@ from pkcs11_check.classification import classify
 
 def test_two(request):
     os.write(2, b"module: login with {_PIN}, then {_SO_PIN}; length 1{_SO_PIN}\\n")
-    print("module: pin={_PIN}")
-    request.node.user_properties.append(("own", [{{"text": "{_PIN}"}}]))
+    print("module: pin={_PIN} so_pin={_SO_PIN}")
+    record = {{"text": "{_PIN}", "so": "C_InitToken {_SO_PIN}"}}
+    request.node.user_properties.append(("own", [record]))
     ENDING
 """
+_BOTH = f"{_PIN}, SO {_SO_PIN}"
 _ENDINGS = {
     "passes": ("pass", 0),
-    "fails": (f'raise AssertionError("refused for {_PIN}")', 1),
-    "is judged": (f'classify("wrong_result", kind="crypto", summary="it said {_PIN}")', 1),
-    "deviates": (f'classify("honest_deviation", summary="it said {_PIN}")', 0),
+    "fails": (f'raise AssertionError("refused for {_BOTH}")', 1),
+    "is judged": (
+        f'classify("wrong_result", kind="crypto", summary="it said {_BOTH}")',
+        1,
+    ),
+    "deviates": (f'classify("honest_deviation", summary="it said {_BOTH}")', 0),
 }
 
 
@@ -71,7 +76,8 @@ def test_no_file_of_a_run_has_a_pin(
     assert '"text": "<redacted>"' in texts["out/report.jsonl"]
     assert code == "pass" or re.search("(said|for) <redacted>", texts["out/report.jsonl"])
     assert [name for name, text in texts.items() if _PIN in text] == []
-    assert [name for name, text in texts.items() if f"then {_SO_PIN}" in text] == []
+    alone = re.compile(rf"(?<![0-9]){_SO_PIN}(?![0-9])")
+    assert [name for name, text in texts.items() if alone.search(text)] == []
 
 
 @pytest.mark.parametrize(
@@ -101,6 +107,35 @@ def test_which_text_is_a_pin(pin: str, text: str, wanted: str) -> None:
 def test_a_longer_pin_goes_first() -> None:
     pins = {"secret-1", "secret-1-and-more"}
     assert hide_pins("secret-1-and-more secret-1", pins) == "<redacted> <redacted>"
+
+
+@pytest.mark.parametrize("name", ["PIN", "SO_PIN", "OTHER_PIN", "OTHER_SO_PIN"])
+def test_each_pin_counts(name: str) -> None:
+    assert secret_values({f"P11TEST_{name}": "5678"}) == {"5678"}
+    assert secret_values({}, {name.lower(): "5678"}) == {"5678"}
+
+
+def test_a_wrap_key_counts_in_capital_letters_too() -> None:
+    key = "00aAbBcCdDeEfF99"
+    secrets = secret_values({"P11TEST_WRAP_KEY_VALUE": key})
+    for text in (key, key.lower(), key.upper()):
+        assert hide_pins(f"kek={text};", secrets) == "kek=<redacted>;"
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5, 7, 11, 64])
+def test_a_pin_in_two_parts_of_the_output(size: int) -> None:
+    """The live output comes in parts that can end inside a PIN."""
+    text = f"dots .... pin={_PIN} so={_SO_PIN} Echo-4 end Echo-".encode()
+    live = HideInParts({_PIN, _SO_PIN})
+    parts = [live.feed(text[at : at + size]) for at in range(0, len(text), size)]
+    shown = b"".join([*parts, live.finish()])
+    assert shown == b"dots .... pin=<redacted> so=<redacted> Echo-4 end Echo-"
+
+
+def test_output_that_begins_no_pin_is_shown_at_once() -> None:
+    live = HideInParts({_PIN})
+    assert live.feed(b"....") == b"...."
+    assert HideInParts(set()).feed(b"\xff\x00 bytes") == b"\xff\x00 bytes"
 
 
 def test_the_shape_of_a_record_stays() -> None:

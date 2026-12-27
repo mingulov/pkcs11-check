@@ -395,7 +395,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
-from pkcs11_check.core._secrets import hide_pins, secret_values
+from pkcs11_check.core._secrets import HideInParts, hide_pins, secret_values
 from pkcs11_check.core._unit_details import (
     _augment_mechanism_coverage_from_unit_outcomes as _augment_mechanism_coverage_from_unit_outcomes,  # noqa: E501
 )
@@ -1987,10 +1987,10 @@ def _run_subprocess_tee(
     # pipe buffer cannot deadlock the child.
     console_lock = threading.Lock()
     secrets = secret_values(env, read_toml_settings())
-    in_bytes = [secret.encode("utf-8", "surrogateescape") for secret in secrets]
 
     def _pump(stream: IO[bytes], buf: BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
+        without_pins = HideInParts(secrets)
         display_gone = False
         try:
             while True:
@@ -2002,8 +2002,7 @@ def _run_subprocess_tee(
                     continue
                 target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
                 shown = chunk if display_filter is None else display_filter.feed(chunk)
-                if any(secret in shown for secret in in_bytes):
-                    shown = hide_pins(shown.decode("utf-8", errors="replace"), secrets).encode()
+                shown = without_pins.feed(shown)
                 try:
                     with console_lock:
                         if shown:
@@ -2018,17 +2017,17 @@ def _run_subprocess_tee(
             # stream closed underneath us (e.g. proc.kill on the timeout path).
             pass
         finally:
-            if display_filter is not None:
-                tail = display_filter.finish()
-                if tail:
-                    try:
-                        target = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
-                        with console_lock:
-                            target.write(tail)
-                            if lane is None:
-                                target.flush()
-                    except (OSError, ValueError):
-                        pass
+            tail = b"" if display_filter is None else display_filter.finish()
+            tail = without_pins.feed(tail) + without_pins.finish()
+            if tail and not display_gone:
+                try:
+                    target = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
+                    with console_lock:
+                        target.write(tail)
+                        if lane is None:
+                            target.flush()
+                except (OSError, ValueError):
+                    pass
             try:
                 stream.close()
             except OSError:

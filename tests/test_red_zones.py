@@ -917,7 +917,8 @@ def _reports(*bodies: Callable[[], object]) -> list[Any]:
         funcargs={},
         location=("testcases/test_x.py", 1, "t"),
         config=SimpleNamespace(
-            getoption=lambda name, default=None: "short" if name == "tbstyle" else default
+            getoption=lambda name, default=None: "short" if name == "tbstyle" else default,
+            stash=pytest.Stash(),
         ),
     )
     reports = []

@@ -56,6 +56,9 @@ def secret_values(env: Mapping[str, str], toml: Mapping[str, Any] | None = None)
     variables = {name.upper(): value for name, value in env.items()}
     values = [variables.get(f"P11TEST_{name.upper()}") for name in SECRET_SETTINGS]
     values += [(toml or {}).get(name) for name in SECRET_SETTINGS]
+    for key in (variables.get("P11TEST_WRAP_KEY_VALUE"), (toml or {}).get("wrap_key_value")):
+        if isinstance(key, str):  # hexadecimal digits
+            values += [key.lower(), key.upper()]
     return {value for value in values if isinstance(value, str) and len(value) >= 4}
 
 
@@ -78,6 +81,52 @@ def hide_pins(text: str, secrets: Collection[str]) -> str:
         for secret in sorted(found, key=len, reverse=True)
     ]
     return re.sub("|".join(patterns), "<redacted>", text)
+
+
+class HideInParts:
+    """:func:`hide_pins` for the live output, which comes in parts that can end inside a PIN.
+
+    The end of a part that could begin a PIN waits for the next part. All else is shown at once.
+    """
+
+    def __init__(self, secrets: Collection[str]) -> None:
+        self._secrets = secrets
+        self._in_bytes = [secret.encode("utf-8", "surrogateescape") for secret in secrets]
+        self._held = b""
+
+    def feed(self, part: bytes) -> bytes:
+        """What to show now."""
+        if not self._secrets:
+            return part
+        data = self._held + part
+        cut = min(
+            (
+                len(data) - size
+                for secret in self._in_bytes
+                for size in range(1, len(secret))
+                if data.endswith(secret[:size])
+            ),
+            default=len(data),
+        )
+        found = True
+        while found:  # a whole PIN around this place stays in one piece
+            found = False
+            for secret in self._in_bytes:
+                size = len(secret)
+                at = data.find(secret, max(0, cut - size + 1), cut + size - 1)
+                if at != -1:
+                    cut, found = at, True
+        self._held = data[cut:]
+        return self._hide(data[:cut])
+
+    def finish(self) -> bytes:
+        """The rest, at the end of the output."""
+        rest, self._held = self._held, b""
+        return self._hide(rest)
+
+    def _hide(self, data: bytes) -> bytes:
+        text = data.decode("utf-8", "surrogateescape")
+        return hide_pins(text, self._secrets).encode("utf-8", "surrogateescape")
 
 
 def hide_pins_in(value: Any, secrets: Collection[str]) -> Any:
