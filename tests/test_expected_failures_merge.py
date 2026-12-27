@@ -143,6 +143,8 @@ def test_incomplete_merge_never_excuses_a_gap(tmp_path: Path, diagnostic: bool) 
         )
     result = CLI.invoke(app, args)
     assert result.exit_code == (2 if diagnostic else 1), result.output
+    told = "shard 0 did not finish: harness_error (exit code 2, 1 of its tests without a result)"
+    assert (told in " ".join(result.output.split())) is diagnostic, result.output
     merged = json.loads((out / "results.json").read_bytes())
     assert merged["summary"]["incomplete"] is True
     assert merged["expected_failures"]["status"] == "unverified"

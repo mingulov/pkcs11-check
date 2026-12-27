@@ -338,6 +338,15 @@ def _merge_planned_command(
         f"crash_limited={summary.get('crash_limited', 0)} "
         f"incomplete={summary.get('incomplete', False)}"
     )
+    for each in dispositions:
+        code, without = each.get("worker_exit_code"), each.get("unaccounted_count")
+        if code in (2, 3) or without:
+            console.print(
+                f"shard {each.get('shard_id')} did not finish: {each.get('terminal_reason')} "
+                f"(exit code {code}, {without} of its tests without a result)",
+                markup=False,
+                soft_wrap=True,
+            )
     vector_block = plan_block.get("vector_coverage") if isinstance(plan_block, dict) else None
     if isinstance(vector_block, dict):
         console.print(

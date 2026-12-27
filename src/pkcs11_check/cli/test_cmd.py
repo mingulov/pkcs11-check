@@ -3624,8 +3624,11 @@ def _run_planned_shard(
             observed_digest=None,
         )
 
-    def _pre_dispatch_terminal(reason: str, code: int, exit_class: str) -> int:
+    def _pre_dispatch_terminal(
+        reason: str, code: int, exit_class: str, detail: str | None = None
+    ) -> int:
         if why := _WHY_NO_SHARD.get(reason):
+            why = escape(f"{why}: {detail}" if detail else why)
             console.print(f"[red]Error:[/red] the shard did not run: {why}", soft_wrap=True)
         # Publish counted-preflight evidence best-effort before the
         # receipt (tier-2 R7 Imp2): splicing the census into the
@@ -3858,11 +3861,13 @@ def _run_planned_shard(
                     )
                 # Entries without a reliable answer are part of the identity compared below.
                 preflight_ok = manifest.status == "ok" and not manifest.error
-            except Exception:  # noqa: BLE001 - any probe fault is a refusal
+                failure = manifest.error or manifest.reason
+            except Exception as exc:  # noqa: BLE001 - any probe fault is a refusal
                 preflight_ok = False
                 manifest = None
+                failure = str(exc)
             if not preflight_ok:
-                return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
+                return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config", failure)
             assert manifest is not None
             if capability_identity_v1(manifest) != plan.capability_identity or (
                 plan.vector_files

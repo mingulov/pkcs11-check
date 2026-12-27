@@ -579,6 +579,8 @@ def test_worker_preflight_crash_leaves_started_and_terminal(tmp_path, tiny_root,
     assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "preflight_failed"
     assert receipt.outcome_count == 0 and receipt.unaccounted_count == 2
+    said = " ".join(result.output.split())
+    assert "the check of the module before the tests failed: preflight crashed (" in said
 
 
 @pytest.mark.timeout(180)
