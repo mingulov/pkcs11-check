@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,7 +10,10 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import (
+    CK_AES_CCM_PARAMS,
     CKR_AEAD_DECRYPT_FAILED,
+    CKR_DATA_LEN_RANGE,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_OK,
@@ -29,6 +33,8 @@ class _Module:
     def __init__(self, name: str, fault: str = "") -> None:
         self.reference = state_tests._AEADS[name].reference
         self.fault = fault
+        self.ccm = name == "AES_CCM"
+        self.announced = 0
         self.nonces = 0
         self.keys = 0
         self.received: bytes | None = None
@@ -44,20 +50,23 @@ class _Module:
         self.keys -= 1
         return int(CKR_OK)
 
-    def _init(self) -> int:
+    def _init(self, mechanism: Any) -> int:
         if self.received is not None:
             return int(CKR_OPERATION_ACTIVE)
+        if self.ccm:
+            param = ctypes.cast(mechanism._obj.pParameter, ctypes.POINTER(CK_AES_CCM_PARAMS))
+            self.announced = int(param.contents.ulDataLen)
         self.received = b""
         return int(CKR_OK)
 
     def C_EncryptInit(self, session: int, mechanism: Any, key: int) -> int:  # noqa: N802
         self.nonce = bytes(11) + bytes([self.nonces])
         self.nonces += 1
-        return self._init()
+        return self._init(mechanism)
 
     def C_DecryptInit(self, session: int, mechanism: Any, key: int) -> int:  # noqa: N802
         self.nonce = bytes(12)
-        return self._init()
+        return self._init(mechanism)
 
     def _update(self, session: int, data: Any, size: int, out: Any, length: Any) -> int:
         assert self.received is not None
@@ -77,6 +86,8 @@ class _Module:
     def C_EncryptFinal(self, session: int, out: Any, length: Any) -> int:  # noqa: N802
         data, self.received = self.received, None
         assert data is not None
+        if self.ccm and len(data) != self.announced:
+            return int(CKR_DATA_LEN_RANGE)
         output = self.reference.encrypt(self.nonce, data, state_tests._AEAD_AAD)
         if self.fault == "wrong_control":
             output = output[:-1]
@@ -94,6 +105,8 @@ class _Module:
         assert data is not None
         if self.fault != "stays_active":
             self.received = None
+        if self.ccm and data and len(data) != self.announced + 16:
+            return int(CKR_ENCRYPTED_DATA_LEN_RANGE)
         if len(data) == 16 and self.fault == "empty_refused":
             return int(CKR_FUNCTION_FAILED)
         if len(data) == 16 and self.fault == "wrong_plaintext":
@@ -140,6 +153,11 @@ def _run(name: str, fault: str, leg: str) -> None:
 @pytest.mark.parametrize("leg", ["encrypt", "tag", "nothing"])
 def test_correct_module_passes(name: str, leg: str) -> None:
     _run(name, "", leg)
+
+
+def test_ccm_is_among_the_mechanisms() -> None:
+    """The one that has to know the length of the message before it comes."""
+    assert "AES_CCM" in state_tests._AEADS
 
 
 @pytest.mark.parametrize("name", list(state_tests._AEADS))

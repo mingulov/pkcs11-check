@@ -22,13 +22,14 @@ from ctypes import byref
 from typing import NamedTuple, NoReturn
 
 import pytest
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20Poly1305
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import (
     PackedMechanism,
+    mech_ccm,
     mech_chacha20_poly1305,
     mech_gcm,
     mech_simple,
@@ -53,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKK_CHACHA20,
     CKK_GENERIC_SECRET,
     CKK_SHA256_HMAC,
+    CKM_AES_CCM,
     CKM_AES_GCM,
     CKM_CHACHA20_POLY1305,
     CKM_SHA256,
@@ -745,8 +747,9 @@ class TestZeroDataFinal:
 class _Aead(NamedTuple):
     mechanism: int
     key_type: int
-    pack: Callable[[bytes], PackedMechanism]
-    reference: AESGCM | ChaCha20Poly1305
+    #: From the nonce and the length of the message without its tag, which only CCM has to know.
+    pack: Callable[[bytes, int], PackedMechanism]
+    reference: AESCCM | AESGCM | ChaCha20Poly1305
 
 
 _AEAD_KEY = bytes(range(32))
@@ -756,13 +759,19 @@ _AEADS = {
     "AES_GCM": _Aead(
         CKM_AES_GCM,
         CKK_AES,
-        lambda nonce: mech_gcm(CKM_AES_GCM, nonce, aad=_AEAD_AAD),
+        lambda nonce, _: mech_gcm(CKM_AES_GCM, nonce, aad=_AEAD_AAD),
         AESGCM(_AEAD_KEY),
+    ),
+    "AES_CCM": _Aead(
+        CKM_AES_CCM,
+        CKK_AES,
+        lambda nonce, size: mech_ccm(CKM_AES_CCM, nonce, data_len=size, aad=_AEAD_AAD),
+        AESCCM(_AEAD_KEY),
     ),
     "CHACHA20_POLY1305": _Aead(
         CKM_CHACHA20_POLY1305,
         CKK_CHACHA20,
-        lambda nonce: mech_chacha20_poly1305(CKM_CHACHA20_POLY1305, nonce, aad=_AEAD_AAD),
+        lambda nonce, _: mech_chacha20_poly1305(CKM_CHACHA20_POLY1305, nonce, aad=_AEAD_AAD),
         ChaCha20Poly1305(_AEAD_KEY),
     ),
 }
@@ -785,12 +794,16 @@ class TestAeadWithoutData:
 
     @staticmethod
     def _run(
-        rs: RawSession, direction: str, key: int, param: PackedMechanism, *parts: bytes
+        rs: RawSession, direction: str, key: int, name: str, nonce: bytes, *parts: bytes
     ) -> tuple[str, int, bytes]:
         """Return the last function called, its CK_RV and the output of all parts.
 
         Raw calls: a recipe adds length queries and cancels an operation that is left active.
         """
+        size = sum(map(len, parts))
+        if direction == "Decrypt":
+            size = max(0, size - 16)  # without the tag
+        param = _AEADS[name].pack(nonce, size)
         operation = f"C_{direction}Init"
         rv = getattr(rs.raw, operation)(rs.sh, param.byref(), key)
         output = b""
@@ -824,7 +837,7 @@ class TestAeadWithoutData:
     ) -> None:
         """Run a valid operation: a refusal is an xfail, a wrong output a failure."""
         label = f"CKM_{name} multi-part {direction} of {label}"
-        operation, rv, output = self._run(rs, direction, key, _AEADS[name].pack(nonce), *parts)
+        operation, rv, output = self._run(rs, direction, key, name, nonce, *parts)
         if rv != CKR_OK:
             fail_if_code_calls_invalid(rv, operation, label=label, mechanism=f"CKM_{name}")
             _classify_positive_rejection(
@@ -842,7 +855,7 @@ class TestAeadWithoutData:
         self, rs: RawSession, key: int, name: str, nonce: bytes, *parts: bytes, label: str
     ) -> None:
         label = f"CKM_{name} multi-part Decrypt of {label}"
-        operation, rv, _ = self._run(rs, "Decrypt", key, _AEADS[name].pack(nonce), *parts)
+        operation, rv, _ = self._run(rs, "Decrypt", key, name, nonce, *parts)
         if operation == "C_DecryptInit":
             _classify_positive_rejection(
                 rv, label=label, operation=operation, mechanism=f"CKM_{name}"
