@@ -17,7 +17,8 @@ from tests._scripted_objects import ObjectStore, parse, session
 
 _SIZES = {int(ck.CKK_AES): (16, 24, 32), int(ck.CKK_DES): (8,)}
 _RSA = rsa.generate_private_key(65537, 2048)
-_CASES = [(case.values[0], case.values[1], case.values[2]) for case in subject.CASES]
+type Case = tuple[int, int, int, int | None]
+_CASES: list[Case] = [case.values for case in subject.CASES]
 
 
 class _Unwrapper(ObjectStore):
@@ -52,9 +53,10 @@ class _Unwrapper(ObjectStore):
             value = aes_key_unwrap(kek, blob)
         self.unwrapped.append(len(value))
         key_type = int.from_bytes(asked[int(ck.CKA_KEY_TYPE)], "little")
-        if len(value) not in _SIZES[key_type]:
+        wanted = int.from_bytes(asked.get(int(ck.CKA_VALUE_LEN), b""), "little") or len(value)
+        if len(value) not in _SIZES[key_type] or wanted != len(value):
             if self.fault == "cuts":
-                value = value[: _SIZES[key_type][-1]]
+                value = value[: min(wanted, _SIZES[key_type][-1])]
             elif self.fault != "takes_all":
                 return self.answer
         return self.add({**asked, int(ck.CKA_VALUE): value}, out, "C_UnwrapKey")
@@ -69,12 +71,14 @@ def _rsa_pair(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         return 7, 8
 
     monkeypatch.setattr(subject, "gen_rsa_keypair_or_xfail", pair)
-    monkeypatch.setattr(subject, "host_public_key", lambda *_a: _RSA.public_key())
+    monkeypatch.setattr(
+        subject, "read_rsa_public_key_or_xfail", lambda *_a, **_k: _RSA.public_key()
+    )
     yield
     classification.clear()
 
 
-def _run(module: _Unwrapper, case: tuple[int, int, int], *absent: str) -> None:
+def _run(module: _Unwrapper, case: Case, *absent: str) -> None:
     rs = session(module)
     rs.has_mechanism = lambda name: name not in absent
     rs.has_mechanism_flag = lambda *_a: True
@@ -83,7 +87,7 @@ def _run(module: _Unwrapper, case: tuple[int, int, int], *absent: str) -> None:
 
 
 @pytest.mark.parametrize("case", _CASES, ids=str)
-def test_a_module_that_checks_the_size_passes(case: tuple[int, int, int]) -> None:
+def test_a_module_that_checks_the_size_passes(case: Case) -> None:
     module = _Unwrapper()
     _run(module, case)
     assert module.unwrapped == [case[2], 16]
@@ -92,7 +96,7 @@ def test_a_module_that_checks_the_size_passes(case: tuple[int, int, int]) -> Non
 
 
 @pytest.mark.parametrize("case", _CASES, ids=str)
-def test_a_module_that_takes_everything_fails(case: tuple[int, int, int]) -> None:
+def test_a_module_that_takes_everything_fails(case: Case) -> None:
     module = _Unwrapper("takes_all")
     with pytest.raises(pytest.fail.Exception, match=f"{case[2]} bytes"):
         _run(module, case)
@@ -101,7 +105,7 @@ def test_a_module_that_takes_everything_fails(case: tuple[int, int, int]) -> Non
 
 
 @pytest.mark.parametrize("case", _CASES, ids=str)
-def test_a_module_that_cuts_the_value_fails(case: tuple[int, int, int]) -> None:
+def test_a_module_that_cuts_the_value_fails(case: Case) -> None:
     """AES key wrap drops up to 7 bytes of padding and nothing else drops any."""
     if case[2] < min(_SIZES[case[1]]):
         pytest.skip("too short to be cut")
@@ -130,7 +134,13 @@ def test_no_des_no_test() -> None:
         _run(_Unwrapper(), des, "DES_ECB", "DES_CBC", "DES_KEY_GEN")
 
 
-def test_the_cases_are_wrong_sizes_only() -> None:
+def test_every_case_contradicts_itself() -> None:
     assert _CASES
-    for _mechanism, key_type, size in _CASES:
-        assert size not in _SIZES[int(key_type)]
+    for _mechanism, key_type, size, value_len in _CASES:
+        assert size not in _SIZES[int(key_type)] or value_len not in (None, size)
+
+
+def test_a_length_that_contradicts_the_value_is_told() -> None:
+    case = next(case for case in _CASES if case[3] is not None)
+    with pytest.raises(pytest.fail.Exception, match=f"CKA_VALUE_LEN {case[3]}"):
+        _run(_Unwrapper("takes_all"), case)

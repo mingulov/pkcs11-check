@@ -23,17 +23,16 @@ from cryptography.hazmat.primitives.keywrap import aes_key_wrap, aes_key_wrap_wi
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, unwrap_key
+from pkcs11_check.raw.recipes import destroy_quietly, unwrap_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_KEY_TYPE,
-    CKA_MODULUS,
-    CKA_PUBLIC_EXPONENT,
     CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE_LEN,
     CKA_WRAP,
     CKF_UNWRAP,
     CKK_AES,
@@ -47,7 +46,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._known_keys import known_wrapping_key
-from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfail
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
@@ -62,18 +61,17 @@ _DES = ("DES_ECB", "DES_CBC", "DES_KEY_GEN")
 _RIGHT_SIZE = 16  # an AES key
 
 CASES = [
-    pytest.param(int(CKM_AES_KEY_WRAP), int(CKK_DES), 16, id="aes_kw-des-16"),
-    pytest.param(int(CKM_AES_KEY_WRAP), int(CKK_AES), 40, id="aes_kw-aes-40"),
-    pytest.param(int(CKM_AES_KEY_WRAP_KWP), int(CKK_AES), 15, id="aes_kwp-aes-15"),
-    pytest.param(int(CKM_AES_KEY_WRAP_KWP), int(CKK_DES), 16, id="aes_kwp-des-16"),
-    pytest.param(int(CKM_RSA_PKCS), int(CKK_AES), 15, id="rsa_pkcs-aes-15"),
-    pytest.param(int(CKM_RSA_PKCS), int(CKK_DES), 16, id="rsa_pkcs-des-16"),
+    pytest.param(int(CKM_AES_KEY_WRAP), int(CKK_DES), 16, None, id="aes_kw-des-16"),
+    pytest.param(int(CKM_AES_KEY_WRAP), int(CKK_AES), 40, None, id="aes_kw-aes-40"),
+    pytest.param(int(CKM_AES_KEY_WRAP_KWP), int(CKK_AES), 15, None, id="aes_kwp-aes-15"),
+    pytest.param(int(CKM_AES_KEY_WRAP_KWP), int(CKK_DES), 16, None, id="aes_kwp-des-16"),
+    pytest.param(int(CKM_RSA_PKCS), int(CKK_AES), 15, None, id="rsa_pkcs-aes-15"),
+    pytest.param(int(CKM_RSA_PKCS), int(CKK_DES), 16, None, id="rsa_pkcs-des-16"),
+    pytest.param(int(CKM_AES_KEY_WRAP), int(CKK_AES), 16, 32, id="aes_kw-aes-16-as-32"),
+    pytest.param(int(CKM_AES_KEY_WRAP), int(CKK_AES), 32, 16, id="aes_kw-aes-32-as-16"),
+    pytest.param(int(CKM_AES_KEY_WRAP_KWP), int(CKK_AES), 16, 32, id="aes_kwp-aes-16-as-32"),
+    pytest.param(int(CKM_RSA_PKCS), int(CKK_AES), 16, 32, id="rsa_pkcs-aes-16-as-32"),
 ]
-
-
-def host_public_key(rs: Any, key: int) -> rsa.RSAPublicKey:
-    attrs = read_attributes(rs.raw, rs.sh, key, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
-    return rsa_public_key_from_attrs_or_xfail(attrs, label="public key to wrap with")
 
 
 class _Wrapping:
@@ -97,7 +95,9 @@ class _Wrapping:
     def wrap(self, data: bytes) -> bytes:
         if self.mechanism == CKM_RSA_PKCS:
             if self.public is None:
-                self.public = host_public_key(self.rs, self.handles[0])
+                self.public = read_rsa_public_key_or_xfail(
+                    self.rs, self.handles[0], label="public key to wrap with"
+                )
             return self.public.encrypt(data, padding.PKCS1v15())
         if self.value is None:
             pytest.skip("the value of no wrapping key is known: cannot build the input")
@@ -105,11 +105,13 @@ class _Wrapping:
             return aes_key_wrap_with_padding(self.value, data)
         return aes_key_wrap(self.value, data)
 
-    def unwrap(self, size: int, key_type: int) -> int:
+    def unwrap(self, size: int, key_type: int, value_len: int | None = None) -> int:
         """The answer of the module to ``size`` wrapped bytes; the key is destroyed again."""
         data = bytes(range(0x31, 0x31 + size))
         attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: key_type, CKA_TOKEN: False}
         attrs |= {CKA_ENCRYPT: True, CKA_DECRYPT: True}
+        if value_len is not None:
+            attrs[CKA_VALUE_LEN] = value_len
         raw, sh = self.rs.raw, self.rs.sh
         try:
             key = unwrap_key(raw, sh, self.handles[1], self.wrap(data), self.mechanism, attrs)
@@ -124,20 +126,27 @@ class _Wrapping:
                 destroy_quietly(self.rs.raw, self.rs.sh, handle)
 
 
-@pytest.mark.parametrize(("mechanism", "key_type", "size"), CASES)
+@pytest.mark.parametrize(("mechanism", "key_type", "size", "value_len"), CASES)
 def test_unwrapped_bytes_that_are_no_key_of_that_type(
-    p11_raw_session: Any, p11_config: Any, mechanism: int, key_type: int, size: int
+    p11_raw_session: Any,
+    p11_config: Any,
+    mechanism: int,
+    key_type: int,
+    size: int,
+    value_len: int | None,
 ) -> None:
-    """The module refuses to make a key from a value of a size that its type does not have."""
+    """The module refuses a value of a size that the type or CKA_VALUE_LEN does not allow."""
     rs = p11_raw_session
     skip_unless_mechanism_flag(rs, mechanism, CKF_UNWRAP)
     if key_type == CKK_DES and not any(rs.has_mechanism(name) for name in _DES):
         pytest.skip("no DES")
     name = MECHANISM_NAMES[mechanism]
     label = f"C_UnwrapKey({name}) of {size} bytes as a key of type {_TYPES[key_type]}"
+    if value_len is not None:
+        label += f" with CKA_VALUE_LEN {value_len}"
     wrapping = _Wrapping(rs, p11_config, mechanism)
     try:
-        rv = wrapping.unwrap(size, key_type)
+        rv = wrapping.unwrap(size, key_type, value_len)
         if rv == CKR_OK:
             fail_as(
                 "accepted_invalid",
@@ -147,7 +156,7 @@ def test_unwrapped_bytes_that_are_no_key_of_that_type(
                 mechanism=name,
                 expected=CKR_WRAPPED_KEY_LEN_RANGE,
                 actual=rv,
-                summary=f"{label}: the module made a key, although this type has no such size",
+                summary=f"{label}: the module made a key from these contradicting sizes",
             )
         classify_refusal(
             rv,
