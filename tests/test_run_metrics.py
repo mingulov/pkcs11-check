@@ -1,7 +1,12 @@
+from typing import Any
+
+import pytest
+
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
     compute_child_subprocess_counts,
+    only_a_time_limit_is_open,
     run_is_incomplete,
 )
 
@@ -24,6 +29,28 @@ def test_run_is_incomplete_accepts_one_shot_unit_iterable() -> None:
     units = iter([{"incomplete": True}])
 
     assert run_is_incomplete({}, units) is True
+
+
+@pytest.mark.parametrize(
+    ("other", "only"),
+    [
+        ({}, True),
+        ({"summary": {"timeout": 0}}, True),  # The process hung after its last test.
+        ({"summary": {"timeout": 0}, "units": [{"status": "failed"}]}, False),
+        ({"summary": {"timeout": 1, "crash_limited": 2}}, False),
+        ({"units": [{"status": "timeout", "incomplete": True}]}, False),
+        ({"units": [{"status": "timeout", "completion_verified": False}]}, False),
+        ({"execution_limit": {"unstarted_units": 1}}, False),
+        ({"unfinished_units": 1}, False),
+        ({"unfinished_tests": ["a::b"]}, False),
+        ({"lost_targets": [{"id": "a"}]}, False),
+        ({"summary": None}, False),
+        ({"units": None}, False),
+    ],
+)
+def test_a_time_limit_is_told_from_the_other_reasons(other: dict[str, Any], only: bool) -> None:
+    results = {"summary": {"timeout": 1}, "units": [{"status": "timeout"}], **other}
+    assert only_a_time_limit_is_open(results) is only
 
 
 def test_child_counts_only_failed_with_markers():

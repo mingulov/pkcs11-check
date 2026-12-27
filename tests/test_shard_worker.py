@@ -1447,6 +1447,52 @@ def test_a_fault_after_the_last_test_leaves_the_results_of_the_merge(
 
 
 @pytest.mark.timeout(180)
+@pytest.mark.parametrize("mode", ["healthy", "hang-finalize"])
+def test_a_time_limit_leaves_the_results_of_the_other_tests(tmp_path, qe3_so, monkeypatch, mode):
+    """A test or the last C_Finalize never ends. The others ran, and the merge shows how."""
+    from pkcs11_check.cli.app import app
+    from pkcs11_check.core import file_runner
+    from tests._plain_cli_runner import PlainCliRunner
+
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    root = tmp_path / "root"
+    root.mkdir()
+    stuck = 1 if mode == "healthy" else None
+    (root / "test_it.py").write_text(
+        "import time\nimport pytest\n\n"
+        "@pytest.mark.timeout(5)\n"
+        "@pytest.mark.parametrize('n', range(4))\n"
+        f"def test_it(p11_raw_session, n):\n    if n == {stuck}: time.sleep(600)\n",
+        encoding="utf-8",
+    )
+    nodes = tuple(f"test_it.py::test_it[{n}]" for n in range(4))
+    groups = (("test_it.py", nodes),)
+    _build_plan(tmp_path, qe3_so, root, nodes=nodes, affinity_groups=groups, isolation="auto")
+    if mode == "hang-finalize":  # a plan has one time limit, and it is long
+        monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_, **_options: 25)
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode=mode, isolation="auto")
+    assert result.exit_code == 1, result.output
+    assert set(_outcomes_map(attempt_dir)) == set(nodes)
+    receipt = _receipt(attempt_dir)
+    assert receipt.every_test_has_a_result, _receipt_diag(attempt_dir)
+    # Nobody saw the end of the last C_Finalize; after a hang in a test a new process went on.
+    assert (receipt.state, receipt.terminal_reason) == (
+        ("completed", None) if stuck else ("incomplete", "cleanup_unknown")
+    )
+    out = tmp_path / "merged"
+    argv = ["merge-shards", "--plan", str(tmp_path / "plan"), str(attempt_dir)]
+    merged = PlainCliRunner().invoke(app, [*argv, "-o", str(out), "--case-junit"])
+    assert merged.exit_code == 1, merged.output
+    suite = ET.parse(out / "junit.xml").getroot()
+    found = {
+        str(case.get("name")): [each.tag for each in case]
+        for case in suite.iter("testcase")
+        if case.get("classname") != "pkcs11-check.plan"
+    }
+    assert found == {node: ["error"] if node == nodes[1] and stuck else [] for node in nodes}
+
+
+@pytest.mark.timeout(180)
 def test_an_incomplete_summary_blocks_completion(tmp_path, qe3_so, monkeypatch) -> None:
     """Also when every test has a result and another test failed."""
     import pkcs11_check.core._report_writers as _writers

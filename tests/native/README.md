@@ -14,6 +14,7 @@ Mode is selected at runtime via `PKCS11_CONTRACT_FIXTURE_MODE`:
 | `hang` | `C_OpenSession` pauses forever |
 | `exit0-close` | `C_CloseSession` calls `exit(0)` |
 | `exit0-finalize` | `C_Finalize` calls `exit(0)` |
+| `hang-finalize` | `C_Finalize` never returns |
 
 The fixture is test infrastructure: it is not shipped provider content,
 not a reference implementation, and must never become a runtime

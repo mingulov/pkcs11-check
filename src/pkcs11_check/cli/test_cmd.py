@@ -235,6 +235,7 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records,
 )
 from pkcs11_check.core.request_history import describe_changes, settle_log
+from pkcs11_check.core.run_metrics import only_a_time_limit_is_open
 from pkcs11_check.core.target_binding import encode_binding
 from pkcs11_check.core.test_selection import (
     CaseSelection,
@@ -5481,7 +5482,11 @@ def _run_planned_shard(
                     # Complete claim contradicted by its own projection.
                     invalid_evidence = True
                 _published_summary_incomplete = not (
-                    _pub_summary.get("incomplete") is False and _pub_counts_ok
+                    _pub_counts_ok
+                    and (
+                        _pub_summary.get("incomplete") is False
+                        or only_a_time_limit_is_open(_published)
+                    )
                 )
                 _published_problems = any(
                     _adj_summary.get(_okey) for _okey in ("failed", "error", "crashed", "timeout")
