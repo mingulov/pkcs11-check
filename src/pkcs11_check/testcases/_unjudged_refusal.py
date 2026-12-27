@@ -91,6 +91,27 @@ _STARTS_USE = frozenset(
     | {"C_MessageVerifyInit"}
 )
 
+#: Calls that go on with an operation in parts. A module may have none of them. It did start
+#: the operation then, which it can do in one call, so nothing contradicts that.
+_GOES_ON = frozenset(
+    {"C_EncryptUpdate", "C_DecryptUpdate", "C_DigestUpdate", "C_DigestKey", "C_DigestXofUpdate"}
+    | {"C_SignUpdate", "C_VerifyUpdate", "C_VerifySignatureUpdate"}
+    | {"C_DigestEncryptUpdate", "C_DecryptDigestUpdate"}
+    | {"C_SignEncryptUpdate", "C_DecryptVerifyUpdate"}
+    | {"C_EncryptMessageBegin", "C_EncryptMessageNext"}
+    | {"C_DecryptMessageBegin", "C_DecryptMessageNext"}
+    | {"C_SignMessageBegin", "C_SignMessageNext", "C_VerifyMessageBegin", "C_VerifyMessageNext"}
+)
+#: The end of such an operation, and the call that gives it data. A module that takes data in
+#: parts and has no end for them is at fault.
+_ENDS_PARTS = {
+    f"{family}Final": f"{family}Update"
+    for family in (
+        *("C_Encrypt", "C_Decrypt", "C_Digest", "C_DigestXof"),
+        *("C_Sign", "C_Verify", "C_VerifySignature"),
+    )
+}
+
 #: Codes that only the functions for wrapped keys have. They say that this key cannot wrap or
 #: unwrap that one here, for example because of its type or size, or by a rule of the token.
 _WRAP_REFUSALS = frozenset(
@@ -175,6 +196,8 @@ def _says_no(exc: BaseException) -> bool:
         return True
     if exc.operation == "C_CreateObject":
         return refuses_import(exc.rv)
+    if exc.rv == CKR_FUNCTION_NOT_SUPPORTED and lacks_parts(function):
+        return True
     if signs_no_such_length(exc):
         return True
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
@@ -186,6 +209,16 @@ def _says_no(exc: BaseException) -> bool:
     if function == "C_SetAttributeValue":
         return is_vendor_defined_ckr(exc.rv)
     return is_refusal(exc.rv) and function in _MAKES_KEY | _STARTS_USE
+
+
+def lacks_parts(function: str | None) -> bool:
+    """Whether CKR_FUNCTION_NOT_SUPPORTED from ``function`` means "no operations in parts".
+
+    Not if the module has the function, going by what it did before in this process.
+    """
+    if function in _ENDS_PARTS:
+        return function not in worked_in and _ENDS_PARTS[function] not in worked_in
+    return function in _GOES_ON and function not in worked_in
 
 
 def _refuses_the_use(function: str | None, mechanism: int | None, origin: str | None) -> bool:

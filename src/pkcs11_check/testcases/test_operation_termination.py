@@ -891,7 +891,7 @@ def test_c_encrypt_terminates_after_multipart(
         except AssertionError as exc:
             xfail_if_known_ckr(
                 exc,
-                _ENCRYPT_RUNTIME_REJECT_RVS,
+                (*_ENCRYPT_RUNTIME_REJECT_RVS, CKR_FUNCTION_NOT_SUPPORTED),
                 f"{entry.mech_name}: multipart encrypt not operational",
             )
             return
