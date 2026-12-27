@@ -110,9 +110,9 @@ def _chacha_decrypt_operability(rs: Any) -> OperabilityResult:
                     rs.sh,
                     key,
                     CKM_CHACHA20_POLY1305,
-                    bytes.fromhex(vec["ct"]) + bytes.fromhex(vec["tag"]),
+                    bytes.fromhex(vec["ct"] + vec["tag"]),
                     mech_param=param,
-                    output_size_hint=len(bytes.fromhex(vec["ct"])),
+                    output_size_hint=len(bytes.fromhex(vec["ct"] + vec["tag"])),
                 )
             except CkrAssertionError as exc:
                 return OperabilityResult(Operability.NOT_OPERATIONAL, ckr_name(exc.rv))
@@ -214,7 +214,8 @@ def test_chacha20_poly1305(p11_module_session: Any, vec_id: str, vec: dict[str, 
             CKM_CHACHA20_POLY1305,
             ct + tag,
             mech_param=chacha_param,
-            output_size_hint=len(ct),
+            # A module may refuse a buffer that only the plaintext fits exactly (v3.2, 5.2).
+            output_size_hint=len(ct + tag),
         )
     except CkrAssertionError as exc:
         if result == "valid":
